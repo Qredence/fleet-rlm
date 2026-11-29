@@ -684,7 +684,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     const api = createApi('token')
     const html = renderToStaticMarkup(
       <TooltipProvider>
-        <ProvidersSection
+        <ProvidersSection dialects={[]}
           loadError={null}
           onRetry={() => {}}
           api={api}
@@ -708,7 +708,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
 
     const rows = renderToStaticMarkup(
       <TooltipProvider>
-        <ProvidersSection api={api} providers={MOCK_PROVIDERS} layout="rows"
+        <ProvidersSection dialects={[]} api={api} providers={MOCK_PROVIDERS} layout="rows"
           encryptionConfigured allowPrivateEndpoints={false} loading={false}
           loadError={null} onRetry={() => {}} onChanged={() => {}} onOpenModels={() => {}} />
       </TooltipProvider>,
@@ -725,7 +725,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
   it('shows provider fetch errors with a retry action instead of an empty registry', () => {
     const html = renderToStaticMarkup(
       <TooltipProvider>
-        <ProvidersSection api={createApi('token')} providers={null} loading={false}
+        <ProvidersSection dialects={[]} api={createApi('token')} providers={null} loading={false}
           encryptionConfigured allowPrivateEndpoints={false} onChanged={() => {}}
           loadError="Service unavailable" onRetry={() => {}} />
       </TooltipProvider>,
