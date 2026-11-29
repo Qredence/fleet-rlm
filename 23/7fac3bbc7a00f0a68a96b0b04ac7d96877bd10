@@ -1,0 +1,14 @@
+backend/src/fleet_rlm/http/optimizations.py
+  h_f276322eb5eb9f 867,869,882-889,891-893,903
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "237fac3bbc7a00f0a68a96b0b04ac7d96877bd10",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
