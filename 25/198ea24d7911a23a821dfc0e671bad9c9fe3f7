@@ -1,0 +1,14 @@
+backend/src/fleet_rlm/opt_runner.py
+  h_f276322eb5eb9f 1306,1308-1309,1369-1379,1433,1435,1462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "25198ea24d7911a23a821dfc0e671bad9c9fe3f7",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
