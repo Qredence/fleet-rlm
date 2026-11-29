@@ -60,6 +60,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   errorMessage,
+  providerFormMode,
   type FleetApi,
   type LLMProviderApiMode,
   type LLMProviderDialect,
@@ -120,7 +121,7 @@ function ProviderFormBody({
   const [dialect, setDialect] = useState<LLMProviderDialect>(initialDialect)
   const [selectedMode, setApiMode] = useState<LLMProviderApiMode | undefined>()
   const preset = presetFor(dialect)
-  const apiMode = selectedMode ?? (editing?.dialect === dialect ? editing.api_mode : preset.default_api_mode)
+  const { display: apiMode, update: changedMode } = providerFormMode(preset, editing, selectedMode)
   const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? initialPreset.default_base_url ?? '')
   const [apiKey, setApiKey] = useState('')
   const [showKey, setShowKey] = useState(false)
@@ -234,7 +235,6 @@ function ProviderFormBody({
 
     setSubmitting(true)
     try {
-      const changedMode = selectedMode ?? (editing && editing.dialect !== dialect ? preset.default_api_mode : undefined)
       let saved: LLMProviderView
       if (editing) {
         const patch: {
