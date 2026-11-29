@@ -1,0 +1,14 @@
+frontend/src/components/agent/SettingsDialogBody.tsx
+  h_f276322eb5eb9f 259-265,282,306
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a05fdfc3fe3fa90c0e8015bd4589bbe8479ba029",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
