@@ -1,0 +1,47 @@
+backend/skills/scientific-computing/SKILL.md
+  s_dd181b0a6308d8::t_6920bb71fb8f27 6-10
+backend/src/fleet_rlm/db.py
+  s_dd181b0a6308d8::t_9a7e0289746434 790-809
+backend/src/fleet_rlm/dispatch.py
+  s_dd181b0a6308d8::t_df5376a7384b8e 1-114
+backend/src/fleet_rlm/dispatch_solver.py
+  s_dd181b0a6308d8::t_48aecb3dc6987a 1-149
+backend/src/fleet_rlm/http/workspace.py
+  s_dd181b0a6308d8::t_5404a75f49e877 24,327-329,338
+backend/src/fleet_rlm/interpreter.py
+  s_dd181b0a6308d8::t_153586346eef08 20-27,65,591-592,815-816,827-828,914-919,921,1216-1217,1223-1231,1247-1248,1258-1259,1261-1268
+backend/src/fleet_rlm/model_budget.py
+  s_dd181b0a6308d8::t_1d3213508c51a8 1-116
+backend/src/fleet_rlm/model_usage.py
+  s_dd181b0a6308d8::t_7e2d462d00a34c 1-70
+backend/src/fleet_rlm/skills.py
+  s_dd181b0a6308d8::t_45c00537bb64d1 121-125,142-143
+backend/src/fleet_rlm/ui_stream.py
+  s_dd181b0a6308d8::t_a9b8e02625c3c1 3,10,38-40,149,206-215,260-263,266-305
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_dd181b0a6308d8::t_471d37bdeb07fe 187,368
+frontend/src/components/agent/TurnActivity.tsx
+  s_dd181b0a6308d8::t_d03c1b15272784 1,7-9,11,38-90
+frontend/src/lib/api.ts
+  s_dd181b0a6308d8::t_a26beab19ce3de 1,464-465
+frontend/src/lib/messages.ts
+  s_dd181b0a6308d8::t_d5124336160761 37-82,89
+frontend/src/lib/run-activity.ts
+  s_dd181b0a6308d8::t_fe526c01af91b0 1-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "437c464c688a69765a74d948fb5ba7c30c14e0e0",
+  "prompts": {},
+  "sessions": {
+    "s_dd181b0a6308d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2213d-09f2-7940-8f24-193937bbd5d1",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
