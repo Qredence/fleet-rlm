@@ -1,0 +1,14 @@
+backend/src/fleet_rlm/http/chat.py
+  h_f276322eb5eb9f 6,898-976,1286-1303,1305,1311,1321,1331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b26f7021db30c47d4faee1a2d86944c8200b6fea",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
