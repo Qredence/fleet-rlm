@@ -28,6 +28,7 @@ from fleet_rlm.config import Settings
 from fleet_rlm.http import optimizations as optimization_routes
 from fleet_rlm.http import settings as settings_routes
 from fleet_rlm.http.dependencies import Runtime
+from fleet_rlm.optimize import load_rlm_dataset
 from fleet_rlm.skills import SkillRegistry
 from fleet_rlm.storage import ObjectStorage, StorageError
 
@@ -669,6 +670,87 @@ def test_alembic_0008_migration_structure() -> None:
     spec.loader.exec_module(m)
     assert m.revision == "0008_optimization_jobs"
     assert m.down_revision == "0007_turn_lessons"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"input_files": {"note.txt": {"encoding": "base64", "data": "bad!"}}}, "invalid Base64"),
+        ({"input_files": {"note.txt": 123}}, "unsupported input_files value"),
+        ({"input_files": {"note.txt": "\ud800"}}, "invalid UTF-8 text"),
+        ({"max_expected_actions": True}, "positive integer"),
+        ({"split": "test"}, "invalid split"),
+        ({"lineage": " "}, "nonempty string"),
+    ],
+)
+async def test_rlm_dataset_upload_and_cli_reject_the_same_row(
+    opt_app, tmp_path: Path, override: dict, message: str
+) -> None:
+    payload = (
+        "\n"
+        + "\n".join(json.dumps({"task": "Read", "answer": "Done", **override}) for _ in range(3))
+    ).encode()
+    path = tmp_path / "invalid.jsonl"
+    path.write_bytes(payload)
+
+    result = await opt_app.client.post(
+        "/api/optimizations/datasets",
+        headers=_AUTH,
+        data={"target": "rlm"},
+        files={"file": (path.name, payload, "application/x-ndjson")},
+    )
+
+    assert result.status_code == 422
+    assert result.json()["detail"].startswith("Line 2:")
+    assert message in result.json()["detail"]
+    assert opt_app.storage.put_calls == 0
+    assert not opt_app.store.datasets
+    with pytest.raises(opt_datasets.DatasetValidationError, match=rf":2:.*{message}"):
+        load_rlm_dataset(path)
+
+
+@pytest.mark.asyncio
+async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
+    opt_app, tmp_path: Path
+) -> None:
+    payload = (
+        "\n"
+        + "\n".join(
+            json.dumps(
+                {
+                    "task": "Read",
+                    "answer": "Done",
+                    "split": f" {split} ",
+                    "lineage": f" family-{split} ",
+                    "input_files": {
+                        "note.txt": "héllo",
+                        "binary.bin": {"encoding": "base64", "data": "AP8="},
+                    },
+                }
+            )
+            for split in ("train", "val", "holdout")
+        )
+    ).encode()
+    path = tmp_path / "valid.jsonl"
+    path.write_bytes(payload)
+    result = await opt_app.client.post(
+        "/api/optimizations/datasets",
+        headers=_AUTH,
+        data={"target": "rlm"},
+        files={"file": (path.name, payload, "application/x-ndjson")},
+    )
+    assert result.status_code == 201, result.text
+    assert opt_app.storage.put_calls == 1
+    examples = load_rlm_dataset(path)
+    assert [(ex.case_id, ex.split, ex.lineage) for ex in examples] == [
+        (f"row-{index}", split, f"family-{split}")
+        for index, split in enumerate(("train", "val", "holdout"), 1)
+    ]
+    assert all(
+        ex.input_files == {"note.txt": "héllo".encode(), "binary.bin": bytes((0, 255))}
+        for ex in examples
+    )
 
 
 @pytest.mark.asyncio
