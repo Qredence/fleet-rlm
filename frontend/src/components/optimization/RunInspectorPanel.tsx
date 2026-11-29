@@ -222,7 +222,7 @@ export function RunInspectorPanel({
         title: 'Passed all promotion gates',
         subtitle: isFlexEvaluationOnly
           ? 'Passed holdout gates (dspy.Flex evaluation-only run).'
-          : 'Candidate improved holdout score without regressions and is ready to promote.',
+          : 'Quality checks passed for this run.',
       }
     }
     return {
