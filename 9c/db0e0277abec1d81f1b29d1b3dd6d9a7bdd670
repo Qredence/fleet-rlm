@@ -1,0 +1,14 @@
+frontend/src/components/ui/banner.tsx
+  h_f276322eb5eb9f 119,194,212,216,247,250,269,271,279,287,301,304,391-392,401,407
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9cdb0e0277abec1d81f1b29d1b3dd6d9a7bdd670",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
