@@ -1709,8 +1709,8 @@ async def test_optimization_ownership_checks_around_artifact_publication(
 
     async def update_progress(sessionmaker, job_id, **progress):
         job = mem_store.jobs[job_id]
-        if (reap_at == "provision" and progress["stage"] == "provisioning_branch") or (
-            reap_at == "spawn" and progress["stage"] is None and job.stage == "starting"
+        if (reap_at == "provision" and progress.get("stage") == "provisioning_branch") or (
+            reap_at == "spawn" and progress.get("stage") is None and job.stage == "starting"
         ):
             await reap(job)
         return await mem_store.update_progress(sessionmaker, job_id, **progress)
