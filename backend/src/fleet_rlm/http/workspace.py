@@ -21,6 +21,7 @@ from starlette.types import Receive, Scope, Send
 
 from .. import agent, chatgpt_plan
 from .. import db as store
+from ..activity_evidence import public_transcript
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
@@ -323,7 +324,9 @@ async def session_messages(
 ) -> list[dict]:
     await store.get_session_or_raise(runtime.sessionmaker, session_id)
     if limit is None and before is None:
-        return await store.get_session_ui_messages(runtime.sessionmaker, session_id)
+        return public_transcript(
+            await store.get_session_ui_messages(runtime.sessionmaker, session_id)
+        )
     page_size = limit if limit is not None else 25
     messages, next_before = await store.get_session_ui_message_page(
         runtime.sessionmaker, session_id, limit=page_size, before=before
@@ -332,7 +335,7 @@ async def session_messages(
         path = request.url_for("session_messages", session_id=session_id).path
         params = urlencode({"limit": page_size, "before": str(next_before)})
         response.headers["Link"] = f'<{path}?{params}>; rel="prev"'
-    return messages
+    return public_transcript(messages)
 
 
 def _safe_component(name: str) -> bool:

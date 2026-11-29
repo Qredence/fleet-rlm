@@ -791,6 +791,26 @@ async def get_turn_for_refinement(
         return (row[0], row[1]) if row is not None else None
 
 
+async def get_turn_trace_context(
+    db: SessionFactory, session_id: UUID, run_id: UUID
+) -> tuple[str, list[JsonObject]] | None:
+    async with db() as connection:
+        row = (
+            await connection.execute(
+                select(Run.prompt, Run.ui_parts)
+                .join(Session, Session.id == Run.session_id)
+                .where(
+                    Run.id == run_id,
+                    Run.session_id == session_id,
+                    Run.parent_run_id.is_(None),
+                    Run.status != "running",
+                    Session.deleting.is_(False),
+                )
+            )
+        ).one_or_none()
+        return (row[0], row[1]) if row is not None else None
+
+
 async def save_turn_lesson(
     db: SessionFactory,
     session_id: UUID,

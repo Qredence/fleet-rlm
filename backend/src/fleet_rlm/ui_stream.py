@@ -1,11 +1,13 @@
 """Map an invocation's domain events to AI SDK v1 chunks and message snapshots."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from . import agent
+from .activity import Row, RunActivity
 
 
 class UiPartAccumulator:
@@ -33,7 +35,9 @@ class UiPartAccumulator:
 
     def data(
         self,
-        name: Literal["skills", "file-tree", "web-call", "turn-details", "python-submission"],
+        name: Literal[
+            "skills", "file-tree", "web-call", "turn-details", "python-submission", "run-activity"
+        ],
         value: dict,
         *,
         key: str | None = None,
@@ -142,6 +146,7 @@ class UiStream:
         self._children: dict[str, _ChildStream] = {}
         self._emit = emit
         self._web_calls: dict[str, dict] = {}
+        self._started = False
 
     def _parts(self, run_id: str) -> UiPartAccumulator:
         if run_id == self._root.message_id:
@@ -198,6 +203,16 @@ class UiStream:
     def turn_details(self, details: dict) -> dict:
         return self._root.data("turn-details", details)
 
+    def start(self) -> dict:
+        self._started = True
+        return self._root.start()
+
+    def activity(self, row: dict) -> dict:
+        return self._root.data("run-activity", row, key=f"activity:{row['id']}")
+
+    async def publish_activity(self, row: dict) -> None:
+        await self._emit(self.activity(row))
+
     @staticmethod
     def _python_result(
         parts: UiPartAccumulator,
@@ -242,5 +257,49 @@ class UiStream:
         if isinstance(event, agent.WebCallEvent):
             await self.web_call(event)
             return
+        if isinstance(event, agent.RunStartedEvent) and run_id == self._root.message_id:
+            if not self._started:
+                await self._emit(self.start())
+            return
         for frame in self._frames(self._parts(run_id), event):
             await self._forward(run_id, frame)
+
+
+class ActivityStream:
+    """Send live rows and collect unsent updates for the terminal transcript."""
+
+    def __init__(self, activity: RunActivity, stream: UiStream):
+        self.activity = activity
+        self._stream = stream
+        self._sent: dict[str, Row] = {}
+        self._writer = asyncio.create_task(self._deliver())
+
+    async def _deliver(self) -> None:
+        while True:
+            await self.activity.ready.wait()
+            for row in self.activity.take():
+                await self._stream.publish_activity(dict(row))
+                self._sent[row["id"]] = row
+
+    async def stop(self) -> None:
+        self._writer.cancel()
+        await asyncio.gather(self._writer, return_exceptions=True)
+
+    def close(self, *, timed_out: bool = False, failed: bool = False) -> list[dict]:
+        if failed and all(row["kind"] != "memory" for row in self.activity.rows()):
+            self.activity.finish(self.activity.start("memory"), "skipped")
+        return [
+            self._stream.activity(dict(row))
+            for row in self.activity.close(timed_out=timed_out)
+            if self._sent.get(row["id"]) != row
+        ]
+
+    def rejected_publication(self, parts: list[dict]) -> list[dict]:
+        for index, part in enumerate(parts):
+            if part["type"] == "data-run-activity" and part["data"]["kind"] == "publish":
+                row = {**part["data"], "status": "failed", "error": "operation_failed"}
+                row.pop("artifacts", None)
+                row.pop("evidence", None)
+                parts[index] = self._stream.activity(row)
+                return [parts[index]]
+        return []
