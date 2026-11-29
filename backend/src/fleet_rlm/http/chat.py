@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from contextvars import Context
 from dataclasses import asdict, dataclass
@@ -895,6 +895,85 @@ async def _stage_turn_artifacts(
     return artifacts
 
 
+@dataclass
+class _TurnCommit:
+    owns_outcome: bool
+    committed: bool
+    frames: list[dict]
+    error: Exception | None
+
+
+async def _commit_publication(
+    sessionmaker: store.SessionFactory,
+    turn: Turn,
+    status: store.TerminalStatus,
+    stream: ui_stream.UiStream,
+    *,
+    result: dspy.Prediction | None,
+    artifacts: list[store.StagedFile],
+    error_text: str | None,
+    sandbox: AsyncSandbox | None,
+    activity_stream: ui_stream.ActivityStream,
+    details: Callable[[str], dict],
+    failure_parts: list[dict] | None,
+    interruption_frames: list[dict],
+    terminal_frames: list[dict],
+) -> _TurnCommit:
+    persistence_error = None
+    with workspace_span("fleet.turn.finalize") as finalization:
+        fence_committed = False
+        try:
+            committed = await _persist_turn_outcome(
+                sessionmaker,
+                turn,
+                status,
+                stream,
+                result=result,
+                artifacts=artifacts,
+                error=error_text,
+            )
+            fence_committed = committed
+        except Exception as error:
+            persistence_error = error
+            _LOG.warning("Could not finalize turn %s (%s)", turn.run_id, type(error).__name__)
+            if not turn.finalized:
+                failed_details = stream.turn_details(
+                    details("cancelled" if status == "cancelled" else "failed")
+                )
+                # Keep the failed transcript free of an answer that did not commit.
+                if failure_parts is not None:
+                    interruption_frames.extend(activity_stream.rejected_publication(failure_parts))
+                    failure_parts.append(failed_details)
+                terminal_frames[:] = [*interruption_frames, failed_details]
+                try:
+                    fence_committed = await _persist_failed_finalization(
+                        sessionmaker,
+                        turn,
+                        status,
+                        sandbox,
+                        error,
+                        failed_details,
+                        failure_parts or stream.snapshot(str(turn.run_id)),
+                        stream.pending_child_snapshots(),
+                    )
+                except Exception as retry_error:
+                    _LOG.warning(
+                        "Could not confirm turn %s after finalization retry (%s)",
+                        turn.run_id,
+                        type(retry_error).__name__,
+                    )
+            status = "failed"
+            committed = False
+        if finalization is not None and not committed:
+            record(finalization.set_status, "ERROR")
+
+    if not fence_committed:
+        terminal_frames = [ui_stream.error_frame("Could not confirm the turn outcome.")]
+    elif status != "completed":
+        terminal_frames.append(ui_stream.error_frame(error_text or "Could not persist turn"))
+    return _TurnCommit(fence_committed, committed, terminal_frames, persistence_error)
+
+
 async def _execute_turn(
     request: Request,
     runtime: Runtime,
@@ -916,7 +995,6 @@ async def _execute_turn(
     hydrated = False
     buffering_terminal = False
     failure_parts = None
-    committed = False
     timed_out = False
     stage = "prepare"
     error_type: str | None = None
@@ -1205,62 +1283,32 @@ async def _execute_turn(
                 *interruption_frames,
                 stream.turn_details(details("timeout" if timed_out else status)),
             ]
-        with workspace_span("fleet.turn.finalize") as finalization:
-            fence_committed = False
-            try:
-                committed = await _persist_turn_outcome(
-                    sessionmaker,
-                    turn,
-                    status,
-                    stream,
-                    result=result,
-                    artifacts=artifacts,
-                    error=error_text,
-                )
-                fence_committed = committed
-            except Exception as error:
-                stage, error_type = _finalization_error(status, stage, error_type, error)
-                _LOG.warning("Could not finalize turn %s (%s)", turn.run_id, type(error).__name__)
-                if not turn.finalized:
-                    failed_details = stream.turn_details(
-                        details("cancelled" if status == "cancelled" else "failed")
-                    )
-                    # Keep the failed transcript free of an answer that did not commit.
-                    if failure_parts is not None:
-                        interruption_frames.extend(
-                            activity_stream.rejected_publication(failure_parts)
-                        )
-                        failure_parts.append(failed_details)
-                    terminal_frames[:] = [*interruption_frames, failed_details]
-                    try:
-                        fence_committed = await _persist_failed_finalization(
-                            sessionmaker,
-                            turn,
-                            status,
-                            sandbox,
-                            error,
-                            failed_details,
-                            failure_parts or stream.snapshot(root_id),
-                            stream.pending_child_snapshots(),
-                        )
-                    except Exception as retry_error:
-                        _LOG.warning(
-                            "Could not confirm turn %s after finalization retry (%s)",
-                            turn.run_id,
-                            type(retry_error).__name__,
-                        )
-                status = "failed"
-                committed = False
-            if finalization is not None and not committed:
-                record(finalization.set_status, "ERROR")
+        publication = await _commit_publication(
+            sessionmaker,
+            turn,
+            status,
+            stream,
+            result=result,
+            artifacts=artifacts,
+            error_text=error_text,
+            sandbox=sandbox,
+            activity_stream=activity_stream,
+            details=details,
+            failure_parts=failure_parts,
+            interruption_frames=interruption_frames,
+            terminal_frames=terminal_frames,
+        )
+        if publication.error is not None:
+            stage, error_type = _finalization_error(status, stage, error_type, publication.error)
+            status = "failed"
         with workspace_span("fleet.workspace.cleanup"):
-            if fence_committed and turn.sandbox_for_cleanup is not None:
+            if publication.owns_outcome and turn.sandbox_for_cleanup is not None:
                 await _retire_workspace(runtime, turn.sandbox_for_cleanup)
             await _try_object_cleanup(runtime, turn.session_id)
         _record_turn_outcome(
             trace,
             status,
-            committed,
+            publication.committed,
             timed_out,
             stage,
             error_type,
@@ -1270,9 +1318,7 @@ async def _execute_turn(
         _record_budget(trace, budget)
 
     turn.permit.release()
-    if not fence_committed:
-        return [ui_stream.error_frame("Could not confirm the turn outcome.")]
-    if status == "completed" and result is not None:
+    if publication.committed and status == "completed" and result is not None:
         background.add_task(
             _consolidate,
             runtime,
@@ -1282,8 +1328,7 @@ async def _execute_turn(
             _active_trace_id(),
             budget,
         )
-        return terminal_frames
-    return [*terminal_frames, ui_stream.error_frame(error_text or "Could not persist turn")]
+    return publication.frames
 
 
 @router.post(
