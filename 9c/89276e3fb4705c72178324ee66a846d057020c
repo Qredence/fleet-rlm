@@ -1,0 +1,16 @@
+frontend/src/components/optimization/optimization-report.ts
+  h_f276322eb5eb9f 182
+frontend/src/pages/OptimizationPage.test.tsx
+  h_f276322eb5eb9f 871-885
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c89276e3fb4705c72178324ee66a846d057020c",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
