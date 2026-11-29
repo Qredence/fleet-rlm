@@ -1,0 +1,22 @@
+backend/pyproject.toml
+  h_f276322eb5eb9f 93-96
+scripts/check_hygiene.py
+  h_f276322eb5eb9f 131-133
+scripts/dspy_baseline.py
+  h_f276322eb5eb9f 374-375
+scripts/fleet_workflow_baseline.py
+  h_f276322eb5eb9f 326-327,364-367,457-458,486-487,489-492,543-552,808-811
+scripts/gepa_pilot.py
+  h_f276322eb5eb9f 64-65,118-119,131-132,301-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4c1b95c381fb4b651092e27b518af33abf59f77e",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
