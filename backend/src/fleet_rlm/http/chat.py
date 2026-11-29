@@ -27,7 +27,7 @@ from .. import db as store
 from ..activity import RunActivity
 from ..activity_evidence import evidence_secrets, historical_evidence
 from ..config import Settings
-from ..dispatch import DispatchRequest, parse_dispatch_request
+from ..dispatch import DispatchRequest, action_options, parse_dispatch_request
 from ..interpreter import (
     WORKSPACE,
     AsyncSandbox,
@@ -1134,6 +1134,7 @@ async def _execute_turn(
                 telemetry=telemetry,
                 activity=activity,
                 tool_skills=tool_skills,
+                **action_options(dispatch),
             )
             billing_model = None
             stage = "workspace.publish"

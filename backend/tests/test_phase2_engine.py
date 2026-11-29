@@ -55,7 +55,7 @@ from fleet_rlm.agent import (
     strip_dynamic_tool_docs,
 )
 from fleet_rlm.config import Settings
-from fleet_rlm.dispatch import DISPATCH_ACTION, parse_dispatch_request
+from fleet_rlm.dispatch import DISPATCH_ACTION, action_options, parse_dispatch_request
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
     DaytonaConnectionError,
@@ -3242,6 +3242,7 @@ async def test_bounded_dispatch_uses_native_rlm(
             dispatch=dispatch,
         ),
         run_id="bounded-dispatch",
+        **action_options(dispatch),
         emit=emit,
         telemetry=telemetry,
         activity=activity,
