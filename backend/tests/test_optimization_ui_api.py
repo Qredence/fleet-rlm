@@ -1094,6 +1094,12 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     # List returns encryption_configured & allow_private_endpoints
     listed = (await client.get("/api/optimizations/providers", headers=_AUTH)).json()
+    dialects = {item["dialect"]: item for item in listed["dialects"]}
+    assert dialects.keys() == llm_registry.PROVIDER_DIALECTS.keys()
+    assert all(
+        dialects[name]["default_api_mode"] == "auto" for name in ("openrouter", "groq", "deepseek")
+    )
+    assert not dialects["ollama"]["requires_api_key"]
     assert listed["encryption_configured"] is True
     assert listed["allow_private_endpoints"] is False
     assert len(listed["providers"]) == 2
