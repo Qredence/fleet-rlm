@@ -1,0 +1,20 @@
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 31,991
+backend/src/fleet_rlm/llm_registry.py
+  h_f276322eb5eb9f 849-860
+backend/src/fleet_rlm/skills.py
+  h_f276322eb5eb9f 18,447
+backend/tests/test_llm_registry.py
+  h_f276322eb5eb9f 9,30,438-448
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b9295832aa1e9fc6bdcf868e85a0fe32f47ee2be",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
