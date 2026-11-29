@@ -946,7 +946,6 @@ async def create_optimization_job(
             spec=spec,
             branch_mode=branch_mode,
             effective=effective,
-            dataset_source=dataset_source,
             builtin_dataset_path=builtin_path,
             custom_dataset=custom_dataset,
             custom_database_url=custom_db_url,

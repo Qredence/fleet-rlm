@@ -1303,11 +1303,10 @@ def _unsuccessful_exit(
     return "failed", message[:500]
 
 
-def _remove_secret_files(*paths: Path | None) -> None:
+def _remove_secret_files(*paths: Path) -> None:
     for path in paths:
-        if path is not None:
-            with suppress(OSError):
-                path.unlink(missing_ok=True)
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 async def _stop_monitor_task(task: asyncio.Task[None]) -> None:
@@ -1344,7 +1343,6 @@ async def supervise_optimization_job(
     spec: JobRunSpec,
     branch_mode: OptimizationBranchMode,
     effective: Settings,
-    dataset_source: store.OptimizationDatasetSource,
     builtin_dataset_path: Path | None,
     custom_dataset: store.OptimizationDataset | None,
     custom_database_url: str | None,
@@ -1366,18 +1364,19 @@ async def supervise_optimization_job(
     }
     stop = _ProcessStop()
     proc: Any = None
-    db_url_file: Path | None = None
-    credentials_file: Path | None = None
 
     async def stop_before_work(progress: dict[str, Any] | None = None) -> bool:
-        job = await store.update_optimization_job_progress(
-            runtime.sessionmaker,
-            job_id,
-            status="running" if progress else None,
-            stage=progress["stage"] if progress else None,
-            progress_json=progress,
-            started_at=datetime.now(UTC) if progress else None,
-        )
+        if progress is None:
+            job = await store.update_optimization_job_progress(runtime.sessionmaker, job_id)
+        else:
+            job = await store.update_optimization_job_progress(
+                runtime.sessionmaker,
+                job_id,
+                status="running",
+                stage=progress["stage"],
+                progress_json=progress,
+                started_at=datetime.now(UTC),
+            )
         if job is None:
             return True
         if not (cancel_event.is_set() or job.cancel_requested):
@@ -1425,18 +1424,15 @@ async def supervise_optimization_job(
 
         with TemporaryDirectory(prefix=f"fleet-opt-job-{job_id.hex[:8]}-") as temporary:
             work_dir = Path(temporary)
-            if os.name == "posix":
-                with suppress(OSError):
-                    os.chmod(work_dir, 0o700)
             progress_path = work_dir / "progress.jsonl"
             report_path = work_dir / "report.json"
             artifact_path = work_dir / f"{spec.target}.json"
             log_dir = work_dir / "logs"
 
             dataset_arg: Path | None = None
-            if dataset_source == "builtin" and builtin_dataset_path is not None:
+            if builtin_dataset_path is not None:
                 dataset_arg = builtin_dataset_path.resolve()
-            elif dataset_source == "custom" and custom_dataset is not None:
+            elif custom_dataset is not None:
                 raw_ds, _cached = await materialize_dataset_bytes(runtime, custom_dataset)
                 dataset_arg = work_dir / "dataset.jsonl"
                 await asyncio.to_thread(dataset_arg.write_bytes, raw_ds)
@@ -1463,8 +1459,8 @@ async def supervise_optimization_job(
                 "--seed",
                 str(spec.seed),
             ]
+            credentials_file = work_dir / "credentials.json"
             if spec.role_credentials:
-                credentials_file = work_dir / "credentials.json"
                 creds_payload = {
                     role: cred.to_credentials_payload()
                     for role, cred in spec.role_credentials.items()
@@ -1571,8 +1567,6 @@ async def supervise_optimization_job(
                 )
                 await _stop_monitor_task(drain_task)
                 _remove_secret_files(db_url_file, credentials_file)
-                db_url_file = None
-                credentials_file = None
 
             if stop.ownership_lost:
                 return
@@ -1694,7 +1688,6 @@ async def supervise_optimization_job(
                 error=scrubbed_error,
             )
     finally:
-        _remove_secret_files(db_url_file, credentials_file)
         runtime.optimization_procs.pop(job_id, None)
         runtime.optimization_tasks.pop(job_id, None)
         runtime.optimization_cancel_events.pop(job_id, None)
