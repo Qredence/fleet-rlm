@@ -21,6 +21,7 @@ from uuid import UUID
 
 import dspy
 import httpx
+from pydantic import SecretStr
 from sqlalchemy import or_, select, tuple_
 
 from . import agent, interpreter, llm_registry, opt_datasets
@@ -164,7 +165,7 @@ class ResolvedRoleCredential:
 
 @dataclass(frozen=True)
 class JobRunSpec:
-    """Normalized launch parameters passed from api.py to the subprocess supervisor."""
+    """Normalized launch parameters shared by job admission and the subprocess supervisor."""
 
     target: OptimizationTarget
     program_kind: Literal["rlm", "flex"] = "rlm"
@@ -1036,6 +1037,239 @@ async def delete_ephemeral_neon_branch(settings: Settings, branch_id: str) -> No
             branch_id,
             type(error).__name__,
         )
+
+
+# ---------------------------------------------------------------------------
+# Job admission
+# ---------------------------------------------------------------------------
+
+
+class JobAdmissionError(ValueError):
+    """A job could not be admitted with the requested dataset or database."""
+
+    def __init__(self, message: str, *, not_found: bool = False) -> None:
+        super().__init__(message)
+        self.not_found = not_found
+
+
+@dataclass(frozen=True)
+class _JobDataset:
+    source: store.OptimizationDatasetSource
+    name: str
+    path: Path | None = None
+    record: store.OptimizationDataset | None = None
+
+
+def _select_builtin_job_dataset(
+    target: OptimizationTarget, path: Path, *, explicit: bool
+) -> _JobDataset:
+    if path.is_file():
+        return _JobDataset("builtin", path.name, path=path)
+    if explicit:
+        raise JobAdmissionError("Built-in dataset file not found", not_found=True)
+    if target != "rlm":
+        raise JobAdmissionError(f"Default dataset {path.name} is missing")
+    return _JobDataset("db", "Past Completed Neon Runs")
+
+
+async def _resolve_job_dataset(
+    runtime: OptimizationRuntimeLike, target: OptimizationTarget, requested: str | None
+) -> _JobDataset:
+    if requested == "db":
+        if target != "rlm":
+            raise JobAdmissionError(f"Target '{target}' requires a labeled JSONL dataset")
+        return _JobDataset("db", "Past Completed Neon Runs")
+
+    builtin_id = opt_datasets.BUILTIN_DATASETS[target][0] if requested is None else requested
+    if (builtin := builtin_dataset_path(runtime.settings, builtin_id)) is not None:
+        ds_target, path = builtin
+        if ds_target != target:
+            raise JobAdmissionError(f"Dataset '{requested}' is for target '{ds_target}'")
+        return _select_builtin_job_dataset(target, path, explicit=requested is not None)
+
+    assert requested is not None  # every target has a built-in identifier
+    try:
+        dataset_id = UUID(requested)
+    except ValueError as error:
+        raise JobAdmissionError("Dataset not found", not_found=True) from error
+    dataset = await store.get_optimization_dataset(runtime.sessionmaker, dataset_id)
+    if dataset is None:
+        raise JobAdmissionError("Dataset not found", not_found=True)
+    if dataset.target != target:
+        raise JobAdmissionError(f"Dataset '{dataset.name}' is for target '{dataset.target}'")
+    return _JobDataset("custom", dataset.name, record=dataset)
+
+
+def _default_branch_mode(
+    custom_url: str, *, auto_ready: bool, configured_url: str
+) -> OptimizationBranchMode:
+    if custom_url:
+        return "custom_branch"
+    if auto_ready:
+        return "auto_neon"
+    if configured_url:
+        return "configured_branch"
+    raise JobAdmissionError(
+        "Configure FLEET_OPTIMIZATION_DATABASE_URL, Neon auto-branching, "
+        "or supply a custom branch URL."
+    )
+
+
+async def _resolve_job_branch(
+    settings: Settings,
+    mode: OptimizationBranchMode | None,
+    custom_url: str,
+    dataset_source: store.OptimizationDatasetSource,
+    *,
+    allow_direct_opt_in: bool,
+) -> tuple[OptimizationBranchMode, str]:
+    auto_ready = bool(
+        settings.neon_api_key
+        and settings.neon_api_key.get_secret_value()
+        and settings.neon_project_id
+    )
+    configured = settings.optimization_database_url
+    configured_url = configured.get_secret_value() if configured is not None else ""
+    mode = mode or _default_branch_mode(
+        custom_url, auto_ready=auto_ready, configured_url=configured_url
+    )
+    if mode == "auto_neon":
+        if not auto_ready:
+            raise JobAdmissionError(
+                "Auto ephemeral Neon branch requires FLEET_NEON_API_KEY and FLEET_NEON_PROJECT_ID"
+            )
+        return mode, settings.database_direct_url
+
+    if mode == "direct_readonly":
+        if not allow_direct_opt_in:
+            raise JobAdmissionError(
+                "Explicit allow_direct_opt_in=true confirmation is required for direct DB mode"
+            )
+        if dataset_source == "db":
+            raise JobAdmissionError(
+                "Direct DB mode is only allowed for read-only JSONL dataset evaluations"
+            )
+        return mode, settings.database_direct_url
+
+    if mode == "configured_branch":
+        if not configured_url:
+            raise JobAdmissionError("FLEET_OPTIMIZATION_DATABASE_URL is not configured")
+        url = configured_url
+        primary_message = (
+            "FLEET_OPTIMIZATION_DATABASE_URL points to the primary serving database; "
+            "use an isolated branch"
+        )
+    else:
+        if not custom_url:
+            raise JobAdmissionError("Supply custom_database_url when branch_mode is custom_branch")
+        url = await asyncio.to_thread(
+            llm_registry.validate_database_url,
+            custom_url,
+            allow_private=settings.allow_private_llm_endpoints,
+        )
+        primary_message = (
+            "Custom database URL matches the primary serving database; "
+            "pass an isolated Neon branch URL"
+        )
+
+    if opt_datasets.same_db_endpoint(url, settings):
+        raise JobAdmissionError(primary_message)
+    return mode, url
+
+
+def _job_config_snapshot(
+    spec: JobRunSpec, effective: Settings, mode: OptimizationBranchMode
+) -> dict[str, Any]:
+    is_rlm = spec.target == "rlm"
+    models = {role: credential.model for role, credential in spec.role_credentials.items()}
+    snapshot: dict[str, Any] = {
+        "program_kind": spec.program_kind if is_rlm else None,
+        "branch_mode": mode,
+        "train_ratio": spec.train_ratio,
+        "val_ratio": spec.val_ratio,
+        "seed": spec.seed,
+        "auto": spec.auto,
+        "max_metric_calls": spec.max_metric_calls if is_rlm and spec.auto is None else None,
+        "holdout_repeats": spec.holdout_repeats if is_rlm else None,
+        "disable_cache": spec.disable_cache if is_rlm else None,
+        "local_interpreter": spec.local_interpreter if is_rlm else None,
+        "force": spec.force,
+        "llm_model": models.get("root_lm", effective.llm_model),
+        "sub_llm_model": models.get("sub_lm", effective.sub_llm_model),
+        "decision_model": models.get("decision_lm", effective.decision_model),
+    }
+    if spec.role_credentials:
+        snapshot["models"] = {
+            role: credential.to_provenance() for role, credential in spec.role_credentials.items()
+        }
+    return snapshot
+
+
+async def admit_optimization_job(
+    runtime: OptimizationRuntimeLike,
+    spec: JobRunSpec,
+    *,
+    effective: Settings,
+    dataset_id: str | None,
+    branch_mode: OptimizationBranchMode | None,
+    custom_database_url: SecretStr | None,
+    allow_direct_opt_in: bool,
+) -> store.OptimizationJob:
+    """Admit one durable job before registering its local supervisor."""
+    dataset = await _resolve_job_dataset(runtime, spec.target, dataset_id)
+    custom_url = custom_database_url.get_secret_value().strip() if custom_database_url else ""
+    try:
+        mode, url = await _resolve_job_branch(
+            runtime.settings,
+            branch_mode,
+            custom_url,
+            dataset.source,
+            allow_direct_opt_in=allow_direct_opt_in,
+        )
+    except llm_registry.EndpointValidationError as error:
+        raise JobAdmissionError(str(error)) from error
+    snapshot = _job_config_snapshot(spec, effective, mode)
+
+    async def create_row() -> store.OptimizationJob:
+        return await store.create_optimization_job(
+            runtime.sessionmaker,
+            target=spec.target,
+            program_kind=spec.program_kind if spec.target == "rlm" else None,
+            dataset_source=dataset.source,
+            dataset_name=dataset.name,
+            dataset_id=dataset.record.id if dataset.record is not None else None,
+            decision_provider_id=spec.decision_provider_id,
+            config_json=snapshot,
+            mlflow_experiment=optimization_experiment(runtime.settings),
+        )
+
+    try:
+        try:
+            job = await create_row()
+        except store.OptimizationConflictError:
+            reaped = await store.reap_stale_optimization_jobs(
+                runtime.sessionmaker, runtime.settings.optimization_heartbeat_stale_seconds
+            )
+            if reaped <= 0:
+                raise
+            job = await create_row()
+    except LookupError as error:
+        raise JobAdmissionError(str(error), not_found=True) from error
+
+    runtime.optimization_cancel_events[job.id] = asyncio.Event()
+    runtime.optimization_tasks[job.id] = asyncio.create_task(
+        supervise_optimization_job(
+            runtime,
+            job.id,
+            spec=spec,
+            branch_mode=mode,
+            effective=effective,
+            builtin_dataset_path=dataset.path,
+            custom_dataset=dataset.record,
+            db_url=url,
+        )
+    )
+    return job
 
 
 # ---------------------------------------------------------------------------

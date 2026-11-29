@@ -5,7 +5,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import datetime
-from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -735,191 +734,6 @@ async def create_optimization_job(
         runtime, effective, payload
     )
 
-    dataset_source: store.OptimizationDatasetSource
-    dataset_name: str | None = None
-    dataset_uuid: UUID | None = None
-    builtin_path: Path | None = None
-    custom_dataset: store.OptimizationDataset | None = None
-
-    requested_ds = payload.dataset_id
-    if requested_ds is None:
-        if payload.target in {"skills", "memory"}:
-            builtin_id = opt_datasets.BUILTIN_DATASETS[payload.target][0]
-            builtin = opt_runner.builtin_dataset_path(runtime.settings, builtin_id)
-            assert builtin is not None
-            _, builtin_path = builtin
-            if not builtin_path.is_file():
-                raise HTTPException(422, f"Default dataset {builtin_path.name} is missing")
-            dataset_source = "builtin"
-            dataset_name = builtin_path.name
-        else:
-            builtin = opt_runner.builtin_dataset_path(runtime.settings, "builtin:rlm")
-            if builtin is not None and builtin[1].is_file():
-                builtin_path = builtin[1]
-                dataset_source = "builtin"
-                dataset_name = builtin_path.name
-            else:
-                dataset_source = "db"
-                dataset_name = "Past Completed Neon Runs"
-    elif requested_ds == "db":
-        if payload.target != "rlm":
-            raise HTTPException(422, f"Target '{payload.target}' requires a labeled JSONL dataset")
-        dataset_source = "db"
-        dataset_name = "Past Completed Neon Runs"
-    elif (builtin := opt_runner.builtin_dataset_path(runtime.settings, requested_ds)) is not None:
-        ds_target, path = builtin
-        if ds_target != payload.target:
-            raise HTTPException(422, f"Dataset '{requested_ds}' is for target '{ds_target}'")
-        if not path.is_file():
-            raise HTTPException(404, "Built-in dataset file not found")
-        dataset_source = "builtin"
-        dataset_name = path.name
-        builtin_path = path
-    else:
-        try:
-            dataset_uuid = UUID(requested_ds)
-        except ValueError as error:
-            raise HTTPException(404, "Dataset not found") from error
-        custom_dataset = await store.get_optimization_dataset(runtime.sessionmaker, dataset_uuid)
-        if custom_dataset is None:
-            raise HTTPException(404, "Dataset not found")
-        if custom_dataset.target != payload.target:
-            raise HTTPException(
-                422, f"Dataset '{custom_dataset.name}' is for target '{custom_dataset.target}'"
-            )
-        dataset_source = "custom"
-        dataset_name = custom_dataset.name
-
-    auto_neon_ready = bool(
-        runtime.settings.neon_api_key
-        and runtime.settings.neon_api_key.get_secret_value()
-        and runtime.settings.neon_project_id
-    )
-    configured_branch_ready = bool(
-        runtime.settings.optimization_database_url
-        and runtime.settings.optimization_database_url.get_secret_value()
-    )
-
-    raw_custom_db = (
-        payload.custom_database_url.get_secret_value().strip()
-        if payload.custom_database_url is not None
-        else ""
-    )
-    branch_mode = payload.branch_mode
-    if branch_mode is None:
-        if raw_custom_db:
-            branch_mode = "custom_branch"
-        elif auto_neon_ready:
-            branch_mode = "auto_neon"
-        elif configured_branch_ready:
-            branch_mode = "configured_branch"
-        else:
-            raise HTTPException(
-                422,
-                "Configure FLEET_OPTIMIZATION_DATABASE_URL, Neon auto-branching, "
-                "or supply a custom branch URL.",
-            )
-
-    database_url = runtime.settings.database_direct_url
-    if branch_mode == "auto_neon":
-        if not auto_neon_ready:
-            raise HTTPException(
-                422,
-                "Auto ephemeral Neon branch requires FLEET_NEON_API_KEY and FLEET_NEON_PROJECT_ID",
-            )
-    elif branch_mode == "configured_branch":
-        if not configured_branch_ready:
-            raise HTTPException(422, "FLEET_OPTIMIZATION_DATABASE_URL is not configured")
-        database_url = runtime.settings.optimization_database_url.get_secret_value()  # type: ignore[union-attr]
-        if opt_datasets.same_db_endpoint(database_url, runtime.settings):
-            raise HTTPException(
-                422,
-                "FLEET_OPTIMIZATION_DATABASE_URL points to the primary serving database; "
-                "use an isolated branch",
-            )
-    elif branch_mode == "custom_branch":
-        if not raw_custom_db:
-            raise HTTPException(422, "Supply custom_database_url when branch_mode is custom_branch")
-        try:
-            database_url = await asyncio.to_thread(
-                llm_registry.validate_database_url,
-                raw_custom_db,
-                allow_private=runtime.settings.allow_private_llm_endpoints,
-            )
-        except llm_registry.EndpointValidationError as error:
-            raise HTTPException(422, str(error)) from error
-        if opt_datasets.same_db_endpoint(database_url, runtime.settings):
-            raise HTTPException(
-                422,
-                "Custom database URL matches the primary serving database; "
-                "pass an isolated Neon branch URL",
-            )
-    else:  # direct_readonly
-        if not payload.allow_direct_opt_in:
-            raise HTTPException(
-                422, "Explicit allow_direct_opt_in=true confirmation is required for direct DB mode"
-            )
-        if dataset_source == "db":
-            raise HTTPException(
-                422, "Direct DB mode is only allowed for read-only JSONL dataset evaluations"
-            )
-
-    program_kind = payload.program_kind if payload.target == "rlm" else None
-    models = {role: credential.model for role, credential in role_credentials.items()}
-    config_snapshot: dict[str, Any] = {
-        "program_kind": program_kind,
-        "branch_mode": branch_mode,
-        "train_ratio": payload.train_ratio,
-        "val_ratio": payload.val_ratio,
-        "seed": payload.seed,
-        "auto": payload.auto,
-        "max_metric_calls": (
-            payload.max_metric_calls if payload.target == "rlm" and payload.auto is None else None
-        ),
-        "holdout_repeats": payload.holdout_repeats if payload.target == "rlm" else None,
-        "disable_cache": payload.disable_cache if payload.target == "rlm" else None,
-        "local_interpreter": payload.local_interpreter if payload.target == "rlm" else None,
-        "force": payload.force,
-        "llm_model": models.get("root_lm", effective.llm_model),
-        "sub_llm_model": models.get("sub_lm", effective.sub_llm_model),
-        "decision_model": models.get("decision_lm", effective.decision_model),
-    }
-    if role_credentials:
-        config_snapshot["models"] = {
-            role: cred.to_provenance() for role, cred in role_credentials.items()
-        }
-
-    async def _create_job_row() -> store.OptimizationJob:
-        return await store.create_optimization_job(
-            runtime.sessionmaker,
-            target=payload.target,
-            program_kind=program_kind,
-            dataset_source=dataset_source,
-            dataset_name=dataset_name,
-            dataset_id=dataset_uuid,
-            decision_provider_id=decision_provider_id,
-            config_json=config_snapshot,
-            mlflow_experiment=opt_runner.optimization_experiment(runtime.settings),
-        )
-
-    try:
-        try:
-            job = await _create_job_row()
-        except store.OptimizationConflictError as error:
-            reaped = await store.reap_stale_optimization_jobs(
-                runtime.sessionmaker,
-                runtime.settings.optimization_heartbeat_stale_seconds,
-            )
-            if reaped <= 0:
-                raise HTTPException(409, str(error)) from error
-            try:
-                job = await _create_job_row()
-            except store.OptimizationConflictError as retry_error:
-                raise HTTPException(409, str(retry_error)) from retry_error
-    except LookupError as error:
-        raise HTTPException(404, str(error)) from error
-
-    runtime.optimization_cancel_events[job.id] = asyncio.Event()
     spec = opt_runner.JobRunSpec(
         target=payload.target,
         program_kind=payload.program_kind,
@@ -939,19 +753,20 @@ async def create_optimization_job(
         role_credentials=role_credentials,
         decision_provider_id=decision_provider_id,
     )
-    task = asyncio.create_task(
-        opt_runner.supervise_optimization_job(
+    try:
+        job = await opt_runner.admit_optimization_job(
             runtime,
-            job.id,
-            spec=spec,
-            branch_mode=branch_mode,
+            spec,
             effective=effective,
-            builtin_dataset_path=builtin_path,
-            custom_dataset=custom_dataset,
-            db_url=database_url,
+            dataset_id=payload.dataset_id,
+            branch_mode=payload.branch_mode,
+            custom_database_url=payload.custom_database_url,
+            allow_direct_opt_in=payload.allow_direct_opt_in,
         )
-    )
-    runtime.optimization_tasks[job.id] = task
+    except opt_runner.JobAdmissionError as error:
+        raise HTTPException(404 if error.not_found else 422, str(error)) from error
+    except store.OptimizationConflictError as error:
+        raise HTTPException(409, str(error)) from error
     return _job_detail(runtime, job)
 
 
