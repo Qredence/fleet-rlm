@@ -864,8 +864,9 @@ async def create_optimization_job(
                 422, "Direct DB mode is only allowed for read-only JSONL dataset evaluations"
             )
 
+    program_kind = payload.program_kind if payload.target == "rlm" else None
     config_snapshot: dict[str, Any] = {
-        "program_kind": payload.program_kind if payload.target == "rlm" else None,
+        "program_kind": program_kind,
         "branch_mode": branch_mode,
         "train_ratio": payload.train_ratio,
         "val_ratio": payload.val_ratio,
@@ -878,22 +879,18 @@ async def create_optimization_job(
         "disable_cache": payload.disable_cache if payload.target == "rlm" else None,
         "local_interpreter": payload.local_interpreter if payload.target == "rlm" else None,
         "force": payload.force,
-        "llm_model": (
-            role_credentials["root_lm"].model
-            if "root_lm" in role_credentials
-            else effective.llm_model
-        ),
-        "sub_llm_model": (
-            role_credentials["sub_lm"].model
-            if "sub_lm" in role_credentials
-            else effective.sub_llm_model
-        ),
-        "decision_model": (
-            role_credentials["decision_lm"].model
-            if "decision_lm" in role_credentials
-            else effective.decision_model
-        ),
+        "llm_model": effective.llm_model,
+        "sub_llm_model": effective.sub_llm_model,
+        "decision_model": effective.decision_model,
     }
+    model_fields = {
+        "root_lm": "llm_model",
+        "sub_lm": "sub_llm_model",
+        "decision_lm": "decision_model",
+    }
+    for role, credential in role_credentials.items():
+        if field := model_fields.get(role):
+            config_snapshot[field] = credential.model
     if role_credentials:
         config_snapshot["models"] = {
             role: cred.to_provenance() for role, cred in role_credentials.items()
@@ -903,7 +900,7 @@ async def create_optimization_job(
         return await store.create_optimization_job(
             runtime.sessionmaker,
             target=payload.target,
-            program_kind=payload.program_kind if payload.target == "rlm" else None,
+            program_kind=program_kind,
             dataset_source=dataset_source,
             dataset_name=dataset_name,
             dataset_id=dataset_uuid,
