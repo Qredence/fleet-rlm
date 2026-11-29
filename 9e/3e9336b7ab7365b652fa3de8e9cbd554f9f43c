@@ -1,0 +1,18 @@
+frontend/src/components/optimization/RunFullDiffSheet.tsx
+  h_f276322eb5eb9f 1-2,548,640-641
+frontend/src/components/optimization/RunInspectorPanel.tsx
+  h_f276322eb5eb9f 1-2,92-93,118,144,358,360
+frontend/src/components/optimization/optimization-report.ts
+  h_f276322eb5eb9f 2,53,175-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9e3e9336b7ab7365b652fa3de8e9cbd554f9f43c",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
