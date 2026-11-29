@@ -187,7 +187,11 @@ export function SettingsDialogBody({
   const effectiveRef = useRef<WorkspaceSettingsFields | null>(null)
   const sessionModelValue = sessionModelDraft ?? (session?.model_override ?? '')
 
-  const fetchStatusAndSettings = useCallback((signal: AbortSignal) => {
+  const loadSettings = useCallback(() => {
+    settingsRequestRef.current?.abort()
+    const request = new AbortController()
+    settingsRequestRef.current = request
+    const { signal } = request
     void api.getSettings(signal)
       .then((view) => {
         if (signal.aborted) return
@@ -222,28 +226,18 @@ export function SettingsDialogBody({
       })
   }, [api])
 
-  const loadSettings = useCallback(() => {
-    settingsRequestRef.current?.abort()
-    const request = new AbortController()
-    settingsRequestRef.current = request
+  function refreshSettings() {
     setLoading(true)
     setError('')
     setReadyStatus('checking')
     setReadyError('')
-    fetchStatusAndSettings(request.signal)
-  }, [fetchStatusAndSettings])
+    loadSettings()
+  }
 
   useEffect(() => {
-    settingsRequestRef.current?.abort()
-    const request = new AbortController()
-    settingsRequestRef.current = request
-    fetchStatusAndSettings(request.signal)
-    return () => {
-      request.abort()
-      settingsRequestRef.current?.abort()
-      settingsRequestRef.current = null
-    }
-  }, [fetchStatusAndSettings])
+    loadSettings()
+    return () => settingsRequestRef.current?.abort()
+  }, [loadSettings])
 
   function updateField<K extends keyof SettingsDraft>(key: K, value: string) {
     setNotice('')
@@ -262,6 +256,13 @@ export function SettingsDialogBody({
   const hasChanges = hasSettingsChanges || sessionOverrideChanged
   const hasOverrides = Boolean(settingsView && Object.keys(settingsView.overrides).length > 0)
 
+  function applySavedSettings(view: WorkspaceSettingsView) {
+    effectiveRef.current = view.effective
+    setSettingsView(view)
+    setDraft(toDraft(view.effective))
+    setCustomModelRole(null)
+  }
+
   async function handleSave(event: React.FormEvent) {
     event.preventDefault()
     if (!hasChanges) return
@@ -278,11 +279,7 @@ export function SettingsDialogBody({
     setSaving(true)
     try {
       if (Object.keys(patch).length > 0) {
-        const updated = await api.updateSettings(patch)
-        effectiveRef.current = updated.effective
-        setSettingsView(updated)
-        setDraft(toDraft(updated.effective))
-        setCustomModelRole(null)
+        applySavedSettings(await api.updateSettings(patch))
       }
       if (session && sessionOverrideChanged) {
         const nextOverride = sessionModelValue.trim() || null
@@ -306,11 +303,7 @@ export function SettingsDialogBody({
     setError('')
     setNotice('')
     try {
-      const reset = await api.resetSettings()
-      effectiveRef.current = reset.effective
-      setSettingsView(reset)
-      setDraft(toDraft(reset.effective))
-      setCustomModelRole(null)
+      applySavedSettings(await api.resetSettings())
       setNotice('Reset workspace settings to .env defaults.')
     } catch (failure) {
       setError(errorMessage(failure))
@@ -453,7 +446,7 @@ export function SettingsDialogBody({
                     variant="ghost"
                     aria-label="Refresh status"
                     disabled={loading}
-                    onClick={() => loadSettings()}
+                    onClick={refreshSettings}
                   >
                     <RefreshCw className={loading ? 'animate-spin' : ''} />
                   </Button>
