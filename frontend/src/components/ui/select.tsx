@@ -765,7 +765,7 @@ const SelectItem = forwardRef<HTMLDivElement, SelectItemProps>(
 SelectItem.displayName = "SelectItem";
 
 // ---------------------------------------------------------------------------
-// SelectGroup + SelectLabel + SelectSeparator
+// SelectGroup
 // ---------------------------------------------------------------------------
 
 function SelectGroup({
@@ -782,41 +782,7 @@ function SelectGroup({
 
 SelectGroup.displayName = "SelectGroup";
 
-const SelectLabel = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
-  ({ className, ...props }, ref) => {
-    // Group labels are the caption role of the type scale — see /docs/sizes.
-    const compact = useSize().variant === "compact";
-    return (
-      <div
-        ref={ref}
-        className={cn(
-          "px-2 py-1.5 shrink-0 text-muted-foreground",
-          typeClass("caption", compact ? "compact" : "default"),
-          className
-        )}
-        {...props}
-      />
-    );
-  }
-);
-
-SelectLabel.displayName = "SelectLabel";
-
-const SelectSeparator = forwardRef<
-  HTMLDivElement,
-  HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
-  <div
-    ref={ref}
-    role="separator"
-    className={cn("my-1 -mx-1 h-px shrink-0 bg-border/60", className)}
-    {...props}
-  />
-));
-
-SelectSeparator.displayName = "SelectSeparator";
-
-// ---------------------------------------------------------------------------
+/ ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
 
@@ -826,8 +792,6 @@ export {
   SelectContent,
   SelectItem,
   SelectGroup,
-  SelectLabel,
-  SelectSeparator,
   triggerVariants,
 };
 
