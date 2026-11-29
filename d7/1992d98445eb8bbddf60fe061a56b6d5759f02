@@ -1,0 +1,14 @@
+docs/architecture.md
+  h_f276322eb5eb9f 19-24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d71992d98445eb8bbddf60fe061a56b6d5759f02",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
