@@ -196,6 +196,9 @@ async def prepare_sandbox(sandbox: AsyncSandbox) -> None:
         raise SandboxStartupError("Daytona workspace startup failed") from error
 
 
+_TERMINAL_SANDBOX_STATES = frozenset({"destroyed", "destroying", "error"})
+
+
 async def allocate_session_sandbox(
     daytona: AsyncDaytona, settings: Settings, name: str, *, recovering: bool = False
 ) -> AsyncSandbox:
@@ -204,7 +207,11 @@ async def allocate_session_sandbox(
         if recovering:
             matches = await daytona.v2.find_by_name(name, region=settings.daytona_region)
             if matches:
-                return matches[0]
+                sandbox = matches[0]
+                if sandbox.state not in _TERMINAL_SANDBOX_STATES:
+                    return sandbox
+                # Deletion releases Daytona's name-derived key before recreating.
+                await delete_sandbox(daytona, sandbox)
         return await _create_sandbox(daytona, settings, name)
     except DaytonaError as error:
         raise SandboxStartupError("Daytona workspace allocation failed") from error
@@ -237,7 +244,7 @@ async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> As
         if sandbox.state in {"queued", "creating", "starting"}:
             await prepare_sandbox(sandbox)
             return sandbox
-        if sandbox.state not in {"destroyed", "destroying", "error"}:
+        if sandbox.state not in _TERMINAL_SANDBOX_STATES:
             raise SandboxStartupError("Daytona workspace is in an unexpected state")
         await delete_sandbox(daytona, sandbox)
     except NotFoundError:

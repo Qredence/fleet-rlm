@@ -290,6 +290,8 @@ async def _chat_sandbox(
         runtime.sessionmaker, session.id, owner_run_id, expected=existing_sandbox_id
     )
     sandbox = await allocate_session_sandbox(runtime.daytona, settings, name, recovering=recovering)
+    # The pending name stays recoverable until the workspace itself is ready.
+    await prepare_sandbox(sandbox)
     # A stale worker leaves the reservation for the next owner to reconcile.
     _, won = await store.rebind_session_sandbox(
         runtime.sessionmaker,
@@ -301,7 +303,6 @@ async def _chat_sandbox(
     )
     if not won:
         raise SandboxStartupError("The Daytona workspace binding changed during startup")
-    await prepare_sandbox(sandbox)
     return sandbox
 
 
