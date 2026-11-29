@@ -868,6 +868,21 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     }
   })
 
+  it('uses the saved legacy verdict when holdout scores are missing in both views', () => {
+    const job = { ...MOCK_REANCHOR_JOB, saved: true, report_json: {},
+      baseline_score: null, optimized_score: null }
+    const inspector = renderToStaticMarkup(
+      <TooltipProvider><RunInspectorPanel job={job} loading={false} activePromotionJobId={null}
+        onPromote={async () => {}} onRerun={() => {}} onOpenFullDiff={() => {}} /></TooltipProvider>,
+    )
+    const diff = renderToStaticMarkup(
+      <TooltipProvider><RunFullDiffContent job={job} initialTab={0} /></TooltipProvider>,
+    )
+    expect(inspector).toContain('Passed all promotion gates')
+    expect(diff).toContain('Passed all promotion quality gates')
+    expect(diff).toContain('Awaiting holdout evaluation results')
+  })
+
   it('renders RunInspectorPanel executive summary, gate checklist, Flex disabled reason, and RunFullDiffContent tabs for ReAnchor & GEPA', () => {
     const inspectorHtml = renderToStaticMarkup(
       <TooltipProvider>

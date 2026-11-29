@@ -179,7 +179,7 @@ export function reportSummary(job: OptimizationJobDetail) {
   const eligible = asRecord(job.report_json)?.eligible
   const passed = eligible !== false && (checks.length
     ? checks.every(check => check.passed)
-    : job.saved === true && eligible === true)
+    : job.saved === true)
   const baseline = asNumber(job.baseline_score)
   const optimized = asNumber(job.optimized_score)
   const delta = baseline === null || optimized === null ? null : optimized - baseline
