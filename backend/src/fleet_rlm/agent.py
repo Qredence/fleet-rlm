@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from .activity import RunActivity
 from .config import Settings
+from .llm_registry import resolve_decision_lm
 from .model_budget import ModelCallBudget, budgeted_model
 from .tracing import bounded_capture, record, trace_context
 from .tracing import span as trace_span
@@ -199,18 +200,6 @@ def _model(settings: Settings, name: str) -> dspy.LM:
     if settings.llm_base_url:
         return dspy.LM(name, api_key=api_key, api_base=settings.llm_base_url)
     return dspy.LM(name, api_key=api_key)
-
-
-def _resolve_decision_lm(
-    settings: Settings,
-    decision_lm: dspy.BaseLM | None = None,
-) -> dspy.BaseLM:
-    if decision_lm is not None:
-        return decision_lm
-    current = getattr(dspy.settings, "lm", None)
-    if current is not None and getattr(current, "model", None) == settings.decision_model:
-        return current
-    return dspy.LM(settings.decision_model)
 
 
 def build_program(
@@ -578,6 +567,8 @@ async def run_workspace_task(
     telemetry: TurnTelemetry | None = None,
     activity: RunActivity | None = None,
     tool_skills: Mapping[str, str] | None = None,
+    validate_action: Callable[[str], None] = lambda _code: None,
+    adapter: dspy.Adapter | None = None,
 ) -> dspy.Prediction:
     """Execute a turn and its children, reporting domain events and lifecycle changes."""
     telemetry = telemetry if telemetry is not None else TurnTelemetry()
@@ -603,12 +594,7 @@ async def run_workspace_task(
     )
     root_lm = budgeted_model(resolved_root_lm, budget, "action")
     remaining_calls = settings.rlm_max_llm_calls
-    validate_action = getattr(interpreter_factory, "validate_action", lambda _code: None)
-    adapter = (
-        dspy.XMLAdapter(use_native_function_calling=True)
-        if getattr(interpreter_factory, "dispatch_profile", False)
-        else dspy.settings.adapter
-    )
+    adapter = adapter if adapter is not None else dspy.settings.adapter
 
     def reserve(count: int) -> None:
         nonlocal remaining_calls
@@ -1092,7 +1078,7 @@ async def consolidate_memory(
     gate = dspy.Predict(MemoryGate)
     if settings.memory_gate_path is not None and settings.memory_gate_path.is_file():
         gate.load(settings.memory_gate_path)
-    lm = budgeted_model(_resolve_decision_lm(settings, decision_lm), budget, "memory_gate")
+    lm = budgeted_model(resolve_decision_lm(settings, decision_lm), budget, "memory_gate")
     with dspy.context(lm=lm):
         decision = await gate.acall(**inputs, lm=lm)
     worth_saving = decision.worth_saving.value

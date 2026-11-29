@@ -1295,11 +1295,6 @@ async def get_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvider
         return await connection.get(LLMProvider, provider_id)
 
 
-async def get_llm_provider_by_name(db: SessionFactory, name: str) -> LLMProvider | None:
-    async with db() as connection:
-        return await connection.scalar(select(LLMProvider).where(LLMProvider.name == name))
-
-
 async def create_llm_provider(
     db: SessionFactory,
     *,
@@ -1920,16 +1915,3 @@ async def list_active_optimization_promotions(
             select(OptimizationPromotion).where(OptimizationPromotion.active.is_(True))
         )
         return {row.target: row for row in rows}
-
-
-async def list_target_promotion_history(
-    db: SessionFactory, target: OptimizationTarget, limit: int = 10
-) -> list[OptimizationPromotion]:
-    async with db() as connection:
-        rows = await connection.scalars(
-            select(OptimizationPromotion)
-            .where(OptimizationPromotion.target == target)
-            .order_by(OptimizationPromotion.promoted_at.desc(), OptimizationPromotion.id.desc())
-            .limit(limit)
-        )
-        return list(rows)

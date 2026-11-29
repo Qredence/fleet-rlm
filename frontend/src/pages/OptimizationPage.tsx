@@ -30,6 +30,7 @@ import {
   errorMessage,
   type FleetApi,
   type LLMProviderView,
+  type ProviderDialectView,
   type LMRoleSelection,
   type OptimizationJobDetail,
   type OptimizationJobSummary,
@@ -139,6 +140,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
   const [diffJob, setDiffJob] = useState<OptimizationJobDetail | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
 
+  const [dialects, setDialects] = useState<ProviderDialectView[]>([])
   const [providers, setProviders] = useState<LLMProviderView[] | null>(null)
   const [encryptionConfigured, setEncryptionConfigured] = useState(true)
   const [allowPrivateEndpoints, setAllowPrivateEndpoints] = useState(false)
@@ -156,6 +158,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
       try {
         const res = await api.listOptimizationProviders(controller.signal)
         if (controller.signal.aborted) return
+        setDialects(res.dialects ?? [])
         setProviders(res.providers)
         setEncryptionConfigured(res.encryption_configured)
         setAllowPrivateEndpoints(res.allow_private_endpoints)
@@ -441,6 +444,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
               idPrefix="optimization-tabs"
             >
               <ProvidersSection
+                dialects={dialects}
                 api={api}
                 providers={providers}
                 encryptionConfigured={effectiveEncryptionConfigured}

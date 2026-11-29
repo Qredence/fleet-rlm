@@ -62,7 +62,7 @@ from dspy.primitives.sandbox_guest import INTERPRETER_TOOL
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
 from .config import Settings
-from .dispatch import DISPATCH_INSTRUCTIONS, DispatchRequest, validate_dispatch_action
+from .dispatch import DISPATCH_INSTRUCTIONS, DispatchRequest
 from .tracing import active_span, record
 from .tracing import payload as trace_payload
 from .tracing import span as workspace_span
@@ -1221,14 +1221,9 @@ class _DaytonaInterpreterFactory:
         self._loop = loop
         self._turn_deadline = turn_deadline
         self._observe_startup = observe_startup
-        self.dispatch_profile = dispatch is not None
         self._worker_arguments = (dispatch.bootstrap(),) if dispatch is not None else ()
-        if self.dispatch_profile:
+        if dispatch is not None:
             self.execution_instructions = DISPATCH_INSTRUCTIONS
-
-    def validate_action(self, code: str) -> None:
-        if self.dispatch_profile:
-            validate_dispatch_action(code)
 
     def __call__(
         self,

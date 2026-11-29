@@ -96,7 +96,14 @@ jobs:
             - ~/.pnpm-store
       - run:
           name: Lint
-          command: cd frontend && pnpm lint
+          command: |
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              git fetch --unshallow origin
+            fi
+            if [ "$CIRCLE_BRANCH" != main ]; then
+              git fetch origin main:refs/remotes/origin/main
+            fi
+            cd frontend && pnpm lint
       - run:
           name: Typecheck
           command: cd frontend && pnpm typecheck

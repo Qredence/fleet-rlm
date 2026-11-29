@@ -60,134 +60,17 @@ import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   errorMessage,
+  providerFormMode,
   type FleetApi,
   type LLMProviderApiMode,
   type LLMProviderDialect,
+  type ProviderDialectView,
   type LLMProviderModelItem,
   type LLMProviderView,
 } from '@/lib/api'
 import { Elevated } from '@/lib/elevated'
 import { fontWeights } from '@/lib/font-weight'
 import { typeClass } from '@/lib/type-scale'
-
-interface DialectPreset {
-  dialect: LLMProviderDialect
-  label: string
-  defaultBaseUrl: string
-  defaultApiMode: LLMProviderApiMode
-  requiresApiKey: boolean
-  requiresBaseUrl: boolean
-  supportsApiMode: boolean
-  isLocal?: boolean
-}
-
-const DIALECT_PRESETS: DialectPreset[] = [
-  {
-    dialect: 'openai',
-    label: 'OpenAI',
-    defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultApiMode: 'auto',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: true,
-  },
-  {
-    dialect: 'openai_compatible',
-    label: 'OpenAI-Compatible Gateway',
-    defaultBaseUrl: '',
-    defaultApiMode: 'chat',
-    requiresApiKey: false,
-    requiresBaseUrl: true,
-    supportsApiMode: true,
-  },
-  {
-    dialect: 'anthropic',
-    label: 'Anthropic',
-    defaultBaseUrl: 'https://api.anthropic.com/v1',
-    defaultApiMode: 'auto',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-  },
-  {
-    dialect: 'gemini',
-    label: 'Google Gemini',
-    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultApiMode: 'auto',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-  },
-  {
-    dialect: 'openrouter',
-    label: 'OpenRouter',
-    defaultBaseUrl: 'https://openrouter.ai/api/v1',
-    defaultApiMode: 'chat',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-  },
-  {
-    dialect: 'xai',
-    label: 'xAI',
-    defaultBaseUrl: 'https://api.x.ai/v1',
-    defaultApiMode: 'auto',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-  },
-  {
-    dialect: 'groq',
-    label: 'Groq',
-    defaultBaseUrl: 'https://api.groq.com/openai/v1',
-    defaultApiMode: 'chat',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-  },
-  {
-    dialect: 'deepseek',
-    label: 'DeepSeek',
-    defaultBaseUrl: 'https://api.deepseek.com',
-    defaultApiMode: 'chat',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-  },
-  {
-    dialect: 'ollama',
-    label: 'Ollama (Local)',
-    defaultBaseUrl: 'http://localhost:11434/v1',
-    defaultApiMode: 'chat',
-    requiresApiKey: false,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-    isLocal: true,
-  },
-  {
-    dialect: 'vllm',
-    label: 'vLLM (Local / Self-hosted)',
-    defaultBaseUrl: 'http://localhost:8000/v1',
-    defaultApiMode: 'chat',
-    requiresApiKey: false,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-    isLocal: true,
-  },
-  {
-    dialect: 'typesafe',
-    label: 'TypeSafe (Jev)',
-    defaultBaseUrl: 'https://api.typesafe.ai',
-    defaultApiMode: 'auto',
-    requiresApiKey: true,
-    requiresBaseUrl: false,
-    supportsApiMode: false,
-  },
-]
-
-const DIALECT_MAP: Record<LLMProviderDialect, DialectPreset> = Object.fromEntries(
-  DIALECT_PRESETS.map((preset) => [preset.dialect, preset]),
-) as Record<LLMProviderDialect, DialectPreset>
 
 const API_MODE_LABEL: Record<LLMProviderApiMode, string> = {
   auto: 'Auto',
@@ -211,6 +94,7 @@ function formatTimestamp(iso: string | null | undefined): string {
 }
 
 interface ProviderFormBodyProps {
+  dialects: ProviderDialectView[]
   api: FleetApi
   editing: LLMProviderView | null
   encryptionConfigured: boolean
@@ -220,6 +104,7 @@ interface ProviderFormBodyProps {
 }
 
 function ProviderFormBody({
+  dialects,
   api,
   editing,
   encryptionConfigured,
@@ -228,15 +113,16 @@ function ProviderFormBody({
   onSaved,
 }: ProviderFormBodyProps) {
   const formId = useId()
+  const presetFor = (id: LLMProviderDialect) => dialects.find(item => item.dialect === id)!
   const initialDialect: LLMProviderDialect = editing?.dialect ?? 'openai'
-  const initialPreset = DIALECT_MAP[initialDialect]
+  const initialPreset = presetFor(initialDialect)
 
   const [name, setName] = useState(editing?.name ?? '')
   const [dialect, setDialect] = useState<LLMProviderDialect>(initialDialect)
-  const [apiMode, setApiMode] = useState<LLMProviderApiMode>(
-    editing?.api_mode ?? initialPreset.defaultApiMode,
-  )
-  const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? initialPreset.defaultBaseUrl)
+  const [selectedMode, setApiMode] = useState<LLMProviderApiMode | undefined>()
+  const preset = presetFor(dialect)
+  const { display: apiMode, update: changedMode } = providerFormMode(preset, editing, selectedMode)
+  const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? initialPreset.default_base_url ?? '')
   const [apiKey, setApiKey] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [clearSavedKey, setClearSavedKey] = useState(false)
@@ -255,19 +141,18 @@ function ProviderFormBody({
   const [formError, setFormError] = useState('')
   const [invalidField, setInvalidField] = useState<'name' | 'base_url' | 'api_key' | null>(null)
 
-  const preset = DIALECT_MAP[dialect]
   const secureContext = window.isSecureContext
   const apiKeyDisabled = clearSavedKey || !encryptionConfigured || !secureContext
   const insecureKeyMessage = 'Open Fleet over HTTPS to enter an API key.'
 
   function handleDialectChange(nextDialect: LLMProviderDialect) {
-    const prevPreset = DIALECT_MAP[dialect]
-    const nextPreset = DIALECT_MAP[nextDialect]
+    const prevPreset = presetFor(dialect)
+    const nextPreset = presetFor(nextDialect)
     setDialect(nextDialect)
-    setApiMode(nextPreset.defaultApiMode)
+    setApiMode(undefined)
     // Auto-fill default base_url unless the user typed a custom non-default URL.
-    if (!baseUrl.trim() || baseUrl.trim() === prevPreset.defaultBaseUrl) {
-      setBaseUrl(nextPreset.defaultBaseUrl)
+    if (!baseUrl.trim() || baseUrl.trim() === prevPreset.default_base_url) {
+      setBaseUrl(nextPreset.default_base_url ?? '')
     }
     setProbeError('')
     setProbeMessage('')
@@ -281,7 +166,7 @@ function ProviderFormBody({
     setFormError('')
 
     const trimmedUrl = baseUrl.trim()
-    if (preset.requiresBaseUrl && !trimmedUrl) {
+    if (preset.requires_base_url && !trimmedUrl) {
       setProbeError('Enter a Base URL before testing this gateway.')
       setInvalidField('base_url')
       return
@@ -293,7 +178,7 @@ function ProviderFormBody({
       const result = await api.probeOptimizationProvider({
         provider_id: editing && !clearSavedKey && !apiKey.trim() ? editing.id : null,
         dialect,
-        api_mode: preset.supportsApiMode ? apiMode : preset.defaultApiMode,
+        api_mode: apiMode,
         base_url: trimmedUrl || null,
         api_key: clearSavedKey ? null : apiKey.trim() || null,
       })
@@ -330,7 +215,7 @@ function ProviderFormBody({
       setInvalidField('name')
       return
     }
-    if (preset.requiresBaseUrl && !trimmedUrl) {
+    if (preset.requires_base_url && !trimmedUrl) {
       setFormError('Base URL is required for OpenAI-compatible gateways.')
       setInvalidField('base_url')
       return
@@ -342,7 +227,7 @@ function ProviderFormBody({
       setInvalidField('api_key')
       return
     }
-    if (!editing && preset.requiresApiKey && !trimmedKey) {
+    if (!editing && preset.requires_api_key && !trimmedKey) {
       setFormError(secureContext ? `${preset.label} requires an API key.` : insecureKeyMessage)
       setInvalidField('api_key')
       return
@@ -350,20 +235,19 @@ function ProviderFormBody({
 
     setSubmitting(true)
     try {
-      const resolvedApiMode = preset.supportsApiMode ? apiMode : preset.defaultApiMode
       let saved: LLMProviderView
       if (editing) {
         const patch: {
           name: string
           dialect: LLMProviderDialect
-          api_mode: LLMProviderApiMode
+          api_mode?: LLMProviderApiMode
           base_url: string | null
           default_model: string | null
           api_key?: string | null
         } = {
           name: trimmedName,
           dialect,
-          api_mode: resolvedApiMode,
+          api_mode: changedMode,
           base_url: trimmedUrl || null,
           default_model: trimmedModel || null,
         }
@@ -377,7 +261,7 @@ function ProviderFormBody({
         saved = await api.createOptimizationProvider({
           name: trimmedName,
           dialect,
-          api_mode: resolvedApiMode,
+          api_mode: changedMode,
           base_url: trimmedUrl || null,
           api_key: trimmedKey || null,
           default_model: trimmedModel || null,
@@ -448,7 +332,7 @@ function ProviderFormBody({
                 placeholder="Select provider preset"
               />
               <SelectContent>
-                {DIALECT_PRESETS.map((item, idx) => (
+                {dialects.map((item, idx) => (
                   <SelectItem key={item.dialect} index={idx} value={item.dialect}>
                     {item.label}
                   </SelectItem>
@@ -457,7 +341,7 @@ function ProviderFormBody({
             </Select>
           </Field>
 
-          {preset.supportsApiMode && (
+          {preset.supports_api_mode && (
             <Field>
               <FieldLabel htmlFor={`${formId}-api-mode`}>API dialect</FieldLabel>
               <Select
@@ -491,7 +375,7 @@ function ProviderFormBody({
 
           <Field data-invalid={invalidField === 'base_url' || undefined}>
             <FieldLabel htmlFor={`${formId}-base-url`}>
-              Base URL {preset.requiresBaseUrl ? '(required)' : '(optional override)'}
+              Base URL {preset.requires_base_url ? '(required)' : '(optional override)'}
             </FieldLabel>
             <Input
               id={`${formId}-base-url`}
@@ -502,13 +386,13 @@ function ProviderFormBody({
                 if (invalidField === 'base_url') setInvalidField(null)
               }}
               placeholder={
-                preset.defaultBaseUrl || 'https://gateway.example.com/v1'
+                preset.default_base_url || 'https://gateway.example.com/v1'
               }
               autoComplete="off"
               spellCheck={false}
             />
             <FieldDescription>
-              {preset.isLocal && !allowPrivateEndpoints
+              {(dialect === 'ollama' || dialect === 'vllm') && !allowPrivateEndpoints
                 ? 'Localhost / RFC1918 endpoints require FLEET_ALLOW_PRIVATE_LLM_ENDPOINTS=true on the backend.'
                 : 'SSRF-validated before saving. Cloud metadata IPs and redirects are always blocked.'}
             </FieldDescription>
@@ -516,7 +400,7 @@ function ProviderFormBody({
 
           <Field data-invalid={invalidField === 'api_key' || undefined}>
             <FieldLabel htmlFor={`${formId}-api-key`}>
-              API key {preset.requiresApiKey ? '' : '(optional for local / keyless)'}
+              API key {preset.requires_api_key ? '' : '(optional for local / keyless)'}
             </FieldLabel>
             <InputGroup>
               <InputGroupInput
@@ -532,7 +416,7 @@ function ProviderFormBody({
                 placeholder={
                   editing?.has_api_key
                     ? `Saved (${editing.api_key_hint ?? 'encrypted'}) — leave blank to keep`
-                    : preset.requiresApiKey
+                    : preset.requires_api_key
                       ? 'sk-...'
                       : 'Leave empty for keyless local endpoint'
                 }
@@ -583,7 +467,7 @@ function ProviderFormBody({
             </div>
           )}
 
-          {!encryptionConfigured && (preset.requiresApiKey || apiKey.trim().length > 0) && (
+          {!encryptionConfigured && (preset.requires_api_key || apiKey.trim().length > 0) && (
             <Alert variant="destructive">
               <AlertDescription>
                 Set <code>FLEET_CREDENTIALS_ENCRYPTION_KEY</code> in the backend environment to
@@ -692,6 +576,7 @@ function ProviderEntry({ rows, ...props }: React.ComponentProps<'div'> & { rows:
 }
 
 export function ProvidersSection({
+  dialects,
   loadError,
   onRetry,
   api,
@@ -706,6 +591,7 @@ export function ProvidersSection({
   api: FleetApi
   loadError: string | null
   onRetry: () => void
+  dialects: ProviderDialectView[]
   providers: LLMProviderView[] | null
   encryptionConfigured: boolean
   allowPrivateEndpoints: boolean
@@ -783,6 +669,7 @@ export function ProvidersSection({
           <Button
             type="button"
             size="sm"
+            disabled={!dialects.length}
             onClick={(event) => openEditor(event, null)}
             data-testid="add-provider-button"
           >
@@ -870,7 +757,7 @@ export function ProvidersSection({
             Anthropic, Gemini, OpenRouter, TypeSafe (Jev), or a local Ollama/vLLM endpoint to mix
             providers per optimizer role.
           </p>
-          <Button type="button" size="sm" onClick={(event) => openEditor(event, null)}>
+          <Button type="button" size="sm" disabled={!dialects.length} onClick={(event) => openEditor(event, null)}>
             <Plus className="size-3.5" aria-hidden="true" />
             Add first provider
           </Button>
@@ -878,7 +765,7 @@ export function ProvidersSection({
       ) : (
         <div className={providerListClass} role="region" aria-label="Registered LLM providers">
           {providers.map((provider) => {
-            const preset = DIALECT_MAP[provider.dialect]
+            const preset = dialects.find(item => item.dialect === provider.dialect)
             const isRefreshing = refreshingId === provider.id
             const notice = cardNotice[provider.id]
             const showModeBadge =
@@ -902,7 +789,7 @@ export function ProvidersSection({
                         {provider.name}
                       </h3>
                       <p className={`${typeClass('caption')} mt-0.5 [overflow-wrap:anywhere] font-mono text-muted-foreground`}>
-                        {provider.base_url || preset?.defaultBaseUrl || 'Provider default endpoint'}
+                        {provider.base_url || preset?.default_base_url || 'Provider default endpoint'}
                       </p>
                     </div>
                     <div className="flex max-w-full flex-wrap gap-1">
@@ -977,6 +864,7 @@ export function ProvidersSection({
                             size="icon-sm"
                             variant="ghost"
                             aria-label={`Edit provider ${provider.name}`}
+                            disabled={!preset}
                             onClick={(event) => openEditor(event, provider)}
                             data-testid={`edit-provider-${provider.id}`}
                           />
@@ -1020,6 +908,7 @@ export function ProvidersSection({
         <DialogContent finalFocus={editorTrigger} className="flex max-h-[min(760px,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-lg">
           {editor && (
             <ProviderFormBody
+              dialects={dialects}
               key={editor.id}
               api={api}
               editing={editor.provider}

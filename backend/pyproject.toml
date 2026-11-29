@@ -30,6 +30,8 @@ dependencies = [
     "fastapi[standard]>=0.165.0",
     "httpx>=0.28.0",
     "dspy==3.5.0",
+    "gepa>=0.1.4,<0.2",
+    "pillow>=13.0.0,<14",
     "daytona[otel]==2.1.0",
     "boto3>=1.43.0,<2",
     "sqlalchemy[asyncio]>=2.1.9",
@@ -90,7 +92,10 @@ layers = [
     "fleet_rlm.http | fleet_rlm.optimize",
     "fleet_rlm.ui_stream | (fleet_rlm.opt_runner)",
     "fleet_rlm.agent | fleet_rlm.skills | fleet_rlm.interpreter | fleet_rlm.db | fleet_rlm.storage",
-    "fleet_rlm.llm_registry | fleet_rlm.opt_datasets",
+    "fleet_rlm.activity | fleet_rlm.dispatch | fleet_rlm.model_budget",
+    "fleet_rlm.activity_evidence | fleet_rlm.dispatch_solver",
+    "fleet_rlm.tracing",
+    "fleet_rlm.llm_registry | fleet_rlm.opt_datasets | fleet_rlm.model_usage",
     "fleet_rlm.config",
 ]
 

@@ -155,7 +155,30 @@ export interface LLMProviderView {
   updated_at: string
 }
 
+export interface ProviderDialectView {
+  dialect: LLMProviderDialect
+  label: string
+  default_api_mode: LLMProviderApiMode
+  default_base_url: string | null
+  requires_api_key: boolean
+  requires_base_url: boolean
+  supports_api_mode: boolean
+}
+
+export function providerFormMode(
+  preset: Pick<ProviderDialectView, 'dialect' | 'default_api_mode'>,
+  saved: Pick<LLMProviderView, 'dialect' | 'api_mode'> | null,
+  selected?: LLMProviderApiMode,
+) {
+  const sameDialect = saved?.dialect === preset.dialect
+  return {
+    display: selected ?? (sameDialect ? saved.api_mode : preset.default_api_mode),
+    update: selected ?? (saved && !sameDialect ? preset.default_api_mode : undefined),
+  }
+}
+
 export interface LLMProviderListResponse {
+  dialects: ProviderDialectView[]
   providers: LLMProviderView[]
   encryption_configured: boolean
   allow_private_endpoints: boolean

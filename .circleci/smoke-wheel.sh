@@ -12,6 +12,9 @@ cd "$smoke_dir"
 "$smoke_python" -I - <<'PY'
 import os
 from importlib.metadata import version
+from io import BytesIO
+
+from PIL import Image
 
 from fleet_rlm import optimize
 from fleet_rlm.api import app
@@ -39,5 +42,10 @@ specs, _, _ = optimize._build_case_spec_tables(examples)
 fixture = next(spec for spec in specs.values() if spec.fixture_id)
 files, web = optimize._resolve_case_fixtures(fixture)
 assert files or web
+with BytesIO() as buffer:
+    image = Image.new("RGB", (100, 100))
+    image.putpixel((0, 0), (255, 255, 255))
+    image.save(buffer, format="PNG")
+    assert optimize._verify_png_nonblank(buffer.getvalue())[0]
 assert "/healthz" in app.openapi()["paths"]
 PY

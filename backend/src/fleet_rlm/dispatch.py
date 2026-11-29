@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import dspy
 from dspy.primitives.code_interpreter import CodeExecutionError
 
 from .dispatch_solver import _validate_dispatch
@@ -112,3 +113,12 @@ def validate_dispatch_action(code: str) -> None:
         action = ""
     if action != _ACTION:
         raise CodeExecutionError(f"Use the checked dispatch action exactly: {DISPATCH_ACTION}")
+
+
+def action_options(request: DispatchRequest | None) -> dict:
+    if request is None:
+        return {}
+    return {
+        "adapter": dspy.XMLAdapter(use_native_function_calling=True),
+        "validate_action": validate_dispatch_action,
+    }

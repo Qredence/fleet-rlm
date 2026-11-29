@@ -99,9 +99,6 @@ class MemoryOptStore:
     async def get_provider(self, _sessionmaker, provider_id: UUID) -> db.LLMProvider | None:
         return self.providers.get(provider_id)
 
-    async def get_provider_by_name(self, _sessionmaker, name: str) -> db.LLMProvider | None:
-        return next((p for p in self.providers.values() if p.name == name), None)
-
     async def create_provider(self, _sessionmaker, **kwargs) -> db.LLMProvider:
         if any(p.name == kwargs["name"] for p in self.providers.values()):
             raise db.OptimizationConflictError(
@@ -364,11 +361,6 @@ class MemoryOptStore:
     async def list_active_promotions(self, _sessionmaker) -> dict[str, db.OptimizationPromotion]:
         return {p.target: p for p in self.promotions if p.active}
 
-    async def list_promotion_history(self, _sessionmaker, target: str, limit: int = 10):
-        rows = [p for p in self.promotions if p.target == target]
-        rows.sort(key=lambda p: (p.promoted_at, p.id), reverse=True)
-        return rows[:limit]
-
     async def load_overview(self, _sessionmaker) -> opt_runner.OverviewData:
         targets: dict[opt_datasets.OptimizationTarget, opt_runner.OverviewTargetData] = {}
         active_map = {p.target: p for p in self.promotions if p.active}
@@ -596,7 +588,6 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "reset_workspace_settings_overrides", mem_store.reset_overrides)
     monkeypatch.setattr(db, "list_llm_providers", mem_store.list_providers)
     monkeypatch.setattr(db, "get_llm_provider", mem_store.get_provider)
-    monkeypatch.setattr(db, "get_llm_provider_by_name", mem_store.get_provider_by_name)
     monkeypatch.setattr(db, "create_llm_provider", mem_store.create_provider)
     monkeypatch.setattr(db, "update_llm_provider", mem_store.update_provider)
     monkeypatch.setattr(db, "delete_llm_provider", mem_store.delete_provider)
@@ -618,7 +609,6 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "promote_optimization_artifact", mem_store.promote)
     monkeypatch.setattr(db, "rollback_optimization_target", mem_store.rollback)
     monkeypatch.setattr(db, "list_active_optimization_promotions", mem_store.list_active_promotions)
-    monkeypatch.setattr(db, "list_target_promotion_history", mem_store.list_promotion_history)
     monkeypatch.setattr(mlflow, "set_tracking_uri", lambda _u: None)
     monkeypatch.setattr("fleet_rlm.telemetry._experiment_id", lambda *_: "7")
     monkeypatch.setattr(mlflow.tracing, "set_destination", lambda *_: None)
@@ -1094,6 +1084,12 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     # List returns encryption_configured & allow_private_endpoints
     listed = (await client.get("/api/optimizations/providers", headers=_AUTH)).json()
+    dialects = {item["dialect"]: item for item in listed["dialects"]}
+    assert dialects.keys() == llm_registry.PROVIDER_DIALECTS.keys()
+    assert all(
+        dialects[name]["default_api_mode"] == "auto" for name in ("openrouter", "groq", "deepseek")
+    )
+    assert not dialects["ollama"]["requires_api_key"]
     assert listed["encryption_configured"] is True
     assert listed["allow_private_endpoints"] is False
     assert len(listed["providers"]) == 2

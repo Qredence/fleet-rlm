@@ -1333,6 +1333,28 @@ async def _stop_monitor_task(task: asyncio.Task[None]) -> None:
         await task
 
 
+@dataclass
+class _ProcessStop:
+    ownership_lost: bool = False
+    cancelled: bool = False
+    terminate_at: float | None = None
+
+    @property
+    def terminate_sent(self) -> bool:
+        return self.terminate_at is not None
+
+    def poll(self, proc: Any, should_stop: bool) -> None:
+        now = asyncio.get_running_loop().time()
+        with suppress(ProcessLookupError, OSError):
+            if self.terminate_at is None:
+                if should_stop:
+                    self.cancelled = not self.ownership_lost
+                    self.terminate_at = now
+                    proc.terminate()
+            elif now - self.terminate_at >= CANCEL_SIGKILL_GRACE_SECONDS:
+                proc.kill()
+
+
 async def supervise_optimization_job(
     runtime: OptimizationRuntimeLike,
     job_id: UUID,
@@ -1360,9 +1382,7 @@ async def supervise_optimization_job(
         "completed": None,
         "total": None,
     }
-    cancelled = False
-    ownership_lost = False
-    terminate_sent = False
+    stop = _ProcessStop()
     proc: Any = None
     db_url_file: Path | None = None
     credentials_file: Path | None = None
@@ -1516,10 +1536,9 @@ async def supervise_optimization_job(
                         log_tail = append_log_tail(log_tail, decoded)
 
             async def monitor_loop() -> None:
-                nonlocal progress_state, cancelled, terminate_sent, ownership_lost
+                nonlocal progress_state
                 offset = 0
                 last_flushed_tail = ""
-                terminate_at = 0.0
                 while proc.returncode is None:
                     offset, latest = await asyncio.to_thread(
                         read_latest_progress, progress_path, offset
@@ -1540,10 +1559,10 @@ async def supervise_optimization_job(
                                 progress_json=progress_state,
                                 log_tail=tail_snapshot,
                             )
-                            ownership_lost = updated is None
+                            stop.ownership_lost |= updated is None
                             last_flushed_tail = tail_snapshot
                         else:
-                            ownership_lost = not await store.touch_optimization_job_heartbeat(
+                            stop.ownership_lost |= not await store.touch_optimization_job_heartbeat(
                                 runtime.sessionmaker, job_id
                             )
                     except Exception as db_error:
@@ -1553,23 +1572,12 @@ async def supervise_optimization_job(
                             type(db_error).__name__,
                         )
 
-                    should_stop = ownership_lost or await _poll_job_cancellation(
+                    should_stop = stop.ownership_lost or await _poll_job_cancellation(
                         runtime.sessionmaker, job_id, cancel_event
                     )
-                    if should_stop and not terminate_sent:
-                        cancelled = not ownership_lost
-                        terminate_sent = True
-                        terminate_at = asyncio.get_running_loop().time()
-                        with suppress(ProcessLookupError, OSError):
-                            proc.terminate()
-                    elif terminate_sent and (
-                        asyncio.get_running_loop().time() - terminate_at
-                        >= CANCEL_SIGKILL_GRACE_SECONDS
-                    ):
-                        with suppress(ProcessLookupError, OSError):
-                            proc.kill()
+                    stop.poll(proc, should_stop)
 
-                    if terminate_sent:
+                    if stop.terminate_sent:
                         # Keep heartbeating while a cancelled process exits.
                         await asyncio.sleep(_MONITOR_POLL_INTERVAL_SECONDS)
                     else:
@@ -1586,14 +1594,14 @@ async def supervise_optimization_job(
             finally:
                 await _stop_monitor_task(monitor_task)
                 await _terminate_and_reap_proc(
-                    proc, grace_seconds=5.0, terminate_sent=terminate_sent
+                    proc, grace_seconds=5.0, terminate_sent=stop.terminate_sent
                 )
                 await _stop_monitor_task(drain_task)
                 _remove_secret_files(db_url_file, credentials_file)
                 db_url_file = None
                 credentials_file = None
 
-            if ownership_lost:
+            if stop.ownership_lost:
                 return
 
             _, final_progress = await asyncio.to_thread(read_latest_progress, progress_path, 0)
@@ -1610,7 +1618,7 @@ async def supervise_optimization_job(
                     if isinstance(parsed_report, dict):
                         report_payload = opt_datasets.scrub_secrets(parsed_report, extra_secrets)
 
-            unsuccessful = _unsuccessful_exit(cancelled, proc.returncode, scrubbed_log_tail)
+            unsuccessful = _unsuccessful_exit(stop.cancelled, proc.returncode, scrubbed_log_tail)
             if unsuccessful is not None:
                 status, message = unsuccessful
                 await store.finish_optimization_job(
@@ -1685,7 +1693,7 @@ async def supervise_optimization_job(
                     _write_private_file_atomic, runtime.artifact_cache_dir, cached_art, raw_artifact
                 )
     except asyncio.CancelledError:
-        await _terminate_and_reap_proc(proc, grace_seconds=5.0, terminate_sent=terminate_sent)
+        await _terminate_and_reap_proc(proc, grace_seconds=5.0, terminate_sent=stop.terminate_sent)
         with suppress(Exception):
             await store.finish_optimization_job(
                 runtime.sessionmaker,

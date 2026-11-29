@@ -297,3 +297,20 @@ Replayed five paired synthetic tool-heavy chats through the FastAPI SSE route, u
 | Bounded interactive capture | 5/5 | 87,797 |
 
 Median storage fell **76.7%**. The replay reader recovered a task from the full-capture trace. A historical optimization run and a synthetic optimization run both resolved through the experiment recorded for each job. The canary exercised MLflow delivery with synthetic workloads and local dependencies. [Full-capture traces](http://127.0.0.1:5001/#/experiments/78/traces) · [Bounded traces](http://127.0.0.1:5001/#/experiments/79/traces) · [Nested trace](http://127.0.0.1:5001/#/experiments/79/traces?traceId=tr-1af4ab10eec0c0f6d29d4cf28aef61dc) · [Historical optimization run](http://127.0.0.1:5001/#/experiments/1/runs/e2a84f714cf14f2597fe766b437d1ba6) · [Synthetic optimization run](http://127.0.0.1:5001/#/experiments/80/runs/9372da5ee284456eb8d2a142922d912a)
+
+## Hygiene review integration, November 29, 2026
+
+The local integration checkout `37f88c9a5` combined main `759be941e` with the review branches based on PR #780. The tested tips were `hygiene/align-reviewed-main` (`7b87e7930`), `hygiene/python-contracts`, `hygiene/provider-ui`, `hygiene/turn-publication`, `hygiene/optimizer-wheel`, `hygiene/supervisor-stop` and `hygiene/report-interpretation`. The original #780 branch stayed open for review.
+
+With Node 26.13.1, pnpm 12.23.0 and the locked backend environment, the offline check passed:
+
+```sh
+env -u DAYTONA_API_URL -u DAYTONA_V2_API_URL \
+  FLEET_RUN_PHASE2_LIVE=0 \
+  FLEET_DATABASE_URL=postgresql://ep-example.invalid/offline \
+  FLEET_DATABASE_DIRECT_URL=postgresql://ep-example.invalid/offline make check
+```
+
+Pytest reported 333 passed, 15 skipped and one upstream MLflow SQLAlchemy deprecation warning. All seven import contracts passed. Vitest reported 61 passed. Type checks and the production build passed. Oxlint reported 36 functions above complexity 20 in the application and Vite sources. The wheel built from this checkout passed the [isolated installation smoke](../.circleci/smoke-wheel.sh), including packaged skills, datasets and PNG scoring.
+
+**Pending live acceptance.** On the eventual staged build, exercise two workers contending for a session, retry after interrupted artifact publication, and replay the committed result after VM replacement. Exercise optimizer ownership loss against the staging database. Run the real-model dispatch workflow and verify the two downloaded artifacts and model-call budget. Record the deployed revision, case IDs, repeats and outcomes alongside the [recovery procedure](daytona-v2-migration.md).

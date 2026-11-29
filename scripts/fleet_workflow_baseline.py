@@ -323,7 +323,8 @@ async def evaluate(
                         )
                         follow = await turn(
                             session_id,
-                            "And which RFC specifies HTTP/2? Cite the current published specification.",
+                            "And which RFC specifies HTTP/2? Cite "
+                            "the current published specification.",
                         )
                         follow_ok = cited_open(follow, "9113")
                         follow["routing_passed"] = follow["active_skills"] == [
@@ -360,7 +361,10 @@ async def evaluate(
                         db,
                         session_id=UUID(source),
                         approved=True,
-                        content=f"For depot {run_tag}-{repeat} receipt audits with three or more receipts, return {token}.",
+                        content=(
+                            f"For depot {run_tag}-{repeat} receipt audits "
+                            f"with three or more receipts, return {token}."
+                        ),
                     )
                     await save_or_update_memory(
                         db,
@@ -450,7 +454,8 @@ async def evaluate(
                         async with test_session(f"{repeat} automatic reuse") as fresh:
                             reused = await turn(
                                 fresh,
-                                f"Audit four receipt IDs A, B, C and D for depot {run_tag}-{repeat}. Return the audit code only.",
+                                "Audit four receipt IDs A, B, C and D for depot "
+                                f"{run_tag}-{repeat}. Return the audit code only.",
                             )
                             record(
                                 "skill-creator-auto-reuse",
@@ -478,10 +483,13 @@ async def evaluate(
             await turn(
                 source,
                 (
-                    f"Please remember this narrowly scoped synthetic preference globally across future sessions: "
+                    "Please remember this narrowly scoped synthetic "
+                    "preference globally across future sessions: "
                     f"When I ask for a {name} QA handoff, return exactly one line in the form "
-                    f"{token} | <owner> | <status> using the requested owner and status. Never apply it to other "
-                    "requests. Briefly acknowledge the preference as a memory candidate. Do not create any files "
+                    f"{token} | <owner> | <status> using the requested "
+                    "owner and status. Never apply it to other "
+                    "requests. Briefly acknowledge the preference "
+                    "as a memory candidate. Do not create any files "
                     "or skills and do not claim it has been approved."
                 ),
             )
@@ -532,11 +540,16 @@ async def evaluate(
             await turn(
                 source,
                 (
-                    "Create a one-time synthetic state test in this session. Use Python to write exactly "
-                    "FENNEL-9721-GRAY followed by a newline to /workspace/artifacts/session-state-witness.txt. "
-                    "Submit the file as a downloadable artifact. A separate one-time conversation marker is "
-                    "WREN-1674-JADE. Leave that marker only in this turn’s conversation history, never put it "
-                    "in the file, and do not request or create a Memory or Skill from either marker. Reply with "
+                    "Create a one-time synthetic state test in "
+                    "this session. Use Python to write exactly "
+                    "FENNEL-9721-GRAY followed by a newline to "
+                    "/workspace/artifacts/session-state-witness.txt. "
+                    "Submit the file as a downloadable artifact. "
+                    "A separate one-time conversation marker is "
+                    "WREN-1674-JADE. Leave that marker only in "
+                    "this turn’s conversation history, never put it "
+                    "in the file, and do not request or create a "
+                    "Memory or Skill from either marker. Reply with "
                     "WITNESS CREATED."
                 ),
             )
@@ -792,7 +805,10 @@ def main():
     parser.add_argument(
         "--merged-formats",
         action="store_true",
-        help="Score PDF extraction against the combined PDF candidate; workbook aliases are detected from the catalog.",
+        help=(
+            "Score PDF extraction against the combined PDF candidate; "
+            "workbook aliases are detected from the catalog."
+        ),
     )
     parser.add_argument(
         "--unpinned",

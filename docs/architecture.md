@@ -8,6 +8,8 @@ The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers
 
 The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one running root per session, hydrates durable files and calls the [agent](../backend/src/fleet_rlm/agent.py). Each RLM invocation receives scoped tools, model selection and an interpreter factory. Children run with their own interpreter. The [stream mapper](../backend/src/fleet_rlm/ui_stream.py) produces AI SDK frames, and FastAPI sends JSON events followed by raw `[DONE]`. MLflow correlates the turn and children using Fleet run identifiers.
 
+Session history_json holds bounded DSPy history. The agent retains whole replayable events. The database reads bounded prior prompt and answer pairs from completed roots. Browser replay reads run ui_parts. Paging older UI messages does not extend model history. Root finalization commits history and artifact references before the client receives a successful completion.
+
 The session messages endpoint returns a chronological array. Supply `limit` to request the newest 1 to 50 root turns and follow the `Link` header to older turns. Supplying an exclusive `before` root ID alone requests up to 25 turns. An unpaged call returns the full transcript.
 
 The [database](../backend/src/fleet_rlm/db.py) owns sessions, root and child runs, file manifests, outstanding object cleanup, memories and workspace settings. Transactions fence publication, deletion and recovery. The [Daytona interpreter](../backend/src/fleet_rlm/interpreter.py) owns the VM and its scratch files. The [host storage adapter](../backend/src/fleet_rlm/storage.py) retains inputs and published artifacts across VM replacement. The manifest identifies the verified bytes belonging to each session. See the [locking](../backend/tests/test_phase1_locking.py), [engine](../backend/tests/test_phase2_engine.py) and [HTTP tests](../backend/tests/test_phase3_api.py).
@@ -15,6 +17,12 @@ The [database](../backend/src/fleet_rlm/db.py) owns sessions, root and child run
 The [ChatGPT plan connection](../backend/src/fleet_rlm/chatgpt_plan.py) keeps OAuth grants in `~/.config/fleet-rlm/chatgpt/credentials.json` and model defaults in `~/.config/fleet-rlm/chatgpt-models/defaults.json` on the backend host. Both files are owner-only. Fleet imports older saved defaults on first use. Session model references identify a local registration and model. The host resolves its grant when that model is called and streams inference from OpenAI into DSPy.
 
 Fleet uses Sign in with ChatGPT’s open-source plan authorization for those model calls. The website sign-in flow provides identity for an application’s own login and sessions. [Plan authorization](https://developers.openai.com/siwc/token-sharing-open-source) · [Website sign-in](https://developers.openai.com/siwc/website)
+
+### Execution evidence and publication
+
+The [activity recorder](../backend/src/fleet_rlm/activity.py) produces structured evidence for the live stream. The [evidence policy](../backend/src/fleet_rlm/activity_evidence.py) redacts sensitive values, limits evidence to 16 KiB per row and 128 KiB per turn, and filters legacy transcript parts for public replay. The trace endpoint checks session and run ownership before reading historical evidence.
+
+The chat router buffers definitive artifact and answer frames until root finalization confirms the database write. A rejected write can persist a failed transcript. A worker that loses ownership withholds the buffered frames and leaves the winner's workspace binding intact. The HTTP suite covers disconnect, replay and rejected publication.
 
 ## Optimization
 
@@ -33,3 +41,5 @@ API optimization jobs use `<chat-experiment>-optimization`. The standalone optim
 ## Verification and operations
 
 [CircleCI](../.circleci/continue-config.yml) runs both package checks for pull requests and main. The [release pipeline](../.circleci/deploy.yml) checks the built wheel and public PyPI download. See the [migration runbook](daytona-v2-migration.md) for staged recovery and the [evaluation baseline](evaluation-baseline.md) for dated model results.
+
+The [Neon role rehearsal](runbooks/neon-role-rehearsal.md) covers runtime and migration permissions, the contention probe and outstanding deployment checks.
