@@ -2366,6 +2366,69 @@ def _verify_json_answer(
     return 0.0, False, f"JSON verification failed: {summary}."
 
 
+def _checklist_constraints(verifier: Mapping[str, Any], actual_raw: str) -> list[str]:
+    forbidden = list(verifier.get("forbidden_patterns") or ())
+    max_sentences = verifier.get("max_sentences")
+    max_words = verifier.get("max_words")
+    failures: list[str] = []
+
+    for pattern in forbidden:
+        if re.search(str(pattern), actual_raw, re.IGNORECASE):
+            failures.append(f"matched forbidden pattern {pattern!r}")
+    if max_sentences is not None:
+        sentence_count = _count_sentences(actual_raw)
+        if sentence_count > int(max_sentences):
+            failures.append(f"sentence count {sentence_count} > max_sentences {max_sentences}")
+    if max_words is not None:
+        word_count = len(actual_raw.split())
+        if word_count > int(max_words):
+            failures.append(f"word count {word_count} > max_words {max_words}")
+
+    return failures
+
+
+def _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths):
+    required = list(verifier.get("required_patterns") or ())
+    if not actual_raw and not (required and attachment_paths):
+        return 0.0, False, "Fact checklist failed: empty answer."
+
+    failures = _checklist_constraints(verifier, actual_raw)
+
+    matched = 0
+    missing_patterns: list[str] = []
+    for item in required:
+        alternatives = item if isinstance(item, list) else [item]
+        if any(
+            re.search(str(pattern), actual_raw, re.IGNORECASE)
+            or any(re.fullmatch(str(pattern), path) for path in attachment_paths)
+            for pattern in alternatives
+        ):
+            matched += 1
+        else:
+            missing_patterns.append(" | ".join(str(pattern) for pattern in alternatives))
+
+    if failures:
+        if missing_patterns:
+            failures.append(f"missing required patterns {missing_patterns[:4]}")
+        return 0.0, False, "Fact checklist failed: " + "; ".join(failures) + "."
+    if not required:
+        return 1.0, True, "Fact checklist passed."
+    if matched == len(required):
+        return 1.0, True, "Fact checklist passed."
+    if bool(getattr(gold, "blocking", False)):
+        return (
+            0.0,
+            False,
+            f"Blocking fact checklist failed: missing {missing_patterns[:4]}.",
+        )
+    score = matched / len(required)
+    return (
+        score,
+        False,
+        f"Fact checklist partial ({matched}/{len(required)}): missing {missing_patterns[:4]}.",
+    )
+
+
 def _evaluate_verifier(
     gold: dspy.Example,
     pred: Any,
@@ -2393,60 +2456,7 @@ def _evaluate_verifier(
         return _verify_json_answer(verifier, expected_raw, actual_raw)
 
     if vtype == "fact_checklist":
-        required = list(verifier.get("required_patterns") or ())
-        forbidden = list(verifier.get("forbidden_patterns") or ())
-        max_sentences = verifier.get("max_sentences")
-        max_words = verifier.get("max_words")
-        failures: list[str] = []
-
-        if not actual_raw and not (required and attachment_paths):
-            return 0.0, False, "Fact checklist failed: empty answer."
-
-        for pattern in forbidden:
-            if re.search(str(pattern), actual_raw, re.IGNORECASE):
-                failures.append(f"matched forbidden pattern {pattern!r}")
-        if max_sentences is not None:
-            sentence_count = _count_sentences(actual_raw)
-            if sentence_count > int(max_sentences):
-                failures.append(f"sentence count {sentence_count} > max_sentences {max_sentences}")
-        if max_words is not None:
-            word_count = len(actual_raw.split())
-            if word_count > int(max_words):
-                failures.append(f"word count {word_count} > max_words {max_words}")
-
-        matched = 0
-        missing_patterns: list[str] = []
-        for item in required:
-            alternatives = item if isinstance(item, list) else [item]
-            if any(
-                re.search(str(pattern), actual_raw, re.IGNORECASE)
-                or any(re.fullmatch(str(pattern), path) for path in attachment_paths)
-                for pattern in alternatives
-            ):
-                matched += 1
-            else:
-                missing_patterns.append(" | ".join(str(pattern) for pattern in alternatives))
-
-        if failures:
-            if missing_patterns:
-                failures.append(f"missing required patterns {missing_patterns[:4]}")
-            return 0.0, False, "Fact checklist failed: " + "; ".join(failures) + "."
-        if not required:
-            return 1.0, True, "Fact checklist passed."
-        if matched == len(required):
-            return 1.0, True, "Fact checklist passed."
-        if bool(getattr(gold, "blocking", False)):
-            return (
-                0.0,
-                False,
-                f"Blocking fact checklist failed: missing {missing_patterns[:4]}.",
-            )
-        score = matched / len(required)
-        return (
-            score,
-            False,
-            f"Fact checklist partial ({matched}/{len(required)}): missing {missing_patterns[:4]}.",
-        )
+        return _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths)
 
     if vtype == "artifact":
         answer_verifier = verifier.get("answer_verifier")
