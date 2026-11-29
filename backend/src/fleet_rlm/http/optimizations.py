@@ -865,6 +865,7 @@ async def create_optimization_job(
             )
 
     program_kind = payload.program_kind if payload.target == "rlm" else None
+    models = {role: credential.model for role, credential in role_credentials.items()}
     config_snapshot: dict[str, Any] = {
         "program_kind": program_kind,
         "branch_mode": branch_mode,
@@ -879,18 +880,10 @@ async def create_optimization_job(
         "disable_cache": payload.disable_cache if payload.target == "rlm" else None,
         "local_interpreter": payload.local_interpreter if payload.target == "rlm" else None,
         "force": payload.force,
-        "llm_model": effective.llm_model,
-        "sub_llm_model": effective.sub_llm_model,
-        "decision_model": effective.decision_model,
+        "llm_model": models.get("root_lm", effective.llm_model),
+        "sub_llm_model": models.get("sub_lm", effective.sub_llm_model),
+        "decision_model": models.get("decision_lm", effective.decision_model),
     }
-    model_fields = {
-        "root_lm": "llm_model",
-        "sub_lm": "sub_llm_model",
-        "decision_lm": "decision_model",
-    }
-    for role, credential in role_credentials.items():
-        if field := model_fields.get(role):
-            config_snapshot[field] = credential.model
     if role_credentials:
         config_snapshot["models"] = {
             role: cred.to_provenance() for role, cred in role_credentials.items()
