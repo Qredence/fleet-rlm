@@ -24,7 +24,7 @@ Please delete options that are not relevant.
 ## Validation
 
 List the commands run and outcomes. For documentation-only changes, use
-`make check-docs` when available and `git diff --check`. For broader changes,
+`make check-hygiene` and `git diff --check`. For broader changes,
 follow AGENTS.md. Distinguish deterministic checks from live provider,
 database, and security evidence; name any remaining validation gap. Merging a reviewed stable version bump authorizes publication only after
 automatic release rollout has been activated.
