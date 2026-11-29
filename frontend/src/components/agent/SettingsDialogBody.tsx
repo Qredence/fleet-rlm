@@ -187,7 +187,11 @@ export function SettingsDialogBody({
   const effectiveRef = useRef<WorkspaceSettingsFields | null>(null)
   const sessionModelValue = sessionModelDraft ?? (session?.model_override ?? '')
 
-  const fetchStatusAndSettings = useCallback((signal: AbortSignal) => {
+  const loadSettings = useCallback(() => {
+    settingsRequestRef.current?.abort()
+    const request = new AbortController()
+    settingsRequestRef.current = request
+    const { signal } = request
     void api.getSettings(signal)
       .then((view) => {
         if (signal.aborted) return
@@ -222,28 +226,18 @@ export function SettingsDialogBody({
       })
   }, [api])
 
-  const loadSettings = useCallback(() => {
-    settingsRequestRef.current?.abort()
-    const request = new AbortController()
-    settingsRequestRef.current = request
+  function refreshSettings() {
     setLoading(true)
     setError('')
     setReadyStatus('checking')
     setReadyError('')
-    fetchStatusAndSettings(request.signal)
-  }, [fetchStatusAndSettings])
+    loadSettings()
+  }
 
   useEffect(() => {
-    settingsRequestRef.current?.abort()
-    const request = new AbortController()
-    settingsRequestRef.current = request
-    fetchStatusAndSettings(request.signal)
-    return () => {
-      request.abort()
-      settingsRequestRef.current?.abort()
-      settingsRequestRef.current = null
-    }
-  }, [fetchStatusAndSettings])
+    loadSettings()
+    return () => settingsRequestRef.current?.abort()
+  }, [loadSettings])
 
   function updateField<K extends keyof SettingsDraft>(key: K, value: string) {
     setNotice('')
@@ -453,7 +447,7 @@ export function SettingsDialogBody({
                     variant="ghost"
                     aria-label="Refresh status"
                     disabled={loading}
-                    onClick={() => loadSettings()}
+                    onClick={refreshSettings}
                   >
                     <RefreshCw className={loading ? 'animate-spin' : ''} />
                   </Button>
