@@ -26,13 +26,13 @@ import {
   type FleetApi,
   type Session,
   type SessionUpdate,
-  type WorkspaceSettingsFields,
   type WorkspaceSettingsView,
 } from '@/lib/api'
 import {
   buildSettingsPatch,
   hasDraftChanges,
   NUMERIC_FIELDS,
+  parseNumericSetting,
   toDraft,
   type SettingsDraft,
 } from '@/lib/settings-draft'
@@ -170,8 +170,7 @@ export function SettingsDialogBody({
     }).catch(reason => { if (!request.signal.aborted) setFailure(errorMessage(reason)) })
     return () => request.abort()
   }, [api, version, tab])
-  const [settingsView, setSettingsView] = useState<WorkspaceSettingsView | null>(null)
-  const [draft, setDraft] = useState<SettingsDraft | null>(null)
+  const [workspace, setWorkspace] = useState<{ view: WorkspaceSettingsView; draft: SettingsDraft } | null>(null)
   const [customModelRole, setCustomModelRole] = useState<'llm_model' | 'sub_llm_model' | null>(null)
   const [sessionModelDraft, setSessionModelDraft] = useState<string | null>(null)
   const [tokenDraft, setTokenDraft] = useState(token)
@@ -184,7 +183,6 @@ export function SettingsDialogBody({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const settingsRequestRef = useRef<AbortController | null>(null)
-  const effectiveRef = useRef<WorkspaceSettingsFields | null>(null)
   const sessionModelValue = sessionModelDraft ?? (session?.model_override ?? '')
 
   const loadSettings = useCallback(() => {
@@ -195,14 +193,12 @@ export function SettingsDialogBody({
     void api.getSettings(signal)
       .then((view) => {
         if (signal.aborted) return
-        const previousEffective = effectiveRef.current
-        effectiveRef.current = view.effective
         setError('')
-        setSettingsView(view)
-        setDraft((current) => {
-          if (!current || !previousEffective) return toDraft(view.effective)
-          return hasDraftChanges(previousEffective, current) ? current : toDraft(view.effective)
-        })
+        setWorkspace(current => ({
+          view,
+          draft: current && hasDraftChanges(current.view.effective, current.draft)
+            ? current.draft : toDraft(view.effective),
+        }))
       })
       .catch((failure) => {
         if (!signal.aborted) setError(errorMessage(failure))
@@ -242,7 +238,7 @@ export function SettingsDialogBody({
   function updateField<K extends keyof SettingsDraft>(key: K, value: string) {
     setNotice('')
     setError('')
-    setDraft((current) => (current ? { ...current, [key]: value } : current))
+    setWorkspace(current => current && { ...current, draft: { ...current.draft, [key]: value } })
   }
 
   const sessionOverrideChanged = Boolean(
@@ -250,16 +246,15 @@ export function SettingsDialogBody({
   )
 
   const hasSettingsChanges = Boolean(
-    settingsView && draft && hasDraftChanges(settingsView.effective, draft),
+    workspace && hasDraftChanges(workspace.view.effective, workspace.draft),
   )
 
   const hasChanges = hasSettingsChanges || sessionOverrideChanged
-  const hasOverrides = Boolean(settingsView && Object.keys(settingsView.overrides).length > 0)
+  const overrides = workspace?.view.overrides ?? {}
+  const hasOverrides = Object.keys(overrides).length > 0
 
   function applySavedSettings(view: WorkspaceSettingsView) {
-    effectiveRef.current = view.effective
-    setSettingsView(view)
-    setDraft(toDraft(view.effective))
+    setWorkspace({ view, draft: toDraft(view.effective) })
     setCustomModelRole(null)
   }
 
@@ -270,7 +265,7 @@ export function SettingsDialogBody({
     setNotice('')
 
     const { patch, validationError } =
-      settingsView && draft ? buildSettingsPatch(settingsView.effective, draft) : { patch: {} }
+      workspace ? buildSettingsPatch(workspace.view.effective, workspace.draft) : { patch: {} }
     if (validationError) {
       setError(validationError)
       return
@@ -314,9 +309,8 @@ export function SettingsDialogBody({
 
   const currentSection = settingsNavigation.find(section => section.value === tab) ?? settingsNavigation[0]
   const themeIcons = { system: Monitor, light: Sun, dark: Moon }
-  const status = settingsView?.status
-  const defaults = settingsView?.defaults
-  const overrides = settingsView?.overrides ?? {}
+  const status = workspace?.view.status
+  const isMutating = saving || resetting
 
   return (
     <form onSubmit={(event) => void handleSave(event)} className="flex min-h-0 flex-1 flex-col">
@@ -531,7 +525,7 @@ export function SettingsDialogBody({
             {failure && <Alert variant="destructive"><AlertDescription>{failure}</AlertDescription></Alert>}
             {chatGPTError && <Alert variant="destructive"><AlertDescription>{chatGPTError}</AlertDescription></Alert>}
             {chatGPTPlan && <ChatGPTPlanSettings api={api} status={chatGPTPlan} onChange={loadChatGPTPlan} modelsOnly />}
-            {draft && defaults ? (
+            {workspace ? (
               <>
                 <FieldGroup>
                   <div>
@@ -543,8 +537,8 @@ export function SettingsDialogBody({
                   <FieldGroup className="gap-0">
                   {(['llm_model', 'sub_llm_model', 'decision_model'] as const).map(role => {
                     const decision = role === 'decision_model'
-                    const current = draft[role]
-                    const environmentDefault = defaults[role]
+                    const current = workspace.draft[role]
+                    const environmentDefault = workspace.view.defaults[role]
                     const options = new Map<string, string>()
                     if (!decision || /^typesafe:jev(?:-[^\s/]+)?$/.test(environmentDefault)) {
                       options.set(environmentDefault, `Environment default · ${environmentDefault}`)
@@ -561,7 +555,7 @@ export function SettingsDialogBody({
                         options.set(`provider/${provider.id}/${name}`, `${provider.name} · ${name}`)
                       }
                     }
-                    const savedModel = settingsView?.effective[role]
+                    const savedModel = workspace.view.effective[role]
                     if (savedModel && !options.has(savedModel)) {
                       options.set(savedModel, `Current model · ${savedModel}`)
                     }
@@ -602,15 +596,13 @@ export function SettingsDialogBody({
                     </SettingRow>
                   })}
                   </FieldGroup>
-                  {status && (
                     <dl>
                       <StatusRow
                         label="LLM Base URL (.env-managed · read-only)"
-                        value={status.llm_base_url ?? 'Provider default'}
+                        value={workspace.view.status.llm_base_url ?? 'Provider default'}
                         detail="Configured via FLEET_LLM_BASE_URL in .env"
                       />
                     </dl>
-                  )}
                 </FieldGroup>
 
                 {session && (
@@ -642,16 +634,16 @@ export function SettingsDialogBody({
           </TabsContent>
 
           <TabsContent value="limits" className="grid gap-4">
-            {draft && defaults ? (
+            {workspace ? (
               <>
                 <FieldGroup className="gap-0">
-                  {NUMERIC_FIELDS.slice(0, 6).map(({ key, label, min, max }) => {
+                  {NUMERIC_FIELDS.slice(0, 6).map(field => {
+                    const { key, label, min, max } = field
                     const exactEntry = key === 'rlm_max_output_chars' || key === 'history_max_chars'
-                    const parsed = Number(draft[key])
-                    const valid = Boolean(draft[key].trim()) && Number.isInteger(parsed) && parsed >= min && parsed <= max
+                    const parsed = parseNumericSetting(workspace.draft[key], field)
                     return (
                       <SettingRow key={key} label={label} description={
-                        <>Default: {defaults[key]} · Range: {min}–{max}
+                        <>Default: {workspace.view.defaults[key]} · Range: {min}–{max}
                           {key in overrides && <> <Badge variant="secondary">Overridden</Badge></>}
                         </>
                       }>
@@ -660,7 +652,7 @@ export function SettingsDialogBody({
                             variant={key === 'rlm_max_depth' ? 'pips' : 'scrubber'}
                             aria-label={label}
                             className="w-48 min-w-0"
-                            value={valid ? parsed : defaults[key]}
+                            value={parsed ?? workspace.view.defaults[key]}
                             min={min}
                             max={max}
                             step={1}
@@ -670,13 +662,13 @@ export function SettingsDialogBody({
                             <Input
                               type="number"
                               aria-label={`${label} exact value`}
-                              aria-invalid={!valid}
+                              aria-invalid={parsed === undefined}
                               className="w-24"
                               min={min}
                               max={max}
                               step={1}
                               required
-                              value={draft[key]}
+                              value={workspace.draft[key]}
                               onChange={event => updateField(key, event.target.value)}
                             />
                           )}
@@ -694,7 +686,7 @@ export function SettingsDialogBody({
           </TabsContent>
 
           <TabsContent value="sandbox" className="grid gap-4">
-            {draft && defaults ? (
+            {workspace ? (
               <>
                 <div>
                   <p className="text-xs text-muted-foreground">
@@ -708,35 +700,33 @@ export function SettingsDialogBody({
                       <SettingField
                         key={key}
                         label={label}
-                        hint={`Default: ${defaults[key]} · Range: ${min}–${max}`}
+                        hint={`Default: ${workspace.view.defaults[key]} · Range: ${min}–${max}`}
                         overridden={key in overrides}
                         type="number"
                         min={min}
                         max={max}
                         step={1}
-                        value={draft[key]}
+                        value={workspace.draft[key]}
                         onChange={(event) => updateField(key, event.target.value)}
                       />
                     ))}
                   </FieldGroup>
-                  {status && (
                     <dl>
                       <StatusRow
                         label="Daytona Image"
-                        value={status.daytona_image}
-                        detail={`${status.daytona_region ?? 'Default region'} · ${status.daytona_idle_timeout_minutes} min idle · ${status.daytona_max_lifetime_minutes} min lifetime`}
+                        value={workspace.view.status.daytona_image}
+                        detail={`${workspace.view.status.daytona_region ?? 'Default region'} · ${workspace.view.status.daytona_idle_timeout_minutes} min idle · ${workspace.view.status.daytona_max_lifetime_minutes} min lifetime`}
                       />
                       <StatusRow
                         label="Neon Object Storage"
-                        value={status.storage_bucket}
+                        value={workspace.view.status.storage_bucket}
                       />
                       <StatusRow
                         label="MLflow Experiment (.env-managed · read-only)"
-                        value={status.mlflow_experiment}
+                        value={workspace.view.status.mlflow_experiment}
                         detail="Configured via FLEET_MLFLOW_EXPERIMENT in .env"
                       />
                     </dl>
-                  )}
                 </FieldGroup>
               </>
             ) : (
@@ -752,7 +742,7 @@ export function SettingsDialogBody({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={resetting || saving || !hasOverrides}
+                disabled={isMutating || !hasOverrides}
                 onClick={() => void handleResetDefaults()}
               >
                 <RotateCcw data-icon="inline-start" />
@@ -774,7 +764,7 @@ export function SettingsDialogBody({
               <Button
                 type="submit"
                 size="sm"
-                disabled={saving || resetting || !hasChanges}
+                disabled={isMutating || !hasChanges}
               >
                 {saving ? 'Saving…' : 'Save changes'}
               </Button>

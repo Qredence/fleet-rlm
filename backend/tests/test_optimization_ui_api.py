@@ -1683,10 +1683,9 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
         spec=opt_runner.JobRunSpec(target="memory"),
         branch_mode="auto_neon",
         effective=opt_app.settings,
-        dataset_source="builtin",
         builtin_dataset_path=opt_app.settings.eval_datasets_dir / "memory.jsonl",
         custom_dataset=None,
-        custom_database_url=None,
+        db_url=opt_app.settings.database_direct_url,
     )
     branch_spy.assert_not_awaited()
     exec_spy.assert_not_awaited()
@@ -1710,8 +1709,8 @@ async def test_optimization_ownership_checks_around_artifact_publication(
 
     async def update_progress(sessionmaker, job_id, **progress):
         job = mem_store.jobs[job_id]
-        if (reap_at == "provision" and progress["stage"] == "provisioning_branch") or (
-            reap_at == "spawn" and progress["stage"] is None and job.stage == "starting"
+        if (reap_at == "provision" and progress.get("stage") == "provisioning_branch") or (
+            reap_at == "spawn" and progress.get("stage") is None and job.stage == "starting"
         ):
             await reap(job)
         return await mem_store.update_progress(sessionmaker, job_id, **progress)
@@ -1766,10 +1765,9 @@ async def test_optimization_ownership_checks_around_artifact_publication(
             spec=opt_runner.JobRunSpec(target="memory"),
             branch_mode="auto_neon",
             effective=opt_app.settings,
-            dataset_source="builtin",
             builtin_dataset_path=opt_app.settings.eval_datasets_dir / "memory.jsonl",
             custom_dataset=None,
-            custom_database_url=None,
+            db_url=opt_app.settings.database_direct_url,
         )
     else:
         launched = await opt_app.client.post(

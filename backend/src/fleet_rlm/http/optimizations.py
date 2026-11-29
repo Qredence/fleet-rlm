@@ -820,7 +820,7 @@ async def create_optimization_job(
                 "or supply a custom branch URL.",
             )
 
-    custom_db_url: str | None = None
+    database_url = runtime.settings.database_direct_url
     if branch_mode == "auto_neon":
         if not auto_neon_ready:
             raise HTTPException(
@@ -830,8 +830,8 @@ async def create_optimization_job(
     elif branch_mode == "configured_branch":
         if not configured_branch_ready:
             raise HTTPException(422, "FLEET_OPTIMIZATION_DATABASE_URL is not configured")
-        opt_val = runtime.settings.optimization_database_url.get_secret_value()  # type: ignore[union-attr]
-        if opt_datasets.same_db_endpoint(opt_val, runtime.settings):
+        database_url = runtime.settings.optimization_database_url.get_secret_value()  # type: ignore[union-attr]
+        if opt_datasets.same_db_endpoint(database_url, runtime.settings):
             raise HTTPException(
                 422,
                 "FLEET_OPTIMIZATION_DATABASE_URL points to the primary serving database; "
@@ -841,14 +841,14 @@ async def create_optimization_job(
         if not raw_custom_db:
             raise HTTPException(422, "Supply custom_database_url when branch_mode is custom_branch")
         try:
-            custom_db_url = await asyncio.to_thread(
+            database_url = await asyncio.to_thread(
                 llm_registry.validate_database_url,
                 raw_custom_db,
                 allow_private=runtime.settings.allow_private_llm_endpoints,
             )
         except llm_registry.EndpointValidationError as error:
             raise HTTPException(422, str(error)) from error
-        if opt_datasets.same_db_endpoint(custom_db_url, runtime.settings):
+        if opt_datasets.same_db_endpoint(database_url, runtime.settings):
             raise HTTPException(
                 422,
                 "Custom database URL matches the primary serving database; "
@@ -946,10 +946,9 @@ async def create_optimization_job(
             spec=spec,
             branch_mode=branch_mode,
             effective=effective,
-            dataset_source=dataset_source,
             builtin_dataset_path=builtin_path,
             custom_dataset=custom_dataset,
-            custom_database_url=custom_db_url,
+            db_url=database_url,
         )
     )
     runtime.optimization_tasks[job.id] = task
