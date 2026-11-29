@@ -185,14 +185,20 @@ def redact_db_label(url: str) -> str:
     return f"{host}/{dbname}"
 
 
-def _validate_prior_turns(raw: Any, *, line_no: int) -> None:
-    if raw is None or raw == []:
-        return
+def parse_prior_turns(raw: object, *, location: str) -> list[dict[str, str]]:
+    if raw is None:
+        return []
     if not isinstance(raw, list):
-        raise DatasetValidationError(f"Line {line_no}: 'prior_turns' must be a list of objects")
-    for idx, turn in enumerate(raw, 1):
+        raise DatasetValidationError(f"{location}: 'prior_turns' must be a list of objects")
+    turns: list[dict[str, str]] = []
+    for index, turn in enumerate(raw, 1):
         if not isinstance(turn, Mapping):
-            raise DatasetValidationError(f"Line {line_no}: prior_turns[{idx}] must be an object")
+            raise DatasetValidationError(f"{location}: prior_turns[{index}] must be an object")
+        normalized = {role: str(turn.get(role) or "") for role in ("user", "assistant")}
+        if (runtime := turn.get("runtime")) is not None:
+            normalized["runtime"] = str(runtime)
+        turns.append(normalized)
+    return turns
 
 
 def _validate_existing_memories(raw: Any, *, line_no: int) -> None:
@@ -290,7 +296,7 @@ def _validate_skill_row(row, line_no, available):
     task = row.get("task")
     if not isinstance(task, str) or not task.strip():
         raise DatasetValidationError(f"Line {line_no}: skill rows require a nonempty 'task'")
-    _validate_prior_turns(row.get("prior_turns"), line_no=line_no)
+    parse_prior_turns(row.get("prior_turns"), location=f"Line {line_no}")
     raw_expected = row.get("expected_skill", row.get("primary_skill"))
     needs_skill = (
         bool(row["needs_skill"])
@@ -396,33 +402,41 @@ def parse_rlm_fixtures(
     return files, dict(web) if web is not None else None, max_actions
 
 
-def _validate_rlm_row(row, line_no, available):
+def parse_rlm_answer(
+    row: Mapping[str, Any], *, location: str
+) -> tuple[str, str, dict[str, Any] | None]:
     task = row.get("task")
     if not isinstance(task, str) or not task.strip():
-        raise DatasetValidationError(f"Line {line_no}: RLM rows require a nonempty 'task'")
+        raise DatasetValidationError(f"{location}: RLM rows require a nonempty 'task'")
     verifier = row.get("verifier")
     answer = row.get("answer")
     if verifier is not None:
-        if not isinstance(verifier, dict) or verifier.get("type") not in VALID_VERIFIER_TYPES:
+        kind = verifier.get("type") if isinstance(verifier, dict) else None
+        if not isinstance(kind, str) or kind not in VALID_VERIFIER_TYPES:
             raise DatasetValidationError(
-                f"Line {line_no}: invalid verifier {verifier!r} "
+                f"{location}: invalid verifier {verifier!r} "
                 f"(expected type in {sorted(VALID_VERIFIER_TYPES)})"
             )
         if answer is not None and not isinstance(answer, str):
-            raise DatasetValidationError(f"Line {line_no}: 'answer' must be a string when provided")
+            raise DatasetValidationError(f"{location}: 'answer' must be a string when provided")
     else:
         if not isinstance(answer, str) or not answer.strip():
             raise DatasetValidationError(
-                f"Line {line_no}: RLM rows require a nonempty string 'answer' "
+                f"{location}: RLM rows require a nonempty string 'answer' "
                 "or a valid 'verifier' object"
             )
+    return task.strip(), answer if answer is not None else "", verifier
+
+
+def _validate_rlm_row(row, line_no, available):
+    parse_rlm_answer(row, location=f"Line {line_no}")
     _validate_skill_list(
         row.get("skill_names"),
         field_name="skill_names",
         line_no=line_no,
         available=available,
     )
-    _validate_prior_turns(row.get("prior_turns"), line_no=line_no)
+    parse_prior_turns(row.get("prior_turns"), location=f"Line {line_no}")
     parse_rlm_fixtures(row, location=f"Line {line_no}")
 
 

@@ -680,6 +680,10 @@ def test_alembic_0008_migration_structure() -> None:
         ({"input_files": {"note.txt": 123}}, "unsupported input_files value"),
         ({"input_files": {"note.txt": "\ud800"}}, "invalid UTF-8 text"),
         ({"max_expected_actions": True}, "positive integer"),
+        ({"verifier": {"type": []}}, "invalid verifier"),
+        ({"answer": None}, "nonempty string"),
+        ({"answer": 123, "verifier": {"type": "exact"}}, "must be a string"),
+        ({"prior_turns": 0}, "must be a list"),
         ({"split": "test"}, "invalid split"),
         ({"lineage": " "}, "nonempty string"),
     ],
@@ -751,6 +755,30 @@ async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
         ex.input_files == {"note.txt": "héllo".encode(), "binary.bin": bytes((0, 255))}
         for ex in examples
     )
+
+
+@pytest.mark.asyncio
+async def test_verifier_only_rlm_answers_match_upload_and_cli(opt_app, tmp_path: Path) -> None:
+    common = {"task": " Return OK ", "verifier": {"type": "exact", "expected": "OK"}}
+    rows = [
+        {**common, "answer": None},
+        {**common},
+        {**common, "answer": "OK", "prior_turns": [{"user": "before", "assistant": "after"}]},
+    ]
+    payload = "\n".join(map(json.dumps, rows)).encode()
+    path = tmp_path / "verifier.jsonl"
+    path.write_bytes(payload)
+    result = await opt_app.client.post(
+        "/api/optimizations/datasets",
+        headers=_AUTH,
+        data={"target": "rlm"},
+        files={"file": (path.name, payload, "application/x-ndjson")},
+    )
+    assert result.status_code == 201, result.text
+    examples = load_rlm_dataset(path)
+    assert [ex.answer for ex in examples] == ["", "", "OK"]
+    assert all(ex.task == "Return OK" and ex.verifier == common["verifier"] for ex in examples)
+    assert examples[-1].prior_turns == rows[-1]["prior_turns"]
 
 
 @pytest.mark.asyncio

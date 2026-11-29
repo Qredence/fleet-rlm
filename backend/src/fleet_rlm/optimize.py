@@ -44,10 +44,11 @@ from sqlalchemy import select
 from . import agent, db, interpreter, llm_registry, skills
 from .config import Settings
 from .opt_datasets import (
-    VALID_VERIFIER_TYPES,
     decode_inline_files,
     optimizer_settings_secrets,
     parse_lineage,
+    parse_prior_turns,
+    parse_rlm_answer,
     parse_rlm_fixtures,
     parse_split,
     read_jsonl,
@@ -1267,16 +1268,77 @@ def _validate_disjoint_lineages(*partitions: Sequence[dspy.Example]) -> None:
 
 
 def _group_by_lineage(examples: Sequence[dspy.Example]) -> list[list[dspy.Example]]:
-    grouped: dict[str, list[dspy.Example]] = {}
-    order: list[str] = []
+    grouped: dict[str, list[dspy.Example]] = defaultdict(list)
     for index, example in enumerate(examples):
         lineage = _example_lineage(example)
         key = f"lineage:{lineage}" if lineage is not None else f"row:{index}"
-        if key not in grouped:
-            grouped[key] = []
-            order.append(key)
         grouped[key].append(example)
-    return [grouped[key] for key in order]
+    return list(grouped.values())
+
+
+def _explicit_partitions(
+    examples: Sequence[dspy.Example], *, merge_validation: bool = False
+) -> dict[str, list[dspy.Example]] | None:
+    splits = [_example_split(example) for example in examples]
+    if not any(splits):
+        return None
+    if None in splits:
+        raise ValueError("Either all examples or no examples may specify 'split'")
+    partitions: dict[str, list[dspy.Example]] = defaultdict(list)
+    for example, split in zip(examples, splits, strict=True):
+        assert split is not None
+        partitions["holdout" if merge_validation and split == "val" else split].append(example)
+    return partitions
+
+
+def _train_target(total: int, ratio: float) -> int:
+    return max(1, min(total - 1, round(total * ratio)))
+
+
+def _partition_groups(
+    groups: list[list[dspy.Example]], target: int
+) -> tuple[list[dspy.Example], list[dspy.Example]]:
+    train: list[dspy.Example] = []
+    holdout: list[dspy.Example] = []
+    for index, group in enumerate(groups, 1):
+        into_train = not train or (index < len(groups) and len(train) + len(group) <= target)
+        (train if into_train else holdout).extend(group)
+    return train, holdout
+
+
+def _stratified_groups(
+    groups: list[list[dspy.Example]],
+    *,
+    rng: random.Random,
+    train_ratio: float,
+    total: int,
+    stratify_key: Callable[[dspy.Example], Any],
+) -> tuple[list[dspy.Example], list[dspy.Example]]:
+    strata: dict[Any, list[list[dspy.Example]]] = defaultdict(list)
+    for group in groups:
+        strata[stratify_key(group[0])].append(group)
+
+    train: list[dspy.Example] = []
+    holdout: list[dspy.Example] = []
+    leftovers: list[list[dspy.Example]] = []
+    for stratum in sorted(strata, key=repr):
+        stratum_groups = strata[stratum]
+        rng.shuffle(stratum_groups)
+        if len(stratum_groups) == 1:
+            leftovers.extend(stratum_groups)
+            continue
+        target = _train_target(sum(map(len, stratum_groups)), train_ratio)
+        stratum_train, stratum_holdout = _partition_groups(stratum_groups, target)
+        train.extend(stratum_train)
+        holdout.extend(stratum_holdout)
+
+    # Singleton strata fill the global target, even if an entire group overshoots it.
+    rng.shuffle(leftovers)
+    target = _train_target(total, train_ratio)
+    for index, group in enumerate(leftovers, 1):
+        into_train = not train or (len(train) < target and (holdout or index < len(leftovers)))
+        (train if into_train else holdout).extend(group)
+    return train, holdout
 
 
 def split_examples(
@@ -1296,12 +1358,8 @@ def split_examples(
     if len(examples) < 2:
         raise ValueError("At least 2 examples are required to split train and holdout sets")
 
-    splits = [_example_split(ex) for ex in examples]
-    if any(s is not None for s in splits):
-        if not all(s is not None for s in splits):
-            raise ValueError("Either all examples or no examples may specify 'split'")
-        train = [ex for ex, s in zip(examples, splits, strict=True) if s == "train"]
-        holdout = [ex for ex, s in zip(examples, splits, strict=True) if s in {"holdout", "val"}]
+    if (explicit := _explicit_partitions(examples, merge_validation=True)) is not None:
+        train, holdout = explicit["train"], explicit["holdout"]
         if not train or not holdout:
             raise ValueError(
                 "Explicit splits must contain at least one 'train' and one 'holdout' example"
@@ -1313,7 +1371,7 @@ def split_examples(
     if not has_lineage and stratify_key is None:
         items = list(examples)
         random.Random(seed).shuffle(items)
-        split_at = max(1, min(len(items) - 1, round(len(items) * train_ratio)))
+        split_at = _train_target(len(items), train_ratio)
         return items[:split_at], items[split_at:]
 
     groups = _group_by_lineage(examples)
@@ -1323,63 +1381,14 @@ def split_examples(
         )
 
     rng = random.Random(seed)
-    target_train = max(1, min(len(examples) - 1, round(len(examples) * train_ratio)))
-
-    if stratify_key is not None:
-        strata: dict[Any, list[list[dspy.Example]]] = defaultdict(list)
-        for group in groups:
-            strata[stratify_key(group[0])].append(group)
-        train: list[dspy.Example] = []
-        holdout: list[dspy.Example] = []
-        leftovers: list[list[dspy.Example]] = []
-        for stratum_key in sorted(strata, key=repr):
-            stratum_groups = list(strata[stratum_key])
-            rng.shuffle(stratum_groups)
-            if len(stratum_groups) == 1:
-                leftovers.extend(stratum_groups)
-                continue
-            stratum_total = sum(len(g) for g in stratum_groups)
-            stratum_target = max(1, min(stratum_total - 1, round(stratum_total * train_ratio)))
-            s_train: list[dspy.Example] = []
-            s_holdout: list[dspy.Example] = []
-            for idx, group in enumerate(stratum_groups):
-                remaining_groups = len(stratum_groups) - idx
-                if not s_train:
-                    s_train.extend(group)
-                elif not s_holdout and remaining_groups == 1:
-                    s_holdout.extend(group)
-                elif len(s_train) + len(group) <= stratum_target and remaining_groups > 1:
-                    s_train.extend(group)
-                else:
-                    s_holdout.extend(group)
-            train.extend(s_train)
-            holdout.extend(s_holdout)
-
-        rng.shuffle(leftovers)
-        for idx, group in enumerate(leftovers):
-            remaining = len(leftovers) - idx
-            if not train:
-                train.extend(group)
-            elif not holdout and remaining == 1:
-                holdout.extend(group)
-            elif len(train) < target_train and (holdout or remaining > 1):
-                train.extend(group)
-            else:
-                holdout.extend(group)
-    else:
+    total = len(examples)
+    if stratify_key is None:
         rng.shuffle(groups)
-        train = []
-        holdout = []
-        for idx, group in enumerate(groups):
-            remaining = len(groups) - idx
-            if not train:
-                train.extend(group)
-            elif not holdout and remaining == 1:
-                holdout.extend(group)
-            elif len(train) + len(group) <= target_train and remaining > 1:
-                train.extend(group)
-            else:
-                holdout.extend(group)
+        train, holdout = _partition_groups(groups, _train_target(total, train_ratio))
+    else:
+        train, holdout = _stratified_groups(
+            groups, rng=rng, train_ratio=train_ratio, total=total, stratify_key=stratify_key
+        )
 
     if not train or not holdout:
         raise ValueError("Unable to construct non-empty train and holdout splits")
@@ -1411,13 +1420,8 @@ def split_train_val_holdout(
             "At least 3 examples are required to split train, validation, and holdout sets"
         )
 
-    splits = [_example_split(ex) for ex in examples]
-    if any(s is not None for s in splits):
-        if not all(s is not None for s in splits):
-            raise ValueError("Either all examples or no examples may specify 'split'")
-        train = [ex for ex, s in zip(examples, splits, strict=True) if s == "train"]
-        val = [ex for ex, s in zip(examples, splits, strict=True) if s == "val"]
-        holdout = [ex for ex, s in zip(examples, splits, strict=True) if s == "holdout"]
+    if (explicit := _explicit_partitions(examples)) is not None:
+        train, val, holdout = explicit["train"], explicit["val"], explicit["holdout"]
         if not train or not val or not holdout:
             raise ValueError(
                 "Explicit 3-way splits must include non-empty 'train', 'val', and 'holdout' sets"
@@ -1425,18 +1429,13 @@ def split_train_val_holdout(
         _validate_disjoint_lineages(train, val, holdout)
         return train, val, holdout
 
-    has_lineage = any(_example_lineage(ex) is not None for ex in examples)
-    if not has_lineage:
+    train_target = max(1, min(total - 2, round(total * train_ratio)))
+    val_target = max(1, min(total - train_target - 1, round(total * val_ratio)))
+    if not any(_example_lineage(ex) is not None for ex in examples):
         items = list(examples)
         random.Random(seed).shuffle(items)
-        train_count = max(1, min(total - 2, round(total * train_ratio)))
-        remaining = total - train_count
-        val_count = max(1, min(remaining - 1, round(total * val_ratio)))
-        return (
-            items[:train_count],
-            items[train_count : train_count + val_count],
-            items[train_count + val_count :],
-        )
+        val_end = train_target + val_target
+        return items[:train_target], items[train_target:val_end], items[val_end:]
 
     groups = _group_by_lineage(examples)
     if len(groups) < 3:
@@ -1444,9 +1443,7 @@ def split_train_val_holdout(
             "At least 3 distinct lineages are required to split train, validation, and holdout sets"
         )
     random.Random(seed).shuffle(groups)
-    train_target = max(1, min(total - 2, round(total * train_ratio)))
-    val_target = max(1, min(total - train_target - 1, round(total * val_ratio)))
-    holdout_target = max(1, total - train_target - val_target)
+    holdout_target = total - train_target - val_target
 
     # Guarantee one group per split first, then assign remaining groups to the split
     # farthest below its target fraction.
@@ -1658,25 +1655,6 @@ def _resolve_case_fixtures(spec: _CaseSpec) -> tuple[dict[str, bytes], dict[str,
     return files, web
 
 
-def _normalize_prior_turns(raw: Any, *, path: Path, index: int) -> list[dict[str, str]]:
-    if not raw:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError(f"{path}:{index}: 'prior_turns' must be a list of turn objects")
-    turns: list[dict[str, str]] = []
-    for turn_idx, turn in enumerate(raw, 1):
-        if not isinstance(turn, Mapping):
-            raise ValueError(f"{path}:{index}: prior_turns[{turn_idx}] must be an object")
-        normalized = {
-            "user": str(turn.get("user") or ""),
-            "assistant": str(turn.get("assistant") or ""),
-        }
-        if "runtime" in turn and turn["runtime"] is not None:
-            normalized["runtime"] = str(turn["runtime"])
-        turns.append(normalized)
-    return turns
-
-
 def load_rlm_dataset(
     path: Path,
     *,
@@ -1700,27 +1678,17 @@ def load_rlm_dataset(
 
     examples: list[dspy.Example] = []
     for index, row in read_jsonl(path):
-        task = row.get("task")
-        verifier = row.get("verifier")
-        answer = row.get("answer", "") if verifier is not None else row.get("answer")
-        if not isinstance(task, str) or not task.strip() or not isinstance(answer, str):
-            raise ValueError(f"{path}:{index}: RLM rows require string 'task' and 'answer'")
-        if verifier is not None:
-            if not isinstance(verifier, dict) or verifier.get("type") not in VALID_VERIFIER_TYPES:
-                raise ValueError(
-                    f"{path}:{index}: invalid verifier {verifier!r} "
-                    f"(expected type in {sorted(VALID_VERIFIER_TYPES)})"
-                )
-
+        location = f"{path}:{index}"
+        task, answer, verifier = parse_rlm_answer(row, location=location)
         raw_id = row.get("id")
         case_id = (
             str(raw_id).strip()
             if isinstance(raw_id, str) and raw_id.strip()
             else f"row-{len(examples) + 1}"
         )
-        lineage = parse_lineage(row.get("lineage"), location=f"{path}:{index}")
-        split = parse_split(row.get("split"), location=f"{path}:{index}")
-        prior_turns = _normalize_prior_turns(row.get("prior_turns"), path=path, index=index)
+        lineage = parse_lineage(row.get("lineage"), location=location)
+        split = parse_split(row.get("split"), location=location)
+        prior_turns = parse_prior_turns(row.get("prior_turns"), location=location)
 
         raw_skill_names = row.get("skill_names") or []
         if not isinstance(raw_skill_names, list):
@@ -1748,9 +1716,7 @@ def load_rlm_dataset(
             if isinstance(raw_fixture_id, str) and raw_fixture_id.strip()
             else None
         )
-        input_files, web_fixtures, max_expected_actions = parse_rlm_fixtures(
-            row, location=f"{path}:{index}"
-        )
+        input_files, web_fixtures, max_expected_actions = parse_rlm_fixtures(row, location=location)
 
         enable_web_tools = (
             bool(row["enable_web_tools"])
@@ -1766,7 +1732,7 @@ def load_rlm_dataset(
 
         examples.append(
             dspy.Example(
-                task=task.strip(),
+                task=task,
                 files_manifest=list(row.get("files_manifest") or []),
                 memories=list(row.get("memories") or []),
                 active_skills=active_skills,
@@ -1893,7 +1859,7 @@ def load_skills_dataset(
         task = row.get("task")
         if not isinstance(task, str) or not task.strip():
             raise ValueError(f"{path}:{index}: Skill rows require a nonempty 'task'")
-        prior_turns = _normalize_prior_turns(row.get("prior_turns"), path=path, index=index)
+        prior_turns = parse_prior_turns(row.get("prior_turns"), location=f"{path}:{index}")
         selector_task, _ = skills.format_selector_task(task.strip(), prior_turns)
 
         raw_skill = row.get("expected_skill", row.get("primary_skill"))
