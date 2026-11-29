@@ -719,12 +719,16 @@ def _format_model_and_type(
     if normalized == "openai" or normalized in _OPENAI_COMPAT_DIALECTS:
         return _openai_model_and_type(cleaned, api_mode, compatible=normalized != "openai")
 
+    if normalized == "sglang":
+        # DSPy requires the colon form for this CLI-only dialect.
+        bare = _model_id_without_prefix(cleaned, ("sglang:", "sglang/"))
+        return f"sglang:{bare}", api_mode
+
     if normalized not in PROVIDER_DIALECTS:
         # The standalone CLI also accepts lm15/custom provider aliases outside the registry.
         if cleaned.lower().startswith((f"{normalized}:", f"{normalized}/")):
             return cleaned, api_mode
-        separator = ":" if normalized == "sglang" else "/"
-        return f"{normalized}{separator}{cleaned}", api_mode
+        return f"{normalized}/{cleaned}", api_mode
 
     spec = PROVIDER_DIALECTS[cast(ProviderDialect, normalized)]
     prefix = spec.dspy_prefix

@@ -2868,6 +2868,8 @@ def test_host_credentials_redacted_by_both_optimizer_collectors(settings: Settin
         ("openrouter", "auto", "openai/gpt-4o-mini", "openrouter", "openai/gpt-4o-mini", "chat"),
         ("vllm", "chat", "vllm/Qwen/model", "vllm", "Qwen/model", "chat"),
         ("sglang", "chat", "Qwen/model", "sglang", "Qwen/model", "chat"),
+        ("sglang", "chat", "sglang:Qwen/model", "sglang", "Qwen/model", "chat"),
+        ("sglang", "chat", "sglang/Qwen/model", "sglang", "Qwen/model", "chat"),
         ("typesafe", "auto", "typesafe/jev-latest", "typesafe", "jev-latest", "chat"),
         (None, "auto", "openai-chat:gpt-4.1", "openai-chat", "gpt-4.1", "chat"),
     ],
