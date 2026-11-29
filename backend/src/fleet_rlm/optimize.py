@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import base64
 import copy
 import difflib
 import importlib.util
@@ -45,9 +44,12 @@ from sqlalchemy import select
 from . import agent, db, interpreter, llm_registry, skills
 from .config import Settings
 from .opt_datasets import (
-    VALID_SPLITS,
     VALID_VERIFIER_TYPES,
+    decode_inline_files,
     optimizer_settings_secrets,
+    parse_lineage,
+    parse_rlm_fixtures,
+    parse_split,
     read_jsonl,
     scrub_secrets,
 )
@@ -56,7 +58,6 @@ _LOG = logging.getLogger(__name__)
 
 TargetKind = Literal["rlm", "skills", "memory"]
 ProgramKind = Literal["rlm", "flex"]
-SplitKind = Literal["train", "val", "holdout"]
 RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"]
 
 DEFAULT_OUTPUTS: dict[TargetKind, Path] = {
@@ -1242,26 +1243,6 @@ def _mlflow_tracking(settings: Settings, target: TargetKind) -> Generator[bool]:
         mlflow.dspy.autolog(disable=True)
 
 
-def _optional_split(row: Mapping[str, Any], *, path: Path, index: int) -> SplitKind | None:
-    raw = row.get("split")
-    if raw is None or raw == "":
-        return None
-    if not isinstance(raw, str) or raw.strip() not in VALID_SPLITS:
-        raise ValueError(
-            f"{path}:{index}: invalid split {raw!r} (expected 'train', 'val', or 'holdout')"
-        )
-    return cast(SplitKind, raw.strip())
-
-
-def _optional_lineage(row: Mapping[str, Any], *, path: Path, index: int) -> str | None:
-    raw = row.get("lineage")
-    if raw is None or raw == "":
-        return None
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError(f"{path}:{index}: 'lineage' must be a nonempty string when set")
-    return raw.strip()
-
-
 def _example_split(example: dspy.Example) -> str | None:
     raw = getattr(example, "split", None)
     return raw.strip() if isinstance(raw, str) and raw.strip() else None
@@ -1510,29 +1491,6 @@ def _load_fixtures_module(module_path: Path) -> Any:
         return module
 
 
-def _decode_inline_files(raw: Any, *, path: Path, index: int) -> dict[str, bytes]:
-    if not raw:
-        return {}
-    if not isinstance(raw, Mapping):
-        raise ValueError(f"{path}:{index}: 'input_files' must be a mapping of path -> content")
-    files: dict[str, bytes] = {}
-    for name, value in raw.items():
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"{path}:{index}: input_files keys must be nonempty strings")
-        if isinstance(value, bytes):
-            files[name] = value
-        elif isinstance(value, str):
-            files[name] = value.encode("utf-8")
-        elif isinstance(value, Mapping) and value.get("encoding") == "base64":
-            data = value.get("data")
-            if not isinstance(data, str):
-                raise ValueError(f"{path}:{index}: base64 input file {name!r} requires string data")
-            files[name] = base64.b64decode(data, validate=True)
-        else:
-            raise ValueError(f"{path}:{index}: unsupported input_files value for {name!r}")
-    return files
-
-
 def _backend_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
@@ -1614,7 +1572,7 @@ def _load_fixture_from_dir(
         payload = json.loads(json_path.read_text(encoding="utf-8"))
         if not isinstance(payload, Mapping):
             raise ValueError(f"Fixture file {json_path} must contain a JSON object")
-        files = _decode_inline_files(payload.get("files"), path=json_path, index=1)
+        files = decode_inline_files(payload.get("files"), location=str(json_path))
         raw_web = payload.get("web")
         web = dict(raw_web) if isinstance(raw_web, Mapping) else None
         return files, web
@@ -1741,7 +1699,7 @@ def load_rlm_dataset(
         return resolved_registry
 
     examples: list[dspy.Example] = []
-    for index, row in enumerate(read_jsonl(path), 1):
+    for index, row in read_jsonl(path):
         task = row.get("task")
         verifier = row.get("verifier")
         answer = row.get("answer", "") if verifier is not None else row.get("answer")
@@ -1756,10 +1714,12 @@ def load_rlm_dataset(
 
         raw_id = row.get("id")
         case_id = (
-            str(raw_id).strip() if isinstance(raw_id, str) and raw_id.strip() else f"row-{index}"
+            str(raw_id).strip()
+            if isinstance(raw_id, str) and raw_id.strip()
+            else f"row-{len(examples) + 1}"
         )
-        lineage = _optional_lineage(row, path=path, index=index)
-        split = _optional_split(row, path=path, index=index)
+        lineage = parse_lineage(row.get("lineage"), location=f"{path}:{index}")
+        split = parse_split(row.get("split"), location=f"{path}:{index}")
         prior_turns = _normalize_prior_turns(row.get("prior_turns"), path=path, index=index)
 
         raw_skill_names = row.get("skill_names") or []
@@ -1788,19 +1748,9 @@ def load_rlm_dataset(
             if isinstance(raw_fixture_id, str) and raw_fixture_id.strip()
             else None
         )
-        input_files = _decode_inline_files(row.get("input_files"), path=path, index=index)
-        raw_web_fixtures = row.get("web_fixtures")
-        if raw_web_fixtures is not None and not isinstance(raw_web_fixtures, Mapping):
-            raise ValueError(f"{path}:{index}: 'web_fixtures' must be a mapping or null")
-        web_fixtures = dict(raw_web_fixtures) if raw_web_fixtures is not None else None
-
-        max_expected_actions = row.get("max_expected_actions")
-        if max_expected_actions is not None and (
-            not isinstance(max_expected_actions, int)
-            or isinstance(max_expected_actions, bool)
-            or max_expected_actions < 1
-        ):
-            raise ValueError(f"{path}:{index}: 'max_expected_actions' must be a positive integer")
+        input_files, web_fixtures, max_expected_actions = parse_rlm_fixtures(
+            row, location=f"{path}:{index}"
+        )
 
         enable_web_tools = (
             bool(row["enable_web_tools"])
@@ -1939,7 +1889,7 @@ def load_skills_dataset(
         return by_name[name].name
 
     examples: list[dspy.Example] = []
-    for index, row in enumerate(read_jsonl(path), 1):
+    for index, row in read_jsonl(path):
         task = row.get("task")
         if not isinstance(task, str) or not task.strip():
             raise ValueError(f"{path}:{index}: Skill rows require a nonempty 'task'")
@@ -1978,8 +1928,8 @@ def load_skills_dataset(
         elif expected_skill is None:
             raise ValueError(f"{path}:{index}: rows with needs_skill=True require 'expected_skill'")
 
-        lineage = _optional_lineage(row, path=path, index=index)
-        split = _optional_split(row, path=path, index=index)
+        lineage = parse_lineage(row.get("lineage"), location=f"{path}:{index}")
+        split = parse_split(row.get("split"), location=f"{path}:{index}")
 
         examples.append(
             dspy.Example(
@@ -2024,7 +1974,7 @@ def _normalize_existing_memories(raw: Any, *, path: Path, index: int) -> list[di
 def load_memory_dataset(path: Path) -> list[dspy.Example]:
     """Load labeled (turn_exchange, should_save, action, scope) rows from JSONL."""
     examples: list[dspy.Example] = []
-    for index, row in enumerate(read_jsonl(path), 1):
+    for index, row in read_jsonl(path):
         exchange = row.get("turn_exchange")
         if "task" in row or "answer" in row:
             task = str(row.get("task") or "").strip()
@@ -2057,8 +2007,8 @@ def load_memory_dataset(path: Path) -> list[dspy.Example]:
         existing_memories = _normalize_existing_memories(
             row.get("existing_memories"), path=path, index=index
         )
-        lineage = _optional_lineage(row, path=path, index=index)
-        split = _optional_split(row, path=path, index=index)
+        lineage = parse_lineage(row.get("lineage"), location=f"{path}:{index}")
+        split = parse_split(row.get("split"), location=f"{path}:{index}")
 
         examples.append(
             dspy.Example(

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, overload
+from typing import Any, Literal, cast, overload
 from urllib.parse import unquote, unquote_plus, urlsplit
 
 from pydantic import SecretStr
@@ -14,6 +15,7 @@ from pydantic import SecretStr
 from .config import Settings
 
 type OptimizationTarget = Literal["rlm", "skills", "memory"]
+type SplitKind = Literal["train", "val", "holdout"]
 
 VALID_OPT_TARGETS: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm")
 VALID_SPLITS: frozenset[str] = frozenset({"train", "val", "holdout"})
@@ -240,19 +242,48 @@ def _validate_skill_list(
             )
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
+def _jsonl_rows(
+    text: str, *, source: Path | None = None, limit: int | None = None
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    count = 0
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip():
+            continue
+        if limit is not None and count >= limit:
+            raise DatasetValidationError(f"Dataset cannot exceed {limit} rows")
+        location = f"{source}:{line_no}" if source is not None else f"Line {line_no}"
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise DatasetValidationError(f"{location}: invalid JSON ({error.msg})") from error
+        if not isinstance(row, dict):
+            raise DatasetValidationError(f"{location}: each JSONL line must be a JSON object")
+        count += 1
+        yield line_no, row
+
+
+def read_jsonl(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
     if not path.is_file():
         raise FileNotFoundError(f"Dataset file not found: {path}")
-    rows: list[dict[str, Any]] = []
-    for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        stripped = raw.strip()
-        if not stripped:
-            continue
-        parsed = json.loads(stripped)
-        if not isinstance(parsed, dict):
-            raise ValueError(f"{path}:{line_no}: expected a JSON object")
-        rows.append(parsed)
-    return rows
+    return _jsonl_rows(path.read_text(encoding="utf-8"), source=path)
+
+
+def parse_split(raw: object, *, location: str) -> SplitKind | None:
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str) or raw.strip() not in VALID_SPLITS:
+        raise DatasetValidationError(
+            f"{location}: invalid split {raw!r} (expected train, val, or holdout)"
+        )
+    return cast(SplitKind, raw.strip())
+
+
+def parse_lineage(raw: object, *, location: str) -> str | None:
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise DatasetValidationError(f"{location}: 'lineage' must be a nonempty string when set")
+    return raw.strip()
 
 
 def _validate_skill_row(row, line_no, available):
@@ -310,24 +341,59 @@ def _validate_memory_row(row, line_no):
     return worth
 
 
-def _validate_rlm_fixtures(row, line_no):
-    if (raw_input_files := row.get("input_files")) is not None:
-        if not isinstance(raw_input_files, Mapping):
-            raise DatasetValidationError(f"Line {line_no}: 'input_files' must be a mapping")
-        for key in raw_input_files:
-            if not isinstance(key, str) or not key.strip():
-                raise DatasetValidationError(
-                    f"Line {line_no}: input_files keys must be nonempty strings"
-                )
-    if (raw_web := row.get("web_fixtures")) is not None and not isinstance(raw_web, Mapping):
-        raise DatasetValidationError(f"Line {line_no}: 'web_fixtures' must be a mapping or null")
+def decode_inline_files(raw: object, *, location: str) -> dict[str, bytes]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise DatasetValidationError(f"{location}: 'input_files' must be a mapping")
+    files: dict[str, bytes] = {}
+    for name, value in raw.items():
+        if not isinstance(name, str) or not name.strip():
+            raise DatasetValidationError(f"{location}: input_files keys must be nonempty strings")
+        files[name] = _decode_inline_file(value, name=name, location=location)
+    return files
+
+
+def _decode_inline_file(value: object, *, name: str, location: str) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, str):
+        try:
+            return value.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise DatasetValidationError(
+                f"{location}: invalid UTF-8 text for input file {name!r}"
+            ) from error
+    if isinstance(value, Mapping) and value.get("encoding") == "base64":
+        data = value.get("data")
+        if not isinstance(data, str):
+            raise DatasetValidationError(
+                f"{location}: base64 input file {name!r} requires string data"
+            )
+        try:
+            return base64.b64decode(data, validate=True)
+        except ValueError as error:
+            raise DatasetValidationError(
+                f"{location}: invalid Base64 for input file {name!r}"
+            ) from error
+    raise DatasetValidationError(f"{location}: unsupported input_files value for {name!r}")
+
+
+def parse_rlm_fixtures(
+    row: Mapping[str, Any], *, location: str
+) -> tuple[dict[str, bytes], dict[str, Any] | None, int | None]:
+    files = decode_inline_files(row.get("input_files"), location=location)
+    web = row.get("web_fixtures")
+    if web is not None and not isinstance(web, Mapping):
+        raise DatasetValidationError(f"{location}: 'web_fixtures' must be a mapping or null")
     max_actions = row.get("max_expected_actions")
     if max_actions is not None and (
         isinstance(max_actions, bool) or not isinstance(max_actions, int) or max_actions < 1
     ):
         raise DatasetValidationError(
-            f"Line {line_no}: 'max_expected_actions' must be a positive integer"
+            f"{location}: 'max_expected_actions' must be a positive integer"
         )
+    return files, dict(web) if web is not None else None, max_actions
 
 
 def _validate_rlm_row(row, line_no, available):
@@ -357,7 +423,7 @@ def _validate_rlm_row(row, line_no, available):
         available=available,
     )
     _validate_prior_turns(row.get("prior_turns"), line_no=line_no)
-    _validate_rlm_fixtures(row, line_no)
+    parse_rlm_fixtures(row, location=f"Line {line_no}")
 
 
 def validate_and_summarize_jsonl(
@@ -395,39 +461,12 @@ def validate_and_summarize_jsonl(
     negative_count = 0
     blocking_count = 0
 
-    for line_no, raw_line in enumerate(text_body.splitlines(), 1):
-        stripped = raw_line.strip()
-        if not stripped:
-            continue
-        if len(rows) >= MAX_DATASET_ROWS:
-            raise DatasetValidationError(f"Dataset cannot exceed {MAX_DATASET_ROWS} rows")
-        try:
-            row = json.loads(stripped)
-        except json.JSONDecodeError as error:
-            raise DatasetValidationError(f"Line {line_no}: invalid JSON ({error.msg})") from error
-        if not isinstance(row, dict):
-            raise DatasetValidationError(f"Line {line_no}: each JSONL line must be a JSON object")
-
-        raw_split = row.get("split")
-        norm_split: str | None = None
-        if raw_split is not None and raw_split != "":
-            if not isinstance(raw_split, str) or raw_split.strip() not in VALID_SPLITS:
-                raise DatasetValidationError(
-                    f"Line {line_no}: invalid split {raw_split!r} (expected train, val, or holdout)"
-                )
-            norm_split = raw_split.strip()
-            splits[norm_split] += 1
-        else:
-            splits["unspecified"] += 1
-
-        raw_lineage = row.get("lineage")
-        norm_lineage: str | None = None
-        if raw_lineage is not None and raw_lineage != "":
-            if not isinstance(raw_lineage, str) or not raw_lineage.strip():
-                raise DatasetValidationError(
-                    f"Line {line_no}: 'lineage' must be a nonempty string when set"
-                )
-            norm_lineage = raw_lineage.strip()
+    for line_no, row in _jsonl_rows(text_body, limit=MAX_DATASET_ROWS):
+        location = f"Line {line_no}"
+        norm_split = parse_split(row.get("split"), location=location)
+        norm_lineage = parse_lineage(row.get("lineage"), location=location)
+        splits[norm_split or "unspecified"] += 1
+        if norm_lineage is not None:
             lineages.add(norm_lineage)
             group_keys.add(f"lineage:{norm_lineage}")
         else:
