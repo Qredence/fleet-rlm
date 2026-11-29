@@ -1,0 +1,18 @@
+backend/src/fleet_rlm/http/optimizations.py
+  h_f276322eb5eb9f 823,833-834,844,851,951
+backend/src/fleet_rlm/opt_runner.py
+  h_f276322eb5eb9f 1348,1356,1409
+backend/tests/test_optimization_ui_api.py
+  h_f276322eb5eb9f 1688,1770
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1a2cdf07d1e5a3a73c8250fa5e45d5514125de7c",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
