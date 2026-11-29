@@ -1,4 +1,4 @@
-"""Run from backend with uv. See the Slice 2 gate in docs/plans/fleet-neon-role-rehearsal.md."""
+"""Run from backend with uv. See docs/runbooks/neon-role-rehearsal.md."""
 
 import argparse
 import json

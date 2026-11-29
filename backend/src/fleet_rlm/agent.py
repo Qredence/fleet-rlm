@@ -28,6 +28,7 @@ from mlflow.entities import LiveSpan
 from pydantic import BaseModel, Field
 
 from .config import Settings
+from .llm_registry import resolve_decision_lm
 from .tracing import bounded_capture, record, trace_context
 from .tracing import span as trace_span
 
@@ -182,18 +183,6 @@ def _model(settings: Settings, name: str) -> dspy.LM:
     if settings.llm_base_url:
         return dspy.LM(name, api_key=api_key, api_base=settings.llm_base_url)
     return dspy.LM(name, api_key=api_key)
-
-
-def _resolve_decision_lm(
-    settings: Settings,
-    decision_lm: dspy.BaseLM | None = None,
-) -> dspy.BaseLM:
-    if decision_lm is not None:
-        return decision_lm
-    current = getattr(dspy.settings, "lm", None)
-    if current is not None and getattr(current, "model", None) == settings.decision_model:
-        return current
-    return dspy.LM(settings.decision_model)
 
 
 def build_program(
@@ -999,7 +988,7 @@ async def consolidate_memory(
     gate = dspy.Predict(MemoryGate)
     if settings.memory_gate_path is not None and settings.memory_gate_path.is_file():
         gate.load(settings.memory_gate_path)
-    lm = _resolve_decision_lm(settings, decision_lm)
+    lm = resolve_decision_lm(settings, decision_lm)
     with dspy.context(lm=lm):
         decision = await gate.acall(**inputs, lm=lm)
     worth_saving = decision.worth_saving.value

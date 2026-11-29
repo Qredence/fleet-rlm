@@ -6,6 +6,7 @@ import json
 import socket
 from typing import Any
 
+import dspy
 import httpx
 import pytest
 from cryptography.fernet import Fernet
@@ -26,6 +27,7 @@ from fleet_rlm.llm_registry import (
     encryption_configured,
     fetch_provider_models,
     mask_secret_hint,
+    resolve_decision_lm,
     validate_database_url,
     validate_endpoint_url,
 )
@@ -433,3 +435,14 @@ def test_build_dspy_lm_uses_native_lm15_and_filters_client_keys(
     assert "organization" not in lm.kwargs
     assert "custom_llm_provider" not in lm.kwargs
     assert lm.kwargs["timeout"] == 30
+
+
+def test_decision_lm_preserves_injection_and_matching_context():
+    settings = Settings.model_construct(decision_model="openai/decision")
+    active = dspy.LM(settings.decision_model)
+    explicit = dspy.LM("openai/explicit")
+    with dspy.context(lm=active):
+        assert resolve_decision_lm(settings, explicit) is explicit
+        assert resolve_decision_lm(settings) is active
+    with dspy.context(lm=explicit):
+        assert resolve_decision_lm(settings).model == settings.decision_model
