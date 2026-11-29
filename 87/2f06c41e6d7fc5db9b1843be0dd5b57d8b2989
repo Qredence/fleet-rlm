@@ -1,0 +1,81 @@
+backend/skills/scientific-computing/SKILL.md
+  s_ca6312a8b99d78::t_05f5462e175c9b 6-10
+backend/src/fleet_rlm/activity.py
+  s_ca6312a8b99d78::t_a36a03272ef88a 1-420
+backend/src/fleet_rlm/activity_evidence.py
+  s_ca6312a8b99d78::t_8264c45f8e6d88 1-280
+backend/src/fleet_rlm/db.py
+  s_ca6312a8b99d78::t_51c2db7ee36a9f 610,612,638-656,794-813
+backend/src/fleet_rlm/dispatch.py
+  s_ca6312a8b99d78::t_b0c4177332f84b 1-114
+backend/src/fleet_rlm/dispatch_solver.py
+  s_ca6312a8b99d78::t_538596c99a7af8 1-149
+backend/src/fleet_rlm/http/chat.py
+  s_ca6312a8b99d78::t_3f0967c8553cca 9,23,27-28,30,36,41,44,48,176-178,274,278-295,297-298,300,302-305,387,403,409,415,425-429,431-433,482,496-497,585-617,655,659-662,668-669,678-679,705-732,745-770,848-897,924-926,936,979,994-997,1000-1001,1012-1013,1023-1026,1034-1043,1046-1051,1054-1059,1070-1074,1100,1114-1119,1126-1128,1131,1135-1136,1140-1148,1151,1153-1156,1183-1184,1198-1202,1229-1231,1234-1250,1269,1272-1274,1282,1285
+backend/src/fleet_rlm/http/dependencies.py
+  s_ca6312a8b99d78::t_99e89db11a0040 9,81-101
+backend/src/fleet_rlm/http/optimizations.py
+  s_ca6312a8b99d78::t_6622146a01af01 23-29,332
+backend/src/fleet_rlm/http/settings.py
+  s_ca6312a8b99d78::t_edd6f7511afb85 19,166,170
+backend/src/fleet_rlm/http/workspace.py
+  s_ca6312a8b99d78::t_9d57b9261ae31a 24,327-329,338
+backend/src/fleet_rlm/interpreter.py
+  s_ca6312a8b99d78::t_51b2f87ae87984 20-27,65,235-238,591-592,815-816,827-828,914-919,921,1216-1217,1223-1231,1247-1248,1258-1259,1261-1268
+backend/src/fleet_rlm/model_budget.py
+  s_ca6312a8b99d78::t_01b2bf805f7215 1-116
+backend/src/fleet_rlm/model_usage.py
+  s_ca6312a8b99d78::t_00bfcdaac6d77c 1-70
+backend/src/fleet_rlm/opt_runner.py
+  s_ca6312a8b99d78::t_c012c14771b6b8 1233-1235,1238-1240,1364-1365,1370-1379,1381-1392,1396,1400-1402,1426,1491-1492,1519,1535,1543-1544,1546,1556,1559-1570,1573,1588-1590,1596-1598,1632-1633,1639-1645,1647,1649-1650,1652,1657-1662,1674-1686,1688
+backend/src/fleet_rlm/skills.py
+  s_ca6312a8b99d78::t_2f076b8d89c92e 122-126,143-144
+backend/src/fleet_rlm/tracing.py
+  s_ca6312a8b99d78::t_143e092ae1f76f 7,22,270-271,277-278,298-304,306,310-311,362,381-382
+backend/src/fleet_rlm/ui_stream.py
+  s_ca6312a8b99d78::t_79d48779d1a4f8 3,10,38-40,149,206-215,260-263,266-305
+backend/tests/test_optimization_ui_api.py
+  s_ca6312a8b99d78::t_bf762344403d2d 944-983,1510-1520,1540-1545,1549,1572-1576,1583-1601,1653,1690-1793
+backend/tests/test_phase1_locking.py
+  s_ca6312a8b99d78::t_cb566b77b7d2a8 16,291-334
+backend/tests/test_phase2_engine.py
+  s_ca6312a8b99d78::t_9f99a334c44829 19-20,27,31-32,34,41,58,80,491-496,584-682,769-774,813-819,1153,1558-1560,2857,2888-2891,2916,3068-3352
+backend/tests/test_phase3_api.py
+  s_ca6312a8b99d78::t_3f055c9625211b 28,1313-1322,1546-1557,1844-1846,1894-1910,1924-1926,1943-2003,2008,2010-2011,2021-2024,2058-2060,2084-2086,2180-2186,2303,2454-2512,2890-2892,2905,3794-3843
+frontend/src/components/agent/ExecutionEvidence.tsx
+  s_ca6312a8b99d78::t_9e8a15eada3585 1-116
+frontend/src/components/agent/MessageParts.test.tsx
+  s_ca6312a8b99d78::t_8cac2ac18ceb38 3-5,56-120
+frontend/src/components/agent/MessageParts.tsx
+  s_ca6312a8b99d78::t_d4143816af10c3 3,11-12,14,17,21,28,40-54,68-82,84-86,88,91,93,96,109-110,112-118,121-122,138-139,157-158,160,173-174,185-189,198,210-213
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_ca6312a8b99d78::t_746bad47bc9055 187,368
+frontend/src/components/agent/TurnActivity.tsx
+  s_ca6312a8b99d78::t_5fa9f3eaed9b45 1,7-9,11,38-90
+frontend/src/hooks/use-optimizations.test.ts
+  s_ca6312a8b99d78::t_95f23b23c04b8c 435-474,483-509
+frontend/src/hooks/use-optimizations.ts
+  s_ca6312a8b99d78::t_bbb5f49c9fd2cf 226,240,346-370,375,391,398,401-407,411,413,416,426-427,441,448,567,585,602-603
+frontend/src/lib/api.ts
+  s_ca6312a8b99d78::t_2351bf57fcfb21 1,464-465
+frontend/src/lib/messages.ts
+  s_ca6312a8b99d78::t_7e735f7a53c6a5 37-82,89
+frontend/src/lib/run-activity.ts
+  s_ca6312a8b99d78::t_4d16c7d784e224 1-48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "872f06c41e6d7fc5db9b1843be0dd5b57d8b2989",
+  "prompts": {},
+  "sessions": {
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
