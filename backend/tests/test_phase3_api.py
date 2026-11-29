@@ -2861,6 +2861,78 @@ async def test_memories_crud_filters_and_limit(offline):
 
 
 @pytest.mark.asyncio
+async def test_chat_retries_workspace_preparation_before_binding(offline, monkeypatch):
+    session = offline.store.session
+    session.daytona_sandbox_id = None
+    offline.storage.seed(offline.store, "files/sales.csv", b"a,b\n1,2\n")
+    name = None
+
+    async def allocate(_daytona, _settings, requested, *, recovering):
+        nonlocal name
+        assert offline.store.checkouts == 0
+        if name is None:
+            assert not recovering
+            name = requested
+        else:
+            assert recovering and requested == name
+        return offline.sandbox
+
+    async def prepare(sandbox):
+        assert sandbox is offline.sandbox and offline.store.checkouts == 0
+        assert session.daytona_sandbox_id is None
+        assert session.pending_sandbox_name == name
+        if probe.await_count == 1:
+            raise interpreter.SandboxStartupError("Workspace probe failed")
+
+    probe = AsyncMock(side_effect=prepare)
+    monkeypatch.setattr(chat_routes, "allocate_session_sandbox", allocate)
+    monkeypatch.setattr(chat_routes, "prepare_sandbox", probe)
+    run = AsyncMock(
+        return_value=dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
+    )
+    monkeypatch.setattr(agent, "run_workspace_task", run)
+
+    first = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert first.status_code == 200 and first.text.endswith("data: [DONE]\n\n")
+    assert offline.finish.await_args.kwargs["status"] == "failed"
+    assert name and session.pending_sandbox_name == name
+    assert session.daytona_sandbox_id is None
+    assert not offline.store.active_by_session
+    offline.bind_sandbox.assert_not_awaited()
+    run.assert_not_awaited()
+    offline.storage.download.assert_not_awaited()
+
+    retry = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert retry.status_code == 200 and "Verified" in retry.text
+    assert probe.await_count == 2 and session.pending_sandbox_name is None
+    assert session.daytona_sandbox_id == offline.sandbox.id
+    offline.bind_sandbox.assert_awaited_once()
+    run.assert_awaited_once()
+    restored = await offline.client.get(f"{offline.base}/files/files/sales.csv")
+    assert restored.content == b"a,b\n1,2\n"
+    assert not offline.store.active_by_session and offline.store.checkouts == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monkeypatch):
+    session = offline.store.session
+    session.daytona_sandbox_id = None
+    run_id = offline.store.active_by_session[session.id] = uuid4()
+    probe = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(chat_routes, "prepare_sandbox", probe)
+    monkeypatch.setattr(
+        chat_routes, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await chat_routes._chat_sandbox(
+            api.app.state.runtime, session, offline.settings, owner_run_id=run_id
+        )
+    assert session.pending_sandbox_name == f"fleet-{run_id.hex}"
+    assert session.daytona_sandbox_id is None
+    offline.bind_sandbox.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, monkeypatch):
     session = (await offline.client.post("/api/sessions", json={"title": "Race"})).json()
     sid = UUID(session["id"])

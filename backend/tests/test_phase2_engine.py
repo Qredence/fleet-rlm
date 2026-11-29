@@ -500,6 +500,26 @@ async def test_provisioning_and_reuse(settings, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_pending_daytona_error_releases_name_before_retry(settings):
+    broken = SimpleNamespace(id="old-id", state="error")
+    replacement = SimpleNamespace(id="new-id", state="starting")
+    delete = AsyncMock()
+
+    async def create(_image, *, name, **kwargs):
+        delete.assert_awaited_once_with(broken.id, timeout=30)
+        assert name == "fleet-pending"
+        return replacement
+
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            find_by_name=AsyncMock(return_value=(broken,)), delete=delete, create=create
+        )
+    )
+    recovered = await allocate_session_sandbox(daytona, settings, "fleet-pending", recovering=True)
+    assert recovered is replacement
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("during_create", [True, False])
 async def test_failed_workspace_startup_deletes_new_sandbox(settings, tmp_path, during_create):
     sandbox = _LocalSandbox(tmp_path)
