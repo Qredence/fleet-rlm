@@ -1,0 +1,18 @@
+frontend/src/components/optimization/ProvidersSection.tsx
+  h_f276322eb5eb9f 63,124
+frontend/src/lib/api.ts
+  h_f276322eb5eb9f 168-179
+frontend/src/lib/chat-fetch.test.ts
+  h_f276322eb5eb9f 2,222-245
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "44c6400e7345046c41c7da18bf95f0454472e0f8",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
