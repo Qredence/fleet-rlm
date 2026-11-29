@@ -1320,7 +1320,6 @@ async def _stop_monitor_task(task: asyncio.Task[None]) -> None:
 @dataclass
 class _ProcessStop:
     ownership_lost: bool = False
-    cancelled: bool = False
     terminate_at: float | None = None
 
     @property
@@ -1332,7 +1331,6 @@ class _ProcessStop:
         with suppress(ProcessLookupError, OSError):
             if self.terminate_at is None:
                 if should_stop:
-                    self.cancelled = not self.ownership_lost
                     self.terminate_at = now
                     proc.terminate()
             elif now - self.terminate_at >= CANCEL_SIGKILL_GRACE_SECONDS:
@@ -1416,11 +1414,6 @@ async def supervise_optimization_job(
             opt_db = runtime.settings.optimization_database_url
             assert opt_db is not None
             db_url = opt_db.get_secret_value()
-            extra_secrets = collect_extra_secrets(
-                runtime.settings,
-                db_urls=(custom_database_url, db_url),
-                role_credentials=spec.role_credentials,
-            )
         elif branch_mode == "custom_branch":
             assert custom_database_url is not None
             db_url = custom_database_url
@@ -1503,8 +1496,6 @@ async def supervise_optimization_job(
             )
             runtime.optimization_procs[job_id] = proc
 
-            log_lock = asyncio.Lock()
-
             async def drain_stdout() -> None:
                 nonlocal log_tail
                 if proc.stdout is None:
@@ -1516,8 +1507,7 @@ async def supervise_optimization_job(
                     decoded = opt_datasets.scrub_secrets(
                         line.decode("utf-8", errors="replace"), extra_secrets
                     )
-                    async with log_lock:
-                        log_tail = append_log_tail(log_tail, decoded)
+                    log_tail = append_log_tail(log_tail, decoded)
 
             async def monitor_loop() -> None:
                 nonlocal progress_state
@@ -1527,8 +1517,7 @@ async def supervise_optimization_job(
                     offset, latest = await asyncio.to_thread(
                         read_latest_progress, progress_path, offset
                     )
-                    async with log_lock:
-                        tail_snapshot = log_tail
+                    tail_snapshot = log_tail
                     changed = tail_snapshot != last_flushed_tail
                     if latest is not None:
                         progress_state = opt_datasets.scrub_secrets(latest, extra_secrets)
@@ -1602,7 +1591,9 @@ async def supervise_optimization_job(
                     if isinstance(parsed_report, dict):
                         report_payload = opt_datasets.scrub_secrets(parsed_report, extra_secrets)
 
-            unsuccessful = _unsuccessful_exit(stop.cancelled, proc.returncode, scrubbed_log_tail)
+            unsuccessful = _unsuccessful_exit(
+                stop.terminate_sent, proc.returncode, scrubbed_log_tail
+            )
             if unsuccessful is not None:
                 status, message = unsuccessful
                 await store.finish_optimization_job(
