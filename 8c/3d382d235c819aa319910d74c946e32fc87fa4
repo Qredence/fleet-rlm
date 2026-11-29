@@ -1,0 +1,14 @@
+frontend/src/components/ui/select.tsx
+  h_f276322eb5eb9f 785
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8c3d382d235c819aa319910d74c946e32fc87fa4",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
