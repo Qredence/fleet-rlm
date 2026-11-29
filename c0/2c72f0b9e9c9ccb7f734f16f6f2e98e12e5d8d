@@ -1,0 +1,14 @@
+backend/tests/test_optimization_ui_api.py
+  h_f276322eb5eb9f 1712-1713
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c02c72f0b9e9c9ccb7f734f16f6f2e98e12e5d8d",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
