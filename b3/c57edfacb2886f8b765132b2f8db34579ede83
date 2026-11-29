@@ -1,0 +1,18 @@
+docs/plans/hygiene/README.md
+  h_f276322eb5eb9f 1-14
+docs/plans/hygiene/backend.md
+  h_f276322eb5eb9f 1-14
+docs/plans/hygiene/frontend.md
+  h_f276322eb5eb9f 1-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b3c57edfacb2886f8b765132b2f8db34579ede83",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
