@@ -1,0 +1,18 @@
+.circleci/smoke-wheel.sh
+  h_f276322eb5eb9f 15-17,45-49
+backend/pyproject.toml
+  h_f276322eb5eb9f 33-34
+backend/uv.lock
+  h_f276322eb5eb9f 626,629,654,657
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "352e37eabacbe8e276eba1e9d5105ab836a45266",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
