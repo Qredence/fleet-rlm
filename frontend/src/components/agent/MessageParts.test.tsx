@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import type { FleetPart } from '@/lib/messages'
+import type { FleetPart, RunActivity } from '@/lib/messages'
+import { runActivityTitle } from '@/lib/run-activity'
+import { EvidenceSections } from './ExecutionEvidence'
 import { MessageParts } from './MessageParts'
 
 const parts: FleetPart[] = [
@@ -50,4 +52,69 @@ it('shows the submitted artifact once across repeated workspace snapshots', () =
     { type: 'data-python-submission', data: { tool_call_id: 'done' } }])
   expect(html).not.toContain('old.csv')
   expect(html.match(/Preview artifacts\/new.csv/g)).toHaveLength(1)
+})
+
+it('previews published artifacts from Markdown and preserves ordinary links', () => {
+  const html = render([
+    { type: 'data-file-tree', data: { files: ['dispatch.csv', 'draft #1 summary.md'].map(name => ({
+      path: `artifacts/${name}`, kind: 'artifact', size_bytes: 12,
+    })) } },
+    { type: 'text', text: [
+      '[Dispatch CSV](artifacts/dispatch.csv)',
+      '[Findings](/workspace/artifacts/draft%20%231%20summary.md)',
+      '[Missing](artifacts/missing.csv)',
+      '[External](https://example.org/docs)',
+      '[Section](#details)',
+    ].join(' ') },
+  ])
+  expect(html).toMatch(/<button[^>]*>Dispatch CSV<\/button>/)
+  expect(html).toMatch(/<button[^>]*>Findings<\/button>/)
+  expect(html).toContain('<span>Missing</span>')
+  expect(html).toContain('<a href="https://example.org/docs">External</a>')
+  expect(html).toContain('<a href="#details">Section</a>')
+})
+
+it('opens live activity and replaces a running row when replaying the final outcome', () => {
+  const starting: FleetPart = { type: 'data-run-activity', id: 'run:activity:1', data: {
+    id: '1', parent_id: null, kind: 'worker', status: 'running', elapsed_ms: null,
+  } }
+  const ready: FleetPart = { ...starting, data: { ...starting.data, status: 'completed', elapsed_ms: 200 } }
+  expect(render([starting], true)).toContain('Activity · Starting Python worker')
+  const updated = render([starting, ready], true)
+  expect(updated).toContain('Python worker ready')
+  expect(updated).toContain('200 ms')
+  expect(updated).not.toContain('Starting Python worker')
+  expect(render([ready])).toContain('aria-expanded="false"')
+})
+
+it('counts nested model calls once and retains a recovered XML error in the turn summary', () => {
+  const prediction: RunActivity = { id: '1', parent_id: null, kind: 'predict', status: 'completed', elapsed_ms: 2000 }
+  const model: RunActivity = { id: '2', parent_id: '1', kind: 'model', status: 'completed', elapsed_ms: 1900, role: 'decision' }
+  const parse: RunActivity = { id: '3', parent_id: '1', kind: 'output_parse', status: 'recovered', elapsed_ms: 2, error: 'xml_output' }
+  const timeline: FleetPart[] = [prediction, model, parse].map(data => ({ type: 'data-run-activity', id: `run:activity:${data.id}`, data }))
+  expect(render(timeline)).toContain('Activity · 1 model call · 1 recovered error')
+  expect(render(timeline, true)).toContain('DSPy Predict')
+  expect(runActivityTitle(parse)).toBe('Recovered from XML parse error')
+})
+
+it('exposes signature, declared note, Python result, and span events as expandable sections', () => {
+  const html = renderToStaticMarkup(<EvidenceSections predict evidence={{
+    signature: { inputs: { iteration: 'int' } },
+    note: { source: 'Declared action note', text: 'Check both schedules' },
+    python: { action: 1, code: 'compute()', result: 'Verified' },
+    events: ['XMLAdapter.parse completed'],
+  }} />)
+  expect(html.match(/aria-expanded="false"/g)).toHaveLength(5)
+  for (const title of ['Signature', 'Declared action note', 'Python action 1', 'Python result', 'Span events']) {
+    expect(html).toContain(title)
+  }
+  expect(renderToStaticMarkup(<EvidenceSections predict evidence={{}} />)).toContain('Signature values were not recorded')
+})
+
+it('counts a submission as a Python action when it has linked execution evidence', () => {
+  const prediction: FleetPart = { type: 'data-run-activity', data: {
+    id: '1', parent_id: null, kind: 'predict', status: 'completed', elapsed_ms: 1000,
+    evidence: { python: { action: 3, submission: true } },
+  } }
+  expect(render([...parts, prediction])).toContain('Activity · 3 Python actions · 1 recovered error')
 })

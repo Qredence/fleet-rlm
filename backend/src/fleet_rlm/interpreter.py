@@ -17,7 +17,14 @@ from collections.abc import (
     Coroutine,
     Mapping,
 )
-from contextlib import AsyncExitStack, aclosing, asynccontextmanager, suppress
+from contextlib import (
+    AbstractContextManager,
+    AsyncExitStack,
+    aclosing,
+    asynccontextmanager,
+    nullcontext,
+    suppress,
+)
 from contextvars import Context, copy_context
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -55,6 +62,7 @@ from dspy.primitives.sandbox_guest import INTERPRETER_TOOL
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
 from .config import Settings
+from .dispatch import DISPATCH_INSTRUCTIONS, DispatchRequest, validate_dispatch_action
 from .tracing import active_span, record
 from .tracing import payload as trace_payload
 from .tracing import span as workspace_span
@@ -224,7 +232,10 @@ async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSa
 async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
     try:
         sandbox = await daytona.v2.get(sandbox_id)
-        if sandbox.state in {"started", "queued", "creating", "starting"}:
+        if sandbox.state == "started":
+            return sandbox
+        if sandbox.state in {"queued", "creating", "starting"}:
+            await prepare_sandbox(sandbox)
             return sandbox
         if sandbox.state not in {"destroyed", "destroying", "error"}:
             raise SandboxStartupError("Daytona workspace is in an unexpected state")
@@ -577,6 +588,8 @@ pending = {}
 pending_lock = threading.Lock()
 output_lock = threading.Lock()
 namespace = {"__name__": "__main__"}
+if len(sys.argv) > 1:
+    exec(compile(sys.argv[1], "<fleet-dispatch>", "exec"), namespace)
 
 
 def read_requests():
@@ -799,6 +812,8 @@ class DaytonaCodeInterpreter:
         turn_deadline: float | None = None,
         on_execution: ExecutionObserver | None = None,
         on_tool: ToolObserver | None = None,
+        observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
+        worker_arguments: tuple[str, ...] = (),
     ):
         self.tools: dict[str, Callable] = {}
         self.output_fields: list[dict] = []
@@ -809,6 +824,8 @@ class DaytonaCodeInterpreter:
         self._limit = max(0, max_output_chars)
         self._on_execution = on_execution
         self._on_tool = on_tool
+        self._observe_startup = observe_startup
+        self._worker_arguments = worker_arguments
         self._tag: str | None = None
         self._cursor: str | None = None
         self._handle: AsyncProcessHandle | None = None
@@ -894,11 +911,14 @@ class DaytonaCodeInterpreter:
         if active_span() is not None:
             self._worker_context = copy_context()
         try:
-            with workspace_span(
-                "daytona.worker.start", attributes={"daytona.sandbox_id": self._sandbox.id}
-            ) as span:
+            with (
+                self._observe_startup(),
+                workspace_span(
+                    "daytona.worker.start", attributes={"daytona.sandbox_id": self._sandbox.id}
+                ) as span,
+            ):
                 self._handle = await self._sandbox.process.start(
-                    argv=["python", "-u", "-c", _WORKER],
+                    argv=["python", "-u", "-c", _WORKER, *self._worker_arguments],
                     cwd=WORKSPACE,
                     stdin="open",
                     tag=self._tag,
@@ -1193,11 +1213,22 @@ class _DaytonaInterpreterFactory:
         loop: asyncio.AbstractEventLoop,
         *,
         turn_deadline: float | None,
+        observe_startup: Callable[[], AbstractContextManager[None]],
+        dispatch: DispatchRequest | None,
     ) -> None:
         self._sandbox = sandbox
         self._settings = settings
         self._loop = loop
         self._turn_deadline = turn_deadline
+        self._observe_startup = observe_startup
+        self.dispatch_profile = dispatch is not None
+        self._worker_arguments = (dispatch.bootstrap(),) if dispatch is not None else ()
+        if self.dispatch_profile:
+            self.execution_instructions = DISPATCH_INSTRUCTIONS
+
+    def validate_action(self, code: str) -> None:
+        if self.dispatch_profile:
+            validate_dispatch_action(code)
 
     def __call__(
         self,
@@ -1213,6 +1244,8 @@ class _DaytonaInterpreterFactory:
             turn_deadline=self._turn_deadline,
             on_execution=on_execution,
             on_tool=on_tool,
+            observe_startup=self._observe_startup,
+            worker_arguments=self._worker_arguments,
         )
 
 
@@ -1222,8 +1255,17 @@ def make_interpreter_factory(
     loop: asyncio.AbstractEventLoop,
     *,
     turn_deadline: float | None = None,
+    observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
+    dispatch: DispatchRequest | None = None,
 ) -> Callable[..., DaytonaCodeInterpreter]:
-    return _DaytonaInterpreterFactory(sandbox, settings, loop, turn_deadline=turn_deadline)
+    return _DaytonaInterpreterFactory(
+        sandbox,
+        settings,
+        loop,
+        turn_deadline=turn_deadline,
+        observe_startup=observe_startup,
+        dispatch=dispatch,
+    )
 
 
 async def list_new_artifacts(

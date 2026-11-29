@@ -1,4 +1,4 @@
-import type { FleetMessage, WorkspaceFileEntry } from './messages'
+import type { FleetMessage, RecordedSpan, WorkspaceFileEntry } from './messages'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 type ReasoningOverride = { model: string; effort: ReasoningEffort }
@@ -461,6 +461,8 @@ export function createApi(token?: string) {
     readiness: (signal?: AbortSignal) => json<{ status: 'ok' }>('/readyz', { signal }, false),
     resolveTraceLink: (id: string, signal: AbortSignal) =>
       json<{ url: string | null }>(`/api/traces/${encodeURIComponent(id)}/link`, { signal }),
+    getRunTrace: (id: string, runId: string, signal: AbortSignal) =>
+      json<{ spans: RecordedSpan[] }>(`${sessionPath(id)}/runs/${encodeURIComponent(runId)}/trace`, { signal }),
     listSessions: (signal?: AbortSignal) => json<Session[]>(sessionsPath, { signal }),
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     getChatModel: (id: string, signal?: AbortSignal) =>

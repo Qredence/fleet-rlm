@@ -16,25 +16,29 @@ from xml.etree import ElementTree
 import dspy
 import mlflow
 import pytest
-from dspy.lm15 import Message, Request, Response, StreamAssemblyError, Usage
+from dspy.adapters.xml_adapter import XMLAdapter
+from dspy.lm15 import Message, Request, Response, StreamAssemblyError, TextPart, ThinkingPart, Usage
 from dspy.primitives.code_interpreter import (
     CodeExecutionError,
     CodeInterpreterError,
     FinalOutput,
 )
 from dspy.utils.dummies import DummyLM
-from dspy.utils.exceptions import LMStreamAssemblyError
+from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr, ValidationError
 
-from fleet_rlm import skills, tracing
+from fleet_rlm import dispatch_solver, skills, tracing
+from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import (
+    _ACTION_GUIDANCE,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
     ChildCallbacks,
     DistillMemory,
     MemoryGate,
     PythonExecCompletedEvent,
+    PythonExecFailedEvent,
     PythonExecProgressEvent,
     PythonExecStartedEvent,
     ReasoningEvent,
@@ -51,6 +55,7 @@ from fleet_rlm.agent import (
     strip_dynamic_tool_docs,
 )
 from fleet_rlm.config import Settings
+from fleet_rlm.dispatch import DISPATCH_ACTION, parse_dispatch_request
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
     DaytonaConnectionError,
@@ -72,6 +77,7 @@ from fleet_rlm.interpreter import (
     stage_workspace_bytes,
     upload_workspace_file,
 )
+from fleet_rlm.model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
     SkillRegistry,
@@ -482,6 +488,12 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     create.assert_awaited_once()
     daytona.v2.find_by_name.assert_awaited_once_with(name, region=settings.daytona_region)
     sandbox.wait.assert_not_awaited()
+    sandbox.process.run.assert_awaited_once()
+    sandbox.process.run.reset_mock()
+    sandbox.state = "starting"
+    assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
+    sandbox.wait.assert_awaited_once_with(until="started", timeout=110)
+    sandbox.process.run.assert_awaited_once()
     sandbox.state = "destroyed"
     assert await reusable_session_sandbox(daytona, sandbox.id) is None
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
@@ -569,7 +581,105 @@ async def test_daytona_cell_spans_are_nested_and_preserve_execution_results(
     assert cancelled.attributes["daytona.execution.status"] == "cancelled"
 
 
-def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
+@pytest.mark.asyncio
+async def test_activity_reports_recovered_xml_and_usage_without_mlflow():
+    class Engine:
+        def complete(self, _request):
+            return Response(
+                id=None,
+                model="fixture/model",
+                finish_reason="stop",
+                message=Message.assistant("<answer>ok</answer>"),
+                usage=Usage(input_tokens=11, output_tokens=3, total_tokens=14),
+            )
+
+    class RecoveringXMLAdapter(XMLAdapter):
+        def __call__(self, lm, lm_kwargs, signature, demos, inputs):
+            with pytest.raises(AdapterParseError):
+                self.parse(signature, "<bad>private-output</bad>")
+            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+
+    activity = RunActivity()
+    lm = dspy.LM("fixture/model", engine=Engine(), cache=False)
+    route = activity.start("skill_route")
+    with (
+        tracing.without_tracing(),
+        dspy.context(adapter=RecoveringXMLAdapter()),
+        activity.models("decision", parent_id=route),
+    ):
+        prediction = await asyncio.to_thread(
+            dspy.Predict("question -> answer"), question="private prompt", lm=lm
+        )
+    assert prediction.answer == "ok"
+    activity.finish(route, skills=["table"])
+    pending = activity.start("worker")
+    rows = activity.close(timed_out=True)
+    activity.finish(pending)
+    assert activity.rows() == rows
+    routing, predict, failure, model, worker = rows
+    assert predict["parent_id"] == routing["id"]
+    assert failure["parent_id"] == model["parent_id"] == predict["id"]
+    assert (failure["status"], failure["error"]) == ("recovered", "xml_output")
+    assert (model["input_tokens"], model["output_tokens"]) == (11, 3)
+    assert predict["evidence"]["signature"] == {
+        "inputs": [{"name": "question", "type": "str"}],
+        "outputs": [{"name": "answer", "type": "str"}],
+    }
+    assert [event for event in predict["evidence"]["events"] if ".parse " in event] == [
+        "RecoveringXMLAdapter.parse failed",
+        "RecoveringXMLAdapter.parse completed",
+    ]
+    assert "RecoveringXMLAdapter.format completed" in predict["evidence"]["events"]
+    assert model["evidence"]["outputs"]["answer"] == "ok"
+    assert (worker["status"], worker["error"]) == ("interrupted", "timeout")
+    assert "private" not in json.dumps(rows)
+
+
+@pytest.mark.asyncio
+async def test_activity_redacts_model_and_call_credentials_before_a_parse_failure(monkeypatch):
+    model_key = "fixture-internal-model-passphrase"
+    call_key = "fixture-internal-call-passphrase"
+
+    class Engine:
+        def complete(self, request):
+            return Response(
+                id=None,
+                model=request.model,
+                finish_reason="stop",
+                message=Message.assistant(
+                    f"<answer>Gateway echoed {model_key} and {call_key}</answer>"
+                ),
+                usage=Usage(),
+            )
+
+    lm = dspy.LM("openai/gpt-4.1", api_key=model_key, cache=False)
+    monkeypatch.setattr("dspy.clients.execution._engine", lambda *_: (Engine(), "openai"))
+    activity = RunActivity()
+    with tracing.without_tracing(), dspy.context(adapter=XMLAdapter()), activity.models("primary"):
+        with pytest.raises(AdapterParseError):
+            dspy.Predict("question -> result")(
+                question="Check the response", lm=lm, config={"api_key": call_key}
+            )
+
+    rows = activity.close(timed_out=False)
+    model_output = next(row["evidence"]["outputs"] for row in rows if row["kind"] == "model")
+    assert model_output["answer"] == "Gateway echoed [REDACTED] and [REDACTED]"
+    assert model_key not in json.dumps(rows) and call_key not in json.dumps(rows)
+
+
+@pytest.mark.asyncio
+async def test_activity_retains_lifecycle_milestones_after_diagnostic_limit():
+    activity = RunActivity()
+    for _ in range(103):
+        activity.finish(activity.start("model"))
+    activity.finish(activity.start("publish"), artifacts=2)
+    rows = activity.close(timed_out=False)
+    assert [row["kind"] for row in rows] == ["model"] * 100 + ["publish", "omitted"]
+    assert rows[-1]["omitted"] == 3
+
+
+@pytest.mark.asyncio
+async def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
     settings, monkeypatch, tmp_path, request
 ):
     previous_uri = mlflow.get_tracking_uri()
@@ -656,7 +766,12 @@ def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
         raise ValueError(fixture_body)
 
     tool = dspy.Tool(failure)
-    with tracing.capture(settings), tracing.span("fleet.capture.test", root=True) as root:
+    activity = RunActivity()
+    with (
+        tracing.capture(settings),
+        tracing.span("fleet.capture.test", root=True) as root,
+        activity.models("primary"),
+    ):
         mlflow.update_current_trace(request_preview=tracing.preview(credentials))
         assert lm(prompt).usage.total_tokens == 30
         assert lm(prompt).usage.total_tokens == 30  # Same request, served from the DSPy cache.
@@ -695,6 +810,13 @@ def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
     assert unreported.attributes["fleet.model.usage_reported"] is False
     assert "mlflow.chat.tokenUsage" not in unreported.attributes
     assert trace.info.token_usage == {"input_tokens": 24, "output_tokens": 12, "total_tokens": 36}
+    rows = activity.close(timed_out=False)
+    assert [row["kind"] for row in rows] == ["model"] * 6
+    assert rows[0]["input_tokens"] == 20 and rows[0]["output_tokens"] == 10
+    assert rows[1]["cached"] is True and "input_tokens" not in rows[1]
+    assert rows[2]["status"] == "failed" and rows[2]["output_tokens"] == 2
+    assert "input_tokens" not in rows[3] and "output_tokens" not in rows[3]
+    assert fixture_key not in json.dumps(rows) and fixture_body not in json.dumps(rows)
     assert first.outputs["truncated"] is True
     assert len(json.dumps(first.outputs, ensure_ascii=False).encode()) <= 16 * 1024
     failed = next(s for s in trace.data.spans if s.name == "Tool.failure")
@@ -1028,7 +1150,7 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
         "llm_query",
     )
     assert events[0] == ("root", RunStartedEvent("workspace"))
-    assert any(run_id == "root" and isinstance(event, ReasoningEvent) for run_id, event in events)
+    assert all(not isinstance(event, ReasoningEvent) for _, event in events)
     assert any(
         run_id == child.id and isinstance(event, PythonExecStartedEvent) for run_id, event in events
     )
@@ -1433,7 +1555,9 @@ async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(sett
 
 
 @pytest.mark.asyncio
-async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path):
+async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeypatch):
+    monkeypatch.delenv("DAYTONA_API_URL", raising=False)
+    monkeypatch.delenv("DAYTONA_V2_API_URL", raising=False)
     async with make_daytona_client(settings) as client:
         assert hasattr(client, "v2")
 
@@ -2730,6 +2854,7 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     apply_submission_guidance(program)
     once = program.generate_action.signature.instructions
     assert once.count(_SUBMISSION_GUIDANCE.strip()) == 1
+    assert once.count(_ACTION_GUIDANCE.strip()) == 1
 
     apply_submission_guidance(program)
     assert program.generate_action.signature.instructions == once
@@ -2760,8 +2885,10 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     apply_submission_guidance(reloaded_with_tools)
     assert reloaded_with_tools.generate_action.signature.instructions == with_tools_instructions
 
-    # Saved state that already includes _SUBMISSION_GUIDANCE is not duplicated in run_workspace_task
-    # and still receives runtime spawn_agent tool docs.
+    # Previously saved state receives the new action guidance alongside its existing budget guide.
+    program.generate_action.signature = program.generate_action.signature.with_instructions(
+        once.replace(_ACTION_GUIDANCE.strip(), "").strip()
+    )
     state = program.dump_state()
     root_lm = DummyLM([{"plan": "Submit", "code": "SUBMIT('done', [])"}])
     sub_lm = DummyLM([{"text": "unused"}])
@@ -2786,6 +2913,7 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     assert prediction.answer == "done"
     prompt = json.dumps(root_lm.get_convo(0)[0])
     assert prompt.count("On the penultimate") == 1
+    assert prompt.count("Return the action signature's code field") == 1
     assert "spawn_agent(task: string)" in prompt
 
 
@@ -2937,3 +3065,288 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(tmp_path, m
     assert await stage_workspace_bytes(sandbox, {}, timeout=20) == []
     assert list((tmp_path / "files").iterdir()) == []
     assert list((tmp_path / "artifacts").iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["single_cell", "disagreement", "xml_fallback", "file_backed"])
+async def test_validated_calculation_submission(settings, tmp_path, monkeypatch, case):
+    tmp_path.joinpath("prices.csv").write_text("2,8,3\n")
+    code = """
+from itertools import accumulate, product
+from pathlib import Path
+
+states = {1: 0}
+for price in prices:
+    states = {
+        end: min(cost + price * (2 + end - start)
+                 for start, cost in states.items() if abs(end - start) <= 1)
+        for end in range(3)
+    }
+dp = states[1]
+exhaustive = min(
+    sum(price * (2 + action) for price, action in zip(prices, actions))
+    for actions in product((-1, 0, 1), repeat=len(prices))
+    if sum(actions) == 0 and all(0 <= level <= 2 for level in accumulate(actions, initial=1))
+)
+"""
+    if case == "disagreement":
+        code += "dp += 1\n"
+    code += """
+assert dp == exhaustive, "Solvers disagree"
+Path("artifacts").mkdir()
+Path("artifacts/dispatch.csv").write_text(f"cost\\n{dp}\\n")
+Path("artifacts/summary.md").write_text(f"# Validated cost\\n{dp}\\n")
+SUBMIT(str(dp), ["artifacts/dispatch.csv", "artifacts/summary.md"])
+"""
+    if case == "file_backed":
+        responses = [
+            "<plan>Read the supplied prices.</plan><code>from pathlib import Path\n"
+            "prices = [int(x) for x in Path('prices.csv').read_text().split(',')]\n"
+            "print(prices)</code>",
+            f"<plan>Validate and submit.</plan><code>{code}</code>",
+        ]
+    else:
+        code = "prices = (2, 8, 3)\n" + code
+        responses = [f"<plan>Validate and submit.</plan><code>{code}</code>"]
+        if case == "disagreement":
+            responses.append(
+                "<plan>Report failed validation.</plan><code>SUBMIT('Solvers disagree', [])</code>"
+            )
+        elif case == "xml_fallback":
+            responses = [
+                "<answer>20</answer><artifact_paths>[]</artifact_paths>",
+                json.dumps({"plan": "Validate and submit.", "code": code}),
+            ]
+
+    lm = DummyLM([{"text": response} for response in responses])
+    monkeypatch.setattr(lm, "_format_answer_fields", lambda fields: fields["text"])
+    events = []
+
+    async def emit(_run_id, event):
+        events.append(event)
+
+    task = "Find the minimum cost and validate it independently."
+    registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
+    selection = select_skills(settings, registry, task, ["scientific-computing"])
+    with dspy.context(adapter=dspy.XMLAdapter()):
+        prediction = await run_workspace_task(
+            settings,
+            task=task,
+            files_manifest=[],
+            memories=[],
+            interpreter_factory=make_interpreter_factory(
+                _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="validated-calculation",
+            emit=emit,
+            selection=selection,
+            model_override=lm,
+            sub_lm=DummyLM([]),
+        )
+
+    assert len(lm.history) == len(responses)
+    prompt = json.dumps(lm.get_convo(0)[0], ensure_ascii=False)
+    assert "compare the full validated action sequences in Python" in prompt
+    assert "Use that sentence in both the report and SUBMIT" in prompt
+    if case == "disagreement":
+        assert prediction.answer == "Solvers disagree"
+        assert prediction.artifact_paths == []
+        assert not tmp_path.joinpath("artifacts").exists()
+        assert any(isinstance(event, PythonExecFailedEvent) for event in events)
+    else:
+        assert prediction.answer == "20"
+        assert prediction.artifact_paths == ["artifacts/dispatch.csv", "artifacts/summary.md"]
+        assert tmp_path.joinpath("artifacts/dispatch.csv").read_text() == "cost\n20\n"
+        assert tmp_path.joinpath("artifacts/summary.md").read_text() == "# Validated cost\n20\n"
+
+
+@pytest.fixture
+def dispatch_prompt():
+    return (
+        "Analyze this synthetic eight-hour microgrid scheduling problem using Python in the "
+        "workspace. Demand by hour is [3, 4, 5, 4, 3, 5, 4, 3], solar generation is "
+        "[0, 0, 2, 5, 6, 2, 0, 0], and grid prices in cents per energy unit are "
+        "[12, 15, 22, 30, 18, 42, 35, 13]. A battery holds 0–3 units, starts and ends "
+        "at 1 unit, and can charge 1, idle, or discharge 1 each hour. For action a in "
+        "{-1, 0, 1}, with positive values charging, hourly cost is price × "
+        "max(0, demand − solar + a) + 2 × abs(a). Excess energy can be spilled, "
+        "and there is no export revenue.\n\n"
+        "Use dynamic programming to find the minimum-cost dispatch for the base case and for "
+        "a sensitivity case where hour 6 grid price drops from 42 to 20. Break cost ties by "
+        "taking the lexicographically smallest action sequence, using -1 < 0 < 1. "
+        "Independently verify each optimum by exhaustive enumeration of all 3^8 action sequences. "
+        "Compare both with their no-battery baselines, report savings in cents and percent, "
+        "and explain what changed in the dispatch. Save the per-hour results for both scenarios "
+        "to artifacts/microgrid_dispatch.csv and the short findings and validation to "
+        "artifacts/microgrid_summary.md. Use only the supplied data and standard-library Python, "
+        "and link both artifacts in the chat response."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "model_name"),
+    [
+        ("xml", None),
+        ("xml", "openai/gpt-4.1"),
+        ("json_recovery", None),
+        ("python_recovery", None),
+        ("exhausted", None),
+    ],
+)
+async def test_bounded_dispatch_uses_native_rlm(
+    settings, tmp_path, monkeypatch, dispatch_prompt, case, model_name
+):
+    dispatch = parse_dispatch_request(dispatch_prompt)
+    assert dispatch is not None
+    assert parse_dispatch_request(dispatch_prompt + " Also browse for real-time grid data.") is None
+    assert parse_dispatch_request(dispatch_prompt.replace("drops from 42", "drops from 43")) is None
+    xml = f"<plan>Solve and submit.</plan><code>{DISPATCH_ACTION}</code>"
+    wrong = "<plan>Solve.</plan><code>print([12, 15] * 2 + 2)</code>"
+    responses = {
+        "xml": [xml],
+        "json_recovery": [
+            "```python\nSUBMIT(*solve_dispatch(dispatch_inputs))\n```",
+            json.dumps({"plan": "Submit.", "code": DISPATCH_ACTION}),
+        ],
+        "python_recovery": [wrong, xml],
+        "exhausted": [wrong, wrong],
+    }[case]
+    lm = DummyLM([{"text": response} for response in responses])
+    monkeypatch.setattr(lm, "_format_answer_fields", lambda fields: fields["text"])
+    if model_name is not None:
+
+        def resolve_model(resolved_settings, name):
+            assert resolved_settings is settings and name == model_name
+            return lm
+
+        monkeypatch.setattr("fleet_rlm.agent._model", resolve_model)
+    budget = ModelCallBudget()
+    budget.claim("skill")
+    telemetry = TurnTelemetry()
+    events = []
+    activity = RunActivity(prompt=dispatch_prompt)
+
+    async def emit(_run_id, event):
+        events.append(event)
+
+    work = run_workspace_task(
+        settings,
+        task=dispatch_prompt,
+        files_manifest=[],
+        memories=[],
+        interpreter_factory=make_interpreter_factory(
+            _LocalSandbox(tmp_path),
+            settings,
+            asyncio.get_running_loop(),
+            dispatch=dispatch,
+        ),
+        run_id="bounded-dispatch",
+        emit=emit,
+        telemetry=telemetry,
+        activity=activity,
+        model_override=model_name or lm,
+        sub_lm=DummyLM([]),
+        budget=budget,
+    )
+    with tracing.without_tracing():
+        if case == "exhausted":
+            with pytest.raises(ModelBudgetExceeded):
+                await work
+        else:
+            result = await work
+            assert telemetry.completion == "submit"
+            assert result.artifact_paths == [dispatch.csv_path, dispatch.report_path]
+            assert "same dispatch" in result.answer and "6,561 candidates" in result.answer
+            assert "Cost 392 cents" in result.answer and "Cost 348 cents" in result.answer
+            assert "same dispatch" in (tmp_path / dispatch.report_path).read_text()
+            assert len((tmp_path / dispatch.csv_path).read_text().splitlines()) == 17
+    assert len(lm.history) == len(responses)
+    assert budget.allows("memory_gate") == (case == "xml")
+    assert budget.attributes()["fleet.model_budget.used"] == 1 + len(responses)
+    if case == "exhausted":
+        assert not (tmp_path / "artifacts").exists()
+    if case == "python_recovery":
+        assert any(isinstance(event, PythonExecFailedEvent) for event in events)
+    if case == "xml":
+        predict = next(row for row in activity.rows() if row["kind"] == "predict")
+        evidence = predict["evidence"]
+        assert evidence["signature"]["outputs"][-1] == {"name": "code", "type": "str"}
+        assert any(field["name"] == "variables_info" for field in evidence["signature"]["inputs"])
+        assert evidence["inputs"]["task"].startswith(dispatch_prompt[:500])
+        assert evidence["inputs"]["task"].endswith(dispatch_prompt[-500:])
+        assert evidence["note"] == {"source": "Declared action note", "text": "Solve and submit."}
+        assert "solve_dispatch(dispatch_inputs)" in evidence["python"]["code"]
+        assert evidence["python"]["submission"] is True
+        assert evidence["python"]["result"]["artifact_paths"] == [
+            dispatch.csv_path,
+            dispatch.report_path,
+        ]
+
+
+def test_activity_projects_declared_output_without_native_thinking():
+    from fleet_rlm.activity_evidence import redact_evidence, response_values
+
+    response = Response(
+        id=None,
+        model="fixture/model",
+        finish_reason="stop",
+        message=Message.assistant(
+            [
+                ThinkingPart(text="opaque-marker"),
+                TextPart(
+                    text="<think>private-marker</think><code>print('host-token-marker')</code>"
+                ),
+            ]
+        ),
+        usage=Usage(),
+    )
+    projected = redact_evidence(response_values(response), ("host-token-marker",))
+    assert projected == {"Finish reason": "stop", "code": "print('[REDACTED]')"}
+
+
+def test_dispatch_solver_checks_changed_schedules_and_disagreement(tmp_path, monkeypatch):
+    paths = (tmp_path / "dispatch.csv", tmp_path / "summary.md")
+    args = ((2, 2, 2), (0, 0, 0), (2, 8, 3), 2, 1, 1, 0, 2, 1, *paths)
+    answer, _ = dispatch_solver.solve_dispatch(args)
+    assert "The dispatch changes at hours" in answer
+    assert "The dispatch changes at hours" in paths[1].read_text()
+    output = tmp_path / "rejected"
+    monkeypatch.setattr(dispatch_solver, "_dynamic_program", lambda *_: (0, (0, 0, 0)))
+    with pytest.raises(ValueError, match="Dispatch validation failed"):
+        dispatch_solver.solve_dispatch((*args[:-2], output / "out.csv", output / "out.md"))
+    assert not output.exists()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_memory_has_no_distillation_without_a_slot(settings, monkeypatch):
+    budget = ModelCallBudget()
+    budget.claim("skill")
+    budget.claim("action")
+    lm = AsyncMock(return_value=[])
+    monkeypatch.setattr(dspy.BaseLM, "acall", lm)
+    calls = []
+
+    async def predict(self, **kwargs):
+        calls.append(self.signature)
+        await kwargs["lm"].acall("gate")
+        return SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=1),
+            action=SimpleNamespace(value="insert"),
+            scope=SimpleNamespace(value="session"),
+        )
+
+    monkeypatch.setattr(dspy.Predict, "aforward", predict)
+    save = AsyncMock()
+    candidate = await consolidate_memory(
+        settings, "dispatch", "verified", [], on_save=save, budget=budget
+    )
+    assert candidate.action == "skip" and calls == [MemoryGate]
+    assert budget.attributes()["fleet.model_budget.skipped"] == ["memory_distill"]
+    save.assert_not_awaited()
+
+
+def test_dispatch_budget_preserves_native_decision_requests(settings):
+    lm = dspy.LM(settings.decision_model)
+    assert lm.supports_decision_requests is True
+    assert budgeted_model(lm, ModelCallBudget(), "skill").supports_decision_requests is True

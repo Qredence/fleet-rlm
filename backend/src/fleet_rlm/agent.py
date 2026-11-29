@@ -4,8 +4,9 @@ import asyncio
 import json
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -27,8 +28,10 @@ from dspy.utils.callback import BaseCallback
 from mlflow.entities import LiveSpan
 from pydantic import BaseModel, Field
 
+from .activity import RunActivity
 from .config import Settings
 from .llm_registry import resolve_decision_lm
+from .model_budget import ModelCallBudget, budgeted_model
 from .tracing import bounded_capture, record, trace_context
 from .tracing import span as trace_span
 
@@ -47,6 +50,15 @@ action, call SUBMIT with the best supported answer and state what remains unreso
 last action for recovery. If the entire budget is one or two actions, submit by the last action.
 If the web allowance runs out, conclude the research with the opened evidence and identify gaps.
 """
+_ACTION_GUIDANCE = (
+    "Return the action signature's code field on every step, including the last.\n"
+    "Put final text and artifact paths in a SUBMIT(answer, artifact_paths) call inside that code.\n"
+    "Use inputs already shown in the variable preview. "
+    "Read only the missing portions of incomplete inputs.\n"
+    "When continuing after a history trim, check existing workspace artifacts "
+    "or saved results before\n"
+    "repeating a calculation or rewriting a file.\n"
+)
 
 
 def _require_answer(answer: str) -> None:
@@ -97,15 +109,20 @@ def strip_dynamic_tool_docs(instructions: str) -> str:
 
 
 def apply_submission_guidance(program: dspy.RLM) -> None:
-    """Append submission budget guidance once in canonical order before dynamic tool docs."""
+    """Append missing submission guidance before dynamic tool docs."""
     action_signature = program.generate_action.signature
     assert action_signature is not None
     instructions = action_signature.instructions or ""
-    if _SUBMISSION_GUIDANCE.strip() in instructions:
+    missing = [
+        block
+        for block in (_SUBMISSION_GUIDANCE, _ACTION_GUIDANCE)
+        if block.strip() not in instructions
+    ]
+    if not missing:
         return
     base_instructions, tool_docs = _split_dynamic_tool_docs(instructions)
     updated = action_signature.with_instructions(base_instructions).append_instructions(
-        _SUBMISSION_GUIDANCE
+        "\n".join(missing)
     )
     if tool_docs:
         updated = updated.with_instructions((updated.instructions or "") + tool_docs)
@@ -467,9 +484,18 @@ class _ActionCapture(BaseCallback):
 
     action: dspy.Prediction | None = None
 
+    def __init__(self, activity: RunActivity | None):
+        self.activity = activity
+        self.row_id: str | None = None
+
     def on_module_end(self, call_id, outputs, exception=None):
         if exception is None:
             self.action = outputs
+            self.row_id = self.activity.prediction_row(call_id) if self.activity else None
+
+    def evidence(self, **python: object) -> None:
+        if self.activity is not None:
+            self.activity.evidence(self.row_id, python=python)
 
 
 def _trace_rlm_request(span: LiveSpan | None, root_run_id: str | None, prompt: str) -> None:
@@ -479,6 +505,45 @@ def _trace_rlm_request(span: LiveSpan | None, root_run_id: str | None, prompt: s
         record(mlflow.update_current_trace, tags={"fleet.run_id": root_run_id})
     if not bounded_capture():
         record(span.set_inputs, {"task": prompt})
+
+
+@contextmanager
+def _observe_workspace(
+    activity: RunActivity | None, depth: int, sub_lm: dspy.BaseLM, selection: _Selection | None
+) -> Generator[None]:
+    if activity is None or depth != 0:
+        yield
+        return
+    with activity.models("primary", submodel=sub_lm):
+        if selection is not None and selection.active_skills:
+            for skill in selection.active_skills:
+                activity.protect_text(skill.body)
+            row_id = activity.start(
+                "skill_context", skills=[skill.name for skill in selection.active_skills]
+            )
+            activity.finish(row_id)
+        yield
+
+
+def _observe_skill_tool(
+    activity: RunActivity | None,
+    depth: int,
+    tool_skills: Mapping[str, str] | None,
+    name: str | None,
+    invoke: Callable,
+) -> Callable:
+    if activity is None or depth != 0 or not tool_skills or not isinstance(name, str):
+        return invoke
+    owner = tool_skills.get(name)
+    if owner is None:
+        return invoke
+    tool = name
+
+    async def observed():
+        with activity.step("skill_tool", skills=[owner], tool=tool):
+            return await invoke()
+
+    return observed
 
 
 async def run_workspace_task(
@@ -496,9 +561,12 @@ async def run_workspace_task(
     host_tools: Mapping[str, Callable | dspy.Tool] | None = None,
     model_override: str | dspy.BaseLM | None = None,
     sub_lm: dspy.BaseLM | None = None,
+    budget: ModelCallBudget | None = None,
     optimized_state: dict[str, Any] | None = None,
     callbacks: ChildCallbacks | None = None,
     telemetry: TurnTelemetry | None = None,
+    activity: RunActivity | None = None,
+    tool_skills: Mapping[str, str] | None = None,
 ) -> dspy.Prediction:
     """Execute a turn and its children, reporting domain events and lifecycle changes."""
     telemetry = telemetry if telemetry is not None else TurnTelemetry()
@@ -512,13 +580,24 @@ async def run_workspace_task(
             raise ValueError(f"Skill tool {name!r} is bound to a different name")
         tools.append(bound)
     active_skills = _render_active_skills(selection.active_skills if selection is not None else ())
-    sub_lm = sub_lm if sub_lm is not None else _model(settings, settings.sub_llm_model)
-    root_lm = (
+    sub_lm = budgeted_model(
+        sub_lm if sub_lm is not None else _model(settings, settings.sub_llm_model),
+        budget,
+        "submodel",
+    )
+    resolved_root_lm = (
         model_override
         if isinstance(model_override, dspy.BaseLM)
         else _model(settings, model_override or settings.llm_model)
     )
+    root_lm = budgeted_model(resolved_root_lm, budget, "action")
     remaining_calls = settings.rlm_max_llm_calls
+    validate_action = getattr(interpreter_factory, "validate_action", lambda _code: None)
+    adapter = (
+        dspy.XMLAdapter(use_native_function_calling=True)
+        if getattr(interpreter_factory, "dispatch_profile", False)
+        else dspy.settings.adapter
+    )
 
     def reserve(count: int) -> None:
         nonlocal remaining_calls
@@ -548,7 +627,7 @@ async def run_workspace_task(
     ) -> dspy.Prediction:
         if depth:
             telemetry.child_rlms += 1
-        action = _ActionCapture()
+        action = _ActionCapture(activity)
         interpreters: list[_AbortableInterpreter] = []
         registration = Lock()
         cancelled = False
@@ -576,7 +655,8 @@ async def run_workspace_task(
             error_text = None
             try:
                 await emit(current_run_id, SubagentStartedEvent(run_info))
-                value, answer = await work(run_info.id)
+                with activity.without_models() if activity is not None else nullcontext():
+                    value, answer = await work(run_info.id)
                 status = "completed"
             except asyncio.CancelledError:
                 status = "cancelled"
@@ -620,6 +700,7 @@ async def run_workspace_task(
                 # async lifecycle on the caller loop, using spawn_agent's JSON contract.
                 return await spawn_agent(**kwargs["arguments"])
             tool_name = kwargs.get("tool") if name == CALL_TOOL else name
+            invoke = _observe_skill_tool(activity, depth, tool_skills, tool_name, invoke)
             if tool_name in ("web_search", "web_open") and host_tools and tool_name in host_tools:
                 arguments = kwargs.get("arguments", {}) if name == CALL_TOOL else kwargs
                 parameter = "query" if tool_name == "web_search" else "url"
@@ -682,23 +763,31 @@ async def run_workspace_task(
                 return await execute(None)  # DSPy's interpreter setup and input injection.
             if depth == 0:
                 telemetry.root_actions += 1
-            if current.reasoning:
-                await emit(current_run_id, ReasoningEvent(str(current.reasoning)))
             execution_id = next(executions)
+            action.evidence(action=execution_id, code=current.code, status="running")
             await emit(current_run_id, PythonExecStartedEvent(execution_id, current.code))
             try:
+                validate_action(current.code)
                 output = await execute(
                     lambda stdout: emit(
                         current_run_id, PythonExecProgressEvent(execution_id, stdout)
                     )
                 )
             except CodeExecutionError as error:
+                action.evidence(action=execution_id, code=current.code, error=str(error))
                 await emit(current_run_id, PythonExecFailedEvent(execution_id, str(error)))
                 raise
             except Exception as error:
                 message = f"Python execution failed ({type(error).__name__})"
+                action.evidence(action=execution_id, code=current.code, error=message)
                 await emit(current_run_id, PythonExecFailedEvent(execution_id, message))
                 raise
+            action.evidence(
+                action=execution_id,
+                code=current.code,
+                result=output.output if isinstance(output, FinalOutput) else output,
+                submission=isinstance(output, FinalOutput),
+            )
             await emit(
                 current_run_id,
                 PythonExecCompletedEvent(
@@ -728,7 +817,11 @@ async def run_workspace_task(
             with (
                 trace_context(tags={"fleet.run_id": run_id}),
                 trace_run("fleet.rlm.run", "AGENT", current_run_id, parent_run_id, depth) as span,
-                dspy.context(lm=root_lm if depth == 0 else sub_lm, interpreter_factory=factory),
+                dspy.context(
+                    lm=root_lm if depth == 0 else sub_lm,
+                    interpreter_factory=factory,
+                    adapter=adapter,
+                ),
             ):
                 _trace_rlm_request(span, run_id if depth == 0 else None, prompt)
                 program = build_program(
@@ -739,14 +832,15 @@ async def run_workspace_task(
                 )
                 apply_submission_guidance(program)
                 program.generate_action.callbacks.append(action)
-                prediction = program(
-                    task=prompt,
-                    files_manifest=files_manifest,
-                    memories=memories,
-                    active_skills=active_skills,
-                    prior_turns=list(prior_turns) if depth == 0 else [],
-                    history=previous,
-                )
+                with _observe_workspace(activity, depth, sub_lm, selection):
+                    prediction = program(
+                        task=prompt,
+                        files_manifest=files_manifest,
+                        memories=memories,
+                        active_skills=active_skills,
+                        prior_turns=list(prior_turns) if depth == 0 else [],
+                        history=previous,
+                    )
                 if span is not None and not bounded_capture():
                     record(span.set_outputs, {"answer": prediction.answer})
                 return prediction
@@ -780,8 +874,6 @@ async def run_workspace_task(
         _require_answer(result.answer)
         if depth == 0:
             telemetry.record_completion(result)
-        if action.action is not None and action.action.reasoning:
-            await emit(current_run_id, ReasoningEvent(str(action.action.reasoning)))
         await emit(current_run_id, RunResultEvent(result.answer))
         result.history = bound_history(
             result.history, settings.history_max_turns, settings.history_max_chars
@@ -973,6 +1065,7 @@ async def consolidate_memory(
     *,
     on_save: Callable[[MemoryCandidate], Awaitable[None]] | None = None,
     decision_lm: dspy.BaseLM | None = None,
+    budget: ModelCallBudget | None = None,
 ) -> MemoryCandidate:
     """Evaluate a completed root turn and hand any distilled candidate to the caller."""
     recent = [
@@ -988,7 +1081,7 @@ async def consolidate_memory(
     gate = dspy.Predict(MemoryGate)
     if settings.memory_gate_path is not None and settings.memory_gate_path.is_file():
         gate.load(settings.memory_gate_path)
-    lm = resolve_decision_lm(settings, decision_lm)
+    lm = budgeted_model(resolve_decision_lm(settings, decision_lm), budget, "memory_gate")
     with dspy.context(lm=lm):
         decision = await gate.acall(**inputs, lm=lm)
     worth_saving = decision.worth_saving.value
@@ -997,7 +1090,12 @@ async def consolidate_memory(
     if not worth_saving or action == "skip":
         return MemoryCandidate("skip", scope, worth_saving, probability)
 
-    with dspy.context(lm=_model(settings, settings.sub_llm_model)):
+    if budget is not None and not budget.allows("memory_distill"):
+        return MemoryCandidate("skip", scope, worth_saving, probability)
+    distillation_lm = budgeted_model(
+        _model(settings, settings.sub_llm_model), budget, "memory_distill"
+    )
+    with dspy.context(lm=distillation_lm):
         distilled = await dspy.Predict(DistillMemory).acall(**inputs, action=action, scope=scope)
     content = memory_fact(distilled.content)
     if not content:

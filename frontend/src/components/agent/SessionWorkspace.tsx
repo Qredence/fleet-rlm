@@ -184,7 +184,7 @@ export function SessionWorkspace({
   const latestMessage = messages.at(-1)
   const waitingForActivity = status === 'streaming' && (latestMessage?.role !== 'assistant'
     || !latestMessage.parts.some(part => part.type.startsWith('tool-') || part.type === 'reasoning'
-      || part.type === 'data-web-call' || part.type === 'text' && part.text.trim()))
+      || part.type === 'data-web-call' || part.type === 'data-run-activity' || part.type === 'text' && part.text.trim()))
   const latestPromptIndex = messages.findLastIndex((message) => message.role === 'user')
 
   useEffect(() => {
@@ -365,6 +365,7 @@ export function SessionWorkspace({
                                       parts={message.parts} live={status === 'streaming' && index === messages.length - 1}
                                       preview={openFromChat} download={files.download}
                                       resolveTraceLink={api.resolveTraceLink}
+                                      loadRecordedTrace={signal => api.getRunTrace(session.id, message.id, signal)}
                                       refine={() => api.refineTurn(session.id, message.id)}
                                     />
                                   </>

@@ -1,12 +1,14 @@
-import { Globe, SquareTerminal } from 'lucide-react'
+import { AlertCircle, Brain, Cpu, Database, FolderUp, Globe, Layers, SquareTerminal, Wrench } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { CodeBlock, CodeBlockContent, CodeBlockHeader, CodeBlockTitle } from '@/components/ui/code-block'
 import { errorMessage, type Memory } from '@/lib/api'
-import type { TurnDetails, WebCall } from '@/lib/messages'
+import type { RunActivity, TurnDetails, WebCall } from '@/lib/messages'
+import { runActivityTitle } from '@/lib/run-activity'
+import { EvidenceSections } from './ExecutionEvidence'
 import {
-  TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle,
+  Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle,
 } from '@/components/ui/trace'
 
 const webOutcomes: Record<WebCall['outcome'], string> = {
@@ -31,6 +33,59 @@ const completionLabels: Record<TurnDetails['completion'], string> = {
 
 function elapsed(ms: number) {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`
+}
+
+const runtimeIcons = {
+  sandbox: Cpu,
+  worker: SquareTerminal,
+  skill_route: Layers,
+  skill_context: Layers,
+  skill_tool: Wrench,
+  memory: Database,
+  predict: Brain,
+  model: Brain,
+  output_parse: AlertCircle,
+  publish: FolderUp,
+  omitted: Layers,
+} satisfies Record<RunActivity['kind'], typeof Brain>
+
+export function RunActivityRow({ row, childrenByParent, preview }: {
+  row: RunActivity
+  childrenByParent: Map<string, RunActivity[]>
+  preview: (path: string) => void
+}) {
+  const Icon = runtimeIcons[row.kind]
+  const children = childrenByParent.get(row.id) ?? []
+  const line = (
+    <TraceLine status={row.status === 'running' ? 'running' : row.status === 'failed' || row.status === 'interrupted' ? 'error' : undefined}>
+      <TraceIcon><Icon /></TraceIcon>
+      <TraceTitle className="whitespace-normal">{runActivityTitle(row)}</TraceTitle>
+      {row.elapsed_ms !== null && <TraceDescription>{elapsed(row.elapsed_ms)}</TraceDescription>}
+    </TraceLine>
+  )
+  const modelDetails = row.kind === 'model' && row.status !== 'running'
+  if (!children.length && !modelDetails && !row.evidence) return line
+
+  return (
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        {row.evidence && <EvidenceSections evidence={row.evidence} preview={preview} predict={row.kind === 'predict'} />}
+        {children.length > 0 && (
+          <Trace>{children.map(child => <RunActivityRow key={child.id} row={child} childrenByParent={childrenByParent} preview={preview} />)}</Trace>
+        )}
+        {modelDetails && (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+            {row.model && <><dt className="text-muted-foreground">Model</dt><dd>{row.model}</dd></>}
+            {row.cached ? <><dt className="text-muted-foreground">Usage</dt><dd>Served from cache</dd></> : <>
+              <dt className="text-muted-foreground">Input tokens</dt><dd>{row.input_tokens?.toLocaleString() ?? 'Unavailable'}</dd>
+              <dt className="text-muted-foreground">Output tokens</dt><dd>{row.output_tokens?.toLocaleString() ?? 'Unavailable'}</dd>
+            </>}
+          </dl>
+        )}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  )
 }
 
 export function WebResearchActivity({ calls, live }: { calls: WebCall[]; live: boolean }) {
