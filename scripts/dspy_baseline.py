@@ -371,7 +371,8 @@ def replay(
             mlflow.log_metric("exact_correct", sum(row["passed"] for row in rows))
             mlflow.log_metric("rows", len(rows))
             print(
-                f"{variant} {run.info.run_id} {sum(row['passed'] for row in rows)}/{len(rows)} {path}",
+                f"{variant} {run.info.run_id} "
+                f"{sum(row['passed'] for row in rows)}/{len(rows)} {path}",
                 flush=True,
             )
 

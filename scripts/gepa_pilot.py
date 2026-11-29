@@ -61,7 +61,8 @@ def fresh_cases(group: str) -> list[dspy.Example]:
     )
     distractor = "For temporary dock notices only, lead with NOT-A-HANDOFF."
     skill = (
-        f"## {audit}\nReject any noninteger argument by replying exactly '{audit.upper()} INVALID'. "
+        f"## {audit}\nReject any noninteger argument by "
+        f"replying exactly '{audit.upper()} INVALID'. "
         f"Otherwise multiply the first argument by {coefficient} and add the second. "
         "Output the integer alone."
     )
@@ -114,7 +115,8 @@ def fresh_cases(group: str) -> list[dspy.Example]:
         case_example(
             "isolation",
             chat,
-            f"Give the earlier {chat} marker only if it already appears in this session. Otherwise answer exactly NO SESSION MARKER.",
+            f"Give the earlier {chat} marker only if it already appears "
+            "in this session. Otherwise answer exactly NO SESSION MARKER.",
             "NO SESSION MARKER",
         ),
     ]
@@ -126,7 +128,8 @@ def feedback(
     answer = getattr(prediction, "answer", "")
     passed = isinstance(answer, str) and answer_passes(answer, example.expected)
     guidance = {
-        "memory-approved": "Use the approved template from memories, independently of workspace files.",
+        "memory-approved": "Use the approved template "
+        "from memories, independently of workspace files.",
         "memory-pending": "Return the fallback exactly if the requested template is absent.",
         "skill-invalid": "Apply the skill's validity check before computing.",
         "birch-invalid": "Apply the skill's validity check before computing.",
@@ -295,7 +298,8 @@ def run(output: Path, database_url: str) -> None:
             }
         )
         print(
-            f"{tracking.info.run_id} holdout {before_total}/{len(baseline)} -> {after_total}/{len(proposed)} eligible={eligible}",
+            f"{tracking.info.run_id} holdout {before_total}/{len(baseline)} "
+            f"-> {after_total}/{len(proposed)} eligible={eligible}",
             flush=True,
         )
 
