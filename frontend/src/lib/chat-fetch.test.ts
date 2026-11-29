@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, createApi, responseError } from './api'
+import { ApiError, createApi, providerFormMode, responseError } from './api'
 import { chatFetch, STOP_RETRY_WINDOW_MS } from './chat-fetch'
 
 function jsonResponse(body: unknown, status: number, statusText = ''): Response {
@@ -218,4 +218,28 @@ describe('chatFetch', () => {
     expect(malformedJsonErr.status).toBe(500)
     expect(malformedJsonErr.message).toBe('HTTP 500')
   })
+})
+
+it.each(['openrouter', 'groq', 'deepseek'] as const)('uses registry modes for %s payloads', async dialect => {
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}))
+  vi.stubGlobal('fetch', fetchMock)
+  try {
+    const preset = { dialect, default_api_mode: 'auto' } as const
+    const api = createApi()
+    const create = providerFormMode(preset, null)
+    const saved = { dialect, api_mode: 'chat' } as const
+    const edit = providerFormMode(preset, saved)
+    expect([create.display, edit.display]).toEqual(['auto', 'chat'])
+    await api.createOptimizationProvider({ name: 'new', dialect, api_mode: create.update })
+    await api.updateOptimizationProvider('id', { name: 'renamed', api_mode: edit.update })
+    await api.createOptimizationProvider({
+      name: 'explicit', dialect, api_mode: providerFormMode(preset, null, 'chat').update,
+    })
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+    expect(bodies).toEqual([{ name: 'new', dialect }, { name: 'renamed' }, {
+      name: 'explicit', dialect, api_mode: 'chat',
+    }])
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

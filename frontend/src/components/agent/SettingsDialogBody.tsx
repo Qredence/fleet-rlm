@@ -522,6 +522,7 @@ export function SettingsDialogBody({
             {chatGPTError && <Alert variant="destructive"><AlertDescription>{chatGPTError}</AlertDescription></Alert>}
             {chatGPTPlan && <ChatGPTPlanSettings api={api} status={chatGPTPlan} onChange={loadChatGPTPlan} />}
             <ProvidersSection
+              dialects={result?.dialects ?? []}
               layout="rows"
               api={api} providers={result?.providers ?? null}
               encryptionConfigured={result?.encryption_configured ?? false}
