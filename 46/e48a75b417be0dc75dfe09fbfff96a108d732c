@@ -1,0 +1,18 @@
+.circleci/continue-config.yml
+  h_f276322eb5eb9f 99-106
+frontend/check-lint.mjs
+  h_f276322eb5eb9f 1-43
+frontend/package.json
+  h_f276322eb5eb9f 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "46e48a75b417be0dc75dfe09fbfff96a108d732c",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
