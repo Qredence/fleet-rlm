@@ -47,7 +47,7 @@ from .config import Settings
 from .opt_datasets import (
     VALID_SPLITS,
     VALID_VERIFIER_TYPES,
-    database_url_secrets,
+    optimizer_settings_secrets,
     read_jsonl,
     scrub_secrets,
 )
@@ -93,21 +93,7 @@ def _collect_settings_secrets(
     database_url: str | None = None,
     role_models: Mapping[RoleName, "RoleModelConfig"] | None = None,
 ) -> list[str]:
-    secrets = database_url_secrets(settings, database_url)
-    for attr in (
-        "api_bearer_token",
-        "daytona_api_key",
-        "tavily_api_key",
-        "s3_access_key_id",
-        "s3_secret_access_key",
-        "llm_api_key",
-        "neon_api_key",
-    ):
-        val = getattr(settings, attr, None)
-        if val is not None and hasattr(val, "get_secret_value"):
-            secret_text = str(val.get_secret_value() or "")
-            if secret_text:
-                secrets.append(secret_text)
+    secrets = optimizer_settings_secrets(settings, database_url)
     if role_models:
         for spec in role_models.values():
             if spec.api_key:

@@ -834,14 +834,11 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     }
   })
 
-  it('gives compact slider inputs the explicit accessible name', () => {
-    const html = renderToStaticMarkup(<>
-      <Slider size="compact" aria-label="Volume" value={2} onChange={() => {}} />
-      <Slider size="compact" aria-label="Window" value={[2, 5]} onChange={() => {}} />
-    </>)
-    for (const label of ['Volume', 'Window minimum', 'Window maximum']) {
-      expect(html).toMatch(new RegExp(`<input[^>]*aria-label="${label}"`))
-    }
+  it.each(['pips', 'scrubber'] as const)('labels the %s settings slider', variant => {
+    const html = renderToStaticMarkup(
+      <Slider variant={variant} aria-label="Depth" value={2} min={0} max={8} onChange={() => {}} />,
+    )
+    expect(html).toMatch(/<input[^>]*aria-label="Depth"/)
   })
 
   it.each([

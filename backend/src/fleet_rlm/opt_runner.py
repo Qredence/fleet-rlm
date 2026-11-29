@@ -1151,23 +1151,7 @@ def collect_extra_secrets(
     role_credentials: Mapping[RoleName, ResolvedRoleCredential] | None = None,
 ) -> list[str]:
     """Collect host, DB, and per-role secrets so logs/reports/errors never leak them."""
-    secrets = opt_datasets.database_url_secrets(settings, *db_urls)
-    for attr in (
-        "api_bearer_token",
-        "daytona_api_key",
-        "daytona_service_key",
-        "tavily_api_key",
-        "s3_access_key_id",
-        "s3_secret_access_key",
-        "llm_api_key",
-        "neon_api_key",
-        "credentials_encryption_key",
-    ):
-        val = getattr(settings, attr, None)
-        if val is not None and hasattr(val, "get_secret_value"):
-            secret_text = str(val.get_secret_value() or "")
-            if secret_text:
-                secrets.append(secret_text)
+    secrets = opt_datasets.optimizer_settings_secrets(settings, *db_urls)
     if typesafe_key := os.environ.get("TYPESAFE_API_KEY"):
         secrets.append(typesafe_key)
     for cred in (role_credentials or {}).values():
