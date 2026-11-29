@@ -1244,6 +1244,33 @@ def test_optimize_production_skill_catalog_with_reanchor(
     assert skipped.active_skills == ()
 
 
+def test_seeded_split_order_with_uneven_lineages_and_singleton_strata() -> None:
+    examples = [
+        dspy.Example(task=str(index), lineage=lineage, bucket=bucket)
+        for index, (lineage, bucket) in enumerate(
+            [
+                ("one", "a"),
+                ("two", "a"),
+                ("one", "a"),
+                ("three", "a"),
+                ("four", "b"),
+                ("five", "c"),
+                (None, "d"),
+                ("five", "c"),
+                (None, "a"),
+            ]
+        )
+    ]
+    train, holdout = optimize.split_examples(examples, seed=7)
+    assert [ex.task for ex in train] == list("685702")
+    assert [ex.task for ex in holdout] == list("413")
+    train, holdout = optimize.split_examples(examples, seed=7, stratify_key=lambda ex: ex.bucket)
+    assert [ex.task for ex in train] == list("810257")
+    assert [ex.task for ex in holdout] == list("346")
+    parts = optimize.split_train_val_holdout(examples, seed=7)
+    assert [[ex.task for ex in part] for part in parts] == [list("60213"), list("84"), list("57")]
+
+
 def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings) -> None:
     # 1. Explicit splits preserve frozen disjoint partitions.
     explicit_2way = [
