@@ -9,11 +9,21 @@ from unittest.mock import MagicMock
 
 import dspy
 import pytest
+from dspy.clients.backend_selection import select_backend
 from dspy.clients.base_lm import BaseLM
 from dspy.experimental import ReAnchor
 from pydantic import SecretStr
 
-from fleet_rlm import agent, db, interpreter, opt_datasets, opt_runner, optimize, skills
+from fleet_rlm import (
+    agent,
+    db,
+    interpreter,
+    llm_registry,
+    opt_datasets,
+    opt_runner,
+    optimize,
+    skills,
+)
 from fleet_rlm.config import Settings
 
 _BRANCH_URL = (
@@ -2839,11 +2849,63 @@ def test_host_credentials_redacted_by_both_optimizer_collectors(settings: Settin
         assert "sentinel" not in json.dumps(opt_datasets.scrub_secrets(payload, values))
 
 
+@pytest.mark.parametrize(
+    ("dialect", "api_mode", "model", "provider", "wire_model", "wire_mode"),
+    [
+        ("openai", "auto", "gpt-4.1", "openai", "gpt-4.1", "responses"),
+        ("openai", "auto", "openai-chat:gpt-4.1", "openai-chat", "gpt-4.1", "chat"),
+        ("openai", "responses", "openai-chat:gpt-4.1", "openai", "gpt-4.1", "responses"),
+        ("openai_compatible", "auto", "vendor/model", "openai-chat", "vendor/model", "chat"),
+        (
+            "openai_compatible",
+            "responses",
+            "openai:vendor/model",
+            "openai",
+            "vendor/model",
+            "responses",
+        ),
+        ("gemini", "auto", "models/gemini-2.5-pro", "gemini", "gemini-2.5-pro", "chat"),
+        ("openrouter", "auto", "openai/gpt-4o-mini", "openrouter", "openai/gpt-4o-mini", "chat"),
+        ("vllm", "chat", "vllm/Qwen/model", "vllm", "Qwen/model", "chat"),
+        ("sglang", "chat", "Qwen/model", "sglang", "Qwen/model", "chat"),
+        ("sglang", "chat", "sglang:Qwen/model", "sglang", "Qwen/model", "chat"),
+        ("sglang", "chat", "sglang/Qwen/model", "sglang", "Qwen/model", "chat"),
+        ("typesafe", "auto", "typesafe/jev-latest", "typesafe", "jev-latest", "chat"),
+        (None, "auto", "openai-chat:gpt-4.1", "openai-chat", "gpt-4.1", "chat"),
+    ],
+)
+def test_registry_and_optimizer_credentials_use_the_same_native_route(
+    dialect: str | None,
+    api_mode: llm_registry.ProviderApiMode,
+    model: str,
+    provider: str,
+    wire_model: str,
+    wire_mode: str,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "role-credentials.json"
+    path.write_text(
+        json.dumps({"root_lm": {"dialect": dialect, "api_mode": api_mode, "model": model}}),
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+    spec = optimize.load_role_credentials(path)["root_lm"]
+    serving = llm_registry.build_dspy_lm(dialect, api_mode, model)
+    offline = optimize._build_role_lm(spec)
+    assert (serving.model, serving.model_type) == (offline.model, offline.model_type)
+    for lm in (serving, offline):
+        backend = select_backend(lm)
+        assert backend.native and backend.resolution is not None
+        assert (backend.resolution.provider, backend.resolution.model, backend.model_type) == (
+            provider,
+            wire_model,
+            wire_mode,
+        )
+
+
 def test_credentials_file_per_role_lm15_and_no_secret_leaks(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dspy.clients import backend_selection
-
     creds_path = tmp_path / "creds.json"
     creds_payload = {
         "root_lm": {
@@ -2893,9 +2955,9 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
 
     built: dict[str, tuple[dspy.LM, str, str]] = {}
     for role, spec in loaded.items():
-        lm_obj, routed, mode = optimize._build_role_lm(spec)
-        built[role] = (lm_obj, routed, mode)
-        sel = backend_selection.select_backend(lm_obj)
+        lm_obj = optimize._build_role_lm(spec)
+        built[role] = (lm_obj, lm_obj.model, lm_obj.model_type)
+        sel = select_backend(lm_obj)
         assert sel.native is True, f"Role {role} did not resolve natively in lm15: {sel}"
         # Only native client keys (api_key, api_base, timeout) may appear in lm.kwargs.
         assert not (set(lm_obj.kwargs) & {"headers", "extra_headers", "custom_llm_provider"})

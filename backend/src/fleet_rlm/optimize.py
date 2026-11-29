@@ -42,7 +42,7 @@ from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 from sqlalchemy import select
 
-from . import agent, db, interpreter, skills
+from . import agent, db, interpreter, llm_registry, skills
 from .config import Settings
 from .opt_datasets import (
     VALID_SPLITS,
@@ -58,7 +58,6 @@ TargetKind = Literal["rlm", "skills", "memory"]
 ProgramKind = Literal["rlm", "flex"]
 SplitKind = Literal["train", "val", "holdout"]
 RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"]
-ApiMode = Literal["auto", "chat", "responses"]
 
 DEFAULT_OUTPUTS: dict[TargetKind, Path] = {
     "rlm": Path("artifacts/rlm_program.json"),
@@ -75,14 +74,6 @@ _MISSING = object()
 
 _VALID_ROLE_NAMES: frozenset[str] = frozenset(
     {"root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"}
-)
-_VALID_API_MODES: frozenset[str] = frozenset({"auto", "chat", "responses"})
-_COLON_DIALECTS: frozenset[str] = frozenset({"openai-chat", "vllm", "sglang", "typesafe"})
-_SLASH_DIALECTS: frozenset[str] = frozenset(
-    {"openai", "anthropic", "gemini", "openrouter", "xai", "groq", "deepseek", "ollama"}
-)
-_OPENAI_COMPAT_DIALECTS: frozenset[str] = frozenset(
-    {"openai_compatible", "openai-compatible", "openai-chat"}
 )
 _TERMINAL_STAGES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
 
@@ -129,7 +120,7 @@ class RoleModelConfig:
 
     model: str
     dialect: str | None = None
-    api_mode: ApiMode = "auto"
+    api_mode: llm_registry.ProviderApiMode = "auto"
     api_key: str | None = field(default=None, repr=False)
     base_url: str | None = field(default=None, repr=False)
     provider_name: str | None = None
@@ -150,84 +141,16 @@ def _infer_dialect(model: str) -> str | None:
     return None
 
 
-def _format_lm15_model(
-    model: str,
-    *,
-    dialect: str | None,
-    api_mode: ApiMode,
-) -> tuple[str, ApiMode]:
-    """Normalize a (dialect, api_mode, model) triple for DSPy 3.5 lm15 routing."""
-    raw_model = model.strip()
-    if not raw_model:
-        raise ValueError("Model ID must be a non-empty string")
-    norm_dialect = (dialect or "").strip().lower() or None
-
-    if norm_dialect in _OPENAI_COMPAT_DIALECTS:
-        effective_mode: ApiMode = "chat" if api_mode == "auto" else api_mode
-        bare = raw_model
-        for prefix in ("openai-chat:", "openai-chat/", "openai:", "openai/"):
-            if bare.lower().startswith(prefix):
-                bare = bare[len(prefix) :]
-                break
-        if effective_mode == "responses":
-            routed = f"openai:{bare}" if "/" in bare else f"openai/{bare}"
-            return routed, "responses"
-        return f"openai-chat:{bare}", "chat"
-
-    if norm_dialect == "openai":
-        bare = raw_model
-        for prefix in ("openai-chat:", "openai-chat/", "openai:", "openai/"):
-            if bare.lower().startswith(prefix):
-                bare = bare[len(prefix) :]
-                break
-        if api_mode == "chat":
-            return f"openai-chat:{bare}", "chat"
-        routed = f"openai:{bare}" if "/" in bare else f"openai/{bare}"
-        return routed, api_mode
-
-    if norm_dialect in _COLON_DIALECTS:
-        bare = raw_model
-        if bare.lower().startswith(f"{norm_dialect}:"):
-            bare = bare[len(norm_dialect) + 1 :]
-        elif bare.lower().startswith(f"{norm_dialect}/"):
-            bare = bare[len(norm_dialect) + 1 :]
-        return f"{norm_dialect}:{bare}", api_mode
-
-    if norm_dialect in _SLASH_DIALECTS:
-        lower = raw_model.lower()
-        if lower.startswith(f"{norm_dialect}/") or lower.startswith(f"{norm_dialect}:"):
-            return raw_model, api_mode
-        return f"{norm_dialect}/{raw_model}", api_mode
-
-    if norm_dialect is not None:
-        lower = raw_model.lower()
-        if lower.startswith(f"{norm_dialect}:") or lower.startswith(f"{norm_dialect}/"):
-            return raw_model, api_mode
-        return f"{norm_dialect}/{raw_model}", api_mode
-
-    return raw_model, api_mode
-
-
-def _build_role_lm(spec: RoleModelConfig) -> tuple[dspy.LM, str, ApiMode]:
-    """Construct a DSPy 3.5 lm15-compatible LM using native client keys only."""
-    routed_model, resolved_mode = _format_lm15_model(
+def _build_role_lm(spec: RoleModelConfig) -> dspy.LM:
+    return llm_registry.build_dspy_lm(
+        spec.dialect,
+        spec.api_mode,
         spec.model,
-        dialect=spec.dialect,
-        api_mode=spec.api_mode,
+        api_key=spec.api_key,
+        base_url=spec.base_url,
+        timeout=spec.timeout,
+        **({"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}),
     )
-    # Only pass DSPy 3.5 lm15 NATIVE_CLIENT_KEYS (api_key, api_base, timeout).
-    lm_kwargs: dict[str, Any] = {}
-    if spec.reasoning_effort:
-        lm_kwargs["reasoning_effort"] = spec.reasoning_effort
-    if resolved_mode in {"chat", "responses"}:
-        lm_kwargs["model_type"] = resolved_mode
-    if spec.api_key is not None and spec.api_key.strip():
-        lm_kwargs["api_key"] = spec.api_key.strip()
-    if spec.base_url is not None and spec.base_url.strip():
-        lm_kwargs["api_base"] = spec.base_url.strip()
-    if spec.timeout is not None:
-        lm_kwargs["timeout"] = spec.timeout
-    return dspy.LM(routed_model, **lm_kwargs), routed_model, resolved_mode
 
 
 def _role_provenance(
@@ -294,9 +217,12 @@ def load_role_credentials(path: Path) -> dict[RoleName, RoleModelConfig]:
 
         raw_mode = entry.get("api_mode")
         if raw_mode is None or raw_mode == "":
-            api_mode: ApiMode = "chat" if dialect in _OPENAI_COMPAT_DIALECTS else "auto"
-        elif isinstance(raw_mode, str) and raw_mode.strip().lower() in _VALID_API_MODES:
-            api_mode = cast(ApiMode, raw_mode.strip().lower())
+            api_mode: llm_registry.ProviderApiMode = "auto"
+        elif (
+            isinstance(raw_mode, str)
+            and raw_mode.strip().lower() in llm_registry.PROVIDER_API_MODES
+        ):
+            api_mode = cast(llm_registry.ProviderApiMode, raw_mode.strip().lower())
         else:
             raise ValueError(
                 f"Credentials entry for {role_key!r}: invalid api_mode {raw_mode!r} "
@@ -3854,7 +3780,8 @@ def optimize_rlm(
     ) -> tuple[dspy.BaseLM, str, dict[str, Any]]:
         spec = roles.get(role)
         if spec is not None:
-            lm_obj, routed_model, _mode = _build_role_lm(spec)
+            lm_obj = _build_role_lm(spec)
+            routed_model = lm_obj.model
             prov = _role_provenance(
                 model=routed_model,
                 dialect=spec.dialect,
@@ -4538,7 +4465,8 @@ def _run_reanchor(
     decision_spec = (role_models or {}).get("decision_lm")
     if decision_spec is not None:
         decision_lm: Any
-        decision_lm, effective_decision_model, _mode = _build_role_lm(decision_spec)
+        decision_lm = _build_role_lm(decision_spec)
+        effective_decision_model = decision_lm.model
         decision_prov = _role_provenance(
             model=effective_decision_model,
             dialect=decision_spec.dialect,
