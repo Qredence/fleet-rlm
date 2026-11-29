@@ -1,0 +1,16 @@
+frontend/src/components/agent/SettingsDialogBody.tsx
+  h_f276322eb5eb9f 35,173,197-201,241,249,253-254,257,268,312-313,528,540-541,558,602,637,640-641,643,646,655,665,671,689,703,709,717-718,722,726,745,767
+frontend/src/lib/settings-draft.ts
+  h_f276322eb5eb9f 64-70,83-86,92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7dba211282f702239329eeaa2ea41f4281e6a011",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
