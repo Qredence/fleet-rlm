@@ -13,7 +13,7 @@ from dspy.clients.base_lm import BaseLM
 from dspy.experimental import ReAnchor
 from pydantic import SecretStr
 
-from fleet_rlm import agent, db, interpreter, optimize, skills
+from fleet_rlm import agent, db, interpreter, opt_datasets, opt_runner, optimize, skills
 from fleet_rlm.config import Settings
 
 _BRANCH_URL = (
@@ -2827,6 +2827,16 @@ def test_cli_database_url_file_and_mutual_exclusion(
             settings=settings,
         )
     assert exc_both.value.code == 2
+
+
+def test_host_credentials_redacted_by_both_optimizer_collectors(settings: Settings) -> None:
+    settings.daytona_service_key = SecretStr("service-sentinel")
+    settings.credentials_encryption_key = SecretStr("encryption-sentinel")
+    settings.provider_admin_token = SecretStr("admin-sentinel")
+    for collect in (optimize._collect_settings_secrets, opt_runner.collect_extra_secrets):
+        values = collect(settings)
+        payload = {"progress": ["service-sentinel"], "report": "encryption-sentinel admin-sentinel"}
+        assert "sentinel" not in json.dumps(opt_datasets.scrub_secrets(payload, values))
 
 
 def test_credentials_file_per_role_lm15_and_no_secret_leaks(

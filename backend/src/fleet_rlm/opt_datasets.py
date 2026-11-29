@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Literal, overload
 from urllib.parse import unquote, unquote_plus, urlsplit
 
+from pydantic import SecretStr
+
 from .config import Settings
 
 type OptimizationTarget = Literal["rlm", "skills", "memory"]
@@ -88,6 +90,13 @@ def database_url_secrets(settings: Settings, *urls: str | None) -> list[str]:
         except ValueError:
             continue
     return secrets
+
+
+def optimizer_settings_secrets(settings: Settings, *urls: str | None) -> list[str]:
+    """Collect typed host credentials and database URL fragments for optimizer sinks."""
+    values = database_url_secrets(settings, *urls)
+    values.extend(value.get_secret_value() for _, value in settings if isinstance(value, SecretStr))
+    return values
 
 
 @overload
