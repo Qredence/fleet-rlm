@@ -664,7 +664,6 @@ export function SettingsDialogBody({
                       }>
                         <div className="flex max-w-full items-center gap-3">
                           <Slider
-                            size="default"
                             variant={key === 'rlm_max_depth' ? 'pips' : 'scrubber'}
                             aria-label={label}
                             className="w-48 min-w-0"
@@ -672,9 +671,7 @@ export function SettingsDialogBody({
                             min={min}
                             max={max}
                             step={1}
-                            onChange={value => {
-                              if (typeof value === 'number') updateField(key, String(value))
-                            }}
+                            onChange={value => updateField(key, String(value))}
                           />
                           {exactEntry && (
                             <Input
