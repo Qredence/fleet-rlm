@@ -676,83 +676,67 @@ async def fetch_provider_models(
     return _normalize_models_payload(dialect, payload)
 
 
+_OPENAI_COMPAT_DIALECTS = frozenset({"openai_compatible", "openai-compatible", "openai-chat"})
+_OPENAI_MODEL_PREFIXES = ("openai-chat:", "openai-chat/", "openai:", "openai/")
+PROVIDER_API_MODES = frozenset({"auto", "chat", "responses"})
+
+
+def _model_id_without_prefix(model: str, prefixes: Sequence[str]) -> str:
+    for prefix in prefixes:
+        if model.lower().startswith(prefix):
+            model = model[len(prefix) :]
+            break
+    if not model:
+        raise ValueError("model must include a non-empty model identifier")
+    return model
+
+
+def _openai_model_and_type(
+    model: str, api_mode: ProviderApiMode, *, compatible: bool
+) -> tuple[str, ProviderApiMode]:
+    bare = _model_id_without_prefix(model, _OPENAI_MODEL_PREFIXES)
+    chat_prefix = model.lower().startswith(("openai-chat:", "openai-chat/"))
+    if api_mode == "chat" or (api_mode == "auto" and (compatible or chat_prefix)):
+        return f"openai-chat:{bare}", "chat"
+    # Colon-qualified routing keeps a namespaced model ID intact for native Responses.
+    separator = ":" if "/" in bare else "/"
+    return f"openai{separator}{bare}", api_mode
+
+
 def _format_model_and_type(
-    dialect: ProviderDialect,
-    api_mode: ProviderApiMode,
-    model: str,
-) -> tuple[str, Literal["auto", "chat", "responses"]]:
+    dialect: str | None, api_mode: ProviderApiMode, model: str
+) -> tuple[str, ProviderApiMode]:
     cleaned = model.strip()
     if not cleaned:
         raise ValueError("model must be a non-empty string")
-    if dialect not in PROVIDER_DIALECTS:
-        raise ValueError(f"Unsupported provider dialect: {dialect!r}")
-    if api_mode not in {"auto", "chat", "responses"}:
+    if api_mode not in PROVIDER_API_MODES:
         raise ValueError(f"Unsupported api_mode: {api_mode!r}")
 
-    if dialect == "openai_compatible":
-        if cleaned.startswith("openai-chat:"):
-            return cleaned, "auto"
-        bare = cleaned.removeprefix("openai/")
-        if not bare:
-            raise ValueError(f"Model {model!r} is missing a model identifier")
-        resolved_type: Literal["auto", "chat", "responses"] = (
-            "responses" if api_mode == "responses" else "chat"
-        )
-        return f"openai/{bare}", resolved_type
+    normalized = (dialect or "").strip().lower()
+    if not normalized:
+        # CLI credentials may already identify a native or configured DSPy route.
+        return cleaned, api_mode
+    if normalized == "openai" or normalized in _OPENAI_COMPAT_DIALECTS:
+        return _openai_model_and_type(cleaned, api_mode, compatible=normalized != "openai")
 
-    if dialect == "openai":
-        if cleaned.startswith("openai-chat:"):
-            return cleaned, "auto"
-        bare = cleaned.removeprefix("openai/")
-        if not bare:
-            raise ValueError(f"Model {model!r} is missing a model identifier")
-        return f"openai/{bare}", api_mode
+    if normalized not in PROVIDER_DIALECTS:
+        # The standalone CLI also accepts lm15/custom provider aliases outside the registry.
+        if cleaned.lower().startswith((f"{normalized}:", f"{normalized}/")):
+            return cleaned, api_mode
+        separator = ":" if normalized == "sglang" else "/"
+        return f"{normalized}{separator}{cleaned}", api_mode
 
-    if dialect == "vllm":
-        if cleaned.startswith("vllm:"):
-            bare = cleaned.removeprefix("vllm:")
-        elif cleaned.startswith("vllm/"):
-            bare = cleaned.removeprefix("vllm/")
-        else:
-            bare = cleaned
-        if not bare:
-            raise ValueError(f"Model {model!r} is missing a model identifier")
-        return f"vllm:{bare}", "auto"
-
-    if dialect == "typesafe":
-        if cleaned.startswith("typesafe:"):
-            bare = cleaned.removeprefix("typesafe:")
-        elif cleaned.startswith("typesafe/"):
-            bare = cleaned.removeprefix("typesafe/")
-        else:
-            bare = cleaned
-        if not bare:
-            raise ValueError(f"Model {model!r} is missing a model identifier")
-        return f"typesafe:{bare}", "auto"
-
-    if dialect == "gemini":
-        bare = cleaned.removeprefix("models/").removeprefix("gemini/")
-        if not bare:
-            raise ValueError(f"Model {model!r} is missing a model identifier")
-        return f"gemini/{bare}", "auto"
-
-    if dialect == "ollama":
-        bare = cleaned.removeprefix("ollama/").removeprefix("ollama:")
-        if not bare:
-            raise ValueError(f"Model {model!r} is missing a model identifier")
-        return f"ollama/{bare}", "auto"
-
-    spec = PROVIDER_DIALECTS[dialect]
-    prefix = f"{spec.dspy_prefix}{spec.dspy_separator}"
-    if cleaned.startswith(prefix):
-        if not cleaned.removeprefix(prefix):
-            raise ValueError(f"Model {model!r} is missing a model identifier")
-        return cleaned, "auto"
-    return f"{prefix}{cleaned}", "auto"
+    spec = PROVIDER_DIALECTS[cast(ProviderDialect, normalized)]
+    prefix = spec.dspy_prefix
+    bare = _model_id_without_prefix(cleaned, (f"{prefix}:", f"{prefix}/"))
+    if normalized == "gemini":
+        bare = _model_id_without_prefix(bare, ("models/",))
+    mode = "auto" if api_mode == "responses" and not spec.supports_api_mode else api_mode
+    return f"{prefix}{spec.dspy_separator}{bare}", mode
 
 
 def build_dspy_lm(
-    dialect: ProviderDialect,
+    dialect: str | None,
     api_mode: ProviderApiMode,
     model: str,
     api_key: str | None = None,
@@ -779,9 +763,6 @@ def build_dspy_lm(
         lm_kwargs["api_base"] = resolved_base
 
     return dspy.LM(full_model, model_type=resolved_model_type, **lm_kwargs)
-
-
-build_lm = build_dspy_lm
 
 
 _STANDARD_EFFORTS = ("low", "medium", "high")
