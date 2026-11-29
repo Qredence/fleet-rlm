@@ -1,5 +1,5 @@
 import type { OptimizationJobDetail } from '@/lib/api'
-import { formatScore } from './holdout-score'
+import { formatScore, holdoutPoints } from './holdout-score'
 
 export interface GateCheckRow {
   name: string
@@ -50,7 +50,7 @@ export function parseGateChecks(job: OptimizationJobDetail): GateCheckRow[] {
   // Fallback for legacy runs created before explicit gate_checks telemetry.
   if (job.status !== 'completed') return []
   const fallback: GateCheckRow[] = []
-  if (job.baseline_score !== null && job.optimized_score !== null) {
+  if (job.baseline_score != null && job.optimized_score != null) {
     const improved = job.optimized_score > job.baseline_score
     fallback.push({
       name: 'holdout_score_improved',
@@ -171,4 +171,21 @@ export function buildModelsProvenance(
     })
   }
   return rows
+}
+
+
+export function reportSummary(job: OptimizationJobDetail) {
+  const checks = parseGateChecks(job)
+  const eligible = asRecord(job.report_json)?.eligible
+  const passed = eligible !== false && (checks.length
+    ? checks.every(check => check.passed)
+    : job.saved === true && eligible === true)
+  const baseline = asNumber(job.baseline_score)
+  const optimized = asNumber(job.optimized_score)
+  const delta = baseline === null || optimized === null ? null : optimized - baseline
+  return {
+    checks,
+    passed,
+    deltaLabel: delta === null ? null : `${delta >= 0 ? '+' : ''}${holdoutPoints(delta, job.target)} pts`,
+  }
 }

@@ -1,5 +1,5 @@
-import { asRecord, buildModelsProvenance, parseGateChecks } from './optimization-report'
-import { formatScore, holdoutPoints } from './holdout-score'
+import { asRecord, buildModelsProvenance, reportSummary } from './optimization-report'
+import { formatScore } from './holdout-score'
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -89,8 +89,8 @@ export function RunInspectorPanel({
   const [promoteError, setPromoteError] = useState('')
 
   const report = useMemo(() => asRecord(job?.report_json), [job?.report_json])
-  const gateChecklist = useMemo(
-    () => (job ? parseGateChecks(job) : []),
+  const summary = useMemo(
+    () => (job ? reportSummary(job) : null),
     [job],
   )
   const provenanceModels = useMemo(
@@ -115,7 +115,7 @@ export function RunInspectorPanel({
     )
   }
 
-  if (!job) {
+  if (!job || !summary) {
     return (
       <div className="flex flex-col items-start gap-2 rounded-xl border bg-card p-5">
         <h3 className={typeClass('subtitle')} style={{ fontVariationSettings: fontWeights.semibold }}>
@@ -141,7 +141,7 @@ export function RunInspectorPanel({
     (typeof job.config_json?.program_kind === 'string' ? job.config_json.program_kind : null)
   const isFlexEvaluationOnly = job.target === 'rlm' && programKind === 'flex'
   const requiresNonQualifyingConfirm = job.saved === false || report?.eligible !== true
-  const isQualifying = !requiresNonQualifyingConfirm
+  const { passed: isQualifying, checks: gateChecklist, deltaLabel } = summary
   const isCurrentlyPromoted = activePromotionJobId === job.id
 
   const canPromote =
@@ -190,11 +190,6 @@ export function RunInspectorPanel({
           ([key, val]) => String(val ?? '') !== String(baseInstr[key] ?? ''),
         ).length
       : 0
-
-  const delta =
-    job.baseline_score !== null && job.optimized_score !== null
-      ? job.optimized_score - job.baseline_score
-      : null
 
   const safeMlflowUrl =
     job.mlflow_run_url && /^https?:\/\//i.test(job.mlflow_run_url) ? job.mlflow_run_url : null
@@ -360,10 +355,9 @@ export function RunInspectorPanel({
             >
               {formatScore(job.baseline_score, job.target)} → {formatScore(job.optimized_score, job.target)}
             </dd>
-            {delta !== null && (
+            {deltaLabel !== null && (
               <dd className={`${typeClass('caption')} tabular-nums text-muted-foreground`}>
-                {delta >= 0 ? '+' : ''}
-                {holdoutPoints(delta, job.target)} pts vs baseline
+                {deltaLabel} vs baseline
               </dd>
             )}
           </div>
