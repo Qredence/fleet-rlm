@@ -846,3 +846,15 @@ def chat_reasoning_efforts(
     if dialect == "openai":
         bare = bare.removeprefix("openai-chat:")
     return _REASONING_EFFORTS[dialect].get(bare, ())
+
+
+def resolve_decision_lm(
+    settings: Settings,
+    decision_lm: dspy.BaseLM | None = None,
+) -> dspy.BaseLM:
+    if decision_lm is not None:
+        return decision_lm
+    current = getattr(dspy.settings, "lm", None)
+    if current is not None and getattr(current, "model", None) == settings.decision_model:
+        return current
+    return dspy.LM(settings.decision_model)
