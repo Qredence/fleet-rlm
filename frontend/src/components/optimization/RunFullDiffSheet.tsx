@@ -1,5 +1,5 @@
-import { asNumber, asRecord, buildModelsProvenance, parseGateChecks } from './optimization-report'
-import { formatScore as formatHoldoutScore, holdoutPoints } from './holdout-score'
+import { asNumber, asRecord, buildModelsProvenance, reportSummary } from './optimization-report'
+import { formatScore as formatHoldoutScore } from './holdout-score'
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -545,7 +545,7 @@ export function RunFullDiffContent({
   const [caseFilter, setCaseFilter] = useState<'all' | 'regressed' | 'fixed' | 'blocking'>('all')
 
   const report = asRecord(job.report_json)
-  const gateChecks = useMemo(() => parseGateChecks(job), [job])
+  const { checks: gateChecks, passed: allGatesPassed, deltaLabel } = useMemo(() => reportSummary(job), [job])
   const parameterDiffs = useMemo(() => parseParameterDiffs(report), [report])
   const candidateHistory = useMemo(() => parseCandidateHistory(report), [report])
   const caseDeltas = useMemo(() => parseCaseDeltas(report), [report])
@@ -584,11 +584,6 @@ export function RunFullDiffContent({
     }
     return caseDeltas
   }, [caseDeltas, caseFilter])
-
-  const allGatesPassed =
-    gateChecks.length > 0
-      ? gateChecks.every((check) => check.passed)
-      : job.saved === true && report?.eligible !== false
 
   const safeMlflowUrl =
     job.mlflow_run_url && /^https?:\/\//i.test(job.mlflow_run_url) ? job.mlflow_run_url : null
@@ -642,8 +637,8 @@ export function RunFullDiffContent({
                           : 'Gate rejected candidate'}
                     </p>
                     <p className={`${typeClass('caption')} text-muted-foreground`}>
-                      {job.baseline_score !== null && job.optimized_score !== null
-                        ? `Holdout moved from ${formatHoldoutScore(job.baseline_score, job.target)} to ${formatHoldoutScore(job.optimized_score, job.target)} (${job.optimized_score >= job.baseline_score ? '+' : ''}${holdoutPoints(job.optimized_score - job.baseline_score, job.target)} pts).`
+                      {deltaLabel !== null
+                        ? `Holdout moved from ${formatHoldoutScore(job.baseline_score, job.target)} to ${formatHoldoutScore(job.optimized_score, job.target)} (${deltaLabel}).`
                         : 'Awaiting holdout evaluation results.'}
                     </p>
                   </div>
