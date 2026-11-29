@@ -1,0 +1,14 @@
+frontend/src/components/optimization/RunInspectorPanel.tsx
+  h_f276322eb5eb9f 225
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "07cc24f583152f9ac74557292ff685957edbbbf0",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
