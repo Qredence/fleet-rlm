@@ -1244,6 +1244,28 @@ def test_optimize_production_skill_catalog_with_reanchor(
     assert skipped.active_skills == ()
 
 
+def test_holdout_report_does_not_truncate_promotion_regressions() -> None:
+    def row(case: str, passed: bool) -> dict:
+        return {
+            "case_id": case,
+            "passed": passed,
+            "score": float(passed),
+            "correctness": float(passed),
+        }
+
+    baseline = [row("a", True), row("a", False), row("b", True), row("unpaired", True)]
+    candidate = [row("a", False), row("a", False), row("b", False)]
+    deltas, regressions = optimize._build_rlm_case_report(
+        baseline, candidate, [], blocking_failures=[row("b", False)], limit=1
+    )
+    assert [r["case_id"] for r in deltas] == ["b"]
+    assert deltas[0]["blocking_failed"] and deltas[0]["paired_regression"]
+    assert regressions == [
+        {"case_id": "a", "baseline_pass_rate": 0.5, "candidate_pass_rate": 0.0},
+        {"case_id": "b", "baseline_pass_rate": 1.0, "candidate_pass_rate": 0.0},
+    ]
+
+
 def test_seeded_split_order_with_uneven_lineages_and_singleton_strata() -> None:
     examples = [
         dspy.Example(task=str(index), lineage=lineage, bucket=bucket)

@@ -1102,55 +1102,81 @@ def _build_reanchor_case_deltas(
     return combined, fixed[:limit], regressed[:limit]
 
 
-def _build_rlm_case_deltas(
+def _group_case_rows(
+    rows: Sequence[Mapping[str, Any]],
+) -> dict[str, list[Mapping[str, Any]]]:
+    grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in rows:
+        grouped[str(row["case_id"])].append(row)
+    return grouped
+
+
+def _case_rates(rows: Sequence[Mapping[str, Any]]) -> tuple[float, float, float]:
+    if not rows:
+        return 0.0, 0.0, 0.0
+    count = len(rows)
+    return (
+        sum(float(row["score"]) for row in rows) / count,
+        sum(float(row["correctness"]) for row in rows) / count,
+        sum(bool(row["passed"]) for row in rows) / count,
+    )
+
+
+def _case_metadata(
+    example: dspy.Example | None, rows: Sequence[Mapping[str, Any]]
+) -> tuple[str, str | None, bool]:
+    lineage = _example_lineage(example) if example is not None else None
+    preview = str(getattr(example, "task", "") or "")[:180]
+    blocking = (
+        any(bool(row.get("blocking")) for row in rows)
+        if example is None
+        else bool(getattr(example, "blocking", False))
+    )
+    return (
+        preview,
+        lineage or next((r["lineage"] for r in rows if r.get("lineage") is not None), None),
+        blocking,
+    )
+
+
+def _build_rlm_case_report(
     baseline_rows: Sequence[Mapping[str, Any]],
     candidate_rows: Sequence[Mapping[str, Any]],
     holdout_examples: Sequence[dspy.Example],
     *,
     blocking_failures: Sequence[Mapping[str, Any]],
-    paired_regressions: Sequence[Mapping[str, Any]],
     limit: int = _MAX_CASE_DELTAS,
-) -> list[dict[str, Any]]:
-    """Join baseline & candidate holdout rows per case_id, pinning blocking/regressed first."""
-    if not baseline_rows and not candidate_rows:
-        return []
-
-    preview_by_id: dict[str, str] = {}
-    lineage_by_id: dict[str, str | None] = {}
-    blocking_by_id: dict[str, bool] = {}
-    for index, ex in enumerate(holdout_examples, 1):
-        cid = str(getattr(ex, "case_id", None) or f"row-{index}")
-        preview_by_id[cid] = str(getattr(ex, "task", "") or "")[:180]
-        lineage_by_id[cid] = _example_lineage(ex)
-        blocking_by_id[cid] = bool(getattr(ex, "blocking", False))
-
-    base_by_id: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    cand_by_id: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for row in baseline_rows:
-        base_by_id[str(row["case_id"])].append(row)
-    for row in candidate_rows:
-        cand_by_id[str(row["case_id"])].append(row)
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Pair holdout repeats once for both display deltas and the promotion gate."""
+    examples_by_id = {
+        str(getattr(ex, "case_id", None) or f"row-{index}"): ex
+        for index, ex in enumerate(holdout_examples, 1)
+    }
+    base_by_id = _group_case_rows(baseline_rows)
+    cand_by_id = _group_case_rows(candidate_rows)
 
     blocking_failed_ids = {str(row.get("case_id")) for row in blocking_failures}
-    paired_reg_ids = {str(row.get("case_id")) for row in paired_regressions}
-
+    regressions: list[dict[str, Any]] = []
     deltas: list[dict[str, Any]] = []
-    for case_id in sorted(set(base_by_id) | set(cand_by_id)):
+    for case_id in sorted(base_by_id.keys() | cand_by_id.keys()):
         b_rows = base_by_id.get(case_id, [])
         c_rows = cand_by_id.get(case_id, [])
-        b_score = sum(float(r["score"]) for r in b_rows) / len(b_rows) if b_rows else 0.0
-        c_score = sum(float(r["score"]) for r in c_rows) / len(c_rows) if c_rows else 0.0
-        b_corr = sum(float(r["correctness"]) for r in b_rows) / len(b_rows) if b_rows else 0.0
-        c_corr = sum(float(r["correctness"]) for r in c_rows) / len(c_rows) if c_rows else 0.0
-        b_pass = sum(1 for r in b_rows if r.get("passed")) / len(b_rows) if b_rows else 0.0
-        c_pass = sum(1 for r in c_rows if r.get("passed")) / len(c_rows) if c_rows else 0.0
+        b_score, b_corr, b_pass = _case_rates(b_rows)
+        c_score, c_corr, c_pass = _case_rates(c_rows)
+        paired_regression = bool(b_rows and c_rows and c_pass < b_pass)
+        if paired_regression:
+            regressions.append(
+                {
+                    "case_id": case_id,
+                    "baseline_pass_rate": round(b_pass, 6),
+                    "candidate_pass_rate": round(c_pass, 6),
+                }
+            )
 
-        is_blocking = blocking_by_id.get(
-            case_id,
-            any(bool(r.get("blocking")) for r in (*b_rows, *c_rows)),
+        preview, lineage, is_blocking = _case_metadata(
+            examples_by_id.get(case_id), (*c_rows, *b_rows)
         )
         blocking_failed = case_id in blocking_failed_ids
-        paired_regression = case_id in paired_reg_ids
 
         if paired_regression or blocking_failed or c_score < b_score:
             outcome: Literal["fixed", "regressed", "unchanged"] = "regressed"
@@ -1168,18 +1194,11 @@ def _build_rlm_case_deltas(
             ),
             next((str(r.get("feedback") or "") for r in c_rows if r.get("feedback")), ""),
         )
-        lineage = lineage_by_id.get(case_id)
-        if lineage is None:
-            lineage = next(
-                (r.get("lineage") for r in (*c_rows, *b_rows) if r.get("lineage") is not None),
-                None,
-            )
-
         deltas.append(
             {
                 "case_id": case_id,
                 "lineage": lineage,
-                "input_preview": preview_by_id.get(case_id, ""),
+                "input_preview": preview,
                 "blocking": is_blocking,
                 "blocking_failed": blocking_failed,
                 "paired_regression": paired_regression,
@@ -1211,7 +1230,7 @@ def _build_rlm_case_deltas(
         return (rank, -abs(float(item["delta"])), str(item["case_id"]))
 
     deltas.sort(key=sort_key)
-    return deltas[:limit]
+    return deltas[:limit], regressions
 
 
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
@@ -3579,34 +3598,6 @@ def _summarize_holdout_rows(
     }
 
 
-def _paired_case_regressions(
-    baseline_rows: Sequence[Mapping[str, Any]],
-    candidate_rows: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    if not baseline_rows or not candidate_rows:
-        return []
-    base_by_case: dict[str, list[bool]] = defaultdict(list)
-    cand_by_case: dict[str, list[bool]] = defaultdict(list)
-    for row in baseline_rows:
-        base_by_case[str(row["case_id"])].append(bool(row["passed"]))
-    for row in candidate_rows:
-        cand_by_case[str(row["case_id"])].append(bool(row["passed"]))
-
-    regressions: list[dict[str, Any]] = []
-    for case_id in sorted(set(base_by_case) & set(cand_by_case)):
-        base_rate = sum(base_by_case[case_id]) / len(base_by_case[case_id])
-        cand_rate = sum(cand_by_case[case_id]) / len(cand_by_case[case_id])
-        if cand_rate < base_rate:
-            regressions.append(
-                {
-                    "case_id": case_id,
-                    "baseline_pass_rate": round(base_rate, 6),
-                    "candidate_pass_rate": round(cand_rate, 6),
-                }
-            )
-    return regressions
-
-
 def _write_report_artifact(
     report: Mapping[str, Any],
     *,
@@ -3922,13 +3913,11 @@ def optimize_rlm(
         blocking_failures = [
             row for row in candidate_rows if row.get("blocking") and not row.get("passed")
         ]
-        paired_regressions = _paired_case_regressions(baseline_rows, candidate_rows)
-        case_deltas = _build_rlm_case_deltas(
+        case_deltas, paired_regressions = _build_rlm_case_report(
             baseline_rows,
             candidate_rows,
             holdout,
             blocking_failures=blocking_failures,
-            paired_regressions=paired_regressions,
         )
 
         gate_checks = _build_rlm_gate_checks(
