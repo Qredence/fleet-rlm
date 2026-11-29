@@ -246,6 +246,111 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _validate_skill_row(row, line_no, available):
+    task = row.get("task")
+    if not isinstance(task, str) or not task.strip():
+        raise DatasetValidationError(f"Line {line_no}: skill rows require a nonempty 'task'")
+    _validate_prior_turns(row.get("prior_turns"), line_no=line_no)
+    raw_expected = row.get("expected_skill", row.get("primary_skill"))
+    needs_skill = (
+        bool(row["needs_skill"])
+        if "needs_skill" in row
+        else (isinstance(raw_expected, str) and bool(raw_expected.strip()))
+    )
+    if needs_skill:
+        if not isinstance(raw_expected, str) or not raw_expected.strip():
+            raise DatasetValidationError(
+                f"Line {line_no}: rows with needs_skill=true require 'expected_skill'"
+            )
+        cleaned = raw_expected.removeprefix("@").strip()
+        if available and cleaned not in available:
+            raise DatasetValidationError(f"Line {line_no}: unknown skill {cleaned!r}")
+    _validate_skill_list(
+        row.get("secondary_skills"),
+        field_name="secondary_skills",
+        line_no=line_no,
+        available=available,
+    )
+    return needs_skill
+
+
+def _validate_memory_row(row, line_no):
+    exchange = row.get("turn_exchange")
+    has_task = isinstance(row.get("task"), str) and bool(row["task"].strip())
+    has_exchange = (isinstance(exchange, str) and bool(exchange.strip())) or (
+        isinstance(exchange, dict)
+        and isinstance(exchange.get("task"), str)
+        and bool(exchange["task"].strip())
+    )
+    if not (has_task or has_exchange):
+        raise DatasetValidationError(
+            f"Line {line_no}: memory rows require 'task' or 'turn_exchange'"
+        )
+    if "worth_saving" not in row and "should_save" not in row:
+        raise DatasetValidationError(
+            f"Line {line_no}: memory rows require 'worth_saving' or 'should_save'"
+        )
+    worth = bool(row.get("worth_saving", row.get("should_save")))
+    action = row.get("action")
+    if action is not None and action not in {"insert", "update", "skip"}:
+        raise DatasetValidationError(f"Line {line_no}: invalid action {action!r}")
+    scope = row.get("scope")
+    if scope is not None and scope not in {"global", "session"}:
+        raise DatasetValidationError(f"Line {line_no}: invalid scope {scope!r}")
+    _validate_existing_memories(row.get("existing_memories"), line_no=line_no)
+    return worth
+
+
+def _validate_rlm_fixtures(row, line_no):
+    if (raw_input_files := row.get("input_files")) is not None:
+        if not isinstance(raw_input_files, Mapping):
+            raise DatasetValidationError(f"Line {line_no}: 'input_files' must be a mapping")
+        for key in raw_input_files:
+            if not isinstance(key, str) or not key.strip():
+                raise DatasetValidationError(
+                    f"Line {line_no}: input_files keys must be nonempty strings"
+                )
+    if (raw_web := row.get("web_fixtures")) is not None and not isinstance(raw_web, Mapping):
+        raise DatasetValidationError(f"Line {line_no}: 'web_fixtures' must be a mapping or null")
+    max_actions = row.get("max_expected_actions")
+    if max_actions is not None and (
+        isinstance(max_actions, bool) or not isinstance(max_actions, int) or max_actions < 1
+    ):
+        raise DatasetValidationError(
+            f"Line {line_no}: 'max_expected_actions' must be a positive integer"
+        )
+
+
+def _validate_rlm_row(row, line_no, available):
+    task = row.get("task")
+    if not isinstance(task, str) or not task.strip():
+        raise DatasetValidationError(f"Line {line_no}: RLM rows require a nonempty 'task'")
+    verifier = row.get("verifier")
+    answer = row.get("answer")
+    if verifier is not None:
+        if not isinstance(verifier, dict) or verifier.get("type") not in VALID_VERIFIER_TYPES:
+            raise DatasetValidationError(
+                f"Line {line_no}: invalid verifier {verifier!r} "
+                f"(expected type in {sorted(VALID_VERIFIER_TYPES)})"
+            )
+        if answer is not None and not isinstance(answer, str):
+            raise DatasetValidationError(f"Line {line_no}: 'answer' must be a string when provided")
+    else:
+        if not isinstance(answer, str) or not answer.strip():
+            raise DatasetValidationError(
+                f"Line {line_no}: RLM rows require a nonempty string 'answer' "
+                "or a valid 'verifier' object"
+            )
+    _validate_skill_list(
+        row.get("skill_names"),
+        field_name="skill_names",
+        line_no=line_no,
+        available=available,
+    )
+    _validate_prior_turns(row.get("prior_turns"), line_no=line_no)
+    _validate_rlm_fixtures(row, line_no)
+
+
 def validate_and_summarize_jsonl(
     raw_bytes: bytes,
     target: OptimizationTarget,
@@ -332,119 +437,17 @@ def validate_and_summarize_jsonl(
                 )
             lineage_to_split[norm_lineage] = effective_split
 
-        if target == "skills":
-            task = row.get("task")
-            if not isinstance(task, str) or not task.strip():
-                raise DatasetValidationError(
-                    f"Line {line_no}: skill rows require a nonempty 'task'"
-                )
-            _validate_prior_turns(row.get("prior_turns"), line_no=line_no)
-            raw_expected = row.get("expected_skill", row.get("primary_skill"))
-            needs_skill = (
-                bool(row["needs_skill"])
-                if "needs_skill" in row
-                else (isinstance(raw_expected, str) and bool(raw_expected.strip()))
-            )
-            if needs_skill:
-                positive_count += 1
-                if not isinstance(raw_expected, str) or not raw_expected.strip():
-                    raise DatasetValidationError(
-                        f"Line {line_no}: rows with needs_skill=true require 'expected_skill'"
-                    )
-                cleaned = raw_expected.removeprefix("@").strip()
-                if available and cleaned not in available:
-                    raise DatasetValidationError(f"Line {line_no}: unknown skill {cleaned!r}")
-            else:
-                negative_count += 1
-            _validate_skill_list(
-                row.get("secondary_skills"),
-                field_name="secondary_skills",
-                line_no=line_no,
-                available=available,
-            )
-        elif target == "memory":
-            exchange = row.get("turn_exchange")
-            has_task = isinstance(row.get("task"), str) and bool(row["task"].strip())
-            has_exchange = (isinstance(exchange, str) and bool(exchange.strip())) or (
-                isinstance(exchange, dict)
-                and isinstance(exchange.get("task"), str)
-                and bool(exchange["task"].strip())
-            )
-            if not (has_task or has_exchange):
-                raise DatasetValidationError(
-                    f"Line {line_no}: memory rows require 'task' or 'turn_exchange'"
-                )
-            if "worth_saving" not in row and "should_save" not in row:
-                raise DatasetValidationError(
-                    f"Line {line_no}: memory rows require 'worth_saving' or 'should_save'"
-                )
-            worth = bool(row.get("worth_saving", row.get("should_save")))
-            if worth:
-                positive_count += 1
-            else:
-                negative_count += 1
-            action = row.get("action")
-            if action is not None and action not in {"insert", "update", "skip"}:
-                raise DatasetValidationError(f"Line {line_no}: invalid action {action!r}")
-            scope = row.get("scope")
-            if scope is not None and scope not in {"global", "session"}:
-                raise DatasetValidationError(f"Line {line_no}: invalid scope {scope!r}")
-            _validate_existing_memories(row.get("existing_memories"), line_no=line_no)
+        if target == "rlm":
+            _validate_rlm_row(row, line_no, available)
+            blocking_count += bool(row.get("blocking"))
         else:
-            task = row.get("task")
-            if not isinstance(task, str) or not task.strip():
-                raise DatasetValidationError(f"Line {line_no}: RLM rows require a nonempty 'task'")
-            verifier = row.get("verifier")
-            answer = row.get("answer")
-            if verifier is not None:
-                if (
-                    not isinstance(verifier, dict)
-                    or verifier.get("type") not in VALID_VERIFIER_TYPES
-                ):
-                    raise DatasetValidationError(
-                        f"Line {line_no}: invalid verifier {verifier!r} "
-                        f"(expected type in {sorted(VALID_VERIFIER_TYPES)})"
-                    )
-                if answer is not None and not isinstance(answer, str):
-                    raise DatasetValidationError(
-                        f"Line {line_no}: 'answer' must be a string when provided"
-                    )
-            else:
-                if not isinstance(answer, str) or not answer.strip():
-                    raise DatasetValidationError(
-                        f"Line {line_no}: RLM rows require a nonempty string 'answer' "
-                        "or a valid 'verifier' object"
-                    )
-            _validate_skill_list(
-                row.get("skill_names"),
-                field_name="skill_names",
-                line_no=line_no,
-                available=available,
+            positive = (
+                _validate_skill_row(row, line_no, available)
+                if target == "skills"
+                else _validate_memory_row(row, line_no)
             )
-            _validate_prior_turns(row.get("prior_turns"), line_no=line_no)
-            if (raw_input_files := row.get("input_files")) is not None:
-                if not isinstance(raw_input_files, Mapping):
-                    raise DatasetValidationError(f"Line {line_no}: 'input_files' must be a mapping")
-                for key in raw_input_files:
-                    if not isinstance(key, str) or not key.strip():
-                        raise DatasetValidationError(
-                            f"Line {line_no}: input_files keys must be nonempty strings"
-                        )
-            if (raw_web := row.get("web_fixtures")) is not None and not isinstance(
-                raw_web, Mapping
-            ):
-                raise DatasetValidationError(
-                    f"Line {line_no}: 'web_fixtures' must be a mapping or null"
-                )
-            max_actions = row.get("max_expected_actions")
-            if max_actions is not None and (
-                isinstance(max_actions, bool) or not isinstance(max_actions, int) or max_actions < 1
-            ):
-                raise DatasetValidationError(
-                    f"Line {line_no}: 'max_expected_actions' must be a positive integer"
-                )
-            if row.get("blocking"):
-                blocking_count += 1
+            positive_count += positive
+            negative_count += not positive
 
         rows.append(row)
 
