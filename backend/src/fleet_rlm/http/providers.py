@@ -137,7 +137,18 @@ class LLMProviderView(BaseModel):
     updated_at: datetime
 
 
+class ProviderDialectView(BaseModel):
+    dialect: llm_registry.ProviderDialect
+    label: str
+    default_api_mode: llm_registry.ProviderApiMode
+    default_base_url: str | None
+    requires_api_key: bool
+    requires_base_url: bool
+    supports_api_mode: bool
+
+
 class LLMProviderListResponse(BaseModel):
+    dialects: list[ProviderDialectView]
     providers: list[LLMProviderView]
     encryption_configured: bool
     allow_private_endpoints: bool
@@ -224,6 +235,10 @@ async def list_optimization_providers(runtime: RuntimeDep) -> LLMProviderListRes
     providers = await store.list_llm_providers(runtime.sessionmaker)
     return LLMProviderListResponse(
         providers=[_provider_view(provider) for provider in providers],
+        dialects=[
+            ProviderDialectView.model_validate(spec, from_attributes=True)
+            for spec in llm_registry.PROVIDER_DIALECTS.values()
+        ],
         encryption_configured=llm_registry.encryption_configured(runtime.settings),
         allow_private_endpoints=runtime.settings.allow_private_llm_endpoints,
     )

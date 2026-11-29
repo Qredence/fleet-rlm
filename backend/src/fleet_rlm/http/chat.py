@@ -3,10 +3,10 @@
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from contextvars import Context
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Any, Literal
@@ -20,26 +20,32 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from mlflow.entities import LiveSpan
 from mlflow.exceptions import MlflowException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, update
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, StatementError
 
 from .. import agent, chatgpt_plan, opt_runner, ui_stream
 from .. import db as store
+from ..activity import RunActivity
+from ..activity_evidence import evidence_secrets, historical_evidence
 from ..config import Settings
+from ..dispatch import DispatchRequest, action_options, parse_dispatch_request
 from ..interpreter import (
     WORKSPACE,
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
+    allocate_session_sandbox,
     delete_sandbox_by_id,
     download_workspace_file,
     list_new_artifacts,
     make_interpreter_factory,
+    prepare_sandbox,
     reconcile_managed_workspace,
     reset_managed_workspace,
+    reusable_session_sandbox,
     sandbox_cleanup_failed,
     upload_workspace_file,
 )
+from ..model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
 from ..skills import SkillRegistry, load_host_tools, select_skills
 from ..storage import ObjectStorage, StorageError
 from ..tracing import active_span, capture, preview, record, without_tracing
@@ -48,7 +54,6 @@ from .dependencies import _STREAM_HEADER, Runtime, RuntimeDep, _skill_registry
 from .settings import _effective_settings, _interactive_models, _request_decision_lm
 from .workspace import (
     _WORKSPACE_STARTUP_HELP,
-    _ensure_bound_sandbox,
     _session,
     _try_object_cleanup,
     _valid_file_path,
@@ -163,30 +168,14 @@ async def _finish_root(
     child_snapshots: dict[str, list[dict]] | None = None,
     **result,
 ) -> bool:
-    if status != "completed":
-        running_children = (
-            update(store.Run)
-            .where(
-                store.Run.root_run_id == turn.run_id,
-                store.Run.parent_run_id.is_not(None),
-                store.Run.status == "running",
-            )
-            .values(status=status, finished_at=func.now())
-        )
-        async with sessionmaker() as db, db.begin():
-            for child_id, parts in (child_snapshots or {}).items():
-                await db.execute(
-                    running_children.where(store.Run.id == UUID(child_id)).values(
-                        ui_parts=store.transcript_value(parts)
-                    )
-                )
-            # A child-start transaction can commit before its interrupted callback returns.
-            await db.execute(running_children)
     committed = await store.finish_run(
         sessionmaker,
         turn.run_id,
         status=status,
         retire_sandbox_id=turn.sandbox_for_cleanup,
+        child_snapshots={
+            UUID(child_id): parts for child_id, parts in (child_snapshots or {}).items()
+        },
         **result,
     )
     turn.finalized = True
@@ -282,19 +271,38 @@ async def _close_turn(sessionmaker: store.SessionFactory, turn: Turn) -> None:
 async def _chat_sandbox(
     runtime: Runtime,
     session: store.Session,
-    settings: Settings | None = None,
+    settings: Settings,
     *,
     owner_run_id: UUID,
 ) -> AsyncSandbox:
-    effective = settings if settings is not None else await _effective_settings(runtime)
-    return await _ensure_bound_sandbox(
-        runtime,
-        effective,
-        session.id,
-        session.daytona_sandbox_id,
-        owner_run_id=owner_run_id,
-        needs_cleanup=session.sandbox_needs_cleanup,
+    existing_sandbox_id = session.daytona_sandbox_id
+    if existing_sandbox_id:
+        if session.sandbox_needs_cleanup:
+            try:
+                await delete_sandbox_by_id(runtime.daytona, existing_sandbox_id)
+            except DaytonaError as error:
+                raise SandboxStartupError(
+                    "Could not retire the previous Daytona workspace"
+                ) from error
+        elif sandbox := await reusable_session_sandbox(runtime.daytona, existing_sandbox_id):
+            return sandbox
+    name, recovering = await store.reserve_session_sandbox(
+        runtime.sessionmaker, session.id, owner_run_id, expected=existing_sandbox_id
     )
+    sandbox = await allocate_session_sandbox(runtime.daytona, settings, name, recovering=recovering)
+    # A stale worker leaves the reservation for the next owner to reconcile.
+    _, won = await store.rebind_session_sandbox(
+        runtime.sessionmaker,
+        session.id,
+        sandbox.id,
+        expected=existing_sandbox_id,
+        owner_run_id=owner_run_id,
+        allocation_name=name,
+    )
+    if not won:
+        raise SandboxStartupError("The Daytona workspace binding changed during startup")
+    await prepare_sandbox(sandbox)
+    return sandbox
 
 
 def _file_manifest(file: store.File) -> dict:
@@ -376,6 +384,7 @@ async def _consolidate(
     answer: str,
     memories: list[dict],
     trace_id: str | None,
+    budget: ModelCallBudget | None = None,
 ) -> None:
     try:
         async with asyncio.timeout(_MEMORY_ADMISSION_SECONDS):
@@ -391,19 +400,19 @@ async def _consolidate(
         ):
             if active is None:
                 with without_tracing():
-                    await _consolidate_memory(runtime, turn, answer, memories)
+                    await _consolidate_memory(runtime, turn, answer, memories, budget)
                 return
             tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory"}
             if trace_id:
                 tags["fleet.parent_trace_id"] = trace_id
             record(mlflow.update_current_trace, tags=tags, session_id=str(turn.session_id))
-            await _consolidate_memory(runtime, turn, answer, memories)
+            await _consolidate_memory(runtime, turn, answer, memories, budget)
 
     try:
         async with asyncio.timeout(_MEMORY_EXECUTION_SECONDS):
             if runtime.tracking_pending or not runtime.settings.mlflow_tracking_uri:
                 with without_tracing():
-                    await _consolidate_memory(runtime, turn, answer, memories)
+                    await _consolidate_memory(runtime, turn, answer, memories, budget)
             else:
                 await asyncio.create_task(traced(), context=Context())
     except TimeoutError:
@@ -413,8 +422,15 @@ async def _consolidate(
 
 
 async def _consolidate_memory(
-    runtime: Runtime, turn: Turn, answer: str, memories: list[dict]
+    runtime: Runtime,
+    turn: Turn,
+    answer: str,
+    memories: list[dict],
+    budget: ModelCallBudget | None = None,
 ) -> None:
+    if budget is not None and not budget.allows("memory_gate"):
+        _record_budget(active_span(), budget)
+        return
     answer = store.transcript_value(answer)
 
     async def save(candidate: agent.MemoryCandidate) -> None:
@@ -463,6 +479,7 @@ async def _consolidate_memory(
             merged[:3],
             on_save=save,
             decision_lm=decision_lm,
+            budget=budget,
         )
     except Exception as error:
         _LOG.warning("Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__)
@@ -476,6 +493,8 @@ async def _consolidate_memory(
     else:
         if runtime.settings.mlflow_tracking_uri and active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
+    finally:
+        _record_budget(active_span(), budget)
 
 
 async def _run_turn(
@@ -563,6 +582,39 @@ async def resolve_trace_link(trace_id: str, runtime: RuntimeDep) -> dict[str, st
     return {"url": link}
 
 
+@router.get("/sessions/{session_id}/runs/{run_id}/trace")
+async def run_trace_evidence(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> dict:
+    context = await store.get_turn_trace_context(runtime.sessionmaker, session_id, run_id)
+    if context is None:
+        raise HTTPException(404, "Run not found")
+    prompt, parts = context
+    trace_url = next(
+        (p.get("data", {}).get("trace_url") for p in parts if p.get("type") == "data-turn-details"),
+        None,
+    )
+    match = re.search(r"[?&]traceId=(tr-[a-f0-9]{32})\Z", trace_url or "")
+    uri = runtime.settings.mlflow_tracking_uri
+    if not match or not uri or not runtime.mlflow_experiment_id:
+        return {"spans": []}
+    try:
+        async with asyncio.timeout(3):
+            trace = await asyncio.to_thread(
+                mlflow.MlflowClient(tracking_uri=uri).get_trace, match[1], display=False
+            )
+    except (MlflowException, OSError, TimeoutError):
+        return {"spans": []}
+    experiment = trace.info.trace_location.mlflow_experiment if trace is not None else None
+    if not (
+        experiment
+        and experiment.experiment_id == runtime.mlflow_experiment_id
+        and trace.info.tags.get("fleet.run_id") == str(run_id)
+        and trace.info.tags.get("fleet.trace.kind") == "turn"
+        and trace.info.trace_metadata.get("mlflow.trace.session") == str(session_id)
+    ):
+        return {"spans": []}
+    return {"spans": historical_evidence(trace, prompt, evidence_secrets(runtime.settings))}
+
+
 async def _persist_turn_outcome(
     sessionmaker: store.SessionFactory,
     turn: Turn,
@@ -600,16 +652,21 @@ async def _persist_failed_finalization(
     error: Exception,
     failed_details: dict,
     parts: list[dict],
+    child_snapshots: dict[str, list[dict]],
 ) -> bool:
     if sandbox is not None:
         turn.sandbox_for_cleanup = sandbox.id
-    # A rejected payload must not invalidate the terminal-state retry.
+    # Retry with a minimal transcript if binding or storing the previous payload failed.
+    payload_rejected = isinstance(error, DataError) or (
+        isinstance(error, StatementError) and not isinstance(error, DBAPIError)
+    )
     return await _finish_root(
         sessionmaker,
         turn,
         "cancelled" if status == "cancelled" else "failed",
         error="Could not persist turn",
-        ui_parts=[failed_details] if isinstance(error, SQLAlchemyError) else parts,
+        ui_parts=[failed_details] if payload_rejected else parts,
+        child_snapshots=None if payload_rejected else child_snapshots,
     )
 
 
@@ -618,6 +675,8 @@ def _turn_failure_message(
 ) -> str:
     cause: BaseException | None = error
     while cause is not None:
+        if isinstance(cause, ModelBudgetExceeded):
+            return "The dispatch model-call budget was exhausted before validation completed."
         if isinstance(cause, chatgpt_plan.PlanError):
             return str(cause)
         cause = cause.__cause__
@@ -643,6 +702,34 @@ def _active_trace_id() -> str | None:
     return active.trace_id if active is not None else None
 
 
+def _record_budget(span: LiveSpan | None, budget: ModelCallBudget | None) -> None:
+    if span is not None and budget is not None:
+        record(span.set_attributes, budget.attributes())
+
+
+def _select_dispatch(
+    turn: Turn, files: list[store.File], prior_turns: list[dict]
+) -> DispatchRequest | None:
+    if (
+        files
+        or prior_turns
+        or set(turn.pinned_skills) - {"scientific-computing", "@scientific-computing"}
+    ):
+        return None
+    return parse_dispatch_request(turn.prompt)
+
+
+def _required_dispatch_paths(
+    dispatch: DispatchRequest | None, result: dspy.Prediction, telemetry: agent.TurnTelemetry
+) -> set[str] | None:
+    if dispatch is None:
+        return None
+    paths = {dispatch.csv_path, dispatch.report_path}
+    if telemetry.completion != "submit" or set(result.artifact_paths) != paths:
+        raise StorageError("Dispatch did not submit both validated artifacts")
+    return paths
+
+
 def _record_skill_route(routing: LiveSpan | None, pinned: list[str], selected: list[str]) -> None:
     if routing is not None:
         record(
@@ -653,6 +740,32 @@ def _record_skill_route(routing: LiveSpan | None, pinned: list[str], selected: l
                 "fleet.skills.outcome": "selected" if selected else "none",
             },
         )
+
+
+def _record_memory_evidence(
+    activity: RunActivity,
+    row_id: str | None,
+    records: list[store.Memory],
+    procedures: list[store.Memory],
+    supplied: list[store.Memory],
+) -> None:
+    for item in (*records, *procedures, *supplied):
+        activity.protect_text(item.content)
+    activity.evidence(
+        row_id,
+        outputs={
+            "Supplied sources": [
+                {
+                    "scope": "global" if item.session_id is None else "session",
+                    "kind": kind,
+                    "skill": item.skill_name,
+                }
+                for kind, entries in (("Memory", supplied), ("Procedure", procedures))
+                for item in entries
+            ],
+            "Matched memories": len(records),
+        },
+    )
 
 
 async def _retrieve_turn_memories(
@@ -732,6 +845,135 @@ def _record_turn_outcome(
     record(mlflow.update_current_trace, tags=tags, response_preview=response_preview)
 
 
+async def _stage_turn_artifacts(
+    runtime: Runtime,
+    turn: Turn,
+    sandbox: AsyncSandbox,
+    settings: Settings,
+    known_files: dict[str, tuple[str, int]],
+    required_paths: set[str] | None = None,
+) -> list[store.StagedFile]:
+    artifacts: list[store.StagedFile] = []
+
+    async def stage_artifact(key: str, local: Path) -> tuple[str, int]:
+        async def register(upload_id: str) -> None:
+            await store.register_object_write(
+                runtime.sessionmaker, turn.session_id, key, upload_id, run_id=turn.run_id
+            )
+
+        return await runtime.storage.put(key, local, register=register)
+
+    with (
+        workspace_span("fleet.workspace.publish") as publication,
+        TemporaryDirectory(prefix="fleet-publish-") as temporary,
+    ):
+        local = Path(temporary) / "file"
+        for artifact in await list_new_artifacts(sandbox, known_files):
+            path = artifact["path"].removeprefix(f"{WORKSPACE}/")
+            if not (_valid_file_path(path) and path.startswith("artifacts/")):
+                continue
+            await download_workspace_file(
+                sandbox, path, local, timeout=settings.daytona_exec_timeout_seconds
+            )
+            key = ObjectStorage.new_key(turn.session_id)
+            digest, size = await stage_artifact(key, local)
+            if (digest, size) != (artifact["sha256"], artifact["size_bytes"]):
+                raise StorageError("Artifact changed during publication")
+            artifacts.append(
+                {
+                    "path": path,
+                    "kind": "artifact",
+                    "object_key": key,
+                    "sha256": digest,
+                    "size_bytes": size,
+                }
+            )
+        if publication is not None:
+            record(publication.set_attribute, "fleet.file_count", len(artifacts))
+        if required_paths is not None and required_paths != {item["path"] for item in artifacts}:
+            raise StorageError("Dispatch artifacts were unavailable for publication")
+    return artifacts
+
+
+@dataclass
+class _TurnCommit:
+    owns_outcome: bool
+    committed: bool
+    frames: list[dict]
+    error: Exception | None
+
+
+async def _commit_publication(
+    sessionmaker: store.SessionFactory,
+    turn: Turn,
+    status: store.TerminalStatus,
+    stream: ui_stream.UiStream,
+    *,
+    result: dspy.Prediction | None,
+    artifacts: list[store.StagedFile],
+    error_text: str | None,
+    sandbox: AsyncSandbox | None,
+    activity_stream: ui_stream.ActivityStream,
+    details: Callable[[str], dict],
+    failure_parts: list[dict] | None,
+    interruption_frames: list[dict],
+    terminal_frames: list[dict],
+) -> _TurnCommit:
+    persistence_error = None
+    with workspace_span("fleet.turn.finalize") as finalization:
+        fence_committed = False
+        try:
+            committed = await _persist_turn_outcome(
+                sessionmaker,
+                turn,
+                status,
+                stream,
+                result=result,
+                artifacts=artifacts,
+                error=error_text,
+            )
+            fence_committed = committed
+        except Exception as error:
+            persistence_error = error
+            _LOG.warning("Could not finalize turn %s (%s)", turn.run_id, type(error).__name__)
+            if not turn.finalized:
+                failed_details = stream.turn_details(
+                    details("cancelled" if status == "cancelled" else "failed")
+                )
+                # Keep the failed transcript free of an answer that did not commit.
+                if failure_parts is not None:
+                    interruption_frames.extend(activity_stream.rejected_publication(failure_parts))
+                    failure_parts.append(failed_details)
+                terminal_frames[:] = [*interruption_frames, failed_details]
+                try:
+                    fence_committed = await _persist_failed_finalization(
+                        sessionmaker,
+                        turn,
+                        status,
+                        sandbox,
+                        error,
+                        failed_details,
+                        failure_parts or stream.snapshot(str(turn.run_id)),
+                        stream.pending_child_snapshots(),
+                    )
+                except Exception as retry_error:
+                    _LOG.warning(
+                        "Could not confirm turn %s after finalization retry (%s)",
+                        turn.run_id,
+                        type(retry_error).__name__,
+                    )
+            status = "failed"
+            committed = False
+        if finalization is not None and not committed:
+            record(finalization.set_status, "ERROR")
+
+    if not fence_committed:
+        terminal_frames = [ui_stream.error_frame("Could not confirm the turn outcome.")]
+    elif status != "completed":
+        terminal_frames.append(ui_stream.error_frame(error_text or "Could not persist turn"))
+    return _TurnCommit(fence_committed, committed, terminal_frames, persistence_error)
+
+
 async def _execute_turn(
     request: Request,
     runtime: Runtime,
@@ -753,11 +995,13 @@ async def _execute_turn(
     hydrated = False
     buffering_terminal = False
     failure_parts = None
-    committed = False
     timed_out = False
     stage = "prepare"
     error_type: str | None = None
     telemetry = agent.TurnTelemetry()
+    activity = RunActivity(prompt=turn.prompt, secrets=evidence_secrets(runtime.settings))
+    publication_id: str | None = None
+    budget: ModelCallBudget | None = None
 
     async def send_frame(frame: dict) -> None:
         if buffering_terminal:
@@ -766,15 +1010,8 @@ async def _execute_turn(
         else:
             await queue.put(frame)
 
-    async def stage_artifact(key: str, local: Path) -> tuple[str, int]:
-        async def register(upload_id: str) -> None:
-            await store.register_object_write(
-                sessionmaker, turn.session_id, key, upload_id, run_id=turn.run_id
-            )
-
-        return await runtime.storage.put(key, local, register=register)
-
     stream = ui_stream.UiStream(root_id, send_frame)
+    activity_stream = ui_stream.ActivityStream(activity, stream)
 
     def details(outcome: str) -> dict:
         completion = telemetry.completion if outcome == "completed" else outcome
@@ -817,6 +1054,7 @@ async def _execute_turn(
 
     try:
         async with asyncio.timeout_at(turn.deadline):
+            await send_frame(stream.start())
             effective = await _effective_settings(runtime)
             active_artifacts = await opt_runner.resolve_active_artifacts(runtime, effective)
             effective = active_artifacts.settings
@@ -831,9 +1069,14 @@ async def _execute_turn(
                 max_chars=effective.history_max_chars,
             )
             stage = "sandbox.acquire"
-            with workspace_span("daytona.sandbox.acquire") as acquisition:
+            with (
+                activity.step("sandbox") as (sandbox_row, acquired),
+                workspace_span("daytona.sandbox.acquire") as acquisition,
+            ):
                 existing_sandbox_id = session.daytona_sandbox_id
                 sandbox = await _chat_sandbox(runtime, session, effective, owner_run_id=turn.run_id)
+                acquired["reused"] = sandbox.id == existing_sandbox_id
+                activity.evidence(sandbox_row, outputs={"Reused sandbox": acquired["reused"]})
                 if acquisition is not None:
                     record(
                         acquisition.set_attributes,
@@ -844,6 +1087,8 @@ async def _execute_turn(
                     )
             stage = "workspace.hydrate"
             files = await store.list_session_files(sessionmaker, turn.session_id)
+            dispatch = _select_dispatch(turn, files, prior_turns)
+            budget = ModelCallBudget() if dispatch is not None else None
             await _restore_turn_files(
                 runtime,
                 sandbox,
@@ -853,7 +1098,10 @@ async def _execute_turn(
             )
             hydrated = True
             stage = "skills.route"
-            with workspace_span("fleet.skills.route") as routing:
+            with (
+                activity.step("skill_route", pinned=bool(turn.pinned_skills)) as (route_id, routed),
+                workspace_span("fleet.skills.route") as routing,
+            ):
                 decision_lm = active_artifacts.skills_decision_lm or await _request_decision_lm(
                     runtime, effective
                 )
@@ -861,22 +1109,32 @@ async def _execute_turn(
                     "decision",
                     getattr(decision_lm, "model", None) or effective.decision_model,
                 )
-                selection = await asyncio.to_thread(
-                    select_skills,
-                    effective,
-                    turn.skills,
-                    turn.prompt,
-                    turn.pinned_skills,
-                    prior_turns=prior_turns,
-                    decision_lm=decision_lm,
-                )
+                with activity.models("decision", parent_id=route_id):
+                    selection = await asyncio.to_thread(
+                        select_skills,
+                        effective,
+                        turn.skills,
+                        turn.prompt,
+                        turn.pinned_skills,
+                        prior_turns=prior_turns,
+                        decision_lm=budgeted_model(decision_lm, budget, "skill"),
+                    )
                 billing_model = None
                 selected_skill_names = [skill.name for skill in selection.active_skills]
+                routed["skills"] = selected_skill_names
+                activity.evidence(
+                    route_id,
+                    inputs={"Pinned skills": turn.pinned_skills},
+                    outputs={"Selected skills": selection.scores},
+                )
                 _record_skill_route(routing, turn.pinned_skills, selected_skill_names)
             stage = "memory.retrieve"
-            records, procedures, task_memories = await _retrieve_turn_memories(
-                runtime, turn, selected_skill_names
-            )
+            with activity.step("memory") as (memory_row, retrieved):
+                records, procedures, task_memories = await _retrieve_turn_memories(
+                    runtime, turn, selected_skill_names
+                )
+                retrieved.update(memories=len(task_memories), procedures=len(procedures))
+                _record_memory_evidence(activity, memory_row, records, procedures, task_memories)
             memories = [
                 {
                     "id": str(record.id),
@@ -887,6 +1145,11 @@ async def _execute_turn(
                 for record in records
             ]
             manifest = [_file_manifest(file) for file in files]
+            activity.workspace_inputs = {
+                "Workspace files": [entry["path"] for entry in manifest],
+                "Selected skills": selected_skill_names,
+                **({"dispatch_inputs": asdict(dispatch)} if dispatch is not None else {}),
+            }
             known_files = {file.path: (file.sha256, file.size_bytes) for file in files}
 
             async def emit(run_id: str, event: agent.RunEvent) -> None:
@@ -912,6 +1175,7 @@ async def _execute_turn(
                 request, runtime, effective, session.model_override, session.reasoning_override
             )
             billing_model = ("primary", model_label)
+            tool_skills: dict[str, str] = {}
             result = await agent.run_workspace_task(
                 effective,
                 task=turn.prompt,
@@ -925,53 +1189,50 @@ async def _execute_turn(
                     ),
                 ],
                 interpreter_factory=make_interpreter_factory(
-                    sandbox, effective, asyncio.get_running_loop(), turn_deadline=turn.deadline
+                    sandbox,
+                    effective,
+                    asyncio.get_running_loop(),
+                    turn_deadline=turn.deadline,
+                    observe_startup=activity.worker_startup,
+                    dispatch=dispatch,
                 ),
                 run_id=root_id,
                 emit=emit,
                 history=dspy.History.model_validate(session.history_json),
                 prior_turns=prior_turns,
                 selection=selection,
-                host_tools=load_host_tools(runtime.skills, selection, effective),
+                host_tools=load_host_tools(
+                    runtime.skills, selection, effective, owners=tool_skills
+                ),
                 model_override=root_model,
                 sub_lm=sub_lm,
+                budget=budget,
                 optimized_state=optimized_program_state,
                 callbacks=agent.ChildCallbacks(start_child, finish_child),
                 telemetry=telemetry,
+                activity=activity,
+                tool_skills=tool_skills,
+                **action_options(dispatch),
             )
             billing_model = None
             stage = "workspace.publish"
-            with (
-                workspace_span("fleet.workspace.publish") as publication,
-                TemporaryDirectory(prefix="fleet-publish-") as temporary,
-            ):
-                local = Path(temporary) / "file"
-                for artifact in await list_new_artifacts(sandbox, known_files):
-                    path = artifact["path"].removeprefix(f"{WORKSPACE}/")
-                    if not (_valid_file_path(path) and path.startswith("artifacts/")):
-                        continue
-                    await download_workspace_file(
-                        sandbox, path, local, timeout=effective.daytona_exec_timeout_seconds
-                    )
-                    key = ObjectStorage.new_key(turn.session_id)
-                    digest, size = await stage_artifact(key, local)
-                    if (digest, size) != (artifact["sha256"], artifact["size_bytes"]):
-                        raise StorageError("Artifact changed during publication")
-                    artifacts.append(
-                        {
-                            "path": path,
-                            "kind": "artifact",
-                            "object_key": key,
-                            "sha256": digest,
-                            "size_bytes": size,
-                        }
-                    )
-                if publication is not None:
-                    record(publication.set_attribute, "fleet.file_count", len(artifacts))
+            publication_id = activity.start("publish")
+            artifacts = await _stage_turn_artifacts(
+                runtime,
+                turn,
+                sandbox,
+                effective,
+                known_files,
+                _required_dispatch_paths(dispatch, result, telemetry),
+            )
             if await request.is_disconnected():
                 raise asyncio.CancelledError
-            failure_parts = stream.snapshot(root_id)
+            await activity_stream.stop()
             buffering_terminal = True
+            activity.evidence(publication_id, artifacts=[item["path"] for item in artifacts])
+            activity.finish(publication_id, artifacts=len(artifacts))
+            terminal_frames.extend(activity_stream.close())
+            failure_parts = stream.snapshot(root_id)
             if artifacts:
                 updated_files = {entry["path"]: entry for entry in manifest}
                 for old_path in store.replaced_file_paths(
@@ -998,6 +1259,8 @@ async def _execute_turn(
     except Exception as error:
         turn.finalizing = True
         timed_out = isinstance(error, TimeoutError)
+        if not timed_out and stage == "workspace.publish":
+            activity.finish(publication_id, "failed", error="operation_failed")
         error_type = type(error.__cause__ or error).__name__
         if sandbox is not None and (not hydrated or timed_out or sandbox_cleanup_failed(error)):
             turn.sandbox_for_cleanup = sandbox.id
@@ -1011,65 +1274,51 @@ async def _execute_turn(
         turn.finalizing = True
         interruption_frames = []
         if status != "completed":
-            interruption_frames = stream.interrupt_web_calls()
+            await activity_stream.stop()
+            interruption_frames = [
+                *activity_stream.close(timed_out=timed_out, failed=True),
+                *stream.interrupt_web_calls(),
+            ]
             terminal_frames[:] = [
                 *interruption_frames,
                 stream.turn_details(details("timeout" if timed_out else status)),
             ]
-        with workspace_span("fleet.turn.finalize") as finalization:
-            fence_committed = False
-            try:
-                committed = await _persist_turn_outcome(
-                    sessionmaker,
-                    turn,
-                    status,
-                    stream,
-                    result=result,
-                    artifacts=artifacts,
-                    error=error_text,
-                )
-                fence_committed = committed
-            except Exception as error:
-                stage, error_type = _finalization_error(status, stage, error_type, error)
-                _LOG.warning("Could not finalize turn %s (%s)", turn.run_id, type(error).__name__)
-                if not turn.finalized:
-                    failed_details = stream.turn_details(
-                        details("cancelled" if status == "cancelled" else "failed")
-                    )
-                    # Keep the failed transcript free of an answer that did not commit.
-                    if failure_parts is not None:
-                        failure_parts.append(failed_details)
-                    terminal_frames[:] = [*interruption_frames, failed_details]
-                    fence_committed = await _persist_failed_finalization(
-                        sessionmaker,
-                        turn,
-                        status,
-                        sandbox,
-                        error,
-                        failed_details,
-                        failure_parts or stream.snapshot(root_id),
-                    )
-                status = "failed"
-                committed = False
-            if finalization is not None and not committed:
-                record(finalization.set_status, "ERROR")
+        publication = await _commit_publication(
+            sessionmaker,
+            turn,
+            status,
+            stream,
+            result=result,
+            artifacts=artifacts,
+            error_text=error_text,
+            sandbox=sandbox,
+            activity_stream=activity_stream,
+            details=details,
+            failure_parts=failure_parts,
+            interruption_frames=interruption_frames,
+            terminal_frames=terminal_frames,
+        )
+        if publication.error is not None:
+            stage, error_type = _finalization_error(status, stage, error_type, publication.error)
+            status = "failed"
         with workspace_span("fleet.workspace.cleanup"):
-            if fence_committed and turn.sandbox_for_cleanup is not None:
+            if publication.owns_outcome and turn.sandbox_for_cleanup is not None:
                 await _retire_workspace(runtime, turn.sandbox_for_cleanup)
             await _try_object_cleanup(runtime, turn.session_id)
         _record_turn_outcome(
             trace,
             status,
-            committed,
+            publication.committed,
             timed_out,
             stage,
             error_type,
             telemetry,
             answer=result.answer if result is not None else None,
         )
+        _record_budget(trace, budget)
 
     turn.permit.release()
-    if status == "completed" and committed and result is not None:
+    if publication.committed and status == "completed" and result is not None:
         background.add_task(
             _consolidate,
             runtime,
@@ -1077,12 +1326,9 @@ async def _execute_turn(
             result.answer,
             memories,
             _active_trace_id(),
+            budget,
         )
-        return terminal_frames
-    error_frame = ui_stream.error_frame(error_text or "Could not persist turn")
-    if status != "completed" and fence_committed:
-        return [*terminal_frames, error_frame]
-    return [error_frame]
+    return publication.frames
 
 
 @router.post(

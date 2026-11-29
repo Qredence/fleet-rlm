@@ -18,6 +18,12 @@ The [ChatGPT plan connection](../backend/src/fleet_rlm/chatgpt_plan.py) keeps OA
 
 Fleet uses Sign in with ChatGPT’s open-source plan authorization for those model calls. The website sign-in flow provides identity for an application’s own login and sessions. [Plan authorization](https://developers.openai.com/siwc/token-sharing-open-source) · [Website sign-in](https://developers.openai.com/siwc/website)
 
+### Execution evidence and publication
+
+The [activity recorder](../backend/src/fleet_rlm/activity.py) produces structured evidence for the live stream. The [evidence policy](../backend/src/fleet_rlm/activity_evidence.py) redacts sensitive values, limits evidence to 16 KiB per row and 128 KiB per turn, and filters legacy transcript parts for public replay. The trace endpoint checks session and run ownership before reading historical evidence.
+
+The chat router buffers definitive artifact and answer frames until root finalization confirms the database write. A rejected write can persist a failed transcript. A worker that loses ownership withholds the buffered frames and leaves the winner's workspace binding intact. The HTTP suite covers disconnect, replay and rejected publication.
+
 ## Optimization
 
 The optimization API resolves roles and validates datasets. Postgres owns provider records, dataset metadata, jobs and promotions. A partial unique index fences active jobs by target. The [supervisor](../backend/src/fleet_rlm/opt_runner.py) holds process-local task handles, checks durable cancellation requests, prepares the dataset, and starts the [offline CLI](../backend/src/fleet_rlm/optimize.py). Built-in datasets ship with the application; custom datasets use host-side object storage or a configured Daytona Volume. The supervisor persists progress and terminal results. The browser reads named snapshot, update and done events and can poll for job state.

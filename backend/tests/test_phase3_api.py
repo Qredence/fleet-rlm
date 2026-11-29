@@ -25,13 +25,12 @@ from botocore.response import StreamingBody
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DataError, OperationalError
 
 from fleet_rlm import agent, api, db, interpreter, skills, ui_stream
 from fleet_rlm.config import Settings
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import settings as settings_routes
-from fleet_rlm.http import workspace as workspace_routes
 from fleet_rlm.interpreter import DaytonaError, NotFoundError
 from fleet_rlm.skills import SkillDefinition, SkillRegistry
 from fleet_rlm.storage import (
@@ -1311,6 +1310,16 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
         max_turns=offline.settings.history_max_turns,
         max_chars=offline.settings.history_max_chars,
     )
+    rows = [
+        part["data"]
+        for part in offline.finish.await_args.kwargs["ui_parts"]
+        if part["type"] == "data-run-activity"
+    ]
+    memory = next(row for row in rows if row["kind"] == "memory")
+    assert (memory["memories"], memory["procedures"]) == (1, int(skill_name == "table"))
+    assert session_memory.content not in json.dumps(
+        rows
+    ) and global_memory.content not in json.dumps(rows)
     assert turn.await_args.kwargs["prior_turns"] == prior
     procedure_lookup.assert_awaited_once_with(
         offline.store, offline.store.session_id, "Use a skill", [skill_name]
@@ -1534,10 +1543,18 @@ async def test_workspace_startup_failure_returns_actionable_stream_error(
     frames = [
         json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")
     ]
-    assert [frame["type"] for frame in frames] == ["data-turn-details", "error"]
-    assert frames[0]["data"]["runtime"] is None
-    assert frames[0]["data"]["completion"] == "failed"
-    assert frames[0]["data"]["trace_url"] is None
+    assert frames[0]["type"] == "start"
+    assert [frame["type"] for frame in frames[-2:]] == ["data-turn-details", "error"]
+    assert frames[-2]["data"]["runtime"] is None
+    assert frames[-2]["data"]["completion"] == "failed"
+    assert frames[-2]["data"]["trace_url"] is None
+    activity = {
+        frame["data"]["kind"]: frame["data"]
+        for frame in frames
+        if frame["type"] == "data-run-activity"
+    }
+    assert activity["sandbox"]["status"] == "failed"
+    assert activity["memory"]["status"] == "skipped"
     assert "Fleet could not start the workspace. Try again." in response.text
     assert "private provider diagnostics" not in response.text
     assert response.text.endswith("data: [DONE]\n\n")
@@ -1824,6 +1841,9 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
         json.loads(next(line[6:] for line in chunk.splitlines() if line.startswith("data: ")))
         for chunk in chunks[:-1]
     ]
+    activity = {frame["id"]: frame for frame in frames if frame["type"] == "data-run-activity"}
+    assert frames[0]["type"] == "start"
+    frames = [frame for frame in frames if frame["type"] != "data-run-activity"]
     assert [frame["type"] for frame in frames] == [
         "start",
         "data-skills",
@@ -1871,6 +1891,23 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     assert progress[0]["output"] == {"id": str(child_id), "role": "assistant", "parts": []}
 
     nested_finish, child_finish, root_finish = offline.finish.await_args_list
+    root_parts = [
+        part for part in root_finish.kwargs["ui_parts"] if part["type"] != "data-run-activity"
+    ]
+    persisted_activity = {
+        part["id"]: part
+        for part in root_finish.kwargs["ui_parts"]
+        if part["type"] == "data-run-activity"
+    }
+    assert activity == persisted_activity
+    assert len(persisted_activity) == 4
+    outcomes = {part["data"]["kind"]: part["data"] for part in persisted_activity.values()}
+    assert outcomes["sandbox"]["reused"] is True
+    assert outcomes["skill_route"]["pinned"] is True and outcomes["skill_route"]["skills"] == [
+        "table"
+    ]
+    assert outcomes["memory"]["memories"] == 0 and outcomes["memory"]["procedures"] == 0
+    assert outcomes["publish"]["status"] == "completed" and outcomes["publish"]["artifacts"] == 1
     child_parts = child_finish.kwargs["ui_parts"]
     assert progress[-1] == {
         "type": "tool-output-available",
@@ -1884,9 +1921,9 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
         "parts": nested_finish.kwargs["ui_parts"],
     }
     assert child_parts[2]["preliminary"] is False
-    assert root_finish.kwargs["ui_parts"][-3]["output"] == progress[-1]["output"]
-    assert root_finish.kwargs["ui_parts"][1] == frames[-6]
-    assert "output" not in root_finish.kwargs["ui_parts"][3]
+    assert root_parts[-3]["output"] == progress[-1]["output"]
+    assert root_parts[1] == frames[-6]
+    assert "output" not in root_parts[3]
     assert [item["path"] for item in root_finish.kwargs["files"]] == ["artifacts/report.txt"]
     assert offline.store.files[(offline.store.session_id, "artifacts/report.txt")].size_bytes == 6
     assert offline.create_child.await_count == 2
@@ -1904,12 +1941,74 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("commit_before_error", [False, True], ids=["rejected", "lost_ack"])
+async def test_artifact_activity_follows_the_commit_outcome(
+    offline, monkeypatch, commit_before_error
+):
+    offline.store.session.daytona_sandbox_id = None
+    monkeypatch.setattr(
+        chat_routes, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
+    )
+    monkeypatch.setattr(chat_routes, "prepare_sandbox", AsyncMock())
+    run = AsyncMock(
+        return_value=dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
+    )
+    monkeypatch.setattr(agent, "run_workspace_task", run)
+
+    async def fail_commit(*args, **kwargs):
+        assert kwargs["files"][0]["path"] == "artifacts/report.txt"
+        if commit_before_error:
+            assert await offline.store.finish(*args, **kwargs)
+            offline.finish.side_effect = None
+            offline.finish.return_value = False
+        else:
+            offline.finish.side_effect = offline.store.finish
+        raise OSError("private commit diagnostics")
+
+    offline.finish.side_effect = fail_commit
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert response.text.endswith("data: [DONE]\n\n")
+    assert "private commit diagnostics" not in response.text
+    assert "Verified" not in response.text and "artifacts/report.txt" not in response.text
+    assert offline.finish.await_count == 2
+    if commit_before_error:
+        frames = [
+            json.loads(line[6:])
+            for line in response.text.splitlines()
+            if line.startswith("data: {")
+        ]
+        assert frames[-1] == {"type": "error", "errorText": "Could not confirm the turn outcome."}
+        assert not any(frame["type"] == "data-turn-details" for frame in frames)
+        assert all(
+            frame["data"]["status"] == "running"
+            for frame in frames
+            if frame["type"] == "data-run-activity" and frame["data"]["kind"] == "publish"
+        )
+        files = await offline.client.get(f"{offline.base}/files")
+        assert files.status_code == 200
+        assert [file["path"] for file in files.json()] == ["artifacts/report.txt"]
+        return
+
+    final = offline.finish.await_args.kwargs
+    assert final["status"] == "failed"
+    rows = {
+        part["data"]["kind"]: part["data"]
+        for part in final["ui_parts"]
+        if part["type"] == "data-run-activity"
+    }
+    assert rows["sandbox"]["reused"] is False
+    assert rows["publish"]["status"] == "failed"
+    assert "artifacts" not in rows["publish"]
+
+
+@pytest.mark.asyncio
 async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypatch):
     async def reject_once(*args, **kwargs):
         offline.finish.side_effect = offline.store.finish
-        raise SQLAlchemyError("rejected transcript")
+        raise DataError(None, None, ValueError("Rejected transcript"))
 
-    async def interrupt(*_args, **_kwargs):
+    async def interrupt(_settings, *, run_id, callbacks, **_kwargs):
+        await callbacks.on_child_start(agent.ChildRun("placeholder", run_id, 1, "subagent", "Read"))
         raise RuntimeError("interrupted")
 
     monkeypatch.setattr(agent, "run_workspace_task", interrupt)
@@ -1919,6 +2018,10 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
     terminal = offline.finish.await_args.kwargs
     assert terminal["status"] == "failed"
     assert [part["type"] for part in terminal["ui_parts"]] == ["data-turn-details"]
+    assert offline.finish.await_args_list[0].kwargs["child_snapshots"] == {
+        offline.create_child.return_value.id: []
+    }
+    assert terminal["child_snapshots"] == {}
     assert terminal["retire_sandbox_id"] == "test-sandbox"
     assert not offline.store.active
     offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
@@ -1952,7 +2055,9 @@ async def test_incomplete_child_snapshot_survives_root_teardown(
 
         async def fail_first_write(*_args, **_kwargs):
             offline.finish.side_effect = offline.store.finish
-            raise RuntimeError("First root write failed")
+            raise OperationalError(
+                None, None, OSError("Connection lost"), connection_invalidated=True
+            )
 
         offline.finish.side_effect = fail_first_write
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
@@ -1976,12 +2081,9 @@ async def test_incomplete_child_snapshot_survives_root_teardown(
     assert parts[-1]["state"] == "input-streaming"
     assert parts[-1]["input"] == "print('working')"
 
-    child_update, *fallback_updates = offline.store.statements
-    assert child_update.compile().params["status"] == status
-    assert child_update.compile().params["id_1"] == offline.create_child.return_value.id
-    assert child_update.compile().params["ui_parts"] == parts
-    assert len(fallback_updates) == offline.finish.await_count
-    assert all("ui_parts" not in update.compile().params for update in fallback_updates)
+    for attempt in offline.finish.await_args_list:
+        assert attempt.kwargs["child_snapshots"] == {offline.create_child.return_value.id: parts}
+    assert offline.store.statements == []
 
 
 @pytest.mark.parametrize("asgi_version", ["2.3", "2.4"])
@@ -2075,6 +2177,13 @@ async def test_disconnect_aborts_context_and_cancels_run(
     assert offline.finish.await_args.args == (offline.store, root_id)
     assert offline.finish.await_args.kwargs["status"] == "cancelled"
     part, details = offline.finish.await_args.kwargs["ui_parts"][-2:]
+    activity_rows = [
+        part["data"]
+        for part in offline.finish.await_args.kwargs["ui_parts"]
+        if part["type"] == "data-run-activity"
+    ]
+    assert [row["status"] for row in activity_rows if row["kind"] == "worker"] == ["completed"]
+    assert all(row["status"] != "running" for row in activity_rows)
     assert details["data"]["runtime"] == "dspy.RLM"
     assert details["data"]["root_actions"] == 1
     assert details["data"]["completion"] == "cancelled"
@@ -2191,7 +2300,7 @@ async def test_patch_session_edits_title_and_model_override(offline):
 
 
 @pytest.mark.asyncio
-async def test_workspace_settings_crud_validation_and_secret_safety(offline):
+async def test_workspace_settings_crud_validation_and_secret_safety(offline, monkeypatch):
     for method in ("GET", "PATCH", "DELETE"):
         kwargs = {"json": {"rlm_max_iters": 12}} if method == "PATCH" else {}
         response = await offline.client.request(
@@ -2341,6 +2450,65 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline):
     reset_body = reset.json()
     assert reset_body["overrides"] == {}
     assert reset_body["effective"] == reset_body["defaults"]
+
+    runtime = api.app.state.runtime
+    monkeypatch.setattr(
+        runtime,
+        "settings",
+        runtime.settings.model_copy(
+            update={
+                "llm_base_url": "https://fixture-user:fixture-pass@llm.test:8443/v1?key=fixture#path",
+                "mlflow_tracking_uri": "http://fixture-user@[::1]:5001/tracking?token=fixture#ui",
+            }
+        ),
+    )
+    for method in ("GET", "PATCH", "DELETE"):
+        kwargs = {"json": {"rlm_max_iters": 12}} if method == "PATCH" else {}
+        response = await offline.client.request(method, "/api/settings", **kwargs)
+        response.raise_for_status()
+        status = response.json()["status"]
+        assert status["llm_base_url"] == "https://llm.test:8443/v1"
+        assert status["mlflow_tracking_uri"] == "http://[::1]:5001/tracking"
+
+    monkeypatch.setattr(
+        runtime,
+        "settings",
+        runtime.settings.model_copy(
+            update={
+                "llm_base_url": "https://fixture-user:fixture-pass@[::1/v1",
+                "mlflow_tracking_uri": "file:./mlruns",
+            }
+        ),
+    )
+    malformed = await offline.client.get("/api/settings")
+    malformed.raise_for_status()
+    malformed_status = malformed.json()["status"]
+    assert malformed_status["llm_base_url"] is None
+    assert malformed_status["mlflow_tracking_uri"] == "file:./mlruns"
+
+    monkeypatch.setattr(
+        runtime,
+        "settings",
+        runtime.settings.model_copy(
+            update={
+                "llm_base_url": (
+                    "postgresql://fixture-user:fixture-pass@db.example:5432/llm"
+                    "?sslmode=require#frag"
+                ),
+                "mlflow_tracking_uri": (
+                    "postgresql://tracking:secret@db.example/tracking?sslmode=require#frag"
+                ),
+            }
+        ),
+    )
+    database_urls = await offline.client.get("/api/settings")
+    database_urls.raise_for_status()
+    database_status = database_urls.json()["status"]
+    assert database_status["llm_base_url"] == "postgresql://db.example:5432/llm"
+    assert database_status["mlflow_tracking_uri"] == "postgresql://db.example/tracking"
+    rendered = database_urls.text
+    assert "fixture-pass" not in rendered
+    assert "secret" not in rendered
 
 
 @pytest.mark.asyncio
@@ -2719,10 +2887,9 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
             raise interpreter.SandboxStartupError("create response unavailable")
         return recovered
 
-    monkeypatch.setattr(
-        workspace_routes, "allocate_session_sandbox", AsyncMock(side_effect=allocate)
-    )
-    monkeypatch.setattr(workspace_routes, "prepare_sandbox", AsyncMock())
+    monkeypatch.setattr(chat_routes, "allocate_session_sandbox", AsyncMock(side_effect=allocate))
+    prepare = AsyncMock()
+    monkeypatch.setattr(chat_routes, "prepare_sandbox", prepare)
     first_id = offline.store.active_by_session[sid] = uuid4()
     with pytest.raises(interpreter.SandboxStartupError, match="create response"):
         await chat_routes._chat_sandbox(
@@ -2735,6 +2902,7 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
     )
     assert sandbox is recovered and pending == f"fleet-{first_id.hex}"
     assert session.pending_sandbox_name is None and session.daytona_sandbox_id == recovered.id
+    prepare.assert_awaited_once_with(recovered)
     offline.store.active_by_session.pop(sid)
     assert offline.store.checkouts == 0
 
@@ -3621,6 +3789,56 @@ async def test_trace_link_requires_a_stored_trace(offline, monkeypatch):
         "url": f"http://127.0.0.1:5001/#/experiments/1/traces?traceId={trace_id}"
     }
     lookup.assert_called_with(trace_id, display=False)
+
+
+@pytest.mark.asyncio
+async def test_recorded_trace_evidence_requires_run_and_session_ownership(offline, monkeypatch):
+    runtime = api.app.state.runtime
+    settings = runtime.settings.model_copy(update={"mlflow_tracking_uri": "http://127.0.0.1:5001"})
+    monkeypatch.setattr(
+        api.app.state, "runtime", replace(runtime, settings=settings, mlflow_experiment_id="1")
+    )
+    session_id, run_id = uuid4(), uuid4()
+    trace_id = "tr-" + "a" * 32
+    parts = [{"type": "data-turn-details", "data": {"trace_url": f"/?traceId={trace_id}"}}]
+    context = AsyncMock(side_effect=[None, ("task", parts), ("task", parts)])
+    monkeypatch.setattr(db, "get_turn_trace_context", context)
+    metadata = {}
+    span = SimpleNamespace(
+        name="daytona.python.execute",
+        span_id="python",
+        parent_id="root",
+        events=[],
+        attributes={},
+        status=SimpleNamespace(status_code=SimpleNamespace(name="OK")),
+        start_time_ns=0,
+        end_time_ns=2_000_000,
+        inputs={"code": "print('offline-token')"},
+        outputs={"stdout": "<think>private-marker</think>42"},
+    )
+    trace = SimpleNamespace(
+        info=SimpleNamespace(
+            trace_location=SimpleNamespace(mlflow_experiment=SimpleNamespace(experiment_id="1")),
+            tags={"fleet.run_id": str(run_id), "fleet.trace.kind": "turn"},
+            trace_metadata=metadata,
+        ),
+        data=SimpleNamespace(spans=[span]),
+    )
+    lookup = Mock(return_value=trace)
+    monkeypatch.setattr(
+        mlflow, "MlflowClient", Mock(return_value=SimpleNamespace(get_trace=lookup))
+    )
+    path = f"/api/sessions/{session_id}/runs/{run_id}/trace"
+    assert (await offline.client.get(path)).status_code == 404
+    lookup.assert_not_called()
+    assert (await offline.client.get(path)).json() == {"spans": []}
+    metadata["mlflow.trace.session"] = str(session_id)
+    response = await offline.client.get(path)
+    assert response.status_code == 200
+    python = response.json()["spans"][0]["evidence"]["python"]
+    assert "print" in python["code"] and "42" in python["result"]
+    assert "offline-token" not in response.text and "private-marker" not in response.text
+    context.assert_awaited_with(runtime.sessionmaker, session_id, run_id)
 
 
 @pytest.mark.asyncio

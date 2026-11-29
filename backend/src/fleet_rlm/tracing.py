@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, is_dataclass
 from typing import Any
@@ -12,7 +12,6 @@ from typing import Any
 import dspy
 import mlflow
 from dspy.utils.exceptions import LMProviderError
-from dspy.utils.usage_tracker import UsageTracker
 from mlflow.dspy.callback import MlflowCallback
 from mlflow.entities import LiveSpan, SpanType
 from mlflow.tracing.constant import SpanAttributeKey
@@ -20,6 +19,7 @@ from mlflow.tracing.provider import detach_span_from_context
 from pydantic import BaseModel, SecretStr
 
 from .config import Settings
+from .model_usage import ModelCallUsage, model_call_usage
 from .opt_datasets import database_url_secrets, scrub_secrets
 
 _PAYLOAD_BYTES = 16 * 1024
@@ -252,31 +252,6 @@ def span(
             stack.close()
 
 
-def _reported_usage(response: Any) -> dict[str, int]:
-    usage = (
-        response.get("usage") if isinstance(response, Mapping) else getattr(response, "usage", None)
-    )
-    fields = {
-        "input_tokens": "prompt_tokens",
-        "output_tokens": "completion_tokens",
-        "total_tokens": "total_tokens",
-        "cache_read_input_tokens": "cache_read_tokens",
-        "cache_creation_input_tokens": "cache_write_tokens",
-    }
-    totals = {}
-    for name, alias in fields.items():
-        value = (
-            usage.get(name, usage.get(alias))
-            if isinstance(usage, Mapping)
-            else getattr(usage, name, getattr(usage, alias, None))
-        )
-        if type(value) is int and value >= 0:
-            totals[name] = value
-    if "total_tokens" not in totals and {"input_tokens", "output_tokens"} <= totals.keys():
-        totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
-    return totals
-
-
 def _option_secrets(options: Any, depth: int = 0) -> Generator[str]:
     if depth >= _MAX_DEPTH or not isinstance(options, Mapping):
         return
@@ -292,26 +267,15 @@ def _option_secrets(options: Any, depth: int = 0) -> Generator[str]:
             yield from _option_secrets(value, depth + 1)
 
 
-class _ModelUsage(UsageTracker):
-    def __init__(self, parent: UsageTracker | None):
-        super().__init__()
-        self.parent = parent
-        self.provider_called = False
-
-    def add_usage(self, lm: str, usage_entry: dict[str, Any]) -> None:
-        self.provider_called = True
-        super().add_usage(lm, usage_entry)
-        if self.parent is not None:
-            self.parent.add_usage(lm, usage_entry)
+def model_option_secrets(instance: dspy.BaseLM, options: Any) -> tuple[str, ...]:
+    return (*_option_secrets(instance.kwargs), *_option_secrets(options))
 
 
 @dataclass
 class _ModelCall:
-    model: str
     secrets: tuple[str, ...]
-    usage: _ModelUsage
-    context: AbstractContextManager
-    uses_dspy_cache: bool
+    usage: ModelCallUsage
+    owns_usage: bool
 
 
 def _record_provider_error(span: LiveSpan, error: BaseException | None) -> None:
@@ -331,21 +295,20 @@ class FleetMlflowCallback(MlflowCallback):
         self._model_calls: dict[str, _ModelCall] = {}
 
     def on_lm_start(self, call_id: str, instance: Any, inputs: dict[str, Any]):
-        extras = (*_option_secrets(instance.kwargs), *_option_secrets(inputs.get("options")))
-        usage = _ModelUsage(dspy.settings.usage_tracker)
-        context = dspy.context(usage_tracker=usage)
-        cache = inputs.get("cache")
-        call = _ModelCall(
-            instance.model,
-            extras,
-            usage,
-            context,
-            type(instance) is dspy.LM and (instance.cache if cache is None else cache),
+        extras = model_option_secrets(instance, inputs.get("options"))
+        existing = model_call_usage.get()
+        owns_usage = existing is None or existing[0] != call_id
+        usage = (
+            existing[1]
+            if existing is not None and existing[0] == call_id
+            else ModelCallUsage(instance, inputs.get("cache"))
         )
+        call = _ModelCall(extras, usage, owns_usage)
         self._model_calls[call_id] = call
         super().on_lm_start(call_id, instance, inputs)
         if call_id in self._call_id_to_span:
-            context.__enter__()
+            if owns_usage:
+                usage.context.__enter__()
         else:
             self._model_calls.pop(call_id, None)
 
@@ -396,13 +359,7 @@ class FleetMlflowCallback(MlflowCallback):
             if model:
                 _record_provider_error(active, exception)
                 response = outputs if outputs is not None else getattr(exception, "partial", None)
-                recorded = model.usage.get_total_tokens().get(model.model)
-                usage = (
-                    _reported_usage({"usage": recorded}) if recorded else _reported_usage(response)
-                )
-                cached = getattr(response, "cache_hit", False) is True or (
-                    model.uses_dspy_cache and exception is None and not model.usage.provider_called
-                )
+                usage, cached = model.usage.result(outputs, exception)
                 if cached:
                     active.set_attribute("fleet.model.cache_hit", True)
                 if usage and not cached:
@@ -421,7 +378,7 @@ class FleetMlflowCallback(MlflowCallback):
                 status="OK" if exception is None else "ERROR",
             )
         finally:
-            if model is not None:
-                model.context.__exit__(None, None, None)
+            if model is not None and model.owns_usage:
+                model.usage.context.__exit__(None, None, None)
             if state.token is not None:
                 detach_span_from_context(state.token)

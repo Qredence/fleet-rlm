@@ -47,7 +47,7 @@ from .config import Settings
 from .opt_datasets import (
     VALID_SPLITS,
     VALID_VERIFIER_TYPES,
-    database_url_secrets,
+    optimizer_settings_secrets,
     read_jsonl,
     scrub_secrets,
 )
@@ -93,21 +93,7 @@ def _collect_settings_secrets(
     database_url: str | None = None,
     role_models: Mapping[RoleName, "RoleModelConfig"] | None = None,
 ) -> list[str]:
-    secrets = database_url_secrets(settings, database_url)
-    for attr in (
-        "api_bearer_token",
-        "daytona_api_key",
-        "tavily_api_key",
-        "s3_access_key_id",
-        "s3_secret_access_key",
-        "llm_api_key",
-        "neon_api_key",
-    ):
-        val = getattr(settings, attr, None)
-        if val is not None and hasattr(val, "get_secret_value"):
-            secret_text = str(val.get_secret_value() or "")
-            if secret_text:
-                secrets.append(secret_text)
+    secrets = optimizer_settings_secrets(settings, database_url)
     if role_models:
         for spec in role_models.values():
             if spec.api_key:
@@ -2366,6 +2352,179 @@ def _verify_json_answer(
     return 0.0, False, f"JSON verification failed: {summary}."
 
 
+def _checklist_constraints(verifier: Mapping[str, Any], actual_raw: str) -> list[str]:
+    forbidden = list(verifier.get("forbidden_patterns") or ())
+    max_sentences = verifier.get("max_sentences")
+    max_words = verifier.get("max_words")
+    failures: list[str] = []
+
+    for pattern in forbidden:
+        if re.search(str(pattern), actual_raw, re.IGNORECASE):
+            failures.append(f"matched forbidden pattern {pattern!r}")
+    if max_sentences is not None:
+        sentence_count = _count_sentences(actual_raw)
+        if sentence_count > int(max_sentences):
+            failures.append(f"sentence count {sentence_count} > max_sentences {max_sentences}")
+    if max_words is not None:
+        word_count = len(actual_raw.split())
+        if word_count > int(max_words):
+            failures.append(f"word count {word_count} > max_words {max_words}")
+
+    return failures
+
+
+def _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths):
+    required = list(verifier.get("required_patterns") or ())
+    if not actual_raw and not (required and attachment_paths):
+        return 0.0, False, "Fact checklist failed: empty answer."
+
+    failures = _checklist_constraints(verifier, actual_raw)
+
+    matched = 0
+    missing_patterns: list[str] = []
+    for item in required:
+        alternatives = item if isinstance(item, list) else [item]
+        if any(
+            re.search(str(pattern), actual_raw, re.IGNORECASE)
+            or any(re.fullmatch(str(pattern), path) for path in attachment_paths)
+            for pattern in alternatives
+        ):
+            matched += 1
+        else:
+            missing_patterns.append(" | ".join(str(pattern) for pattern in alternatives))
+
+    if failures:
+        if missing_patterns:
+            failures.append(f"missing required patterns {missing_patterns[:4]}")
+        return 0.0, False, "Fact checklist failed: " + "; ".join(failures) + "."
+    if not required:
+        return 1.0, True, "Fact checklist passed."
+    if matched == len(required):
+        return 1.0, True, "Fact checklist passed."
+    if bool(getattr(gold, "blocking", False)):
+        return (
+            0.0,
+            False,
+            f"Blocking fact checklist failed: missing {missing_patterns[:4]}.",
+        )
+    score = matched / len(required)
+    return (
+        score,
+        False,
+        f"Fact checklist partial ({matched}/{len(required)}): missing {missing_patterns[:4]}.",
+    )
+
+
+def _check_artifact_media(norm_path, payload, check_spec) -> list[str]:
+    artifact_failures: list[str] = []
+    if "svg_labels" in check_spec and check_spec["svg_labels"]:
+        ok, msg = _verify_svg_labels(payload, list(check_spec["svg_labels"]))
+        if not ok:
+            artifact_failures.append(f"{norm_path}: {msg}")
+    if check_spec.get("png_nonblank"):
+        ok, msg = _verify_png_nonblank(payload, min_size=int(check_spec.get("min_size", 100)))
+        if not ok:
+            artifact_failures.append(f"{norm_path}: {msg}")
+    return artifact_failures
+
+
+def _check_artifact_json(norm_path, payload, check_spec) -> list[str]:
+    artifact_failures: list[str] = []
+    if "json_equals" in check_spec and check_spec["json_equals"] is not None:
+        try:
+            parsed_json = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            artifact_failures.append(f"{norm_path}: invalid JSON ({error})")
+        else:
+            diffs = _json_equal(
+                parsed_json,
+                check_spec["json_equals"],
+                abs_tol=float(check_spec.get("abs_tol", 0.0)),
+            )
+            if diffs:
+                artifact_failures.append(f"{norm_path}: {'; '.join(diffs[:4])}")
+    return artifact_failures
+
+
+def _check_artifact_document(norm_path, payload, check_spec) -> list[str]:
+    artifact_failures: list[str] = []
+    if "text_contains" in check_spec and check_spec["text_contains"]:
+        decoded = payload.decode("utf-8", errors="replace")
+        for needle in check_spec["text_contains"]:
+            if str(needle) not in decoded:
+                artifact_failures.append(f"{norm_path}: missing text {needle!r}")
+    if "text_excludes" in check_spec and check_spec["text_excludes"]:
+        decoded = payload.decode("utf-8", errors="replace")
+        for needle in check_spec["text_excludes"]:
+            if str(needle) in decoded:
+                artifact_failures.append(f"{norm_path}: contains forbidden text {needle!r}")
+    if "skill_md" in check_spec and isinstance(check_spec["skill_md"], Mapping):
+        ok, msg = _verify_skill_md(payload, check_spec["skill_md"])
+        if not ok:
+            artifact_failures.append(f"{norm_path}: {msg}")
+    return artifact_failures
+
+
+def _artifact_failures(specs, artifact_map) -> list[str]:
+    artifact_failures: list[str] = []
+    for raw_path, check_spec in specs.items():
+        norm_path = _normalize_artifact_key(str(raw_path))
+        payload = artifact_map.get(norm_path)
+        if payload is None:
+            artifact_failures.append(f"missing artifact {norm_path!r}")
+            continue
+        if not isinstance(check_spec, Mapping):
+            continue
+        for check in (_check_artifact_media, _check_artifact_json, _check_artifact_document):
+            artifact_failures.extend(check(norm_path, payload, check_spec))
+
+    return artifact_failures
+
+
+def _verify_artifacts(gold, pred, verifier, judge_lm):
+    answer_verifier = verifier.get("answer_verifier")
+    answer_score = 1.0
+    answer_passed = True
+    feedback_parts: list[str] = []
+    raw_artifacts = getattr(pred, "artifacts", None)
+    artifact_map: dict[str, bytes] = {}
+    if isinstance(raw_artifacts, Mapping):
+        for key, value in raw_artifacts.items():
+            artifact_map[_normalize_artifact_key(str(key))] = (
+                value if isinstance(value, bytes) else str(value).encode("utf-8")
+            )
+
+    specs = verifier.get("artifacts") or {}
+    if not isinstance(specs, Mapping):
+        raise ValueError("Artifact verifier requires an 'artifacts' mapping")
+    if isinstance(answer_verifier, Mapping):
+        # WorkspaceTask submits the answer and its attachments in separate fields.
+        # Only a declared, collected artifact can supply a checklist path.
+        reported = getattr(pred, "artifact_paths", None)
+        declared = {_normalize_artifact_key(str(path)) for path in specs}
+        attachments = (
+            {_normalize_artifact_key(path) for path in reported if isinstance(path, str)}
+            if isinstance(reported, (list, tuple))
+            else set()
+        )
+        answer_score, answer_passed, ans_fb = _evaluate_verifier(
+            gold,
+            pred,
+            answer_verifier,
+            judge_lm=judge_lm,
+            attachment_paths=sorted(attachments.intersection(declared, artifact_map)),
+        )
+        feedback_parts.append(ans_fb)
+    artifact_failures = _artifact_failures(specs, artifact_map)
+    if artifact_failures:
+        feedback_parts.append("Artifact checks failed: " + "; ".join(artifact_failures) + ".")
+        return 0.0, False, " ".join(feedback_parts)
+    if answer_score <= 0.0:
+        return 0.0, False, " ".join(feedback_parts)
+    feedback_parts.append("All artifact checks passed.")
+    return answer_score, answer_passed, " ".join(feedback_parts)
+
+
 def _evaluate_verifier(
     gold: dspy.Example,
     pred: Any,
@@ -2393,149 +2552,10 @@ def _evaluate_verifier(
         return _verify_json_answer(verifier, expected_raw, actual_raw)
 
     if vtype == "fact_checklist":
-        required = list(verifier.get("required_patterns") or ())
-        forbidden = list(verifier.get("forbidden_patterns") or ())
-        max_sentences = verifier.get("max_sentences")
-        max_words = verifier.get("max_words")
-        failures: list[str] = []
-
-        if not actual_raw and not (required and attachment_paths):
-            return 0.0, False, "Fact checklist failed: empty answer."
-
-        for pattern in forbidden:
-            if re.search(str(pattern), actual_raw, re.IGNORECASE):
-                failures.append(f"matched forbidden pattern {pattern!r}")
-        if max_sentences is not None:
-            sentence_count = _count_sentences(actual_raw)
-            if sentence_count > int(max_sentences):
-                failures.append(f"sentence count {sentence_count} > max_sentences {max_sentences}")
-        if max_words is not None:
-            word_count = len(actual_raw.split())
-            if word_count > int(max_words):
-                failures.append(f"word count {word_count} > max_words {max_words}")
-
-        matched = 0
-        missing_patterns: list[str] = []
-        for item in required:
-            alternatives = item if isinstance(item, list) else [item]
-            if any(
-                re.search(str(pattern), actual_raw, re.IGNORECASE)
-                or any(re.fullmatch(str(pattern), path) for path in attachment_paths)
-                for pattern in alternatives
-            ):
-                matched += 1
-            else:
-                missing_patterns.append(" | ".join(str(pattern) for pattern in alternatives))
-
-        if failures:
-            if missing_patterns:
-                failures.append(f"missing required patterns {missing_patterns[:4]}")
-            return 0.0, False, "Fact checklist failed: " + "; ".join(failures) + "."
-        if not required:
-            return 1.0, True, "Fact checklist passed."
-        if matched == len(required):
-            return 1.0, True, "Fact checklist passed."
-        if bool(getattr(gold, "blocking", False)):
-            return (
-                0.0,
-                False,
-                f"Blocking fact checklist failed: missing {missing_patterns[:4]}.",
-            )
-        score = matched / len(required)
-        return (
-            score,
-            False,
-            f"Fact checklist partial ({matched}/{len(required)}): missing {missing_patterns[:4]}.",
-        )
+        return _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths)
 
     if vtype == "artifact":
-        answer_verifier = verifier.get("answer_verifier")
-        answer_score = 1.0
-        answer_passed = True
-        feedback_parts: list[str] = []
-        raw_artifacts = getattr(pred, "artifacts", None)
-        artifact_map: dict[str, bytes] = {}
-        if isinstance(raw_artifacts, Mapping):
-            for key, value in raw_artifacts.items():
-                artifact_map[_normalize_artifact_key(str(key))] = (
-                    value if isinstance(value, bytes) else str(value).encode("utf-8")
-                )
-
-        specs = verifier.get("artifacts") or {}
-        if not isinstance(specs, Mapping):
-            raise ValueError("Artifact verifier requires an 'artifacts' mapping")
-        if isinstance(answer_verifier, Mapping):
-            # WorkspaceTask submits the answer and its attachments in separate fields.
-            # Only a declared, collected artifact can supply a checklist path.
-            reported = getattr(pred, "artifact_paths", None)
-            declared = {_normalize_artifact_key(str(path)) for path in specs}
-            attachments = (
-                {_normalize_artifact_key(path) for path in reported if isinstance(path, str)}
-                if isinstance(reported, (list, tuple))
-                else set()
-            )
-            answer_score, answer_passed, ans_fb = _evaluate_verifier(
-                gold,
-                pred,
-                answer_verifier,
-                judge_lm=judge_lm,
-                attachment_paths=sorted(attachments.intersection(declared, artifact_map)),
-            )
-            feedback_parts.append(ans_fb)
-        artifact_failures: list[str] = []
-        for raw_path, check_spec in specs.items():
-            norm_path = _normalize_artifact_key(str(raw_path))
-            payload = artifact_map.get(norm_path)
-            if payload is None:
-                artifact_failures.append(f"missing artifact {norm_path!r}")
-                continue
-            if not isinstance(check_spec, Mapping):
-                continue
-            if "svg_labels" in check_spec and check_spec["svg_labels"]:
-                ok, msg = _verify_svg_labels(payload, list(check_spec["svg_labels"]))
-                if not ok:
-                    artifact_failures.append(f"{norm_path}: {msg}")
-            if check_spec.get("png_nonblank"):
-                ok, msg = _verify_png_nonblank(
-                    payload, min_size=int(check_spec.get("min_size", 100))
-                )
-                if not ok:
-                    artifact_failures.append(f"{norm_path}: {msg}")
-            if "json_equals" in check_spec and check_spec["json_equals"] is not None:
-                try:
-                    parsed_json = json.loads(payload.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as error:
-                    artifact_failures.append(f"{norm_path}: invalid JSON ({error})")
-                else:
-                    diffs = _json_equal(
-                        parsed_json,
-                        check_spec["json_equals"],
-                        abs_tol=float(check_spec.get("abs_tol", 0.0)),
-                    )
-                    if diffs:
-                        artifact_failures.append(f"{norm_path}: {'; '.join(diffs[:4])}")
-            if "text_contains" in check_spec and check_spec["text_contains"]:
-                decoded = payload.decode("utf-8", errors="replace")
-                for needle in check_spec["text_contains"]:
-                    if str(needle) not in decoded:
-                        artifact_failures.append(f"{norm_path}: missing text {needle!r}")
-            if "text_excludes" in check_spec and check_spec["text_excludes"]:
-                decoded = payload.decode("utf-8", errors="replace")
-                for needle in check_spec["text_excludes"]:
-                    if str(needle) in decoded:
-                        artifact_failures.append(f"{norm_path}: contains forbidden text {needle!r}")
-            if "skill_md" in check_spec and isinstance(check_spec["skill_md"], Mapping):
-                ok, msg = _verify_skill_md(payload, check_spec["skill_md"])
-                if not ok:
-                    artifact_failures.append(f"{norm_path}: {msg}")
-
-        if artifact_failures:
-            feedback_parts.append("Artifact checks failed: " + "; ".join(artifact_failures) + ".")
-            return 0.0, False, " ".join(feedback_parts)
-        if answer_score <= 0.0:
-            return 0.0, False, " ".join(feedback_parts)
-        feedback_parts.append("All artifact checks passed.")
-        return answer_score, answer_passed, " ".join(feedback_parts)
+        return _verify_artifacts(gold, pred, verifier, judge_lm)
 
     if vtype == "rubric":
         if not actual_raw:

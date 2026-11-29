@@ -38,29 +38,12 @@ import { Button } from "@/components/ui/button";
 // the status color, the icon and the dismiss control; BannerTitle,
 // BannerDescription and BannerActions fill the text column.
 //
-// One status color per banner, and it lands in one place at a time:
-//   contrast="low":  a neutral overlay behind the text; only the icon is
-//                    colored.
-//   contrast="high": a light wash of the status color behind the text.
-// There is no solid fill: the status color never sits behind the text at
-// full strength. Text stays on the foreground ramp in both, so it reads the
-// same on every status.
-//
 // The parts sit on one grid, so their placement is pure CSS: actions trail
 // the title on a title-only banner, and drop under the text when there is a
 // description or the banner is narrower than 24rem.
 // ---------------------------------------------------------------------------
 
 type BannerStatus = "default" | "info" | "success" | "warning" | "error";
-type BannerContrast = "low" | "high";
-type BannerVariant = "inline" | "fixed";
-
-// The status color: the icon's fill, and the wash behind a high-contrast
-// banner. Default is the foreground, so a neutral banner reads as ink.
-// --info, --success and --warning ship with the component: Tailwind 500s in
-// light mode, where they carry the light mark cut into a filled glyph, and
-// 300s in dark mode, where the mark turns dark. Error reuses --destructive,
-// so it matches the app's other error states.
 // useLayoutEffect warns when rendered on the server; the effect only
 // measures, so the server can skip it.
 const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -72,15 +55,6 @@ const TONE: Record<BannerStatus, string> = {
   warning: "var(--warning)",
   error: "var(--destructive)",
 };
-
-// Both fills are translucent, so the banner takes on whatever surface it sits
-// on. Grey reads darker than a hue at the same mix, so the neutral wash steps
-// down to 8%.
-function fillFor(status: BannerStatus, contrast: BannerContrast) {
-  if (contrast === "low") return "var(--hover)";
-  const amount = status === "default" ? 8 : 12;
-  return `color-mix(in oklab, var(--banner-tone) ${amount}%, transparent)`;
-}
 
 // ── Status glyphs ────────────────────────────────────────
 // The 4 colored statuses get filled shapes with the mark cut out in the page
@@ -142,11 +116,7 @@ function StatusGlyph({ status, size }: { status: ColoredStatus; size: number }) 
 // closes to 60% of its height, the banner shrinks from 100% to 60% from its
 // top edge and fades out, so its visible height always equals the row's and
 // the closing row never cuts it. The rest of the close happens with the
-// banner already gone. A full-bleed bar can't shrink without pulling its ends
-// in from the window edges, so it rides its row instead: it slides down into
-// the opening row while fading in, and up out of the closing one while
-// fading out, both on the row's curve. Reduced motion keeps the fades and
-// snaps the row.
+// Reduced motion keeps the fades and snaps the row.
 //
 // At rest the row is exactly the content height, so rewrapping text never
 // waits on a measurement, and fr resolves from layout, so a scaled ancestor
@@ -216,13 +186,12 @@ function focusNeighbour(banner: HTMLElement) {
 }
 
 interface BannerMotionProps {
-  fixed: boolean;
   reduceMotion: boolean;
   config: BannerMotionConfig;
   children: ReactNode;
 }
 
-function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionProps) {
+function BannerMotion({ reduceMotion, config, children }: BannerMotionProps) {
   // A banner that is open on first render arrives already in place.
   const appear = useContext(PresenceContext)?.initial !== false;
   const [isPresent, safeToRemove] = usePresence();
@@ -235,29 +204,19 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
     safeToRemoveRef.current = safeToRemove;
     configRef.current = config;
   });
-  const scaled = !fixed && !reduceMotion;
-  // A fixed bar rides its row both ways: its bottom edge sits on the row's,
-  // so it slides down into an opening row and up out of a closing one.
-  const slides = fixed && !reduceMotion;
-
   // How open the row is (as a share of the banner's height), how shown and
   // how large the banner is. Every style below is one of these or derived
   // from one, so the row and the banner render from the same frame.
   const row = useMotionValue(appear ? 0 : 1);
   const shown = useMotionValue(appear ? 0 : 1);
-  const scale = useMotionValue(appear && scaled ? config.appear.fromScale : 1);
+  const scale = useMotionValue(appear && !reduceMotion ? config.appear.fromScale : 1);
   // The gap a flex-column parent puts next to the banner, measured when the
   // banner mounts (before it paints), and taken back as the row closes.
   const gap = useMotionValue(0);
-  // The row clips only while it has to. Appearing inline, the banner's
-  // slow-tier bounce takes it a touch past full size; the row lets that show
-  // rather than cutting its edges. Leaving, the banner never outgrows the
-  // row, so clipping costs nothing; a fixed bar slides out of it.
-  const overflow = useMotionValue(fixed ? "hidden" : "visible");
+  const overflow = useMotionValue("visible");
 
   const gridTemplateRows = useTransform(row, (v) => `${v}fr`);
   const marginBottom = useTransform([row, gap], ([r, g]: number[]) => (r - 1) * g);
-  const y = useTransform(row, (v) => (slides ? `${(v - 1) * 100}%` : "0%"));
   // A banner that is mostly faded takes no clicks: one appearing can't catch
   // clicks meant for what's under it, and one leaving can't be hit twice.
   const pointerEvents = useTransform(shown, (v) => (v > 0.5 ? "auto" : "none"));
@@ -285,20 +244,10 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
     const { appear: enter, dismiss: leave } = configRef.current;
 
     if (isPresent) {
-      // Appearing (or coming back mid-dismiss, from wherever it is): the row
-      // opens. Inline, the banner fades in and grows just behind it; a fixed
-      // bar slides down into the row and fades in with it.
-      overflow.set(fixed ? "hidden" : "visible");
+      overflow.set("visible");
       const open = animate(row, 1, reduceMotion ? { duration: 0 } : enter.row);
-      if (slides) {
-        const follow = row.on("change", (v) => shown.set(v));
-        return () => {
-          follow();
-          open.stop();
-        };
-      }
       const show = animate(shown, 1, reduceMotion ? spring.fast : enter.banner);
-      const grow = scaled ? animate(scale, 1, enter.banner) : undefined;
+      const grow = !reduceMotion ? animate(scale, 1, enter.banner) : undefined;
       return () => {
         open.stop();
         show.stop();
@@ -317,13 +266,9 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
       return () => hide.stop();
     }
 
-    // Dismissing: the row closes from the start, and the banner rides it.
-    // Inline, the banner is gone by the time the row is `shrinkTo` open,
-    // shrinking toward `shrinkTo` as it fades, so it is never taller than the
-    // row; a fixed bar fades over the whole close. Both start from wherever
-    // the banner is, so a dismiss mid-appear doesn't jump.
+    // Resume from the current values if dismissed mid-animation.
     overflow.set("hidden");
-    const end = fixed ? 0 : Math.min(leave.shrinkTo, 0.99);
+    const end = Math.min(leave.shrinkTo, 0.99);
     const rowFrom = row.get();
     const shownFrom = shown.get();
     const scaleFrom = scale.get();
@@ -331,7 +276,7 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
       const left =
         rowFrom > end ? (v - end) / (rowFrom - end) : rowFrom > 0 ? v / rowFrom : 0;
       shown.set(shownFrom * Math.min(1, Math.max(0, left)));
-      if (scaled) scale.set(Math.min(scaleFrom, Math.max(v, end)));
+      scale.set(Math.min(scaleFrom, Math.max(v, end)));
     });
     const close = animate(row, 0, leave.row);
     close.then(() => safeToRemoveRef.current?.());
@@ -339,7 +284,7 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
       unfollow();
       close.stop();
     };
-  }, [isPresent, reduceMotion, fixed, scaled, slides, row, shown, scale, overflow]);
+  }, [isPresent, reduceMotion, row, shown, scale, overflow]);
 
   return (
     <motion.div
@@ -353,10 +298,10 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
       // f² (0.5fr renders a quarter). The grid's height is the space the
       // banner takes, so clipping there keeps what is shown and what is
       // pushed down the same box.
-      className={cn("grid w-full", fixed && "sticky top-0 z-[var(--z-sticky,30)]")}
+      className="grid w-full"
     >
       <div className="min-h-0">
-        <motion.div style={{ opacity: shown, scale, y, pointerEvents, transformOrigin: "top" }}>
+        <motion.div style={{ opacity: shown, scale, pointerEvents, transformOrigin: "top" }}>
           {children}
         </motion.div>
       </div>
@@ -369,13 +314,6 @@ function BannerMotion({ fixed, reduceMotion, config, children }: BannerMotionPro
 interface BannerProps extends HTMLAttributes<HTMLDivElement> {
   /** Which status color the banner carries. @default "default" */
   status?: BannerStatus;
-  /** "low" — neutral fill, colored icon. "high" — a light wash of the status
-   *  color behind the text. @default "low" */
-  contrast?: BannerContrast;
-  /** "inline" — a rounded block in the flow of the page. "fixed" — a
-   *  full-bleed bar that sticks to the top of its scroll container and pushes
-   *  the content below it down. @default "inline" */
-  variant?: BannerVariant;
   /** Replaces the status icon. Rendered in the status color. */
   icon?: IconComponent;
   /** Shows a dismiss (✕) button. */
@@ -399,8 +337,6 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
   (
     {
       status = "default",
-      contrast = "low",
-      variant = "inline",
       icon: Icon,
       dismissible = false,
       onDismiss,
@@ -423,7 +359,6 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
     const XIcon = icons.x;
     const InfoIcon = icons.info;
     const reduceMotion = useReducedMotion() ?? false;
-    const fixed = variant === "fixed";
 
     const [openState, setOpenState] = useState(true);
     const open = openProp ?? openState;
@@ -453,8 +388,8 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
         role={role ?? (status === "error" || status === "warning" ? "alert" : "status")}
         data-slot="banner"
         data-status={status}
-        data-contrast={contrast}
-        data-variant={variant}
+        data-contrast="low"
+        data-variant="inline"
         data-described={described ? "" : undefined}
         className={cn(
           "group/banner @container/banner relative grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center text-foreground",
@@ -463,17 +398,13 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
           "data-described:items-start",
           // Even inset on all 4 sides: 16px, 12px compact.
           compact ? "p-3" : "p-4",
-          // A fixed bar runs edge to edge: square corners, no frame.
-          !fixed && shape.container,
+          shape.container,
           className
         )}
         style={
           {
             "--banner-tone": TONE[status],
-            "--banner-fill": fillFor(status, contrast),
-            // A fixed bar stays opaque over the page scrolling under it;
-            // inline, the fill blends with the surface below.
-            backgroundColor: fixed ? "var(--background)" : undefined,
+            "--banner-fill": "var(--hover)",
             backgroundImage: "linear-gradient(var(--banner-fill), var(--banner-fill))",
             ...style,
           } as CSSProperties
@@ -522,7 +453,6 @@ const Banner = forwardRef<HTMLDivElement, BannerProps>(
         {open && (
           <BannerMotion
             key="banner"
-            fixed={fixed}
             reduceMotion={reduceMotion}
             config={motionConfig}
           >
@@ -691,8 +621,6 @@ export type {
   BannerProps,
   BannerMotionConfig,
   BannerStatus,
-  BannerContrast,
-  BannerVariant,
   BannerActionProps,
   BannerActionVariant,
 };

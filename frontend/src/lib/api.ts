@@ -1,4 +1,4 @@
-import type { FleetMessage, WorkspaceFileEntry } from './messages'
+import type { FleetMessage, RecordedSpan, WorkspaceFileEntry } from './messages'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 type ReasoningOverride = { model: string; effort: ReasoningEffort }
@@ -155,7 +155,30 @@ export interface LLMProviderView {
   updated_at: string
 }
 
+export interface ProviderDialectView {
+  dialect: LLMProviderDialect
+  label: string
+  default_api_mode: LLMProviderApiMode
+  default_base_url: string | null
+  requires_api_key: boolean
+  requires_base_url: boolean
+  supports_api_mode: boolean
+}
+
+export function providerFormMode(
+  preset: Pick<ProviderDialectView, 'dialect' | 'default_api_mode'>,
+  saved: Pick<LLMProviderView, 'dialect' | 'api_mode'> | null,
+  selected?: LLMProviderApiMode,
+) {
+  const sameDialect = saved?.dialect === preset.dialect
+  return {
+    display: selected ?? (sameDialect ? saved.api_mode : preset.default_api_mode),
+    update: selected ?? (saved && !sameDialect ? preset.default_api_mode : undefined),
+  }
+}
+
 export interface LLMProviderListResponse {
+  dialects: ProviderDialectView[]
   providers: LLMProviderView[]
   encryption_configured: boolean
   allow_private_endpoints: boolean
@@ -461,6 +484,8 @@ export function createApi(token?: string) {
     readiness: (signal?: AbortSignal) => json<{ status: 'ok' }>('/readyz', { signal }, false),
     resolveTraceLink: (id: string, signal: AbortSignal) =>
       json<{ url: string | null }>(`/api/traces/${encodeURIComponent(id)}/link`, { signal }),
+    getRunTrace: (id: string, runId: string, signal: AbortSignal) =>
+      json<{ spans: RecordedSpan[] }>(`${sessionPath(id)}/runs/${encodeURIComponent(runId)}/trace`, { signal }),
     listSessions: (signal?: AbortSignal) => json<Session[]>(sessionsPath, { signal }),
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     getChatModel: (id: string, signal?: AbortSignal) =>

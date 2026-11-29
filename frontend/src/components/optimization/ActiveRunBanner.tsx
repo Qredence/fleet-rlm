@@ -272,7 +272,6 @@ export function ActiveRunBanner({
           >
             <Banner
               status={bannerStatus}
-              contrast="low"
               open
               dismissible={!isRunning}
               onDismiss={onDismiss}

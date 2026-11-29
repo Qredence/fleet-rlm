@@ -20,7 +20,13 @@ from .. import db as store
 from ..config import Settings
 from ..interpreter import DatasetVolumeError
 from ..storage import StorageError
-from .dependencies import Runtime, RuntimeDep, _clean_display_name, _skill_registry
+from .dependencies import (
+    Runtime,
+    RuntimeDep,
+    _clean_display_name,
+    _display_endpoint_url,
+    _skill_registry,
+)
 from .settings import _effective_settings, _merge_settings, _registered_model_reference
 from .workspace import _safe_component
 
@@ -323,7 +329,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
             if opt_db and opt_db.get_secret_value()
             else None
         ),
-        mlflow_tracking_uri=runtime.settings.mlflow_tracking_uri,
+        mlflow_tracking_uri=_display_endpoint_url(runtime.settings.mlflow_tracking_uri),
         mlflow_experiment=opt_runner.optimization_experiment(runtime.settings),
         daytona_configured=bool(runtime.settings.daytona_api_key.get_secret_value()),
         decision_model=effective.decision_model,
@@ -814,7 +820,7 @@ async def create_optimization_job(
                 "or supply a custom branch URL.",
             )
 
-    custom_db_url: str | None = None
+    database_url = runtime.settings.database_direct_url
     if branch_mode == "auto_neon":
         if not auto_neon_ready:
             raise HTTPException(
@@ -824,8 +830,8 @@ async def create_optimization_job(
     elif branch_mode == "configured_branch":
         if not configured_branch_ready:
             raise HTTPException(422, "FLEET_OPTIMIZATION_DATABASE_URL is not configured")
-        opt_val = runtime.settings.optimization_database_url.get_secret_value()  # type: ignore[union-attr]
-        if opt_datasets.same_db_endpoint(opt_val, runtime.settings):
+        database_url = runtime.settings.optimization_database_url.get_secret_value()  # type: ignore[union-attr]
+        if opt_datasets.same_db_endpoint(database_url, runtime.settings):
             raise HTTPException(
                 422,
                 "FLEET_OPTIMIZATION_DATABASE_URL points to the primary serving database; "
@@ -835,14 +841,14 @@ async def create_optimization_job(
         if not raw_custom_db:
             raise HTTPException(422, "Supply custom_database_url when branch_mode is custom_branch")
         try:
-            custom_db_url = await asyncio.to_thread(
+            database_url = await asyncio.to_thread(
                 llm_registry.validate_database_url,
                 raw_custom_db,
                 allow_private=runtime.settings.allow_private_llm_endpoints,
             )
         except llm_registry.EndpointValidationError as error:
             raise HTTPException(422, str(error)) from error
-        if opt_datasets.same_db_endpoint(custom_db_url, runtime.settings):
+        if opt_datasets.same_db_endpoint(database_url, runtime.settings):
             raise HTTPException(
                 422,
                 "Custom database URL matches the primary serving database; "
@@ -858,8 +864,10 @@ async def create_optimization_job(
                 422, "Direct DB mode is only allowed for read-only JSONL dataset evaluations"
             )
 
+    program_kind = payload.program_kind if payload.target == "rlm" else None
+    models = {role: credential.model for role, credential in role_credentials.items()}
     config_snapshot: dict[str, Any] = {
-        "program_kind": payload.program_kind if payload.target == "rlm" else None,
+        "program_kind": program_kind,
         "branch_mode": branch_mode,
         "train_ratio": payload.train_ratio,
         "val_ratio": payload.val_ratio,
@@ -872,21 +880,9 @@ async def create_optimization_job(
         "disable_cache": payload.disable_cache if payload.target == "rlm" else None,
         "local_interpreter": payload.local_interpreter if payload.target == "rlm" else None,
         "force": payload.force,
-        "llm_model": (
-            role_credentials["root_lm"].model
-            if "root_lm" in role_credentials
-            else effective.llm_model
-        ),
-        "sub_llm_model": (
-            role_credentials["sub_lm"].model
-            if "sub_lm" in role_credentials
-            else effective.sub_llm_model
-        ),
-        "decision_model": (
-            role_credentials["decision_lm"].model
-            if "decision_lm" in role_credentials
-            else effective.decision_model
-        ),
+        "llm_model": models.get("root_lm", effective.llm_model),
+        "sub_llm_model": models.get("sub_lm", effective.sub_llm_model),
+        "decision_model": models.get("decision_lm", effective.decision_model),
     }
     if role_credentials:
         config_snapshot["models"] = {
@@ -897,7 +893,7 @@ async def create_optimization_job(
         return await store.create_optimization_job(
             runtime.sessionmaker,
             target=payload.target,
-            program_kind=payload.program_kind if payload.target == "rlm" else None,
+            program_kind=program_kind,
             dataset_source=dataset_source,
             dataset_name=dataset_name,
             dataset_id=dataset_uuid,
@@ -950,10 +946,9 @@ async def create_optimization_job(
             spec=spec,
             branch_mode=branch_mode,
             effective=effective,
-            dataset_source=dataset_source,
             builtin_dataset_path=builtin_path,
             custom_dataset=custom_dataset,
-            custom_database_url=custom_db_url,
+            db_url=database_url,
         )
     )
     runtime.optimization_tasks[job.id] = task

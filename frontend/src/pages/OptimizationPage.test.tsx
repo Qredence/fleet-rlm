@@ -684,7 +684,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     const api = createApi('token')
     const html = renderToStaticMarkup(
       <TooltipProvider>
-        <ProvidersSection
+        <ProvidersSection dialects={[]}
           loadError={null}
           onRetry={() => {}}
           api={api}
@@ -708,7 +708,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
 
     const rows = renderToStaticMarkup(
       <TooltipProvider>
-        <ProvidersSection api={api} providers={MOCK_PROVIDERS} layout="rows"
+        <ProvidersSection dialects={[]} api={api} providers={MOCK_PROVIDERS} layout="rows"
           encryptionConfigured allowPrivateEndpoints={false} loading={false}
           loadError={null} onRetry={() => {}} onChanged={() => {}} onOpenModels={() => {}} />
       </TooltipProvider>,
@@ -725,7 +725,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
   it('shows provider fetch errors with a retry action instead of an empty registry', () => {
     const html = renderToStaticMarkup(
       <TooltipProvider>
-        <ProvidersSection api={createApi('token')} providers={null} loading={false}
+        <ProvidersSection dialects={[]} api={createApi('token')} providers={null} loading={false}
           encryptionConfigured allowPrivateEndpoints={false} onChanged={() => {}}
           loadError="Service unavailable" onRetry={() => {}} />
       </TooltipProvider>,
@@ -834,14 +834,11 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     }
   })
 
-  it('gives compact slider inputs the explicit accessible name', () => {
-    const html = renderToStaticMarkup(<>
-      <Slider size="compact" aria-label="Volume" value={2} onChange={() => {}} />
-      <Slider size="compact" aria-label="Window" value={[2, 5]} onChange={() => {}} />
-    </>)
-    for (const label of ['Volume', 'Window minimum', 'Window maximum']) {
-      expect(html).toMatch(new RegExp(`<input[^>]*aria-label="${label}"`))
-    }
+  it.each(['pips', 'scrubber'] as const)('labels the %s settings slider', variant => {
+    const html = renderToStaticMarkup(
+      <Slider variant={variant} aria-label="Depth" value={2} min={0} max={8} onChange={() => {}} />,
+    )
+    expect(html).toMatch(/<input[^>]*aria-label="Depth"/)
   })
 
   it.each([
@@ -866,6 +863,21 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
       expect(html).toContain(zero)
       expect(html).toContain(target === 'rlm' ? '1.00%' : '100.0%')
     }
+  })
+
+  it('uses the saved legacy verdict when holdout scores are missing in both views', () => {
+    const job = { ...MOCK_REANCHOR_JOB, saved: true, report_json: {},
+      baseline_score: null, optimized_score: null }
+    const inspector = renderToStaticMarkup(
+      <TooltipProvider><RunInspectorPanel job={job} loading={false} activePromotionJobId={null}
+        onPromote={async () => {}} onRerun={() => {}} onOpenFullDiff={() => {}} /></TooltipProvider>,
+    )
+    const diff = renderToStaticMarkup(
+      <TooltipProvider><RunFullDiffContent job={job} initialTab={0} /></TooltipProvider>,
+    )
+    expect(inspector).toContain('Passed all promotion gates')
+    expect(diff).toContain('Passed all promotion quality gates')
+    expect(diff).toContain('Awaiting holdout evaluation results')
   })
 
   it('renders RunInspectorPanel executive summary, gate checklist, Flex disabled reason, and RunFullDiffContent tabs for ReAnchor & GEPA', () => {

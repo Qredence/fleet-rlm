@@ -34,12 +34,59 @@ export interface TurnDetails {
   trace_url: string | null
 }
 
+export interface RunActivity {
+  id: string
+  parent_id: string | null
+  kind: 'sandbox' | 'worker' | 'skill_route' | 'skill_context' | 'skill_tool' | 'memory'
+    | 'predict' | 'model' | 'output_parse' | 'publish' | 'omitted'
+  status: 'running' | 'completed' | 'failed' | 'interrupted' | 'skipped' | 'recovered'
+  elapsed_ms: number | null
+  reused?: boolean
+  pinned?: boolean
+  skills?: string[]
+  tool?: string
+  memories?: number
+  procedures?: number
+  artifacts?: number
+  omitted?: number
+  role?: 'decision' | 'primary' | 'submodel'
+  model?: string
+  input_tokens?: number
+  output_tokens?: number
+  cached?: boolean
+  error?: 'structured_output' | 'xml_output' | 'operation_failed' | 'timeout'
+  evidence?: ExecutionEvidence
+}
+
+export interface ExecutionEvidence {
+  signature?: unknown
+  inputs?: unknown
+  outputs?: unknown
+  workspace?: unknown
+  python?: { code?: string; action?: number; status?: string; result?: unknown; error?: string; submission?: boolean }
+  note?: { source: string; text: string }
+  events?: string[]
+  artifacts?: string[]
+  excerpt?: string
+  truncated?: boolean
+}
+
+export interface RecordedSpan {
+  id: string
+  parent_id: string | null
+  name: string
+  status: string
+  elapsed_ms: number | null
+  evidence: ExecutionEvidence
+}
+
 type FleetData = {
   skills: { skills: { name: string; score: number }[] }
   'file-tree': { files: WorkspaceFileEntry[] }
   'web-call': WebCall
   'turn-details': TurnDetails
   'python-submission': { tool_call_id: string }
+  'run-activity': RunActivity
 }
 
 type FleetTools = {

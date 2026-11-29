@@ -1,6 +1,6 @@
 import { Activity, Brain, FolderDown } from 'lucide-react'
 import { useState } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -8,21 +8,24 @@ import {
 } from '@/components/ui/trace'
 import { followMarkdownFragment } from '@/lib/markdown-fragments'
 import type { Memory } from '@/lib/api'
-import type { FleetPart } from '@/lib/messages'
+import type { FleetPart, RecordedSpan, RunActivity } from '@/lib/messages'
+import { runActivityTitle } from '@/lib/run-activity'
 import { FileTree } from './FileTree'
+import { RecordedTrace } from './ExecutionEvidence'
 import { PythonToolTrace } from './PythonToolTrace'
 import { SubagentTrace } from './SubagentTrace'
-import { TurnDetailsActivity, WebResearchActivity, type TraceLinkResolver } from './TurnActivity'
+import { RunActivityRow, TurnDetailsActivity, WebResearchActivity, type TraceLinkResolver } from './TurnActivity'
 
 type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' | 'tool-python_exec' }>
 
-export function MessageParts({ parts, live = false, preview, download, refine, resolveTraceLink }: {
+export function MessageParts({ parts, live = false, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
   parts: FleetPart[]
   live?: boolean
   preview: (path: string) => void
   download: (path: string) => void
   refine?: () => Promise<Memory | null>
   resolveTraceLink?: TraceLinkResolver
+  loadRecordedTrace?: (signal: AbortSignal) => Promise<{ spans: RecordedSpan[] }>
 }) {
   const [activityOpen, setActivityOpen] = useState<boolean>()
   const submissionMarkers = new Set(parts.flatMap((part) =>
@@ -34,6 +37,21 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
       ? [[part.toolCallId, part.output] as const] : [],
   ))
   const latestTree = parts.findLast((part) => part.type === 'data-file-tree')
+  const publishedArtifacts = latestTree?.data.files.filter(file => file.kind === 'artifact') ?? []
+  const markdownComponents: Components = {
+    a: ({ node: _node, href, children, ...attributes }) => {
+      const path = href?.replace(/^\/workspace\//, '')
+      if (!path?.startsWith('artifacts/')) return <a {...attributes} href={href}>{children}</a>
+      const artifact = publishedArtifacts.find(file => (
+        file.path === path || file.path.split('/').map(encodeURIComponent).join('/') === path
+      ))
+      if (!artifact) return <span>{children}</span>
+      return (
+        <button type="button" className="inline cursor-pointer text-left text-primary underline underline-offset-4"
+          onClick={() => preview(artifact.path)}>{children}</button>
+      )
+    },
+  }
   const submittedPaths = new Set<string>()
   let hasArtifactList = false
   for (const output of submissions.values()) {
@@ -47,15 +65,35 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
   const isAction = (part: FleetPart): part is ActionPart => part.type === 'data-web-call' || part.type === 'tool-subagent'
     || (part.type === 'tool-python_exec' && !submissions.has(part.toolCallId))
   const actions = parts.filter(isAction)
+  const runtime = new Map(parts.flatMap(part => part.type === 'data-run-activity' ? [[part.data.id, part] as const] : []))
+  const recordedTrace = !live && details?.data.trace_url ? loadRecordedTrace : undefined
+  const childrenByParent = new Map<string, RunActivity[]>()
+  for (const { data } of runtime.values()) {
+    if (data.parent_id && runtime.has(data.parent_id)) {
+      const children = childrenByParent.get(data.parent_id) ?? []
+      children.push(data)
+      childrenByParent.set(data.parent_id, children)
+    }
+  }
+  function adjacent(index: number, direction: -1 | 1) {
+    let next = index + direction
+    while (parts[next]?.type === 'data-run-activity') next += direction
+    return next
+  }
   const activity = parts.map((part, index) => ({ part, index })).filter(({ part, index }) => {
+    if (part.type === 'data-run-activity') {
+      return runtime.get(part.data.id) === part && (!part.data.parent_id || !runtime.has(part.data.parent_id))
+    }
     if (part.type !== 'reasoning') return isAction(part)
-    const next = parts[index + 1]
+    const next = parts[adjacent(index, 1)]
     return next?.type !== 'tool-python_exec' || submissions.has(next.toolCallId)
   })
+  const recordedSubmissions = [...runtime.values()].filter(({ data }) => data.evidence?.python?.submission).length
   const counts = [
-    [actions.filter((part) => part.type === 'tool-python_exec').length, 'Python action'],
+    [actions.filter((part) => part.type === 'tool-python_exec').length + Math.min(recordedSubmissions, submissions.size), 'Python action'],
     [actions.filter((part) => part.type === 'data-web-call').length, 'web request'],
     [actions.filter((part) => part.type === 'tool-subagent').length, 'delegated action'],
+    [[...runtime.values()].filter(({ data }) => data.kind === 'model').length, 'model call'],
   ] as const
   const answered = parts.some((part) => part.type === 'text' && part.text.trim())
     && (!details || !['failed', 'timeout', 'cancelled'].includes(details.data.completion))
@@ -68,15 +106,20 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
         : later.state === 'output-available' && later.preliminary !== true
     })
   }).length : 0
-  const summary = [...counts, [recovered, 'recovered error'] as const]
+  const runtimeRecoveries = [...runtime.values()].filter(({ data }) => data.status === 'recovered').length
+  const summary = [...counts, [recovered + runtimeRecoveries, 'recovered error'] as const]
     .flatMap(([count, label]) => count ? [`${count} ${label}${count === 1 ? '' : 's'}`] : [])
-  const current = actions.findLast((part) => part.type === 'data-web-call'
-    ? part.data.outcome === 'running'
-    : part.state === 'input-streaming' || part.state === 'input-available'
-      || (part.state === 'output-available' && part.preliminary === true))
+  const current = parts.findLast((part) => {
+    if (part.type === 'data-run-activity') return runtime.get(part.data.id) === part && part.data.status === 'running'
+    if (!isAction(part)) return false
+    return part.type === 'data-web-call' ? part.data.outcome === 'running'
+      : part.state === 'input-streaming' || part.state === 'input-available'
+        || (part.state === 'output-available' && part.preliminary === true)
+  })
   const liveLabel = current?.type === 'tool-python_exec' ? 'Running Python'
     : current?.type === 'data-web-call' ? 'Researching the web'
-      : current?.type === 'tool-subagent' ? 'Delegating' : 'Working'
+      : current?.type === 'tool-subagent' ? 'Delegating'
+        : current?.type === 'data-run-activity' ? runActivityTitle(current.data) : 'Working'
 
   function renderPart(part: FleetPart, index: number) {
     switch (part.type) {
@@ -92,6 +135,8 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
         )
       case 'data-web-call':
         return <WebResearchActivity key={part.id} calls={[part.data]} live={live} />
+      case 'data-run-activity':
+        return <RunActivityRow key={part.id ?? part.data.id} row={part.data} childrenByParent={childrenByParent} preview={preview} />
       case 'reasoning': {
         const streaming = live && part.state === 'streaming'
         return (
@@ -109,9 +154,10 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
         )
       }
       case 'tool-python_exec': {
-        const previous = parts[index - 1]
+        const previousIndex = adjacent(index, -1)
+        const previous = parts[previousIndex]
         return <PythonToolTrace key={part.toolCallId} part={part} live={live}>
-          {previous?.type === 'reasoning' && renderPart(previous, index - 1)}
+          {previous?.type === 'reasoning' && renderPart(previous, previousIndex)}
         </PythonToolTrace>
       }
       case 'tool-subagent':
@@ -124,8 +170,8 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
         )
       case 'data-file-tree': {
         if (part !== latestTree || (live && !hasArtifactList)) return null
-        const artifacts = part.data.files.filter((file) => file.kind === 'artifact'
-          && (!hasArtifactList || submittedPaths.has(file.path.replace(/^\/workspace\//, ''))))
+        const artifacts = publishedArtifacts.filter((file) =>
+          !hasArtifactList || submittedPaths.has(file.path.replace(/^\/workspace\//, '')))
         return artifacts.length > 0 && (
           <TraceCollapsible key={part.id ?? index} defaultOpen>
             <TraceCollapsibleTrigger>
@@ -136,7 +182,11 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
         )
       }
       case 'text':
-        return <div className="markdown min-w-0" key={index} onClick={followMarkdownFragment}><Markdown remarkPlugins={[remarkGfm]}>{part.text}</Markdown></div>
+        return (
+          <div className="markdown min-w-0" key={index} onClick={followMarkdownFragment}>
+            <Markdown components={markdownComponents} remarkPlugins={[remarkGfm]}>{part.text}</Markdown>
+          </div>
+        )
       default:
         return null
     }
@@ -145,7 +195,7 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {parts.map((part, index) => part.type === 'data-skills' && renderPart(part, index))}
-      {activity.length > 0 && (
+      {(activity.length > 0 || recordedTrace) && (
         <Trace>
           <TraceCollapsible open={activityOpen ?? live} onOpenChange={setActivityOpen}>
             <TraceCollapsibleTrigger>
@@ -157,7 +207,10 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
               </TraceLine>
             </TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
-              <Trace>{activity.map(({ part, index }) => renderPart(part, index))}</Trace>
+              <Trace>
+                {activity.map(({ part, index }) => renderPart(part, index))}
+                {recordedTrace && <RecordedTrace load={recordedTrace} />}
+              </Trace>
             </TraceCollapsibleContent>
           </TraceCollapsible>
         </Trace>

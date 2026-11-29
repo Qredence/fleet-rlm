@@ -61,6 +61,13 @@ export function hasDraftChanges(effective: WorkspaceSettingsFields, draft: Setti
   return (Object.keys(baseline) as (keyof SettingsDraft)[]).some((key) => baseline[key] !== draft[key])
 }
 
+export function parseNumericSetting(value: string, { min, max }: NumericFieldSpec): number | undefined {
+  const parsed = value.trim() ? Number(value) : Number.NaN
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) return undefined
+  // Normalize negative zero before comparing and persisting.
+  return parsed + 0
+}
+
 export function buildSettingsPatch(
   effective: WorkspaceSettingsFields,
   draft: SettingsDraft,
@@ -73,17 +80,16 @@ export function buildSettingsPatch(
     if (value !== effective[key]) patch[key] = value
   }
 
-  for (const { key, label, min, max } of NUMERIC_FIELDS) {
-    const raw = draft[key].trim()
-    const parsed = raw ? Number(raw) : Number.NaN
-    if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+  for (const field of NUMERIC_FIELDS) {
+    const { key, label, min, max } = field
+    const parsed = parseNumericSetting(draft[key], field)
+    if (parsed === undefined) {
       return {
         patch: {},
         validationError: `${label} must be an integer between ${min} and ${max}.`,
       }
     }
-    const normalized = parsed === 0 ? 0 : parsed
-    if (normalized !== effective[key]) patch[key] = normalized
+    if (parsed !== effective[key]) patch[key] = parsed
   }
 
   return { patch }
