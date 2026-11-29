@@ -578,6 +578,8 @@ async def run_workspace_task(
     telemetry: TurnTelemetry | None = None,
     activity: RunActivity | None = None,
     tool_skills: Mapping[str, str] | None = None,
+    validate_action: Callable[[str], None] = lambda _code: None,
+    adapter: dspy.Adapter | None = None,
 ) -> dspy.Prediction:
     """Execute a turn and its children, reporting domain events and lifecycle changes."""
     telemetry = telemetry if telemetry is not None else TurnTelemetry()
@@ -603,12 +605,7 @@ async def run_workspace_task(
     )
     root_lm = budgeted_model(resolved_root_lm, budget, "action")
     remaining_calls = settings.rlm_max_llm_calls
-    validate_action = getattr(interpreter_factory, "validate_action", lambda _code: None)
-    adapter = (
-        dspy.XMLAdapter(use_native_function_calling=True)
-        if getattr(interpreter_factory, "dispatch_profile", False)
-        else dspy.settings.adapter
-    )
+    adapter = adapter if adapter is not None else dspy.settings.adapter
 
     def reserve(count: int) -> None:
         nonlocal remaining_calls
