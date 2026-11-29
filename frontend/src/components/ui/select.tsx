@@ -27,7 +27,7 @@ import {
   type FluidHoverActiveStore,
 } from "@/hooks/use-fluid-hover";
 import { useShape, usePopupShape } from "@/lib/shape-context";
-import { SizeProvider, useSize, typeClass, type SizeVariant } from "@/lib/size-context";
+import { SizeProvider, useSize, type SizeVariant } from "@/lib/size-context";
 import { Elevated } from "@/lib/elevated";
 import {
   PopupShield,
