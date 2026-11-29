@@ -15,6 +15,7 @@ import yaml
 from dspy.experimental import Choice, Noul
 
 from .config import Settings
+from .llm_registry import resolve_decision_lm
 
 _MAX_CANDIDATES = 40
 MAX_SKILL_BYTES = 64 * 1024
@@ -341,18 +342,6 @@ def build_skill_selector(
 _selector = build_skill_selector
 
 
-def _resolve_decision_lm(
-    settings: Settings,
-    decision_lm: dspy.BaseLM | None = None,
-) -> dspy.BaseLM:
-    if decision_lm is not None:
-        return decision_lm
-    current = getattr(dspy.settings, "lm", None)
-    if current is not None and getattr(current, "model", None) == settings.decision_model:
-        return current
-    return dspy.LM(settings.decision_model)
-
-
 def _analysis_and_chart(task: str) -> bool:
     return bool(
         re.search(r"\b(?:charts?|plots?|graphs?|visuali[sz]ations?)\b", task, re.I)
@@ -455,7 +444,7 @@ def select_skills(
     if not candidates:
         return _selection((), {}, required=web)
     predictor = build_skill_selector(candidates, settings.skill_selector_path)
-    lm = _resolve_decision_lm(settings, decision_lm)
+    lm = resolve_decision_lm(settings, decision_lm)
     with dspy.context(lm=lm):
         decision = predictor(task=selector_task, lm=lm)
     if len(candidates) == 1:
