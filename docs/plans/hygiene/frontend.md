@@ -10,3 +10,11 @@ Settings owns drafts and persists them through the API client. Chat uses the ses
 | Provider form and report views | Dialect metadata and shared report interpretation already have owners. File length alone supplies no deletion estimate. | Keep create/edit wire payload and legacy report tests. |
 
 The private frontend builds an app through Vite. Search static and lazy imports, wrappers, JSX spreads and context defaults before removing exports. CSS and Vite configuration also consume packages. Check each removed import across the full project before changing the lockfile.
+
+## Disposition at 9db4f066c
+
+The lazy Settings dialog loads SettingsDialogBody, the sole application slider consumer. The [optimization page test](../../../frontend/src/pages/OptimizationPage.test.tsx) now renders the scalar pips and scrubber. The application has no registry or package entry point exporting the removed controls. The slider fell from 1,945 to 647 lines.
+
+Settings uses select trigger and item icons for section and theme selection. The group wraps model options, and provider forms depend on the selection primitives. The two removed leaf components had no application, test or re-export consumer. The [active run banner](../../../frontend/src/components/optimization/ActiveRunBanner.tsx) uses the inline neutral fill, status tone, controlled open state and conditional dismissal, including the running state where dismissal is false. Removed fixed positioning, its slide animation and the high-contrast fill. Kept all three action styles and reduced-motion handling.
+
+A local Chromium session mounted the real Settings dialog and active-run banner with a synthetic API. Both sliders accepted Home, End, ArrowRight and pointer input. Exact entry updated the slider and the save payload. Theme selection and Escape restored trigger focus. The banner opened logs, invoked inspection, opened and dismissed cancellation confirmation, and dismissed a completed job.

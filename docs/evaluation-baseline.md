@@ -314,3 +314,9 @@ env -u DAYTONA_API_URL -u DAYTONA_V2_API_URL \
 Pytest reported 333 passed, 15 skipped and one upstream MLflow SQLAlchemy deprecation warning. All seven import contracts passed. Vitest reported 61 passed. Type checks and the production build passed. Oxlint reported 36 functions above complexity 20 in the application and Vite sources. The wheel built from this checkout passed the [isolated installation smoke](../.circleci/smoke-wheel.sh), including packaged skills, datasets and PNG scoring.
 
 **Pending live acceptance.** On the eventual staged build, exercise two workers contending for a session, retry after interrupted artifact publication, and replay the committed result after VM replacement. Exercise optimizer ownership loss against the staging database. Run the real-model dispatch workflow and verify the two downloaded artifacts and model-call budget. Record the deployed revision, case IDs, repeats and outcomes alongside the [recovery procedure](daytona-v2-migration.md).
+
+## 2026-11-29 backend and frontend subtraction
+
+Compared 279c81d9d with 9db4f066c using tracked physical lines. Frontend production fell by 1,410 lines and backend production by 31. Across every changed production file, including replacement helpers, Oxlint excess above 20 fell from 181 to 135. Slider maximum fell from 62 to 55 and banner maximum from 27 to 23. The highest frontend score stayed at 78 in Settings. Ruff excess above 10 fell from 247 to 244 and the highest backend score stayed at 38 in the supervisor. Compute excess by summing each diagnostic's reported score minus its threshold, using the tool invocations in frontend/check-lint.mjs and scripts/check_hygiene.py on both trees.
+
+Offline backend tests passed (334 passed, 15 skipped), and frontend tests passed (62 passed). Local Chromium exercised slider input and save, select focus and banner actions with synthetic data. Staged contention, recovery and real-model acceptance remain pending.
