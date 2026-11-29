@@ -90,7 +90,10 @@ layers = [
     "fleet_rlm.http | fleet_rlm.optimize",
     "fleet_rlm.ui_stream | (fleet_rlm.opt_runner)",
     "fleet_rlm.agent | fleet_rlm.skills | fleet_rlm.interpreter | fleet_rlm.db | fleet_rlm.storage",
-    "fleet_rlm.llm_registry | fleet_rlm.opt_datasets",
+    "fleet_rlm.activity | fleet_rlm.dispatch | fleet_rlm.model_budget",
+    "fleet_rlm.activity_evidence | fleet_rlm.dispatch_solver",
+    "fleet_rlm.tracing",
+    "fleet_rlm.llm_registry | fleet_rlm.opt_datasets | fleet_rlm.model_usage",
     "fleet_rlm.config",
 ]
 
