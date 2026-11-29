@@ -1685,7 +1685,7 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
         effective=opt_app.settings,
         builtin_dataset_path=opt_app.settings.eval_datasets_dir / "memory.jsonl",
         custom_dataset=None,
-        custom_database_url=None,
+        db_url=opt_app.settings.database_direct_url,
     )
     branch_spy.assert_not_awaited()
     exec_spy.assert_not_awaited()
@@ -1767,7 +1767,7 @@ async def test_optimization_ownership_checks_around_artifact_publication(
             effective=opt_app.settings,
             builtin_dataset_path=opt_app.settings.eval_datasets_dir / "memory.jsonl",
             custom_dataset=None,
-            custom_database_url=None,
+            db_url=opt_app.settings.database_direct_url,
         )
     else:
         launched = await opt_app.client.post(

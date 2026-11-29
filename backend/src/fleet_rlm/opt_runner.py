@@ -1345,7 +1345,7 @@ async def supervise_optimization_job(
     effective: Settings,
     builtin_dataset_path: Path | None,
     custom_dataset: store.OptimizationDataset | None,
-    custom_database_url: str | None,
+    db_url: str,
 ) -> None:
     """Supervise an isolated optimization subprocess with hardened env, files, and cleanup."""
     cancel_event = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
@@ -1353,7 +1353,7 @@ async def supervise_optimization_job(
     log_tail = ""
     extra_secrets = collect_extra_secrets(
         runtime.settings,
-        db_urls=(custom_database_url,),
+        db_urls=(db_url,),
         role_credentials=spec.role_credentials,
     )
     progress_state: dict[str, Any] = {
@@ -1406,18 +1406,9 @@ async def supervise_optimization_job(
             )
             extra_secrets = collect_extra_secrets(
                 runtime.settings,
-                db_urls=(custom_database_url, db_url),
+                db_urls=(db_url,),
                 role_credentials=spec.role_credentials,
             )
-        elif branch_mode == "configured_branch":
-            opt_db = runtime.settings.optimization_database_url
-            assert opt_db is not None
-            db_url = opt_db.get_secret_value()
-        elif branch_mode == "custom_branch":
-            assert custom_database_url is not None
-            db_url = custom_database_url
-        else:
-            db_url = runtime.settings.database_direct_url
 
         if await stop_before_work({"stage": "starting", "label": "Launching isolated optimizer"}):
             return
