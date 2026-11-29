@@ -1,0 +1,14 @@
+frontend/src/lib/run-activity.ts
+  h_f276322eb5eb9f 31-41,48,52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7b87e7930aa1e60f082af5c3ac85eb29e3720a59",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
