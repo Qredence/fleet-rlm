@@ -1,0 +1,23 @@
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_ca6312a8b99d78::t_3961508c13a8f7 525
+frontend/src/lib/api.ts
+  s_ca6312a8b99d78::t_d42a2ca652ac0d 158-167,169
+frontend/src/pages/OptimizationPage.test.tsx
+  s_ca6312a8b99d78::t_e0160a813906d1 687,711,728
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bf0e6cb78f4879ea2293272c55dd033f29331bec",
+  "prompts": {},
+  "sessions": {
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
