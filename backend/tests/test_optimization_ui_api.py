@@ -1290,6 +1290,66 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "dataset_id", "mode", "missing_builtin", "status", "source"),
+    [
+        ("rlm", None, None, False, 201, "builtin"),
+        ("rlm", None, None, True, 201, "db"),
+        ("rlm", "builtin:rlm", None, True, 404, None),
+        ("skills", None, None, True, 422, None),
+        ("rlm", "db", "direct_readonly", False, 422, None),
+        ("skills", "", None, False, 404, None),
+    ],
+)
+async def test_job_admission_selects_dataset_before_scheduling(
+    opt_app, monkeypatch, target, dataset_id, mode, missing_builtin, status, source
+) -> None:
+    runtime = api.app.state.runtime
+    builtin = opt_runner.builtin_dataset_path(runtime.settings, f"builtin:{target}")
+    assert builtin is not None
+    _, path = builtin
+    if missing_builtin:
+        path.unlink()
+    supervise = AsyncMock()
+    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+
+    result = await opt_app.client.post(
+        "/api/optimizations/jobs",
+        headers=_AUTH,
+        json={
+            "target": target,
+            "dataset_id": dataset_id,
+            "branch_mode": mode,
+            "allow_direct_opt_in": True,
+            "program_kind": "flex",
+            "max_metric_calls": 13,
+        },
+    )
+    assert result.status_code == status, result.text
+    if status != 201:
+        assert not opt_app.store.jobs
+        assert not runtime.optimization_tasks
+        assert not runtime.optimization_cancel_events
+        supervise.assert_not_called()
+        return
+
+    body = result.json()
+    job_id = UUID(body["id"])
+    await runtime.optimization_tasks[job_id]
+    assert body["dataset_source"] == source
+    assert body["program_kind"] == "flex"
+    assert body["config_json"]["max_metric_calls"] == 13
+    assert body["config_json"]["branch_mode"] == "configured_branch"
+    assert job_id in runtime.optimization_cancel_events
+    assert supervise.call_args.args == (runtime, job_id)
+    launch = supervise.call_args.kwargs
+    assert launch["builtin_dataset_path"] == (path if source == "builtin" else None)
+    assert launch["spec"].max_metric_calls == body["config_json"]["max_metric_calls"]
+    assert launch["spec"].program_kind == body["program_kind"]
+    assert launch["branch_mode"] == body["config_json"]["branch_mode"]
+
+
+@pytest.mark.asyncio
 async def test_launch_security_guards_local_interpreter_primary_db_port_and_ssrf(opt_app) -> None:
     client = opt_app.client
 
