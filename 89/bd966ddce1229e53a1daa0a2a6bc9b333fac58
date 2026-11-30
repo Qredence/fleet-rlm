@@ -1,0 +1,82 @@
+frontend/src/components/agent/MessageParts.test.tsx
+  s_c7decf9e9fa22a::t_3d80e02da1b391 22,25,27-29
+backend/src/fleet_rlm/db.py
+  s_aa90b289290e00::t_ed1c6af27a212b 1180-1182
+frontend/src/components/agent/MessageParts.tsx
+  s_c7decf9e9fa22a::t_3d80e02da1b391 21-23,96-97
+frontend/src/lib/messages.ts
+  s_c7decf9e9fa22a::t_3d80e02da1b391 25
+backend/src/fleet_rlm/agent.py
+  s_e3756717526e1e::t_e5fe442281fcb6 4,404,464,468-472,495-498,502,789-790
+  s_5e92b6ab4ccdaf::t_0b4daa5d3181ec 503
+backend/tests/test_phase3_api.py
+  s_85675242dc9b94::t_cbf6116fdffb46 3726,3739,3741
+backend/tests/test_phase1_locking.py
+  s_56d348c8f6c516::t_2bd24c955afc8c 712,714-715,813
+backend/src/fleet_rlm/http/workspace.py
+  s_fe64d53c6b65f5::t_e76ba0cfda4a51 764-767
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "89bd966ddce1229e53a1daa0a2a6bc9b333fac58",
+  "prompts": {},
+  "sessions": {
+    "s_56d348c8f6c516": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csqoWfOdfXXuTvweaY",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_5e92b6ab4ccdaf": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csFSUsAinTuP7wbK77",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_85675242dc9b94": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356ctiqQksyY02Yr67Kyu",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_aa90b289290e00": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csL8zBiufP1JdJ3y6l",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c7decf9e9fa22a": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356ct736dI5QcsR5DdGU8",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_e3756717526e1e": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356crz5j9C8ujoJU2gxb0",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_fe64d53c6b65f5": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csXeLG989sBQyoULtE",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
