@@ -470,6 +470,11 @@ def web_page_id(url: str) -> str:
     return hashlib.sha256(url.encode()).hexdigest()[:8]
 
 
+def _tag_opened_page(tool: str, target: object, value: Any) -> None:
+    if tool == "web_open" and isinstance(value, dict) and isinstance(target, str):
+        value["page_id"] = web_page_id(target)
+
+
 class _WebProgress:
     """Keep a compact snapshot for action prompts, independent of DSPy's history window."""
 
@@ -786,8 +791,7 @@ async def run_workspace_task(
                     await emit(current_run_id, _web_outcome(call, started, None))
                     raise
                 completed = _web_outcome(call, started, value)
-                if tool_name == "web_open" and isinstance(value, dict) and isinstance(target, str):
-                    value["page_id"] = web_page_id(target)
+                _tag_opened_page(tool_name, target, value)
                 web_progress.record(target, completed)
                 await emit(current_run_id, completed)
                 return value
