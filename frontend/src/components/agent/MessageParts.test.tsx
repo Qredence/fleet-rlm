@@ -77,13 +77,37 @@ it('previews published artifacts from Markdown and preserves ordinary links', ()
       '[Missing](artifacts/missing.csv)',
       '[External](https://example.org/docs)',
       '[Section](#details)',
+      '[Download](/api/files)',
+      '[Contact](mailto:help@example.org)',
     ].join(' ') },
   ])
   expect(html).toMatch(/<button[^>]*>Dispatch CSV<\/button>/)
   expect(html).toMatch(/<button[^>]*>Findings<\/button>/)
   expect(html).toContain('<span>Missing</span>')
-  expect(html).toContain('<a href="https://example.org/docs">External</a>')
+  expect(html).toContain('<a href="https://example.org/docs" target="_blank" rel="noopener noreferrer">External<span class="sr-only"> (opens in a new tab)</span></a>')
   expect(html).toContain('<a href="#details">Section</a>')
+  expect(html).toContain('<a href="/api/files">Download</a>')
+  expect(html).toContain('<a href="mailto:help@example.org">Contact</a>')
+})
+
+it.each(['text', 'reasoning'] as const)('renders %s without loading Markdown images', (type) => {
+  const html = render([{
+    type, state: 'streaming', text: [
+      '![Chart description](https://images.example/chart.png)',
+      '![Second chart][chart]',
+      '![](/api/picture.png)',
+      '<img src="https://images.example/raw.png">',
+      '[Source](//sources.example/docs)',
+      '[Footnote](#note)',
+      '',
+      '[chart]: https://images.example/second.png',
+    ].join('\n'),
+  }], true)
+  expect(html).toContain('Chart description')
+  expect(html).toContain('Second chart')
+  expect(html).not.toMatch(/<img|rel="preload"|images\.example|picture\.png/)
+  expect(html).toContain('<a href="//sources.example/docs" target="_blank" rel="noopener noreferrer">Source<span class="sr-only"> (opens in a new tab)</span></a>')
+  expect(html).toContain('<a href="#note">Footnote</a>')
 })
 
 it('opens live activity and replaces a running row when replaying the final outcome', () => {

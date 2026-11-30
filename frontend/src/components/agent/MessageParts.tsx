@@ -1,6 +1,6 @@
 import { Activity, Brain, FolderDown } from 'lucide-react'
-import { useState } from 'react'
-import Markdown, { type Components } from 'react-markdown'
+import { useState, type ComponentProps } from 'react'
+import Markdown, { type Components, type ExtraProps, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -15,6 +15,27 @@ import { RecordedTrace } from './ExecutionEvidence'
 import { PythonToolTrace } from './PythonToolTrace'
 import { SubagentTrace } from './SubagentTrace'
 import { RunActivityRow, TurnDetailsActivity, WebResearchActivity, type TraceLinkResolver } from './TurnActivity'
+
+function ChatMarkdownLink({ node: _node, href, children, ...props }: ComponentProps<'a'> & ExtraProps) {
+  const opensNewTab = /^(?:https?:|\/\/)/i.test(href ?? '')
+  return (
+    <a {...props} href={href} target={opensNewTab ? '_blank' : undefined}
+      rel={opensNewTab ? 'noopener noreferrer' : undefined}>
+      {children}
+      {opensNewTab && <span className="sr-only"> (opens in a new tab)</span>}
+    </a>
+  )
+}
+
+const chatMarkdown = {
+  skipHtml: true,
+  remarkPlugins: [remarkGfm],
+  components: {
+    a: ChatMarkdownLink,
+    // Keep descriptions readable without loading resources from message content.
+    img: ({ alt }) => alt || null,
+  },
+} satisfies Options
 
 type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' | 'tool-python_exec' }>
 
@@ -41,10 +62,11 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
   ))
   const latestTree = parts.findLast((part) => part.type === 'data-file-tree')
   const publishedArtifacts = latestTree?.data.files.filter(file => file.kind === 'artifact') ?? []
-  const markdownComponents: Components = {
-    a: ({ node: _node, href, children, ...attributes }) => {
+  const answerComponents: Components = {
+    ...chatMarkdown.components,
+    a: ({ href, children, ...attributes }) => {
       const path = href?.replace(/^\/workspace\//, '')
-      if (!path?.startsWith('artifacts/')) return <a {...attributes} href={href}>{children}</a>
+      if (!path?.startsWith('artifacts/')) return <ChatMarkdownLink {...attributes} href={href}>{children}</ChatMarkdownLink>
       const artifact = publishedArtifacts.find(file => (
         file.path === path || file.path.split('/').map(encodeURIComponent).join('/') === path
       ))
@@ -156,7 +178,7 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
               </TraceLine>
             </TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
-              <div className="markdown text-sm" onClick={followMarkdownFragment}><Markdown remarkPlugins={[remarkGfm]}>{part.text}</Markdown></div>
+              <div className="markdown text-sm" onClick={followMarkdownFragment}><Markdown {...chatMarkdown}>{part.text}</Markdown></div>
             </TraceCollapsibleContent>
           </TraceCollapsible>
         )
@@ -192,7 +214,7 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
       case 'text':
         return (
           <div className="markdown min-w-0" key={index} onClick={followMarkdownFragment}>
-            <Markdown components={markdownComponents} remarkPlugins={[remarkGfm]}>{part.text}</Markdown>
+            <Markdown {...chatMarkdown} components={answerComponents}>{part.text}</Markdown>
           </div>
         )
       default:
