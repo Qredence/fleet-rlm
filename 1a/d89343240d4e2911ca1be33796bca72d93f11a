@@ -1,0 +1,16 @@
+README.md
+  h_f276322eb5eb9f 28
+backend/src/fleet_rlm/db.py
+  h_f276322eb5eb9f 467-471
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1ad89343240d4e2911ca1be33796bca72d93f11a",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
