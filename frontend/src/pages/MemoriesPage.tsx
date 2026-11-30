@@ -2,6 +2,7 @@ import { Brain, Check, ChevronDown, Pencil, RefreshCw, Trash2, Undo2 } from 'luc
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { PageHeader } from '@/components/PageHeader'
+import { MemoryEvaluationReport } from '@/components/memories/MemoryEvaluationReport'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -20,7 +21,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { errorMessage, type FleetApi, type Memory, type MemoryEdit, type Session } from '@/lib/api'
+import { errorMessage, type FleetApi, type Memory, type MemoryEdit, type MemoryEvaluationArm, type MemoryEvaluationJob, type Session } from '@/lib/api'
 
 const followUpDelays = [2500, 6000]
 const memoryLimit = 100
@@ -149,7 +150,7 @@ function MemoryList({ api, scope, approved, memoryId, onShowAll, sessions, compl
         <Empty className="border">
           <EmptyHeader>
             <EmptyMedia variant="icon"><Brain /></EmptyMedia>
-            <EmptyTitle>{memoryId ? 'Lesson unavailable' : 'No memories found'}</EmptyTitle>
+            <EmptyTitle>{memoryId ? 'Memory unavailable' : 'No memories found'}</EmptyTitle>
             {!memoryId && <EmptyDescription>{scope || approved !== undefined ? 'Change the filters to see more memories.' : 'Memory candidates appear here after conversations.'}</EmptyDescription>}
           </EmptyHeader>
         </Empty>
@@ -186,6 +187,9 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
   const [deleting, setDeleting] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
+  const isProcedure = Boolean(memory.source_run_id)
+  const evaluation = useMemoryEvaluation(api, memory.evaluation_job_id)
+  const { testedArm, qualified } = evaluatedText(evaluation.job, memory.content)
 
   async function save(changes: MemoryEdit | null) {
     if (working) return
@@ -218,8 +222,11 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
           <Badge variant={memory.approved ? 'secondary' : 'outline'}>
             {memory.approved ? 'Approved' : 'Pending review'}
           </Badge>
-          {memory.source_run_id && (
-            <Badge variant="outline">{memory.skill_name ? `Procedure · @${memory.skill_name}` : 'Procedure'}</Badge>
+          {isProcedure && (
+            <>
+              <Badge variant="outline">{memory.skill_name ? `Procedure · @${memory.skill_name}` : 'Procedure'}</Badge>
+              <Badge variant="outline">{memory.procedure_scope === 'global' ? 'Global scope' : 'Session scope'}</Badge>
+            </>
           )}
         </div>
         {draft !== null ? (
@@ -241,11 +248,10 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
         ) : (
           <>
             <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{memory.content}</p>
+            <MemoryEvaluation memory={memory} evaluation={evaluation} testedArm={testedArm}
+              disabled={working} save={save} api={api} />
             <div className="flex flex-wrap items-center gap-1">
-              <Button variant="outline" size="sm" disabled={working} onClick={() => void save({ approved: !memory.approved })}>
-                {memory.approved ? <Undo2 data-icon="inline-start" /> : <Check data-icon="inline-start" />}
-                {memory.approved ? 'Revoke approval' : 'Approve'}
-              </Button>
+              <MemoryApproval memory={memory} disabled={working} qualified={qualified} save={save} />
               {memory.approved && memory.source_run_id && memory.session_id && (
                 <Button variant="outline" size="sm" render={
                   <Link to={`/sessions/${memory.session_id}`} state={{ skillDraft: skillDraftPrompt(memory) }} />
@@ -279,6 +285,180 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
       </ItemContent>
     </Item>
   )
+}
+
+function MemoryApproval({ memory, disabled, qualified, save }: {
+  memory: Memory
+  disabled: boolean
+  qualified: boolean
+  save: (edit: MemoryEdit) => Promise<void>
+}) {
+  const isProcedure = Boolean(memory.source_run_id)
+  const canApproveGlobally = isProcedure && memory.procedure_scope !== 'global'
+  const edit: MemoryEdit = isProcedure && !memory.approved
+    ? { approved: true, procedure_scope: 'session' }
+    : { approved: !memory.approved }
+
+  return (
+    <>
+      {canApproveGlobally && (
+        <p className="mb-1 basis-full text-sm text-muted-foreground">
+          {!memory.approved && <>Suggested scope is {memory.suggested_scope === 'global' ? 'Global' : 'Session'}. </>}
+          Global approval makes this procedure available to relevant runs in any session on this Fleet instance.
+        </p>
+      )}
+      <Button variant="outline" size="sm" disabled={disabled} onClick={() => void save(edit)}>
+        {memory.approved ? <Undo2 data-icon="inline-start" /> : <Check data-icon="inline-start" />}
+        {memory.approved ? 'Revoke approval' : isProcedure ? 'Approve for this session' : 'Approve'}
+      </Button>
+      {canApproveGlobally && (
+        <Button variant="outline" size="sm" disabled={disabled || (memory.evaluation_available != null && !qualified)} onClick={() => void save({ approved: true, procedure_scope: 'global' })}>
+          Approve globally
+        </Button>
+      )}
+    </>
+  )
+}
+
+function useMemoryEvaluation(api: FleetApi, savedId: string | null | undefined) {
+  const [request, setRequest] = useState<{ jobId: string; savedId: typeof savedId }>()
+  const [job, setJob] = useState<MemoryEvaluationJob>()
+  const [error, setError] = useState('')
+  const [attempt, retry] = useState(0)
+  const id = request && request.savedId === savedId ? request.jobId : savedId
+  useEffect(() => {
+    if (!id) return
+    const controller = new AbortController()
+    let timer: number | undefined
+    async function load(jobId: string) {
+      try {
+        const next = await api.getMemoryEvaluation(jobId, controller.signal)
+        if (controller.signal.aborted) return
+        setJob(next)
+        setError('')
+        if (next.status === 'queued' || next.status === 'running') {
+          timer = window.setTimeout(() => void load(jobId), 1500)
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          setError(errorMessage(failure))
+          timer = window.setTimeout(() => void load(jobId), 3500)
+        }
+      }
+    }
+    void load(id)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [api, attempt, id])
+  return {
+    job: job?.id === id ? job : undefined,
+    error,
+    refresh(jobId: string) {
+      setRequest({ jobId, savedId })
+      retry((value) => value + 1)
+    },
+  }
+}
+
+function evaluatedText(job: MemoryEvaluationJob | undefined, content: string) {
+  const report = job?.report_json
+  const testedArm = report?.versions.current === content ? 'current'
+    : report?.versions.proposal === content ? 'proposal' : undefined
+  return {
+    testedArm,
+    qualified: job?.status === 'completed' && testedArm !== undefined
+      && report?.results[testedArm]?.qualified === true,
+  } as const
+}
+
+function MemoryEvaluation({ memory, evaluation, testedArm, disabled, save, api }: {
+  memory: Memory
+  evaluation: ReturnType<typeof useMemoryEvaluation>
+  testedArm?: MemoryEvaluationArm
+  disabled: boolean
+  save: (edit: MemoryEdit) => Promise<void>
+  api: FleetApi
+}) {
+  if (memory.evaluation_available == null) return null
+  if (!memory.evaluation_available) return <p className="text-sm text-muted-foreground">Benchmark unavailable</p>
+  const { job, error } = evaluation
+  const report = job?.report_json
+  return (
+    <div className="grid gap-2 rounded-md border p-3 text-sm">
+      <EvaluationActions memory={memory} evaluation={evaluation} disabled={disabled} api={api} />
+      <EvaluationStatus job={job} testedArm={testedArm} />
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {report && <MemoryEvaluationReport report={report}
+        testedArm={job?.status === 'completed' ? testedArm : undefined} />}
+      {!memory.approved && job?.status === 'completed' && testedArm === 'current' && report?.offer_proposal && (
+        <Button className="w-fit" size="sm" variant="outline" disabled={disabled}
+          onClick={() => void save({ use_proposal_from: job.id })}>Use proposed text</Button>
+      )}
+    </div>
+  )
+}
+
+function EvaluationStatus({ job, testedArm }: { job?: MemoryEvaluationJob; testedArm?: MemoryEvaluationArm }) {
+  switch (job?.status) {
+    case 'completed':
+      if (!job.report_json) return <strong>Inconclusive</strong>
+      return <strong>{testedArm ? job.report_json.results[testedArm]?.verdict ?? 'Inconclusive' : 'Evaluation is stale for this text'}</strong>
+    case 'cancelled':
+      return <span>Evaluation cancelled</span>
+    case 'failed':
+      return <span>Inconclusive · {job.error}</span>
+    default:
+      return null
+  }
+}
+
+function EvaluationActions({ memory, evaluation, disabled, api }: {
+  memory: Memory
+  evaluation: ReturnType<typeof useMemoryEvaluation>
+  disabled: boolean
+  api: FleetApi
+}) {
+  const [working, setWorking] = useState(false)
+  const [error, setError] = useState('')
+  const { job } = evaluation
+  async function change(action: () => Promise<string>) {
+    setWorking(true)
+    setError('')
+    try {
+      evaluation.refresh(await action())
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setWorking(false)
+    }
+  }
+  const active = job?.status === 'queued' || job?.status === 'running'
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {active ? (
+        <>
+          <p role="status">{formatEvaluationProgress(job.progress_json)}</p>
+          <Button size="sm" variant="ghost" disabled={working || job.cancel_requested}
+            onClick={() => void change(async () => (await api.cancelOptimizationJob(job.id)).id)}>
+            {job.cancel_requested ? 'Cancelling…' : 'Cancel evaluation'}
+          </Button>
+        </>
+      ) : !memory.approved && (
+        <Button size="sm" variant="outline" disabled={disabled || working}
+          onClick={() => void change(async () => (await api.evaluateMemory(memory.id)).job_id)}>
+          Evaluate memory
+        </Button>
+      )}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+    </div>
+  )
+}
+
+function formatEvaluationProgress(stage: MemoryEvaluationJob['progress_json']) {
+  const label = stage.label ?? 'Evaluation queued'
+  return stage.completed == null || stage.total == null ? label : label + ' · ' + stage.completed + ' of ' + stage.total
 }
 
 function skillDraftPrompt(memory: Memory) {

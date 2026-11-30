@@ -18,6 +18,17 @@ function render(items: FleetPart[], live = false) {
   return renderToStaticMarkup(<MessageParts parts={items} live={live} preview={() => {}} download={() => {}} />)
 }
 
+it('counts a reused truncated extract separately from web requests', () => {
+  const open: FleetPart = {
+    type: 'data-web-call', id: 'first',
+    data: { id: 'first', tool: 'web_open', target: 'https://example.org', outcome: 'truncated', used: 1, limit: 8, elapsed_ms: 0 },
+  }
+  const reuse: FleetPart = { ...open, id: 'second', data: { ...open.data, id: 'second', outcome: 'reused' } }
+  const suppressed: FleetPart = { ...open, id: 'third', data: { ...open.data, id: 'third', outcome: 'suppressed' } }
+  const exhausted: FleetPart = { ...open, id: 'fourth', data: { ...open.data, id: 'fourth', outcome: 'exhausted', limit: 1 } }
+  expect(render([open, reuse, suppressed, exhausted])).toContain('Activity · 1 web request · 1 web reuse · 1 suppressed web open')
+})
+
 it('summarizes a recovered Python error while showing the submitted answer once', () => {
   const html = render(parts)
   expect(html).toContain('Activity · 2 Python actions · 1 recovered error')

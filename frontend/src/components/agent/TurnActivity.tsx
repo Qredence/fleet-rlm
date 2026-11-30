@@ -19,6 +19,8 @@ const webOutcomes: Record<WebCall['outcome'], string> = {
   truncated: 'Page opened, extract truncated',
   failed: 'Failed',
   exhausted: 'Allowance exhausted',
+  reused: 'Reused truncated extract · no provider request',
+  suppressed: 'Repeat open suppressed · no provider request',
   interrupted: 'Interrupted',
 }
 
@@ -159,7 +161,7 @@ export function TurnDetailsActivity({ details, submissions = [], refine, resolve
 }) {
   const [open, setOpen] = useState(false)
   const traceId = details?.trace_url?.match(/[?&]traceId=(tr-[a-f0-9]{32})$/)?.[1]
-  const [lesson, setLesson] = useState<Memory | null>()
+  const [memory, setMemory] = useState<Memory | null>()
   const [refining, setRefining] = useState(false)
   const [error, setError] = useState('')
   const canRefine = refine && details?.runtime === 'dspy.RLM'
@@ -170,7 +172,7 @@ export function TurnDetailsActivity({ details, submissions = [], refine, resolve
     setError('')
     setRefining(true)
     try {
-      setLesson(await refine())
+      setMemory(await refine())
     } catch (failure) {
       setError(errorMessage(failure))
     } finally {
@@ -210,15 +212,15 @@ export function TurnDetailsActivity({ details, submissions = [], refine, resolve
           {open && traceId && resolveTraceLink && (
             <VerifiedTraceLink key={traceId} traceId={traceId} resolve={resolveTraceLink} />
           )}
-          {canRefine && (lesson === undefined ? (
+          {canRefine && (memory === undefined ? (
             <Button variant="outline" size="sm" disabled={refining} onClick={() => void requestRefinement()}>
               {refining ? 'Refining…' : 'Refine this turn'}
             </Button>
-          ) : lesson ? (
-            <Link className="text-sm underline" to={`/memories?session_id=${lesson.session_id}&memory_id=${lesson.id}`}>
-              Review lesson
+          ) : memory ? (
+            <Link className="text-sm underline" to={`/memories?session_id=${memory.session_id}&memory_id=${memory.id}`}>
+              Review memory
             </Link>
-          ) : <span role="status" className="text-sm">No useful lesson found.</span>)}
+          ) : <span role="status" className="text-sm">No grounded memory could be saved from this turn.</span>)}
         </div>
         {error && <p role="alert" className="mt-1 text-sm text-destructive">{error}</p>}
       </TraceCollapsibleContent>

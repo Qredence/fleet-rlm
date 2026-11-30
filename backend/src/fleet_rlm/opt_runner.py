@@ -27,7 +27,7 @@ from sqlalchemy import or_, select, tuple_
 from . import agent, interpreter, llm_registry, opt_datasets
 from . import db as store
 from .config import Settings
-from .skills import SkillRegistry, build_skill_selector
+from .skills import SkillRegistry, _bundled_skills_dir, build_skill_selector
 from .storage import ObjectStorage, StorageIntegrityError
 
 _LOG = logging.getLogger(__name__)
@@ -42,6 +42,10 @@ type RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decis
 OPT_LOG_MAX_BYTES = 32 * 1024
 NEON_API_BASE = "https://console.neon.tech/api/v2"
 CANCEL_SIGKILL_GRACE_SECONDS = 60.0
+MEMORY_EVALUATION_POOL_SIZE = 2
+_MEMORY_EVALUATION_TIMEOUT_SECONDS = 30 * 60
+# The worker deletes its sandboxes sequentially, with up to 30 seconds per deletion.
+_MEMORY_EVALUATION_CLEANUP_GRACE_SECONDS = 30.0 * MEMORY_EVALUATION_POOL_SIZE + 15.0
 _MONITOR_POLL_INTERVAL_SECONDS = 0.5
 
 _SUBPROCESS_ENV_PASSTHROUGH: tuple[str, ...] = (
@@ -167,7 +171,7 @@ class ResolvedRoleCredential:
 class JobRunSpec:
     """Normalized launch parameters shared by job admission and the subprocess supervisor."""
 
-    target: OptimizationTarget
+    target: store.OptimizationJobTarget
     program_kind: Literal["rlm", "flex"] = "rlm"
     train_ratio: float | None = None
     val_ratio: float | None = None
@@ -184,6 +188,12 @@ class JobRunSpec:
     judge_lm: str | None = None
     role_credentials: Mapping[RoleName, ResolvedRoleCredential] = field(default_factory=dict)
     decision_provider_id: UUID | None = None
+    memory_id: UUID | None = None
+    evaluation: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+
+def memory_workflow() -> Path:
+    return _bundled_skills_dir() / "workflows" / "evaluate-memory"
 
 
 @dataclass(frozen=True)
@@ -957,7 +967,7 @@ def _neon_db_and_role(settings: Settings) -> tuple[str, str]:
 
 async def create_ephemeral_neon_branch(
     settings: Settings,
-    target: OptimizationTarget,
+    target: store.OptimizationJobTarget,
     job_id: UUID,
 ) -> tuple[str, str]:
     """Create a temporary Neon branch and return (branch_id, connection_uri)."""
@@ -1216,7 +1226,11 @@ async def admit_optimization_job(
     allow_direct_opt_in: bool,
 ) -> store.OptimizationJob:
     """Admit one durable job before registering its local supervisor."""
-    dataset = await _resolve_job_dataset(runtime, spec.target, dataset_id)
+    dataset = (
+        _JobDataset("builtin", str(spec.evaluation["benchmark"]))
+        if spec.target == "procedure_memory"
+        else await _resolve_job_dataset(runtime, spec.target, dataset_id)
+    )
     custom_url = custom_database_url.get_secret_value().strip() if custom_database_url else ""
     try:
         mode, url = await _resolve_job_branch(
@@ -1229,6 +1243,8 @@ async def admit_optimization_job(
     except llm_registry.EndpointValidationError as error:
         raise JobAdmissionError(str(error)) from error
     snapshot = _job_config_snapshot(spec, effective, mode)
+    if spec.memory_id is not None:
+        snapshot["evaluation_fingerprint"] = spec.evaluation["fingerprint"]
 
     async def create_row() -> store.OptimizationJob:
         return await store.create_optimization_job(
@@ -1239,6 +1255,8 @@ async def admit_optimization_job(
             dataset_name=dataset.name,
             dataset_id=dataset.record.id if dataset.record is not None else None,
             decision_provider_id=spec.decision_provider_id,
+            memory_id=spec.memory_id,
+            expected_memory_content=spec.evaluation.get("content"),
             config_json=snapshot,
             mlflow_experiment=optimization_experiment(runtime.settings),
         )
@@ -1255,6 +1273,8 @@ async def admit_optimization_job(
             job = await create_row()
     except LookupError as error:
         raise JobAdmissionError(str(error), not_found=True) from error
+    except store.MemoryEvaluationConflictError as error:
+        raise JobAdmissionError(str(error)) from error
 
     runtime.optimization_cancel_events[job.id] = asyncio.Event()
     runtime.optimization_tasks[job.id] = asyncio.create_task(
@@ -1294,7 +1314,7 @@ def _credential_free_pg_url(raw_url: str) -> str:
 def build_subprocess_env(
     effective: Settings,
     *,
-    target: OptimizationTarget,
+    target: store.OptimizationJobTarget,
     program_kind: Literal["rlm", "flex"],
     local_interpreter: bool,
     decision_credential: ResolvedRoleCredential | None = None,
@@ -1358,7 +1378,9 @@ def build_subprocess_env(
     env["FLEET_MLFLOW_EXPERIMENT"] = optimization_experiment(effective)
 
     # Daytona credentials ONLY for non-local dspy.RLM runs
-    needs_daytona = target == "rlm" and program_kind == "rlm" and not local_interpreter
+    needs_daytona = target == "procedure_memory" or (
+        target == "rlm" and program_kind == "rlm" and not local_interpreter
+    )
     if needs_daytona:
         env["FLEET_DAYTONA_API_KEY"] = effective.daytona_api_key.get_secret_value()
         env["FLEET_DAYTONA_IMAGE"] = effective.daytona_image
@@ -1554,6 +1576,7 @@ async def _stop_monitor_task(task: asyncio.Task[None]) -> None:
 class _ProcessStop:
     ownership_lost: bool = False
     terminate_at: float | None = None
+    grace_seconds: float = CANCEL_SIGKILL_GRACE_SECONDS
 
     @property
     def terminate_sent(self) -> bool:
@@ -1566,8 +1589,66 @@ class _ProcessStop:
                 if should_stop:
                     self.terminate_at = now
                     proc.terminate()
-            elif now - self.terminate_at >= CANCEL_SIGKILL_GRACE_SECONDS:
+            elif now - self.terminate_at >= self.grace_seconds:
                 proc.kill()
+
+
+async def _worker_command(
+    spec: JobRunSpec,
+    branch_mode: OptimizationBranchMode,
+    work_dir: Path,
+    dataset_arg: Path | None,
+) -> list[str]:
+    db_url_file = work_dir / "database.url"
+    report_path = work_dir / "report.json"
+    progress_path = work_dir / "progress.jsonl"
+    artifact_path = work_dir / f"{spec.target}.json"
+    log_dir = work_dir / "logs"
+    credentials_file = work_dir / "credentials.json"
+    if spec.target == "procedure_memory":
+        await asyncio.to_thread(
+            _write_private_secret_file, credentials_file, json.dumps(dict(spec.evaluation))
+        )
+        return [
+            sys.executable,
+            str(memory_workflow() / "evaluate.py"),
+            str(credentials_file),
+            str(db_url_file),
+            str(progress_path),
+            str(report_path),
+        ]
+    cmd: list[str] = [
+        sys.executable,
+        "-m",
+        "fleet_rlm.optimize",
+        "--target",
+        spec.target,
+        "--database-url-file",
+        str(db_url_file),
+        "--output",
+        str(artifact_path),
+        "--log-dir",
+        str(log_dir),
+        "--progress-file",
+        str(progress_path),
+        "--report-file",
+        str(report_path),
+        "--seed",
+        str(spec.seed),
+    ]
+    if spec.role_credentials:
+        creds_payload = {
+            role: cred.to_credentials_payload() for role, cred in spec.role_credentials.items()
+        }
+        await asyncio.to_thread(
+            _write_private_secret_file,
+            credentials_file,
+            json.dumps(creds_payload, separators=(",", ":")),
+        )
+        cmd.extend(["--credentials-file", str(credentials_file)])
+    cmd.extend(_optimizer_arguments(spec, dataset_arg, branch_mode))
+
+    return cmd
 
 
 async def supervise_optimization_job(
@@ -1583,6 +1664,11 @@ async def supervise_optimization_job(
 ) -> None:
     """Supervise an isolated optimization subprocess with hardened env, files, and cleanup."""
     cancel_event = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
+    deadline = (
+        asyncio.get_running_loop().time() + _MEMORY_EVALUATION_TIMEOUT_SECONDS
+        if spec.target == "procedure_memory"
+        else None
+    )
     ephemeral_branch_id: str | None = None
     log_tail = ""
     extra_secrets = collect_extra_secrets(
@@ -1590,13 +1676,25 @@ async def supervise_optimization_job(
         db_urls=(db_url,),
         role_credentials=spec.role_credentials,
     )
+    evaluation_secrets = tuple(
+        model["api_key"]
+        for role in ("root", "sub")
+        if isinstance(model := spec.evaluation.get(role), dict) and model.get("api_key")
+    )
+    extra_secrets = (*extra_secrets, *evaluation_secrets)
     progress_state: dict[str, Any] = {
         "stage": "queued",
         "label": "Preparing optimization runner",
         "completed": None,
         "total": None,
     }
-    stop = _ProcessStop()
+    stop = _ProcessStop(
+        grace_seconds=(
+            _MEMORY_EVALUATION_CLEANUP_GRACE_SECONDS
+            if deadline is not None
+            else CANCEL_SIGKILL_GRACE_SECONDS
+        )
+    )
     proc: Any = None
 
     async def stop_before_work(progress: dict[str, Any] | None = None) -> bool:
@@ -1638,10 +1736,13 @@ async def supervise_optimization_job(
             ephemeral_branch_id, db_url = await create_ephemeral_neon_branch(
                 runtime.settings, spec.target, job_id
             )
-            extra_secrets = collect_extra_secrets(
-                runtime.settings,
-                db_urls=(db_url,),
-                role_credentials=spec.role_credentials,
+            extra_secrets = (
+                *collect_extra_secrets(
+                    runtime.settings,
+                    db_urls=(db_url,),
+                    role_credentials=spec.role_credentials,
+                ),
+                *evaluation_secrets,
             )
 
         if await stop_before_work({"stage": "starting", "label": "Launching isolated optimizer"}):
@@ -1652,7 +1753,6 @@ async def supervise_optimization_job(
             progress_path = work_dir / "progress.jsonl"
             report_path = work_dir / "report.json"
             artifact_path = work_dir / f"{spec.target}.json"
-            log_dir = work_dir / "logs"
 
             dataset_arg: Path | None = None
             if builtin_dataset_path is not None:
@@ -1665,38 +1765,8 @@ async def supervise_optimization_job(
             db_url_file = work_dir / "database.url"
             await asyncio.to_thread(_write_private_secret_file, db_url_file, db_url)
 
-            cmd: list[str] = [
-                sys.executable,
-                "-m",
-                "fleet_rlm.optimize",
-                "--target",
-                spec.target,
-                "--database-url-file",
-                str(db_url_file),
-                "--output",
-                str(artifact_path),
-                "--log-dir",
-                str(log_dir),
-                "--progress-file",
-                str(progress_path),
-                "--report-file",
-                str(report_path),
-                "--seed",
-                str(spec.seed),
-            ]
             credentials_file = work_dir / "credentials.json"
-            if spec.role_credentials:
-                creds_payload = {
-                    role: cred.to_credentials_payload()
-                    for role, cred in spec.role_credentials.items()
-                }
-                await asyncio.to_thread(
-                    _write_private_secret_file,
-                    credentials_file,
-                    json.dumps(creds_payload, separators=(",", ":")),
-                )
-                cmd.extend(["--credentials-file", str(credentials_file)])
-            cmd.extend(_optimizer_arguments(spec, dataset_arg, branch_mode))
+            cmd = await _worker_command(spec, branch_mode, work_dir, dataset_arg)
 
             env = build_subprocess_env(
                 effective,
@@ -1783,12 +1853,15 @@ async def supervise_optimization_job(
             drain_task = asyncio.create_task(drain_stdout())
             monitor_task = asyncio.create_task(monitor_loop())
             try:
-                await proc.wait()
-                await drain_task
+                async with asyncio.timeout_at(deadline):
+                    await proc.wait()
+                    await drain_task
             finally:
                 await _stop_monitor_task(monitor_task)
                 await _terminate_and_reap_proc(
-                    proc, grace_seconds=5.0, terminate_sent=stop.terminate_sent
+                    proc,
+                    grace_seconds=stop.grace_seconds if deadline is not None else 5.0,
+                    terminate_sent=stop.terminate_sent,
                 )
                 await _stop_monitor_task(drain_task)
                 _remove_secret_files(db_url_file, credentials_file)
@@ -1900,7 +1973,11 @@ async def supervise_optimization_job(
             )
     except Exception as error:
         scrubbed_error = opt_datasets.scrub_secrets(
-            str(error) or type(error).__name__, extra_secrets
+            str(error)
+            or (
+                "Evaluation timed out" if isinstance(error, TimeoutError) else type(error).__name__
+            ),
+            extra_secrets,
         )[:500]
         with suppress(Exception):
             await store.finish_optimization_job(

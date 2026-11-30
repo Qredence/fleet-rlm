@@ -118,6 +118,18 @@ def _host_tools_path(skill: SkillDefinition) -> Path | None:
     return path if path.is_file() else None
 
 
+def load_host_module(skill: SkillDefinition):
+    path = _host_tools_path(skill)
+    if path is None:
+        raise ValueError(f"No bundled host tools for {skill.name}")
+    spec = importlib.util.spec_from_file_location("fleet_skill_" + skill.name, path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"Cannot load bundled tools for {skill.name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_host_tools(
     bundled: SkillRegistry,
     selection: SkillSelection,
@@ -130,13 +142,9 @@ def load_host_tools(
     for skill in selection.active_skills:
         if not skill.allowed_tools or skill not in bundled.skills:
             continue
-        if (path := _host_tools_path(skill)) is None:
+        if _host_tools_path(skill) is None:
             continue
-        spec = importlib.util.spec_from_file_location("fleet_skill_" + skill.name, path)
-        if spec is None or spec.loader is None:
-            raise ValueError(f"Cannot load bundled tools for {skill.name}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load_host_module(skill)
         for name, tool in module.bind_tools(settings).items():
             if name in skill.allowed_tools:
                 tools[name] = tool

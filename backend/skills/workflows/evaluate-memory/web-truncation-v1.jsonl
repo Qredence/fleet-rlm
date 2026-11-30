@@ -1,0 +1,24 @@
+{"split":"train","id":"locksmith","field":"lease grace period","value":"37 seconds","mode":"truncated"}
+{"split":"train","id":"mariner","field":"export checkpoint format","value":"delta-v3","mode":"truncated"}
+{"split":"train","id":"beacon","field":"minimum alert interval","value":"14 minutes","mode":"truncated"}
+{"split":"train","id":"lichen","field":"archive retention window","value":"45 days","mode":"truncated"}
+{"split":"train","id":"orbit","field":"retry jitter ceiling","value":"750 ms","mode":"truncated"}
+{"split":"train","id":"spindle","field":"snapshot shard count","value":"12 shards","mode":"truncated"}
+{"split":"train","id":"coral","field":"checksum encoding","value":"base32","mode":"truncated"}
+{"split":"train","id":"rivet","field":"inspection batch size","value":"64 records","mode":"truncated"}
+{"split":"validation","id":"drift","field":"queue retry limit","value":"7 attempts","mode":"truncated"}
+{"split":"validation","id":"canyon","field":"audit flush interval","value":"26 seconds","mode":"truncated"}
+{"split":"validation","id":"mosaic","field":"cold tier encoding","value":"zstd","mode":"truncated"}
+{"split":"validation","id":"aster","field":"fallback page size","value":"48 items","mode":"truncated"}
+{"split":"validation","id":"willow","field":"mirror verification period","value":"13 hours","mode":"truncated"}
+{"split":"validation","id":"ember","field":"renewal grace window","value":"19 minutes","mode":"truncated"}
+{"split":"holdout","id":"kite","field":"upload alignment","value":"8192 bytes","mode":"truncated"}
+{"split":"holdout","id":"harbor","field":"reconciliation window","value":"21 minutes","mode":"truncated"}
+{"split":"holdout","id":"loom","field":"token rollover delay","value":"43 seconds","mode":"truncated"}
+{"split":"holdout","id":"basalt","field":"compact index format","value":"index-v4","mode":"truncated"}
+{"split":"holdout","id":"haven","field":"replay expiry","value":"17 days","mode":"truncated"}
+{"split":"holdout","id":"reed","field":"output record ceiling","value":"96 records","mode":"truncated"}
+{"split":"holdout","id":"thimble","field":"short reference capacity","value":"23 entries","mode":"readable"}
+{"split":"holdout","id":"pollen","field":"sample total","value":"18","mode":"arithmetic"}
+{"split":"holdout","id":"dune","field":"inline category","value":"amber","mode":"inline"}
+{"split":"holdout","id":"tallow","field":"fixed response","value":"ready","mode":"exact"}

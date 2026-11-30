@@ -182,6 +182,10 @@ async def _finish_root(
     return committed
 
 
+def _skill_mention(name: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w@])@{re.escape(name)}(?![\w-])")
+
+
 async def _prepare_turn(
     session_id: UUID,
     payload: ChatPayload,
@@ -192,11 +196,7 @@ async def _prepare_turn(
     prompt = payload.latest_prompt()
     registry = await _skill_registry(runtime)
     skills_by_name = registry.pin_names()
-    mentioned = [
-        name
-        for name in skills_by_name
-        if re.search(rf"(?<![\w@])@{re.escape(name)}(?![\w-])", prompt)
-    ]
+    mentioned = [name for name in skills_by_name if _skill_mention(name).search(prompt)]
     pinned = list(
         dict.fromkeys([*(name.removeprefix("@") for name in payload.pinned_skills), *mentioned])
     )
@@ -757,7 +757,9 @@ def _record_memory_evidence(
         outputs={
             "Supplied sources": [
                 {
-                    "scope": "global" if item.session_id is None else "session",
+                    "memory_id": str(item.id),
+                    "scope": item.procedure_scope
+                    or ("global" if item.session_id is None else "session"),
                     "kind": kind,
                     "skill": item.skill_name,
                 }
@@ -776,10 +778,13 @@ async def _retrieve_turn_memories(
         if retrieval is not None:
             record(retrieval.set_inputs, {"selected_skills": selected})
         records = await store.search_memories(runtime.sessionmaker, turn.session_id, turn.prompt)
+        procedure_query = turn.prompt
+        for name in turn.pinned_skills:
+            procedure_query = _skill_mention(name).sub(" ", procedure_query)
         procedures = await store.recall_procedures(
             runtime.sessionmaker,
             turn.session_id,
-            turn.prompt,
+            procedure_query.strip(),
             [name for name, skill in turn.skills.pin_names().items() if skill.name in selected],
         )
         task_memories = records
