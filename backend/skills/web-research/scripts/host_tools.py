@@ -1,5 +1,6 @@
-"""Public web research tools. One instance and credit budget per workspace turn."""
+"""Public web research tools with a shared allowance and truncated extracts per turn."""
 
+from concurrent.futures import Future
 from ipaddress import ip_address
 from threading import Lock
 from urllib.parse import urlsplit
@@ -23,10 +24,13 @@ def _public_url(url: str) -> bool:
 
 
 class WebResearch:
-    def __init__(self, key: SecretStr):
+    def __init__(self, key: SecretStr, *, post=None):
         self._key = key
+        self._post = post
         self._remaining = 8
         self._lock = Lock()
+        self._opens: dict[str, Future[dict | None]] = {}
+        self._reused: set[str] = set()
 
     def _budget(self, *, requested: bool) -> dict:
         return {"used": 8 - self._remaining, "limit": 8, "requested": requested}
@@ -50,7 +54,7 @@ class WebResearch:
             self._remaining -= 1
             budget = self._budget(requested=True)
         try:
-            response = httpx.post(
+            response = (self._post or httpx.post)(
                 f"https://api.tavily.com/{endpoint}",
                 headers={"Authorization": f"Bearer {self._key.get_secret_value()}"},
                 json=payload,
@@ -88,9 +92,43 @@ class WebResearch:
         return {"results": results, "budget": data["budget"]}
 
     def web_open(self, url: str) -> dict:
-        """Read a public page. Returns source URL and Markdown or an extraction error."""
+        """Read a public page. A truncated extract permits one cached verification reopen."""
         if not _public_url(url):
             return self._invalid("Provide a public HTTP or HTTPS page URL.")
+        while True:
+            with self._lock:
+                pending = self._opens.get(url)
+                if pending is None:
+                    pending = self._opens[url] = Future()
+                    break
+            if extract := pending.result():
+                with self._lock:
+                    budget = self._budget(requested=False)
+                    if url in self._reused:
+                        return {
+                            "url": extract["url"],
+                            "truncated": True,
+                            "error": "Repeat open suppressed. Use the saved extract, narrow the "
+                            "search, or open a different primary source.",
+                            "error_code": "repeat_open_suppressed",
+                            "budget": budget,
+                        }
+                    self._reused.add(url)
+                    return {**extract, "reused": True, "budget": budget}
+
+        cached = None
+        try:
+            result = self._extract(url)
+            if result.get("truncated"):
+                cached = result.copy()
+            return result
+        finally:
+            if cached is None:
+                with self._lock:
+                    del self._opens[url]
+            pending.set_result(cached)
+
+    def _extract(self, url: str) -> dict:
         data = self._request("extract", {"urls": [url], "format": "markdown"})
         if "error" in data:
             return data
@@ -102,12 +140,18 @@ class WebResearch:
         content = page["raw_content"]
         if not content.strip():
             return {"url": url, "error": "The page returned no readable text.", "budget": budget}
-        return {
+        extract = {
             "url": page.get("url") or url,
             "markdown": content[:16000],
             "truncated": len(content) > 16000,
             "budget": budget,
         }
+        if extract["truncated"]:
+            extract["guidance"] = (
+                "If the passage is missing, narrow the search or open a different primary source. "
+                "This URL allows one cached verification reopen during this turn."
+            )
+        return extract
 
 
 def bind_tools(settings):

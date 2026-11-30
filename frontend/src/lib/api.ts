@@ -27,17 +27,69 @@ export interface WorkspaceFile extends WorkspaceFileEntry {
   created_at: string
 }
 
+type MemoryScope = 'session' | 'global'
+
 export interface Memory {
   id: string
   session_id: string | null
   source_run_id: string | null
   skill_name: string | null
+  procedure_scope: MemoryScope | null
+  suggested_scope: MemoryScope | null
   content: string
   approved: boolean
   created_at: string
+  evaluation_available?: boolean | null
+  evaluation_job_id?: string | null
 }
 
-export type MemoryEdit = { content: string; approved?: boolean } | { approved: boolean }
+export type MemoryEdit =
+  | { content: string; approved?: boolean }
+  | { approved: boolean }
+  | { approved: true; procedure_scope: MemoryScope }
+  | { use_proposal_from: string }
+
+export type MemoryEvaluationArm = 'baseline' | 'current' | 'proposal'
+
+export interface MemoryEvaluationReport {
+  benchmark: string
+  versions: Partial<Record<MemoryEvaluationArm, string>>
+  results: Partial<Record<MemoryEvaluationArm, {
+    verdict: 'Improved' | 'No clear change' | 'Worse' | 'Inconclusive'
+    qualified: boolean
+    recall_passed?: boolean
+    controls_passed?: boolean
+  }>>
+  recall: Partial<Record<MemoryEvaluationArm, Record<string, { supplied: boolean; preserved: boolean }>>>
+  search_cases: number
+  holdout_cases: number
+  offer_proposal: boolean
+  rows: {
+    case: string
+    arm: MemoryEvaluationArm
+    repeat: number
+    applicable?: boolean
+    missing?: boolean
+    correct?: boolean
+    supported?: boolean
+    probe_ok?: boolean
+    provider_requests?: number
+    repeat_attempts?: number
+    reused?: number
+    model_calls?: number
+    tokens?: number | null
+    elapsed_ms?: number
+  }[]
+}
+
+export interface MemoryEvaluationJob {
+  id: string
+  status: OptimizationJobStatus
+  progress_json: OptimizationJobProgress
+  report_json: MemoryEvaluationReport | null
+  error: string | null
+  cancel_requested: boolean
+}
 
 export interface Skill {
   name: string
@@ -535,6 +587,10 @@ export function createApi(token?: string) {
     },
     editMemory: (id: string, changes: MemoryEdit) =>
       json<Memory>(`/api/memories/${encodeURIComponent(id)}`, writeJson('PATCH', changes)),
+    evaluateMemory: (id: string) =>
+      json<{ job_id: string }>(`/api/memories/${encodeURIComponent(id)}/evaluate`, { method: 'POST' }),
+    getMemoryEvaluation: (id: string, signal?: AbortSignal) =>
+      json<MemoryEvaluationJob>(`${optimizationsPath}/jobs/${encodeURIComponent(id)}`, { signal }),
     async deleteMemory(id: string) {
       await request(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },

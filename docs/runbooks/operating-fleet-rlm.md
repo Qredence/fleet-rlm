@@ -32,7 +32,7 @@ context=$(mktemp -d)/fleet-daytona-context.tar
 make daytona-image-context REV="$revision" OUT="$context"
 printf '%s\n' '{"cpu_arch":"amd64"}' | daytona image build "fleet-rlm-$(git rev-parse --short=12 "$revision")" \
   --region "$FLEET_DAYTONA_REGION" --dockerfile backend/snapshot/Dockerfile \
-  --context "$context" --file --yes
+  --context "$context" --file - --yes
 ```
 
 When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.13 lock.

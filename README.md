@@ -33,5 +33,6 @@ Run `make check` from the repository root for backend and frontend verification.
 
 - [Architecture](./docs/architecture.md) for the turn lifecycle, durable files and memory, and runtime boundaries.
 - [Operator runbook](./docs/runbooks/operating-fleet-rlm.md) for shared deployments, providers, ChatGPT plan setup, sandbox images, MLflow, optimization, and Neon smoke configuration.
+- [Glossary](./GLOSSARY.md) for domain terms such as Session, Workspace, Turn, and Run.
 - [Contributor guide](./AGENTS.md) for repository conventions and verification commands.
 - [Changelog](./CHANGELOG.md) for release history and migration notes.

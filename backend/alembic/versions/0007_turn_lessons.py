@@ -1,4 +1,4 @@
-"""Track session lessons proposed from completed turns."""
+"""Track procedure memories proposed from completed turns."""
 
 import sqlalchemy as sa
 from alembic import op

@@ -18,6 +18,9 @@ import { RunActivityRow, TurnDetailsActivity, WebResearchActivity, type TraceLin
 
 type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' | 'tool-python_exec' }>
 
+// Saved turns from before `requested` was recorded spend a request on these outcomes.
+const spendingOutcomes = ['results', 'no_results', 'opened', 'truncated']
+
 export function MessageParts({ parts, live = false, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
   parts: FleetPart[]
   live?: boolean
@@ -89,9 +92,14 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
     return next?.type !== 'tool-python_exec' || submissions.has(next.toolCallId)
   })
   const recordedSubmissions = [...runtime.values()].filter(({ data }) => data.evidence?.python?.submission).length
+  const webCalls = actions.filter((part) => part.type === 'data-web-call')
+  // `used` is the turn-wide allowance shared with child agents, so count this scope's own requests.
+  const providerRequests = webCalls.filter(({ data }) => data.requested ?? spendingOutcomes.includes(data.outcome)).length
   const counts = [
     [actions.filter((part) => part.type === 'tool-python_exec').length + Math.min(recordedSubmissions, submissions.size), 'Python action'],
-    [actions.filter((part) => part.type === 'data-web-call').length, 'web request'],
+    [providerRequests, 'web request'],
+    [webCalls.filter(({ data }) => data.outcome === 'reused').length, 'web reuse'],
+    [webCalls.filter(({ data }) => data.outcome === 'suppressed').length, 'suppressed web open'],
     [actions.filter((part) => part.type === 'tool-subagent').length, 'delegated action'],
     [[...runtime.values()].filter(({ data }) => data.kind === 'model').length, 'model call'],
   ] as const
@@ -102,7 +110,7 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
     return failed && actions.slice(index + 1).some((later) => {
       if (later.type !== part.type) return false
       return later.type === 'data-web-call'
-        ? ['results', 'no_results', 'opened', 'truncated'].includes(later.data.outcome)
+        ? ['results', 'no_results', 'opened', 'truncated', 'reused'].includes(later.data.outcome)
         : later.state === 'output-available' && later.preliminary !== true
     })
   }).length : 0

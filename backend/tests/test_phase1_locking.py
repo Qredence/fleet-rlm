@@ -47,7 +47,7 @@ from fleet_rlm.db import (
     reserve_session_sandbox,
     reset_workspace_settings_overrides,
     save_or_update_memory,
-    save_turn_lesson,
+    save_turn_memory,
     search_memories,
     update_workspace_settings_overrides,
     upsert_file_record,
@@ -705,41 +705,46 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
 
 
 @pytest.mark.asyncio
-async def test_procedures_require_approval_and_stay_in_their_source_session(
+async def test_procedure_recall_requires_approval_scope_and_context(
     db: SessionFactory,
 ) -> None:
     session = await create_session(db, title="Procedure recall")
+    created = [session.id]
     try:
+        other = await create_session(db, title="Cross-session procedure recall")
+        created.append(other.id)
         typed = await acquire_root_run(db, session.id, "Compare web citations")
         assert await finish_run(db, typed.id, status="completed")
         generic = await acquire_root_run(db, session.id, "Verify migration revisions")
         assert await finish_run(db, generic.id, status="completed")
-        other_id = uuid4()
-        assert await get_turn_for_refinement(db, other_id, typed.id) is None
+        assert await get_turn_for_refinement(db, other.id, typed.id) is None
+        procedure_query = f"Narrow the source after a truncated extract {uuid4().hex}"
 
         targeted, duplicate = await asyncio.gather(
             *(
-                save_turn_lesson(
+                save_turn_memory(
                     db,
                     session.id,
                     typed.id,
-                    content="Narrow the source after a truncated extract.",
+                    content=procedure_query,
                     skill_name="web-research",
+                    suggested_scope="global",
                 )
                 for _ in range(2)
             )
         )
         assert targeted.id == duplicate.id and targeted.approved is False
+        assert targeted.procedure_scope == "session" and targeted.suggested_scope == "global"
         source = await get_turn_for_refinement(db, session.id, typed.id)
         assert source is not None and source[1] is not None and source[1].id == targeted.id
-        general = await save_turn_lesson(
+        query = f"Verify migration revisions {uuid4().hex}"
+        general = await save_turn_memory(
             db,
             session.id,
             generic.id,
-            content="Verify migration revisions before deploying.",
+            content=f"{query} before deploying.",
             skill_name=None,
         )
-        query = "Verify migration revisions"
         assert await recall_procedures(db, session.id, query, ["web-research"]) == []
         async with db.begin() as connection:
             await connection.execute(
@@ -749,7 +754,10 @@ async def test_procedures_require_approval_and_stay_in_their_source_session(
         assert [memory.id for memory in recalled] == [targeted.id, general.id]
         recalled = await recall_procedures(db, session.id, query, ["spreadsheet-audit"])
         assert [memory.id for memory in recalled] == [general.id]
-        assert await recall_procedures(db, other_id, query, ["web-research"]) == []
+        assert targeted.id not in {
+            memory.id
+            for memory in await recall_procedures(db, other.id, procedure_query, ["web-research"])
+        }
 
         facts = await search_memories(db, session.id, query, include_unapproved=True)
         assert general.id not in {memory.id for memory in facts}
@@ -759,12 +767,50 @@ async def test_procedures_require_approval_and_stay_in_their_source_session(
             )
         async with db.begin() as connection:
             await connection.execute(
+                update(Memory).where(Memory.id == targeted.id).values(procedure_scope="global")
+            )
+        recalled = await recall_procedures(db, other.id, procedure_query, ["web-research"])
+        assert recalled[0].id == targeted.id and recalled[0].session_id == session.id
+        assert recalled[0].source_run_id == typed.id
+        for task, skills in (
+            (procedure_query, []),
+            (procedure_query, ["spreadsheet-audit"]),
+            ("Count wild orchid species", ["web-research"]),
+        ):
+            assert targeted.id not in {
+                memory.id for memory in await recall_procedures(db, other.id, task, skills)
+            }
+        recalled = await recall_procedures(
+            db, session.id, f"{query} {procedure_query}", ["web-research"]
+        )
+        assert [memory.id for memory in recalled] == [general.id, targeted.id]
+        assert targeted.id not in {
+            memory.id for memory in await search_memories(db, other.id, procedure_query)
+        }
+        async with db.begin() as connection:
+            await connection.execute(
                 update(Memory).where(Memory.id == targeted.id).values(approved=False)
             )
-        assert await recall_procedures(db, session.id, "Unrelated task", ["web-research"]) == []
+        assert targeted.id not in {
+            memory.id
+            for memory in await recall_procedures(db, other.id, procedure_query, ["web-research"])
+        }
+        async with db.begin() as connection:
+            await connection.execute(
+                update(Memory).where(Memory.id == general.id).values(procedure_scope="global")
+            )
+        recalled = await recall_procedures(db, other.id, query, [])
+        assert recalled[0].id == general.id
+        async with db.begin() as connection:
+            await connection.execute(
+                update(Memory).where(Memory.id == targeted.id).values(approved=True)
+            )
+            await connection.execute(delete(Session).where(Session.id == session.id))
+        async with db() as connection:
+            assert await connection.get(Memory, targeted.id) is None
     finally:
         async with db.begin() as connection:
-            await connection.execute(delete(Session).where(Session.id == session.id))
+            await connection.execute(delete(Session).where(Session.id.in_(created)))
 
 
 @pytest.mark.asyncio

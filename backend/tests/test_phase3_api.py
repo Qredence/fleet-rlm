@@ -7,12 +7,13 @@ import json
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
@@ -27,7 +28,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DataError, OperationalError
 
-from fleet_rlm import agent, api, db, interpreter, skills, ui_stream
+from fleet_rlm import agent, api, db, interpreter, opt_runner, skills, ui_stream
 from fleet_rlm.config import Settings
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import settings as settings_routes
@@ -125,6 +126,7 @@ class OfflineStore:
     async def execute(self, query):
         assert self.checkouts > 0
         self.statements.append(query)
+        return []
 
     async def rollback(self):
         pass
@@ -1283,7 +1285,15 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
         content="Prefix summaries with COBALT-QA",
         approved=True,
     )
-    procedure = db.Memory(content="Verify column types before aggregating.")
+    procedure = db.Memory(
+        id=uuid4(),
+        session_id=uuid4(),
+        source_run_id=uuid4(),
+        procedure_scope="global",
+        skill_name="table",
+        content="Verify column types before aggregating.",
+        approved=True,
+    )
     procedure_lookup = AsyncMock(return_value=[procedure] if skill_name == "table" else [])
     monkeypatch.setattr(db, "recall_procedures", procedure_lookup)
     monkeypatch.setattr(db, "search_memories", AsyncMock(return_value=[global_memory]))
@@ -1298,7 +1308,9 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
     response = await offline.client.post(
         f"{offline.base}/chat",
         json={
-            "messages": [{"role": "user", "parts": [{"type": "text", "text": "Use a skill"}]}],
+            "messages": [
+                {"role": "user", "parts": [{"type": "text", "text": f"@{skill_name} Use a skill"}]}
+            ],
             "pinned_skills": [skill_name],
         },
     )
@@ -1317,9 +1329,9 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
     ]
     memory = next(row for row in rows if row["kind"] == "memory")
     assert (memory["memories"], memory["procedures"]) == (1, int(skill_name == "table"))
-    assert session_memory.content not in json.dumps(
-        rows
-    ) and global_memory.content not in json.dumps(rows)
+    assert all(
+        item.content not in json.dumps(rows) for item in (session_memory, global_memory, procedure)
+    )
     assert turn.await_args.kwargs["prior_turns"] == prior
     procedure_lookup.assert_awaited_once_with(
         offline.store, offline.store.session_id, "Use a skill", [skill_name]
@@ -1329,6 +1341,12 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
         assert turn.await_args.kwargs["memories"] == [session_memory.content]
     else:
         session_lookup.assert_not_awaited()
+        assert memory["evidence"]["outputs"]["Supplied sources"][-1] == {
+            "memory_id": str(procedure.id),
+            "scope": "global",
+            "kind": "Procedure",
+            "skill": "table",
+        }
         assert turn.await_args.kwargs["memories"] == [
             f"Approved procedure\n{procedure.content}",
             "Use USD for financial totals",
@@ -1336,23 +1354,36 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
 
 
 @pytest.mark.asyncio
-async def test_refine_saved_turn_creates_one_reviewable_lesson(offline, monkeypatch):
+@pytest.mark.parametrize("decision_available", [True, False])
+async def test_refine_saved_turn_creates_one_reviewable_memory(
+    offline, monkeypatch, caplog, decision_available
+):
     run_id = uuid4()
     session_id = offline.store.session_id
     run = db.Run(id=run_id, status="failed", prompt="x" * 2001, ui_parts=[])
     lookup = AsyncMock(return_value=None)
     monkeypatch.setattr(db, "get_turn_for_refinement", lookup)
     content = "When an extract is truncated, search for a narrower source before opening it."
-    lesson = {"content": content, "evidence_ref": "web_open.truncated", "skill_name": "table"}
+    draft = {"content": content, "evidence_ref": "web_open.truncated", "skill_name": "table"}
     model = DummyLM(
         [
-            {"lesson": None},
-            {"lesson": {**lesson, "evidence_ref": "nonexistent"}},
-            {"lesson": {**lesson, "skill_name": "unselected"}},
-            {"lesson": lesson},
+            {"memory": None},
+            {"memory": {**draft, "content": " "}},
+            {"memory": {**draft, "evidence_ref": "nonexistent"}},
+            {"memory": {**draft, "skill_name": "unselected"}},
+            {"memory": {"content": " ", "evidence_ref": "nonexistent", "skill_name": "unselected"}},
+            {"memory": draft},
         ]
     )
     monkeypatch.setattr(settings_routes, "_request_sub_lm", lambda *_: model)
+    scope_model = DummyLM(
+        [{"scope": {"probabilities": {"global": 0.9, "session": 0.1}, "confidence": 0.9}}]
+    )
+    decision_lm = AsyncMock(
+        return_value=scope_model,
+        side_effect=None if decision_available else TimeoutError,
+    )
+    monkeypatch.setattr("fleet_rlm.http.workspace._request_decision_lm", decision_lm)
     refine = agent.refine_turn
 
     async def predict(*args, **kwargs):
@@ -1363,13 +1394,19 @@ async def test_refine_saved_turn_creates_one_reviewable_lesson(offline, monkeypa
 
     async def save(_db, sid, source_id, **fields):
         assert (sid, source_id) == (session_id, run_id)
-        record = db.Memory(session_id=sid, source_run_id=source_id, approved=False, **fields)
+        record = db.Memory(
+            session_id=sid,
+            source_run_id=source_id,
+            procedure_scope="session",
+            approved=False,
+            **fields,
+        )
         offline.store.add(record)
         lookup.return_value = run, record
         return record
 
-    save_lesson = AsyncMock(side_effect=save)
-    monkeypatch.setattr(db, "save_turn_lesson", save_lesson)
+    save_memory = AsyncMock(side_effect=save)
+    monkeypatch.setattr(db, "save_turn_memory", save_memory)
     path = f"{offline.base}/runs/{run_id}/refine"
 
     assert (await offline.client.post(path, headers={"Authorization": ""})).status_code == 401
@@ -1399,18 +1436,44 @@ async def test_refine_saved_turn_creates_one_reviewable_lesson(offline, monkeypa
         },
     ]
     assert (await offline.client.post(path)).json() == {"memory": None}
-    assert (await offline.client.post(path)).status_code == 502
-    assert (await offline.client.post(path)).status_code == 502
-    save_lesson.assert_not_awaited()
+    assert not caplog.records
+    for reasons in (
+        "empty_memory_content",
+        "unknown_evidence_ref",
+        "unselected_skill",
+        "empty_memory_content, unknown_evidence_ref, unselected_skill",
+    ):
+        caplog.clear()
+        response = await offline.client.post(path)
+        assert response.status_code == 200
+        assert response.json() == {"memory": None}
+        assert caplog.messages == [f"Refinement rejected for {run_id} ({reasons})"]
+
+    for failure, status in (
+        (ValueError("Model output could not be parsed"), 502),
+        (TimeoutError(), 504),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(agent, "refine_turn", AsyncMock(side_effect=failure))
+            assert (await offline.client.post(path)).status_code == status
+    save_memory.assert_not_awaited()
+    decision_lm.assert_not_awaited()
     result = await offline.client.post(path)
     assert result.status_code == 200
     memory = result.json()["memory"]
     assert memory["content"] == content
     assert memory["approved"] is False
+    assert memory["procedure_scope"] == "session"
+    assert memory["suggested_scope"] == ("global" if decision_available else "session")
     assert memory["skill_name"] == "table"
     assert memory["source_run_id"] == str(run_id)
     assert (await offline.client.post(path)).json() == result.json()
-    save_lesson.assert_awaited_once()
+    save_memory.assert_awaited_once()
+    decision_lm.assert_awaited_once()
+    if decision_available:
+        decision_input = scope_model.get_convo(-1)[0][-1]["content"]
+        assert content in decision_input and "table" in decision_input
+        assert "PRIVATE_" not in decision_input and "x" * 2000 not in decision_input
 
     user_input = model.get_convo(-1)[0][-1]["content"]
     assert '"web_open.truncated": 2' in user_input
@@ -1424,6 +1487,20 @@ async def test_refine_saved_turn_creates_one_reviewable_lesson(offline, monkeypa
     )
     assert scoped.json() == [memory]
 
+    memory_path = f"/api/memories/{memory['id']}"
+    assert (
+        await offline.client.patch(memory_path, json={"procedure_scope": "global"})
+    ).status_code == 422
+    approved = await offline.client.patch(memory_path, json={"approved": True})
+    assert approved.json() == {**memory, "approved": True}
+    promoted = await offline.client.patch(
+        memory_path, json={"approved": True, "procedure_scope": "global"}
+    )
+    assert promoted.json() == {**memory, "approved": True, "procedure_scope": "global"}
+    assert (await offline.client.post(path)).json() == {"memory": promoted.json()}
+    revoked = await offline.client.patch(memory_path, json={"approved": False})
+    assert revoked.json() == memory
+
 
 @pytest.mark.asyncio
 async def test_approving_legacy_memory_displays_only_the_fact(offline):
@@ -1434,6 +1511,10 @@ async def test_approving_legacy_memory_displays_only_the_fact(offline):
         approved=False,
     )
     offline.store.add(record)
+    invalid = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"approved": True, "procedure_scope": "global"}
+    )
+    assert invalid.status_code == 422 and record.approved is False
     response = await offline.client.patch(f"/api/memories/{record.id}", json={"approved": True})
     assert response.status_code == 200
     assert response.json()["approved"] is True
@@ -3467,7 +3548,9 @@ async def test_configured_web_research_catalog_and_pins(offline, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["search", "open", "failure", "cap", "installed", "ordinary"])
+@pytest.mark.parametrize(
+    "scenario", ["search", "open", "reuse", "failure", "cap", "installed", "ordinary"]
+)
 async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenario):
     from test_phase2_engine import _LocalSandbox
 
@@ -3522,8 +3605,12 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     code = {
         "search": "hit = web_search('public figures')['results'][0]\npage = web_open(hit['url'])",
         "open": "page = " + open_call,
-        "cap": "for _ in range(7): web_search('sample')\n"
-        "result = spawn_agent('read twice')\nassert result['answer'] == 'budget verified'",
+        "reuse": f"assert {open_call}['truncated']",
+        "cap": f"assert {open_call}['truncated']\n"
+        "for _ in range(7): web_search('sample')\n"
+        "result = spawn_agent('read the cached extract')\n"
+        "assert result['answer'] == 'budget verified'\n"
+        f"assert {open_call}['error_code'] == 'repeat_open_suppressed'",
         "failure": f"assert 'error' in {open_call}\nassert 'error' in {open_call}\n"
         f"assert '429' in {open_call}['error']",
         "installed": "assert 'web_open' not in globals()",
@@ -3532,15 +3619,35 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     if scenario in {"search", "open"}:
         code += "\nassert page['truncated'] and '[Source](/source)' in page['markdown']"
         code += "\nSUBMIT(page['markdown'][:12] + ' [Report](' + page['url'] + ')', [])"
-    else:
+    elif scenario != "reuse":
         code += "\nSUBMIT('Passed', [])"
     steps = [{"plan": "Check the tool", "code": code}]
+    if scenario == "reuse":
+        steps.extend(
+            [
+                {"plan": "Fill action history", "code": "print('x' * 1800)"},
+                {
+                    "plan": "Reopen after history trim",
+                    "code": f"page = {open_call}\n"
+                    "assert page['truncated'] and page['reused']\n"
+                    "assert page['budget'] == {'used': 1, 'limit': 8, 'requested': False}\n"
+                    f"for _ in range(2):\n    blocked = {open_call}\n"
+                    "    assert blocked['error_code'] == 'repeat_open_suppressed'\n"
+                    "    assert 'markdown' not in blocked\n"
+                    "    assert blocked['budget'] == page['budget']\n",
+                },
+                {
+                    "plan": "Finish with saved evidence",
+                    "code": "assert page['truncated']\nSUBMIT('Passed', [])",
+                },
+            ]
+        )
     if scenario == "cap":
         steps.append(
             {
                 "plan": "Check shared allowance",
-                "code": f"assert 'markdown' in {open_call}\n"
-                f"assert 'eight-call' in {open_call}['error']\n"
+                "code": f"assert {open_call}['reused']\n"
+                "assert 'eight-call' in web_search('no allowance')['error']\n"
                 "SUBMIT('budget verified', [])",
             }
         )
@@ -3552,7 +3659,12 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         skills=registry,
         lm=model,
         sub_lm=model,
-        settings=runtime.settings.model_copy(update={"tavily_api_key": SecretStr("mock-host-key")}),
+        settings=runtime.settings.model_copy(
+            update={
+                "tavily_api_key": SecretStr("mock-host-key"),
+                **({"history_max_chars": 1000} if scenario == "reuse" else {}),
+            }
+        ),
     )
     if scenario == "open":
         catalog = (await offline.client.get("/api/skills")).json()
@@ -3567,7 +3679,8 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     expected = {
         "search": ["search", "extract"],
         "open": ["extract"],
-        "cap": ["search"] * 7 + ["extract"],
+        "reuse": ["extract"],
+        "cap": ["extract"] + ["search"] * 7,
         "failure": ["extract"] * 3,
         "installed": [],
         "ordinary": [],
@@ -3586,7 +3699,8 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
             "search": ["results", "truncated"],
             "open": ["truncated"],
             "failure": ["failed"] * 3,
-            "cap": ["results"] * 7 + ["truncated", "exhausted"],
+            "reuse": ["truncated", "reused", "suppressed", "suppressed"],
+            "cap": ["truncated"] + ["results"] * 7 + ["reused", "exhausted", "suppressed"],
             "installed": [],
             "ordinary": [],
         }[scenario]
@@ -3603,16 +3717,38 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     assert details in events
     assert details["data"]["runtime"] == "dspy.RLM"
     assert details["data"]["completion"] == "submit"
-    assert details["data"]["root_actions"] == 1
+    assert details["data"]["root_actions"] == (4 if scenario == "reuse" else 1)
     assert details["data"]["child_rlms"] == int(scenario == "cap")
     assert details["data"]["sub_lm_queries"] == 0
     assert details["data"]["trace_url"] is None
-    if scenario == "cap":
+    if scenario == "reuse":
+        assert [part["data"]["used"] for part in saved_web] == [1, 1, 1, 1]
+        assert [part["data"]["requested"] for part in saved_web] == [True, False, False, False]
+        trimmed = next(
+            part["data"]["evidence"]
+            for part in saved
+            if part["type"] == "data-run-activity"
+            and part["data"].get("evidence", {}).get("python", {}).get("action") == 3
+        )
+        assert trimmed["inputs"]["Prior history entries"] == 0
+        first_prompt = model.get_convo(0)[0][0]["content"]
+        trimmed_prompt = model.get_convo(2)[0][0]["content"]
+        final_prompt = model.get_convo(3)[0][0]["content"]
+        assert "Current-turn web progress" not in first_prompt
+        assert "Provider requests used: 1/8" in trimmed_prompt
+        assert f'["{agent.web_page_id(url)}", "{url}", "truncated"]' in trimmed_prompt
+        assert final_prompt.count("Current-turn web progress") == 1
+        assert f'["{agent.web_page_id(url)}", "{url}", "suppressed"]' in final_prompt
+        _, evidence = agent.refinement_evidence(saved)
+        assert evidence["web_open.reused"] == evidence["web_open.repeated_displayed_targets"] == 1
+        assert evidence["web_open.suppressed"] == 2
+        assert evidence["web_open.truncated_repeat_attempts"] == 3
+    if scenario in {"cap", "reuse"}:
         # Re-enter the real chat route. The skill tools must receive a new allowance.
         model = DummyLM([{"plan": "Read page", "code": f"{open_call}\nSUBMIT('Fresh', [])"}])
         api.app.state.runtime = replace(api.app.state.runtime, lm=model)
         fresh = await offline.client.post(route, json=payload)
-        assert "Fresh" in fresh.text and len(requests) == 9
+        assert "Fresh" in fresh.text and requests == [*expected[scenario], "extract"]
         (next_web,) = [
             part["data"]
             for part in offline.finish.await_args.kwargs["ui_parts"]
@@ -3621,6 +3757,55 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         assert next_web["used"] == 1 and next_web["limit"] == 8
     answer = "Verified 27. [Report]" if scenario in {"open", "search"} else "Passed"
     assert answer in response.text and "mock-host-key" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_overlapping_truncated_opens_share_one_request(offline, monkeypatch):
+    registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
+    skill = registry.pin_names()["web-research"]
+    selection = skills.SkillSelection((skill,), MappingProxyType({}), skill.allowed_tools)
+    settings = offline.settings.model_copy(update={"tavily_api_key": SecretStr("mock-host-key")})
+    web_open = skills.load_host_tools(registry, selection, settings)["web_open"]
+    started = threading.Event()
+    waiting = threading.Barrier(3)
+    release = threading.Event()
+    requests = []
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            waiting.wait(5)
+            return super().result(timeout)
+
+    def post(endpoint, *, headers, json, timeout):
+        requests.extend(json["urls"])
+        started.set()
+        assert release.wait(5)
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", endpoint),
+            json={"results": [{"url": json["urls"][0], "raw_content": "x" * 17000}]},
+        )
+
+    monkeypatch.setitem(web_open.__func__.__globals__, "Future", ObservedFuture)
+    monkeypatch.setattr(httpx, "post", post)
+    url = "https://example.org/report"
+    async with asyncio.TaskGroup() as group:
+        first = group.create_task(asyncio.to_thread(web_open, url))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            followers = [group.create_task(asyncio.to_thread(web_open, url)) for _ in range(2)]
+            await asyncio.to_thread(waiting.wait, 5)
+        finally:
+            release.set()
+    assert requests == [url]
+    assert first.result()["budget"] == {"used": 1, "limit": 8, "requested": True}
+    reused, suppressed = sorted(
+        (task.result() for task in followers), key=lambda row: "error" in row
+    )
+    assert reused["reused"] and reused["markdown"] == first.result()["markdown"]
+    assert suppressed["error_code"] == "repeat_open_suppressed" and "markdown" not in suppressed
+    assert reused["budget"] == suppressed["budget"] == {"used": 1, "limit": 8, "requested": False}
+    assert web_open(f"{url}?edition=2")["budget"]["used"] == 2
 
 
 def test_turn_details_link_targets_the_mlflow_trace(offline):
@@ -3943,3 +4128,253 @@ async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
         SimpleNamespace(storage=SimpleNamespace(download=download)), Mock(), files, 5
     )
     assert restored == {file.path for file in files}
+
+
+@pytest.mark.asyncio
+async def test_memory_evaluation_approval_and_proposal_follow_exact_text(offline, monkeypatch):
+    from fleet_rlm.http import memory_evaluations
+
+    memory = db.Memory(
+        session_id=offline.store.session_id,
+        source_run_id=uuid4(),
+        approved=False,
+        skill_name="web-research",
+        procedure_scope="session",
+        content="Original procedure.",
+    )
+    offline.store.add(memory)
+    original, proposal = memory.content, "Use the narrower source when extraction is truncated."
+    job = db.OptimizationJob(
+        id=uuid4(),
+        memory_id=memory.id,
+        status="completed",
+        report_json={
+            "fingerprint": "serving-v1",
+            "scope": "global",
+            "offer_proposal": True,
+            "versions": {"current": original, "proposal": proposal},
+            "results": {
+                "current": {"verdict": "Worse", "qualified": False},
+                "proposal": {"verdict": "Improved", "qualified": True},
+            },
+        },
+    )
+    monkeypatch.setattr(memory_evaluations, "available", AsyncMock(return_value=True))
+    snapshot = AsyncMock(return_value=(None, {"fingerprint": "serving-v1"}))
+    monkeypatch.setattr(memory_evaluations, "snapshot", snapshot)
+    monkeypatch.setattr(memory_evaluations, "latest_job", AsyncMock(return_value=job))
+    summary = {"evaluation_available": True, "evaluation_job_id": job.id}
+    monkeypatch.setattr(
+        memory_evaluations, "summaries", AsyncMock(return_value={memory.id: summary})
+    )
+    get = offline.store.get
+
+    async def lookup(model, id, **kwargs):
+        if model is db.OptimizationJob:
+            return job if id == job.id else None
+        return await get(model, id, **kwargs)
+
+    monkeypatch.setattr(offline.store, "get", lookup)
+    path = f"/api/memories/{memory.id}"
+    approve = {"approved": True, "procedure_scope": "global"}
+    assert (await offline.client.post(f"{path}/evaluate")).json() == {"job_id": str(job.id)}
+    assert (await offline.client.patch(path, json=approve)).status_code == 409
+    payload = {"use_proposal_from": str(job.id)}
+    applied = await offline.client.patch(path, json=payload)
+    assert applied.status_code == 200 and applied.json()["content"] == proposal
+    assert not applied.json()["approved"]
+    assert applied.json()["evaluation_job_id"] == str(job.id)
+    assert (await offline.client.patch(path, json=payload)).status_code == 409
+    snapshot.return_value = (None, {"fingerprint": "serving-v2"})
+    assert (await offline.client.patch(path, json=approve)).status_code == 409
+    snapshot.return_value = (None, {"fingerprint": "serving-v1"})
+    assert (await offline.client.patch(path, json=approve)).json()["procedure_scope"] == "global"
+    edited = (await offline.client.patch(path, json={"content": "Changed text."})).json()
+    assert not edited["approved"] and edited["procedure_scope"] == "session"
+    assert (await offline.client.patch(path, json=approve)).status_code == 409
+    session_approval = await offline.client.patch(
+        path,
+        json={
+            "approved": True,
+            "procedure_scope": "session",
+        },
+    )
+    assert session_approval.status_code == 200 and session_approval.json()["approved"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "status"),
+    [({"content": "Edited procedure."}, 409), ({"approved": True}, 409), (None, 404)],
+)
+async def test_memory_evaluation_rechecks_pending_text_at_admission(
+    offline, monkeypatch, change, status
+):
+    from fleet_rlm.http import memory_evaluations
+
+    memory = db.Memory(
+        session_id=offline.store.session_id,
+        source_run_id=uuid4(),
+        approved=False,
+        skill_name="web-research",
+        content="Original procedure.",
+    )
+    offline.store.add(memory)
+    path = f"/api/memories/{memory.id}"
+    get = AsyncMock(wraps=offline.store.get)
+    add = Mock(wraps=offline.store.add)
+    monkeypatch.setattr(offline.store, "get", get)
+    monkeypatch.setattr(offline.store, "add", add)
+
+    @asynccontextmanager
+    async def begin():
+        yield offline.store
+
+    async def snapshot(runtime):
+        if change is None:
+            response = await offline.client.delete(path)
+            assert response.status_code == 204
+        else:
+            response = await offline.client.patch(path, json=change)
+            assert response.status_code == 200
+        get.reset_mock()
+        return runtime.settings, {"benchmark": "web-truncation-v1", "fingerprint": "serving"}
+
+    monkeypatch.setattr(offline.store, "begin", begin)
+    monkeypatch.setattr(memory_evaluations, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(memory_evaluations, "snapshot", snapshot)
+    monkeypatch.setattr(memory_evaluations, "latest_job", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        opt_runner, "_resolve_job_branch", AsyncMock(return_value=("configured_branch", "unused"))
+    )
+    supervise = AsyncMock()
+    reap = AsyncMock()
+    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+    monkeypatch.setattr(db, "reap_stale_optimization_jobs", reap)
+
+    response = await offline.client.post(f"{path}/evaluate")
+
+    assert response.status_code == status
+    get.assert_awaited_once_with(db.Memory, memory.id, with_for_update=True)
+    add.assert_not_called()
+    supervise.assert_not_called()
+    reap.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_memory_evaluation_returns_job_after_concurrent_admission(offline, monkeypatch):
+    from fleet_rlm.http import memory_evaluations
+
+    memory = db.Memory(
+        session_id=offline.store.session_id,
+        source_run_id=uuid4(),
+        approved=False,
+        skill_name="web-research",
+        content="Original procedure.",
+    )
+    offline.store.add(memory)
+    job = db.OptimizationJob(id=uuid4(), memory_id=memory.id, status="queued")
+    runtime = api.app.state.runtime
+    monkeypatch.setattr(memory_evaluations, "available", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        memory_evaluations,
+        "snapshot",
+        AsyncMock(
+            return_value=(
+                runtime.settings,
+                {"benchmark": "web-truncation-v1", "fingerprint": "serving"},
+            )
+        ),
+    )
+    monkeypatch.setattr(memory_evaluations, "latest_job", AsyncMock(side_effect=[None, job]))
+    monkeypatch.setattr(
+        opt_runner, "_resolve_job_branch", AsyncMock(return_value=("configured_branch", "unused"))
+    )
+    monkeypatch.setattr(
+        db, "create_optimization_job", AsyncMock(side_effect=db.OptimizationConflictError)
+    )
+    monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))
+
+    response = await offline.client.post(f"/api/memories/{memory.id}/evaluate")
+
+    assert response.status_code == 202
+    assert response.json() == {"job_id": str(job.id)}
+
+
+@pytest.mark.asyncio
+async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monkeypatch, tmp_path):
+    from fleet_rlm.http import memory_evaluations
+
+    runtime = api.app.state.runtime
+    settings = runtime.settings.model_copy(update={"tavily_api_key": SecretStr("fixture")})
+    runtime = replace(runtime, skills=SkillRegistry.load(skills._bundled_skills_dir()))
+    model = dspy.LM("openai/gpt-4o-mini", api_key="fixture")
+    monkeypatch.setattr(memory_evaluations, "_effective_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(
+        opt_runner,
+        "resolve_active_artifacts",
+        AsyncMock(return_value=SimpleNamespace(settings=settings, rlm_state=None)),
+    )
+    monkeypatch.setattr(memory_evaluations, "_chat_model", AsyncMock(return_value=(model, "")))
+    monkeypatch.setattr(memory_evaluations, "_workspace_sub_lm", AsyncMock(return_value=model))
+    source = tmp_path / "db.py"
+    source.write_bytes(Path(db.__file__).read_bytes())
+    monkeypatch.setattr(db, "__file__", str(source))
+    _, original = await memory_evaluations.snapshot(runtime)
+    job = db.OptimizationJob(
+        status="completed",
+        report_json={
+            "fingerprint": original["fingerprint"],
+            "scope": "global",
+            "versions": {"current": "Original procedure."},
+            "results": {"current": {"qualified": True}},
+        },
+    )
+    assert memory_evaluations.qualifies(
+        memory_evaluations.report(job, original["fingerprint"]), "Original procedure."
+    )
+
+    before, marker, recall = source.read_text().partition("async def recall_procedures(")
+    source.write_text(before + marker + recall.replace("limit = 2", "limit = 3", 1))
+    _, changed = await memory_evaluations.snapshot(runtime)
+
+    assert changed["fingerprint"] != original["fingerprint"]
+    assert not memory_evaluations.qualifies(
+        memory_evaluations.report(job, changed["fingerprint"]), "Original procedure."
+    )
+
+
+@pytest.mark.asyncio
+async def test_web_procedure_without_benchmark_keeps_session_approval(offline, monkeypatch):
+    from fleet_rlm.http import memory_evaluations
+
+    memory = db.Memory(
+        session_id=offline.store.session_id,
+        source_run_id=uuid4(),
+        approved=False,
+        skill_name="web-research",
+        procedure_scope="session",
+        content="Use a primary source.",
+    )
+    offline.store.add(memory)
+    monkeypatch.setattr(memory_evaluations, "available", AsyncMock(return_value=False))
+    path = f"/api/memories/{memory.id}"
+    assert (await offline.client.post(f"{path}/evaluate")).status_code == 409
+    assert (
+        await offline.client.patch(
+            path,
+            json={
+                "approved": True,
+                "procedure_scope": "global",
+            },
+        )
+    ).status_code == 409
+    assert (
+        await offline.client.patch(
+            path,
+            json={
+                "approved": True,
+                "procedure_scope": "session",
+            },
+        )
+    ).status_code == 200

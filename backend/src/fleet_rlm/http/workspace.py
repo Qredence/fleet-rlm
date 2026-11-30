@@ -35,6 +35,7 @@ from ..interpreter import (
 )
 from ..skills import MAX_SKILL_BYTES
 from ..storage import ObjectStorage, StorageError, StorageIntegrityError, StorageObjectMissing
+from . import memory_evaluations
 from .dependencies import DbDep, Runtime, RuntimeDep, _skill_registry
 from .providers import _local_chatgpt
 from .settings import (
@@ -44,6 +45,7 @@ from .settings import (
     _chat_defaults,
     _effective_settings,
     _primary_chat_model,
+    _request_decision_lm,
     _workspace_sub_lm,
 )
 
@@ -124,9 +126,13 @@ class MemoryView(BaseModel):
     session_id: UUID | None
     source_run_id: UUID | None
     skill_name: str | None
+    procedure_scope: store.MemoryScope | None
+    suggested_scope: store.MemoryScope | None
     content: str
     approved: bool
     created_at: datetime
+    evaluation_available: bool | None = None
+    evaluation_job_id: UUID | None = None
 
     @field_validator("content")
     @classmethod
@@ -137,6 +143,8 @@ class MemoryView(BaseModel):
 class MemoryEdit(BaseModel):
     content: str | None = Field(default=None, min_length=1)
     approved: bool | None = None
+    use_proposal_from: UUID | None = None
+    procedure_scope: store.MemoryScope | None = None
 
 
 class RefineTurnView(BaseModel):
@@ -623,28 +631,140 @@ async def list_memories(
         query = query.where(store.Memory.approved.is_(approved))
     if memory_id is not None:
         query = query.where(store.Memory.id == memory_id)
-    return [MemoryView.model_validate(memory) for memory in await db.scalars(query.limit(limit))]
+    return await _memory_views(db, list(await db.scalars(query.limit(limit))))
+
+
+async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[MemoryView]:
+    evaluations = await memory_evaluations.summaries(
+        db, [memory.id for memory in memories if memory_evaluations.covered(memory)]
+    )
+    return [
+        MemoryView.model_validate(memory).model_copy(update=evaluations.get(memory.id))
+        for memory in memories
+    ]
+
+
+@router.post("/memories/{memory_id}/evaluate", status_code=202)
+async def evaluate_memory(
+    memory_id: UUID, request: Request, runtime: RuntimeDep
+) -> dict[str, UUID]:
+    return {"job_id": await memory_evaluations.start(runtime, memory_id)}
+
+
+async def _memory_evidence(
+    runtime: Runtime,
+    memory_id: UUID,
+    payload: MemoryEdit,
+) -> str | None:
+    if payload.procedure_scope != "global" and payload.use_proposal_from is None:
+        return None
+    async with runtime.sessionmaker() as db:
+        memory = await db.get(store.Memory, memory_id)
+        if memory is None or not memory_evaluations.covered(memory):
+            return None
+        if not await memory_evaluations.available(db, memory):
+            raise HTTPException(409, "Benchmark unavailable for this memory")
+    _, snapshot = await memory_evaluations.snapshot(runtime)
+    return snapshot["fingerprint"]
+
+
+async def _apply_memory_proposal(
+    db: AsyncSession, memory: store.Memory, job_id: UUID, fingerprint: str
+):
+    job = await db.get(store.OptimizationJob, job_id)
+    evidence = memory_evaluations.report(job, fingerprint)
+    versions = evidence.get("versions", {})
+    if (
+        memory.approved
+        or job is None
+        or job.memory_id != memory.id
+        or evidence.get("offer_proposal") is not True
+        or versions.get("current") != memory.content
+    ):
+        raise HTTPException(409, "This proposed text is no longer available for the pending memory")
+    if not (proposal := versions.get("proposal")) or not memory_evaluations.qualifies(
+        evidence, proposal
+    ):
+        raise HTTPException(409, "The proposed text requires qualifying evidence")
+    memory.content = proposal
+
+
+async def _check_global_approval(
+    db: AsyncSession,
+    memory: store.Memory,
+    payload: MemoryEdit,
+    content: str | None,
+    fingerprint: str | None,
+):
+    if payload.procedure_scope != "global" or not memory_evaluations.covered(memory):
+        return
+    if content is not None and content != memory.content:
+        raise HTTPException(422, "Save changes before approving globally")
+    job = await memory_evaluations.latest_job(db, memory.id)
+    evidence = memory_evaluations.report(job, fingerprint or "")
+    if not memory_evaluations.qualifies(evidence, memory.content):
+        raise HTTPException(
+            409, "Evaluate this exact memory text and pass Global qualification first"
+        )
+
+
+async def _edit_memory_record(
+    db: AsyncSession,
+    memory: store.Memory,
+    payload: MemoryEdit,
+    content: str | None,
+    fingerprint: str | None,
+):
+    if payload.use_proposal_from is not None:
+        if fingerprint is None or content is not None or payload.approved is not None:
+            raise HTTPException(422, "Apply a proposal as a separate review action")
+        await _apply_memory_proposal(db, memory, payload.use_proposal_from, fingerprint)
+        return
+    if payload.procedure_scope is not None and (
+        memory.source_run_id is None or memory.session_id is None
+    ):
+        raise HTTPException(422, "Scope can only be chosen for a procedure memory")
+    await _check_global_approval(db, memory, payload, content, fingerprint)
+    if payload.approved is not None:
+        memory.approved = payload.approved
+    if payload.procedure_scope is not None:
+        memory.procedure_scope = payload.procedure_scope
+    if content is not None and content != memory.content:
+        memory.content = content
+        if (
+            memory.procedure_scope == "global"
+            and memory_evaluations.covered(memory)
+            and payload.procedure_scope != "global"
+        ):
+            memory.approved = False
+    if not memory.approved and memory.procedure_scope == "global":
+        memory.procedure_scope = "session"
 
 
 @router.patch("/memories/{memory_id}")
-async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> MemoryView:
-    changes = payload.model_dump(exclude_none=True)
-    if "content" in changes:
-        changes["content"] = agent.memory_fact(changes["content"])
-        if not changes["content"]:
-            raise HTTPException(422, "Memory content is required")
-    if not changes:
+async def edit_memory(
+    memory_id: UUID,
+    payload: MemoryEdit,
+    db: DbDep,
+    runtime: RuntimeDep,
+) -> MemoryView:
+    content = agent.memory_fact(payload.content) if payload.content is not None else None
+    if content == "":
+        raise HTTPException(422, "Memory content is required")
+    if payload.procedure_scope is not None and payload.approved is not True:
+        raise HTTPException(422, "Procedure scope requires explicit approval")
+    if content is None and payload.approved is None and payload.use_proposal_from is None:
         raise HTTPException(422, "A content or approval change is required")
+    fingerprint = await _memory_evidence(runtime, memory_id, payload)
     async with db.begin():
-        memory = await db.scalar(
-            update(store.Memory)
-            .where(store.Memory.id == memory_id)
-            .values(**changes)
-            .returning(store.Memory)
-        )
+        memory = await db.get(store.Memory, memory_id, with_for_update=True)
         if memory is None:
             raise HTTPException(404, "Memory not found")
-    return MemoryView.model_validate(memory)
+        await _edit_memory_record(db, memory, payload, content, fingerprint)
+        # Include evaluation state for the review UI. A failed lookup rolls the edit back,
+        # so an applied proposal stays retryable.
+        [view] = await _memory_views(db, [memory])
+    return view
 
 
 @router.delete("/memories/{memory_id}", status_code=204)
@@ -672,22 +792,36 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
     effective = await _effective_settings(runtime)
     try:
         async with asyncio.timeout(30):
-            lesson = await agent.refine_turn(
+            draft = await agent.refine_turn(
                 run.prompt, skills, observations, lm=await _workspace_sub_lm(runtime, effective)
             )
+    except agent.UngroundedMemoryError as error:
+        _LOG.warning("Refinement rejected for %s (%s)", run.id, error)
+        draft = None
     except TimeoutError as error:
         raise HTTPException(504, "Refinement timed out. Try again.") from error
     except Exception as error:
         _LOG.warning("Refinement failed for %s (%s)", run.id, type(error).__name__)
         raise HTTPException(502, "Fleet could not refine this turn. Try again.") from error
-    if lesson is None:
+    if draft is None:
         return RefineTurnView(memory=None)
-    memory = await store.save_turn_lesson(
+    suggested_scope: store.MemoryScope = "session"
+    try:
+        async with asyncio.timeout(5):
+            suggested_scope = await agent.recommend_procedure_scope(
+                draft, lm=await _request_decision_lm(runtime, effective)
+            )
+    except Exception as error:
+        _LOG.warning(
+            "Procedure scope recommendation failed for %s (%s)", run.id, type(error).__name__
+        )
+    memory = await store.save_turn_memory(
         runtime.sessionmaker,
         session_id,
         run_id,
-        content=lesson.content,
-        skill_name=lesson.skill_name,
+        content=draft.content,
+        skill_name=draft.skill_name,
+        suggested_scope=suggested_scope,
     )
     return RefineTurnView(memory=MemoryView.model_validate(memory))
 

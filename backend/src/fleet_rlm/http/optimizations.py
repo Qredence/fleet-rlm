@@ -63,7 +63,7 @@ class OptimizationJobSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    target: OptimizationTarget
+    target: store.OptimizationJobTarget
     program_kind: str | None = None
     status: store.OptimizationJobStatus
     stage: str

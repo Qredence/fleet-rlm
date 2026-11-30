@@ -18,10 +18,11 @@ export interface WebCall {
   id: string
   tool: 'web_search' | 'web_open'
   target: string
-  outcome: 'running' | 'results' | 'no_results' | 'opened' | 'truncated' | 'failed' | 'exhausted' | 'interrupted'
+  outcome: 'running' | 'results' | 'no_results' | 'opened' | 'truncated' | 'reused' | 'suppressed' | 'failed' | 'exhausted' | 'interrupted'
   elapsed_ms: number | null
   used: number | null
   limit: number | null
+  requested?: boolean | null
 }
 
 export interface TurnDetails {

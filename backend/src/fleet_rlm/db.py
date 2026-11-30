@@ -63,6 +63,7 @@ SESSION_WRITE_LOCK: dict[str, Any] = {"key_share": True}
 type SessionFactory = async_sessionmaker[AsyncSession]
 type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
+type MemoryScope = Literal["session", "global"]
 
 
 class Base(DeclarativeBase):
@@ -180,6 +181,8 @@ class Memory(Base):
         ForeignKey("runs.id", name="fk_memories_source_run_id", ondelete="CASCADE")
     )
     skill_name: Mapped[str | None] = mapped_column(Text)
+    procedure_scope: Mapped[MemoryScope | None] = mapped_column(Text)
+    suggested_scope: Mapped[MemoryScope | None] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text)
     approved: Mapped[bool] = mapped_column(server_default=text("false"))
     search_tsv: Mapped[str] = mapped_column(
@@ -204,6 +207,7 @@ class WorkspaceSettings(Base):
 
 
 type OptimizationTarget = Literal["rlm", "skills", "memory"]
+type OptimizationJobTarget = Literal["rlm", "skills", "memory", "procedure_memory"]
 type OptimizationDatasetSource = Literal["builtin", "custom", "db"]
 type OptimizationStorageBackend = Literal["neon", "daytona_volume"]
 type OptimizationJobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -285,7 +289,8 @@ class OptimizationJob(Base):
     __tablename__ = "optimization_jobs"
     __table_args__ = (
         CheckConstraint(
-            "target IN ('rlm', 'skills', 'memory')", name="ck_optimization_jobs_target"
+            "target IN ('rlm', 'skills', 'memory', 'procedure_memory')",
+            name="ck_optimization_jobs_target",
         ),
         CheckConstraint(
             "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
@@ -299,6 +304,10 @@ class OptimizationJob(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     target: Mapped[str] = mapped_column(Text)
+    memory_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("memories.id", name="fk_optimization_jobs_memory_id", ondelete="CASCADE"),
+        index=True,
+    )
     program_kind: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
     stage: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
@@ -410,6 +419,10 @@ class UploadConflictError(TurnConflictError):
 
 
 class OptimizationConflictError(RuntimeError):
+    pass
+
+
+class MemoryEvaluationConflictError(RuntimeError):
     pass
 
 
@@ -811,13 +824,14 @@ async def get_turn_trace_context(
         return (row[0], row[1]) if row is not None else None
 
 
-async def save_turn_lesson(
+async def save_turn_memory(
     db: SessionFactory,
     session_id: UUID,
     run_id: UUID,
     *,
     content: str,
     skill_name: str | None,
+    suggested_scope: MemoryScope | None = None,
 ) -> Memory:
     async with db.begin() as connection:
         # Recheck the source after the model call and serialize concurrent saves for this session.
@@ -839,7 +853,12 @@ async def save_turn_lesson(
         if existing is not None:
             return existing
         memory = Memory(
-            session_id=session_id, source_run_id=run_id, content=content, skill_name=skill_name
+            session_id=session_id,
+            source_run_id=run_id,
+            content=content,
+            skill_name=skill_name,
+            procedure_scope="session",
+            suggested_scope=suggested_scope,
         )
         connection.add(memory)
     return memory
@@ -1115,31 +1134,57 @@ async def _match_memories(
 async def recall_procedures(
     db: SessionFactory, session_id: UUID, query: str, selected_skills: list[str]
 ) -> list[Memory]:
-    """Prefer lessons for active skills, then match general lessons against the task."""
+    """Prefer source-session procedures, then task-matched global procedures."""
     limit = 2
     filters = [
-        Memory.session_id == session_id,
         Memory.approved.is_(True),
         Memory.source_run_id.is_not(None),
     ]
+    local = [
+        *filters,
+        Memory.session_id == session_id,
+        Memory.procedure_scope.is_distinct_from("global"),
+    ]
     async with db() as connection:
-        lessons = []
+        procedures = []
         if selected_skills:
-            lessons = list(
+            procedures = list(
                 await connection.scalars(
                     select(Memory)
-                    .where(*filters, Memory.skill_name.in_(selected_skills))
+                    .where(*local, Memory.skill_name.in_(selected_skills))
                     .order_by(Memory.id.desc())
                     .limit(limit)
                 )
             )
-        if len(lessons) < limit:
-            lessons.extend(
+        if len(procedures) < limit:
+            procedures.extend(
                 await _match_memories(
-                    connection, query, [*filters, Memory.skill_name.is_(None)], limit - len(lessons)
+                    connection,
+                    query,
+                    [*local, Memory.skill_name.is_(None)],
+                    limit - len(procedures),
                 )
             )
-        return lessons
+        if len(procedures) < limit:
+            procedures.extend(
+                await _match_memories(
+                    connection,
+                    query,
+                    [
+                        *filters,
+                        Memory.procedure_scope == "global",
+                        Memory.skill_name.is_(None) | Memory.skill_name.in_(selected_skills),
+                        Memory.session_id.in_(
+                            select(Session.id).where(Session.deleting.is_(False))
+                        ),
+                        # Each statement has its own snapshot, so a concurrent promotion
+                        # could otherwise return a local procedure again.
+                        Memory.id.not_in([procedure.id for procedure in procedures]),
+                    ],
+                    limit - len(procedures),
+                )
+            )
+        return procedures
 
 
 async def list_approved_session_memories(
@@ -1541,10 +1586,20 @@ async def finish_optimization_dataset_deletion(db: SessionFactory, dataset_id: U
         )
 
 
+async def _lock_pending_evaluation_memory(
+    connection: AsyncSession, memory_id: UUID, expected_content: str | None
+) -> None:
+    memory = await connection.get(Memory, memory_id, with_for_update=True)
+    if memory is None:
+        raise LookupError("Memory not found")
+    if memory.approved or memory.content != expected_content:
+        raise MemoryEvaluationConflictError("Memory changed while evaluation was starting")
+
+
 async def create_optimization_job(
     db: SessionFactory,
     *,
-    target: OptimizationTarget,
+    target: OptimizationJobTarget,
     program_kind: str | None,
     dataset_source: OptimizationDatasetSource,
     dataset_name: str | None,
@@ -1552,6 +1607,8 @@ async def create_optimization_job(
     config_json: JsonObject,
     mlflow_experiment: str | None,
     decision_provider_id: UUID | None = None,
+    memory_id: UUID | None = None,
+    expected_memory_content: str | None = None,
 ) -> OptimizationJob:
     try:
         async with db.begin() as connection:
@@ -1573,8 +1630,13 @@ async def create_optimization_job(
                 )
                 if provider is None:
                     raise LookupError(f"LLM provider {decision_provider_id} does not exist")
+            if memory_id is not None:
+                await _lock_pending_evaluation_memory(
+                    connection, memory_id, expected_memory_content
+                )
             job = OptimizationJob(
                 target=target,
+                memory_id=memory_id,
                 program_kind=program_kind,
                 status="queued",
                 stage="queued",
@@ -1775,7 +1837,7 @@ async def list_optimization_jobs(
     limit: int = 50,
 ) -> list[OptimizationJob]:
     async with db() as connection:
-        query = select(OptimizationJob)
+        query = select(OptimizationJob).where(OptimizationJob.memory_id.is_(None))
         if target is not None:
             query = query.where(OptimizationJob.target == target)
         if status is not None:
