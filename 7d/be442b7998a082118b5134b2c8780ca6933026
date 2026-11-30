@@ -1,0 +1,16 @@
+.circleci/continue-config.yml
+  h_f276322eb5eb9f 75-102,155-165
+.circleci/neon-smoke.sh
+  h_f276322eb5eb9f 1-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7dbe442b7998a082118b5134b2c8780ca6933026",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
