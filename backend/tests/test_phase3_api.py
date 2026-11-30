@@ -1072,7 +1072,9 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_install_skill_artifact_is_immediately_available_to_new_turns(offline, monkeypatch):
+async def test_install_skill_artifact_is_immediately_available_to_new_turns(
+    offline, monkeypatch, tmp_path, caplog
+):
     artifact_path = "artifacts/receipt-check/SKILL.md"
     content = b"---\nname: receipt-check\ndescription: Check receipts\n---\nUse code RC-29.\n"
     digest = hashlib.sha256(content).hexdigest()
@@ -1095,8 +1097,16 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(offl
         installed = await offline.client.post(endpoint, json=install)
         assert installed.status_code == 201
         assert installed.json() == {"name": "receipt-check", "description": "Check receipts"}
+    # A bad on-disk install must not hide otherwise usable skills from any caller.
+    installed_dir = tmp_path / ".installed"
+    (installed_dir / "missing-frontmatter.md").write_text("Not a skill", encoding="utf-8")
+    (installed_dir / "invalid-encoding.md").write_bytes(b"\xff")
     catalog = await offline.client.get("/api/skills")
+    assert catalog.status_code == 200
     assert [item["name"] for item in catalog.json()] == ["receipt-check", "table"]
+    assert "Skipping installed skill missing-frontmatter.md" in caplog.text
+    assert "Skipping installed skill invalid-encoding.md" in caplog.text
+    assert (await offline.client.get("/api/settings")).status_code == 200
     preview = await offline.client.get("/api/skills/receipt-check")
     assert preview.json() == {
         "name": "receipt-check",
