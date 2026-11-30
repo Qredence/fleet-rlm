@@ -1,0 +1,19 @@
+backend/src/fleet_rlm/agent.py
+  s_5cdb9d5642027f::t_79513c14a250c4 473-477,794
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ec142d8888cc9a92ce0a24fb432b4867f021448c",
+  "prompts": {},
+  "sessions": {
+    "s_5cdb9d5642027f": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356d3t0eYI3lQhkX4kyQV",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
