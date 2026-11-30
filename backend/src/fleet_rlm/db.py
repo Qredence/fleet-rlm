@@ -3,10 +3,13 @@
 from collections.abc import Iterable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, TypedDict
 from uuid import UUID
 
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import (
     CHAR,
     BigInteger,
@@ -442,6 +445,31 @@ def create_db(settings: Settings) -> tuple[AsyncEngine, SessionFactory]:
         hide_parameters=True,
     )
     return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def check_schema_revision(engine: AsyncEngine) -> None:
+    config_path = Path(__file__).with_name("alembic.ini")
+    if not config_path.is_file():
+        config_path = Path(__file__).resolve().parents[2] / "alembic.ini"
+    scripts = ScriptDirectory.from_config(Config(str(config_path)))
+    expected = set(scripts.get_heads())
+    async with engine.connect() as connection:
+        current = set(
+            await connection.run_sync(
+                lambda conn: MigrationContext.configure(conn).get_current_heads()
+            )
+        )
+    if current != expected:
+        installed = ", ".join(sorted(current)) or "none"
+        required = ", ".join(sorted(expected))
+        raise RuntimeError(
+            f"Database schema is incompatible (current: {installed}; expected: {required}). "
+            "If the database is behind, apply the pending migrations using the backend's "
+            "database settings (load the same .env file if used). Confirm "
+            "FLEET_DATABASE_DIRECT_URL targets the database used by FLEET_DATABASE_URL. "
+            f"Use the Alembic configuration at {config_path}. "
+            "If the database is newer, run a Fleet-RLM version that supports its revision."
+        )
 
 
 async def create_session(
