@@ -25,7 +25,7 @@ Fleet uses DSPy’s `dspy.RLM` for execution. Postgres stores sessions and memor
 
 **3. Start Fleet.** Run `make dev-backend` and `make dev-frontend` in separate terminals from the repository root. Open [http://localhost:5173](http://localhost:5173) to start a session.
 
-The backend checks the database revision on startup. If it reports a schema mismatch after an upgrade, run the migration command from step 2 before restarting the backend.
+The backend checks the database revision on startup. If the database is behind the installed Fleet-RLM version, run the migration command from step 2 with the same database configuration used by the backend, then restart it. If the database is newer than the installed version, deploy a Fleet-RLM version that supports the database revision.
 
 If you’re upgrading a Daytona v0 deployment, follow the [migration runbook](./docs/daytona-v2-migration.md) before applying migrations.
 

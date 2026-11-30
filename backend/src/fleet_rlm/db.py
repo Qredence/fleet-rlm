@@ -464,8 +464,11 @@ async def check_schema_revision(engine: AsyncEngine) -> None:
         required = ", ".join(sorted(expected))
         raise RuntimeError(
             f"Database schema is incompatible (current: {installed}; expected: {required}). "
-            f"Use the matching Fleet-RLM version or apply its pending migrations with "
-            f"`alembic -c {str(config_path)!r} upgrade head`, then restart the backend."
+            "If the database is behind, apply the pending migrations using the backend's "
+            "database settings (load the same .env file if used). Confirm "
+            "FLEET_DATABASE_DIRECT_URL targets the database used by FLEET_DATABASE_URL. "
+            f"Use the Alembic configuration at {config_path}. "
+            "If the database is newer, run a Fleet-RLM version that supports its revision."
         )
 
 
