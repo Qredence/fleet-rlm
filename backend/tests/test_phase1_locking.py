@@ -768,14 +768,16 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
                 promoted.id
             ]
 
-        # Preserve the existing review visibility until the source session actually disappears.
+        # Hide pending-deletion memories from browsing, search, and exact-ID links.
         async with db.begin() as connection:
             await connection.execute(
                 update(Session).where(Session.id == session.id).values(deleting=True)
             )
         async with db() as connection:
-            rows = await list_memories(connection, session_id=session.id, scope="global")
-            assert [row.id for row in rows] == [promoted.id]
+            assert not await list_memories(connection, session_id=session.id)
+            assert not await list_memories(connection, memory_id=promoted.id)
+            rows = await list_memories(connection, scope="global", q=token)
+            assert [row.id for row in rows] == [global_fact.id]
     finally:
         async with db.begin() as connection:
             if global_fact is not None:

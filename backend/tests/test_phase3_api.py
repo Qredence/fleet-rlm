@@ -3026,6 +3026,23 @@ async def test_memories_crud_filters_and_limit(offline):
 
 
 @pytest.mark.asyncio
+async def test_memories_bounds_ranked_search_without_affecting_browse(offline, monkeypatch):
+    query = AsyncMock(return_value=[])
+    monkeypatch.setattr(db, "list_memories", query)
+
+    for params, term, limit in (
+        ({"q": " solar ", "limit": 500}, "solar", 100),
+        ({"q": "solar", "limit": 7}, "solar", 7),
+        ({"q": " ", "limit": 500}, "", 500),
+        ({"limit": 101}, "", 101),
+    ):
+        response = await offline.client.get("/api/memories", params=params)
+        assert response.status_code == 200 and response.json() == []
+        assert query.await_args.kwargs["q"] == term
+        assert query.await_args.kwargs["limit"] == limit
+
+
+@pytest.mark.asyncio
 async def test_chat_retries_workspace_preparation_before_binding(offline, monkeypatch):
     session = offline.store.session
     session.daytona_sandbox_id = None

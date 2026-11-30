@@ -640,7 +640,7 @@ async def list_memories(
         scope=scope,
         before_id=before_id,
         q=term,
-        limit=limit,
+        limit=min(100, limit) if term else limit,
     )
     return await _memory_views(db, memories)
 

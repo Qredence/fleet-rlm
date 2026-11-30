@@ -1112,7 +1112,10 @@ async def list_memories(
     q: str = "",
     limit: int = 100,
 ) -> list[Memory]:
-    filters: list[ColumnElement[bool]] = []
+    deleting_source = select(Session.id).where(
+        Session.id == Memory.session_id, Session.deleting.is_(True)
+    )
+    filters: list[ColumnElement[bool]] = [~deleting_source.exists()]
     if session_id is not None:
         filters.append(Memory.session_id == session_id)
     if approved is not None:

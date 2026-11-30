@@ -191,6 +191,7 @@ function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll
     // Re-run ranked search after edits; the content may no longer match or may change rank.
     if (q) {
       followUp.current = false
+      if (!changed) setRows((current) => current?.filter((row) => row.id !== id) ?? null)
       void load()
       return
     }
