@@ -22,6 +22,7 @@ export interface WebCall {
   elapsed_ms: number | null
   used: number | null
   limit: number | null
+  requested?: boolean | null
 }
 
 export interface TurnDetails {

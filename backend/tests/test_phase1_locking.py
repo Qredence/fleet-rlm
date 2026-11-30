@@ -709,8 +709,10 @@ async def test_procedure_recall_requires_approval_scope_and_context(
     db: SessionFactory,
 ) -> None:
     session = await create_session(db, title="Procedure recall")
-    other = await create_session(db, title="Cross-session procedure recall")
+    created = [session.id]
     try:
+        other = await create_session(db, title="Cross-session procedure recall")
+        created.append(other.id)
         typed = await acquire_root_run(db, session.id, "Compare web citations")
         assert await finish_run(db, typed.id, status="completed")
         generic = await acquire_root_run(db, session.id, "Verify migration revisions")
@@ -808,7 +810,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             assert await connection.get(Memory, targeted.id) is None
     finally:
         async with db.begin() as connection:
-            await connection.execute(delete(Session).where(Session.id.in_([session.id, other.id])))
+            await connection.execute(delete(Session).where(Session.id.in_(created)))
 
 
 @pytest.mark.asyncio

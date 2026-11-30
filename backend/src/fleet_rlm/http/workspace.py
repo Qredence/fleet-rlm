@@ -761,8 +761,10 @@ async def edit_memory(
         if memory is None:
             raise HTTPException(404, "Memory not found")
         await _edit_memory_record(db, memory, payload, content, fingerprint)
-    # Keep evaluation state in the edit response so the review UI does not drop it.
-    return (await _memory_views(db, [memory]))[0]
+        # Include evaluation state for the review UI. A failed lookup rolls the edit back,
+        # so an applied proposal stays retryable.
+        [view] = await _memory_views(db, [memory])
+    return view
 
 
 @router.delete("/memories/{memory_id}", status_code=204)

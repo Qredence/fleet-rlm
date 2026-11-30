@@ -19,13 +19,14 @@ function render(items: FleetPart[], live = false) {
 }
 
 it('counts a reused truncated extract separately from web requests', () => {
+  // A child's first request can report used: 2 when the parent already spent one.
   const open: FleetPart = {
     type: 'data-web-call', id: 'first',
-    data: { id: 'first', tool: 'web_open', target: 'https://example.org', outcome: 'truncated', used: 1, limit: 8, elapsed_ms: 0 },
+    data: { id: 'first', tool: 'web_open', target: 'https://example.org', outcome: 'truncated', used: 2, limit: 8, requested: true, elapsed_ms: 0 },
   }
-  const reuse: FleetPart = { ...open, id: 'second', data: { ...open.data, id: 'second', outcome: 'reused' } }
-  const suppressed: FleetPart = { ...open, id: 'third', data: { ...open.data, id: 'third', outcome: 'suppressed' } }
-  const exhausted: FleetPart = { ...open, id: 'fourth', data: { ...open.data, id: 'fourth', outcome: 'exhausted', limit: 1 } }
+  const reuse: FleetPart = { ...open, id: 'second', data: { ...open.data, id: 'second', outcome: 'reused', requested: false } }
+  const suppressed: FleetPart = { ...open, id: 'third', data: { ...open.data, id: 'third', outcome: 'suppressed', requested: false } }
+  const exhausted: FleetPart = { ...open, id: 'fourth', data: { ...open.data, id: 'fourth', outcome: 'exhausted', requested: false } }
   expect(render([open, reuse, suppressed, exhausted])).toContain('Activity · 1 web request · 1 web reuse · 1 suppressed web open')
 })
 

@@ -18,6 +18,9 @@ import { RunActivityRow, TurnDetailsActivity, WebResearchActivity, type TraceLin
 
 type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' | 'tool-python_exec' }>
 
+// Saved turns from before `requested` was recorded spend a request on these outcomes.
+const spendingOutcomes = ['results', 'no_results', 'opened', 'truncated']
+
 export function MessageParts({ parts, live = false, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
   parts: FleetPart[]
   live?: boolean
@@ -90,7 +93,8 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
   })
   const recordedSubmissions = [...runtime.values()].filter(({ data }) => data.evidence?.python?.submission).length
   const webCalls = actions.filter((part) => part.type === 'data-web-call')
-  const providerRequests = webCalls.reduce((used, { data }) => Math.max(used, data.used ?? 0), 0)
+  // `used` is the turn-wide allowance shared with child agents, so count this scope's own requests.
+  const providerRequests = webCalls.filter(({ data }) => data.requested ?? spendingOutcomes.includes(data.outcome)).length
   const counts = [
     [actions.filter((part) => part.type === 'tool-python_exec').length + Math.min(recordedSubmissions, submissions.size), 'Python action'],
     [providerRequests, 'web request'],

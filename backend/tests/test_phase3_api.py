@@ -3723,6 +3723,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     assert details["data"]["trace_url"] is None
     if scenario == "reuse":
         assert [part["data"]["used"] for part in saved_web] == [1, 1, 1, 1]
+        assert [part["data"]["requested"] for part in saved_web] == [True, False, False, False]
         trimmed = next(
             part["data"]["evidence"]
             for part in saved
@@ -3735,9 +3736,9 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         final_prompt = model.get_convo(3)[0][0]["content"]
         assert "Current-turn web progress" not in first_prompt
         assert "Provider requests used: 1/8" in trimmed_prompt
-        assert f'["{url}", "truncated"]' in trimmed_prompt
+        assert f'["{agent.web_page_id(url)}", "{url}", "truncated"]' in trimmed_prompt
         assert final_prompt.count("Current-turn web progress") == 1
-        assert f'["{url}", "suppressed"]' in final_prompt
+        assert f'["{agent.web_page_id(url)}", "{url}", "suppressed"]' in final_prompt
         _, evidence = agent.refinement_evidence(saved)
         assert evidence["web_open.reused"] == evidence["web_open.repeated_displayed_targets"] == 1
         assert evidence["web_open.suppressed"] == 2

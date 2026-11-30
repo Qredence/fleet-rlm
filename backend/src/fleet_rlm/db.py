@@ -1177,6 +1177,9 @@ async def recall_procedures(
                         Memory.session_id.in_(
                             select(Session.id).where(Session.deleting.is_(False))
                         ),
+                        # Each statement has its own snapshot, so a concurrent promotion
+                        # could otherwise return a local procedure again.
+                        Memory.id.not_in([procedure.id for procedure in procedures]),
                     ],
                     limit - len(procedures),
                 )
