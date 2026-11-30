@@ -1,0 +1,29 @@
+backend/tests/test_phase3_api.py
+  s_89981f26bd1bf4::t_1029221ed06659 4234-4235,4237-4238
+backend/src/fleet_rlm/agent.py
+  s_1713b50185fe36::t_bc56008e71e73f 1007-1010
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8cb95799e84060380df87247ae7c163bc1272b87",
+  "prompts": {},
+  "sessions": {
+    "s_1713b50185fe36": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356ccROf6buOQc28guy3i",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_89981f26bd1bf4": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356cbXgeDRrKMDxW5BSyB",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
