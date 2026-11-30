@@ -21,6 +21,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Select,
     SmallInteger,
     Text,
     UniqueConstraint,
@@ -67,6 +68,7 @@ type SessionFactory = async_sessionmaker[AsyncSession]
 type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
 type MemoryScope = Literal["session", "global"]
+type MemoryKind = Literal["fact", "procedure"]
 
 
 class Base(DeclarativeBase):
@@ -1098,6 +1100,59 @@ async def list_session_files(db: SessionFactory, session_id: UUID) -> list[File]
         return list(result)
 
 
+async def list_memories(
+    connection: AsyncSession,
+    *,
+    session_id: UUID | None = None,
+    approved: bool | None = None,
+    memory_id: UUID | None = None,
+    kind: MemoryKind | None = None,
+    scope: MemoryScope | None = None,
+    before_id: UUID | None = None,
+    q: str = "",
+    limit: int = 100,
+) -> list[Memory]:
+    filters: list[ColumnElement[bool]] = []
+    if session_id is not None:
+        filters.append(Memory.session_id == session_id)
+    if approved is not None:
+        filters.append(Memory.approved.is_(approved))
+    if memory_id is not None:
+        filters.append(Memory.id == memory_id)
+    if kind is not None:
+        filters.append(
+            Memory.source_run_id.is_not(None)
+            if kind == "procedure"
+            else Memory.source_run_id.is_(None)
+        )
+    if scope is not None:
+        # A procedure keeps its source session even after Global approval.
+        global_scope = (Memory.source_run_id.is_(None) & Memory.session_id.is_(None)) | (
+            Memory.source_run_id.is_not(None)
+            & Memory.procedure_scope.is_not_distinct_from("global")
+            & Memory.approved.is_(True)
+        )
+        filters.append(global_scope if scope == "global" else ~global_scope)
+    if before_id is not None:
+        filters.append(Memory.id < before_id)
+
+    if q:
+        # Explicit searches honor query terms; unlike recall, do not broaden them.
+        stmt = _ranked_memory_query(q, filters)
+    else:
+        stmt = select(Memory).where(*filters).order_by(Memory.id.desc())
+    return list(await connection.scalars(stmt.limit(limit)))
+
+
+def _ranked_memory_query(query: str, filters: list[ColumnElement[bool]]) -> Select[Memory]:
+    tsquery = func.websearch_to_tsquery("english", query)
+    return (
+        select(Memory)
+        .where(*filters, Memory.search_tsv.bool_op("@@")(tsquery))
+        .order_by(func.ts_rank(Memory.search_tsv, tsquery).desc(), Memory.id.desc())
+    )
+
+
 async def search_memories(
     db: SessionFactory,
     session_id: UUID | None,
@@ -1119,7 +1174,6 @@ async def search_memories(
 async def _match_memories(
     connection: AsyncSession, query: str, filters: list[ColumnElement[bool]], limit: int
 ) -> list[Memory]:
-    strict_q = func.websearch_to_tsquery("english", query)
     relaxed_q = cast(
         func.replace(cast(func.plainto_tsquery("english", query), Text), " & ", " | "),
         TSQUERY,
@@ -1130,14 +1184,7 @@ async def _match_memories(
         select(func.count()).where(memory_lexeme == func.any_(query_lexemes)).scalar_subquery()
     )
     min_overlap = case((func.cardinality(query_lexemes) <= 2, 1), else_=2)
-    matches = list(
-        await connection.scalars(
-            select(Memory)
-            .where(*filters, Memory.search_tsv.bool_op("@@")(strict_q))
-            .order_by(func.ts_rank(Memory.search_tsv, strict_q).desc(), Memory.id.desc())
-            .limit(limit)
-        )
-    )
+    matches = list(await connection.scalars(_ranked_memory_query(query, filters).limit(limit)))
     if len(matches) < limit:
         relaxed_stmt = (
             select(Memory)

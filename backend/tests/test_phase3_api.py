@@ -2996,6 +2996,15 @@ async def test_memories_crud_filters_and_limit(offline):
     assert combined.status_code == 200
     assert [item["id"] for item in combined.json()] == [str(m1.id)]
 
+    for params in (
+        {"kind": "unknown"},
+        {"scope": "unknown"},
+        {"q": "x" * 201},
+        {"before_id": "not-a-uuid"},
+        {"q": "solar", "before_id": str(m3.id)},
+    ):
+        assert (await offline.client.get("/api/memories", params=params)).status_code == 422
+
     # PATCH /api/memories/{id}
     assert (await offline.client.patch(f"/api/memories/{m1.id}", json={})).status_code == 422
     assert (

@@ -623,15 +623,26 @@ async def list_memories(
     approved: bool | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     memory_id: UUID | None = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    kind: store.MemoryKind | None = None,
+    scope: store.MemoryScope | None = None,
+    before_id: UUID | None = None,
 ) -> list[MemoryView]:
-    query = select(store.Memory).order_by(store.Memory.id.desc())
-    if session_id is not None:
-        query = query.where(store.Memory.session_id == session_id)
-    if approved is not None:
-        query = query.where(store.Memory.approved.is_(approved))
-    if memory_id is not None:
-        query = query.where(store.Memory.id == memory_id)
-    return await _memory_views(db, list(await db.scalars(query.limit(limit))))
+    term = q.strip()
+    if term and before_id is not None:
+        raise HTTPException(422, "Search results cannot be paged with before_id")
+    memories = await store.list_memories(
+        db,
+        session_id=session_id,
+        approved=approved,
+        memory_id=memory_id,
+        kind=kind,
+        scope=scope,
+        before_id=before_id,
+        q=term,
+        limit=limit,
+    )
+    return await _memory_views(db, memories)
 
 
 async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[MemoryView]:

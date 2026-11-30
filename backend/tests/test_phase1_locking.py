@@ -39,6 +39,7 @@ from fleet_rlm.db import (
     get_workspace_settings_overrides,
     list_approved_session_memories,
     list_discarded_objects,
+    list_memories,
     list_session_files,
     reap_stale_runs,
     rebind_session_sandbox,
@@ -702,6 +703,84 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
             await connection.execute(
                 delete(Session).where(Session.id.in_([session_a.id, session_b.id]))
             )
+
+
+@pytest.mark.asyncio
+async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> None:
+    session = await create_session(db, title="Memory review")
+    other = await create_session(db, title="Other memory review")
+    token = f"orbit{uuid4().hex[:8]}"
+    global_fact = None
+    try:
+        global_fact = await save_or_update_memory(
+            db, session_id=None, content=f"{token} global fact", approved=True
+        )
+        fact = await save_or_update_memory(
+            db, session_id=session.id, content=f"{token} source fact", approved=False
+        )
+        procedures = []
+        for scope in ("global", "session", None):
+            run = await acquire_root_run(db, session.id, "Memory review source")
+            assert await finish_run(db, run.id, status="completed")
+            memory = await save_turn_memory(
+                db, session.id, run.id, content=f"{token} calibration procedure", skill_name=None
+            )
+            async with db.begin() as connection:
+                await connection.execute(
+                    update(Memory)
+                    .where(Memory.id == memory.id)
+                    .values(procedure_scope=scope, approved=True)
+                )
+            procedures.append(memory)
+        promoted, local, legacy = procedures
+        async with db() as connection:
+            rows = await list_memories(connection, scope="global", q=token)
+            assert {row.id for row in rows} == {promoted.id, global_fact.id}
+
+            rows = await list_memories(
+                connection, session_id=session.id, scope="global", kind="procedure", approved=True
+            )
+            assert [(row.id, row.session_id) for row in rows] == [(promoted.id, session.id)]
+            assert not await list_memories(connection, session_id=other.id, scope="global")
+            rows = await list_memories(
+                connection,
+                session_id=session.id,
+                scope="session",
+                kind="procedure",
+                q=f'{token} "calibration procedure"',
+            )
+            assert [row.id for row in rows] == sorted([local.id, legacy.id], reverse=True)
+            assert not await list_memories(connection, q=f"{token} absent{uuid4().hex}")
+
+            first = await list_memories(connection, session_id=session.id, limit=2)
+            assert [row.id for row in first] == [legacy.id, local.id]
+
+        # A cursor remains useful even when its anchor row has been removed.
+        async with db.begin() as connection:
+            await connection.execute(delete(Memory).where(Memory.id == local.id))
+        async with db() as connection:
+            rest = await list_memories(
+                connection, session_id=session.id, before_id=local.id, limit=2
+            )
+            assert [row.id for row in rest] == [promoted.id, fact.id]
+            assert not await list_memories(connection, session_id=session.id, before_id=fact.id)
+            assert [row.id for row in await list_memories(connection, memory_id=promoted.id)] == [
+                promoted.id
+            ]
+
+        # Preserve the existing review visibility until the source session actually disappears.
+        async with db.begin() as connection:
+            await connection.execute(
+                update(Session).where(Session.id == session.id).values(deleting=True)
+            )
+        async with db() as connection:
+            rows = await list_memories(connection, session_id=session.id, scope="global")
+            assert [row.id for row in rows] == [promoted.id]
+    finally:
+        async with db.begin() as connection:
+            if global_fact is not None:
+                await connection.execute(delete(Memory).where(Memory.id == global_fact.id))
+            await connection.execute(delete(Session).where(Session.id.in_([session.id, other.id])))
 
 
 @pytest.mark.asyncio

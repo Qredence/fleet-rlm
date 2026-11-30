@@ -1,5 +1,5 @@
 import { Brain, Check, ChevronDown, Pencil, RefreshCw, Trash2, Undo2 } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { PageHeader } from '@/components/PageHeader'
 import { MemoryEvaluationReport } from '@/components/memories/MemoryEvaluationReport'
@@ -15,16 +15,42 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { Item, ItemContent, ItemGroup } from '@/components/ui/item'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { errorMessage, type FleetApi, type Memory, type MemoryEdit, type MemoryEvaluationArm, type MemoryEvaluationJob, type Session } from '@/lib/api'
+import { errorMessage, type FleetApi, type Memory, type MemoryEdit, type MemoryEvaluationArm, type MemoryEvaluationJob, type MemoryFilters, type Session } from '@/lib/api'
 
 const followUpDelays = [2500, 6000]
 const memoryLimit = 100
+
+const memoryKinds = { '': 'All kinds', fact: 'Facts', procedure: 'Procedures' }
+const memoryScopes = { '': 'All scopes', global: 'Global scope', session: 'Session scope' }
+
+function MemoryFilter({ label, value, options, onChange }: {
+  label: string
+  value: string
+  options: Record<string, string>
+  onChange: (value: string) => void
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="outline" size="sm" aria-label={`${label}: ${options[value]}`} />}>
+        {options[value]}<ChevronDown data-icon="inline-end" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+          {Object.entries(options).map(([key, title]) => (
+            <DropdownMenuRadioItem closeOnClick key={key} value={key}>{title}</DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
 
 export function MemoriesPage({ api, sessions, completedAt }: {
   api: FleetApi
@@ -32,12 +58,18 @@ export function MemoriesPage({ api, sessions, completedAt }: {
   completedAt: number
 }) {
   const [params, setParams] = useSearchParams()
-  const scope = params.get('session_id') ?? ''
+  const source = params.get('session_id') ?? ''
+  const q = (params.get('q') ?? '').trim().slice(0, 200)
+  const kindParam = params.get('kind')
+  const kind = kindParam === 'fact' || kindParam === 'procedure' ? kindParam : undefined
+  const scopeParam = params.get('scope')
+  const scope = scopeParam === 'global' || scopeParam === 'session' ? scopeParam : undefined
   const memoryId = params.get('memory_id') ?? ''
   const approval = params.get('approved')
   const approved = approval === 'true' ? true : approval === 'false' ? false : undefined
-  const scopedSession = sessions.find(({ id }) => id === scope)
-  const scopeLabel = scopedSession?.title ?? (scope ? 'Linked session' : 'All scopes')
+  const sourceSession = sessions.find(({ id }) => id === source)
+  const sourceLabel = sourceSession?.title ?? (source ? 'Linked session' : 'Any source session')
+  const searchId = useId()
 
   function changeFilter(key: string, value: string) {
     const next = new URLSearchParams(params)
@@ -52,19 +84,34 @@ export function MemoriesPage({ api, sessions, completedAt }: {
       <PageHeader title="Memories" />
       <ScrollArea className="min-h-0 flex-1">
         <section className="mx-auto flex w-full max-w-4xl flex-col gap-5 p-4 sm:p-7" aria-label="Memory review">
+          <form className="flex flex-wrap items-end gap-2" key={q} onSubmit={(event) => {
+            event.preventDefault()
+            changeFilter('q', String(new FormData(event.currentTarget).get('q') ?? '').trim())
+          }}>
+            <Field className="w-full sm:max-w-sm">
+              <FieldLabel htmlFor={searchId}>Search memories</FieldLabel>
+              <Input id={searchId} name="q" type="search" defaultValue={q} maxLength={200} />
+            </Field>
+            <Button type="submit" variant="outline">Search</Button>
+            {q && <Button type="button" variant="ghost" onClick={() => changeFilter('q', '')}>Clear search</Button>}
+          </form>
           <div className="flex flex-wrap items-center gap-2">
             <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="outline" size="sm" className="max-w-full" aria-label={`Memory scope: ${scopeLabel}`} />}>
-                <span className="truncate">{scopeLabel}</span><ChevronDown data-icon="inline-end" />
+              <DropdownMenuTrigger render={<Button variant="outline" size="sm" className="max-w-full" aria-label={`Source session: ${sourceLabel}`} />}>
+                <span className="truncate">{sourceLabel}</span><ChevronDown data-icon="inline-end" />
               </DropdownMenuTrigger>
               <DropdownMenuContent className="max-w-[min(20rem,calc(100vw-2rem))]">
-                <DropdownMenuRadioGroup value={scope} onValueChange={(value) => changeFilter('session_id', value)}>
-                  <DropdownMenuRadioItem value="">All sessions and global</DropdownMenuRadioItem>
-                  {scope && !scopedSession && <DropdownMenuRadioItem value={scope}>Linked session</DropdownMenuRadioItem>}
-                  {sessions.map(({ id, title }) => <DropdownMenuRadioItem key={id} value={id}><span className="truncate">{title}</span></DropdownMenuRadioItem>)}
+                <DropdownMenuRadioGroup value={source} onValueChange={(value) => changeFilter('session_id', value)}>
+                  <DropdownMenuRadioItem closeOnClick value="">Any source session</DropdownMenuRadioItem>
+                  {source && !sourceSession && <DropdownMenuRadioItem closeOnClick value={source}>Linked session</DropdownMenuRadioItem>}
+                  {sessions.map(({ id, title }) => <DropdownMenuRadioItem closeOnClick key={id} value={id}><span className="truncate">{title}</span></DropdownMenuRadioItem>)}
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>
+            <MemoryFilter label="Recall scope" value={scope ?? ''} options={memoryScopes}
+              onChange={(value) => changeFilter('scope', value)} />
+            <MemoryFilter label="Memory kind" value={kind ?? ''} options={memoryKinds}
+              onChange={(value) => changeFilter('kind', value)} />
             <ToggleGroup
               aria-label="Filter by approval" variant="outline" size="sm"
               value={[approval === 'true' || approval === 'false' ? approval : 'all']}
@@ -76,7 +123,8 @@ export function MemoriesPage({ api, sessions, completedAt }: {
             </ToggleGroup>
           </div>
           <MemoryList
-            key={`${scope}:${approved}:${memoryId}`} api={api} scope={scope} approved={approved}
+            key={JSON.stringify([source, scope, kind, approved, memoryId, q])} api={api}
+            source={source} scope={scope} kind={kind} q={q} approved={approved}
             memoryId={memoryId} onShowAll={() => changeFilter('memory_id', '')}
             sessions={sessions} completedAt={completedAt}
           />
@@ -86,9 +134,12 @@ export function MemoriesPage({ api, sessions, completedAt }: {
   )
 }
 
-function MemoryList({ api, scope, approved, memoryId, onShowAll, sessions, completedAt }: {
+function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll, sessions, completedAt }: {
   api: FleetApi
-  scope: string
+  source: string
+  scope: MemoryFilters['scope']
+  kind: MemoryFilters['kind']
+  q: string
   approved?: boolean
   memoryId: string
   onShowAll: () => void
@@ -96,41 +147,70 @@ function MemoryList({ api, scope, approved, memoryId, onShowAll, sessions, compl
   completedAt: number
 }) {
   const [rows, setRows] = useState<Memory[] | null>(null)
+  const [next, setNext] = useState<string>()
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [attempt, retry] = useState(0)
   const request = useRef<AbortController | null>(null)
+  const followUp = useRef(true)
+
+  const load = useCallback(async (before_id?: string) => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    try {
+      const filters = {
+        session_id: source || undefined, scope, kind, q, memory_id: memoryId || undefined,
+        approved, before_id, limit: q || memoryId ? memoryLimit : memoryLimit + 1,
+      }
+      const items = await api.listMemories(filters, controller.signal)
+      if (controller.signal.aborted) return
+      setError('')
+      const page = items.slice(0, memoryLimit)
+      setRows((current) => before_id ? [...(current ?? []), ...page] : page)
+      setNext(items.length > memoryLimit ? page.at(-1)?.id : undefined)
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(errorMessage(failure))
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }, [api, source, scope, kind, q, memoryId, approved])
 
   useEffect(() => {
-    function load() {
-      request.current?.abort()
-      const controller = new AbortController()
-      request.current = controller
-      const filters = { session_id: scope || undefined, memory_id: memoryId || undefined, approved, limit: memoryLimit }
-      void api.listMemories(filters, controller.signal).then((items) => {
-        if (controller.signal.aborted) return
-        setRows(items)
-        setError('')
-      }).catch((failure) => {
-        if (!controller.signal.aborted) setError(errorMessage(failure))
-      })
-    }
-
-    load()
+    followUp.current = true
     const elapsed = Date.now() - completedAt
-    const timers = followUpDelays.filter((delay) => delay > elapsed)
-      .map((delay) => window.setTimeout(load, delay - elapsed))
+    const timers = [0, ...followUpDelays.filter((delay) => delay > elapsed).map((delay) => delay - elapsed)]
+      .map((delay) => window.setTimeout(() => { if (followUp.current) void load() }, delay))
     return () => {
       request.current?.abort()
       timers.forEach((timer) => window.clearTimeout(timer))
     }
-  }, [api, scope, approved, memoryId, attempt, completedAt])
+  }, [load, attempt, completedAt])
+
+  function updateRow(id: string, changed: Memory | null) {
+    // Re-run ranked search after edits; the content may no longer match or may change rank.
+    if (q) {
+      followUp.current = false
+      void load()
+      return
+    }
+    const global = changed && (changed.source_run_id
+      ? changed.approved && changed.procedure_scope === 'global' : !changed.session_id)
+    const keep = changed && (approved === undefined || approved === changed.approved)
+      && (!scope || global === (scope === 'global'))
+    request.current?.abort()
+    setLoading(false)
+    setRows((current) => current?.flatMap((row) => row.id !== id ? [row] : keep ? [changed] : []) ?? null)
+  }
 
   return (
     <>
       <div className="flex items-center justify-between gap-2">
         {memoryId ? (
           <Button variant="outline" size="sm" onClick={onShowAll}>Show all in this scope</Button>
-        ) : <p className="text-xs text-muted-foreground">Showing up to {memoryLimit} recent memories for these filters.</p>}
+        ) : <p className="text-xs text-muted-foreground">
+          {q ? `Showing up to ${memoryLimit} matches by relevance.` : 'Newest memories first.'}
+        </p>}
         <Tooltip>
           <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Refresh memories" onClick={() => retry((value) => value + 1)} />}>
             <RefreshCw />
@@ -151,7 +231,7 @@ function MemoryList({ api, scope, approved, memoryId, onShowAll, sessions, compl
           <EmptyHeader>
             <EmptyMedia variant="icon"><Brain /></EmptyMedia>
             <EmptyTitle>{memoryId ? 'Memory unavailable' : 'No memories found'}</EmptyTitle>
-            {!memoryId && <EmptyDescription>{scope || approved !== undefined ? 'Change the filters to see more memories.' : 'Memory candidates appear here after conversations.'}</EmptyDescription>}
+            {!memoryId && <EmptyDescription>{source || scope || kind || q || approved !== undefined ? 'Change the filters to see more memories.' : 'Memory candidates appear here after conversations.'}</EmptyDescription>}
           </EmptyHeader>
         </Empty>
       ) : (
@@ -160,17 +240,19 @@ function MemoryList({ api, scope, approved, memoryId, onShowAll, sessions, compl
             <MemoryRow
               key={memory.id} memory={memory} api={api}
               sessionTitle={sessions.find(({ id }) => id === memory.session_id)?.title}
-              onChange={(changed) => {
-                request.current?.abort()
-                setRows((current) => current?.flatMap((row) => {
-                  if (row.id !== memory.id) return [row]
-                  return changed && (approved === undefined || approved === changed.approved) ? [changed] : []
-                }) ?? null)
-                retry((value) => value + 1)
-              }}
+              onChange={(changed) => updateRow(memory.id, changed)}
             />
           ))}
         </ItemGroup>
+      )}
+      {next && (
+        <Button className="self-center" variant="outline" disabled={loading} onClick={() => {
+          followUp.current = false
+          setLoading(true)
+          void load(next)
+        }}>
+          {loading ? 'Loading memories…' : 'Load more'}
+        </Button>
       )}
     </>
   )
