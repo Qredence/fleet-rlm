@@ -72,6 +72,34 @@ jobs:
             uv build --wheel --out-dir "$wheel_dir"
             bash ../.circleci/smoke-wheel.sh "$wheel_dir"/*.whl
 
+  neon-smoke:
+    docker:
+      - image: cimg/python:3.13
+    environment:
+      UV_LINK_MODE: copy
+      FLEET_DAYTONA_API_KEY: unused
+      FLEET_LLM_API_KEY: unused
+      FLEET_LLM_MODEL: openai/gpt-4o-mini
+      FLEET_SUB_LLM_MODEL: openai/gpt-4o-mini
+    steps:
+      - checkout
+      - run:
+          name: Install locked backend dependencies
+          command: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
+            cd backend && "$HOME/.local/bin/uv" sync --locked
+      - run:
+          name: Create disposable Neon branch
+          command: bash .circleci/neon-smoke.sh provision
+          teardown:
+            - run:
+                name: Delete disposable Neon branch
+                command: bash .circleci/neon-smoke.sh cleanup
+      - run:
+          name: Migrate and test Postgres
+          command: bash .circleci/neon-smoke.sh verify
+
   frontend-check:
     docker:
       - image: cimg/node:26.13.1
@@ -124,6 +152,17 @@ jobs:
           command: echo "Skipping backend and frontend CI checks (no matching paths changed)."
 
 workflows:
+  neon-smoke:
+    when: >-
+      pipeline.config.repository.name == "Qredence/fleet-rlm" and
+      pipeline.config.ref == "refs/heads/main" and
+      pipeline.git.repo_id == "1152287282" and
+      pipeline.git.branch == "main" and
+      (pipeline.event.name == "push" or pipeline.event.name == "api")
+    jobs:
+      - neon-smoke:
+          context: neon-ci
+
   required-ci:
     when: pipeline.event.name == "pull_request" or pipeline.git.branch == "main"
     jobs:
