@@ -4231,9 +4231,11 @@ async def test_memory_evaluation_rechecks_pending_text_at_admission(
 
     async def snapshot(runtime):
         if change is None:
-            assert (await offline.client.delete(path)).status_code == 204
+            response = await offline.client.delete(path)
+            assert response.status_code == 204
         else:
-            assert (await offline.client.patch(path, json=change)).status_code == 200
+            response = await offline.client.patch(path, json=change)
+            assert response.status_code == 200
         get.reset_mock()
         return runtime.settings, {"benchmark": "web-truncation-v1", "fingerprint": "serving"}
 

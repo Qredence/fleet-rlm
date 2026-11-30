@@ -1004,9 +1004,10 @@ class MemoryCandidate:
 
 
 _MEMORY_STATUS_PREFIX = re.compile(
-    r"^\s*(?:\*\*)?(?:memory candidate(?:\s*\([^)]*\))?"
-    r"|(?:approved|pending)\s+(?:(?:global|session)\s+)?memory)"
-    r"\s*(?:\*\*)?\s*[:—–]\s*(?:\*\*)?\s*",
+    # Each whitespace run has one owner, so unlabeled text cannot backtrack quadratically.
+    r"^\s*(?:\*\*)?(?:memory candidate\s*(?:\([^)]*\)\s*)?"
+    r"|(?:approved|pending)\s+(?:(?:global|session)\s+)?memory\s*)"
+    r"(?:\*\*\s*)?[:—–]\s*(?:\*\*\s*)?",
     re.IGNORECASE,
 )
 
