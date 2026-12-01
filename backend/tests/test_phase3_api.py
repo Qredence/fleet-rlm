@@ -2996,6 +2996,15 @@ async def test_memories_crud_filters_and_limit(offline):
     assert combined.status_code == 200
     assert [item["id"] for item in combined.json()] == [str(m1.id)]
 
+    for params in (
+        {"kind": "unknown"},
+        {"scope": "unknown"},
+        {"q": "x" * 201},
+        {"before_id": "not-a-uuid"},
+        {"q": "solar", "before_id": str(m3.id)},
+    ):
+        assert (await offline.client.get("/api/memories", params=params)).status_code == 422
+
     # PATCH /api/memories/{id}
     assert (await offline.client.patch(f"/api/memories/{m1.id}", json={})).status_code == 422
     assert (
@@ -3014,6 +3023,23 @@ async def test_memories_crud_filters_and_limit(offline):
     deleted = await offline.client.delete(f"/api/memories/{m1.id}")
     assert deleted.status_code == 204
     assert m1.id not in offline.store.memories
+
+
+@pytest.mark.asyncio
+async def test_memories_bounds_ranked_search_without_affecting_browse(offline, monkeypatch):
+    query = AsyncMock(return_value=[])
+    monkeypatch.setattr(db, "list_memories", query)
+
+    for params, term, limit in (
+        ({"q": " solar ", "limit": 500}, "solar", 100),
+        ({"q": "solar", "limit": 7}, "solar", 7),
+        ({"q": " ", "limit": 500}, "", 500),
+        ({"limit": 101}, "", 101),
+    ):
+        response = await offline.client.get("/api/memories", params=params)
+        assert response.status_code == 200 and response.json() == []
+        assert query.await_args.kwargs["q"] == term
+        assert query.await_args.kwargs["limit"] == limit
 
 
 @pytest.mark.asyncio
