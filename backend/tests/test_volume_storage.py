@@ -27,6 +27,7 @@ from fleet_rlm import interpreter
 from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import (
     DATASET_VOLUME_MOUNT,
+    DatasetVolumeError,
     DatasetVolumeObjectMissing,
     close_dataset_volume_helpers,
     delete_volume_dataset,
@@ -165,6 +166,25 @@ class _FakeVolumeSandbox:
         if path not in self.store:
             raise DaytonaFileNotFoundError("not found")
         del self.store[path]
+
+
+@pytest.mark.asyncio
+async def test_daytona_volume_rejects_reserved_search_name(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _make_settings().model_copy(update={"daytona_dataset_volume": " search "})
+    cache = Mock(spec=dict)
+    monkeypatch.setattr(interpreter, "_DATASET_VOLUME_CACHE", cache)
+    volumes = SimpleNamespace(get=AsyncMock(), create=AsyncMock())
+    daytona = SimpleNamespace(v2=SimpleNamespace(volumes=volumes))
+
+    with pytest.raises(DatasetVolumeError, match="Use the existing volume ID"):
+        await ensure_dataset_volume(settings, daytona=daytona)
+
+    assert "Use the existing volume ID" in caplog.text
+    cache.get.assert_not_called()
+    volumes.get.assert_not_called()
+    volumes.create.assert_not_called()
 
 
 @pytest.mark.asyncio
