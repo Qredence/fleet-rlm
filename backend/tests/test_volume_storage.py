@@ -27,6 +27,7 @@ from fleet_rlm import interpreter
 from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import (
     DATASET_VOLUME_MOUNT,
+    DatasetVolumeError,
     DatasetVolumeObjectMissing,
     close_dataset_volume_helpers,
     delete_volume_dataset,
@@ -168,6 +169,25 @@ class _FakeVolumeSandbox:
 
 
 @pytest.mark.asyncio
+async def test_daytona_volume_rejects_reserved_search_name(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _make_settings().model_copy(update={"daytona_dataset_volume": " search "})
+    cache = Mock(spec=dict)
+    monkeypatch.setattr(interpreter, "_DATASET_VOLUME_CACHE", cache)
+    volumes = SimpleNamespace(get=AsyncMock(), create=AsyncMock())
+    daytona = SimpleNamespace(v2=SimpleNamespace(volumes=volumes))
+
+    with pytest.raises(DatasetVolumeError, match="Use the existing volume ID"):
+        await ensure_dataset_volume(settings, daytona=daytona)
+
+    assert "Use the existing volume ID" in caplog.text
+    cache.get.assert_not_called()
+    volumes.get.assert_not_called()
+    volumes.create.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
     await close_dataset_volume_helpers()
     settings = _make_settings()
@@ -275,6 +295,15 @@ async def test_daytona_bucket_fallbacks_atomic_and_readonly() -> None:
     try:
         await write_volume_dataset(settings, "a.jsonl", b"hello", daytona=daytona)
         assert await read_volume_dataset(settings, "a.jsonl", daytona=daytona) == b"hello"
+        _, read_attempt, retry = daytona.v2.create.await_args_list
+        read_mount = read_attempt.kwargs["volumes"][0]
+        assert read_mount.read_only is True
+        assert retry.args == read_attempt.args
+        assert retry.kwargs == read_attempt.kwargs | {
+            "volumes": [
+                VolumeMount(volume_id=read_mount.volume_id, mount_path=read_mount.mount_path)
+            ],
+        }
     finally:
         await close_dataset_volume_helpers()
 
@@ -320,6 +349,8 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
         assert await ensure_dataset_volume(settings, daytona=daytona) == ("vol-disk-1", "disk")
         await write_volume_dataset(settings, "ds.jsonl", b"row1\n", daytona=daytona)
         assert await read_volume_dataset(settings, "ds.jsonl", daytona=daytona) == b"row1\n"
+        with pytest.raises(DatasetVolumeObjectMissing):
+            await read_volume_dataset(settings, "missing.jsonl", daytona=daytona)
         # Same disk helper sandbox was reused across write and read
         assert len(created) == 1
         assert daytona.v2.delete.await_count == 0
