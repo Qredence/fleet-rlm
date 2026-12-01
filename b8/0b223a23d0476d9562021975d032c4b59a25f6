@@ -1,0 +1,21 @@
+backend/src/fleet_rlm/interpreter.py
+  s_e03ef5c2513ee0::t_2dd10d14b356ed 1487-1490
+backend/tests/test_volume_storage.py
+  s_e03ef5c2513ee0::t_01d24182e0ef29 30,171-189
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b80b223a23d0476d9562021975d032c4b59a25f6",
+  "prompts": {},
+  "sessions": {
+    "s_e03ef5c2513ee0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23119-f679-74e0-8e77-993626431816",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
