@@ -460,7 +460,7 @@ export function SessionWorkspace({
         {dockFiles && (
           <>
             <ResizableHandle withHandle aria-label="Resize Files panel" className="my-2 bg-foreground/20" />
-            <ResizablePanel id="files" defaultSize="48%" minSize="32rem" maxSize="64%">
+            <ResizablePanel id="files" defaultSize="48%" minSize="32rem" maxSize="64%" snapSizes={["32rem", "48%", "64%"]}>
               <aside aria-label="Workspace files" className={`${dockedPaneClassName} rounded-r-xl`}>
                 {inspector}
               </aside>
