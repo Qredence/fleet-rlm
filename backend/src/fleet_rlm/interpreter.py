@@ -13,7 +13,6 @@ from collections.abc import (
     AsyncGenerator,
     Awaitable,
     Callable,
-    Collection,
     Coroutine,
     Mapping,
 )
@@ -27,6 +26,7 @@ from contextlib import (
 )
 from contextvars import Context, copy_context
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -41,7 +41,6 @@ from daytona.v2.errors import (
     BucketCreateFailedError,
     ClientTimeoutError,
     DaytonaError,
-    FeatureNotEnabledError,
     ForbiddenError,
     NameConflictError,
     NotFoundError,
@@ -51,13 +50,11 @@ from daytona.v2.errors import (
     SandboxCreateRequestTimeoutError,
     SandboxNotRunningError,
     TransferCancelledError,
-    UnsupportedOperationError,
-    UnsupportedVolumeTypeError,
 )
 from daytona.v2.errors import ConnectionError as DaytonaConnectionError
 from daytona.v2.errors import FileNotFoundError as DaytonaFileNotFoundError
 from daytona.v2.process import AsyncProcessHandle
-from daytona.v2.types import StreamLogEvent, VolumeMount
+from daytona.v2.types import LifecyclePolicyOptions, NetworkPolicyInput, StreamLogEvent, VolumeMount
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
 from dspy.primitives.sandbox_guest import INTERPRETER_TOOL
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
@@ -150,7 +147,7 @@ async def _provision_sandbox(
                         if candidates:
                             break
                 for candidate in candidates:
-                    await delete_sandbox(daytona, candidate)
+                    await delete_sandbox_by_id(daytona, candidate.id)
         except (DaytonaError, TimeoutError) as cleanup_error:
             _LOG.warning(
                 "Could not clean up Daytona allocation %s (%s)", name, type(cleanup_error).__name__
@@ -212,7 +209,7 @@ async def allocate_session_sandbox(
                 if sandbox.state not in _TERMINAL_SANDBOX_STATES:
                     return sandbox
                 # Deletion releases Daytona's name-derived key before recreating.
-                await delete_sandbox(daytona, sandbox)
+                await delete_sandbox_by_id(daytona, sandbox.id)
         return await _create_sandbox(daytona, settings, name)
     except DaytonaError as error:
         raise SandboxStartupError("Daytona workspace allocation failed") from error
@@ -226,7 +223,7 @@ async def ephemeral_sandbox(
     try:
         yield sandbox
     finally:
-        await delete_sandbox(daytona, sandbox)
+        await delete_sandbox_by_id(daytona, sandbox.id)
 
 
 async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
@@ -247,16 +244,12 @@ async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> As
             return sandbox
         if sandbox.state not in _TERMINAL_SANDBOX_STATES:
             raise SandboxStartupError("Daytona workspace is in an unexpected state")
-        await delete_sandbox(daytona, sandbox)
+        await delete_sandbox_by_id(daytona, sandbox.id)
     except NotFoundError:
         return None  # Daytona confirmed the binding is gone.
     except DaytonaError as error:
         raise SandboxStartupError("Daytona workspace startup failed") from error
     return None
-
-
-async def delete_sandbox(daytona: AsyncDaytona, sandbox: AsyncSandbox) -> None:
-    await delete_sandbox_by_id(daytona, sandbox.id)
 
 
 async def delete_sandbox_by_id(daytona: AsyncDaytona, sandbox_id: str) -> None:
@@ -266,7 +259,7 @@ async def delete_sandbox_by_id(daytona: AsyncDaytona, sandbox_id: str) -> None:
 
 async def delete_pending_sandbox(daytona: AsyncDaytona, settings: Settings, name: str) -> None:
     for sandbox in await daytona.v2.find_by_name(name, region=settings.daytona_region):
-        await delete_sandbox(daytona, sandbox)
+        await delete_sandbox_by_id(daytona, sandbox.id)
 
 
 async def reset_managed_workspace(sandbox: AsyncSandbox, *, timeout: int) -> None:
@@ -1303,15 +1296,10 @@ def make_interpreter_factory(
 
 async def list_new_artifacts(
     sandbox: AsyncSandbox,
-    known_paths: Collection[str] | Mapping[str, tuple[str, int]],
+    known_paths: Mapping[str, tuple[str, int]],
 ) -> list[dict]:
     """Hash new or modified regular files within the artifact tree without downloading contents."""
-    known = {
-        str(PurePosixPath(WORKSPACE) / path): (
-            known_paths[path] if isinstance(known_paths, Mapping) else None
-        )
-        for path in known_paths
-    }
+    known = {str(PurePosixPath(WORKSPACE) / path): info for path, info in known_paths.items()}
     manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"
     try:
         async with asyncio.timeout(60):
@@ -1378,7 +1366,7 @@ if os.path.isdir(root) and not os.path.islink(root):
     for directory, _, names, dir_fd in os.fwalk(root, follow_symlinks=False):
         for name in names:
             path = os.path.join(directory, name)
-            if (path in known and known[path] is None) or not stat.S_ISREG(
+            if not stat.S_ISREG(
                 os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
             ):
                 continue
@@ -1406,11 +1394,8 @@ DATASET_VOLUME_MOUNT = "/mnt/datasets"
 _DATASET_MAX_BYTES = 12 * 1024 * 1024
 _DISK_HELPER_IDLE_SECONDS = 120.0
 _BUCKET_FALLBACK_ERRORS = (
-    UnsupportedVolumeTypeError,
-    FeatureNotEnabledError,
     ForbiddenError,
     NotSupportedError,
-    UnsupportedOperationError,
     BucketCreateFailedError,
     BadRequestError,
 )
@@ -1529,54 +1514,40 @@ async def _create_volume_helper_sandbox(
     settings: Settings,
     *,
     volume_id: str,
-    volume_type: str,
     read_only: bool,
-    idle_expiry_seconds: int = 300,
+    idle_expiry_seconds: int,
 ) -> AsyncSandbox:
     mount = VolumeMount(
         volume_id=volume_id,
         mount_path=DATASET_VOLUME_MOUNT,
-        read_only=True if (volume_type == "bucket" and read_only) else None,
+        read_only=True if read_only else None,
     )
-    name = f"fleet-vol-{uuid4().hex[:16]}"
+    create = partial(
+        daytona.v2.create,
+        settings.daytona_image,
+        name=f"fleet-vol-{uuid4().hex[:16]}",
+        region=settings.daytona_region,
+        create_timeout_seconds=110,
+        wait_seconds=0,
+        lifecycle_policy=LifecyclePolicyOptions(
+            idle_expiry_seconds=idle_expiry_seconds,
+            on_idle_timeout="delete",
+            timeout_seconds=max(idle_expiry_seconds * 4, 1800),
+            on_timeout="delete",
+        ),
+        network_policy=NetworkPolicyInput(block_all=True),
+        labels={"fleet-runtime": "v2", "fleet-role": "dataset-volume-helper"},
+    )
     sandbox: AsyncSandbox | None = None
     try:
         async with asyncio.timeout(120):
             try:
-                sandbox = await daytona.v2.create(
-                    settings.daytona_image,
-                    name=name,
-                    region=settings.daytona_region,
-                    volumes=[mount],
-                    create_timeout_seconds=110,
-                    wait_seconds=0,
-                    lifecycle_policy={
-                        "idle_expiry_seconds": idle_expiry_seconds,
-                        "on_idle_timeout": "delete",
-                        "timeout_seconds": max(idle_expiry_seconds * 4, 1800),
-                        "on_timeout": "delete",
-                    },
-                    network_policy={"block_all": True},
-                    labels={"fleet-runtime": "v2", "fleet-role": "dataset-volume-helper"},
-                )
+                sandbox = await create(volumes=[mount])
             except ReadOnlyUnsupportedError:
-                if not (volume_type == "bucket" and read_only):
+                if not read_only:
                     raise
-                sandbox = await daytona.v2.create(
-                    settings.daytona_image,
-                    name=name,
-                    region=settings.daytona_region,
-                    volumes=[VolumeMount(volume_id=volume_id, mount_path=DATASET_VOLUME_MOUNT)],
-                    create_timeout_seconds=110,
-                    wait_seconds=0,
-                    lifecycle_policy={
-                        "idle_expiry_seconds": idle_expiry_seconds,
-                        "on_idle_timeout": "delete",
-                        "timeout_seconds": max(idle_expiry_seconds * 4, 1800),
-                        "on_timeout": "delete",
-                    },
-                    network_policy={"block_all": True},
-                    labels={"fleet-runtime": "v2", "fleet-role": "dataset-volume-helper"},
+                sandbox = await create(
+                    volumes=[VolumeMount(volume_id=volume_id, mount_path=DATASET_VOLUME_MOUNT)]
                 )
             if sandbox.state != "started":
                 await sandbox.wait(until="started", timeout=110)
@@ -1584,7 +1555,7 @@ async def _create_volume_helper_sandbox(
     except (Exception, asyncio.CancelledError) as error:
         if sandbox is not None:
             with suppress(DaytonaError, TimeoutError):
-                await delete_sandbox(daytona, sandbox)
+                await delete_sandbox_by_id(daytona, sandbox.id)
         if isinstance(error, (DaytonaError, TimeoutError)):
             raise DatasetVolumeError("Could not start Daytona dataset helper sandbox") from error
         raise
@@ -1603,8 +1574,8 @@ async def _retire_disk_helper(volume_id: str, helper: _DiskVolumeHelper | None =
         with suppress(asyncio.CancelledError):
             await target.idle_task
     target.idle_task = None
-    with suppress(DaytonaError, TimeoutError, Exception):
-        await delete_sandbox(target.client, target.sandbox)
+    with suppress(Exception):
+        await delete_sandbox_by_id(target.client, target.sandbox.id)
     if target.exit_stack is not None:
         with suppress(Exception):
             await target.exit_stack.aclose()
@@ -1643,7 +1614,6 @@ async def _run_on_volume_helper[T](
                 client,
                 settings,
                 volume_id=volume_id,
-                volume_type="bucket",
                 read_only=read_only,
                 idle_expiry_seconds=120,
             )
@@ -1651,7 +1621,7 @@ async def _run_on_volume_helper[T](
                 return await operation(sandbox)
             finally:
                 with suppress(DaytonaError, TimeoutError):
-                    await delete_sandbox(client, sandbox)
+                    await delete_sandbox_by_id(client, sandbox.id)
 
     # Disk volumes support single attachment; reuse an idle-reaped helper sandbox under lock.
     async with _volume_lock():
@@ -1671,7 +1641,6 @@ async def _run_on_volume_helper[T](
                         client,
                         settings,
                         volume_id=volume_id,
-                        volume_type="disk",
                         read_only=False,
                         idle_expiry_seconds=max(int(_DISK_HELPER_IDLE_SECONDS) + 60, 120),
                     )
@@ -1773,7 +1742,7 @@ async def read_volume_dataset(
     async def _read(sandbox: AsyncSandbox) -> bytes:
         try:
             return await sandbox.fs.read_bytes(remote_path, max_response_bytes=_DATASET_MAX_BYTES)
-        except (DaytonaFileNotFoundError, NotFoundError) as error:
+        except NotFoundError as error:
             raise DatasetVolumeObjectMissing(
                 f"Dataset {normalized!r} was not found in Daytona volume"
             ) from error
@@ -1787,8 +1756,6 @@ async def read_volume_dataset(
             daytona=daytona,
             operation=_read,
         )
-    except DatasetVolumeObjectMissing:
-        raise
     except DaytonaError as error:
         raise DatasetVolumeError(
             f"Could not read dataset {normalized!r} from Daytona volume"
@@ -1807,7 +1774,7 @@ async def delete_volume_dataset(
     remote_path = f"{DATASET_VOLUME_MOUNT}/{normalized}"
 
     async def _delete(sandbox: AsyncSandbox) -> None:
-        with suppress(DaytonaFileNotFoundError, NotFoundError):
+        with suppress(NotFoundError):
             await sandbox.fs.remove(remote_path)
 
     try:
