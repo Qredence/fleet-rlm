@@ -1,3 +1,4 @@
+import { cn } from 'cn'
 import { Brain, PanelRight, Terminal } from 'lucide-react'
 import { lazy, useEffect, useReducer, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
@@ -32,7 +33,7 @@ import { WorkspaceSidePanel } from './WorkspaceSidePanel'
 const FilePreview = lazy(() => import('./FilePreview').then(({ FilePreview }) => ({ default: FilePreview })))
 const MessageParts = lazy(() => import('./MessageParts').then(({ MessageParts }) => ({ default: MessageParts })))
 const paneLayout = 'flex w-full min-h-0 min-w-0 flex-col'
-const dockedPaneClassName = `${paneLayout} my-2 h-[calc(100%-1rem)] overflow-hidden bg-surface-2`
+const dockedPaneClassName = cn(paneLayout, 'my-2 h-[calc(100%-(--spacing)*4)] overflow-hidden bg-surface-2')
 
 interface SessionWorkspaceProps {
   api: FleetApi
@@ -310,7 +311,7 @@ export function SessionWorkspace({
       {observer}
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
         <ResizablePanel id="chat" minSize={dockFiles ? "22rem" : undefined}>
-          <section className={dockFiles ? `${dockedPaneClassName} rounded-l-xl` : `${paneLayout} h-full`} aria-label="Chat">
+          <section className={cn(dockFiles ? dockedPaneClassName : paneLayout, dockFiles ? 'rounded-l-xl' : 'h-full')} aria-label="Chat">
             <PageHeader title={session.title}>
               {!dockFiles && filesToggle}
             </PageHeader>
@@ -459,9 +460,9 @@ export function SessionWorkspace({
         </ResizablePanel>
         {dockFiles && (
           <>
-            <ResizableHandle withHandle aria-label="Resize Files panel" className="my-2 bg-foreground/20" />
+            <ResizableHandle withHandle aria-label="Resize Files panel" className="my-2" />
             <ResizablePanel id="files" defaultSize="48%" minSize="32rem" maxSize="64%" snapSizes={["32rem", "48%", "64%"]}>
-              <aside aria-label="Workspace files" className={`${dockedPaneClassName} rounded-r-xl`}>
+              <aside aria-label="Workspace files" className={cn(dockedPaneClassName, 'rounded-r-xl')}>
                 {inspector}
               </aside>
             </ResizablePanel>
