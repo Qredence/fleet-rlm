@@ -44,6 +44,6 @@ API optimization jobs use `<chat-experiment>-optimization`. The standalone optim
 
 ## Verification and operations
 
-[CircleCI](../.circleci/continue-config.yml) runs both package checks for pull requests and main. The [release pipeline](../.circleci/deploy.yml) checks the built wheel and public PyPI download. See the [migration runbook](daytona-v2-migration.md) for staged recovery and the [evaluation baseline](evaluation-baseline.md) for dated model results.
+[CircleCI](../.circleci/continue-config.yml) runs both package checks for pull requests and main. The [release pipeline](../.circleci/deploy.yml) checks the built wheel and public PyPI download. See [Daytona v2 staging and rollout](daytona-v2-migration.md) for sandbox release checks and the [evaluation baseline](evaluation-baseline.md) for dated model results.
 
 The [Neon role rehearsal](runbooks/neon-role-rehearsal.md) covers runtime and migration permissions, the contention probe and outstanding deployment checks.

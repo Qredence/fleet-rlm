@@ -789,8 +789,8 @@ def main():
     suites.add_argument("--large", action="store_true")
     suites.add_argument(
         "--daytona-migration",
-        choices=("v0", "v2"),
-        help="Exercise recursive trajectories and the selected sandbox lifecycle on staging.",
+        choices=("v2",),
+        help="Exercise recursive trajectories and Daytona v2 sandbox replacement on staging.",
     )
     suites.add_argument(
         "--bundled-skills",
@@ -830,9 +830,7 @@ def main():
         if args.resume:
             parser.error("--resume is supported by the existing workflow suites")
         passed = asyncio.run(
-            run_daytona_migration(
-                args.url, args.output_dir, args.repeats, args.daytona_migration
-            )
+            run_daytona_migration(args.url, args.output_dir, args.repeats)
         )
         if not passed:
             raise SystemExit(1)
