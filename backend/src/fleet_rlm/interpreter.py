@@ -78,8 +78,8 @@ ToolObserver = Callable[[str, list, dict, Callable[[], Awaitable[Any]]], Awaitab
 
 @asynccontextmanager
 async def make_daytona_client(settings: Settings) -> AsyncGenerator[AsyncDaytona]:
-    if "DAYTONA_API_URL" in os.environ or "DAYTONA_V2_API_URL" in os.environ:
-        raise ValueError("Unset DAYTONA_API_URL and DAYTONA_V2_API_URL for Daytona v2")
+    if "DAYTONA_V2_API_URL" in os.environ:
+        raise ValueError("Unset DAYTONA_V2_API_URL for Daytona v2")
     shared_mlflow_provider = (
         settings.mlflow_tracking_uri and not MLFLOW_USE_DEFAULT_TRACER_PROVIDER.get()
     )

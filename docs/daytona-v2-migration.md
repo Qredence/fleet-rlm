@@ -9,9 +9,9 @@ Rehearse on isolated staging resources before applying the cutover to an existin
 - **Artifacts, Skills, and history.** In the browser, observe nested tool activity, stop a live recursive turn, retry, download a published chart, and reload the Session. Verify the nested tree replays with terminal statuses. Publish and install a generated `SKILL.md` from S3 and reject a stale SHA. Preserve existing approval and memory-scope checks. Use one existing large-file fixture to verify the transfer path below the upload cap and reject an above-limit upload.
 - **Failure ordering and delete.** Inject a storage failure after partial artifact upload. Verify the API emits no successful completion or durable artifact entries. Retry successfully. Delete an idle Session with multiple files, verify its prefix and VM are gone, and check a neighboring Session remains intact. Inject a failed object batch and verify a subsequent delete finishes cleanup.
 
-Reuse `test_phase2_engine.py` and `fleet_workflow_baseline.py` for live coverage. Use the existing `FLEET_RUN_PHASE2_LIVE=1` gate for the scripted cases and the migration suite in the HTTP runner using its `--url`, `--repeats 5`, and `--output-dir` options. Run it against the baseline and candidate endpoints and record any skips. Reuse the existing DB, API, and optimizer tests for CAS, SSE, file caps, cancellation, and settings. Run `make check-backend` after the worker canary and `make check` before cutover. Run the browser checks against the same staged build. [Fleet live workflow runner](../scripts/fleet_workflow_baseline.py)
+Reuse `test_phase2_engine.py` and `fleet_workflow_baseline.py` for live coverage. Use the existing `FLEET_RUN_PHASE2_LIVE=1` gate for the scripted cases and the migration suite in the HTTP runner using its `--url`, `--repeats 5`, and `--output-dir` options. Run it against the staged v2 endpoint and record any skips. Reuse the existing DB, API, and optimizer tests for CAS, SSE, file caps, cancellation, and settings. Run `make check-backend` after the worker canary and `make check` before cutover. Run the browser checks against the same staged build. [Fleet live workflow runner](../scripts/fleet_workflow_baseline.py)
 
-From the repository root, run the suite with the selected arm's staging environment. Start both staging services with DSPy's memory and disk model caches disabled. The v2 arm deliberately deletes the Session's test VM between turns.
+From the repository root, run the suite with the staging environment. Start the staging backend with DSPy's memory and disk model caches disabled. The smoke test deliberately deletes the Session's test VM between turns.
 
 ```bash
 uv run --project backend --env-file "$FLEET_STAGING_ENV" python \
@@ -19,7 +19,7 @@ uv run --project backend --env-file "$FLEET_STAGING_ENV" python \
   --url "$FLEET_STAGING_URL" --repeats 5 --output-dir "$FLEET_EVIDENCE_DIR"
 ```
 
-Run the comparison with `--daytona-migration v0` and the reference service's environment and URL. The runner writes the submitted answers, SSE events, trace IDs, cleanup status, and verdict for each repetition.
+The runner writes the submitted answers, SSE events, trace IDs, cleanup status, and verdict for each repetition.
 
 ## Cutover and release gates
 

@@ -12,7 +12,7 @@ For a shared deployment, serve Fleet over HTTPS and set `FLEET_SHARED_DEPLOYMENT
 
 Preserve the public host and scheme in the reverse proxy. Set Uvicorn’s `--forwarded-allow-ips` to the trusted ingress peers and keep `--timeout-graceful-shutdown 15` to bound request draining before active optimization jobs are cleaned up.
 
-Model selection, RLM and history budgets, and the Python cell timeout are editable in **Settings**. Use environment variables for the Daytona image, region and lifecycle, storage, model gateway, MLflow, and worker concurrency. To run Daytona v2 outside `make dev-backend`, unset `DAYTONA_API_URL` and `DAYTONA_V2_API_URL`.
+Model selection, RLM and history budgets, and the Python cell timeout are editable in **Settings**. Use environment variables for the Daytona image, region and lifecycle, storage, model gateway, MLflow, and worker concurrency. To run Daytona v2 outside `make dev-backend`, unset `DAYTONA_V2_API_URL`.
 
 ## Use a ChatGPT plan locally
 

@@ -1563,7 +1563,10 @@ async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(sett
 
 @pytest.mark.asyncio
 async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeypatch):
-    monkeypatch.delenv("DAYTONA_API_URL", raising=False)
+    monkeypatch.setenv("DAYTONA_V2_API_URL", "https://daytona.invalid")
+    with pytest.raises(ValueError, match="Unset DAYTONA_V2_API_URL"):
+        async with make_daytona_client(settings):
+            pytest.fail("The v2 endpoint override was accepted")
     monkeypatch.delenv("DAYTONA_V2_API_URL", raising=False)
     async with make_daytona_client(settings) as client:
         assert hasattr(client, "v2")

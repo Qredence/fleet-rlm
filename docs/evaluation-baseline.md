@@ -84,20 +84,20 @@ The hardened offline harness in `backend/src/fleet_rlm/optimize.py` runs ReAncho
 ```sh
 cd backend
 FLEET_SKILLS_DIR=skills FLEET_MLFLOW_EXPERIMENT=fleet-optimization-20261125 \
-  uv run --locked --env-file .env env -u DAYTONA_API_URL -u DAYTONA_V2_API_URL \
+  uv run --locked --env-file .env env -u DAYTONA_V2_API_URL \
   python -m fleet_rlm.optimize --target skills --database-url "$NEON_BRANCH_URL" \
   --dataset eval_datasets/skills.jsonl --output artifacts/skill_selector.json \
   --log-dir "$FLEET_OPT_LOG_DIR/skills"
 
 FLEET_SKILLS_DIR=skills FLEET_MLFLOW_EXPERIMENT=fleet-optimization-20261125 \
-  uv run --locked --env-file .env env -u DAYTONA_API_URL -u DAYTONA_V2_API_URL \
+  uv run --locked --env-file .env env -u DAYTONA_V2_API_URL \
   python -m fleet_rlm.optimize --target memory --database-url "$NEON_BRANCH_URL" \
   --dataset eval_datasets/memory.jsonl --output artifacts/memory_gate.json \
   --log-dir "$FLEET_OPT_LOG_DIR/memory"
 
 FLEET_DAYTONA_IMAGE=fleet-rlm-hardening-a5a3486ca757 \
   FLEET_SKILLS_DIR=skills FLEET_MLFLOW_EXPERIMENT=fleet-optimization-20261125 \
-  uv run --locked --env-file .env env -u DAYTONA_API_URL -u DAYTONA_V2_API_URL \
+  uv run --locked --env-file .env env -u DAYTONA_V2_API_URL \
   python -m fleet_rlm.optimize --target rlm --program rlm --database-url "$NEON_BRANCH_URL" \
   --dataset eval_datasets/rlm.jsonl --output artifacts/rlm_program.json \
   --max-metric-calls 80 --holdout-repeats 3 --num-threads 3 \
@@ -305,7 +305,7 @@ The local integration checkout `37f88c9a5` combined main `759be941e` with the re
 With Node 26.13.1, pnpm 12.23.0 and the locked backend environment, the offline check passed:
 
 ```sh
-env -u DAYTONA_API_URL -u DAYTONA_V2_API_URL \
+env -u DAYTONA_V2_API_URL \
   FLEET_RUN_PHASE2_LIVE=0 \
   FLEET_DATABASE_URL=postgresql://ep-example.invalid/offline \
   FLEET_DATABASE_DIRECT_URL=postgresql://ep-example.invalid/offline make check
