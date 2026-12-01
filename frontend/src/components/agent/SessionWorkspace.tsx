@@ -33,7 +33,7 @@ import { WorkspaceSidePanel } from './WorkspaceSidePanel'
 const FilePreview = lazy(() => import('./FilePreview').then(({ FilePreview }) => ({ default: FilePreview })))
 const MessageParts = lazy(() => import('./MessageParts').then(({ MessageParts }) => ({ default: MessageParts })))
 const paneLayout = 'flex w-full min-h-0 min-w-0 flex-col'
-const dockedPaneClassName = cn(paneLayout, 'my-2 h-[calc(100%-(--spacing)*4)] overflow-hidden bg-surface-2')
+const dockedPaneClassName = cn(paneLayout, 'my-2 h-[calc(100%-var(--spacing)*4)] overflow-hidden bg-surface-2')
 
 interface SessionWorkspaceProps {
   api: FleetApi
