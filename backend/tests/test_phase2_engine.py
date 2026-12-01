@@ -66,7 +66,6 @@ from fleet_rlm.interpreter import (
     SandboxStartupError,
     allocate_session_sandbox,
     collect_workspace_artifacts,
-    delete_sandbox,
     delete_sandbox_by_id,
     download_workspace_file,
     ephemeral_sandbox,
@@ -909,7 +908,8 @@ async def test_interpreter_outputs_artifacts_and_cancelled_replies(settings, tmp
     (root / "old").touch()
     (root / "new.csv").write_bytes(b"x\n1\n")
     (root / "linked").symlink_to(root / "new.csv")
-    assert await list_new_artifacts(sandbox, {str(root / "old")}) == [
+    known = {str(root / "old"): (hashlib.sha256(b"").hexdigest(), 0)}
+    assert await list_new_artifacts(sandbox, known) == [
         {
             "path": str(root / "new.csv"),
             "size_bytes": 4,
@@ -1463,9 +1463,7 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
 
 
 @pytest.mark.asyncio
-async def test_list_new_artifacts_detects_overwrites_and_preserves_collection_compat(
-    tmp_path, monkeypatch
-):
+async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch):
     sandbox = _LocalSandbox(tmp_path)
     root = tmp_path / "artifacts"
     root.mkdir()
@@ -1520,19 +1518,6 @@ async def test_list_new_artifacts_detects_overwrites_and_preserves_collection_co
         },
     ]
 
-    # Legacy Collection[str] interface skips known paths without hashing them.
-    legacy = await list_new_artifacts(
-        sandbox,
-        {"artifacts/unchanged.csv", "artifacts/overwritten.csv", str(same_size)},
-    )
-    assert legacy == [
-        {
-            "path": str(brand_new),
-            "sha256": hashlib.sha256(b"{}").hexdigest(),
-            "size_bytes": 2,
-        }
-    ]
-
 
 @pytest.mark.asyncio
 async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(settings, tmp_path):
@@ -1578,7 +1563,10 @@ async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(sett
 
 @pytest.mark.asyncio
 async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeypatch):
-    monkeypatch.delenv("DAYTONA_API_URL", raising=False)
+    monkeypatch.setenv("DAYTONA_V2_API_URL", "https://daytona.invalid")
+    with pytest.raises(ValueError, match="Unset DAYTONA_V2_API_URL"):
+        async with make_daytona_client(settings):
+            pytest.fail("The v2 endpoint override was accepted")
     monkeypatch.delenv("DAYTONA_V2_API_URL", raising=False)
     async with make_daytona_client(settings) as client:
         assert hasattr(client, "v2")
@@ -1589,9 +1577,6 @@ async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeyp
         fs=SimpleNamespace(upload_file=AsyncMock(), download_file=AsyncMock()),
     )
     daytona = SimpleNamespace(v2=SimpleNamespace(delete=AsyncMock()))
-    await delete_sandbox(daytona, sandbox)
-    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
-    daytona.v2.delete.reset_mock()
     await delete_sandbox_by_id(daytona, "sb-1")
     daytona.v2.delete.assert_awaited_once_with("sb-1", timeout=30)
 
@@ -2043,7 +2028,7 @@ async def test_live_two_turn_csv(tmp_path):
                     if uploaded:
                         await sandbox.fs.remove(path)
                 finally:
-                    await delete_sandbox(daytona, sandbox)
+                    await delete_sandbox_by_id(daytona, sandbox.id)
         traces = mlflow.search_traces(
             locations=[experiment.experiment_id], return_type="list", flush=True
         )
