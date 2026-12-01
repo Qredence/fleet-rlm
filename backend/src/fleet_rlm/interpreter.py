@@ -1484,6 +1484,10 @@ async def ensure_dataset_volume(
     volume_name = settings.daytona_dataset_volume.strip()
     if not volume_name:
         raise DatasetVolumeError("FLEET_DAYTONA_DATASET_VOLUME must not be empty")
+    if volume_name == "search":
+        message = "Daytona reserves the volume name 'search'. Use the existing volume ID."
+        _LOG.warning(message)
+        raise DatasetVolumeError(message)
     if (cached := _DATASET_VOLUME_CACHE.get(volume_name)) is not None:
         return cached
 
