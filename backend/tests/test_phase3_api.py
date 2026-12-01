@@ -524,7 +524,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     bind_sandbox = AsyncMock(side_effect=store.bind_sandbox)
     ui_messages = AsyncMock(side_effect=store.ui_messages)
 
-    async def pull_artifact(_sandbox, path, destination, *, timeout):
+    async def pull_artifact(_sandbox, path, destination, *, timeout, expected_size=None):
         assert store.checkouts == 0
         destination.write_bytes(remote_files[path])
 
@@ -552,6 +552,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(chat_routes, "upload_workspace_file", AsyncMock())
     monkeypatch.setattr(agent, "_model", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_runs", reap)
     monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
     monkeypatch.setattr(db, "rebind_session_sandbox", bind_sandbox)
@@ -1072,7 +1073,9 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_install_skill_artifact_is_immediately_available_to_new_turns(offline, monkeypatch):
+async def test_install_skill_artifact_is_immediately_available_to_new_turns(
+    offline, monkeypatch, tmp_path, caplog
+):
     artifact_path = "artifacts/receipt-check/SKILL.md"
     content = b"---\nname: receipt-check\ndescription: Check receipts\n---\nUse code RC-29.\n"
     digest = hashlib.sha256(content).hexdigest()
@@ -1095,8 +1098,16 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(offl
         installed = await offline.client.post(endpoint, json=install)
         assert installed.status_code == 201
         assert installed.json() == {"name": "receipt-check", "description": "Check receipts"}
+    # A bad on-disk install must not hide otherwise usable skills from any caller.
+    installed_dir = tmp_path / ".installed"
+    (installed_dir / "missing-frontmatter.md").write_text("Not a skill", encoding="utf-8")
+    (installed_dir / "invalid-encoding.md").write_bytes(b"\xff")
     catalog = await offline.client.get("/api/skills")
+    assert catalog.status_code == 200
     assert [item["name"] for item in catalog.json()] == ["receipt-check", "table"]
+    assert "Skipping installed skill missing-frontmatter.md" in caplog.text
+    assert "Skipping installed skill invalid-encoding.md" in caplog.text
+    assert (await offline.client.get("/api/settings")).status_code == 200
     preview = await offline.client.get("/api/skills/receipt-check")
     assert preview.json() == {
         "name": "receipt-check",
@@ -2022,6 +2033,70 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [
+        ("artifact_max_files", "exceed the count limit (1)"),
+        ("artifact_max_file_bytes", "exceeds the per-file limit (1 bytes)"),
+        ("artifact_max_total_bytes", "exceed the per-turn size limit (1 bytes)"),
+    ],
+)
+async def test_publication_limits_reject_entire_batch_before_transfer(
+    offline, monkeypatch, limit, expected
+):
+    runtime = api.app.state.runtime
+    api.app.state.runtime = replace(
+        runtime, settings=runtime.settings.model_copy(update={limit: 1})
+    )
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(
+            return_value=dspy.Prediction(answer="Generated", history=dspy.History(messages=[]))
+        ),
+    )
+    monkeypatch.setattr(
+        chat_routes,
+        "list_new_artifacts",
+        AsyncMock(
+            return_value=[
+                {"path": "/workspace/artifacts/first.txt", "sha256": "a" * 64, "size_bytes": 1},
+                {"path": "/workspace/artifacts/second.txt", "sha256": "b" * 64, "size_bytes": 2},
+            ]
+        ),
+    )
+
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+
+    assert response.status_code == 200
+    assert response.text.endswith("data: [DONE]\n\n")
+    assert expected in response.text
+    assert offline.finish.await_args.kwargs["status"] == "failed"
+    offline.pull.assert_not_awaited()
+    offline.storage.put.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_artifact_size_change_does_not_reach_object_storage(offline, monkeypatch):
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(
+            return_value=dspy.Prediction(answer="Generated", history=dspy.History(messages=[]))
+        ),
+    )
+    offline.remote_files["artifacts/report.txt"] = b"more bytes than the scan reported"
+
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+
+    assert response.status_code == 200
+    assert "An artifact changed size during publication" in response.text
+    assert offline.finish.await_args.kwargs["status"] == "failed"
+    offline.pull.assert_awaited_once()
+    offline.storage.put.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("commit_before_error", [False, True], ids=["rejected", "lost_ack"])
 async def test_artifact_activity_follows_the_commit_outcome(
     offline, monkeypatch, commit_before_error
@@ -2921,6 +2996,15 @@ async def test_memories_crud_filters_and_limit(offline):
     assert combined.status_code == 200
     assert [item["id"] for item in combined.json()] == [str(m1.id)]
 
+    for params in (
+        {"kind": "unknown"},
+        {"scope": "unknown"},
+        {"q": "x" * 201},
+        {"before_id": "not-a-uuid"},
+        {"q": "solar", "before_id": str(m3.id)},
+    ):
+        assert (await offline.client.get("/api/memories", params=params)).status_code == 422
+
     # PATCH /api/memories/{id}
     assert (await offline.client.patch(f"/api/memories/{m1.id}", json={})).status_code == 422
     assert (
@@ -2939,6 +3023,23 @@ async def test_memories_crud_filters_and_limit(offline):
     deleted = await offline.client.delete(f"/api/memories/{m1.id}")
     assert deleted.status_code == 204
     assert m1.id not in offline.store.memories
+
+
+@pytest.mark.asyncio
+async def test_memories_bounds_ranked_search_without_affecting_browse(offline, monkeypatch):
+    query = AsyncMock(return_value=[])
+    monkeypatch.setattr(db, "list_memories", query)
+
+    for params, term, limit in (
+        ({"q": " solar ", "limit": 500}, "solar", 100),
+        ({"q": "solar", "limit": 7}, "solar", 7),
+        ({"q": " ", "limit": 500}, "", 500),
+        ({"limit": 101}, "", 101),
+    ):
+        response = await offline.client.get("/api/memories", params=params)
+        assert response.status_code == 200 and response.json() == []
+        assert query.await_args.kwargs["q"] == term
+        assert query.await_args.kwargs["limit"] == limit
 
 
 @pytest.mark.asyncio
@@ -3325,6 +3426,13 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     )
     api.app.state.runtime = replace(
         runtime,
+        settings=runtime.settings.model_copy(
+            update={
+                "artifact_max_files": 2,
+                "artifact_max_file_bytes": 10,
+                "artifact_max_total_bytes": 20,
+            }
+        ),
         skills=SkillRegistry(
             tuple(sorted((*runtime.skills.skills, charts_skill), key=lambda s: s.name))
         ),
@@ -3333,8 +3441,11 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     # Pre-populate existing files to test hydration and overwrite detection.
     prior_input = offline.storage.seed(offline.store, "files/input.csv", b"old input", kind="input")
     prior_artifact = offline.storage.seed(offline.store, "artifacts/report.txt", b"old report")
+    oversized = b"old file above the new limit"
+    prior_large = offline.storage.seed(offline.store, "artifacts/archive.txt", oversized)
     before = {
-        record.path: (record.sha256, record.size_bytes) for record in (prior_input, prior_artifact)
+        record.path: (record.sha256, record.size_bytes)
+        for record in (prior_input, prior_artifact, prior_large)
     }
     new_files = {"artifacts/report.txt": b"new report", "artifacts/summary.json": b'{"rows":2}'}
     offline.remote_files.update(new_files)
@@ -3402,17 +3513,21 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     assert len(file_tree_frames) == 2
     final_files = file_tree_frames[-1]["data"]["files"]
     assert [entry["path"] for entry in final_files] == [
+        "artifacts/archive.txt",
         "artifacts/report.txt",
         "artifacts/summary.json",
         "files/input.csv",
     ]
-    assert final_files[0]["sha256"] == hashlib.sha256(new_files["artifacts/report.txt"]).hexdigest()
-    assert final_files[0]["size_bytes"] == len(new_files["artifacts/report.txt"])
+    assert final_files[1]["sha256"] == hashlib.sha256(new_files["artifacts/report.txt"]).hexdigest()
+    assert final_files[1]["size_bytes"] == len(new_files["artifacts/report.txt"])
     assert [item["path"] for item in offline.finish.await_args.kwargs["files"]] == list(new_files)
     assert (
         offline.store.files[(offline.store.session_id, "artifacts/report.txt")].sha256
-        == final_files[0]["sha256"]
+        == final_files[1]["sha256"]
     )
+
+    download = await offline.client.get(f"{offline.base}/files/artifacts/archive.txt")
+    assert download.content == oversized
 
 
 @pytest.mark.asyncio
@@ -3458,6 +3573,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
     monkeypatch.setattr(chat_routes, "upload_workspace_file", AsyncMock())
     monkeypatch.setattr(agent, "_model", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
     monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
     monkeypatch.setattr(db, "acquire_root_run", store.acquire_root)

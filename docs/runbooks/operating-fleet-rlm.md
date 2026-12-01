@@ -45,6 +45,17 @@ uv pip compile backend/snapshot/requirements.in --python-version 3.13 \
 
 Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Promote the tested backend and image together, and keep the previous pair for rollback. Existing workspaces age out under the configured lifecycle. For a v0 cutover, use the [Daytona migration runbook](../daytona-v2-migration.md).
 
+## Limit artifact publication
+
+By default, Fleet does not impose additional artifact count or size limits.
+To bound what a turn publishes, set any of `FLEET_ARTIFACT_MAX_FILES`,
+`FLEET_ARTIFACT_MAX_FILE_BYTES`, or `FLEET_ARTIFACT_MAX_TOTAL_BYTES` on each backend
+worker. Use nonnegative integers; zero disables that individual limit.
+Only new or changed artifacts count. Fleet checks the publication batch before
+downloading it from Daytona. A limit violation fails publication instead of
+silently publishing a partial batch. Already published files stay accessible,
+even if they exceed the new limits.
+
 ## Enable MLflow tracing
 
 For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. API optimization jobs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
