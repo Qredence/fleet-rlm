@@ -12,7 +12,10 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from pydantic import ValidationError
+from sqlalchemy import create_engine, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 
@@ -59,6 +62,39 @@ def test_new_config_settings_defaults_and_validation() -> None:
         _base_settings(daytona_dataset_volume="   ")
     with pytest.raises(ValidationError):
         _base_settings(optimization_heartbeat_stale_seconds=5)
+
+
+@pytest.mark.asyncio
+async def test_schema_revision_check():
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    scripts = ScriptDirectory.from_config(config)
+    (head,) = scripts.get_heads()
+    previous = scripts.get_revision(head).down_revision
+    database = create_engine("sqlite://")
+
+    @asynccontextmanager
+    async def connect():
+        with database.connect() as connection:
+            yield SimpleNamespace(run_sync=AsyncMock(side_effect=lambda fn: fn(connection)))
+
+    engine = SimpleNamespace(connect=connect)
+    try:
+        with pytest.raises(RuntimeError, match="current: none"):
+            await db.check_schema_revision(engine)
+        with database.begin() as connection:
+            connection.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
+            connection.execute(
+                text("INSERT INTO alembic_version VALUES (:revision)"), {"revision": previous}
+            )
+        with pytest.raises(RuntimeError, match=f"current: {previous}; expected: {head}"):
+            await db.check_schema_revision(engine)
+        with database.begin() as connection:
+            connection.execute(
+                text("UPDATE alembic_version SET version_num = :revision"), {"revision": head}
+            )
+        await db.check_schema_revision(engine)
+    finally:
+        database.dispose()
 
 
 def test_alembic_0009_migration_structure_and_orm_metadata() -> None:

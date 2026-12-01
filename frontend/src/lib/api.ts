@@ -27,7 +27,19 @@ export interface WorkspaceFile extends WorkspaceFileEntry {
   created_at: string
 }
 
-type MemoryScope = 'session' | 'global'
+export type MemoryScope = 'session' | 'global'
+export type MemoryKind = 'fact' | 'procedure'
+
+export interface MemoryFilters {
+  session_id?: string
+  memory_id?: string
+  approved?: boolean
+  kind?: MemoryKind
+  scope?: MemoryScope
+  q?: string
+  before_id?: string
+  limit?: number
+}
 
 export interface Memory {
   id: string
@@ -577,12 +589,11 @@ export function createApi(token?: string) {
       link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     },
-    listMemories(filters: { session_id?: string; memory_id?: string; approved?: boolean; limit?: number } = {}, signal?: AbortSignal) {
+    listMemories(filters: MemoryFilters = {}, signal?: AbortSignal) {
       const params = new URLSearchParams()
-      if (filters.session_id) params.set('session_id', filters.session_id)
-      if (filters.memory_id) params.set('memory_id', filters.memory_id)
-      if (filters.approved !== undefined) params.set('approved', String(filters.approved))
-      if (filters.limit !== undefined) params.set('limit', String(filters.limit))
+      for (const [key, value] of Object.entries(filters)) {
+        if (value !== undefined && value !== '') params.set(key, String(value))
+      }
       return json<Memory[]>(`/api/memories${params.size ? `?${params}` : ''}`, { signal })
     },
     editMemory: (id: string, changes: MemoryEdit) =>

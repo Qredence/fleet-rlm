@@ -3,10 +3,13 @@
 from collections.abc import Iterable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, TypedDict
 from uuid import UUID
 
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import (
     CHAR,
     BigInteger,
@@ -18,6 +21,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Select,
     SmallInteger,
     Text,
     UniqueConstraint,
@@ -64,6 +68,7 @@ type SessionFactory = async_sessionmaker[AsyncSession]
 type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
 type MemoryScope = Literal["session", "global"]
+type MemoryKind = Literal["fact", "procedure"]
 
 
 class Base(DeclarativeBase):
@@ -442,6 +447,31 @@ def create_db(settings: Settings) -> tuple[AsyncEngine, SessionFactory]:
         hide_parameters=True,
     )
     return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def check_schema_revision(engine: AsyncEngine) -> None:
+    config_path = Path(__file__).with_name("alembic.ini")
+    if not config_path.is_file():
+        config_path = Path(__file__).resolve().parents[2] / "alembic.ini"
+    scripts = ScriptDirectory.from_config(Config(str(config_path)))
+    expected = set(scripts.get_heads())
+    async with engine.connect() as connection:
+        current = set(
+            await connection.run_sync(
+                lambda conn: MigrationContext.configure(conn).get_current_heads()
+            )
+        )
+    if current != expected:
+        installed = ", ".join(sorted(current)) or "none"
+        required = ", ".join(sorted(expected))
+        raise RuntimeError(
+            f"Database schema is incompatible (current: {installed}; expected: {required}). "
+            "If the database is behind, apply the pending migrations using the backend's "
+            "database settings (load the same .env file if used). Confirm "
+            "FLEET_DATABASE_DIRECT_URL targets the database used by FLEET_DATABASE_URL. "
+            f"Use the Alembic configuration at {config_path}. "
+            "If the database is newer, run a Fleet-RLM version that supports its revision."
+        )
 
 
 async def create_session(
@@ -1070,6 +1100,62 @@ async def list_session_files(db: SessionFactory, session_id: UUID) -> list[File]
         return list(result)
 
 
+async def list_memories(
+    connection: AsyncSession,
+    *,
+    session_id: UUID | None = None,
+    approved: bool | None = None,
+    memory_id: UUID | None = None,
+    kind: MemoryKind | None = None,
+    scope: MemoryScope | None = None,
+    before_id: UUID | None = None,
+    q: str = "",
+    limit: int = 100,
+) -> list[Memory]:
+    deleting_source = select(Session.id).where(
+        Session.id == Memory.session_id, Session.deleting.is_(True)
+    )
+    filters: list[ColumnElement[bool]] = [~deleting_source.exists()]
+    if session_id is not None:
+        filters.append(Memory.session_id == session_id)
+    if approved is not None:
+        filters.append(Memory.approved.is_(approved))
+    if memory_id is not None:
+        filters.append(Memory.id == memory_id)
+    if kind is not None:
+        filters.append(
+            Memory.source_run_id.is_not(None)
+            if kind == "procedure"
+            else Memory.source_run_id.is_(None)
+        )
+    if scope is not None:
+        # A procedure keeps its source session even after Global approval.
+        global_scope = (Memory.source_run_id.is_(None) & Memory.session_id.is_(None)) | (
+            Memory.source_run_id.is_not(None)
+            & Memory.procedure_scope.is_not_distinct_from("global")
+            & Memory.approved.is_(True)
+        )
+        filters.append(global_scope if scope == "global" else ~global_scope)
+    if before_id is not None:
+        filters.append(Memory.id < before_id)
+
+    if q:
+        # Explicit searches honor query terms; unlike recall, do not broaden them.
+        stmt = _ranked_memory_query(q, filters)
+    else:
+        stmt = select(Memory).where(*filters).order_by(Memory.id.desc())
+    return list(await connection.scalars(stmt.limit(limit)))
+
+
+def _ranked_memory_query(query: str, filters: list[ColumnElement[bool]]) -> Select[Memory]:
+    tsquery = func.websearch_to_tsquery("english", query)
+    return (
+        select(Memory)
+        .where(*filters, Memory.search_tsv.bool_op("@@")(tsquery))
+        .order_by(func.ts_rank(Memory.search_tsv, tsquery).desc(), Memory.id.desc())
+    )
+
+
 async def search_memories(
     db: SessionFactory,
     session_id: UUID | None,
@@ -1091,7 +1177,6 @@ async def search_memories(
 async def _match_memories(
     connection: AsyncSession, query: str, filters: list[ColumnElement[bool]], limit: int
 ) -> list[Memory]:
-    strict_q = func.websearch_to_tsquery("english", query)
     relaxed_q = cast(
         func.replace(cast(func.plainto_tsquery("english", query), Text), " & ", " | "),
         TSQUERY,
@@ -1102,14 +1187,7 @@ async def _match_memories(
         select(func.count()).where(memory_lexeme == func.any_(query_lexemes)).scalar_subquery()
     )
     min_overlap = case((func.cardinality(query_lexemes) <= 2, 1), else_=2)
-    matches = list(
-        await connection.scalars(
-            select(Memory)
-            .where(*filters, Memory.search_tsv.bool_op("@@")(strict_q))
-            .order_by(func.ts_rank(Memory.search_tsv, strict_q).desc(), Memory.id.desc())
-            .limit(limit)
-        )
-    )
+    matches = list(await connection.scalars(_ranked_memory_query(query, filters).limit(limit)))
     if len(matches) < limit:
         relaxed_stmt = (
             select(Memory)
