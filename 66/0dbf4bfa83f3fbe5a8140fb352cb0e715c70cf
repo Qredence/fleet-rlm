@@ -1,0 +1,28 @@
+Makefile
+  h_f276322eb5eb9f 27
+backend/src/fleet_rlm/interpreter.py
+  h_f276322eb5eb9f 81-82
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 1566-1569
+docs/daytona-v2-migration.md
+  h_f276322eb5eb9f 12,14,22
+docs/evaluation-baseline.md
+  h_f276322eb5eb9f 87,93,100,308
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 15
+scripts/daytona_migration_cases.py
+  h_f276322eb5eb9f 104,130,159-169,212-217,228,268,274,301,417,424-431,435,540,543,558,563
+scripts/fleet_workflow_baseline.py
+  h_f276322eb5eb9f 792-793,833
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "660dbf4bfa83f3fbe5a8140fb352cb0e715c70cf",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
