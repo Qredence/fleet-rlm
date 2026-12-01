@@ -81,6 +81,8 @@ The native budget was set to 50, and its final three-example batch brought the a
 
 The hardened offline harness in `backend/src/fleet_rlm/optimize.py` runs ReAnchor and GEPA against lineage-disjoint JSONL datasets (`backend/eval_datasets/skills.jsonl`, `backend/eval_datasets/memory.jsonl`, `backend/eval_datasets/rlm.jsonl`, and `backend/eval_datasets/fixtures.py`) using an ephemeral Neon branch and canonical `FLEET_SKILLS_DIR=skills`.
 
+Run the same targets on the current checkout with these commands.
+
 ```sh
 cd backend
 FLEET_SKILLS_DIR=skills FLEET_MLFLOW_EXPERIMENT=fleet-optimization-20261125 \
@@ -134,7 +136,7 @@ Both arms ran against isolated Neon branches, branch-scoped Neon Object Storage,
 
 ## Five-repeat routing release qualification, 2026-11-26
 
-The candidate was merged main at `e665bff6a`. The reference was `d6bcbc84f`, immediately before the two Jev routing fixes. Both ran Daytona v2 using the same image and model settings on separate disposable Neon branches with branch-specific object storage, separate skills directories and separate MLflow experiments. DSPy memory and disk model caches were disabled. This comparison measures the routing release on v2. The historical v0 cutover is a separate qualification.
+The candidate was merged main at `e665bff6a`. The reference was `d6bcbc84f`, immediately before the two Jev routing fixes. Both ran Daytona v2 using the same image and model settings on separate disposable Neon branches with branch-specific object storage, separate skills directories and separate MLflow experiments. DSPy memory and disk model caches were disabled. This comparison measures the routing release on v2.
 
 ### Jev routing
 
@@ -302,14 +304,7 @@ Median storage fell **76.7%**. The replay reader recovered a task from the full-
 
 The local integration checkout `37f88c9a5` combined main `759be941e` with the review branches based on PR #780. The tested tips were `hygiene/align-reviewed-main` (`7b87e7930`), `hygiene/python-contracts`, `hygiene/provider-ui`, `hygiene/turn-publication`, `hygiene/optimizer-wheel`, `hygiene/supervisor-stop` and `hygiene/report-interpretation`. The original #780 branch stayed open for review.
 
-With Node 26.13.1, pnpm 12.23.0 and the locked backend environment, the offline check passed:
-
-```sh
-env -u DAYTONA_V2_API_URL \
-  FLEET_RUN_PHASE2_LIVE=0 \
-  FLEET_DATABASE_URL=postgresql://ep-example.invalid/offline \
-  FLEET_DATABASE_DIRECT_URL=postgresql://ep-example.invalid/offline make check
-```
+With Node 26.13.1, pnpm 12.23.0 and the locked backend environment, `make check` passed with live Daytona tests disabled and placeholder database URLs. The [original command](https://github.com/Qredence/fleet-rlm/blob/915c9a5738ad53bd1798f5b2063613d63f348824/docs/evaluation-baseline.md#L305-L312) records the environment used for that checkout.
 
 Pytest reported 333 passed, 15 skipped and one upstream MLflow SQLAlchemy deprecation warning. All seven import contracts passed. Vitest reported 61 passed. Type checks and the production build passed. Oxlint reported 36 functions above complexity 20 in the application and Vite sources. The wheel built from this checkout passed the [isolated installation smoke](../.circleci/smoke-wheel.sh), including packaged skills, datasets and PNG scoring.
 

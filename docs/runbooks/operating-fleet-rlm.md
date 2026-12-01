@@ -43,7 +43,7 @@ uv pip compile backend/snapshot/requirements.in --python-version 3.13 \
   --only-binary :all: -o backend/snapshot/requirements.lock
 ```
 
-Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Promote the tested backend and image together, and keep the previous pair for rollback. Existing workspaces age out under the configured lifecycle. For a v0 cutover, use the [Daytona migration runbook](../daytona-v2-migration.md).
+Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
 
 ## Limit artifact publication
 
