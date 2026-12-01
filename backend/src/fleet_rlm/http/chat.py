@@ -30,6 +30,7 @@ from ..config import Settings
 from ..dispatch import DispatchRequest, action_options, parse_dispatch_request
 from ..interpreter import (
     WORKSPACE,
+    ArtifactSizeMismatch,
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
@@ -695,6 +696,8 @@ def _turn_failure_message(
         return "Turn timed out"
     if isinstance(error, SandboxStartupError):
         return _WORKSPACE_STARTUP_HELP
+    if isinstance(error, (ArtifactPublicationLimit, ArtifactSizeMismatch)):
+        return str(error)
     return "Turn failed"
 
 
@@ -851,6 +854,45 @@ def _record_turn_outcome(
     record(mlflow.update_current_trace, tags=tags, response_preview=response_preview)
 
 
+class ArtifactPublicationLimit(RuntimeError):
+    """New or changed artifacts exceeded the server's publication budget."""
+
+
+def _validate_artifact_budget(sizes: list[int], settings: Settings) -> None:
+    if settings.artifact_max_files and len(sizes) > settings.artifact_max_files:
+        raise ArtifactPublicationLimit(
+            f"New or changed artifacts exceed the count limit ({settings.artifact_max_files:,})."
+        )
+    if (
+        settings.artifact_max_file_bytes
+        and max(sizes, default=0) > settings.artifact_max_file_bytes
+    ):
+        raise ArtifactPublicationLimit(
+            f"An artifact exceeds the per-file limit ({settings.artifact_max_file_bytes:,} bytes)."
+        )
+    if settings.artifact_max_total_bytes and sum(sizes) > settings.artifact_max_total_bytes:
+        raise ArtifactPublicationLimit(
+            "Artifacts exceed the per-turn size limit "
+            f"({settings.artifact_max_total_bytes:,} bytes)."
+        )
+
+
+async def _publication_candidates(
+    sandbox: AsyncSandbox, known_files: dict[str, tuple[str, int]], settings: Settings
+) -> list[tuple[str, str, int]]:
+    pending = []
+    for artifact in await list_new_artifacts(sandbox, known_files):
+        path = artifact["path"].removeprefix(f"{WORKSPACE}/")
+        if not (_valid_file_path(path) and path.startswith("artifacts/")):
+            continue
+        size = artifact["size_bytes"]
+        if type(size) is not int or size < 0:
+            raise StorageError("Invalid artifact size")
+        pending.append((path, artifact["sha256"], size))
+    _validate_artifact_budget([size for _, _, size in pending], settings)
+    return pending
+
+
 async def _stage_turn_artifacts(
     runtime: Runtime,
     turn: Turn,
@@ -874,16 +916,20 @@ async def _stage_turn_artifacts(
         TemporaryDirectory(prefix="fleet-publish-") as temporary,
     ):
         local = Path(temporary) / "file"
-        for artifact in await list_new_artifacts(sandbox, known_files):
-            path = artifact["path"].removeprefix(f"{WORKSPACE}/")
-            if not (_valid_file_path(path) and path.startswith("artifacts/")):
-                continue
+        pending = await _publication_candidates(sandbox, known_files, settings)
+        for path, expected_digest, expected_size in pending:
             await download_workspace_file(
-                sandbox, path, local, timeout=settings.daytona_exec_timeout_seconds
+                sandbox,
+                path,
+                local,
+                timeout=settings.daytona_exec_timeout_seconds,
+                expected_size=expected_size,
             )
+            if local.stat().st_size != expected_size:
+                raise ArtifactSizeMismatch
             key = ObjectStorage.new_key(turn.session_id)
             digest, size = await stage_artifact(key, local)
-            if (digest, size) != (artifact["sha256"], artifact["size_bytes"]):
+            if (digest, size) != (expected_digest, expected_size):
                 raise StorageError("Artifact changed during publication")
             artifacts.append(
                 {

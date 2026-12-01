@@ -183,3 +183,7 @@ exclude = ["skills/.*", "**/__pycache__"]
 "src" = ""
 "skills" = "fleet_rlm/bundled_skills"
 "eval_datasets" = "fleet_rlm/eval_datasets"
+
+[tool.hatch.build.targets.wheel.force-include]
+"alembic" = "fleet_rlm/alembic"
+"alembic.ini" = "fleet_rlm/alembic.ini"

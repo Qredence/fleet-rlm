@@ -16,6 +16,7 @@ from xml.etree import ElementTree
 import dspy
 import mlflow
 import pytest
+from daytona.v2.filesystem import AsyncFileSystemService
 from dspy.adapters.xml_adapter import XMLAdapter
 from dspy.lm15 import Message, Request, Response, StreamAssemblyError, TextPart, ThinkingPart, Usage
 from dspy.primitives.code_interpreter import (
@@ -57,6 +58,7 @@ from fleet_rlm.agent import (
 from fleet_rlm.config import Settings
 from fleet_rlm.dispatch import DISPATCH_ACTION, action_options, parse_dispatch_request
 from fleet_rlm.interpreter import (
+    ArtifactSizeMismatch,
     ClientTimeoutError,
     DaytonaConnectionError,
     DaytonaError,
@@ -1610,6 +1612,38 @@ async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeyp
     destination = tmp_path / "out.txt"
     await download_workspace_file(sandbox, "artifacts/out.txt", destination, timeout=20)
     sandbox.fs.download_file.assert_awaited_once_with("/workspace/artifacts/out.txt", destination)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expected_size", [0, 2, 8])
+async def test_artifact_download_cancels_growth_using_pinned_sdk(tmp_path, expected_size):
+    seen = []
+
+    async def chunks():
+        for chunk in (b"ab", b"cd", b"ef", b"gh"):
+            seen.append(chunk)
+            yield chunk
+
+    stream = SimpleNamespace(headers={}, iter_bytes=chunks, close=AsyncMock())
+    transport = SimpleNamespace(open_stream=AsyncMock(return_value=stream))
+    sandbox = SimpleNamespace(fs=AsyncFileSystemService(transport))
+    destination = tmp_path / "artifact"
+    destination.write_bytes(b"prior file")
+    if expected_size < 8:
+        with pytest.raises(ArtifactSizeMismatch):
+            await download_workspace_file(
+                sandbox, "artifacts/out.txt", destination, timeout=10, expected_size=expected_size
+            )
+        assert destination.read_bytes() == b"prior file"
+        # The SDK may read ahead one chunk before observing cancellation.
+        assert len(seen) <= expected_size // 2 + 2
+    else:
+        await download_workspace_file(
+            sandbox, "artifacts/out.txt", destination, timeout=10, expected_size=expected_size
+        )
+        assert destination.read_bytes() == b"abcdefgh"
+    assert list(tmp_path.iterdir()) == [destination]
+    assert stream.close.await_count >= 1
 
 
 @pytest.mark.asyncio

@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     runtime: Runtime | None = None
     access_log.addFilter(callback_filter)
     try:
+        await store.check_schema_revision(engine)
         await store.reap_stale_runs(sessionmaker, settings.stale_run_timeout_seconds)
         await store.reap_stale_optimization_jobs(
             sessionmaker, settings.optimization_heartbeat_stale_seconds
