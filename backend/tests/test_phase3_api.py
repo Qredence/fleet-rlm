@@ -2250,6 +2250,8 @@ async def test_disconnect_aborts_context_and_cancels_run(
     trace_uri,
 ):
     uri = trace_uri
+    # Initialize the SQLite tracking store before timing worker startup.
+    tracking = mlflow.MlflowClient(tracking_uri=uri)
     runtime = api.app.state.runtime
     api.app.state.runtime = replace(
         runtime,
@@ -2349,7 +2351,7 @@ async def test_disconnect_aborts_context_and_cancels_run(
     assert not any(b"[DONE]" in message.get("body", b"") for message in sent)
     offline.memory.assert_not_awaited()
     mlflow.flush_trace_async_logging()
-    traces = mlflow.MlflowClient(tracking_uri=uri).search_traces(
+    traces = tracking.search_traces(
         locations=["0"],
         filter_string=f"tag.`fleet.run_id` = '{root_id}'",
     )
