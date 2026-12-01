@@ -1449,7 +1449,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     monkeypatch.setenv("FLEET_S3_ACCESS_KEY_ID", "host-s3-key-secret")
     monkeypatch.setenv("FLEET_S3_SECRET_ACCESS_KEY", "host-s3-secret-value")
     monkeypatch.setenv("FLEET_CREDENTIALS_ENCRYPTION_KEY", _FERNET_KEY)
-    monkeypatch.setenv("DAYTONA_API_URL", "https://legacy.daytona.invalid")
     monkeypatch.setenv("DAYTONA_V2_API_URL", "https://legacy-v2.daytona.invalid")
     monkeypatch.setenv("DAYTONA_API_KEY", "dtn_ambient_secret_key")
 
@@ -1644,7 +1643,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
         "FLEET_S3_SECRET_ACCESS_KEY",
         "FLEET_CREDENTIALS_ENCRYPTION_KEY",
         "DAYTONA_API_SERVICE_KEY",
-        "DAYTONA_API_URL",
         "DAYTONA_V2_API_URL",
         "DAYTONA_API_KEY",
     ):

@@ -299,7 +299,7 @@ def env_path_for_target(settings: Settings, target: OptimizationTarget) -> str |
     return str(settings.memory_gate_path) if settings.memory_gate_path else None
 
 
-def daytona_volume_enabled(settings: Settings, *, daytona: Any = True) -> bool:
+def daytona_volume_enabled(settings: Settings, *, daytona: object) -> bool:
     return bool(
         daytona is not None
         and (settings.daytona_service_key or settings.daytona_api_key).get_secret_value().strip()
