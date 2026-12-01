@@ -1522,25 +1522,25 @@ async def _create_volume_helper_sandbox(
         mount_path=DATASET_VOLUME_MOUNT,
         read_only=True if read_only else None,
     )
-    create = partial(
-        daytona.v2.create,
-        settings.daytona_image,
-        name=f"fleet-vol-{uuid4().hex[:16]}",
-        region=settings.daytona_region,
-        create_timeout_seconds=110,
-        wait_seconds=0,
-        lifecycle_policy=LifecyclePolicyOptions(
-            idle_expiry_seconds=idle_expiry_seconds,
-            on_idle_timeout="delete",
-            timeout_seconds=max(idle_expiry_seconds * 4, 1800),
-            on_timeout="delete",
-        ),
-        network_policy=NetworkPolicyInput(block_all=True),
-        labels={"fleet-runtime": "v2", "fleet-role": "dataset-volume-helper"},
-    )
     sandbox: AsyncSandbox | None = None
     try:
         async with asyncio.timeout(120):
+            create = partial(
+                daytona.v2.create,
+                settings.daytona_image,
+                name=f"fleet-vol-{uuid4().hex[:16]}",
+                region=settings.daytona_region,
+                create_timeout_seconds=110,
+                wait_seconds=0,
+                lifecycle_policy=LifecyclePolicyOptions(
+                    idle_expiry_seconds=idle_expiry_seconds,
+                    on_idle_timeout="delete",
+                    timeout_seconds=max(idle_expiry_seconds * 4, 1800),
+                    on_timeout="delete",
+                ),
+                network_policy=NetworkPolicyInput(block_all=True),
+                labels={"fleet-runtime": "v2", "fleet-role": "dataset-volume-helper"},
+            )
             try:
                 sandbox = await create(volumes=[mount])
             except ReadOnlyUnsupportedError:
