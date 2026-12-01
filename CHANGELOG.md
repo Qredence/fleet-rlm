@@ -9,7 +9,7 @@ All notable changes to this project are documented in this file.
 ### Upgrade from 0.14.0
 
 - Fleet now uses Daytona v2 sandboxes and private Neon Object Storage. Uploads and published artifacts remain available across sandbox replacement. Browse, preview, and download durable files without starting a sandbox. See [PR #712](https://github.com/Qredence/fleet-rlm/pull/712).
-- Before upgrading an existing Daytona v0 deployment, drain writes, archive needed files from the old Daytona Volume, and save a database restore point. Configure the Daytona v2 image and Neon Object Storage, then apply Alembic through head. Revision `0004_daytona_v2_cutover` clears the old sandbox bindings and file manifests while preserving conversations and memories. Re-upload retained files into the migrated workspace. Follow the [Daytona v2 migration runbook](https://github.com/Qredence/fleet-rlm/blob/v0.15.0/docs/daytona-v2-migration.md).
+- Before upgrading from Fleet 0.14.0, drain writes, archive needed workspace files, and save a database restore point. Configure the Daytona v2 image and Neon Object Storage, then apply Alembic through head. Revision `0004_daytona_v2_cutover` clears sandbox bindings and file manifests while preserving conversations and memories. Re-upload retained files into the migrated workspace. See [PR #712](https://github.com/Qredence/fleet-rlm/pull/712).
 
 ### Added
 
@@ -43,13 +43,12 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - Replaced the legacy single-host runtime, `fleet` CLI, and Textual TUI from `0.13.0` with a stateless API + browser workspace architecture.
-- Upgraded Daytona Python SDK to `daytona[v0-sdk]>=2.1.0,<3` operating on `daytona.v0` (`AsyncDaytona.v0`), encapsulating 100% of Daytona client and workspace filesystem operations inside `fleet_rlm.interpreter`.
+- Updated the Daytona Python SDK and moved Daytona client and workspace filesystem operations into `fleet_rlm.interpreter`.
 - Enforced strict `.env` vs mutable Neon `workspace_settings` boundaries (`GET`/`PATCH`/`DELETE /api/settings`) so infrastructure settings remain read-only.
 
 ### Migration
 
-- **Clean database & volume cutover:** `0.14.0` starts from a clean 5-table Neon Postgres 18 schema and replaces the legacy `0.13.0` database layout, CLI, and TUI. Provision a fresh Neon database, run `cd backend && uv run alembic upgrade head`, and create a dedicated Daytona Volume (`FLEET_DAYTONA_VOLUME_ID`) + snapshot from `backend/snapshot/Dockerfile`.
-- **Environment hygiene:** Configure `backend/.env` from `backend/.env.example` using `FLEET_*` variables. Unset legacy `DAYTONA_API_URL` and `DAYTONA_V2_API_URL` from any shell or deployment environment before invoking `daytona.v2` in the future (`daytona.v0` ignores both, whereas `.v2` redirects on them).
+- **Clean database cutover:** `0.14.0` required a fresh Neon Postgres 18 database and dedicated Daytona workspace storage. It replaced the `0.13.0` database layout, CLI, and TUI.
 - **Offline optimization:** Always pass an isolated Neon branch to `--database-url` and pin the exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL` before deploying calibrated `ReAnchor` artifacts.
 
 ## [0.13.0] - 2026-11-14

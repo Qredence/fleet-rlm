@@ -1,4 +1,4 @@
-"""Reset v0 workspaces and add durable object references."""
+"""Reset sandbox bindings and file manifests before adding durable object references."""
 
 import sqlalchemy as sa
 from alembic import op
