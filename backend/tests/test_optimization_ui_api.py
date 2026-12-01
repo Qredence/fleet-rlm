@@ -583,6 +583,7 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(
         db, "create_db", lambda _s: (SimpleNamespace(dispose=AsyncMock()), session_factory)
     )
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
     monkeypatch.setattr(db, "get_workspace_settings_overrides", mem_store.get_overrides)
     monkeypatch.setattr(db, "update_workspace_settings_overrides", mem_store.update_overrides)

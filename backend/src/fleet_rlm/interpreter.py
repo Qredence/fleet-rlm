@@ -50,6 +50,7 @@ from daytona.v2.errors import (
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxNotRunningError,
+    TransferCancelledError,
     UnsupportedOperationError,
     UnsupportedVolumeTypeError,
 )
@@ -470,11 +471,41 @@ with open(sys.argv[1], 'rb') as file:
             raise SandboxStartupError("Daytona workspace file failed integrity verification")
 
 
+class ArtifactSizeMismatch(RuntimeError):
+    """The transferred artifact differs from its scanned size."""
+
+    def __init__(self) -> None:
+        super().__init__("An artifact changed size during publication. Retry the turn.")
+
+
 async def download_workspace_file(
-    sandbox: AsyncSandbox, relative_path: str, destination: Path, *, timeout: int
+    sandbox: AsyncSandbox,
+    relative_path: str,
+    destination: Path,
+    *,
+    timeout: int,
+    expected_size: int | None = None,
 ) -> None:
+    """Stream a workspace file, optionally cancelling if its scanned size is exceeded."""
+    source = f"{WORKSPACE}/{relative_path}"
     async with asyncio.timeout(timeout):
-        await sandbox.fs.download_file(f"{WORKSPACE}/{relative_path}", destination)
+        if expected_size is None:
+            await sandbox.fs.download_file(source, destination)
+            return
+        exceeded = asyncio.Event()
+
+        def stop_if_larger(written: int, _total: int | None) -> None:
+            if written > expected_size:
+                exceeded.set()
+
+        try:
+            await sandbox.fs.download_file(
+                source, destination, on_progress=stop_if_larger, cancel=exceeded
+            )
+        except TransferCancelledError as error:
+            if not exceeded.is_set():
+                raise
+            raise ArtifactSizeMismatch from error
 
 
 class WorkspaceBrowseLimit(RuntimeError):

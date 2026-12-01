@@ -47,6 +47,10 @@ class Settings(BaseSettings):
         default=None, validation_alias="TAVILY_API_KEY", repr=False
     )
 
+    artifact_max_files: int = Field(default=0, ge=0)
+    artifact_max_file_bytes: int = Field(default=0, ge=0)
+    artifact_max_total_bytes: int = Field(default=0, ge=0)
+
     s3_bucket: str = "fleet-workspaces"
     s3_endpoint_url: str | None = None
     s3_region: str = "eu-central-1"
