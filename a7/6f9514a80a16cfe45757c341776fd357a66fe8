@@ -1,0 +1,22 @@
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_919819531c1025::t_8f672489681cd2 463,465
+  s_919819531c1025::t_579239314ce512 36
+  s_919819531c1025::t_e8ec9aeb89e79c 314
+  s_919819531c1025::t_e5a9d91d2e80ab 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a76f9514a80a16cfe45757c341776fd357a66fe8",
+  "prompts": {},
+  "sessions": {
+    "s_919819531c1025": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "d0944429-f5b4-447c-9e77-9db8d59ae59d",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
