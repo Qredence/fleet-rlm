@@ -61,6 +61,13 @@ def scores(root: Path) -> dict[tuple[Path, str], int]:
 
 
 def check_complexity(base: str):
+    changed = {
+        Path(os.fsdecode(path)).relative_to(SRC)
+        for path in subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", base, "--", str(SRC)]
+        ).split(b"\0")
+        if path
+    }
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         names = subprocess.check_output(
@@ -75,10 +82,14 @@ def check_complexity(base: str):
                     subprocess.check_output(["git", "show", f"{base}:{name}"])
                 )
         previous = scores(root)
-    for key, current in scores(SRC).items():
-        limit = previous.get(key, 10)
+    for (path, name), current in sorted(scores(SRC).items()):
+        limit = previous.get((path, name), 10)
         if current > limit:
-            yield f"{key[0]} {key[1]} complexity {current} exceeds {limit}"
+            yield f"{path} {name} complexity {current} exceeds {limit}"
+        elif path in changed:
+            print(
+                f"Complexity advisory: {path} {name} scores {current} (previously {limit})"
+            )
 
 
 def check_files():

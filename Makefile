@@ -17,7 +17,12 @@ check-hygiene:
 	uv run --locked --project backend python scripts/check_hygiene.py
 
 check-backend: check-hygiene
-	cd backend && uv run ruff check . && uv run ruff format --check . && uv run lint-imports && uv run ty check src && uv run pytest
+	cd backend && \
+		uv run --locked ruff check . && \
+		uv run --locked ruff format --check . && \
+		uv run --locked lint-imports && \
+		uv run --locked ty check && \
+		uv run --locked pytest
 
 check-frontend:
 	cd frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build

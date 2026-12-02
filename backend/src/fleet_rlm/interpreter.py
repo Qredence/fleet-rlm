@@ -1206,7 +1206,7 @@ class DaytonaCodeInterpreter:
                 if self._timeout:
                     background.append(group.create_task(watch(task, started + wall_timeout)))
                 try:
-                    result = await task
+                    await task
                 except asyncio.CancelledError:
                     if not timed_out:
                         raise
@@ -1227,6 +1227,7 @@ class DaytonaCodeInterpreter:
                 f"Python execution timed out after {self._timeout}s; interpreter context was "
                 "reset (in-memory variables cleared, /workspace files preserved)."
             )
+        result = task.result()
         if "error" in result:
             raise CodeExecutionError(json.dumps(result["error"]))
         if "submission" in result:

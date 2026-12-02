@@ -37,19 +37,19 @@ jobs:
             - ~/.cache/uv
       - run:
           name: Ruff lint
-          command: cd backend && uv run ruff check .
+          command: cd backend && uv run --locked ruff check .
       - run:
           name: Ruff format check
-          command: cd backend && uv run ruff format --check .
+          command: cd backend && uv run --locked ruff format --check .
       - run:
           name: Architecture boundaries (import-linter)
-          command: cd backend && uv run lint-imports
+          command: cd backend && uv run --locked lint-imports
       - run:
           name: Type check (ty)
-          command: cd backend && uv run ty check src
+          command: cd backend && uv run --locked ty check
       - run:
           name: Backend tests (pytest)
-          command: cd backend && uv run pytest
+          command: cd backend && uv run --locked pytest
       - run:
           name: Check repository contracts
           command: |

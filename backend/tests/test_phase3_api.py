@@ -1056,8 +1056,12 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
     monkeypatch.setattr(interpreter, "WORKSPACE", str(workspace))
 
     async def run(*, argv, timeout, execution_timeout):
-        result = subprocess.run(
-            [sys.executable, *argv[1:]], capture_output=True, text=True, timeout=timeout
+        result = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, *argv[1:]],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
         )
         return SimpleNamespace(exit_code=result.returncode, stdout=result.stdout)
 

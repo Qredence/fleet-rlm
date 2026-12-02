@@ -1553,12 +1553,12 @@ async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(sett
 
     daytona.v2.delete.reset_mock()
     sandbox.process.run.return_value = SimpleNamespace(exit_code=0)
-    with pytest.raises(RuntimeError, match="eval crashed"):
-        try:
+    try:
+        with pytest.raises(RuntimeError, match="eval crashed"):
             async with ephemeral_sandbox(daytona, configured):
                 raise RuntimeError("eval crashed")
-        finally:
-            daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+    finally:
+        daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
 
 @pytest.mark.asyncio

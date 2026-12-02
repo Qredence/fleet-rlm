@@ -316,10 +316,11 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
         (0.7, 0.3),
         (0.8, 0.3),
         (1.0, 0.1),
-        (float("nan"), 0.2),
-        (0.6, float("inf")),
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="must be positive and sum to strictly less than 1"):
+            optimize.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
+    for bad_train, bad_val in ((float("nan"), 0.2), (0.6, float("inf"))):
+        with pytest.raises(ValueError, match="must be finite numbers"):
             optimize.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
 
 
@@ -332,12 +333,10 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     )
 
     class FakeGEPA:
-        instances: list["FakeGEPA"] = []
-
         def __init__(self, **kwargs):
             self.kwargs = kwargs
             self.compile_calls: list[dict] = []
-            FakeGEPA.instances.append(self)
+            instances.append(self)
 
         def compile(self, student, *, trainset, valset):
             self.compile_calls.append({"student": student, "trainset": trainset, "valset": valset})
@@ -354,6 +353,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
             return compiled
 
     scores = iter([60.0, 55.0, 60.0, 80.0, 60.0, 50.0, 40.0, 75.0])
+    instances: list[FakeGEPA] = []
     eval_devsets: list[list[dspy.Example]] = []
 
     class FakeEvaluate:
@@ -413,7 +413,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     assert (rejected.baseline_score, rejected.optimized_score) == (60.0, 55.0)
     assert not rejected_path.exists()
 
-    first_compile = FakeGEPA.instances[0].compile_calls[0]
+    first_compile = instances[0].compile_calls[0]
     assert {ex.task for ex in first_compile["valset"]}.isdisjoint(
         {ex.task for ex in eval_devsets[0]}
     )
@@ -478,7 +478,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     )
     assert flex_result.saved is True
     assert (flex_result.train_size, flex_result.val_size, flex_result.holdout_size) == (6, 2, 2)
-    assert isinstance(FakeGEPA.instances[-1].compile_calls[0]["student"], dspy.Flex)
+    assert isinstance(instances[-1].compile_calls[0]["student"], dspy.Flex)
 
 
 def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
