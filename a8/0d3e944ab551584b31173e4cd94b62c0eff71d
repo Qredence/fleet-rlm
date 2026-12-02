@@ -1,0 +1,35 @@
+.circleci/continue-config.yml
+  s_41749348fce2e5::t_ff9e7534b75fb3 40,43,46,49,52
+.pre-commit-config.yaml
+  s_41749348fce2e5::t_d8898d690b1205 1-2,19,22-24,26-36,38-40,42-48,54
+Makefile
+  s_41749348fce2e5::t_5d34a0c74657dc 20-25
+backend/pyproject.toml
+  s_41749348fce2e5::t_0ea2d7baadbd8c 72-77,89-98
+backend/src/fleet_rlm/http/chat.py
+  s_41749348fce2e5::t_975a25e024f2f9 1046
+backend/src/fleet_rlm/interpreter.py
+  s_41749348fce2e5::t_8131158e3110bc 1209,1230
+backend/tests/test_phase2_engine.py
+  s_41749348fce2e5::t_3049b417d85344 1556-1557,1560-1561
+backend/tests/test_phase3_api.py
+  s_41749348fce2e5::t_baf038db594eae 1059-1064
+backend/tests/test_phase5_optimize.py
+  s_41749348fce2e5::t_5d98a7bc2b42bf 320-323,339,356,416,481
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a80d3e944ab551584b31173e4cd94b62c0eff71d",
+  "prompts": {},
+  "sessions": {
+    "s_41749348fce2e5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23225-7c5e-72e2-9d78-66c0360b46a4",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
