@@ -101,7 +101,7 @@ def _contains_submission(parts: list[dict], answer: str) -> bool:
     return False
 
 
-def _verify_trace(turn: dict, spans: list, arm: str) -> None:
+def _verify_trace(turn: dict, spans: list) -> None:
     by_id = {span.span_id: span for span in spans}
 
     def ancestors(span):
@@ -116,10 +116,6 @@ def _verify_trace(turn: dict, spans: list, arm: str) -> None:
         return any(parent.span_id in ids for parent in ancestors(span))
 
     def matches_run(span, run):
-        if arm != "v2":
-            return (
-                isinstance(span.inputs, dict) and span.inputs.get("task") == run["task"]
-            )
         scope = by_id.get(span.parent_id)
         return (
             scope is not None
@@ -131,7 +127,7 @@ def _verify_trace(turn: dict, spans: list, arm: str) -> None:
             and scope.attributes.get("fleet.depth") == run["depth"]
         )
 
-    if arm == "v2" and turn.get("requires_batched_query"):
+    if turn.get("requires_batched_query"):
         _require(
             any(
                 span.name == "fleet.rlm.llm_query"
@@ -160,18 +156,17 @@ def _verify_trace(turn: dict, spans: list, arm: str) -> None:
     for run in runs:
         parent_cells = cells_by_run.get(run["parent"], set())
         if run["kind"] == "llm_query":
-            if arm == "v2":
-                queries = {
-                    span.span_id
-                    for span in spans
-                    if span.name == "fleet.rlm.llm_query"
-                    and span.attributes.get("fleet.run_id") == run["id"]
-                    and span.attributes.get("fleet.parent_run_id") == run["parent"]
-                    and parents_include(span, parent_cells)
-                    and succeeded(span)
-                }
-                _require(queries, "Missing model query span for completed child")
-                parent_cells = queries
+            queries = {
+                span.span_id
+                for span in spans
+                if span.name == "fleet.rlm.llm_query"
+                and span.attributes.get("fleet.run_id") == run["id"]
+                and span.attributes.get("fleet.parent_run_id") == run["parent"]
+                and parents_include(span, parent_cells)
+                and succeeded(span)
+            }
+            _require(queries, "Missing model query span for completed child")
+            parent_cells = queries
             _require(
                 any(
                     span.name == "LM.__call__"
@@ -214,13 +209,12 @@ def _verify_trace(turn: dict, spans: list, arm: str) -> None:
         )
         for cell in cells:
             sandbox_ids.add(cell.attributes.get("daytona.sandbox_id"))
-            if arm == "v2":
-                worker = cell.attributes.get("daytona.worker_id")
-                _require(worker, "Missing worker ID")
-                _require(
-                    owners.setdefault(worker, run["id"]) == run["id"],
-                    "RLMs shared a worker",
-                )
+            worker = cell.attributes.get("daytona.worker_id")
+            _require(worker, "Missing worker ID")
+            _require(
+                owners.setdefault(worker, run["id"]) == run["id"],
+                "RLMs shared a worker",
+            )
         cells_by_run[run["id"]] = {cell.span_id for cell in cells}
     _require(
         len(sandbox_ids) == 1 and None not in sandbox_ids,
@@ -231,7 +225,7 @@ def _verify_trace(turn: dict, spans: list, arm: str) -> None:
 
 
 def _attach_traces(
-    tracker: mlflow.MlflowClient, experiment_id: str, cases: list[dict], arm: str
+    tracker: mlflow.MlflowClient, experiment_id: str, cases: list[dict]
 ) -> None:
     turns = [turn for case in cases for turn in case["turns"]]
     if not turns:
@@ -271,13 +265,13 @@ def _attach_traces(
                 for span in spans
             ]
             try:
-                _verify_trace(turn, spans, arm)
+                _verify_trace(turn, spans)
             except (KeyError, ValueError) as error:
                 turn["trace_error"] = str(error)
             break
 
 
-async def run_daytona_migration(url: str, output: Path, repeats: int, arm: str) -> bool:
+async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
     """Run against a disposable deployment using that deployment's settings."""
     settings = Settings()
     if not settings.mlflow_tracking_uri:
@@ -304,7 +298,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int, arm: str) 
 
         async def run_case(repeat: int, case: str):
             created = await call(
-                "POST", "/api/sessions", json={"title": f"Daytona {arm} {case}"}
+                "POST", "/api/sessions", json={"title": f"Daytona v2 {case}"}
             )
             session_id = created.json()["id"]
             route = f"/api/sessions/{session_id}"
@@ -420,27 +414,25 @@ async def run_daytona_migration(url: str, output: Path, repeats: int, arm: str) 
             try:
                 if case == "csv-replacement":
                     await upload("sales.csv", _CSV)
-                    if arm == "v2":
-                        _require(await vm_id() is None, "Upload provisioned a VM")
+                    _require(await vm_id() is None, "Upload provisioned a VM")
                     await chat(_FIRST, "18", cells=2, depth=1)
                     original = row["original_vm"] = await vm_id()
                     _require(original, "Missing sandbox binding")
                     chart = await artifact(_CHART)
                     _require(verify_chart(_CHART, chart), "Chart did not parse")
                     row["chart_sha256"] = hashlib.sha256(chart).hexdigest()
-                    if arm == "v2":
-                        await delete_sandbox_by_id(daytona, original)
-                        _require(
-                            await get_running_sandbox(daytona, original) is None,
-                            "VM still running",
-                        )
-                        _require(
-                            await artifact(_CHART) == chart, "Cold chart bytes changed"
-                        )
+                    await delete_sandbox_by_id(daytona, original)
+                    _require(
+                        await get_running_sandbox(daytona, original) is None,
+                        "VM still running",
+                    )
+                    _require(
+                        await artifact(_CHART) == chart, "Cold chart bytes changed"
+                    )
                     await chat(_SECOND, "18; fresh", cells=1, depth=0)
                     current = row["second_vm"] = await vm_id()
                     _require(
-                        current and (current != original) == (arm == "v2"),
+                        current and current != original,
                         "Wrong replacement behavior",
                     )
                     _require(
@@ -545,14 +537,10 @@ async def run_daytona_migration(url: str, output: Path, repeats: int, arm: str) 
                     for case in ("csv-replacement", "reconciliation")
                 )
             )
-            (output / f"daytona-{arm}.json").write_text(
-                json.dumps(rows, indent=2) + "\n"
-            )
+            (output / "daytona-v2.json").write_text(json.dumps(rows, indent=2) + "\n")
 
     for _ in range(30):
-        await asyncio.to_thread(
-            _attach_traces, tracker, experiment.experiment_id, rows, arm
-        )
+        await asyncio.to_thread(_attach_traces, tracker, experiment.experiment_id, rows)
         if all(turn.get("trace_id") for row in rows for turn in row["turns"]):
             break
         await asyncio.sleep(2)
@@ -567,12 +555,12 @@ async def run_daytona_migration(url: str, output: Path, repeats: int, arm: str) 
                 trace_error="One or more trajectories failed trace verification",
             )
     payload = {
-        "arm": arm,
+        "arm": "v2",
         "experiment": experiment.experiment_id,
         "settings": settings_evidence,
         "rows": rows,
     }
-    path = output / f"daytona-{arm}.json"
+    path = output / "daytona-v2.json"
     path.write_text(json.dumps(payload, indent=2) + "\n")
     print(path, Counter((row["case"], row["passed"]) for row in rows))
     return all(row["passed"] for row in rows)
