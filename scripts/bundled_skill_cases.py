@@ -175,6 +175,28 @@ def cases(*, vision_fallback: bool = False) -> list[Case]:
             automatic=True,
         ),
         Case(
+            "route-table-without-chart",
+            "Analyze revenue.csv by region and reconcile totals against the source rows. "
+            "Return only a JSON mapping of regions to total revenue. Do not write an artifact.",
+            ("data-analysis",),
+            {"EU": 120, "US": 80},
+            filename="revenue.csv",
+            contents=chart,
+            automatic=True,
+        ),
+        Case(
+            "route-skill-revision",
+            "Review the chart-check skill in chart-check.md and make a candidate SKILL.md "
+            "that verifies plotted values against its CSV. Do not install the candidate.",
+            ("skill-creator",),
+            filename="chart-check.md",
+            contents=(
+                b"---\nname: chart-check\ndescription: Check a chart against its CSV.\n---\n"
+                b"Confirm that every category label appears on the chart.\n"
+            ),
+            automatic=True,
+        ),
+        Case(
             "route-workbook",
             "Audit the sheets in ledger.xlsx and reconcile line-item totals. Identify any "
             "hidden rows and cells with formulas whose cached results are missing.",
