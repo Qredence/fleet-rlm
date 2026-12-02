@@ -1043,6 +1043,7 @@ async def _execute_turn(
     result = None
     terminal_frames: list[dict] = []
     artifacts: list[store.StagedFile] = []
+    memories: list[dict] = []
     sandbox: AsyncSandbox | None = None
     hydrated = False
     buffering_terminal = False

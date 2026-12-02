@@ -69,6 +69,12 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+extend-select = [
+    "ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "RUF006",
+    "PGH003", "PGH004", "RUF100",
+    "PLE1205", "PLE1206", "RUF012",
+    "PT011", "PT012",
+]
 
 [tool.ruff.lint.isort]
 known-third-party = ["alembic"]
@@ -79,6 +85,16 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.ty.environment]
 python-version = "3.13"
+
+[tool.ty.src]
+include = ["src", "alembic"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.ty.rules]
+blanket-ignore-comment = "error"
+possibly-unresolved-reference = "error"
 
 [tool.importlinter]
 root_package = "fleet_rlm"
