@@ -1,0 +1,210 @@
+"""Compare complete, cache-free skill sets on frozen implicit-routing holdouts."""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import monotonic
+
+import dspy
+from fleet_rlm import skills
+from fleet_rlm.config import Settings
+from fleet_rlm.optimize import load_skills_dataset
+
+ROOT = Path(__file__).resolve().parents[1]
+DATASET = ROOT / "backend/eval_datasets/skill_routing_implicit.jsonl"
+INSTALLED = DATASET.parent / "skill_candidates/parcel-threshold-demo-1203/SKILL.md"
+
+
+def incumbent_selector(ref: str):
+    source = subprocess.run(
+        ["git", "show", f"{ref}:backend/src/fleet_rlm/skills.py"],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+    ).stdout
+    name = "fleet_rlm._qualification_incumbent_skills"
+    spec = importlib.util.spec_from_file_location(name, skills.__file__)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    exec(compile(source, spec.origin, "exec"), module.__dict__)
+    return module.select_skills
+
+
+def metrics(rows, arm):
+    expected = sum(len(row["expected"]) for row in rows)
+    found = sum(len(set(row["expected"]) & set(row[arm])) for row in rows)
+    extras = sum(bool(set(row[arm]) - set(row["expected"])) for row in rows)
+    exact = sum(set(row[arm]) == set(row["expected"]) for row in rows)
+    return {
+        "recall": found / expected,
+        "extras": extras / len(rows),
+        "exact": exact / len(rows),
+    }
+
+
+def apply_arm(select, settings, registry, ex, decision_lm, *, files=False):
+    started = monotonic()
+    try:
+        extra = {"files": ex.workspace_files} if files else {}
+        pins = list(ex.pinned_skills)
+        if not files:
+            pins.extend(
+                name
+                for name in registry.pin_names()
+                if re.search(rf"(?<![\w@])@{re.escape(name)}(?![\w-])", ex.raw_task)
+            )
+        selection = select(
+            settings,
+            registry,
+            ex.raw_task,
+            list(dict.fromkeys(pins)),
+            prior_turns=ex.prior_turns,
+            decision_lm=decision_lm,
+            **extra,
+        )
+        if files and not selection.automatic_available:
+            raise RuntimeError("Decision model unavailable")
+        return (
+            [skill.name for skill in selection.active_skills],
+            None,
+            monotonic() - started,
+        )
+    except Exception as error:
+        return [], type(error).__name__, monotonic() - started
+
+
+def calibration_digest(
+    path: Path, registry: skills.SkillRegistry, settings: Settings
+) -> str:
+    saved = skills.read_skill_calibration(path)
+    available = registry.available_skills(settings)
+    model = settings.decision_model
+    current = skills.build_skill_selector(
+        available, path, decision_model=model
+    ).calibration(model)
+    if saved.decision_model != model or not saved.thresholds:
+        raise ValueError(
+            "The calibration must contain thresholds for the pinned decision model"
+        )
+    stale = [
+        name
+        for name, value in saved.thresholds.items()
+        if current.thresholds.get(name) != value
+    ]
+    if stale:
+        raise ValueError(
+            f"Calibration has outdated or unavailable skill criteria: {', '.join(stale)}"
+        )
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def evaluate(args):
+    legacy = incumbent_selector(args.incumbent)
+    settings = Settings(skill_selector_path=None)
+    candidate_settings = settings.model_copy(
+        update={"skill_selector_path": args.calibration}
+    )
+    model = settings.decision_model
+    if not model.startswith("typesafe:jev-") or model.endswith(("latest", "preview")):
+        raise ValueError("Set FLEET_DECISION_MODEL to an exact Jev version")
+    catalog = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
+    with tempfile.TemporaryDirectory() as directory:
+        catalog.install(Path(directory), INSTALLED.read_bytes())
+        registry = catalog.with_installed(Path(directory))
+    calibration_sha256 = (
+        calibration_digest(args.calibration, registry, settings)
+        if args.calibration
+        else None
+    )
+    dataset = load_skills_dataset(DATASET, registry, settings=settings)
+    rows = [ex for ex in dataset if ex.split == "holdout"]
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
+
+    def paired(job):
+        repeat, ex = job
+        lm = dspy.LM(model, cache=False)
+        old, old_error, old_time = apply_arm(legacy, settings, registry, ex, lm)
+        new, new_error, new_time = apply_arm(
+            skills.select_skills, candidate_settings, registry, ex, lm, files=True
+        )
+        return {
+            "id": ex.lineage,
+            "repeat": repeat,
+            "expected": ex.expected_skills,
+            "forbidden": ex.forbidden_skills,
+            "incumbent": old,
+            "candidate": new,
+            "incumbent_error": old_error,
+            "candidate_error": new_error,
+            "incumbent_seconds": old_time,
+            "candidate_seconds": new_time,
+        }
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    paired_rows = []
+    results_file = args.output / "paired.jsonl"
+    cases = ((n, ex) for n in range(1, args.repeats + 1) for ex in rows)
+    with ThreadPoolExecutor(max_workers=4) as pool, results_file.open("w") as stream:
+        for record in pool.map(paired, cases):
+            paired_rows.append(record)
+            print(json.dumps(record), file=stream, flush=True)
+
+    complete = [
+        row
+        for row in paired_rows
+        if not (row["incumbent_error"] or row["candidate_error"])
+    ]
+    if not complete:
+        raise RuntimeError("No complete paired routing results")
+    incumbent, candidate = [
+        metrics(complete, arm) for arm in ("incumbent", "candidate")
+    ]
+    exclusions = [
+        row["id"]
+        for row in complete
+        if set(row["forbidden"]) & (set(row["candidate"]) - set(row["incumbent"]))
+    ]
+    recall_gain = candidate["recall"] - incumbent["recall"]
+    extra_gain = candidate["extras"] - incumbent["extras"]
+    summary = {
+        "decision_model": model,
+        "incumbent_ref": args.incumbent,
+        "dspy_version": dspy.__version__,
+        "dataset_sha256": hashlib.sha256(DATASET.read_bytes()).hexdigest(),
+        "calibration": str(args.calibration) if args.calibration else None,
+        "calibration_sha256": calibration_sha256,
+        "completed_pairs": len(complete),
+        "scheduled_pairs": len(paired_rows),
+        "incumbent": incumbent,
+        "candidate": candidate,
+        "recall_gain": recall_gain,
+        "extra_activation_gain": extra_gain,
+        "new_exclusion_violations": exclusions,
+        "qualified": (
+            len(complete) == len(paired_rows)
+            and recall_gain >= 0.10 - 1e-9
+            and extra_gain <= 0.05 + 1e-9
+            and not exclusions
+        ),
+    }
+    (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+    return summary["qualified"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--incumbent", required=True, help="Git ref with the serving selector"
+    )
+    parser.add_argument("--repeats", type=int, default=3, choices=range(1, 6))
+    parser.add_argument("--calibration", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    raise SystemExit(0 if evaluate(parser.parse_args()) else 1)

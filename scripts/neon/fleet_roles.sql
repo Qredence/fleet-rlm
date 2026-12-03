@@ -1,7 +1,17 @@
 -- Run as the database owner inside the guarded rehearsal transaction.
--- These CREATEs intentionally reject pre-existing roles with unknown privileges.
-CREATE ROLE app_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-CREATE ROLE app_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+-- Schema-only copies keep these role names but restore table ownership to the
+-- branch owner, so the statements below are safe to repeat.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_migrator') THEN
+        EXECUTE 'CREATE ROLE app_migrator LOGIN NOSUPERUSER NOCREATEDB '
+            'NOCREATEROLE NOREPLICATION NOBYPASSRLS';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime') THEN
+        EXECUTE 'CREATE ROLE app_runtime LOGIN NOSUPERUSER NOCREATEDB '
+            'NOCREATEROLE NOREPLICATION NOBYPASSRLS';
+    END IF;
+END $$;
 GRANT app_migrator TO CURRENT_USER;
 
 DO $$
@@ -26,8 +36,9 @@ BEGIN
               'optimization_jobs', 'optimization_promotions', 'alembic_version')
     LOOP
         EXECUTE format('ALTER TABLE %s OWNER TO app_migrator', relation);
+        EXECUTE format('GRANT SELECT ON %s TO app_runtime', relation);
         IF relation <> 'public.alembic_version'::regclass THEN
-            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %s TO app_runtime', relation);
+            EXECUTE format('GRANT INSERT, UPDATE, DELETE ON %s TO app_runtime', relation);
         END IF;
     END LOOP;
 END $$;
@@ -36,3 +47,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO app_runtime;
+ALTER SEQUENCE IF EXISTS public.workspace_settings_id_seq OWNER TO app_migrator;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO app_runtime;

@@ -34,15 +34,16 @@ import {
   ThinkingStepsHeader,
 } from '@/components/ui/thinking-steps'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { OptimizationJobDetail, OptimizationTarget } from '@/lib/api'
+import type { OptimizationJobDetail, OptimizationJobTarget } from '@/lib/api'
 import { fontWeights } from '@/lib/font-weight'
 import { spring } from '@/lib/springs'
 import { typeClass } from '@/lib/type-scale'
 
-const TARGET_LABEL: Record<OptimizationTarget, string> = {
+const TARGET_LABEL: Record<OptimizationJobTarget, string> = {
   skills: 'Skill Selector',
   memory: 'Memory Gate',
   rlm: 'Root RLM',
+  skill_revision: 'Skill revision evaluation',
 }
 
 interface StageDefinition {
@@ -62,6 +63,15 @@ interface StageTimelineEntry {
 }
 
 function stagesForJob(job: OptimizationJobDetail): StageDefinition[] {
+  if (job.target === 'skill_revision') {
+    return [
+      { key: 'revision_routing', label: 'Check skill routing' },
+      { key: 'revision_draft', label: 'Generate revised skill' },
+      { key: 'correct_chart', label: 'Check matching chart' },
+      { key: 'swapped_chart', label: 'Check swapped bars' },
+      { key: 'label_only_control', label: 'Run label-only control' },
+    ]
+  }
   if (job.target === 'rlm') {
     const base: StageDefinition[] = [{ key: 'loading_dataset', label: 'Load dataset' }]
     if (job.config_json?.branch_mode === 'auto_neon') {

@@ -561,7 +561,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     vi.unstubAllGlobals()
   })
 
-  it('renders page shell with 4 tabs (Runs, Datasets, Providers, CLI & Environment), process guide, targets, banner, history, and CLI capabilities', () => {
+  it('renders page shell with 5 tabs (Runs, Metrics, Datasets, Providers, CLI & Environment), process guide, targets, banner, history, and CLI capabilities', () => {
     const api = createApi('token')
 
     const pageHtml = renderToStaticMarkup(
@@ -578,6 +578,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(pageHtml).toContain('Optimization')
     expect(pageHtml).toContain('New Run')
     expect(pageHtml).toContain('Runs')
+    expect(pageHtml).toContain('Metrics')
     expect(pageHtml).toContain('Datasets')
     expect(pageHtml).toContain('Providers')
     expect(pageHtml).toContain('CLI &amp; Environment')
@@ -805,6 +806,60 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(nonJevReanchorHtml).toContain('Decision model')
     expect(nonJevReanchorHtml).toContain('Calibration notice')
     expect(nonJevReanchorHtml).toContain('TypeSafe Jev System One')
+  })
+
+  it('renders the skill revision evaluation form and report without optimization controls', () => {
+    const formHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <Dialog open>
+          <LaunchOptimizationFormBody
+            api={createApi('token')}
+            capabilities={MOCK_OVERVIEW.capabilities}
+            datasets={MOCK_DATASETS}
+            providers={MOCK_PROVIDERS}
+            defaults={{ target: 'skill_revision' }}
+            onClose={() => {}}
+            onStarted={() => {}}
+          />
+        </Dialog>
+      </TooltipProvider>,
+    )
+    expect(formHtml).toContain('Evaluation model')
+    expect(formHtml).toContain('Start evaluation')
+    expect(formHtml).not.toContain('Neon database isolation')
+    expect(formHtml).not.toContain('GEPA max metric calls')
+
+    const reportHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <RunInspectorPanel
+          job={{
+            ...MOCK_RLM_JOB,
+            status: 'completed',
+            target: 'skill_revision',
+            report_json: {
+              verdict: 'Inconclusive',
+              root_provider: 'OpenAI direct',
+              models: { root: 'gpt-6-luna', sub: 'gpt-6-luna' },
+              artifact: { passed: true, markdown: 'Compare plotted values.', sha256: 'digest' },
+              probes: {
+                swapped_chart: { passed: true, observed: { status: 'mismatch' } },
+                label_only_control: { passed: false },
+              },
+            },
+          }}
+          loading={false}
+          activePromotionJobId={null}
+          onPromote={async () => {}}
+          onRerun={() => {}}
+        />
+      </TooltipProvider>,
+    )
+    expect(reportHtml).toContain('Inconclusive')
+    expect(reportHtml).toContain('OpenAI direct · gpt-6-luna')
+    expect(reportHtml).toContain('SHA-256 digest')
+    expect(reportHtml).toContain('Compare plotted values.')
+    expect(reportHtml).toContain('Swapped bars · Passed')
+    expect(reportHtml).not.toContain('Promote')
   })
 
   it('accepts the same registered TypeSafe model explicitly and as the workspace default', () => {

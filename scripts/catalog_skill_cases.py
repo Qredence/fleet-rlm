@@ -646,7 +646,7 @@ def evaluate_routing(output, *, merged_pdf=False):
             "repeat": repeat,
             "expected": expected,
             "actual": actual,
-            "passed": actual == expected,
+            "passed": result.automatic_available and set(actual) == set(expected),
             "seconds": monotonic() - start,
         }
 

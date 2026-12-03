@@ -38,13 +38,13 @@ import {
   type OptimizationDatasetSummary,
   type OptimizationJobCreate,
   type OptimizationJobDetail,
-  type OptimizationTarget,
+  type OptimizationJobTarget,
 } from '@/lib/api'
 import { fontWeights } from '@/lib/font-weight'
 import { typeClass } from '@/lib/type-scale'
 
 export interface LaunchDefaults {
-  target?: OptimizationTarget
+  target?: OptimizationJobTarget
   datasetId?: string
   programKind?: 'rlm' | 'flex'
   seed?: number
@@ -59,9 +59,10 @@ export interface LaunchDefaults {
 
 const WORKSPACE_PROVIDER_VALUE = '__workspace__'
 
-const TARGET_EXPLANATION: Record<OptimizationTarget, string> = {
+const TARGET_EXPLANATION: Record<OptimizationJobTarget, string> = {
+  skill_revision: 'Checks the generated skill against matching and swapped chart data.',
   skills:
-    'Calibrates per-turn skill routing thresholds and option weights via 5-fold ReAnchor CV to reduce unnecessary skill loads without missing relevant skills.',
+    'Fits independent skill thresholds with ReAnchor and measures needed and extra activations on held-out requests.',
   memory:
     'Calibrates consolidation save, action, and scope gates via ReAnchor CV to cut false-positive memory saves while keeping useful session memories.',
   rlm: 'Evolves Root RLM prompt instructions with GEPA against holdout tasks and verifies zero blocking failures or paired regressions before saving.',
@@ -105,6 +106,7 @@ function defaultBranchForCapabilities(
 
 function RoleModelPicker({
   allowReasoningEffort = true,
+  requireProvider = false,
   idPrefix,
   label,
   description,
@@ -117,6 +119,7 @@ function RoleModelPicker({
   onRefreshProvider,
 }: {
   allowReasoningEffort?: boolean
+  requireProvider?: boolean
   idPrefix: string
   label: string
   description: string
@@ -156,7 +159,7 @@ function RoleModelPicker({
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,11rem)_minmax(0,1fr)]">
         <Select
           size="compact"
-          value={value.providerId}
+          value={requireProvider && !selectedProvider ? '' : value.providerId}
           onValueChange={(nextProviderId) => {
             const resolvedId = nextProviderId || WORKSPACE_PROVIDER_VALUE
             const nextProvider =
@@ -172,14 +175,16 @@ function RoleModelPicker({
           <SelectTrigger
             id={`${idPrefix}-provider`}
             aria-label={`${label} provider`}
-            placeholder="Workspace default (.env)"
+            placeholder={requireProvider ? 'Select provider' : 'Workspace default (.env)'}
           />
           <SelectContent>
-            <SelectItem index={0} value={WORKSPACE_PROVIDER_VALUE}>
-              Workspace default (.env)
-            </SelectItem>
+            {!requireProvider && (
+              <SelectItem index={0} value={WORKSPACE_PROVIDER_VALUE}>
+                Workspace default (.env)
+              </SelectItem>
+            )}
             {providers.map((provider, idx) => (
-              <SelectItem key={provider.id} index={idx + 1} value={provider.id}>
+              <SelectItem key={provider.id} index={idx + Number(!requireProvider)} value={provider.id}>
                 {provider.name}
               </SelectItem>
             ))}
@@ -263,7 +268,7 @@ export function LaunchOptimizationFormBody({
   onProviderRefreshed,
 }: LaunchOptimizationFormBodyProps) {
   const formId = useId()
-  const initialTarget: OptimizationTarget = defaults.target ?? 'skills'
+  const initialTarget: OptimizationJobTarget = defaults.target ?? 'skills'
   const availableDatasets = useMemo(
     () => datasets.filter((item) => !item.summary_json.deletion_pending),
     [datasets],
@@ -276,7 +281,7 @@ export function LaunchOptimizationFormBody({
       ? defaults.datasetId
       : (initialTargetDatasets[0]?.id ?? (initialTarget === 'rlm' ? 'db' : ''))
 
-  const [target, setTarget] = useState<OptimizationTarget>(initialTarget)
+  const [target, setTarget] = useState<OptimizationJobTarget>(initialTarget)
   const [datasetId, setDatasetId] = useState<string>(initialDatasetId)
   const [programKind, setProgramKind] = useState<'rlm' | 'flex'>(defaults.programKind ?? 'rlm')
   const [branchMode, setBranchMode] = useState<OptimizationBranchMode>(() =>
@@ -339,7 +344,7 @@ export function LaunchOptimizationFormBody({
     return Boolean(model) && !model.toLowerCase().startsWith('typesafe:')
   }, [capabilities?.decision_model, decisionLm.model, localProviders, selectedDecisionProvider, target])
 
-  const handleTargetChange = (nextTarget: OptimizationTarget) => {
+  const handleTargetChange = (nextTarget: OptimizationJobTarget) => {
     setTarget(nextTarget)
     const forTarget = availableDatasets.filter((item) => item.target === nextTarget)
     const nextDataset = forTarget[0]?.id ?? (nextTarget === 'rlm' ? 'db' : '')
@@ -384,9 +389,32 @@ export function LaunchOptimizationFormBody({
     }
   }
 
+  async function startRun(payload: OptimizationJobCreate) {
+    setSubmitting(true)
+    try {
+      const started = await api.createOptimizationJob(payload)
+      onClose()
+      onStarted(started)
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   async function submitForm() {
     setError('')
     setInvalidField(null)
+
+    if (target === 'skill_revision') {
+      const selection = toPayloadRoleSelection(rootLm)
+      if (!selection?.provider_id || !selection.model) {
+        setError('Select a registered provider and model.')
+        return
+      }
+      await startRun({ target, root_lm: selection })
+      return
+    }
 
     const parsedSeed = Number.parseInt(seed, 10)
     if (Number.isNaN(parsedSeed) || parsedSeed < 0) {
@@ -455,16 +483,7 @@ export function LaunchOptimizationFormBody({
       if (decisionConfig) payload.decision_lm = decisionConfig
     }
 
-    setSubmitting(true)
-    try {
-      const started = await api.createOptimizationJob(payload)
-      onClose()
-      onStarted(started)
-    } catch (failure) {
-      setError(errorMessage(failure))
-    } finally {
-      setSubmitting(false)
-    }
+    await startRun(payload)
   }
 
   return (
@@ -495,7 +514,7 @@ export function LaunchOptimizationFormBody({
             <FieldLabel htmlFor={`${formId}-target`}>Target</FieldLabel>
             <Select
               value={target}
-              onValueChange={(value) => handleTargetChange((value || 'skills') as OptimizationTarget)}
+              onValueChange={(value) => handleTargetChange((value || 'skills') as OptimizationJobTarget)}
             >
               <SelectTrigger
                 id={`${formId}-target`}
@@ -512,11 +531,29 @@ export function LaunchOptimizationFormBody({
                 <SelectItem index={2} value="rlm">
                   Root RLM Program (GEPA)
                 </SelectItem>
+                <SelectItem index={3} value="skill_revision">
+                  Skill revision evaluation
+                </SelectItem>
               </SelectContent>
             </Select>
             <FieldDescription>{TARGET_EXPLANATION[target]}</FieldDescription>
           </Field>
 
+          {target === 'skill_revision' ? (
+            <RoleModelPicker
+              idPrefix={`${formId}-revision-lm`}
+              label="Evaluation model"
+              requireProvider
+              description="Used to revise the skill and run its chart checks."
+              value={rootLm}
+              onChange={setRootLm}
+              providers={localProviders}
+              workspaceDefaultModel={null}
+              refreshingProviderId={refreshingProviderId}
+              refreshError={providerRefreshError[rootLm.providerId]}
+              onRefreshProvider={(id) => void handleRefreshProvider(id)}
+            />
+          ) : (<>
           <Field>
             <FieldLabel htmlFor={`${formId}-dataset`}>Dataset</FieldLabel>
             <Select value={datasetId} onValueChange={handleDatasetChange}>
@@ -705,7 +742,7 @@ export function LaunchOptimizationFormBody({
                   idPrefix={`${formId}-decision-lm`}
                   allowReasoningEffort={false}
                   label="Decision model"
-                  description="Calibrated scoring model whose decision thresholds & Choice weights ReAnchor fits."
+                  description="Decision model whose output thresholds ReAnchor calibrates."
                   value={decisionLm}
                   onChange={setDecisionLm}
                   providers={localProviders}
@@ -908,6 +945,8 @@ export function LaunchOptimizationFormBody({
             </div>
           )}
 
+          </>)}
+
           {error && (
             <Alert variant="destructive">
               <AlertDescription>{error}</AlertDescription>
@@ -922,7 +961,7 @@ export function LaunchOptimizationFormBody({
         </Button>
         <Button type="submit" form={formId} disabled={submitting} data-testid="submit-launch-run">
           <Play className="size-3.5" aria-hidden="true" />
-          {submitting ? 'Starting…' : 'Start optimization'}
+          {submitting ? 'Starting…' : target === 'skill_revision' ? 'Start evaluation' : 'Start optimization'}
         </Button>
       </DialogFooter>
     </>

@@ -27,6 +27,7 @@ from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DataError, OperationalError
+from test_phase2_engine import dispatch_prompt as dispatch_prompt
 
 from fleet_rlm import agent, api, db, interpreter, opt_runner, skills, ui_stream
 from fleet_rlm.config import Settings
@@ -43,6 +44,7 @@ from fleet_rlm.storage import (
 
 _AUTH = {"Authorization": "Bearer offline-token"}
 _PAYLOAD = {
+    "pinned_skills": ["table"],
     "messages": [
         {"role": "user", "parts": [{"type": "text", "text": "Previous question"}]},
         {"role": "assistant", "parts": [{"type": "text", "text": "Previous answer"}]},
@@ -1122,12 +1124,26 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     task = AsyncMock(
         return_value=dspy.Prediction(answer="RC-29", history=dspy.History(messages=[]))
     )
+
+    def select_receipt(router, *, task, **_):
+        state = json.loads(task)
+        assert state["current_request"] == "Verify a receipt" and not state["pinned_skills"]
+        assert {skill.name for skill in router.skills_by_field.values()} == {
+            "receipt-check",
+            "table",
+        }
+        return dspy.Prediction(
+            selected_skills=["receipt-check"], skill_scores={"receipt-check": 0.9}
+        )
+
+    monkeypatch.setattr(skills.SkillRouter, "forward", select_receipt)
     monkeypatch.setattr(agent, "run_workspace_task", task)
-    response = await offline.client.post(path, json=payload)
+    response = await offline.client.post(path, json={"messages": payload["messages"]})
     assert response.status_code == 200
     assert response.text.endswith("data: [DONE]\n\n")
     (skill,) = task.await_args.kwargs["selection"].active_skills
     assert skill.body == "Use code RC-29."
+    assert task.await_args.kwargs["selection"].pins == ()
 
     different = content.replace(b"RC-29", b"RC-30")
     digest = hashlib.sha256(different).hexdigest()
@@ -1540,7 +1556,7 @@ async def test_approving_legacy_memory_displays_only_the_fact(offline):
 async def test_consolidate_searches_prompt_and_answer_including_unapproved_memories(
     offline, monkeypatch
 ):
-    decision = SimpleNamespace(needs_skill=SimpleNamespace(value=False))
+    decision = SimpleNamespace(skill_scores={}, selected_skills=[])
     monkeypatch.setattr(
         skills, "build_skill_selector", Mock(return_value=Mock(return_value=decision))
     )
@@ -1766,7 +1782,7 @@ async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
                     {
                         "role": "user",
                         "parts": [
-                            {"type": "text", "text": f"{marker} @table {seed}"},
+                            {"type": "text", "text": f"@table {marker} {seed}"},
                         ],
                     }
                 ]
@@ -1844,10 +1860,8 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
             chat_routes, "_request_decision_lm", AsyncMock(return_value=decision_model)
         )
         monkeypatch.setattr(chat_routes, "select_skills", Mock(side_effect=failure))
-        run = AsyncMock()
-        expected = (
-            "Billing failed while using the Decision Model (typesafe:jev-test). "
-            "Update it in Settings → Models."
+        run = AsyncMock(
+            return_value=dspy.Prediction(answer="Hello", history=dspy.History(messages=[]))
         )
     else:
         run = AsyncMock(side_effect=failure)
@@ -1867,10 +1881,17 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
     frames = [
         json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")
     ]
-    assert [frame["errorText"] for frame in frames if frame["type"] == "error"] == [expected]
+    errors = [frame["errorText"] for frame in frames if frame["type"] == "error"]
     if role == "decision":
-        run.assert_not_awaited()
+        assert not errors
+        run.assert_awaited_once()
+        assert not run.await_args.kwargs["selection"].active_skills
+        assert any(
+            frame["type"] == "data-run-activity" and frame["data"].get("routing_unavailable")
+            for frame in frames
+        )
     else:
+        assert errors == [expected]
         run.assert_awaited_once()
 
 
@@ -1966,7 +1987,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     assert frames[1] == {
         "type": "data-skills",
         "id": f"{root_id}:skills",
-        "data": {"skills": [{"name": "table", "score": 1.0}]},
+        "data": {"skills": [{"name": "table", "score": 1.0, "source": "pinned"}]},
     }
     assert frames[2]["id"] == frames[-6]["id"] == f"{root_id}:file-tree"
     assert frames[-6]["data"]["files"][0]["path"] == "artifacts/report.txt"
@@ -2225,7 +2246,11 @@ async def test_incomplete_child_snapshot_survives_root_teardown(
     assert ("data: [DONE]" in response.text) is (status == "failed")
     assert offline.finish.await_count == (2 if retry else 1)
     assert offline.finish.await_args.kwargs["status"] == status
-    root_parts = offline.finish.await_args.kwargs["ui_parts"]
+    root_parts = [
+        part
+        for part in offline.finish.await_args.kwargs["ui_parts"]
+        if part["type"] != "data-run-activity"
+    ]
     child_part, web_part, details = root_parts[-3:]
     assert web_part["data"]["outcome"] == "interrupted"
     assert details["data"]["completion"] == status
@@ -2338,7 +2363,9 @@ async def test_disconnect_aborts_context_and_cancels_run(
     )
     assert offline.finish.await_args.args == (offline.store, root_id)
     assert offline.finish.await_args.kwargs["status"] == "cancelled"
-    part, details = offline.finish.await_args.kwargs["ui_parts"][-2:]
+    final_parts = offline.finish.await_args.kwargs["ui_parts"]
+    part = next(part for part in final_parts if part.get("state") == "input-streaming")
+    details = next(part for part in final_parts if part["type"] == "data-turn-details")
     activity_rows = [
         part["data"]
         for part in offline.finish.await_args.kwargs["ui_parts"]
@@ -2745,7 +2772,7 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
         assert created_models == [("openai/gpt-4.1", None), ("openai/gpt-4.1-mini", None)]
     assert observed["sub_lm"] is not startup_sub_lm
     assert observed["optimized_state"] is None
-    assert created_decision_models == ["typesafe:jev-2026-01", "typesafe:jev-2026-01"]
+    assert created_decision_models == ["typesafe:jev-2026-01"]
     assert offline.memory.await_args.args[0].decision_model == "typesafe:jev-2026-01"
     assert offline.memory.await_args.kwargs["decision_lm"] is not startup_decision_lm
     # Startup runtime remains immutable across requests.
@@ -3420,9 +3447,73 @@ async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
+    offline, monkeypatch, tmp_path, dispatch_prompt, pinned
+):
+    from test_phase2_engine import _skill_decisions
+
+    runtime = api.app.state.runtime
+    bundled = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
+    scientific = bundled.pin_names()["scientific-computing"]
+    registry = SkillRegistry((*runtime.skills.skills, scientific))
+    api.app.state.runtime = replace(runtime, skills=registry)
+    description = "Analyze a workflow independently. " * 24
+    for index in range(25):
+        content = f"---\nname: extra-{index}\ndescription: {description}\n---\nInspect the data."
+        registry.install(tmp_path, content.encode())
+    assert len(skills.build_skill_selector(registry.with_installed(tmp_path).skills).batches) > 1
+
+    decision_call = Mock(return_value=[])
+
+    def decide(self, *, task, lm):
+        lm(prompt=task)
+        return _skill_decisions(self, {scientific.name: 0.9})
+
+    async def submit(_settings, *, run_id, emit, telemetry, **_kwargs):
+        if pinned:
+            request_decision.assert_not_awaited()
+        await emit(run_id, agent.RunStartedEvent("workspace"))
+        telemetry.completion = "submit"
+        return dspy.Prediction(
+            answer="Verified dispatch",
+            history=dspy.History(messages=[]),
+            artifact_paths=["artifacts/microgrid_dispatch.csv", "artifacts/microgrid_summary.md"],
+        )
+
+    task = AsyncMock(side_effect=submit)
+    monkeypatch.setattr(dspy.LM, "__call__", decision_call)
+    monkeypatch.setattr(dspy.Predict, "forward", decide)
+    monkeypatch.setattr(agent, "run_workspace_task", task)
+    monkeypatch.setattr(chat_routes, "_stage_turn_artifacts", AsyncMock(return_value=[]))
+
+    if pinned:
+        request_decision = AsyncMock(return_value=runtime.decision_lm)
+        monkeypatch.setattr(chat_routes, "_request_decision_lm", request_decision)
+
+    pins = [scientific.name] if pinned else []
+    response = await offline.client.post(
+        f"{offline.base}/chat",
+        json={
+            "messages": [{"role": "user", "parts": [{"type": "text", "text": dispatch_prompt}]}],
+            "pinned_skills": pins,
+        },
+    )
+    assert response.status_code == 200 and "Verified dispatch" in response.text
+    assert task.await_args.kwargs["budget"] is not None
+    selection = task.await_args.kwargs["selection"]
+    assert selection.automatic_available
+    assert selection.active_skills == (scientific,)
+    assert selection.pins == tuple(pins)
+    assert decision_call.call_count == (0 if pinned else 1)
+
+
+@pytest.mark.asyncio
 async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     offline, monkeypatch, tmp_path
 ):
+    from test_phase2_engine import _skill_decisions
+
     runtime = api.app.state.runtime
     charts_skill = SkillDefinition(
         name="charts",
@@ -3484,10 +3575,15 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     def fail_new_lm(*_args, **_kwargs):
         pytest.fail("Unchanged decision_model must reuse runtime.decision_lm without dspy.LM()")
 
+    def decide(self, *, task, lm):
+        assert lm.num_retries == 0 and 0 < lm.kwargs["timeout"] <= 12
+        return _skill_decisions(self, {"table": 0.85})
+
     monkeypatch.setattr(chat_routes, "select_skills", spy_select_skills)
     monkeypatch.setattr(chat_routes, "list_new_artifacts", spy_list_artifacts)
     monkeypatch.setattr(agent, "run_workspace_task", fake_turn)
     monkeypatch.setattr(dspy, "LM", fail_new_lm)
+    monkeypatch.setattr(dspy.Predict, "forward", decide)
 
     payload = {
         "messages": [
@@ -3498,8 +3594,7 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     response = await offline.client.post(f"{offline.base}/chat", json=payload)
     assert response.status_code == 200
 
-    # @skill mentions merged with pinned_skills, deduplicated and order-preserving.
-    assert observed["pinned_skills"] == ["charts", "table"]
+    assert observed["pinned_skills"] == ["charts"]
     assert observed["active_skills"] == ["charts", "table"]
 
     # Both select_skills and consolidate_memory reuse runtime.decision_lm directly.
@@ -3514,6 +3609,11 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     frames = [
         json.loads(next(line[6:] for line in chunk.splitlines() if line.startswith("data: ")))
         for chunk in chunks[:-1]
+    ]
+    selection = next(frame["data"]["skills"] for frame in frames if frame["type"] == "data-skills")
+    assert [(item["name"], item["source"]) for item in selection] == [
+        ("charts", "pinned"),
+        ("table", "automatic"),
     ]
     file_tree_frames = [frame for frame in frames if frame["type"] == "data-file-tree"]
     assert len(file_tree_frames) == 2
@@ -3674,7 +3774,17 @@ async def test_configured_web_research_catalog_and_pins(offline, monkeypatch):
     "scenario", ["search", "open", "reuse", "failure", "cap", "installed", "ordinary"]
 )
 async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenario):
-    from test_phase2_engine import _LocalSandbox
+    from test_phase2_engine import _LocalSandbox, _skill_decisions
+
+    predict = dspy.Predict.forward
+
+    def predict_with_routing(self, **kwargs):
+        if all(name.startswith("skill_") for name in self.signature.output_fields):
+            scores = {"web-research": 0.9} if scenario == "open" else {}
+            return _skill_decisions(self, scores)
+        return predict(self, **kwargs)
+
+    monkeypatch.setattr(dspy.Predict, "forward", predict_with_routing)
 
     runtime = api.app.state.runtime
     registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")

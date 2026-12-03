@@ -71,7 +71,26 @@ uv run python -m fleet_rlm.optimize --target skills --database-url "$NEON_BRANCH
 uv run python -m fleet_rlm.optimize --target memory --database-url "$NEON_BRANCH_URL" --dataset memory.jsonl
 ```
 
-When deploying a ReAnchor-calibrated skill selector or memory gate, pin its exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. [Evaluation baseline](../evaluation-baseline.md)
+When deploying a ReAnchor-calibrated skill selector or memory gate from a local artifact, pin its exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. Promoting a Skill Selector job in Optimization pins the evaluated snapshot for skill routing. [Evaluation baseline](../evaluation-baseline.md)
+
+To calibrate skill selection, upload a labeled JSONL file under **Optimization → Datasets** and run it with **Skill Selector (ReAnchor)**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../backend/eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../backend/eval_datasets/skill_routing_implicit.jsonl). Review required-skill recall, turns with extra activations, and explicit exclusions under **Runs**.
+
+Compare a candidate against the incumbent on the frozen holdout with the same Jev snapshot. Supply `--calibration` with a saved version 2 artifact when qualifying fitted thresholds. The command exits unsuccessfully if the candidate misses the recall, extra-activation, or exclusion gate.
+
+```bash
+cd backend
+FLEET_DECISION_MODEL=typesafe:jev-1.14.0 uv run --locked --env-file .env \
+  python ../scripts/skill_routing_acceptance.py --incumbent 57eb08464 \
+  --repeats 3 --output "${FLEET_EVAL_OUTPUT:-../.fleet-evidence}/skill-routing"
+```
+
+## Evaluate skill revision
+
+In **Optimization → New Run**, choose **Skill revision evaluation** and select a registered
+provider and model. The run checks automatic routing, reads the generated `SKILL.md` from
+Daytona, and checks its behavior on a matching chart and a chart whose bars are swapped.
+Review the artifact, observed values, and label-only control under **Runs**. The report
+distinguishes a failed check from an inconclusive control or a worker error.
 
 ## Configure the Neon smoke workflow
 

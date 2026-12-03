@@ -4,6 +4,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
@@ -164,7 +165,7 @@ class LMRoleSelection(BaseModel):
 class OptimizationJobCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    target: OptimizationTarget
+    target: OptimizationTarget | Literal["skill_revision"]
     dataset_id: str | None = None
     program_kind: Literal["rlm", "flex"] = "rlm"
     branch_mode: OptimizationBranchMode | None = None
@@ -349,7 +350,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
 @router.get("/optimizations/datasets")
 async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDatasetSummary]:
     registry = await _skill_registry(runtime)
-    available_skills = {skill.name for skill in registry.available_skills(runtime.settings)}
+    skill_names = registry.label_names(runtime.settings)
     eval_dir = opt_runner.resolve_eval_datasets_dir(runtime.settings)
 
     items: list[OptimizationDatasetSummary] = []
@@ -360,7 +361,7 @@ async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDa
             target,
             builtin_id,
             eval_dir / filename,
-            available_skills,
+            skill_names,
         )
         if summary is not None:
             items.append(
@@ -392,7 +393,7 @@ async def preview_optimization_dataset(
     limit: Annotated[int, Query(ge=1, le=50)] = 25,
 ) -> OptimizationDatasetPreview:
     registry = await _skill_registry(runtime)
-    available_skills = {skill.name for skill in registry.available_skills(runtime.settings)}
+    skill_names = registry.label_names(runtime.settings)
 
     if (builtin := opt_runner.builtin_dataset_path(runtime.settings, dataset_id)) is not None:
         target, path = builtin
@@ -404,7 +405,7 @@ async def preview_optimization_dataset(
                 opt_datasets.validate_and_summarize_jsonl,
                 raw,
                 target,
-                available_skills,
+                skill_names,
                 strict_secrets=False,
                 enforce_min_rows=False,
             )
@@ -415,7 +416,7 @@ async def preview_optimization_dataset(
             target,
             dataset_id,
             path,
-            available_skills,
+            skill_names,
         )
         assert cached is not None
         dataset_summary = OptimizationDatasetSummary(
@@ -450,7 +451,7 @@ async def preview_optimization_dataset(
             opt_datasets.validate_and_summarize_jsonl,
             raw,
             record_target,
-            available_skills,
+            skill_names,
             strict_secrets=False,
             enforce_min_rows=False,
         )
@@ -496,13 +497,13 @@ async def upload_optimization_dataset(
         raise HTTPException(413, "Dataset exceeds 10 MiB limit")
 
     registry = await _skill_registry(runtime)
-    available_skills = {skill.name for skill in registry.available_skills(runtime.settings)}
+    skill_names = registry.label_names(runtime.settings)
     try:
         rows, summary = await asyncio.to_thread(
             opt_datasets.validate_and_summarize_jsonl,
             raw_bytes,
             target,
-            available_skills,
+            skill_names,
         )
     except opt_datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
@@ -602,12 +603,14 @@ def _optimization_role_selection(
     )
 
 
-async def _resolve_role_credentials(
-    runtime: Runtime,
-    effective: Settings,
-    payload: OptimizationJobCreate,
-) -> tuple[dict[opt_runner.RoleName, opt_runner.ResolvedRoleCredential], UUID | None]:
-    role_inputs: list[tuple[opt_runner.RoleName, LMRoleSelection | None, str]]
+def _requested_roles(
+    effective: Settings, payload: OptimizationJobCreate
+) -> list[tuple[opt_runner.RoleName, LMRoleSelection | None, str]]:
+    if payload.target == "skill_revision":
+        return [
+            ("root_lm", payload.root_lm, effective.llm_model),
+            ("decision_lm", None, effective.decision_model),
+        ]
     if payload.target == "rlm":
         reflection_sel = payload.reflection_lm_config or (
             LMRoleSelection(model=payload.reflection_lm)
@@ -619,20 +622,26 @@ async def _resolve_role_credentials(
             if payload.judge_lm and payload.judge_lm.strip()
             else None
         )
-        role_inputs = [
+        return [
             ("root_lm", payload.root_lm, effective.llm_model),
             ("sub_lm", payload.sub_lm, effective.sub_llm_model),
             ("reflection_lm", reflection_sel, effective.llm_model),
             ("judge_lm", judge_sel, effective.llm_model),
         ]
     else:
-        role_inputs = [("decision_lm", payload.decision_lm, effective.decision_model)]
+        return [("decision_lm", payload.decision_lm, effective.decision_model)]
 
+
+async def _resolve_role_credentials(
+    runtime: Runtime,
+    effective: Settings,
+    payload: OptimizationJobCreate,
+) -> tuple[dict[opt_runner.RoleName, opt_runner.ResolvedRoleCredential], UUID | None]:
     provider_cache: dict[UUID, store.LLMProvider] = {}
     resolved: dict[opt_runner.RoleName, opt_runner.ResolvedRoleCredential] = {}
     decision_provider_id: UUID | None = None
 
-    for role, requested, fallback_model in role_inputs:
+    for role, requested, fallback_model in _requested_roles(effective, payload):
         selection = _optimization_role_selection(requested, fallback_model)
         if selection is None:
             continue
@@ -691,13 +700,15 @@ async def _resolve_role_credentials(
                     base_url=effective.llm_base_url,
                 )
 
+    if payload.target == "skill_revision":
+        resolved["sub_lm"] = replace(resolved["root_lm"], role="sub_lm")
     return resolved, decision_provider_id
 
 
 @router.get("/optimizations/jobs")
 async def list_optimization_jobs(
     runtime: RuntimeDep,
-    target: OptimizationTarget | None = None,
+    target: OptimizationTarget | Literal["skill_revision"] | None = None,
     status: store.OptimizationJobStatus | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[OptimizationJobSummary]:
@@ -716,6 +727,12 @@ async def create_optimization_job(
     payload: OptimizationJobCreate,
     runtime: RuntimeDep,
 ) -> OptimizationJobDetail:
+    if payload.target == "skill_revision":
+        if payload.model_fields_set - {"target", "root_lm"}:
+            raise HTTPException(422, "A skill revision evaluation accepts only a root model")
+        model = payload.root_lm
+        if model is None or model.provider_id is None or not (model.model or "").strip():
+            raise HTTPException(422, "Select a registered provider and model for this evaluation")
     if payload.local_interpreter and not runtime.settings.allow_local_interpreter:
         raise HTTPException(
             403,
@@ -856,6 +873,14 @@ async def cancel_optimization_job(job_id: UUID, runtime: RuntimeDep) -> Optimiza
     return _job_detail(runtime, job)
 
 
+def _report_only_reason(job: store.OptimizationJob) -> str | None:
+    if job.target == "skill_revision":
+        return "Skill revision evaluations cannot be promoted"
+    if job.status == "completed" and job.program_kind == "flex":
+        return "dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts."
+    return None
+
+
 @router.post("/optimizations/jobs/{job_id}/promote")
 async def promote_optimization_job(
     job_id: UUID,
@@ -865,13 +890,10 @@ async def promote_optimization_job(
     job = await store.get_optimization_job(runtime.sessionmaker, job_id)
     if job is None:
         raise HTTPException(404, "Optimization job not found")
+    if reason := _report_only_reason(job):
+        raise HTTPException(400, reason)
     if job.status != "completed":
         raise HTTPException(409, "Only completed optimization jobs can be promoted")
-    if job.program_kind == "flex":
-        raise HTTPException(
-            400,
-            "dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts.",
-        )
     if not job.artifact_object_key or not job.artifact_sha256 or job.artifact_size_bytes is None:
         raise HTTPException(
             409, "This run did not produce a saved artifact (gate discarded candidate)"
@@ -889,10 +911,8 @@ async def promote_optimization_job(
         )
 
     target = opt_runner.coerce_target(job.target)
-    available_skills: tuple[Any, ...] = ()
-    if target == "skills":
-        registry = await _skill_registry(runtime)
-        available_skills = registry.available_skills(runtime.settings)
+    if target == "skills" and not payload.pin_decision_model:
+        raise HTTPException(422, "Skill Selector promotion requires a pinned decision model")
     try:
         await opt_runner.validate_artifact_before_promote(
             runtime,
@@ -900,7 +920,7 @@ async def promote_optimization_job(
             object_key=job.artifact_object_key,
             sha256=job.artifact_sha256,
             size_bytes=job.artifact_size_bytes,
-            available_skills=available_skills,
+            decision_model=job.resolved_decision_model,
         )
     except Exception as error:
         raise HTTPException(422, f"Artifact validation failed: {error}") from error

@@ -28,8 +28,8 @@ from fleet_rlm.config import Settings
 from fleet_rlm.http import optimizations as optimization_routes
 from fleet_rlm.http import settings as settings_routes
 from fleet_rlm.http.dependencies import Runtime
-from fleet_rlm.optimize import load_rlm_dataset
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.optimize import load_rlm_dataset, load_skills_dataset
+from fleet_rlm.skills import SkillRegistry, build_skill_selector
 from fleet_rlm.storage import ObjectStorage, StorageError
 
 _AUTH = {"Authorization": "Bearer opt-token"}
@@ -758,6 +758,65 @@ async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
     )
 
 
+def test_skill_dataset_primary_type_and_unavailable_exclusions():
+    catalog = {"table": ("table", None), "web-research": ("web-research", "disabled")}
+    row = {"expected_skill": " @table ", "forbidden_skills": [" @web-research "]}
+    assert opt_datasets.parse_skill_labels(
+        row, task="Read", location="Line 1", skill_names=catalog
+    ) == ("table", [], [], ["web-research"])
+    row["expected_skill"] = ["table"]
+    with pytest.raises(opt_datasets.DatasetValidationError, match="string or null"):
+        opt_datasets.parse_skill_labels(row, task="Read", location="Line 1", skill_names=catalog)
+
+
+@pytest.mark.asyncio
+async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_path: Path):
+    runtime = api.app.state.runtime
+    bundled = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
+    registry = SkillRegistry((*runtime.skills.skills, bundled.pin_names()["xlsx"]))
+    api.app.state.runtime = replace(runtime, skills=registry)
+    path = tmp_path / "leading-pins.jsonl"
+    row = {"task": "@spreadsheet-audit Inspect the workbook"}
+    unpinned = {"task": "Describe what @xlsx can do"}
+
+    async def upload(first_row):
+        payload = "\n".join(map(json.dumps, (first_row, unpinned))).encode()
+        path.write_bytes(payload)
+        return await opt_app.client.post(
+            "/api/optimizations/datasets",
+            headers=_AUTH,
+            data={"target": "skills"},
+            files={"file": (path.name, payload, "application/x-ndjson")},
+        )
+
+    rejected = await upload({**row, "forbidden_skills": ["xlsx"]})
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"] == "Line 1: expected and forbidden skills overlap"
+    assert opt_app.storage.put_calls == 0
+    with pytest.raises(opt_datasets.DatasetValidationError, match="expected and forbidden"):
+        load_skills_dataset(path, registry, settings=opt_app.settings)
+
+    accepted = await upload(row)
+    assert accepted.status_code == 201, accepted.text
+    metadata = accepted.json()
+    assert metadata["summary_json"]["positive_count"] == 1
+    assert metadata["summary_json"]["negative_count"] == 1
+    preview = await opt_app.client.get(
+        f"/api/optimizations/datasets/{metadata['id']}/preview", headers=_AUTH
+    )
+    assert preview.status_code == 200 and preview.json()["rows"] == [row, unpinned]
+    examples = load_skills_dataset(path, registry, settings=opt_app.settings)
+    assert [example.expected_skills for example in examples] == [["xlsx"], []]
+    assert examples[0].pinned_skills == ["xlsx"]
+
+    updated_labels = registry.label_names(opt_app.settings)
+    without_alias = dict(updated_labels)
+    del without_alias["spreadsheet-audit"]
+    for labels, count in ((without_alias, 0), (updated_labels, 1)):
+        summary = opt_runner.summarize_builtin_dataset("skills", "builtin:skills", path, labels)
+        assert summary is not None and summary.summary_json["positive_count"] == count
+
+
 @pytest.mark.asyncio
 async def test_verifier_only_rlm_answers_match_upload_and_cli(opt_app, tmp_path: Path) -> None:
     common = {"task": " Return OK ", "verifier": {"type": "exact", "expected": "OK"}}
@@ -831,6 +890,22 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
         },
     )
     assert bad_secret.status_code == 422
+
+    conflicting_labels = await client.post(
+        "/api/optimizations/datasets",
+        headers=_AUTH,
+        data={"target": "skills"},
+        files={
+            "file": (
+                "conflicting-skills.jsonl",
+                b'{"task":"Work with the table","pinned_skills":["table"],'
+                b'"forbidden_skills":["table"]}\n',
+                "text/plain",
+            )
+        },
+    )
+    assert conflicting_labels.status_code == 422
+    assert "expected and forbidden skills overlap" in conflicting_labels.json()["detail"]
 
     # Control characters in name rejected
     bad_name = await client.post(
@@ -1980,11 +2055,11 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     gate_sha = hashlib.sha256(gate_bytes).hexdigest()
 
     selector = SkillRegistry.load(opt_app.settings.skills_dir).available_skills(opt_app.settings)
-    from fleet_rlm.skills import build_skill_selector
-
-    sel_pred = build_skill_selector(selector)
+    skills_model = "typesafe:jev-1.14.0"
+    calibration = build_skill_selector(selector).calibration(skills_model)
+    calibration.thresholds["table"].threshold = 0.83
     sel_tmp = tmp_path / "sel_seed.json"
-    sel_pred.save(sel_tmp)
+    sel_tmp.write_text(calibration.model_dump_json())
     sel_bytes = sel_tmp.read_bytes()
     sel_sha = hashlib.sha256(sel_bytes).hexdigest()
 
@@ -2049,7 +2124,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     allowed = await client.post(
         f"/api/optimizations/jobs/{forced_id}/promote",
         headers=_AUTH,
-        json={"confirm_non_qualifying": True},
+        json={"confirm_non_qualifying": True, "pin_decision_model": False},
     )
     assert allowed.status_code == 200
 
@@ -2061,10 +2136,10 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
             headers=_AUTH,
             json={
                 "name": "Skills Provider A",
-                "dialect": "openai_compatible",
+                "dialect": "typesafe",
                 "base_url": "https://skills-a.example.com/v1",
-                "api_key": "sk-proj-providerakey1111111111",
-                "default_model": "skills-model-a",
+                "api_key": "ts_providerakey1111111111",
+                "default_model": "jev-1.14.0",
             },
         )
     ).json()
@@ -2085,7 +2160,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     skills_job_id = uuid4()
     skills_key = "optimizations/artifacts/skills-a/skills.json"
     storage.objects[skills_key] = sel_bytes
-    mem_store.jobs[skills_job_id] = db.OptimizationJob(
+    skills_job = mem_store.jobs[skills_job_id] = db.OptimizationJob(
         id=skills_job_id,
         target="skills",
         config_json={},
@@ -2102,7 +2177,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         artifact_sha256=sel_sha,
         artifact_size_bytes=len(sel_bytes),
         decision_provider_id=UUID(prov_a["id"]),
-        resolved_decision_model="skills-model-a",
+        resolved_decision_model=skills_model,
         report_json={"eligible": True, "saved": True},
         created_at=datetime.now(UTC),
     )
@@ -2132,10 +2207,30 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         created_at=datetime.now(UTC),
     )
 
-    p_skills = await client.post(
-        f"/api/optimizations/jobs/{skills_job_id}/promote", headers=_AUTH, json={}
+    skills_promotion_url = f"/api/optimizations/jobs/{skills_job_id}/promote"
+    downloads = storage.download_calls
+    unpinned = await client.post(
+        skills_promotion_url, headers=_AUTH, json={"pin_decision_model": False}
     )
+    assert unpinned.status_code == 422
+    assert "pinned decision model" in unpinned.json()["detail"]
+    assert storage.download_calls == downloads
+
+    for model, error in (
+        (None, "exact decision model snapshot"),
+        ("typesafe:jev-latest", "exact decision model snapshot"),
+        ("typesafe:jev-1.15.0", "does not match the evaluated model"),
+    ):
+        skills_job.resolved_decision_model = model
+        incompatible = await client.post(skills_promotion_url, headers=_AUTH, json={})
+        assert incompatible.status_code == 422
+        assert error in incompatible.json()["detail"]
+    assert all(promotion.target != "skills" for promotion in mem_store.promotions)
+    skills_job.resolved_decision_model = skills_model
+
+    p_skills = await client.post(skills_promotion_url, headers=_AUTH, json={})
     assert p_skills.status_code == 200, p_skills.text
+    assert p_skills.json()["resolved_decision_model"] == skills_model
     assert p_skills.json()["decision_provider_id"] == prov_a["id"]
     assert p_skills.json()["decision_provider_name"] == "Skills Provider A"
     assert p_skills.json()["optimized_score"] == 0.91
@@ -2153,10 +2248,11 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
 
     # resolve_active_artifacts builds distinct LMs for skills and memory independently!
     built_calls: list[tuple[str, str, str, str | None, str | None]] = []
+    real_build_lm = llm_registry.build_dspy_lm
 
     def spy_build_lm(dialect, api_mode, model, api_key=None, base_url=None, **kwargs):
         built_calls.append((dialect, api_mode, model, api_key, base_url))
-        return SimpleNamespace(model=f"{dialect}:{model}", api_base=base_url)
+        return real_build_lm(dialect, api_mode, model, api_key, base_url, **kwargs)
 
     monkeypatch.setattr(llm_registry, "build_dspy_lm", spy_build_lm)
     active = await opt_runner.resolve_active_artifacts(api.app.state.runtime, opt_app.settings)
@@ -2165,11 +2261,16 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     assert active.skills_decision_lm is not None
     assert active.memory_decision_lm is not None
     assert active.skills_decision_lm is not active.memory_decision_lm
+    router = build_skill_selector(
+        selector, active.settings.skill_selector_path, decision_model=skills_model
+    )
+    assert active.skills_decision_lm.model == skills_model
+    assert router.threshold_parameters()["table"]["threshold"] == 0.83
     assert (
-        "openai_compatible",
-        "chat",
-        "skills-model-a",
-        "sk-proj-providerakey1111111111",
+        "typesafe",
+        "auto",
+        skills_model,
+        "ts_providerakey1111111111",
         "https://skills-a.example.com/v1",
     ) in built_calls
     assert (
@@ -2284,8 +2385,10 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
         }
     )
     requests_seen: list[tuple[str, str, dict[str, str]]] = []
+    bodies: list[bytes] = []
 
     def neon_handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
         requests_seen.append((request.method, request.url.path, dict(request.url.params)))
         if request.method == "POST":
             return httpx.Response(201, json={"branch": {"id": "br-leaked-1"}})
@@ -2307,6 +2410,9 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
             await opt_runner.create_ephemeral_neon_branch(neon_settings, "skills", uuid4())
 
     assert requests_seen[0][0] == "POST"
+    created = json.loads(bodies[0])
+    expires_at = datetime.fromisoformat(created["branch"]["expires_at"].replace("Z", "+00:00"))
+    assert timedelta(hours=47) < expires_at - datetime.now(UTC) < timedelta(hours=49)
     assert requests_seen[1][0] == "GET"
     assert requests_seen[1][2]["database_name"] == "custom_db"
     assert requests_seen[1][2]["role_name"] == "custom_role"
@@ -2453,3 +2559,51 @@ async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app
     assert [line for line in lines if line.startswith("id: ")] == [
         f"id: {job.id}:{index}" for index in range(3)
     ]
+
+
+@pytest.mark.asyncio
+async def test_skill_revision_is_report_only_and_runs_without_a_branch(
+    opt_app, monkeypatch, tmp_path
+) -> None:
+    route = "/api/optimizations/jobs"
+    client = opt_app.client
+    provider = await client.post(
+        "/api/optimizations/providers",
+        headers=_AUTH,
+        json={"name": "Eval provider", "dialect": "openai", "api_key": "test-provider-key"},
+    )
+    assert provider.status_code == 201
+    root = {"provider_id": provider.json()["id"], "model": "gpt-6-luna"}
+    payload = {"target": "skill_revision", "root_lm": root}
+    supervise = AsyncMock()
+    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+    monkeypatch.setattr(opt_runner, "_resolve_job_branch", AsyncMock(side_effect=AssertionError))
+
+    assert (
+        await client.post(route, headers=_AUTH, json={"target": "skill_revision"})
+    ).status_code == 422
+    assert (
+        await client.post(route, headers=_AUTH, json={**payload, "force": True})
+    ).status_code == 422
+    response = await client.post(route, headers=_AUTH, json=payload)
+    assert response.status_code == 201, response.text
+    job = response.json()
+    job_id = UUID(job["id"])
+    await api.app.state.runtime.optimization_tasks[job_id]
+    assert job["dataset_name"] == "route-skill-revision"
+    assert job["config_json"]["models"]["root_lm"] == job["config_json"]["models"]["sub_lm"]
+    assert job["config_json"]["models"]["root_lm"]["model"] == "gpt-6-luna"
+    assert "test-provider-key" not in response.text
+    launch = supervise.call_args.kwargs
+    assert launch["db_url"] is None and launch["branch_mode"] is None
+    cmd = await opt_runner._worker_command(launch["spec"], None, tmp_path, None)
+    assert "fleet_rlm.skill_revision_eval" in cmd
+    assert "test-provider-key" not in " ".join(cmd)
+    assert not (tmp_path / "database.url").exists()
+    assert (tmp_path / "credentials.json").stat().st_mode & 0o777 == 0o600
+
+    history = await client.get(route, headers=_AUTH, params={"target": "skill_revision"})
+    assert [entry["id"] for entry in history.json()] == [job["id"]]
+    result = await client.post(f"{route}/{job_id}/promote", headers=_AUTH, json={})
+    assert result.status_code == 400
+    assert "cannot be promoted" in result.json()["detail"]

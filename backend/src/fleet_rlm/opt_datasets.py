@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast, overload
 from urllib.parse import unquote, unquote_plus, urlsplit
@@ -13,6 +13,7 @@ from urllib.parse import unquote, unquote_plus, urlsplit
 from pydantic import SecretStr
 
 from .config import Settings
+from .skill_names import SkillLabelNames, leading_skill_pins
 
 type OptimizationTarget = Literal["rlm", "skills", "memory"]
 type SplitKind = Literal["train", "val", "holdout"]
@@ -225,26 +226,31 @@ def _validate_existing_memories(raw: Any, *, line_no: int) -> None:
                 )
 
 
-def _validate_skill_list(
+def _read_skill_list(
     raw: Any,
     *,
     field_name: str,
-    line_no: int,
-    available: set[str],
-) -> None:
-    if raw is None or raw == []:
-        return
+    location: str,
+) -> list[str]:
+    if raw is None:
+        return []
     if not isinstance(raw, list):
-        raise DatasetValidationError(f"Line {line_no}: '{field_name}' must be a list of strings")
+        raise DatasetValidationError(f"{location}: '{field_name}' must be a list of strings")
+    names = []
     for idx, item in enumerate(raw, 1):
         if not isinstance(item, str) or not item.strip():
             raise DatasetValidationError(
-                f"Line {line_no}: {field_name}[{idx}] must be a nonempty string"
+                f"{location}: {field_name}[{idx}] must be a nonempty string"
             )
-        cleaned = item.removeprefix("@").strip()
-        if available and cleaned not in available:
+        names.append(item.strip().removeprefix("@").strip())
+    return names
+
+
+def _validate_skill_list(raw: Any, *, field_name: str, line_no: int, available: set[str]) -> None:
+    for name in _read_skill_list(raw, field_name=field_name, location=f"Line {line_no}"):
+        if available and name not in available:
             raise DatasetValidationError(
-                f"Line {line_no}: unknown skill {cleaned!r} in '{field_name}'"
+                f"Line {line_no}: unknown skill {name!r} in '{field_name}'"
             )
 
 
@@ -292,32 +298,90 @@ def parse_lineage(raw: object, *, location: str) -> str | None:
     return raw.strip()
 
 
-def _validate_skill_row(row, line_no, available):
+def parse_skill_workspace(raw: object, *, location: str) -> list[dict[str, str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise DatasetValidationError(f"{location}: workspace_files must be a list")
+    files = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != {"path", "kind"}:
+            raise DatasetValidationError(f"{location}: workspace_files entries need path and kind")
+        path, kind = item["path"], item["kind"]
+        if not isinstance(path, str) or not path.strip() or kind not in ("input", "artifact"):
+            raise DatasetValidationError(f"{location}: invalid workspace file path or kind")
+        files.append({"path": path, "kind": kind})
+    return files
+
+
+def parse_skill_labels(
+    row: Mapping[str, Any],
+    *,
+    task: str,
+    location: str,
+    skill_names: SkillLabelNames | None,
+) -> tuple[str | None, list[str], list[str], list[str]]:
+    def resolve(name: str, *, require_available: bool = True) -> str:
+        if skill_names is None:
+            return name
+        if name not in skill_names:
+            raise DatasetValidationError(f"{location}: unknown skill {name!r}")
+        canonical, unavailable_reason = skill_names[name]
+        if require_available and unavailable_reason:
+            raise DatasetValidationError(
+                f"{location}: skill {name!r} is unavailable under current settings: "
+                f"{unavailable_reason}"
+            )
+        return canonical
+
+    def labels(field: str, *, require_available: bool = True) -> list[str]:
+        return [
+            resolve(name, require_available=require_available)
+            for name in _read_skill_list(row.get(field), field_name=field, location=location)
+        ]
+
+    raw_primary = row.get("expected_skill", row.get("primary_skill"))
+    if raw_primary is not None and not isinstance(raw_primary, str):
+        raise DatasetValidationError(f"{location}: expected_skill must be a string or null")
+    primary = (
+        resolve(raw_primary.strip().removeprefix("@").strip())
+        if isinstance(raw_primary, str) and raw_primary.strip()
+        else None
+    )
+    secondaries = labels("secondary_skills")
+    if not bool(row.get("needs_skill", primary is not None)):
+        primary = None
+        secondaries = []
+    elif primary is None:
+        raise DatasetValidationError(
+            f"{location}: rows with needs_skill=true require 'expected_skill'"
+        )
+    pins = labels("pinned_skills")
+    pins.extend(resolve(name) for name in leading_skill_pins(task, skill_names or ()))
+    pins = list(dict.fromkeys(pins))
+    forbidden = list(dict.fromkeys(labels("forbidden_skills", require_available=False)))
+    if {primary, *secondaries, *pins}.intersection(forbidden):
+        raise DatasetValidationError(f"{location}: expected and forbidden skills overlap")
+    return (
+        primary,
+        [name for name in dict.fromkeys(secondaries) if name != primary],
+        pins,
+        forbidden,
+    )
+
+
+def _validate_skill_row(row, line_no, skill_names: SkillLabelNames | None):
+    location = f"Line {line_no}"
     task = row.get("task")
     if not isinstance(task, str) or not task.strip():
-        raise DatasetValidationError(f"Line {line_no}: skill rows require a nonempty 'task'")
-    parse_prior_turns(row.get("prior_turns"), location=f"Line {line_no}")
-    raw_expected = row.get("expected_skill", row.get("primary_skill"))
-    needs_skill = (
-        bool(row["needs_skill"])
-        if "needs_skill" in row
-        else (isinstance(raw_expected, str) and bool(raw_expected.strip()))
+        raise DatasetValidationError(f"{location}: skill rows require a nonempty 'task'")
+    parse_prior_turns(row.get("prior_turns"), location=location)
+    parse_skill_workspace(row.get("workspace_files"), location=location)
+
+    primary, _, pins, _ = parse_skill_labels(
+        row, task=task, location=location, skill_names=skill_names
     )
-    if needs_skill:
-        if not isinstance(raw_expected, str) or not raw_expected.strip():
-            raise DatasetValidationError(
-                f"Line {line_no}: rows with needs_skill=true require 'expected_skill'"
-            )
-        cleaned = raw_expected.removeprefix("@").strip()
-        if available and cleaned not in available:
-            raise DatasetValidationError(f"Line {line_no}: unknown skill {cleaned!r}")
-    _validate_skill_list(
-        row.get("secondary_skills"),
-        field_name="secondary_skills",
-        line_no=line_no,
-        available=available,
-    )
-    return needs_skill
+    return bool(primary or pins)
 
 
 def _validate_memory_row(row, line_no):
@@ -443,7 +507,7 @@ def _validate_rlm_row(row, line_no, available):
 def validate_and_summarize_jsonl(
     raw_bytes: bytes,
     target: OptimizationTarget,
-    available_skills: Collection[str] | None = None,
+    skill_names: SkillLabelNames | None = None,
     *,
     strict_secrets: bool = True,
     enforce_min_rows: bool = True,
@@ -465,7 +529,7 @@ def validate_and_summarize_jsonl(
             "remove secrets before uploading"
         )
 
-    available = set(available_skills or ())
+    available = {canonical for canonical, reason in (skill_names or {}).values() if not reason}
     rows: list[dict[str, Any]] = []
     splits: dict[str, int] = {"train": 0, "val": 0, "holdout": 0, "unspecified": 0}
     lineages: set[str] = set()
@@ -504,7 +568,7 @@ def validate_and_summarize_jsonl(
             blocking_count += bool(row.get("blocking"))
         else:
             positive = (
-                _validate_skill_row(row, line_no, available)
+                _validate_skill_row(row, line_no, skill_names)
                 if target == "skills"
                 else _validate_memory_row(row, line_no)
             )

@@ -9,10 +9,10 @@ import logging
 import os
 import sys
 import weakref
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, Literal, Protocol, cast
@@ -27,7 +27,8 @@ from sqlalchemy import or_, select, tuple_
 from . import agent, interpreter, llm_registry, opt_datasets
 from . import db as store
 from .config import Settings
-from .skills import SkillRegistry, _bundled_skills_dir, build_skill_selector
+from .skill_names import SkillLabelNames
+from .skills import SkillRegistry, _bundled_skills_dir, read_skill_calibration
 from .storage import ObjectStorage, StorageIntegrityError
 
 _LOG = logging.getLogger(__name__)
@@ -41,7 +42,10 @@ type RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decis
 
 OPT_LOG_MAX_BYTES = 32 * 1024
 NEON_API_BASE = "https://console.neon.tech/api/v2"
+# Outlives the longest optimization stale window so Neon deletes the branch after the job.
+_EPHEMERAL_BRANCH_TTL = timedelta(hours=48)
 CANCEL_SIGKILL_GRACE_SECONDS = 60.0
+SKILL_REVISION_BENCHMARK = "route-skill-revision"
 MEMORY_EVALUATION_POOL_SIZE = 2
 _MEMORY_EVALUATION_TIMEOUT_SECONDS = 30 * 60
 # The worker deletes its sandboxes sequentially, with up to 30 seconds per deletion.
@@ -239,7 +243,8 @@ _LOOP_SHA_LOCKS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, asyncio.Lock]
 ] = weakref.WeakKeyDictionary()
 _BUILTIN_SUMMARY_CACHE: dict[
-    tuple[str, str, int, int, tuple[str, ...]], BuiltinDatasetSummaryData
+    tuple[str, str, int, int, tuple[tuple[str, tuple[str, str | None]], ...]],
+    BuiltinDatasetSummaryData,
 ] = {}
 
 
@@ -517,7 +522,7 @@ def summarize_builtin_dataset(
     target: OptimizationTarget,
     dataset_id: str,
     path: Path,
-    available_skills: Collection[str],
+    skill_names: SkillLabelNames,
 ) -> BuiltinDatasetSummaryData | None:
     """Summarize a built-in dataset file, caching by (path, target, mtime_ns, size, skills)."""
     if not path.is_file():
@@ -526,7 +531,7 @@ def summarize_builtin_dataset(
         stat = path.stat()
     except OSError:
         return None
-    skills_key = tuple(sorted(available_skills))
+    skills_key = tuple(sorted(skill_names.items()))
     cache_key = (str(path.resolve()), target, stat.st_mtime_ns, stat.st_size, skills_key)
     cached = _BUILTIN_SUMMARY_CACHE.get(cache_key)
     if cached is not None:
@@ -537,7 +542,7 @@ def summarize_builtin_dataset(
     rows, summary = opt_datasets.validate_and_summarize_jsonl(
         raw,
         target,
-        available_skills,
+        skill_names,
         strict_secrets=False,
         enforce_min_rows=False,
     )
@@ -634,18 +639,18 @@ def _load_and_validate_rlm_state(
 def _validate_artifact_sync(
     settings: Settings,
     sub_lm: dspy.BaseLM,
-    available_skills: tuple[Any, ...],
     target: OptimizationTarget,
     path: Path,
+    decision_model: str | None,
 ) -> None:
+    if target == "skills":
+        read_skill_calibration(path).validate_decision_model(decision_model)
+        return
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("Artifact file must contain a JSON object")
     if target == "rlm":
         agent.build_program(settings, [], sub_lm=sub_lm, optimized_state=raw)
-    elif target == "skills":
-        if available_skills:
-            build_skill_selector(available_skills, state_path=path)
     else:
         predictor = dspy.Predict(agent.MemoryGate)
         predictor.load(path)
@@ -658,7 +663,7 @@ async def validate_artifact_before_promote(
     object_key: str,
     sha256: str,
     size_bytes: int,
-    available_skills: tuple[Any, ...],
+    decision_model: str | None,
 ) -> Path:
     """Materialize and validate an artifact off the event loop before live promotion."""
     path = await materialize_artifact(
@@ -671,9 +676,9 @@ async def validate_artifact_before_promote(
         _validate_artifact_sync,
         runtime.settings,
         runtime.sub_lm,
-        available_skills,
         target,
         path,
+        decision_model,
     )
     return path
 
@@ -744,6 +749,8 @@ async def resolve_active_artifacts(
                 sha256=skills_promo.artifact_sha256,
                 size_bytes=skills_promo.artifact_size_bytes,
             )
+            calibration = await asyncio.to_thread(read_skill_calibration, path)
+            calibration.validate_decision_model(skills_promo.resolved_decision_model)
             skills_decision_lm = await _resolve_promotion_decision_lm(
                 runtime, skills_promo, updated
             )
@@ -976,8 +983,12 @@ async def create_ephemeral_neon_branch(
     if not api_key or not project_id:
         raise RuntimeError("Auto ephemeral Neon branch is not configured")
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    expires_at = (datetime.now(UTC) + _EPHEMERAL_BRANCH_TTL).strftime("%Y-%m-%dT%H:%M:%SZ")
     branch_payload: dict[str, Any] = {
-        "branch": {"name": f"opt-ui-{target}-{job_id.hex[:8]}"},
+        "branch": {
+            "name": f"opt-ui-{target}-{job_id.hex[:8]}",
+            "expires_at": expires_at,
+        },
         "endpoints": [{"type": "read_write"}],
     }
     if settings.neon_parent_branch_id:
@@ -1188,7 +1199,7 @@ async def _resolve_job_branch(
 
 
 def _job_config_snapshot(
-    spec: JobRunSpec, effective: Settings, mode: OptimizationBranchMode
+    spec: JobRunSpec, effective: Settings, mode: OptimizationBranchMode | None
 ) -> dict[str, Any]:
     is_rlm = spec.target == "rlm"
     models = {role: credential.model for role, credential in spec.role_credentials.items()}
@@ -1226,22 +1237,27 @@ async def admit_optimization_job(
     allow_direct_opt_in: bool,
 ) -> store.OptimizationJob:
     """Admit one durable job before registering its local supervisor."""
-    dataset = (
-        _JobDataset("builtin", str(spec.evaluation["benchmark"]))
-        if spec.target == "procedure_memory"
-        else await _resolve_job_dataset(runtime, spec.target, dataset_id)
-    )
-    custom_url = custom_database_url.get_secret_value().strip() if custom_database_url else ""
-    try:
-        mode, url = await _resolve_job_branch(
-            runtime.settings,
-            branch_mode,
-            custom_url,
-            dataset.source,
-            allow_direct_opt_in=allow_direct_opt_in,
+    mode: OptimizationBranchMode | None = None
+    url: str | None = None
+    if spec.target == "skill_revision":
+        dataset = _JobDataset("builtin", SKILL_REVISION_BENCHMARK)
+    else:
+        dataset = (
+            _JobDataset("builtin", str(spec.evaluation["benchmark"]))
+            if spec.target == "procedure_memory"
+            else await _resolve_job_dataset(runtime, spec.target, dataset_id)
         )
-    except llm_registry.EndpointValidationError as error:
-        raise JobAdmissionError(str(error)) from error
+        custom_url = custom_database_url.get_secret_value().strip() if custom_database_url else ""
+        try:
+            mode, url = await _resolve_job_branch(
+                runtime.settings,
+                branch_mode,
+                custom_url,
+                dataset.source,
+                allow_direct_opt_in=allow_direct_opt_in,
+            )
+        except llm_registry.EndpointValidationError as error:
+            raise JobAdmissionError(str(error)) from error
     snapshot = _job_config_snapshot(spec, effective, mode)
     if spec.memory_id is not None:
         snapshot["evaluation_fingerprint"] = spec.evaluation["fingerprint"]
@@ -1356,7 +1372,7 @@ def build_subprocess_env(
             or decision_credential.provider_id is None
         ):
             env["TYPESAFE_API_KEY"] = typesafe_key
-    if target in {"rlm", "skills"} and effective.tavily_api_key:
+    if target in {"rlm", "skills", "skill_revision"} and effective.tavily_api_key:
         # Offline web tools replay fixtures. Only skill availability depends on this setting.
         if effective.tavily_api_key.get_secret_value():
             env["TAVILY_API_KEY"] = "available"
@@ -1378,7 +1394,7 @@ def build_subprocess_env(
     env["FLEET_MLFLOW_EXPERIMENT"] = optimization_experiment(effective)
 
     # Daytona credentials ONLY for non-local dspy.RLM runs
-    needs_daytona = target == "procedure_memory" or (
+    needs_daytona = target in {"procedure_memory", "skill_revision"} or (
         target == "rlm" and program_kind == "rlm" and not local_interpreter
     )
     if needs_daytona:
@@ -1593,9 +1609,25 @@ class _ProcessStop:
                 proc.kill()
 
 
+async def _write_worker_credentials(path: Path, spec: JobRunSpec) -> None:
+    credentials = {
+        role: credential.to_credentials_payload()
+        for role, credential in spec.role_credentials.items()
+    }
+    await asyncio.to_thread(_write_private_secret_file, path, json.dumps(credentials))
+
+
+async def _read_worker_report(path: Path, secrets: Sequence[str]) -> dict[str, Any] | None:
+    with suppress(json.JSONDecodeError, OSError):
+        report = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+        if isinstance(report, dict):
+            return opt_datasets.scrub_secrets(report, secrets)
+    return None
+
+
 async def _worker_command(
     spec: JobRunSpec,
-    branch_mode: OptimizationBranchMode,
+    branch_mode: OptimizationBranchMode | None,
     work_dir: Path,
     dataset_arg: Path | None,
 ) -> list[str]:
@@ -1617,6 +1649,17 @@ async def _worker_command(
             str(progress_path),
             str(report_path),
         ]
+    if spec.target == "skill_revision":
+        await _write_worker_credentials(credentials_file, spec)
+        return [
+            sys.executable,
+            "-m",
+            "fleet_rlm.skill_revision_eval",
+            str(credentials_file),
+            str(progress_path),
+            str(report_path),
+        ]
+    assert branch_mode is not None
     cmd: list[str] = [
         sys.executable,
         "-m",
@@ -1637,14 +1680,7 @@ async def _worker_command(
         str(spec.seed),
     ]
     if spec.role_credentials:
-        creds_payload = {
-            role: cred.to_credentials_payload() for role, cred in spec.role_credentials.items()
-        }
-        await asyncio.to_thread(
-            _write_private_secret_file,
-            credentials_file,
-            json.dumps(creds_payload, separators=(",", ":")),
-        )
+        await _write_worker_credentials(credentials_file, spec)
         cmd.extend(["--credentials-file", str(credentials_file)])
     cmd.extend(_optimizer_arguments(spec, dataset_arg, branch_mode))
 
@@ -1656,17 +1692,17 @@ async def supervise_optimization_job(
     job_id: UUID,
     *,
     spec: JobRunSpec,
-    branch_mode: OptimizationBranchMode,
+    branch_mode: OptimizationBranchMode | None,
     effective: Settings,
     builtin_dataset_path: Path | None,
     custom_dataset: store.OptimizationDataset | None,
-    db_url: str,
+    db_url: str | None,
 ) -> None:
     """Supervise an isolated optimization subprocess with hardened env, files, and cleanup."""
     cancel_event = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
     deadline = (
         asyncio.get_running_loop().time() + _MEMORY_EVALUATION_TIMEOUT_SECONDS
-        if spec.target == "procedure_memory"
+        if spec.target in {"procedure_memory", "skill_revision"}
         else None
     )
     ephemeral_branch_id: str | None = None
@@ -1763,7 +1799,8 @@ async def supervise_optimization_job(
                 await asyncio.to_thread(dataset_arg.write_bytes, raw_ds)
 
             db_url_file = work_dir / "database.url"
-            await asyncio.to_thread(_write_private_secret_file, db_url_file, db_url)
+            if db_url is not None:
+                await asyncio.to_thread(_write_private_secret_file, db_url_file, db_url)
 
             credentials_file = work_dir / "credentials.json"
             cmd = await _worker_command(spec, branch_mode, work_dir, dataset_arg)
@@ -1874,14 +1911,7 @@ async def supervise_optimization_job(
                 progress_state = opt_datasets.scrub_secrets(final_progress, extra_secrets)
             scrubbed_log_tail = opt_datasets.scrub_secrets(log_tail, extra_secrets)
 
-            report_payload: dict[str, Any] | None = None
-            if report_path.is_file():
-                with suppress(json.JSONDecodeError, OSError):
-                    parsed_report = json.loads(
-                        await asyncio.to_thread(report_path.read_text, encoding="utf-8")
-                    )
-                    if isinstance(parsed_report, dict):
-                        report_payload = opt_datasets.scrub_secrets(parsed_report, extra_secrets)
+            report_payload = await _read_worker_report(report_path, extra_secrets)
 
             unsuccessful = _unsuccessful_exit(
                 stop.terminate_sent, proc.returncode, scrubbed_log_tail
@@ -1911,6 +1941,8 @@ async def supervise_optimization_job(
                     artifact_key, artifact_path
                 )
 
+            if spec.target == "skill_revision" and report_payload is None:
+                raise RuntimeError("Skill revision worker did not produce an evaluation report")
             report = report_payload or {}
             report_inner = report.get("report")
             if not isinstance(report_inner, dict):

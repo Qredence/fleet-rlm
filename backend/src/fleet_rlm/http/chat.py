@@ -9,6 +9,7 @@ from contextvars import Context
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import UUID
@@ -27,7 +28,7 @@ from .. import db as store
 from ..activity import RunActivity
 from ..activity_evidence import evidence_secrets, historical_evidence
 from ..config import Settings
-from ..dispatch import DispatchRequest, action_options, parse_dispatch_request
+from ..dispatch import DISPATCH_SKILL, DispatchRequest, action_options, parse_dispatch_request
 from ..interpreter import (
     WORKSPACE,
     ArtifactSizeMismatch,
@@ -47,7 +48,14 @@ from ..interpreter import (
     upload_workspace_file,
 )
 from ..model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
-from ..skills import SkillRegistry, load_host_tools, select_skills
+from ..skills import (
+    SkillRegistry,
+    SkillSelection,
+    explicit_skill_pins,
+    load_host_tools,
+    select_skills,
+    unavailable_skill_selection,
+)
 from ..storage import ObjectStorage, StorageError
 from ..tracing import active_span, capture, preview, record, without_tracing
 from ..tracing import span as workspace_span
@@ -91,6 +99,7 @@ class ChatPayload(BaseModel):
 
 
 _CHAT_ADMISSION_SECONDS = 15
+_SKILL_ROUTING_SECONDS = 12
 
 
 _MEMORY_ADMISSION_SECONDS = 1
@@ -197,10 +206,7 @@ async def _prepare_turn(
     prompt = payload.latest_prompt()
     registry = await _skill_registry(runtime)
     skills_by_name = registry.pin_names()
-    mentioned = [name for name in skills_by_name if _skill_mention(name).search(prompt)]
-    pinned = list(
-        dict.fromkeys([*(name.removeprefix("@") for name in payload.pinned_skills), *mentioned])
-    )
+    pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
     if set(pinned) - skills_by_name.keys():
         raise HTTPException(422, "Unknown pinned Skill")
     for name in pinned:
@@ -714,11 +720,7 @@ def _record_budget(span: LiveSpan | None, budget: ModelCallBudget | None) -> Non
 def _select_dispatch(
     turn: Turn, files: list[store.File], prior_turns: list[dict]
 ) -> DispatchRequest | None:
-    if (
-        files
-        or prior_turns
-        or set(turn.pinned_skills) - {"scientific-computing", "@scientific-computing"}
-    ):
+    if files or prior_turns or set(turn.pinned_skills) - {DISPATCH_SKILL, f"@{DISPATCH_SKILL}"}:
         return None
     return parse_dispatch_request(turn.prompt)
 
@@ -734,15 +736,68 @@ def _required_dispatch_paths(
     return paths
 
 
-def _record_skill_route(routing: LiveSpan | None, pinned: list[str], selected: list[str]) -> None:
-    if routing is not None:
-        record(
-            routing.set_attributes,
-            {
-                "fleet.skills.selected": selected,
-                "fleet.skills.route": "pinned" if pinned else "automatic",
-                "fleet.skills.outcome": "selected" if selected else "none",
-            },
+def _record_skill_route(routing: LiveSpan | None, selection: SkillSelection) -> None:
+    if routing is None:
+        return
+    selected = [skill.name for skill in selection.active_skills]
+    mode = "automatic"
+    if selection.pins:
+        mode = "mixed" if len(selection.pins) < len(selected) else "pinned"
+    outcome = "selected" if selected else "none"
+    if not selection.automatic_available:
+        outcome = "unavailable"
+    record(
+        routing.set_attributes,
+        {
+            "fleet.skills.selected": selected,
+            "fleet.skills.pinned": list(selection.pins),
+            "fleet.skills.route": mode,
+            "fleet.skills.outcome": outcome,
+            "fleet.skills.decision_model": selection.decision_model or "",
+        },
+    )
+
+
+async def _route_turn_skills(
+    runtime: Runtime,
+    effective: Settings,
+    turn: Turn,
+    prior_turns: list[dict[str, str]],
+    files: list[store.File],
+    budget: ModelCallBudget | None,
+    promoted_decision_lm: dspy.BaseLM | None,
+) -> SkillSelection:
+    registry = turn.skills
+    if budget is not None:
+        registry = SkillRegistry(
+            tuple(skill for skill in registry.skills if skill.name == DISPATCH_SKILL)
+        )
+    known = registry.pin_names()
+    pinned = {known[name] for name in turn.pinned_skills}
+    if all(skill in pinned for skill in registry.available_skills(effective)):
+        return select_skills(effective, registry, turn.prompt, turn.pinned_skills)
+    remaining = turn.deadline - asyncio.get_running_loop().time()
+    seconds = min(_SKILL_ROUTING_SECONDS, remaining / 2)
+    deadline = monotonic() + seconds
+    lm = promoted_decision_lm
+    try:
+        async with asyncio.timeout(seconds):
+            lm = lm or await _request_decision_lm(runtime, effective)
+            return await asyncio.to_thread(
+                select_skills,
+                effective,
+                registry,
+                turn.prompt,
+                turn.pinned_skills,
+                prior_turns=prior_turns,
+                files=[{"path": file.path, "kind": file.kind} for file in files],
+                decision_lm=budgeted_model(lm, budget, "skill"),
+                deadline=deadline,
+            )
+    except Exception as error:
+        _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
+        return unavailable_skill_selection(
+            turn.skills, turn.pinned_skills, getattr(lm, "model", effective.decision_model)
         )
 
 
@@ -1155,32 +1210,35 @@ async def _execute_turn(
                 activity.step("skill_route", pinned=bool(turn.pinned_skills)) as (route_id, routed),
                 workspace_span("fleet.skills.route") as routing,
             ):
-                decision_lm = active_artifacts.skills_decision_lm or await _request_decision_lm(
-                    runtime, effective
-                )
-                billing_model = (
-                    "decision",
-                    getattr(decision_lm, "model", None) or effective.decision_model,
-                )
                 with activity.models("decision", parent_id=route_id):
-                    selection = await asyncio.to_thread(
-                        select_skills,
+                    selection = await _route_turn_skills(
+                        runtime,
                         effective,
-                        turn.skills,
-                        turn.prompt,
-                        turn.pinned_skills,
-                        prior_turns=prior_turns,
-                        decision_lm=budgeted_model(decision_lm, budget, "skill"),
+                        turn,
+                        prior_turns,
+                        files,
+                        budget,
+                        active_artifacts.skills_decision_lm,
                     )
-                billing_model = None
                 selected_skill_names = [skill.name for skill in selection.active_skills]
-                routed["skills"] = selected_skill_names
+                routed.update(
+                    skills=selected_skill_names,
+                    pinned_skills=list(selection.pins),
+                    routing_unavailable=not selection.automatic_available,
+                )
                 activity.evidence(
                     route_id,
-                    inputs={"Pinned skills": turn.pinned_skills},
-                    outputs={"Selected skills": selection.scores},
+                    inputs={"Pinned skills": list(selection.pins)},
+                    outputs={
+                        "Decision model": selection.decision_model,
+                        "Model-selected skills": {
+                            name: selection.scores[name]
+                            for name in selected_skill_names
+                            if name not in selection.pins
+                        },
+                    },
                 )
-                _record_skill_route(routing, turn.pinned_skills, selected_skill_names)
+                _record_skill_route(routing, selection)
             stage = "memory.retrieve"
             with activity.step("memory") as (memory_row, retrieved):
                 records, procedures, task_memories = await _retrieve_turn_memories(
@@ -1220,6 +1278,7 @@ async def _execute_turn(
                             (skill.name, selection.scores[skill.name])
                             for skill in selection.active_skills
                         ],
+                        pins=selection.pins,
                     )
                     await stream.files(run_id, manifest)
 

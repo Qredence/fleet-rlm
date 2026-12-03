@@ -11,7 +11,6 @@ import dspy
 import pytest
 from dspy.clients.backend_selection import select_backend
 from dspy.clients.base_lm import BaseLM
-from dspy.experimental import ReAnchor
 from pydantic import SecretStr
 
 from fleet_rlm import (
@@ -127,83 +126,20 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
     assert 0.5 < partial.score < 1.0
     assert empty.score == 0.0
 
-    gold_skill = dspy.Example(needs_skill=True, expected_skill="data-analysis")
-    assert (
-        optimize.skill_metric(
-            gold_skill,
-            SimpleNamespace(
-                needs_skill=SimpleNamespace(value=True),
-                primary_skill=SimpleNamespace(value="data-analysis"),
-            ),
-        )
-        == 1.0
+    gold = dspy.Example(
+        expected_skills=["data-analysis", "charts"],
+        pinned_skills=["data-analysis"],
+        forbidden_skills=["web-research"],
     )
+    assert optimize.skill_metric(gold, dspy.Prediction(selected_skills=["charts"])) == 1.0
+    assert optimize.skill_metric(gold, dspy.Prediction(selected_skills=[])) == 2 / 3
     assert (
-        optimize.skill_metric(
-            dspy.Example(needs_skill=False, expected_skill=None),
-            SimpleNamespace(
-                needs_skill=SimpleNamespace(value=False),
-                primary_skill=SimpleNamespace(value="charts"),
-            ),
-        )
-        == 1.0
-    )
-    assert (
-        optimize.skill_metric(
-            gold_skill,
-            SimpleNamespace(
-                needs_skill=SimpleNamespace(value=True),
-                primary_skill=SimpleNamespace(value="charts"),
-            ),
-        )
+        optimize.skill_metric(gold, dspy.Prediction(selected_skills=["charts", "web-research"]))
         == 0.0
     )
-    # 1-skill selector predictions omit primary_skill entirely.
-    assert (
-        optimize.skill_metric(
-            gold_skill,
-            dspy.Prediction(needs_skill=SimpleNamespace(value=True)),
-        )
-        == 1.0
-    )
-    assert (
-        optimize.skill_metric(
-            gold_skill,
-            dspy.Prediction(needs_skill=SimpleNamespace(value=False)),
-        )
-        == 0.25
-    )
-    assert (
-        optimize.skill_metric(
-            gold_skill,
-            SimpleNamespace(
-                needs_skill=SimpleNamespace(value=False),
-                primary_skill=SimpleNamespace(value="data-analysis"),
-            ),
-        )
-        == 0.25
-    )
-    assert (
-        optimize.skill_metric(
-            dspy.Example(needs_skill=False, expected_skill=None),
-            dspy.Prediction(needs_skill=SimpleNamespace(value=False)),
-        )
-        == 1.0
-    )
-    assert (
-        optimize.skill_metric(
-            dspy.Example(needs_skill=False, expected_skill=None),
-            dspy.Prediction(needs_skill=SimpleNamespace(value=True)),
-        )
-        == 0.0
-    )
-    assert (
-        optimize.skill_metric(
-            gold_skill,
-            SimpleNamespace(needs_skill=SimpleNamespace(value=True), primary_skill=None),
-        )
-        == 0.0
-    )
+    empty = dspy.Example(expected_skills=[], pinned_skills=[], forbidden_skills=[])
+    assert optimize.skill_metric(empty, dspy.Prediction(selected_skills=[])) == 1.0
+    assert optimize.skill_metric(empty, dspy.Prediction(selected_skills=["charts"])) == 0.0
 
     gold_mem = dspy.Example(worth_saving=True, action="insert", scope="global")
     assert (
@@ -887,9 +823,27 @@ async def test_load_rlm_examples_from_db_reads_completed_roots(
     assert examples[1].files_manifest == []
 
 
+class _FakeSkillLM(BaseLM):
+    supports_decision_requests = True
+
+    def __init__(self, registry, route):
+        super().__init__(model="typesafe:jev-1.14.0", cache=True)
+        self.names = {skills._field_name(skill): skill.name for skill in registry.skills}
+        self.route = route
+
+    def __call__(self, request, **kwargs):
+        task = json.loads(request.messages[0].parts[0].value["inputs"]["task"])
+        answers = {
+            field: {"noul": self.route(task, self.names[field])}
+            for field in request.config.extensions["questions"]
+        }
+        return SimpleNamespace(provider_data={"typesafe": {"answers": answers}})
+
+
 def test_optimize_skills_reanchor_and_cli_reminder(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
+    monkeypatch.setattr(optimize, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     dataset = _write_jsonl(
         tmp_path / "skills.jsonl",
         [
@@ -900,150 +854,79 @@ def test_optimize_skills_reanchor_and_cli_reminder(
         ],
     )
     captured: dict = {}
+    registry = skills.SkillRegistry.load(settings.skills_dir)
+    lm = _FakeSkillLM(registry, lambda state, name: 0.1)
 
     class FakeReAnchor:
         def __init__(self, metric, **kwargs):
             captured["metric"] = metric
-            captured["kwargs"] = kwargs
-            self.report = {
-                "train_score_before": 0.5,
-                "train_score": 0.9,
-                "val_score_before": 0.5,
-                "val_score": 1.0,
-                "fitted": {"needs_skill": {"threshold": 0.65}},
-            }
+            self.report = {"val_score_before": 0.5, "val_score": 1.0}
 
         def compile(self, student, *, trainset, valset=None):
             captured["student"] = student
             captured["trainset"] = trainset
             captured["valset"] = valset
             compiled = student.deepcopy()
-            compiled.fields = {
-                "needs_skill": {"threshold": 0.65},
-                "primary_skill": {"weights": {"data-analysis": 1.5}},
-            }
+            compiled.batches[0].fields[skills._field_name(registry.skills[0])]["threshold"] = 0.65
             return compiled
 
     monkeypatch.setattr(optimize, "ReAnchor", FakeReAnchor)
-    monkeypatch.setattr(optimize.dspy, "LM", MagicMock(return_value="dummy-jev"))
+    monkeypatch.setattr(optimize.dspy, "LM", lambda _model: lm)
     output_path = tmp_path / "skill_selector.json"
-    exit_code = optimize.main(
-        [
-            "--target",
-            "skills",
-            "--database-url",
-            _BRANCH_URL,
-            "--dataset",
-            str(dataset),
-            "--output",
-            str(output_path),
-        ],
-        settings=settings,
+    assert (
+        optimize.main(
+            [
+                "--target",
+                "skills",
+                "--database-url",
+                _BRANCH_URL,
+                "--dataset",
+                str(dataset),
+                "--output",
+                str(output_path),
+            ],
+            settings=settings,
+        )
+        == 0
     )
-    assert exit_code == 0
     assert captured["metric"] is optimize.skill_metric
-    assert isinstance(captured["student"], dspy.Predict)
-    assert {"needs_skill", "primary_skill"} <= set(captured["student"].signature.output_fields)
+    assert isinstance(captured["student"], skills.SkillRouter)
     assert len(captured["trainset"]) == 3 and len(captured["valset"]) == 1
-    assert output_path.is_file()
-
-    reloaded = skills.build_skill_selector(
-        skills.SkillRegistry.load(settings.skills_dir).skills, output_path
-    )
-    assert reloaded.fields["needs_skill"]["threshold"] == 0.65
-    assert reloaded.fields["primary_skill"]["weights"]["data-analysis"] == 1.5
-
-    stdout = capsys.readouterr().out
-    assert "FLEET_DECISION_MODEL" in stdout
-    assert "typesafe:jev-latest" in stdout
+    state = skills.read_skill_calibration(output_path)
+    assert state.version == 2 and state.thresholds["charts"].threshold == 0.65
+    assert state.decision_model == lm.model
+    assert "FLEET_DECISION_MODEL" in capsys.readouterr().out
 
 
 def test_optimize_single_skill_real_reanchor(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(optimize, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     single_skills_dir = tmp_path / "single-skills"
     skill_dir = single_skills_dir / "data-analysis"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(
-        "---\nname: data-analysis\ndescription: Analyze tabular CSV data\n---\nInspect CSV.\n",
-        encoding="utf-8",
+        "---\nname: data-analysis\ndescription: Analyze CSV\n---\nInspect CSV.\n"
     )
     single_settings = settings.model_copy(update={"skills_dir": single_skills_dir})
     registry = skills.SkillRegistry.load(single_skills_dir)
-    assert len(registry.skills) == 1
-
-    probabilities = {
-        "csv-1": 0.92,
-        "csv-2": 0.88,
-        "csv-3": 0.84,
-        "csv-4": 0.80,
-        "csv-5": 0.78,
-        "csv-6": 0.86,
-        "chat-1": 0.64,
-        "chat-2": 0.62,
-        "chat-3": 0.60,
-        "chat-4": 0.58,
-        "chat-5": 0.56,
-        "chat-6": 0.61,
-    }
-
-    class FakeDecisionLM(BaseLM):
-        supports_decision_requests = True
-
-        def __init__(self) -> None:
-            super().__init__(model="typesafe:jev-fake", cache=True)
-
-        def __call__(self, request, **kwargs):
-            task = request.messages[0].parts[0].value["inputs"]["task"]
-            assert set(request.config.extensions["questions"]) == {"needs_skill"}
-            return SimpleNamespace(
-                provider_data={
-                    "typesafe": {"answers": {"needs_skill": {"noul": probabilities[task]}}}
-                }
-            )
-
-    fake_lm = FakeDecisionLM()
-
-    # 1. Direct real ReAnchor.compile on a 1-skill selector must not crash in _fit_weights.
-    selector = skills.build_skill_selector(registry.skills)
-    assert set(selector.signature.output_fields) == {"needs_skill"}
-    trainset = [
-        dspy.Example(
-            task=f"csv-{index}", needs_skill=True, expected_skill="data-analysis"
-        ).with_inputs("task")
-        for index in range(1, 6)
-    ] + [
-        dspy.Example(task=f"chat-{index}", needs_skill=False, expected_skill=None).with_inputs(
-            "task"
-        )
-        for index in range(1, 6)
-    ]
-    valset = [
-        dspy.Example(task="csv-6", needs_skill=True, expected_skill="data-analysis").with_inputs(
-            "task"
-        ),
-        dspy.Example(task="chat-6", needs_skill=False, expected_skill=None).with_inputs("task"),
-    ]
-    with dspy.context(lm=fake_lm):
-        reanchor = ReAnchor(optimize.skill_metric, require_cache=False)
-        compiled = reanchor.compile(selector, trainset=trainset, valset=valset)
-    threshold = compiled.fields["needs_skill"]["threshold"]
-    assert 0.64 < threshold < 0.78
-    assert reanchor.report["train_score_before"] == 0.5
-    assert reanchor.report["train_score"] == 1.0
-    assert reanchor.report["val_score_before"] == 0.5
-    assert reanchor.report["val_score"] == 1.0
-
-    # 2. Full optimize_skills -> save -> reload -> select_skills round-trip with real ReAnchor.
+    lm = _FakeSkillLM(
+        registry, lambda state, name: 0.66 if state["current_request"].startswith("csv") else 0.55
+    )
     dataset = _write_jsonl(
         tmp_path / "single-skills.jsonl",
         [
-            {"task": task, "expected_skill": "data-analysis" if task.startswith("csv") else None}
-            for task in probabilities
+            {
+                "task": f"{label}-{index}",
+                "expected_skill": "data-analysis" if label == "csv" else None,
+                "split": "train" if index < 6 else "holdout",
+            }
+            for label in ("csv", "chat")
+            for index in range(1, 7)
         ],
     )
+    monkeypatch.setattr(optimize.dspy, "LM", lambda _model: lm)
     output_path = tmp_path / "single_skill_selector.json"
-    monkeypatch.setattr(optimize.dspy, "LM", lambda _model: fake_lm)
     result = optimize.optimize_skills(
         single_settings,
         database_url=_BRANCH_URL,
@@ -1052,26 +935,18 @@ def test_optimize_single_skill_real_reanchor(
         seed=0,
         require_cache=False,
     )
-    assert result.saved is True
-    assert result.optimized_score == 1.0
-    assert output_path.is_file()
-    saved_payload = json.loads(output_path.read_text(encoding="utf-8"))
-    assert saved_payload["lm"] is None
-    assert "primary_skill" not in saved_payload.get("fields", {})
-
-    reloaded = skills.build_skill_selector(registry.skills, output_path)
-    calibrated_threshold = reloaded.fields["needs_skill"]["threshold"]
-    assert 0.64 < calibrated_threshold < 0.78
-
-    monkeypatch.setattr(skills.dspy, "LM", lambda _model: fake_lm)
-    runtime_settings = single_settings.model_copy(update={"skill_selector_path": output_path})
-    positive = skills.select_skills(runtime_settings, registry, "csv-6")
-    assert [skill.name for skill in positive.active_skills] == ["data-analysis"]
-    assert positive.scores == {"data-analysis": 0.86}
-
-    negative = skills.select_skills(runtime_settings, registry, "chat-6")
-    assert negative.active_skills == ()
-    assert negative.scores == {"data-analysis": 0.61}
+    assert result.saved and result.optimized_score == 1.0
+    calibration = skills.read_skill_calibration(output_path)
+    assert 0.55 < calibration.thresholds["data-analysis"].threshold <= 0.66
+    runtime = single_settings.model_copy(update={"skill_selector_path": output_path})
+    assert (
+        skills.select_skills(runtime, registry, "csv-6", decision_lm=lm).active_skills
+        == registry.skills
+    )
+    assert not skills.select_skills(runtime, registry, "chat-6", decision_lm=lm).active_skills
+    different_model = lm.copy(model="typesafe:jev-1.13.0")
+    selection = skills.select_skills(runtime, registry, "csv-6", decision_lm=different_model)
+    assert selection.automatic_available and not selection.active_skills
 
 
 def test_optimize_memory_reanchor_and_cli_reminder(
@@ -1157,6 +1032,11 @@ def test_optimize_memory_reanchor_and_cli_reminder(
 def test_optimize_production_skill_catalog_with_reanchor(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(optimize, "_fetch_jev_metadata", lambda *args, **kwargs: {})
+    # The fake choice probabilities cover the bundled catalog, independent of local installs.
+    monkeypatch.setattr(
+        skills.SkillRegistry, "with_installed", lambda registry, _directory: registry
+    )
     prod_skills_dir = Path(__file__).resolve().parents[1] / "skills"
     registry = skills.SkillRegistry.load(prod_skills_dir)
     skill_names = tuple(skill.name for skill in registry.skills)
@@ -1173,75 +1053,40 @@ def test_optimize_production_skill_catalog_with_reanchor(
         "xlsx",
     )
 
-    rows = []
-    choice_table: dict[str, tuple[float, dict[str, float]]] = {}
-    for index, skill_name in enumerate(skill_names):
-        for variant in (1, 2):
-            task = f"task-{skill_name}-{variant}"
-            rows.append({"task": task, "expected_skill": skill_name})
-            probs = {
-                candidate: (0.72 if candidate == skill_name else 0.28 / (len(skill_names) - 1))
-                for candidate in skill_names
-            }
-            choice_table[task] = (0.88 - 0.01 * index, probs)
-    for variant in range(1, 7):
-        task = f"smalltalk-{variant}"
-        rows.append({"task": task, "expected_skill": None})
-        uniform = {candidate: 1.0 / len(skill_names) for candidate in skill_names}
-        choice_table[task] = (0.56 + 0.01 * variant, uniform)
-
-    class FakeSixSkillDecisionLM(BaseLM):
-        supports_decision_requests = True
-
-        def __init__(self) -> None:
-            super().__init__(model="typesafe:jev-six-skill", cache=True)
-
-        def __call__(self, request, **kwargs):
-            task = request.messages[0].parts[0].value["inputs"]["task"]
-            assert set(request.config.extensions["questions"]) == {"needs_skill", "primary_skill"}
-            noul_prob, choice_probs = choice_table[task]
-            return SimpleNamespace(
-                provider_data={
-                    "typesafe": {
-                        "answers": {
-                            "needs_skill": {"noul": noul_prob},
-                            "primary_skill": {"probabilities": choice_probs, "confidence": 0.8},
-                        }
-                    }
-                }
-            )
-
-    fake_lm = FakeSixSkillDecisionLM()
-    dataset = _write_jsonl(tmp_path / "six-skills.jsonl", rows)
-    output_path = tmp_path / "six_skill_selector.json"
+    rows = [
+        {
+            "task": f"{name} {index}",
+            "expected_skill": name if name in skill_names else None,
+            "split": "train" if index < 6 else "holdout",
+        }
+        for name in (*skill_names, "smalltalk")
+        for index in range(1, 7)
+    ]
+    dataset = _write_jsonl(tmp_path / "bundled-skills.jsonl", rows)
+    out = tmp_path / "skill_selector.json"
     prod_settings = settings.model_copy(
         update={"skills_dir": prod_skills_dir, "tavily_api_key": SecretStr("offline")}
     )
-
-    monkeypatch.setattr(optimize.dspy, "LM", lambda _model: fake_lm)
+    lm = _FakeSkillLM(
+        registry,
+        lambda state, name: 0.65 if state["current_request"].split()[0] == name else 0.53,
+    )
+    monkeypatch.setattr(optimize.dspy, "LM", lambda _model: lm)
     result = optimize.optimize_skills(
         prod_settings,
         database_url=_BRANCH_URL,
         dataset=dataset,
-        output_path=output_path,
+        output_path=out,
         seed=0,
         require_cache=False,
     )
-    assert result.saved is True
-    assert result.optimized_score == 1.0
-    assert output_path.is_file()
-
-    reloaded = skills.build_skill_selector(registry.skills, output_path)
-    assert set(reloaded.signature.output_fields) == {"needs_skill", "primary_skill"}
-    assert 0.62 < reloaded.fields["needs_skill"]["threshold"] < 0.83
-
-    monkeypatch.setattr(skills.dspy, "LM", lambda _model: fake_lm)
-    runtime_settings = prod_settings.model_copy(update={"skill_selector_path": output_path})
-    for skill_name in skill_names:
-        selected = skills.select_skills(runtime_settings, registry, f"task-{skill_name}-1")
-        assert [s.name for s in selected.active_skills] == [skill_name]
-    skipped = skills.select_skills(runtime_settings, registry, "smalltalk-1")
-    assert skipped.active_skills == ()
+    state = skills.read_skill_calibration(out)
+    assert result.saved
+    assert set(state.thresholds) == set(skill_names)
+    assert result.report["diagnostics_after"]["required_skill_recall"] == 1.0
+    runtime = prod_settings.model_copy(update={"skill_selector_path": out})
+    selected = skills.select_skills(runtime, registry, "smalltalk 6", decision_lm=lm)
+    assert not selected.active_skills
 
 
 def test_holdout_report_does_not_truncate_promotion_regressions() -> None:
@@ -1414,7 +1259,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
         prod_skills_dir
     )
     loaded = optimize.load_skills_dataset(dataset, registry, settings=with_tavily_settings)
-    expected_wire, _ = skills.format_selector_task(
+    expected_wire = skills.format_selector_task(
         "who won in Georgia?",
         [
             {
@@ -1428,7 +1273,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
     assert loaded[0].secondary_skills == ["data-analysis"]
     assert loaded[0].lineage == "followup-election"
     assert loaded[0].split == "train"
-    assert loaded[1].task == "hello there"
+    assert json.loads(loaded[1].task)["current_request"] == "hello there"
     assert loaded[1].is_multi_turn is False
 
     # Installed skills under .installed/ are included by optimize_skills.
@@ -1459,7 +1304,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
             }
 
         def compile(self, student, *, trainset, valset=None):
-            seen_candidates.append(set(student.signature.output_fields))
+            seen_candidates.append({skill.name for skill in student.skills_by_field.values()})
             return student.deepcopy()
 
     monkeypatch.setattr(optimize, "ReAnchor", FakeReAnchor)
@@ -1469,9 +1314,10 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
         database_url=_BRANCH_URL,
         dataset=installed_dataset,
         output_path=tmp_path / "installed_out.json",
+        force=True,
     )
     assert result.saved is True
-    assert seen_candidates == [{"needs_skill", "primary_skill"}]
+    assert seen_candidates == [{"charts", "custom-audit", "data-analysis"}]
 
 
 def test_memory_dataset_normalizes_existing_memories_matching_runtime(tmp_path: Path) -> None:
@@ -3261,67 +3107,34 @@ def test_reanchor_telemetry_eligible_gate_checks_param_diffs_case_deltas_and_for
                 "task": "Just saying hi",
                 "expected_skill": None,
                 "lineage": "ho-hi",
+                "forbidden_skills": ["charts"],
                 "split": "holdout",
             },
         ],
     )
 
-    class FakeSkillDecisionLM(BaseLM):
-        supports_decision_requests = True
+    registry = skills.SkillRegistry.load(settings.skills_dir)
 
-        def __init__(self) -> None:
-            super().__init__(model="typesafe:jev-1.14.0", cache=True)
-            self.history = [{"response": {"model": "jev-1.14.0"}}]
+    def probabilities(state, name):
+        task = state["current_request"]
+        if "CSV" in task:
+            return 0.88 if name == "data-analysis" else 0.73
+        return 0.74 if name == "data-analysis" else 0.20
 
-        def __call__(self, request, **kwargs):
-            task = request.messages[0].parts[0].value["inputs"]["task"]
-            is_hi = "Just saying hi" in task or "Hello" in task
-            return SimpleNamespace(
-                provider_data={
-                    "typesafe": {
-                        "answers": {
-                            # Baseline 0.50 marks greeting as FP (0.62 >= 0.50);
-                            # calibrated 0.72 fixes greeting while keeping CSV positive (0.91).
-                            "needs_skill": {"noul": 0.62 if is_hi else 0.91},
-                            "primary_skill": {
-                                "probabilities": {"data-analysis": 0.65, "charts": 0.35},
-                                "confidence": 0.65,
-                            },
-                        }
-                    }
-                }
-            )
-
-    fake_lm = FakeSkillDecisionLM()
+    fake_lm = _FakeSkillLM(registry, probabilities)
+    data_field = skills._field_name(registry.pin_names()["data-analysis"])
 
     class FakeQualifyingReAnchor:
         def __init__(self, _metric, **_kwargs):
-            self.report = {
-                "train_score_before": 0.5,
-                "train_score": 1.0,
-                "val_score_before": 0.5,
-                "val_score": 1.0,
-                "fitted": [
-                    {"field": "needs_skill", "parameter": "threshold", "value": 0.72},
-                    {
-                        "field": "primary_skill",
-                        "parameter": "weights",
-                        "value": {"data-analysis": 1.25, "charts": 0.85},
-                    },
-                ],
-            }
+            self.report = {"val_score_before": 0.5, "val_score": 1.0}
 
         def compile(self, student, *, trainset, valset=None):
             compiled = student.deepcopy()
-            compiled.fields = {
-                "needs_skill": {"threshold": 0.72},
-                "primary_skill": {"weights": {"data-analysis": 1.25, "charts": 0.85}},
-            }
+            compiled.batches[0].fields[data_field]["threshold"] = 0.80
             return compiled
 
     monkeypatch.setattr(optimize, "ReAnchor", FakeQualifyingReAnchor)
     monkeypatch.setattr(optimize.dspy, "LM", lambda _model: fake_lm)
-
     qual_res = optimize.optimize_skills(
         settings,
         database_url=_BRANCH_URL,
@@ -3329,87 +3142,50 @@ def test_reanchor_telemetry_eligible_gate_checks_param_diffs_case_deltas_and_for
         output_path=tmp_path / "skills_ok.json",
         require_cache=False,
     )
-    assert qual_res.saved is True
-    assert qual_res.report["eligible"] is True
+    assert qual_res.saved and qual_res.report["eligible"]
     checks = {item["name"]: item for item in qual_res.report["gate_checks"]}
     assert set(checks) == {
         "parameters_changed",
         "holdout_score_improved",
-        "fp_rate_non_regression",
+        "extra_skill_allowance",
+        "explicit_skill_exclusions",
     }
-    assert all(item["passed"] is True for item in checks.values())
-    for item in checks.values():
-        assert {"name", "label", "passed", "actual", "threshold", "reason"} <= set(item)
-
-    param_diffs = {
-        (item["gate"], item["parameter"]): item for item in qual_res.report["parameter_diffs"]
-    }
-    assert param_diffs[("needs_skill", "threshold")] == {
-        "gate": "needs_skill",
-        "parameter": "threshold",
-        "baseline": 0.5,
-        "fitted": 0.72,
-        "delta": 0.22,
-    }
-    assert param_diffs[("primary_skill", "weight:data-analysis")] == {
-        "gate": "primary_skill",
-        "parameter": "weight:data-analysis",
-        "baseline": 1.0,
-        "fitted": 1.25,
-        "delta": 0.25,
-    }
-    assert param_diffs[("primary_skill", "weight:charts")] == {
-        "gate": "primary_skill",
-        "parameter": "weight:charts",
-        "baseline": 1.0,
-        "fitted": 0.85,
-        "delta": -0.15,
-    }
-
-    assert qual_res.report["diagnostics_before"]["fp_rate"] == 1.0
-    assert qual_res.report["diagnostics_after"]["fp_rate"] == 0.0
-    assert qual_res.report["diagnostics_after"]["primary_accuracy"] == 1.0
-    assert qual_res.report["diagnostics_after"]["multi_turn_accuracy"] == 1.0
-    assert qual_res.report["diagnostics_after"]["secondary_hit_rate"] == 1.0
-    assert len(qual_res.report["fixed_cases"]) == 1
+    assert all(item["passed"] for item in checks.values())
+    assert [item for item in qual_res.report["parameter_diffs"] if item["delta"]] == [
+        {
+            "gate": "data-analysis",
+            "parameter": "threshold",
+            "baseline": 0.70,
+            "fitted": 0.80,
+            "delta": 0.10,
+        },
+    ]
+    assert qual_res.report["diagnostics_before"]["extra_activation_rate"] == 0.5
+    assert qual_res.report["diagnostics_after"]["extra_activation_rate"] == 0.0
+    assert qual_res.report["diagnostics_after"]["required_skill_recall"] == 1.0
     assert qual_res.report["fixed_cases"][0]["lineage"] == "ho-hi"
-    assert qual_res.report["fixed_cases"][0]["outcome"] == "fixed"
-    assert qual_res.report["fixed_cases"][0]["baseline_pred"] == "data-analysis"
-    assert qual_res.report["fixed_cases"][0]["candidate_pred"] == "none"
     assert qual_res.report["regressed_cases"] == []
     assert len(qual_res.report["case_deltas"]) == 2
-    assert qual_res.report["models"]["decision_lm"]["dialect"] == "typesafe"
 
-    # --force on a failing ReAnchor run MUST keep eligible=False while setting saved=True.
-    class FakeRegressingReAnchor:
-        def __init__(self, _metric, **_kwargs):
-            self.report = {
-                "val_score_before": 0.8,
-                "val_score": 0.8,
-                "fp_rate_before": 0.0,
-                "fp_rate_after": 0.5,
-                "fitted": [{"field": "needs_skill", "parameter": "threshold", "value": 0.30}],
-            }
-
+    class FakeRegressingReAnchor(FakeQualifyingReAnchor):
         def compile(self, student, *, trainset, valset=None):
             compiled = student.deepcopy()
-            compiled.fields = {"needs_skill": {"threshold": 0.30}}
+            compiled.batches[0].fields[skills._field_name(registry.pin_names()["charts"])][
+                "threshold"
+            ] = 0.10
             return compiled
 
     monkeypatch.setattr(optimize, "ReAnchor", FakeRegressingReAnchor)
-    monkeypatch.setattr(optimize.dspy, "LM", MagicMock(return_value="dummy-jev"))
-    forced_res = optimize.optimize_skills(
+    forced = optimize.optimize_skills(
         settings,
         database_url=_BRANCH_URL,
         dataset=dataset,
-        output_path=tmp_path / "skills_forced.json",
+        output_path=tmp_path / "forced.json",
         force=True,
     )
-    assert forced_res.saved is True
-    assert forced_res.report["eligible"] is False
-    forced_checks = {item["name"]: item for item in forced_res.report["gate_checks"]}
-    assert forced_checks["holdout_score_improved"]["passed"] is False
-    assert forced_checks["fp_rate_non_regression"]["passed"] is False
+    assert forced.saved and not forced.report["eligible"]
+    forced_checks = {item["name"]: item["passed"] for item in forced.report["gate_checks"]}
+    assert forced_checks["explicit_skill_exclusions"] is False
 
 
 def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scrubbing(

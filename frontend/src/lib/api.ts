@@ -179,6 +179,7 @@ export interface WorkspaceSettingsView {
 }
 
 export type OptimizationTarget = 'skills' | 'memory' | 'rlm'
+export type OptimizationJobTarget = OptimizationTarget | 'skill_revision'
 export type OptimizationBranchMode = 'auto_neon' | 'configured_branch' | 'custom_branch' | 'direct_readonly'
 export type OptimizationJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 export type OptimizationStorageBackend = 'builtin' | 'neon' | 'daytona_volume'
@@ -336,7 +337,7 @@ export interface OptimizationJobProgress {
 
 export interface OptimizationJobSummary {
   id: string
-  target: OptimizationTarget
+  target: OptimizationJobTarget
   program_kind: string | null
   status: OptimizationJobStatus
   stage: string
@@ -435,7 +436,7 @@ export interface OptimizationDatasetPreview {
 }
 
 export interface OptimizationJobCreate {
-  target: OptimizationTarget
+  target: OptimizationJobTarget
   dataset_id?: string | null
   program_kind?: 'rlm' | 'flex'
   branch_mode?: OptimizationBranchMode | null
@@ -646,7 +647,7 @@ export function createApi(token?: string) {
     async deleteOptimizationDataset(id: string) {
       await request(`${optimizationsPath}/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },
-    listOptimizationJobs(filters: { target?: OptimizationTarget; status?: OptimizationJobStatus; limit?: number } = {}, signal?: AbortSignal) {
+    listOptimizationJobs(filters: { target?: OptimizationJobTarget; status?: OptimizationJobStatus; limit?: number } = {}, signal?: AbortSignal) {
       const params = new URLSearchParams()
       if (filters.target) params.set('target', filters.target)
       if (filters.status) params.set('status', filters.status)

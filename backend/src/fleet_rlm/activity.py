@@ -54,6 +54,8 @@ class Fields(TypedDict, total=False):
     evidence: dict
     reused: bool
     pinned: bool
+    pinned_skills: list[str]
+    routing_unavailable: bool
     skills: list[str]
     tool: str
     memories: int

@@ -9,7 +9,7 @@ import sys
 from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -115,138 +115,117 @@ def _skill(root, name, description="Analyze CSV data"):
     return path
 
 
-def test_skill_registry_and_pinned_override(settings, tmp_path, monkeypatch):
+def _skill_decisions(predictor, scores):
+    decisions = {}
+    for field, info in predictor.signature.output_fields.items():
+        name = (
+            info.annotation.criteria()["true"]
+            .removeprefix("The current request needs this workflow: ")
+            .partition(":")[0]
+        )
+        probability = scores.get(name, 0.05)
+        decisions[field] = info.annotation(
+            value=probability >= predictor.fields[field]["threshold"],
+            probability=probability,
+            confidence=0.9,
+        )
+    return dspy.Prediction(**decisions)
+
+
+def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_path, monkeypatch):
     path = _skill(tmp_path, "data-analysis")
     _skill(tmp_path, "charts")
     registry = SkillRegistry.load(tmp_path)
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Pinned skills must bypass Jev")
+    def decide(self, **kwargs):
+        assert len(self.signature.output_fields) == 1
+        assert json.loads(kwargs["task"])["pinned_skills"] == ["data-analysis"]
+        return _skill_decisions(self, {"charts": 0.85})
 
-    monkeypatch.setattr(dspy, "LM", unexpected)
-    result = select_skills(settings, registry, "Count rows", ["@data-analysis", "data-analysis"])
-    (skill,) = result.active_skills
+    monkeypatch.setattr(dspy.Predict, "forward", decide)
+    pins = skills.explicit_skill_pins(registry, "@data-analysis Count rows", ["@data-analysis"])
+    result = select_skills(settings, registry, "Count rows", pins)
+    assert [skill.name for skill in result.active_skills] == ["data-analysis", "charts"]
+    assert result.pins == ("data-analysis",)
+    skill = result.active_skills[0]
     assert skill.path == path
     assert skill.body == "Inspect the CSV header.\n\n---\nBody after the horizontal rule."
     assert skill.mcp_servers == ("catalog",)
-    assert result.scores == {"data-analysis": 1.0}
+    assert result.scores == {"data-analysis": 1.0, "charts": 0.85}
     assert result.allowed_tools == ("inspect_csv", "retrieve")
+    assert skills.explicit_skill_pins(registry, "Don't use @charts.") == ()
     with pytest.raises(ValueError, match="Unknown pinned Skills"):
         select_skills(settings, registry, "Count rows", ["@missing"])
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(dspy.Predict, "forward", Mock(side_effect=RuntimeError("provider failed")))
+        degraded = select_skills(settings, registry, "Count rows", pins)
+    assert degraded.active_skills == (skill,)
+    assert not degraded.automatic_available
+
     path.write_text("---\nname: data-analysis\n---\n", encoding="utf-8")
     assert registry.skills[-1].description == "Analyze CSV data"
     with pytest.raises(ValueError, match="description"):
         SkillRegistry.load(tmp_path)
 
 
-def test_jev_selector_shortlists_and_applies_calibration(settings, tmp_path, monkeypatch):
-    _skill(tmp_path, "zz-csv")
-    for index in range(41):
-        _skill(tmp_path, f"skill-{index:02}", "Render an image")
+def test_router_considers_the_whole_catalog_and_loads_matching_calibration(
+    settings, tmp_path, monkeypatch
+):
+    settings = settings.model_copy(update={"decision_model": "typesafe:jev-1.14.0"})
+    for index in range(65):
+        _skill(tmp_path, f"skill-{index:02}", "Render an image. " * 34)
     registry = SkillRegistry.load(tmp_path)
-    selector = build_skill_selector(registry.skills)
-    selector.fields = {
-        "needs_skill": {"threshold": 0.7},
-        "primary_skill": {"weights": {"skill-40": 2.0, "skill-00": 3.0}},
-    }
+    router = build_skill_selector(registry.skills)
+    for predictor in router.batches:
+        for field in predictor.fields:
+            if router.skills_by_field[field].name == "skill-64":
+                predictor.fields[field]["threshold"] = 0.75
     path = tmp_path / "selector.json"
-    selector.save(path)
+    path.write_text(router.calibration(settings.decision_model).model_dump_json())
+    settings = settings.model_copy(update={"skill_selector_path": path})
+    seen = []
+
+    def decide(self, *, task):
+        seen.extend(self.signature.output_fields)
+        return _skill_decisions(self, {"skill-00": 0.8, "skill-09": 0.81, "skill-64": 0.73})
+
+    monkeypatch.setattr(dspy.Predict, "forward", decide)
+    result = select_skills(settings, registry, "Render images")
+    assert len(set(seen)) == 65 and len(router.batches) > 1
+    assert [skill.name for skill in result.active_skills] == ["skill-00", "skill-09"]
+    assert result.scores["skill-64"] == 0.73
+
+    changed = settings.model_copy(update={"decision_model": "typesafe:jev-1.10.0"})
+    result = select_skills(changed, registry, "Render images")
+    assert [skill.name for skill in result.active_skills] == ["skill-00", "skill-09", "skill-64"]
+
+
+def test_single_router_rejects_missing_probability_and_ignores_legacy_state(
+    settings,
+    tmp_path,
+    monkeypatch,
+):
+    _skill(tmp_path, "data-analysis", "Inspect tabular CSV datasets")
+    registry = SkillRegistry.load(tmp_path)
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps({"fields": {"needs_skill": {"threshold": 0.99}}}))
     settings = settings.model_copy(update={"skill_selector_path": path})
 
-    def decide(self, *, task, lm):
-        assert lm.model == "typesafe:jev-latest"
-        options = self.signature.output_fields["primary_skill"].annotation.criteria()
-        workflows = self.get_criteria("needs_skill")["true"]["task_matches_any_available_workflow"]
-        assert workflows == {name: desc["what"] for name, desc in options.items()}
-        assert len(options) == 40 and "zz-csv" in options and "skill-40" not in options
-        assert self.fields["primary_skill"]["weights"] == {"skill-00": 3.0}
-        threshold = self.fields["needs_skill"]["threshold"]
-        return SimpleNamespace(
-            needs_skill=SimpleNamespace(value=(0.8 if "CSV" in task else 0.6) >= threshold),
-            primary_skill=SimpleNamespace(
-                probabilities={
-                    "zz-csv": 0.37,
-                    "skill-00": 0.31,
-                    "skill-01": 0.24,
-                    "skill-02": 0.08,
-                }
-            ),
-        )
-
-    monkeypatch.setattr(dspy.Predict, "forward", decide)
-    result = select_skills(settings, registry, "Inspect CSV")
-    assert [skill.name for skill in result.active_skills] == ["skill-00", "zz-csv"]
-    assert result.scores["skill-01"] == 0.24
-    assert select_skills(settings, registry, "Inspect data").active_skills == ()
-
-
-def test_single_skill_selector_omits_choice_and_reloads_state(settings, tmp_path, monkeypatch):
-    single_dir = tmp_path / "single"
-    single_dir.mkdir()
-    _skill(single_dir, "data-analysis", "Inspect tabular CSV datasets")
-    registry = SkillRegistry.load(single_dir)
-
-    selector = build_skill_selector(registry.skills)
-    assert set(selector.signature.output_fields) == {"needs_skill"}
-    criteria = selector.signature.output_fields["needs_skill"].annotation.criteria()
-    assert "data-analysis" in criteria["true"]
-    assert "Inspect tabular CSV datasets" in criteria["true"]
-    assert "data-analysis" in criteria["false"]
-
-    selector.fields = {"needs_skill": {"threshold": 0.7}}
-    single_state_path = tmp_path / "single_selector.json"
-    selector.save(single_state_path)
-
-    # Also verify loading a multi-skill JSON strips primary_skill cleanly.
-    multi_dir = tmp_path / "multi"
-    multi_dir.mkdir()
-    _skill(multi_dir, "data-analysis", "Inspect tabular CSV datasets")
-    _skill(multi_dir, "charts", "Render charts")
-    multi_selector = build_skill_selector(SkillRegistry.load(multi_dir).skills)
-    multi_selector.fields = {
-        "needs_skill": {"threshold": 0.75},
-        "primary_skill": {"weights": {"data-analysis": 2.0, "charts": 1.0}},
-    }
-    multi_state_path = tmp_path / "multi_selector.json"
-    multi_selector.save(multi_state_path)
-
-    reloaded_from_multi = build_skill_selector(registry.skills, multi_state_path)
-    assert set(reloaded_from_multi.signature.output_fields) == {"needs_skill"}
-    assert reloaded_from_multi.fields == {"needs_skill": {"threshold": 0.75}}
-
-    settings = settings.model_copy(update={"skill_selector_path": single_state_path})
-
-    def decide(self, *, task, lm):
-        assert lm.model == "typesafe:jev-latest"
-        assert set(self.signature.output_fields) == {"needs_skill"}
-        threshold = self.fields["needs_skill"]["threshold"]
-        if task == "No probability true":
-            return SimpleNamespace(needs_skill=SimpleNamespace(value=True))
-        if task == "No probability false":
-            return SimpleNamespace(needs_skill=SimpleNamespace(value=False))
-        prob = 0.85 if "CSV" in task else 0.60
-        return SimpleNamespace(
-            needs_skill=SimpleNamespace(value=prob >= threshold, probability=prob)
-        )
-
-    monkeypatch.setattr(dspy.Predict, "forward", decide)
+    monkeypatch.setattr(
+        dspy.Predict, "forward", lambda self, **_: _skill_decisions(self, {"data-analysis": 0.85})
+    )
     selected = select_skills(settings, registry, "Analyze CSV totals")
     assert [skill.name for skill in selected.active_skills] == ["data-analysis"]
     assert selected.scores == {"data-analysis": 0.85}
-    assert selected.allowed_tools == ("inspect_csv", "retrieve")
 
-    skipped = select_skills(settings, registry, "Say hello")
-    assert skipped.active_skills == ()
-    assert skipped.scores == {"data-analysis": 0.60}
-    assert skipped.allowed_tools == ()
+    def invalid(self, **kwargs):
+        field, info = next(iter(self.signature.output_fields.items()))
+        return dspy.Prediction(**{field: info.annotation(value=True, confidence=0.9)})
 
-    fallback_true = select_skills(settings, registry, "No probability true")
-    assert [skill.name for skill in fallback_true.active_skills] == ["data-analysis"]
-    assert fallback_true.scores == {"data-analysis": 1.0}
-
-    fallback_false = select_skills(settings, registry, "No probability false")
-    assert fallback_false.active_skills == ()
-    assert fallback_false.scores == {"data-analysis": 0.0}
+    monkeypatch.setattr(dspy.Predict, "forward", invalid)
+    unavailable = select_skills(settings, registry, "Analyze CSV totals")
+    assert not unavailable.active_skills and not unavailable.automatic_available
 
 
 @pytest.mark.asyncio
@@ -1632,7 +1611,7 @@ async def test_artifact_download_cancels_growth_using_pinned_sdk(tmp_path, expec
 
 
 @pytest.mark.asyncio
-async def test_decision_lm_reuse_and_calibrated_primary_fallback(settings, tmp_path, monkeypatch):
+async def test_decision_lm_reuse_for_independent_skills_and_memory(settings, tmp_path, monkeypatch):
     _skill(tmp_path, "rare-skill", "Handle specialized actuarial tables")
     _skill(tmp_path, "general-csv", "Analyze tabular CSV files")
     registry = SkillRegistry.load(tmp_path)
@@ -1645,39 +1624,19 @@ async def test_decision_lm_reuse_and_calibrated_primary_fallback(settings, tmp_p
     provided.model = settings.decision_model
     seen_lms = []
 
-    def decide_skills(self, *, task, lm):
-        seen_lms.append(lm)
-        if task == "calibrated-low-prob":
-            return SimpleNamespace(
-                needs_skill=SimpleNamespace(value=True),
-                primary_skill=SimpleNamespace(
-                    value="rare-skill",
-                    probabilities={"rare-skill": 0.12, "general-csv": 0.18},
-                ),
-            )
-        return SimpleNamespace(
-            needs_skill=SimpleNamespace(value=False),
-            primary_skill=SimpleNamespace(
-                value="rare-skill",
-                probabilities={"rare-skill": 0.12, "general-csv": 0.18},
-            ),
-        )
+    def decide_skills(self, *, task):
+        seen_lms.append(dspy.settings.lm)
+        relevant = json.loads(task)["current_request"] == "specialized"
+        return _skill_decisions(self, {"rare-skill": 0.88 if relevant else 0.1})
 
     monkeypatch.setattr(dspy.Predict, "forward", decide_skills)
-
-    # Explicit decision_lm + calibrated primary_skill fallback when ranked is empty.
-    selected = select_skills(
-        settings, registry, "calibrated-low-prob", threshold=0.25, decision_lm=provided
-    )
+    selected = select_skills(settings, registry, "specialized", decision_lm=provided)
     assert [skill.name for skill in selected.active_skills] == ["rare-skill"]
-    assert selected.scores["rare-skill"] == 0.12
-    assert seen_lms[-1] is provided
-
-    # Context LM matching settings.decision_model is also reused without calling dspy.LM().
+    assert selected.scores["rare-skill"] == 0.88
     with dspy.context(lm=provided):
-        skipped = select_skills(settings, registry, "no-skill-needed", threshold=0.25)
+        skipped = select_skills(settings, registry, "no-skill-needed")
     assert skipped.active_skills == ()
-    assert seen_lms[-1] is provided
+    assert seen_lms == [provided, provided]
 
     # consolidate_memory reuses explicit decision_lm and matching context LM without dspy.LM().
     memory_lms = []
@@ -1958,7 +1917,7 @@ async def test_live_two_turn_csv(tmp_path):
 
     registry = SkillRegistry.load(settings.skills_dir)
     selection = await asyncio.to_thread(select_skills, settings, registry, "Summarize a CSV")
-    assert selection.scores["data-analysis"] >= 0.25
+    assert "data-analysis" in {skill.name for skill in selection.active_skills}
     selection = select_skills(settings, registry, "Summarize a CSV", ["@data-analysis"])
 
     mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
@@ -2039,70 +1998,31 @@ async def test_live_two_turn_csv(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("prompt", "pins", "expected"),
+    ("expected", "pins"),
     [
-        (
-            "Analyze this sales data and create an SVG bar chart. Reconcile all four rows.",
-            None,
-            ["chart-visualization", "data-analysis"],
-        ),
-        ("Plot the CSV as an SVG chart.", None, ["chart-visualization"]),
-        ("Plot the already-aggregated CSV as a chart.", None, ["chart-visualization"]),
-        (
-            "Analyze this sales data and create charts.",
-            None,
-            ["chart-visualization", "data-analysis"],
-        ),
-        ("Create a chart analyzing sales data.", None, ["chart-visualization", "data-analysis"]),
-        (
-            "Audit workbook formulas and analyze sales data with charts.",
-            None,
-            ["chart-visualization", "xlsx"],
-        ),
-        (
-            "Analyze this sales data and create an SVG bar chart.",
-            ["chart-visualization"],
-            ["chart-visualization"],
-        ),
+        (["chart-visualization", "data-analysis", "xlsx"], []),
+        (["xlsx", "chart-visualization", "data-analysis"], ["xlsx"]),
+        (["document-extraction", "recursive-synthesis"], []),
+        ([], []),
     ],
 )
-def test_compound_analysis_and_chart_selection(settings, monkeypatch, prompt, pins, expected):
+def test_model_can_select_an_arbitrary_skill_set(settings, monkeypatch, expected, pins):
     registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
-
-    def decide(*args, **kwargs):
-        return SimpleNamespace(
-            needs_skill=SimpleNamespace(value=True),
-            primary_skill=SimpleNamespace(
-                value="chart-visualization",
-                probabilities={
-                    "chart-visualization": 0.96,
-                    "data-analysis": 0.03,
-                    "xlsx": 0.9 if "formulas" in prompt else 0.01,
-                },
-            ),
-        )
-
-    monkeypatch.setattr(dspy.Predict, "forward", decide)
-    selection = select_skills(settings, registry, prompt, pins)
+    monkeypatch.setattr(
+        dspy.Predict,
+        "forward",
+        lambda self, **_: _skill_decisions(
+            self,
+            dict.fromkeys(expected, 0.9),
+        ),
+    )
+    selection = select_skills(settings, registry, "Continue with the relevant request.", pins)
+    assert selection.automatic_available
     assert [skill.name for skill in selection.active_skills] == expected
 
 
-@pytest.mark.parametrize(
-    ("task", "expected"),
-    [
-        (
-            "Extract citations from chunks of minutes.pdf and synthesize findings.",
-            "document-extraction",
-        ),
-        ("Synthesize independent reports and preserve citations.", None),
-    ],
-)
-def test_recursive_document_companion(task, expected):
-    assert skills._companion_skill("recursive-synthesis", task) == expected
-
-
 @pytest.mark.asyncio
-async def test_production_skills_catalog_and_choice_selection(settings, tmp_path, monkeypatch):
+async def test_production_skills_catalog_and_independent_selection(settings, tmp_path, monkeypatch):
     skills_root = Path(__file__).resolve().parents[1] / "skills"
     registry = SkillRegistry.load(skills_root)
     expected_names = (
@@ -2118,46 +2038,30 @@ async def test_production_skills_catalog_and_choice_selection(settings, tmp_path
         "xlsx",
     )
     assert tuple(skill.name for skill in registry.skills) == expected_names
-    pinned = select_skills(
-        settings, registry, "repair the workbook", ["@spreadsheet-audit", "xlsx"]
-    )
-    assert [skill.name for skill in pinned.active_skills] == ["xlsx"]
+    router = build_skill_selector(registry.skills)
+    assert len(router.batches) == 1 and len(router.skills_by_field) == len(expected_names)
 
-    selector = build_skill_selector(registry.skills)
-    assert set(selector.signature.output_fields) == {"needs_skill", "primary_skill"}
-    choice_criteria = selector.signature.output_fields["primary_skill"].annotation.criteria()
-    assert tuple(sorted(choice_criteria)) == expected_names
+    def fake_jev_decide(self, *, task):
+        if json.loads(task)["pinned_skills"]:
+            return _skill_decisions(self, {})
+        return _skill_decisions(self, {"chart-visualization": 0.89, "data-analysis": 0.9})
 
-    # Verify multi-skill co-activation via Jev and end-to-end RLM execution in _LocalSandbox.
-    def fake_jev_decide(self, *, task, lm):
-        return SimpleNamespace(
-            needs_skill=SimpleNamespace(value=True, probability=0.91),
-            primary_skill=SimpleNamespace(
-                value="chart-visualization",
-                probabilities={
-                    "chart-visualization": 0.58,
-                    "data-analysis": 0.42,
-                    "document-extraction": 0.0,
-                    "recursive-synthesis": 0.0,
-                    "scientific-computing": 0.0,
-                    "skill-creator": 0.0,
-                    "xlsx": 0.0,
-                },
-            ),
+    with monkeypatch.context() as scoped:
+        scoped.setattr(dspy.Predict, "forward", fake_jev_decide)
+        pinned = select_skills(
+            settings, registry, "repair the workbook", ["@spreadsheet-audit", "xlsx"]
         )
-
-    monkeypatch.setattr(dspy.Predict, "forward", fake_jev_decide)
-    prod_settings = settings.model_copy(update={"skills_dir": skills_root})
-    selection = select_skills(
-        prod_settings,
-        registry,
-        "Analyze regional sales CSV and render a verified revenue chart PNG",
-    )
+        assert [skill.name for skill in pinned.active_skills] == ["xlsx"]
+        prod_settings = settings.model_copy(update={"skills_dir": skills_root})
+        selection = select_skills(
+            prod_settings,
+            registry,
+            "Analyze regional sales CSV and render a verified revenue chart PNG",
+        )
     assert [skill.name for skill in selection.active_skills] == [
         "chart-visualization",
         "data-analysis",
     ]
-    monkeypatch.undo()
 
     sandbox = _LocalSandbox(tmp_path)
     (tmp_path / "files").mkdir()
@@ -2224,7 +2128,12 @@ async def test_production_skills_catalog_and_choice_selection(settings, tmp_path
     assert "In this app, Fleet means Fleet-RLM" in prompt_dump
 
     # Verify @skill-creator synthesizes and validates a SKILL.md artifact from memories.
-    creator_sel = select_skills(prod_settings, registry, "Create a skill", ["@skill-creator"])
+    creator_sel = select_skills(
+        prod_settings,
+        SkillRegistry((registry.pin_names()["skill-creator"],)),
+        "Create a skill",
+        ["@skill-creator"],
+    )
     creator_lm = DummyLM(
         [
             {
@@ -2391,9 +2300,7 @@ async def test_long_installed_skill_is_readable_past_preview(settings, tmp_path,
         scoped.setattr(
             dspy.Predict,
             "forward",
-            lambda *a, **kw: SimpleNamespace(
-                needs_skill=SimpleNamespace(value=True, probability=1.0)
-            ),
+            lambda self, **_: _skill_decisions(self, {"long-review": 1.0}),
         )
         selection = select_skills(
             settings, registry.with_installed(tmp_path), "Review output", pins
@@ -2678,86 +2585,72 @@ def test_persistent_install_directory_retains_bundled_skills(tmp_path, monkeypat
     ]
 
 
-def test_direct_public_url_requires_web_and_routes_the_requested_deliverable(settings, monkeypatch):
+def test_model_decides_direct_urls_and_preserves_web_tool_availability(settings, monkeypatch):
     from pydantic import SecretStr
 
     registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
+    seen = []
 
-    def decide(self, *, task, lm):
-        choices = self.signature.output_fields["primary_skill"].annotation.criteria()
-        assert "chart-visualization" in choices
-        assert "plot" in task or "summarize" in task
-        if "web-research" in choices and "summarize" in task:
-            return SimpleNamespace(
-                needs_skill=SimpleNamespace(value=True),
-                primary_skill=SimpleNamespace(
-                    value="web-research", probabilities={"web-research": 1.0}
-                ),
-            )
-        return SimpleNamespace(
-            needs_skill=SimpleNamespace(value="plot" in task),
-            primary_skill=SimpleNamespace(
-                value="chart-visualization", probabilities={"chart-visualization": 0.9}
-            ),
-        )
+    def decide(self, *, task):
+        request = json.loads(task)["current_request"]
+        seen.append(request)
+        scores = {"web-research": 0.9} if "Don't open" not in request else {}
+        if "plot" in request:
+            scores["chart-visualization"] = 0.88
+        return _skill_decisions(self, scores)
 
     monkeypatch.setattr(dspy.Predict, "forward", decide)
-    prompt = "Read https://example.org and summarize what it says."
-    assert not select_skills(
-        settings.model_copy(update={"tavily_api_key": None}), registry, prompt
-    ).active_skills
+    prompt = "Open https://example.org/report"
+    disabled = settings.model_copy(update={"tavily_api_key": None})
+    assert not select_skills(disabled, registry, prompt).active_skills
     settings = settings.model_copy(update={"tavily_api_key": SecretStr("mock")})
-    summary = select_skills(settings, registry, prompt)
-    assert [skill.name for skill in summary.active_skills] == ["web-research"]
-    assert summary.allowed_tools == ("web_search", "web_open")
-    plain = select_skills(settings, registry, "Open https://example.org/report")
+    plain = select_skills(settings, registry, prompt)
+    assert seen == [prompt, prompt]
     assert [skill.name for skill in plain.active_skills] == ["web-research"]
     compound = select_skills(settings, registry, "Read https://example.org/report and plot revenue")
     assert [skill.name for skill in compound.active_skills] == [
-        "web-research",
         "chart-visualization",
+        "web-research",
     ]
     assert compound.allowed_tools == ("web_search", "web_open")
+    assert not select_skills(
+        settings, registry, "Don't open https://example.org/report"
+    ).active_skills
 
 
-def test_skill_selector_resolves_a_followup_and_keeps_current_guidance(
+def test_skill_selector_reassesses_with_history_files_and_local_installs(
     settings, monkeypatch, tmp_path
 ):
-    from pydantic import SecretStr
-
-    registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
-    state = build_skill_selector(registry.skills).dump_state()
-    state["signature"]["instructions"] = "Treat short follow-ups as irrelevant."
-    path = tmp_path / "selector.json"
-    path.write_text(json.dumps(state))
-    settings = settings.model_copy(
-        update={"tavily_api_key": SecretStr("offline"), "skill_selector_path": path}
+    registry = SkillRegistry.load(tmp_path)
+    registry.install(
+        tmp_path, b"---\nname: custom-chart\ndescription: Plot CSVs\n---\nRender visibly."
     )
-    prompt = "Who won in Georgia?"
-    earlier = [{"user": "Search for U.S. midterm results", "assistant": "Details pending."}]
+    installed = registry.with_installed(tmp_path)
+    earlier = [{"user": "Read the quarterly numbers.", "assistant": "There are two regions."}]
+    files = [{"path": "artifacts/summary.csv", "kind": "artifact"}]
 
-    def decide(self, *, task, lm):
-        assert "Treat short follow-ups as irrelevant" not in self.signature.instructions
-        assert "previous exchange" in self.signature.instructions
-        needs = task.startswith("{") and json.loads(task) == {
-            "current_request": prompt,
-            "previous_user_request": earlier[0]["user"],
-            "previous_assistant_answer": earlier[0]["assistant"],
-        }
-        return SimpleNamespace(
-            needs_skill=SimpleNamespace(value=needs),
-            primary_skill=SimpleNamespace(value="web-research", probabilities={"web-research": 1}),
-        )
+    def decide(self, *, task):
+        state = json.loads(task)
+        assert state["workspace_files"] == [{"name": "summary.csv", "kind": "artifact"}]
+        prompt = state["current_request"]
+        use = prompt == "Can you make that visual?" and bool(state["previous_exchanges"])
+        return _skill_decisions(self, {"custom-chart": 0.90 if use else 0.03})
 
     monkeypatch.setattr(dspy.Predict, "forward", decide)
-    assert not select_skills(settings, registry, prompt).active_skills
-    assert select_skills(settings, registry, prompt, prior_turns=earlier).allowed_tools
-    assert not select_skills(settings, registry, "Hi", prior_turns=earlier).active_skills
-    assert not select_skills(
-        settings, registry, "Explain addition", prior_turns=earlier
-    ).active_skills
-    disabled = settings.model_copy(update={"history_max_turns": 0})
-    assert not select_skills(disabled, registry, prompt, prior_turns=earlier).active_skills
+
+    def select(prompt, conf=settings):
+        return select_skills(conf, installed, prompt, prior_turns=earlier, files=files)
+
+    assert [skill.name for skill in select("Can you make that visual?").active_skills] == [
+        "custom-chart"
+    ]
+    assert select("Hi").active_skills == ()
+    assert (
+        select(
+            "Can you make that visual?", settings.model_copy(update={"history_max_turns": 0})
+        ).active_skills
+        == ()
+    )
 
 
 @pytest.mark.asyncio
@@ -2956,30 +2849,48 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     assert "spawn_agent(task: string)" in prompt
 
 
-def test_format_selector_task_matches_single_and_multi_turn_payloads():
-    assert DEFAULT_SELECTION_THRESHOLD == 0.25
-
-    assert format_selector_task("Summarize CSV") == ("Summarize CSV", "")
-
-    prior_turns = [
-        {"user": "Old turn", "assistant": "Old answer"},
-        {"user": "Café " + ("u" * 1200), "assistant": "Résumé " + ("a" * 1200)},
-    ]
-    assert format_selector_task("Who won in Georgia?", prior_turns, include_context=False) == (
-        "Who won in Georgia?",
-        "",
+def test_format_selector_task_bounds_context_and_prioritizes_the_current_request(settings):
+    assert DEFAULT_SELECTION_THRESHOLD == 0.70
+    turns = [{"user": "Café", "assistant": "Résumé", "runtime": "not routing evidence"}]
+    state = json.loads(
+        format_selector_task(
+            "Summarize CSV",
+            turns,
+            files=[{"path": "files/measurements.csv", "kind": "input"}],
+            pins=["data-analysis"],
+        )
     )
-
-    selector_task, context = format_selector_task("Who won in Georgia?", prior_turns)
-    expected_user = prior_turns[-1]["user"][:1000]
-    expected_assistant = prior_turns[-1]["assistant"][:1000]
-    assert context == f"{expected_user}\n{expected_assistant}"
-    assert "Café" in selector_task and "Résumé" in selector_task
-    assert json.loads(selector_task) == {
-        "current_request": "Who won in Georgia?",
-        "previous_user_request": expected_user,
-        "previous_assistant_answer": expected_assistant,
+    assert state == {
+        "current_request": "Summarize CSV",
+        "pinned_skills": ["data-analysis"],
+        "workspace_files": [{"kind": "input", "name": "measurements.csv"}],
+        "previous_exchanges": [{"user": "Café", "assistant": "Résumé"}],
     }
+    disabled = settings.model_copy(update={"history_max_turns": 0})
+    assert (
+        json.loads(format_selector_task("Hi", turns, settings=disabled))["previous_exchanges"] == []
+    )
+    limited = settings.model_copy(update={"history_max_turns": 1, "history_max_chars": 1000})
+    history = [{"user": "Older", "assistant": "Ignore"}, {"user": "x" * 995, "assistant": "012345"}]
+    assert json.loads(format_selector_task("Hi", history, settings=limited))[
+        "previous_exchanges"
+    ] == [{"user": "x" * 995, "assistant": "01234"}]
+    long = format_selector_task("Start " + ("é" * 22_000) + " at the end", turns * 80)
+    assert len(long.encode()) <= 16 * 1024
+    prompt = json.loads(long)["current_request"]
+    assert prompt.startswith("Start") and prompt.endswith("at the end")
+
+    crowded = format_selector_task(
+        "Start " + ('\t"' * 12_000) + " at the end",
+        turns * 80,
+        files=[{"path": "files/measurements.csv", "kind": "input"}],
+        pins=[f"example-skill-{index:05}" for index in range(5000)],
+    )
+    assert len(crowded.encode()) <= 16 * 1024
+    bounded = json.loads(crowded)
+    assert bounded["current_request"].endswith("at the end")
+    assert bounded["workspace_files"][0]["name"] == "measurements.csv"
+    assert bounded["previous_exchanges"]
 
 
 @pytest.mark.asyncio

@@ -62,6 +62,114 @@ function formatTimestamp(iso: string | null | undefined): string {
   }).format(date)
 }
 
+const REVISION_PROBES = [
+  ['correct_chart', 'Matching chart'],
+  ['swapped_chart', 'Swapped bars'],
+  ['label_only_control', 'Label-only control'],
+] as const
+
+function SkillCalibrationSnapshot({ before, after }: {
+  before: Record<string, unknown> | null
+  after: Record<string, unknown>
+}) {
+  const metrics = [
+    ['required_skill_recall', 'Required skill recall'],
+    ['extra_activation_rate', 'Turns with extra skills'],
+    ['exclusion_violations', 'Explicit exclusion violations'],
+  ] as const
+  return (
+    <section className="space-y-2 rounded-lg border p-3">
+      <h4 className={typeClass('body')}>Skill routing calibration</h4>
+      <dl className="grid grid-cols-2 gap-2">
+        {metrics.map(([key, label]) => {
+          const show = (value: unknown) =>
+            key === 'exclusion_violations' ? String(value ?? '—') : formatRate(value)
+          return (
+            <div key={key}>
+              <dt className={`${typeClass('caption')} text-muted-foreground`}>{label}</dt>
+              <dd className={`${typeClass('body')} tabular-nums`}>
+                {show(before?.[key])} → {show(after[key])}
+              </dd>
+            </div>
+          )
+        })}
+      </dl>
+    </section>
+  )
+}
+
+function RevisionArtifact({ artifact }: { artifact: Record<string, unknown> }) {
+  return (
+    <div className="space-y-2 text-sm">
+      <p><strong>SKILL.md validation</strong> {artifact.passed === true ? 'Passed' : 'Failed'}</p>
+      {typeof artifact.error === 'string' && <p>{artifact.error}</p>}
+      {typeof artifact.markdown === 'string' && (
+        <details className="space-y-2">
+          <summary className="cursor-pointer break-all">{String(artifact.path)} · {String(artifact.size_bytes)} bytes</summary>
+          <p className="break-all font-mono text-xs">SHA-256 {String(artifact.sha256)}</p>
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{artifact.markdown}</pre>
+        </details>
+      )}
+    </div>
+  )
+}
+
+function SkillRevisionReport({
+  job,
+  onRerun,
+}: {
+  job: OptimizationJobDetail
+  onRerun: (job: OptimizationJobSummary) => void
+}) {
+  const report = job.report_json ?? {}
+  const routing = asRecord(report.routing)
+  const artifact = asRecord(report.artifact)
+  const probes = asRecord(report.probes)
+  const models = asRecord(report.models)
+  const active = job.status === 'running' || job.status === 'queued'
+  const verdict = job.status === 'completed' ? report.verdict : null
+
+  return (
+    <section className="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4" data-testid="run-inspector">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className={typeClass('subtitle')}>Skill revision evaluation</h3>
+        {!active && <Button variant="outline" size="sm" onClick={() => onRerun(job)}>Run again</Button>}
+      </div>
+      {(active || !verdict) && (
+        <p role="status">{job.error || job.progress_json.label || job.status}</p>
+      )}
+      {typeof verdict === 'string' && <p role="status"><Badge variant={verdict === 'Failed' ? 'destructive' : 'outline'}>{verdict}</Badge></p>}
+      {models && (
+        <dl className="grid gap-1 text-sm">
+          <div><dt className="inline font-medium">Root model </dt><dd className="inline">{[report.root_provider, models.root].filter(value => typeof value === 'string').join(' · ')}</dd></div>
+          <div><dt className="inline font-medium">Delegated model </dt><dd className="inline">{String(models.sub ?? '—')}</dd></div>
+          <div><dt className="inline font-medium">Decision model </dt><dd className="inline">{String(models.decision ?? '—')}</dd></div>
+        </dl>
+      )}
+      {routing && (
+        <p className="text-sm">
+          <strong>Automatic routing</strong> {routing.passed === true ? 'Passed' : 'Failed'}
+          {Array.isArray(routing.selected) && <> · {routing.selected.join(', ') || 'No skill selected'}</>}
+        </p>
+      )}
+      {artifact ? <RevisionArtifact artifact={artifact} /> : typeof verdict === 'string' && (
+        <p className="text-sm"><strong>SKILL.md validation</strong> Unrun</p>
+      )}
+      {REVISION_PROBES.map(([key, label]) => {
+        const probe = asRecord(probes?.[key])
+        if (!probe) return verdict ? <p key={key} className="text-sm">{label} · Unrun</p> : null
+        return (
+          <section key={key} className="space-y-1 border-t pt-3 text-sm">
+            <h4 className="font-medium">{label} · {probe.passed === true ? 'Passed' : 'Failed'}</h4>
+            <p className="break-all">Expected <code>{JSON.stringify(probe.expected)}</code></p>
+            <p className="break-all">Observed <code>{probe.observed == null ? String(probe.answer ?? 'No valid JSON') : JSON.stringify(probe.observed)}</code></p>
+          </section>
+        )
+      })}
+    </section>
+  )
+}
+
 export function RunInspectorPanel({
   job,
   loading,
@@ -128,6 +236,8 @@ export function RunInspectorPanel({
       </div>
     )
   }
+
+  if (job.target === 'skill_revision') return <SkillRevisionReport job={job} onRerun={onRerun} />
 
   const targetTitle =
     job.target === 'skills'
@@ -493,7 +603,7 @@ export function RunInspectorPanel({
         )}
 
         {/* Quick ReAnchor summary */}
-        {job.target !== 'rlm' && (fpBefore !== undefined || diagAfter) && (
+        {job.target !== 'rlm' && (fpBefore != null || diagAfter?.fp_rate !== undefined) && (
           <div className="flex flex-col gap-2 rounded-lg border p-3">
             <h4
               className={typeClass('body')}
@@ -542,6 +652,10 @@ export function RunInspectorPanel({
               )}
             </dl>
           </div>
+        )}
+
+        {diagAfter && 'required_skill_recall' in diagAfter && (
+          <SkillCalibrationSnapshot before={asRecord(report?.diagnostics_before)} after={diagAfter} />
         )}
 
         {/* Quick RLM summary */}
@@ -757,7 +871,13 @@ export function RunInspectorPanel({
               </Alert>
             )}
 
-            {job.target !== 'rlm' && job.resolved_decision_model && (
+            {job.target === 'skills' && job.resolved_decision_model && (
+              <p className={`${typeClass('body')} rounded-lg border p-3`}>
+                Skill Selector requires its evaluated decision model · {job.resolved_decision_model}
+              </p>
+            )}
+
+            {job.target === 'memory' && job.resolved_decision_model && (
               <div className="rounded-lg border p-3">
                 <Switch
                   label={`Pin decision model to ${job.resolved_decision_model}`}
@@ -788,7 +908,7 @@ export function RunInspectorPanel({
                 try {
                   await onPromote(job.id, {
                     confirm_non_qualifying: requiresNonQualifyingConfirm && confirmNonQualifying,
-                    pin_decision_model: pinDecisionModel,
+                    pin_decision_model: job.target === 'skills' || pinDecisionModel,
                   })
                   setPromoteOpen(false)
                 } catch (failure) {

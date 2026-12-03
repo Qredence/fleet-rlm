@@ -467,7 +467,7 @@ def test_opt_datasets_validation_secret_scan_scrub_and_endpoint_normalization() 
             b'{"task": "t2", "answer": "b"}\n'
             b'{"task": "t3", "answer": "c"}\n',
             "rlm",
-            available_skills={"data-analysis"},
+            skill_names={"data-analysis": ("data-analysis", None)},
         )
 
     # Memory validates existing_memories structure

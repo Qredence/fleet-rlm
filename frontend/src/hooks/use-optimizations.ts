@@ -8,10 +8,10 @@ import {
   type OptimizationJobStatus,
   type OptimizationJobSummary,
   type OptimizationOverview,
-  type OptimizationTarget,
+  type OptimizationJobTarget,
 } from '@/lib/api'
 
-export type TargetFilter = OptimizationTarget | 'all'
+export type TargetFilter = OptimizationJobTarget | 'all'
 export type StatusFilter = OptimizationJobStatus | 'all'
 
 export const SSE_MAX_RETRIES = 3

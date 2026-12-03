@@ -37,12 +37,23 @@ function memoryTitle(row: RunActivity) {
   return matches.length ? `Retrieved ${matches.join(' and ')}` : 'No matching memory'
 }
 
+function skillRouteTitle(row: RunActivity) {
+  if (row.routing_unavailable) return 'Automatic skill selection unavailable'
+  if (!row.skills?.length) return 'No skill selected'
+  const pins = row.pinned_skills ?? (row.pinned ? row.skills : [])
+  const automatic = row.skills.filter(name => !pins.includes(name))
+  const groups = []
+  if (pins.length) groups.push(`Pinned · ${pins.join(', ')}`)
+  if (automatic.length) groups.push(`Selected · ${automatic.join(', ')}`)
+  return groups.join(' | ')
+}
+
 function completedTitle(row: RunActivity, model: string) {
   const skills = row.skills?.join(', ')
   switch (row.kind) {
     case 'sandbox': return row.reused ? 'Reused Daytona sandbox' : 'Daytona sandbox ready'
     case 'worker': return 'Python worker ready'
-    case 'skill_route': return !skills ? 'No skill selected' : `${row.pinned ? 'Pinned skill' : 'Selected skill'}${row.skills?.length === 1 ? '' : 's'} · ${skills}`
+    case 'skill_route': return skillRouteTitle(row)
     case 'skill_context': return `Supplied skill instructions · ${skills}`
     case 'skill_tool': return `Ran ${row.tool} · ${skills}`
     case 'memory': return memoryTitle(row)

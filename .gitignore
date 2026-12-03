@@ -189,6 +189,10 @@ transcript-vvqo_92l.jsonl
 skills-lock.json
 .factory/skills/
 
+# Fleet runtime skill installations
+/backend/skills/.installed/
+/skills/.installed/
+
 plans
 PLANS.md
 

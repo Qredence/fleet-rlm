@@ -177,8 +177,13 @@ class UiStream:
             )
         await self._emit(frame)
 
-    async def skills(self, run_id: str, scores: list[tuple[str, float]]) -> None:
-        skills = [{"name": name, "score": score} for name, score in scores]
+    async def skills(
+        self, run_id: str, scores: list[tuple[str, float]], *, pins: tuple[str, ...] = ()
+    ) -> None:
+        skills = [
+            {"name": name, "score": score, "source": "pinned" if name in pins else "automatic"}
+            for name, score in scores
+        ]
         await self._forward(run_id, self._parts(run_id).data("skills", {"skills": skills}))
 
     async def files(self, run_id: str, files: list[dict]) -> None:

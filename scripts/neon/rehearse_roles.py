@@ -18,7 +18,7 @@ from sqlalchemy.engine import make_url
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
 PROJECT = "polished-cherry-13944788"
-REFERENCE = "br-flat-rice-baxyhhya"
+REFERENCE = "br-red-bonus-baxo3rv9"
 
 
 def neon(*args):
@@ -48,6 +48,7 @@ def rehearsal_branch():
             "create",
             "--parent",
             REFERENCE,
+            "--schema-only",
             "--name",
             name,
             "--expires-at",
@@ -58,13 +59,14 @@ def rehearsal_branch():
     branch = json.loads(neon("branches", "get", branch_id, "-o", "json"))
     require(
         branch["id"] == branch_id
-        and branch["parent_id"] == REFERENCE
+        and branch.get("parent_id") in {None, REFERENCE}
+        and branch.get("init_source") in {"parent-schema", "parent-data"}
         and branch["name"].startswith("fleet-role-rehearsal-")
         and not branch["default"]
         and not branch["protected"]
         and branch.get("expires_at")
         and datetime.fromisoformat(branch["expires_at"]) > datetime.now(UTC),
-        "Expected an expiring rehearsal child of the schema-only Fleet reference",
+        "Expected an expiring rehearsal child of protected main",
     )
     return branch_id
 
@@ -114,25 +116,45 @@ def checked(url, branch_id):
 
 def provision(owner):
     with owner.transaction():
-        before = owner.execute(
-            "SELECT version_num FROM public.alembic_version"
-        ).fetchone()[0]
+        head = ScriptDirectory.from_config(
+            Config(str(BACKEND / "alembic.ini"))
+        ).get_current_head()
+        row = owner.execute("SELECT version_num FROM public.alembic_version").fetchone()
+        if row is None:
+            # Schema-only branches copy tables and roles, not rows.
+            owner.execute(
+                "INSERT INTO public.alembic_version (version_num) VALUES (%s)",
+                (head,),
+            )
+            before = head
+        else:
+            before = row[0]
         roles = owner.execute(
             "SELECT rolname FROM pg_roles WHERE rolname IN ('app_runtime','app_migrator')"
         ).fetchall()
-        if not roles:
+        require(
+            not roles or len(roles) == 2, "Incomplete role pair on rehearsal branch"
+        )
+        owns_sessions = bool(
+            roles
+            and owner.execute(
+                "SELECT pg_get_userbyid(relowner) = 'app_migrator' "
+                "FROM pg_class WHERE oid = 'public.sessions'::regclass"
+            ).fetchone()[0]
+        )
+        if not owns_sessions:
             require(
-                before == "0003_fk_and_query_indexes", "Expected the reference revision"
+                before in {head, "0003_fk_and_query_indexes"},
+                "Expected the current head or the archived 0003 reference revision",
             )
             owner.execute(Path(__file__).with_name("fleet_roles.sql").read_text())
-            for role in ("app_migrator", "app_runtime"):
-                owner.execute(
-                    sql.SQL("ALTER ROLE {} PASSWORD {}").format(
-                        sql.Identifier(role), sql.Literal(secrets.token_urlsafe(32))
+            if not roles:
+                for role in ("app_migrator", "app_runtime"):
+                    owner.execute(
+                        sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+                            sql.Identifier(role), sql.Literal(secrets.token_urlsafe(32))
+                        )
                     )
-                )
-        else:
-            require(len(roles) == 2, "Incomplete role pair on rehearsal branch")
 
     return before
 
