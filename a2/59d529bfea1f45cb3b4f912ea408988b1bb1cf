@@ -1,0 +1,42 @@
+.gitignore
+  h_f276322eb5eb9f 194
+backend/src/fleet_rlm/http/chat.py
+  h_f276322eb5eb9f 775-778
+backend/src/fleet_rlm/opt_datasets.py
+  h_f276322eb5eb9f 245,324,330,337,339,344-345,347,362
+backend/src/fleet_rlm/skill_revision_eval.py
+  h_f276322eb5eb9f 122-123
+backend/src/fleet_rlm/skills.py
+  h_f276322eb5eb9f 368-369,537-538,556
+backend/tests/test_optimization_ui_api.py
+  h_f276322eb5eb9f 761-771
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 141,1920,2020
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 2775,3474-3475,3490-3493
+backend/tests/test_phase5_optimize.py
+  h_f276322eb5eb9f 846,904,948-949,1035
+backend/tests/test_skill_workflow_fixtures.py
+  h_f276322eb5eb9f 126-128,140
+docs/evaluation-baseline.md
+  h_f276322eb5eb9f 9-10,22-23
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 84
+frontend/src/components/agent/SessionWorkspace.tsx
+  h_f276322eb5eb9f 78,203,205-206,209,407
+frontend/src/components/optimization/RunInspectorPanel.tsx
+  h_f276322eb5eb9f 155-157,160
+frontend/src/pages/OptimizationPage.tsx
+  h_f276322eb5eb9f 145,201,428
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a259d529bfea1f45cb3b4f912ea408988b1bb1cf",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
