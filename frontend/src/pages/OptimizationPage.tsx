@@ -6,6 +6,7 @@ import {
   KeyRound,
   Plus,
   RefreshCw,
+  Scale,
   Terminal,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -17,6 +18,7 @@ import {
   LaunchOptimizationDialog,
   type LaunchDefaults,
 } from '@/components/optimization/LaunchOptimizationDialog'
+import { MetricsSection } from '@/components/optimization/MetricsSection'
 import { ProvidersSection } from '@/components/optimization/ProvidersSection'
 import { RunFullDiffSheet } from '@/components/optimization/RunFullDiffSheet'
 import { RunHistorySection } from '@/components/optimization/RunHistorySection'
@@ -41,9 +43,10 @@ import { typeClass } from '@/lib/type-scale'
 
 const TAB_INDEX = {
   runs: 0,
-  datasets: 1,
-  providers: 2,
-  cli: 3,
+  metrics: 1,
+  datasets: 2,
+  providers: 3,
+  cli: 4,
 } as const
 
 function extractRoleBinding(
@@ -305,6 +308,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
               className="workspace-fluid-tabs"
             >
               <TabsItem index={TAB_INDEX.runs} icon={Activity} label="Runs" />
+              <TabsItem index={TAB_INDEX.metrics} icon={Scale} label="Metrics" />
               <TabsItem index={TAB_INDEX.datasets} icon={Database} label="Datasets" />
               <TabsItem index={TAB_INDEX.providers} icon={KeyRound} label="Providers" />
               <TabsItem index={TAB_INDEX.cli} icon={Terminal} label="CLI & Environment" />
@@ -412,6 +416,14 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
                   onLaunchFirst={() => openLaunch({})}
                 />
               </div>
+            </TabsPanel>
+
+            <TabsPanel
+              index={TAB_INDEX.metrics}
+              selectedIndex={activeTab}
+              idPrefix="optimization-tabs"
+            >
+              <MetricsSection api={api} />
             </TabsPanel>
 
             <TabsPanel

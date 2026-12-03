@@ -50,6 +50,8 @@ from .opt_datasets import (
     parse_prior_turns,
     parse_rlm_answer,
     parse_rlm_fixtures,
+    parse_skill_labels,
+    parse_skill_workspace,
     parse_split,
     read_jsonl,
     scrub_secrets,
@@ -628,16 +630,9 @@ def _extract_predictor_instructions(module: Any) -> dict[str, str]:
 
 
 def _extract_reanchor_parameters(predictor: Any) -> dict[str, Any]:
-    fields: Any = None
-    try:
-        state = predictor.dump_state() if hasattr(predictor, "dump_state") else {}
-        if isinstance(state, Mapping):
-            fields = state.get("fields")
-    except Exception:
-        fields = None
-    if not isinstance(fields, Mapping):
-        raw_fields = getattr(predictor, "fields", None)
-        fields = raw_fields if isinstance(raw_fields, Mapping) else None
+    if isinstance(predictor, skills.SkillRouter):
+        return predictor.threshold_parameters()
+    fields = getattr(predictor, "fields", None)
     if not isinstance(fields, Mapping):
         return {}
     extracted: dict[str, Any] = {}
@@ -913,33 +908,19 @@ def _build_reanchor_gate_checks(
     *,
     fitted_changed: bool,
     fitted_fields: Sequence[str],
-    score_improved: bool,
     baseline_score: float | None,
     optimized_score: float | None,
-    fp_non_regressing: bool,
-    fp_rate_before: float | None,
-    fp_rate_after: float | None,
-    has_holdout: bool,
 ) -> list[dict[str, Any]]:
-    score_reason: str
+    score_improved = False
     if baseline_score is None or optimized_score is None:
         score_reason = "Missing baseline or candidate holdout score"
-    elif score_improved:
+    elif optimized_score > baseline_score:
+        score_improved = True
         score_reason = f"Holdout score improved from {baseline_score:.4f} to {optimized_score:.4f}"
     else:
         score_reason = (
             f"Holdout score {optimized_score:.4f} did not exceed baseline {baseline_score:.4f}"
         )
-
-    if not has_holdout or fp_rate_before is None or fp_rate_after is None:
-        fp_reason = "No holdout FP rate available; check waived"
-        fp_threshold = "n/a"
-    elif fp_non_regressing:
-        fp_reason = f"FP rate {fp_rate_after:.4f} <= baseline {fp_rate_before:.4f}"
-        fp_threshold = f"<= {fp_rate_before:.4f}"
-    else:
-        fp_reason = f"FP rate regressed from {fp_rate_before:.4f} to {fp_rate_after:.4f}"
-        fp_threshold = f"<= {fp_rate_before:.4f}"
 
     return [
         {
@@ -957,20 +938,36 @@ def _build_reanchor_gate_checks(
         {
             "name": "holdout_score_improved",
             "label": "Holdout score improved over baseline",
-            "passed": bool(score_improved),
+            "passed": score_improved,
             "actual": optimized_score,
             "threshold": f"> {baseline_score:.4f}" if baseline_score is not None else "> baseline",
             "reason": score_reason,
         },
-        {
-            "name": "fp_rate_non_regression",
-            "label": "False-positive rate did not regress",
-            "passed": bool(fp_non_regressing),
-            "actual": fp_rate_after,
-            "threshold": fp_threshold,
-            "reason": fp_reason,
-        },
     ]
+
+
+def _memory_false_positive_check(
+    before: float | None, after: float | None, *, has_holdout: bool
+) -> dict[str, Any]:
+    passed = True
+    threshold = "n/a"
+    reason = "No holdout FP rate available; check waived"
+    if has_holdout and before is not None and after is not None:
+        passed = after <= before
+        threshold = f"<= {before:.4f}"
+        reason = (
+            f"FP rate {after:.4f} <= baseline {before:.4f}"
+            if passed
+            else f"FP rate regressed from {before:.4f} to {after:.4f}"
+        )
+    return {
+        "name": "fp_rate_non_regression",
+        "label": "False-positive rate did not regress",
+        "passed": passed,
+        "actual": after,
+        "threshold": threshold,
+        "reason": reason,
+    }
 
 
 def _build_rlm_gate_checks(
@@ -1244,7 +1241,9 @@ def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 @contextmanager
-def _mlflow_tracking(settings: Settings, target: TargetKind) -> Generator[bool]:
+def _mlflow_tracking(
+    settings: Settings, target: TargetKind | Literal["skill_revision"]
+) -> Generator[bool]:
     if not settings.mlflow_tracking_uri:
         yield False
         return
@@ -1851,82 +1850,43 @@ def load_skills_dataset(
     settings: Settings | None = None,
 ) -> list[dspy.Example]:
     """Load labeled skill-selector rows from JSONL, preserving runtime multi-turn formatting."""
-    by_name = registry.pin_names()
-    available_names = (
-        {skill.name for skill in registry.available_skills(settings)}
-        if settings is not None
-        else set(by_name)
-    )
-
-    def canonical_skill_name(name: str, *, index: int) -> str:
-        if name not in by_name:
-            raise ValueError(f"{path}:{index}: unknown skill {name!r}")
-        if by_name[name].name not in available_names:
-            reason = (
-                by_name[name].unavailable_reason(settings)
-                if settings is not None
-                else "unavailable under current settings"
-            )
-            raise ValueError(
-                f"{path}:{index}: skill {name!r} is unavailable under current settings: {reason}"
-            )
-
-        return by_name[name].name
-
+    skill_names = registry.label_names(settings)
     examples: list[dspy.Example] = []
     for index, row in read_jsonl(path):
         task = row.get("task")
         if not isinstance(task, str) or not task.strip():
             raise ValueError(f"{path}:{index}: Skill rows require a nonempty 'task'")
-        prior_turns = parse_prior_turns(row.get("prior_turns"), location=f"{path}:{index}")
-        selector_task, _ = skills.format_selector_task(task.strip(), prior_turns)
-
-        raw_skill = row.get("expected_skill", row.get("primary_skill"))
-        expected_skill = (
-            raw_skill.removeprefix("@").strip()
-            if isinstance(raw_skill, str) and raw_skill.strip()
-            else None
+        location = f"{path}:{index}"
+        prior_turns = parse_prior_turns(row.get("prior_turns"), location=location)
+        files = parse_skill_workspace(row.get("workspace_files"), location=location)
+        primary, secondaries, pins, forbidden = parse_skill_labels(
+            row,
+            task=task,
+            location=location,
+            skill_names=skill_names,
         )
-        if expected_skill is not None:
-            expected_skill = canonical_skill_name(expected_skill, index=index)
-
-        raw_secondary = row.get("secondary_skills") or []
-        if not isinstance(raw_secondary, list):
-            raise ValueError(f"{path}:{index}: 'secondary_skills' must be a list of strings")
-        secondary_skills: list[str] = []
-        for item in raw_secondary:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError(
-                    f"{path}:{index}: secondary_skills entries must be nonempty strings"
-                )
-            cleaned = item.removeprefix("@").strip()
-            cleaned = canonical_skill_name(cleaned, index=index)
-            if cleaned != expected_skill and cleaned not in secondary_skills:
-                secondary_skills.append(cleaned)
-
-        needs_skill = (
-            bool(row["needs_skill"]) if "needs_skill" in row else expected_skill is not None
-        )
-        if not needs_skill:
-            expected_skill = None
-            secondary_skills = []
-        elif expected_skill is None:
-            raise ValueError(f"{path}:{index}: rows with needs_skill=True require 'expected_skill'")
-
-        lineage = parse_lineage(row.get("lineage"), location=f"{path}:{index}")
-        split = parse_split(row.get("split"), location=f"{path}:{index}")
-
+        expected = list(dict.fromkeys([*pins, *([primary] if primary else []), *secondaries]))
         examples.append(
             dspy.Example(
-                task=selector_task,
+                task=skills.format_selector_task(
+                    task.strip(),
+                    prior_turns,
+                    files=files,
+                    pins=pins,
+                    settings=settings,
+                ),
                 raw_task=task.strip(),
                 prior_turns=prior_turns,
+                workspace_files=files,
                 is_multi_turn=bool(prior_turns),
-                needs_skill=needs_skill,
-                expected_skill=expected_skill,
-                secondary_skills=secondary_skills,
-                lineage=lineage,
-                split=split,
+                needs_skill=bool(expected),
+                expected_skill=primary,
+                secondary_skills=secondaries,
+                expected_skills=expected,
+                pinned_skills=pins,
+                forbidden_skills=forbidden,
+                lineage=parse_lineage(row.get("lineage"), location=location),
+                split=parse_split(row.get("split"), location=location),
             ).with_inputs("task")
         )
     return examples
@@ -2628,21 +2588,19 @@ def _decision_probability(value: Any) -> float | None:
     return None
 
 
+def _skill_sets(gold: dspy.Example, pred: Any) -> tuple[set[str], set[str], set[str]]:
+    expected = set(gold.expected_skills)
+    actual = {*gold.pinned_skills, *pred.selected_skills}
+    return expected, actual, actual.intersection(gold.forbidden_skills)
+
+
 def skill_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
-    """Precision-tilted score in [0.0, 1.0] for SkillSelector."""
-    pred_needs = bool(_decision_value(getattr(pred, "needs_skill", False)))
-    gold_needs = bool(getattr(gold, "needs_skill", True))
-    if not gold_needs:
-        return 1.0 if not pred_needs else 0.0
-    if not pred_needs:
-        return 0.25
-    raw_primary = getattr(pred, "primary_skill", _MISSING)
-    if raw_primary is _MISSING:
-        return 1.0
-    pred_skill = _decision_value(raw_primary)
-    if isinstance(pred_skill, str):
-        pred_skill = pred_skill.removeprefix("@").strip()
-    return 1.0 if pred_skill == getattr(gold, "expected_skill", None) else 0.0
+    """Full-set F1, with explicit exclusions scoring zero."""
+    expected, actual, forbidden = _skill_sets(gold, pred)
+    if forbidden:
+        return 0.0
+    count = len(expected) + len(actual)
+    return 2 * len(expected & actual) / count if count else 1.0
 
 
 def memory_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
@@ -4141,6 +4099,32 @@ def _fetch_jev_metadata(
     return metadata
 
 
+def _resolved_reanchor_model(configured: str, metadata: Mapping[str, Any]) -> str:
+    resolved = str(metadata.get("resolved_model") or configured).strip()
+    if configured.startswith("typesafe:") and ":" not in resolved:
+        return f"typesafe:{resolved}"
+    return resolved
+
+
+def _save_reanchor(predictor: dspy.Module, path: Path, model: str) -> None:
+    if isinstance(predictor, skills.SkillRouter):
+        _write_json_atomic(path, predictor.calibration(model).model_dump())
+    else:
+        _save_program(predictor, path)
+
+
+def _reanchor_scores(
+    report: Mapping[str, Any], *, use_holdout: bool
+) -> tuple[float | None, float | None]:
+    prefix = "val" if use_holdout else "train"
+    before = report.get(f"{prefix}_score_before")
+    after = report.get(f"{prefix}_score")
+    return (
+        float(before) if isinstance(before, (int, float)) else None,
+        float(after) if isinstance(after, (int, float)) else None,
+    )
+
+
 def _evaluate_skill_diagnostics(
     predictor: dspy.Module,
     examples: Sequence[dspy.Example],
@@ -4148,109 +4132,71 @@ def _evaluate_skill_diagnostics(
     *,
     records: list[dict[str, Any]] | None = None,
 ) -> dict[str, float]:
-    neg_total = 0
-    neg_fp = 0
-    pos_total = 0
-    pos_fn = 0
-    primary_correct = 0
-    multi_total = 0
-    multi_correct = 0
-    secondary_total = 0
-    secondary_hits = 0
-
-    weights = (
-        getattr(predictor, "fields", {}).get("primary_skill", {}).get("weights", {})
-        if isinstance(getattr(predictor, "fields", None), Mapping)
-        else {}
-    )
-
+    total_required = 0
+    required_found = 0
+    extra_turns = 0
+    exact_turns = 0
+    violations = 0
     with dspy.context(lm=decision_lm):
         for index, ex in enumerate(examples, 1):
             pred = predictor(**ex.inputs())
-            gold_needs = bool(getattr(ex, "needs_skill", True))
-            needs_obj = getattr(pred, "needs_skill", False)
-            pred_needs = bool(_decision_value(needs_obj))
-            needs_prob = _decision_probability(needs_obj)
-            raw_primary = getattr(pred, "primary_skill", _MISSING)
-            pred_skill = _decision_value(raw_primary) if raw_primary is not _MISSING else None
-            if isinstance(pred_skill, str):
-                pred_skill = pred_skill.removeprefix("@").strip()
-
-            exact = False
-            if not gold_needs:
-                neg_total += 1
-                if pred_needs:
-                    neg_fp += 1
-                else:
-                    exact = True
-            else:
-                pos_total += 1
-                if not pred_needs:
-                    pos_fn += 1
-                elif raw_primary is _MISSING or pred_skill == getattr(ex, "expected_skill", None):
-                    primary_correct += 1
-                    exact = True
-
-                secondaries = list(getattr(ex, "secondary_skills", []) or [])
-                if secondaries and raw_primary is not _MISSING:
-                    secondary_total += 1
-                    probs = getattr(raw_primary, "probabilities", None) or {}
-                    if isinstance(probs, Mapping) and pred_needs:
-                        ranked = sorted(
-                            (
-                                name
-                                for name, prob in probs.items()
-                                if float(prob) >= skills.DEFAULT_SELECTION_THRESHOLD
-                            ),
-                            key=lambda name: (
-                                -float(probs[name]) * float(weights.get(name, 1.0)),
-                                -float(probs[name]),
-                                name,
-                            ),
-                        )
-                        if any(sec in ranked[:2] for sec in secondaries):
-                            secondary_hits += 1
-
-            if getattr(ex, "is_multi_turn", False):
-                multi_total += 1
-                if exact:
-                    multi_correct += 1
-
+            expected, actual, forbidden = _skill_sets(ex, pred)
+            total_required += len(expected)
+            required_found += len(expected & actual)
+            extra_turns += bool(actual - expected)
+            exact_turns += expected == actual
+            violations += bool(forbidden)
             if records is not None:
-                expected_label = (
-                    str(getattr(ex, "expected_skill", None) or "skill") if gold_needs else "none"
-                )
-                if not pred_needs:
-                    pred_label = "none"
-                elif raw_primary is _MISSING:
-                    pred_label = str(getattr(ex, "expected_skill", None) or "skill")
-                else:
-                    pred_label = str(pred_skill or "none")
                 records.append(
                     {
                         "case_id": str(getattr(ex, "case_id", None) or f"holdout-{index}"),
                         "lineage": _example_lineage(ex),
-                        "input_preview": str(
-                            getattr(ex, "raw_task", None) or getattr(ex, "task", "")
-                        )[:180],
-                        "expected": expected_label,
-                        "pred_label": pred_label,
-                        "pred_prob": round(needs_prob, 6) if needs_prob is not None else None,
+                        "input_preview": ex.raw_task[:180],
+                        "expected": ", ".join(sorted(expected)) or "none",
+                        "pred_label": ", ".join(sorted(actual)) or "none",
+                        "forbidden_selected": sorted(forbidden),
                         "score": float(skill_metric(ex, pred)),
-                        "passed": exact,
+                        "passed": expected == actual,
                     }
                 )
-
-    metrics: dict[str, float] = {
-        "fp_rate": round(neg_fp / neg_total, 6) if neg_total else 0.0,
-        "fn_rate": round(pos_fn / pos_total, 6) if pos_total else 0.0,
-        "primary_accuracy": round(primary_correct / pos_total, 6) if pos_total else 1.0,
+    return {
+        "required_skill_recall": required_found / total_required if total_required else 1.0,
+        "extra_activation_rate": extra_turns / len(examples) if examples else 0.0,
+        "exact_set_accuracy": exact_turns / len(examples) if examples else 1.0,
+        "exclusion_violations": float(violations),
     }
-    if multi_total:
-        metrics["multi_turn_accuracy"] = round(multi_correct / multi_total, 6)
-    if secondary_total:
-        metrics["secondary_hit_rate"] = round(secondary_hits / secondary_total, 6)
-    return metrics
+
+
+def _skill_calibration_gates(
+    before: dict[str, float],
+    after: dict[str, float],
+    before_records: list[dict[str, Any]],
+    after_records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    max_extra = before.get("extra_activation_rate", 0.0) + 0.05
+    extra = after.get("extra_activation_rate")
+    new_violations = sum(
+        bool(set(candidate["forbidden_selected"]) - set(baseline["forbidden_selected"]))
+        for baseline, candidate in zip(before_records, after_records, strict=True)
+    )
+    return [
+        {
+            "name": "extra_skill_allowance",
+            "label": "Extra skill activations within allowance",
+            "passed": extra is not None and extra <= max_extra + 1e-9,
+            "actual": extra,
+            "threshold": f"<= {max_extra:.1%}",
+            "reason": "At most five percentage points above the uncalibrated router.",
+        },
+        {
+            "name": "explicit_skill_exclusions",
+            "label": "No new explicit exclusion violations",
+            "passed": bool(after_records) and new_violations == 0,
+            "actual": new_violations,
+            "threshold": "0 new violations",
+            "reason": "Compare forbidden activations on each held-out request.",
+        },
+    ]
 
 
 def _evaluate_memory_diagnostics(
@@ -4379,11 +4325,11 @@ def _run_reanchor(
             extra_secrets=extra_secrets,
         )
     else:
-        effective_decision_model = settings.decision_model
         decision_lm = dspy.LM(settings.decision_model)
+        effective_decision_model = getattr(decision_lm, "model", settings.decision_model)
         decision_prov = _role_provenance(
-            model=settings.decision_model,
-            dialect=_infer_dialect(settings.decision_model),
+            model=effective_decision_model,
+            dialect=_infer_dialect(effective_decision_model),
             provider_name=None,
             extra_secrets=extra_secrets,
         )
@@ -4409,7 +4355,7 @@ def _run_reanchor(
             if calls == 1 or calls % 10 == 0:
                 progress.emit(
                     "reanchor_cv",
-                    "Calibrating thresholds & Choice weights via ReAnchor CV",
+                    "Calibrating decision thresholds via ReAnchor CV",
                     completed=calls,
                     total=None,
                     best_score=live_best,
@@ -4427,7 +4373,7 @@ def _run_reanchor(
         if progress is not None and progress.enabled:
             progress.emit(
                 "reanchor_cv",
-                "Calibrating thresholds & Choice weights via ReAnchor CV",
+                "Calibrating decision thresholds via ReAnchor CV",
                 message=f"train={len(trainset)} holdout={len(holdout) if holdout else 0}",
             )
         reanchor = ReAnchor(
@@ -4439,23 +4385,16 @@ def _run_reanchor(
         compiled = reanchor.compile(predictor, trainset=trainset, valset=holdout)
         report = dict(reanchor.report)
 
-        if holdout:
-            baseline_score = report.get("val_score_before")
-            optimized_score = report.get("val_score")
-        else:
-            baseline_score = report.get("train_score_before")
-            optimized_score = report.get("train_score")
-
-        baseline_score_num = (
-            float(baseline_score) if isinstance(baseline_score, (int, float)) else None
-        )
-        optimized_score_num = (
-            float(optimized_score) if isinstance(optimized_score, (int, float)) else None
+        baseline_score_num, optimized_score_num = _reanchor_scores(
+            report, use_holdout=bool(holdout)
         )
 
         fitted_changed, fitted_fields = _reanchor_fitted_changed(report)
         fitted_parameters = _extract_reanchor_parameters(compiled)
         parameter_diffs = _build_reanchor_parameter_diffs(baseline_parameters, fitted_parameters)
+        if target == "skills":
+            fitted_fields = [item["gate"] for item in parameter_diffs if item["delta"]]
+            fitted_changed = bool(fitted_fields)
 
         diag_before: dict[str, float] = {}
         diag_after: dict[str, float] = {}
@@ -4465,7 +4404,7 @@ def _run_reanchor(
             if progress is not None:
                 progress.emit(
                     "holdout_eval",
-                    "Evaluating FP/FN diagnostics on holdout",
+                    "Evaluating holdout diagnostics",
                     baseline_score=baseline_score_num,
                     best_score=optimized_score_num,
                 )
@@ -4487,27 +4426,22 @@ def _run_reanchor(
             "fp_rate",
             float(report["fp_rate_after"]) if "fp_rate_after" in report else None,
         )
-        score_improved = (
-            baseline_score_num is not None
-            and optimized_score_num is not None
-            and optimized_score_num > baseline_score_num
-        )
-        fp_non_regressing = (
-            True
-            if not holdout or fp_rate_before is None or fp_rate_after is None
-            else fp_rate_after <= fp_rate_before
-        )
         gate_checks = _build_reanchor_gate_checks(
             fitted_changed=fitted_changed,
             fitted_fields=fitted_fields,
-            score_improved=score_improved,
             baseline_score=baseline_score_num,
             optimized_score=optimized_score_num,
-            fp_non_regressing=fp_non_regressing,
-            fp_rate_before=fp_rate_before,
-            fp_rate_after=fp_rate_after,
-            has_holdout=bool(holdout),
         )
+        if target == "skills":
+            gate_checks.extend(
+                _skill_calibration_gates(diag_before, diag_after, before_records, after_records)
+            )
+        else:
+            gate_checks.append(
+                _memory_false_positive_check(
+                    fp_rate_before, fp_rate_after, has_holdout=bool(holdout)
+                )
+            )
         eligible = all(check["passed"] for check in gate_checks)
         saved = bool(eligible or force)
         if progress is not None:
@@ -4518,24 +4452,15 @@ def _run_reanchor(
                 best_score=optimized_score_num,
                 message="Saved" if saved else "Discarded by save gate",
             )
-        if saved:
-            _save_program(compiled, output_path)
-
         jev_metadata = _fetch_jev_metadata(
             effective_decision_model,
             decision_lm,
             api_key=decision_spec.api_key if decision_spec is not None else None,
             base_url=decision_spec.base_url if decision_spec is not None else None,
         )
-        resolved_model = str(jev_metadata.get("resolved_model") or "").strip()
-        if (
-            resolved_model
-            and effective_decision_model.startswith("typesafe:")
-            and ":" not in resolved_model
-        ):
-            resolved_decision_model = f"typesafe:{resolved_model}"
-        else:
-            resolved_decision_model = resolved_model or effective_decision_model
+        resolved_decision_model = _resolved_reanchor_model(effective_decision_model, jev_metadata)
+        if saved:
+            _save_reanchor(compiled, output_path, resolved_decision_model)
         report.update(
             {
                 "target": target,
@@ -4645,7 +4570,7 @@ def optimize_skills(
     progress: _ProgressEmitter | None = None,
     role_models: Mapping[RoleName, RoleModelConfig] | None = None,
 ) -> OptimizationResult:
-    """Calibrate SkillSelector thresholds and Choice weights via 5-fold ReAnchor CV."""
+    """Calibrate the independent skill thresholds via ReAnchor CV."""
     if progress is not None:
         progress.emit("loading_dataset", "Loading labeled Skill Selector dataset")
     registry = skills.SkillRegistry.load(

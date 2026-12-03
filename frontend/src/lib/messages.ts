@@ -44,6 +44,8 @@ export interface RunActivity {
   elapsed_ms: number | null
   reused?: boolean
   pinned?: boolean
+  pinned_skills?: string[]
+  routing_unavailable?: boolean
   skills?: string[]
   tool?: string
   memories?: number
@@ -82,7 +84,7 @@ export interface RecordedSpan {
 }
 
 type FleetData = {
-  skills: { skills: { name: string; score: number }[] }
+  skills: { skills: { name: string; score: number; source?: 'pinned' | 'automatic' }[] }
   'file-tree': { files: WorkspaceFileEntry[] }
   'web-call': WebCall
   'turn-details': TurnDetails

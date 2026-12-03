@@ -212,7 +212,9 @@ class WorkspaceSettings(Base):
 
 
 type OptimizationTarget = Literal["rlm", "skills", "memory"]
-type OptimizationJobTarget = Literal["rlm", "skills", "memory", "procedure_memory"]
+type OptimizationJobTarget = Literal[
+    "rlm", "skills", "memory", "procedure_memory", "skill_revision"
+]
 type OptimizationDatasetSource = Literal["builtin", "custom", "db"]
 type OptimizationStorageBackend = Literal["neon", "daytona_volume"]
 type OptimizationJobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
@@ -294,7 +296,7 @@ class OptimizationJob(Base):
     __tablename__ = "optimization_jobs"
     __table_args__ = (
         CheckConstraint(
-            "target IN ('rlm', 'skills', 'memory', 'procedure_memory')",
+            "target IN ('rlm', 'skills', 'memory', 'procedure_memory', 'skill_revision')",
             name="ck_optimization_jobs_target",
         ),
         CheckConstraint(
@@ -1910,7 +1912,7 @@ async def reap_stale_optimization_jobs(db: SessionFactory, timeout_seconds: int)
 async def list_optimization_jobs(
     db: SessionFactory,
     *,
-    target: OptimizationTarget | None = None,
+    target: OptimizationJobTarget | None = None,
     status: OptimizationJobStatus | None = None,
     limit: int = 50,
 ) -> list[OptimizationJob]:

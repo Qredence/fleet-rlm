@@ -10,6 +10,7 @@ from dspy.primitives.code_interpreter import CodeExecutionError
 
 from .dispatch_solver import _validate_dispatch
 
+DISPATCH_SKILL = "scientific-computing"
 DISPATCH_ACTION = "SUBMIT(*solve_dispatch(dispatch_inputs))"
 DISPATCH_INSTRUCTIONS = (
     "This task has validated inputs bound as dispatch_inputs and a checked workspace solver. "

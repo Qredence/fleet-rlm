@@ -204,6 +204,7 @@ export function SessionWorkspace({
     await chat.send(text, pinned, () => {
       if (skillDraft === null) setPrompt((current) => current.trim() === text ? '' : current)
       else setSkillDraft((current) => current?.trim() === text ? null : current)
+      setPinned((current) => current.filter((skill) => !pinned.includes(skill)))
       files.clearCompleted()
     })
   }

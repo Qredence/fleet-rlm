@@ -18,6 +18,16 @@ function render(items: FleetPart[], live = false) {
   return renderToStaticMarkup(<MessageParts parts={items} live={live} preview={() => {}} download={() => {}} />)
 }
 
+it('shows which skills were pinned and whether automatic routing was available', () => {
+  const row: RunActivity = {
+    id: 'routing', parent_id: null, kind: 'skill_route', status: 'completed', elapsed_ms: 20,
+    skills: ['data-analysis', 'chart-visualization'], pinned_skills: ['data-analysis'],
+  }
+  expect(runActivityTitle(row)).toBe('Pinned · data-analysis | Selected · chart-visualization')
+  expect(runActivityTitle({ ...row, routing_unavailable: true }))
+    .toBe('Automatic skill selection unavailable')
+})
+
 it('counts a reused truncated extract separately from web requests', () => {
   // A child's first request can report used: 2 when the parent already spent one.
   const open: FleetPart = {

@@ -15,6 +15,22 @@ The workflow runner creates labeled sessions and synthetic memory candidates, th
 
 The DSPy runner disables model caching to measure independent inference. Seven fixture-free cases share the same reviewed inputs and serving model. It retains only relevant synthetic memories from the source traces. RLM runs with Fleet's Daytona interpreter and no additional tools. Tool-free Flex starts with its single-predictor implementation. The comparison excludes workspace-dependent cases, including the missing-file check, and makes no claim about Flex serving, delegation, or workspace execution.
 
+## Automatic skill routing (2026-12-03)
+
+The [frozen dataset](../backend/eval_datasets/skill_routing_implicit.jsonl) has 26 training lineages and 30 held-out lineages. The [paired runner](../scripts/skill_routing_acceptance.py) completed three cache-free repeats per holdout with `typesafe:jev-1.14.0` and DSPy 3.5.0. The incumbent was `57eb08464`. The candidate used the `0.70` default for every skill.
+
+| Holdout metric | Incumbent | Candidate | Gate |
+| --- | ---: | ---: | --- |
+| Required-skill recall | 82.8% | 100% | Pass, +17.2 points |
+| Turns with any extra activation | 3.3% | 7.8% | Pass, +4.4 points |
+| Turns violating explicit exclusions | 3 of 90 | 0 of 90 | Pass, zero new violations |
+
+The ReAnchor job completed through **Optimization → Skill Selector** in Browser. It kept the default thresholds and scored 96.67% mean set F1 both before and after calibration. Its save gate discarded the candidate. [Calibration run](http://127.0.0.1:5001/#/experiments/74/runs/153493dc84a047f6ad4fd3fca49922c0)
+
+In Browser, GPT-6 Luna produced an SVG from an uploaded CSV. Activity showed automatic selection of `chart-visualization` and `data-analysis`. Independently measuring bar heights against the axis scale reproduced the CSV totals of North 47, South 91, and West 30. The follow-up selected no skills and returned 168. A separate unpinned request selected the installed parcel skill and returned `REVIEW` for 501 g. [Chart session](http://localhost:5173/#/sessions/01a23bee-6116-7ac9-8d3f-af7f681aa20d) · [Parcel session](http://localhost:5173/#/sessions/01a23be7-1287-7a77-ac1e-47188c2b08fa)
+
+The GPT-6 Luna skill revision run selected `skill-creator`, validated the generated 1,017-byte `SKILL.md`, and passed the matching chart, swapped bars, and label-only controls. The swapped chart reported EU 80 versus 120 and US 120 versus 80. [Revision evaluation run](http://127.0.0.1:5001/#/experiments/74/runs/996af84619444d5498fa5439a4233e07)
+
 ## Live bundled Skill checks
 
 Start the baseline and candidate against separate test Neon branches, Daytona volumes,

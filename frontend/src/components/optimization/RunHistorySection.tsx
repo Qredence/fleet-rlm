@@ -40,6 +40,7 @@ const TARGET_LABEL = {
   skills: 'Skill Selector',
   memory: 'Memory Gate',
   rlm: 'Root RLM',
+  skill_revision: 'Skill revision evaluation',
 } as const
 
 const STATUS_BADGE: Record<
@@ -150,6 +151,9 @@ export function RunHistorySection({
                 </SelectItem>
                 <SelectItem index={3} value="rlm">
                   Root RLM
+                </SelectItem>
+                <SelectItem index={4} value="skill_revision">
+                  Skill revision evaluation
                 </SelectItem>
               </SelectContent>
             </Select>
