@@ -138,7 +138,7 @@ def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_p
     registry = SkillRegistry.load(tmp_path)
 
     def decide(self, **kwargs):
-        assert len(self.signature.output_fields) == 2
+        assert len(self.signature.output_fields) == 1
         assert json.loads(kwargs["task"])["pinned_skills"] == ["data-analysis"]
         return _skill_decisions(self, {"charts": 0.85})
 
@@ -1917,7 +1917,7 @@ async def test_live_two_turn_csv(tmp_path):
 
     registry = SkillRegistry.load(settings.skills_dir)
     selection = await asyncio.to_thread(select_skills, settings, registry, "Summarize a CSV")
-    assert selection.scores["data-analysis"] >= DEFAULT_SELECTION_THRESHOLD
+    assert "data-analysis" in {skill.name for skill in selection.active_skills}
     selection = select_skills(settings, registry, "Summarize a CSV", ["@data-analysis"])
 
     mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
@@ -2017,6 +2017,7 @@ def test_model_can_select_an_arbitrary_skill_set(settings, monkeypatch, expected
         ),
     )
     selection = select_skills(settings, registry, "Continue with the relevant request.", pins)
+    assert selection.automatic_available
     assert [skill.name for skill in selection.active_skills] == expected
 
 

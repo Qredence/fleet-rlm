@@ -75,6 +75,7 @@ export function SessionWorkspace({
   const [skillDraft, setSkillDraft] = useState<string | null>(null)
   const [receivedDraftKey, setReceivedDraftKey] = useState<string | null>(null)
   const [pinned, setPinned] = useState<string[]>([])
+  const lastAcceptedPins = useRef<string[]>([])
   const [modelSaving, setModelSaving] = useState(false)
   const [modelError, setModelError] = useState('')
   const [modelInfo, setModelInfo] = useState<ChatModel>()
@@ -199,12 +200,13 @@ export function SessionWorkspace({
 
   const modelResolving = !modelInfo && !modelInfoError
 
-  async function submit(text: string) {
+  async function submit(text: string, requestPins = pinned) {
     if (!text || active || modelResolving || modelSavePending.current || files.isUploading() || files.hasFailed) return
-    await chat.send(text, pinned, () => {
+    await chat.send(text, requestPins, () => {
+      lastAcceptedPins.current = requestPins
       if (skillDraft === null) setPrompt((current) => current.trim() === text ? '' : current)
       else setSkillDraft((current) => current?.trim() === text ? null : current)
-      setPinned((current) => current.filter((skill) => !pinned.includes(skill)))
+      setPinned((current) => current.filter((skill) => !requestPins.includes(skill)))
       files.clearCompleted()
     })
   }
@@ -402,7 +404,7 @@ export function SessionWorkspace({
                   {(sendError || error?.message)?.includes('Choose another model and retry') && latestPromptIndex >= 0 && (
                     <Button variant="outline" size="sm" disabled={active || modelSaving} onClick={() => {
                       const text = messages[latestPromptIndex].parts.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')
-                      void submit(text)
+                      void submit(text, lastAcceptedPins.current)
                     }}>Retry last request with selected model</Button>
                   )}</AlertDescription></Alert>
               )}

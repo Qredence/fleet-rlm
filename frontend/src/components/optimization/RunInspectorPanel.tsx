@@ -152,10 +152,12 @@ function SkillRevisionReport({
           {Array.isArray(routing.selected) && <> · {routing.selected.join(', ') || 'No skill selected'}</>}
         </p>
       )}
-      {artifact && <RevisionArtifact artifact={artifact} />}
+      {artifact ? <RevisionArtifact artifact={artifact} /> : typeof verdict === 'string' && (
+        <p className="text-sm"><strong>SKILL.md validation</strong> Unrun</p>
+      )}
       {REVISION_PROBES.map(([key, label]) => {
         const probe = asRecord(probes?.[key])
-        if (!probe) return null
+        if (!probe) return verdict ? <p key={key} className="text-sm">{label} · Unrun</p> : null
         return (
           <section key={key} className="space-y-1 border-t pt-3 text-sm">
             <h4 className="font-medium">{label} · {probe.passed === true ? 'Passed' : 'Failed'}</h4>

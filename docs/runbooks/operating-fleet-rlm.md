@@ -81,7 +81,7 @@ Compare a candidate against the incumbent on the frozen holdout with the same Je
 cd backend
 FLEET_DECISION_MODEL=typesafe:jev-1.14.0 uv run --locked --env-file .env \
   python ../scripts/skill_routing_acceptance.py --incumbent 57eb08464 \
-  --repeats 3 --output "$FLEET_EVAL_OUTPUT/skill-routing"
+  --repeats 3 --output "${FLEET_EVAL_OUTPUT:-../.fleet-evidence}/skill-routing"
 ```
 
 ## Evaluate skill revision

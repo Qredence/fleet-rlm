@@ -758,6 +758,17 @@ async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
     )
 
 
+def test_skill_dataset_primary_type_and_unavailable_exclusions():
+    catalog = {"table": ("table", None), "web-research": ("web-research", "disabled")}
+    row = {"expected_skill": " @table ", "forbidden_skills": [" @web-research "]}
+    assert opt_datasets.parse_skill_labels(
+        row, task="Read", location="Line 1", skill_names=catalog
+    ) == ("table", [], [], ["web-research"])
+    row["expected_skill"] = ["table"]
+    with pytest.raises(opt_datasets.DatasetValidationError, match="string or null"):
+        opt_datasets.parse_skill_labels(row, task="Read", location="Line 1", skill_names=catalog)
+
+
 @pytest.mark.asyncio
 async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_path: Path):
     runtime = api.app.state.runtime

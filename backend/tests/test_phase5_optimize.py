@@ -843,6 +843,7 @@ class _FakeSkillLM(BaseLM):
 def test_optimize_skills_reanchor_and_cli_reminder(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
+    monkeypatch.setattr(optimize, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     dataset = _write_jsonl(
         tmp_path / "skills.jsonl",
         [
@@ -900,6 +901,7 @@ def test_optimize_skills_reanchor_and_cli_reminder(
 def test_optimize_single_skill_real_reanchor(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(optimize, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     single_skills_dir = tmp_path / "single-skills"
     skill_dir = single_skills_dir / "data-analysis"
     skill_dir.mkdir(parents=True)
@@ -943,9 +945,8 @@ def test_optimize_single_skill_real_reanchor(
     )
     assert not skills.select_skills(runtime, registry, "chat-6", decision_lm=lm).active_skills
     different_model = lm.copy(model="typesafe:jev-1.13.0")
-    assert not skills.select_skills(
-        runtime, registry, "csv-6", decision_lm=different_model
-    ).active_skills
+    selection = skills.select_skills(runtime, registry, "csv-6", decision_lm=different_model)
+    assert selection.automatic_available and not selection.active_skills
 
 
 def test_optimize_memory_reanchor_and_cli_reminder(
@@ -1031,6 +1032,7 @@ def test_optimize_memory_reanchor_and_cli_reminder(
 def test_optimize_production_skill_catalog_with_reanchor(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(optimize, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     # The fake choice probabilities cover the bundled catalog, independent of local installs.
     monkeypatch.setattr(
         skills.SkillRegistry, "with_installed", lambda registry, _directory: registry

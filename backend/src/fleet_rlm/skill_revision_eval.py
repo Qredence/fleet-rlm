@@ -119,6 +119,8 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
     report = {
         "benchmark": SKILL_REVISION_BENCHMARK,
         "verdict": "Failed",
+        "artifact": None,
+        "probes": dict.fromkeys(("correct_chart", "swapped_chart", "label_only_control")),
         "models": {
             "root": root.model,
             "sub": sub.model,

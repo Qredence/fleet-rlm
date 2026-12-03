@@ -2772,7 +2772,7 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
         assert created_models == [("openai/gpt-4.1", None), ("openai/gpt-4.1-mini", None)]
     assert observed["sub_lm"] is not startup_sub_lm
     assert observed["optimized_state"] is None
-    assert created_decision_models == ["typesafe:jev-2026-01", "typesafe:jev-2026-01"]
+    assert created_decision_models == ["typesafe:jev-2026-01"]
     assert offline.memory.await_args.args[0].decision_model == "typesafe:jev-2026-01"
     assert offline.memory.await_args.kwargs["decision_lm"] is not startup_decision_lm
     # Startup runtime remains immutable across requests.
@@ -3471,6 +3471,8 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
         return _skill_decisions(self, {scientific.name: 0.9})
 
     async def submit(_settings, *, run_id, emit, telemetry, **_kwargs):
+        if pinned:
+            request_decision.assert_not_awaited()
         await emit(run_id, agent.RunStartedEvent("workspace"))
         telemetry.completion = "submit"
         return dspy.Prediction(
@@ -3484,6 +3486,10 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
     monkeypatch.setattr(dspy.Predict, "forward", decide)
     monkeypatch.setattr(agent, "run_workspace_task", task)
     monkeypatch.setattr(chat_routes, "_stage_turn_artifacts", AsyncMock(return_value=[]))
+
+    if pinned:
+        request_decision = AsyncMock(return_value=runtime.decision_lm)
+        monkeypatch.setattr(chat_routes, "_request_decision_lm", request_decision)
 
     pins = [scientific.name] if pinned else []
     response = await offline.client.post(

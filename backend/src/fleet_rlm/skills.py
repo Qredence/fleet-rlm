@@ -365,7 +365,8 @@ _ROUTING_GUIDANCE = (
 
 
 def _skill_question(skill: SkillDefinition) -> tuple[str, str, str]:
-    workflow = f"{skill.name}: {skill.description}"
+    description = _utf8_prefix(skill.description, 2048)
+    workflow = f"{skill.name}: {description}"
     return (
         f"Would the {workflow} workflow materially help?",
         f"The current request needs this workflow: {workflow}",
@@ -533,8 +534,8 @@ def select_skills(
     deadline: float | None = None,
 ) -> SkillSelection:
     pins = _pinned_skills(registry, pinned_skills or ())
-    available = registry.available_skills(settings)
-    if all(skill in pins for skill in available):
+    available = tuple(skill for skill in registry.available_skills(settings) if skill not in pins)
+    if not available:
         return _selection(pins, pins=pins)
 
     model = settings.decision_model
@@ -552,9 +553,7 @@ def select_skills(
         with dspy.context(lm=lm):
             result = router(task=state, deadline=deadline)
         automatic = set(result.selected_skills)
-        active = pins + tuple(
-            skill for skill in available if skill.name in automatic and skill not in pins
-        )
+        active = pins + tuple(skill for skill in available if skill.name in automatic)
         return _selection(active, result.skill_scores, pins=pins, model=model)
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)

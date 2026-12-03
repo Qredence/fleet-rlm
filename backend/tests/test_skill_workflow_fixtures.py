@@ -123,6 +123,9 @@ async def test_skill_revision_distinguishes_unavailable_routing_from_no_selectio
         report = await skill_revision_eval.evaluate(settings, credentials, progress)
         assert report["verdict"] == "Failed"
         assert report["routing"] == {"passed": False, "selected": []}
+        assert report["artifact"] is None and all(
+            probe is None for probe in report["probes"].values()
+        )
     else:
         with pytest.raises(RuntimeError, match="Check the workspace decision model"):
             await skill_revision_eval.evaluate(settings, credentials, progress)
@@ -134,7 +137,7 @@ def test_parcel_demo_requires_explicit_installation_in_the_evaluation_registry(t
     skills_dir = backend_dir / "skills"
     registry = SkillRegistry.load(skills_dir)
     name = "parcel-threshold-demo-1203"
-    assert name not in registry.with_installed(skills_dir).pin_names()
+    assert name not in registry.pin_names()
 
     fixture = backend_dir / "eval_datasets" / "skill_candidates" / name / "SKILL.md"
     registry.install(tmp_path, fixture.read_bytes())

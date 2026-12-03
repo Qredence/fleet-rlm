@@ -191,6 +191,7 @@ skills-lock.json
 
 # Fleet runtime skill installations
 /backend/skills/.installed/
+/skills/.installed/
 
 plans
 PLANS.md

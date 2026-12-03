@@ -772,6 +772,10 @@ async def _route_turn_skills(
         registry = SkillRegistry(
             tuple(skill for skill in registry.skills if skill.name == DISPATCH_SKILL)
         )
+    known = registry.pin_names()
+    pinned = {known[name] for name in turn.pinned_skills}
+    if all(skill in pinned for skill in registry.available_skills(effective)):
+        return select_skills(effective, registry, turn.prompt, turn.pinned_skills)
     remaining = turn.deadline - asyncio.get_running_loop().time()
     seconds = min(_SKILL_ROUTING_SECONDS, remaining / 2)
     deadline = monotonic() + seconds

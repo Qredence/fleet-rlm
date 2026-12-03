@@ -242,7 +242,7 @@ def _read_skill_list(
             raise DatasetValidationError(
                 f"{location}: {field_name}[{idx}] must be a nonempty string"
             )
-        names.append(item.removeprefix("@").strip())
+        names.append(item.strip().removeprefix("@").strip())
     return names
 
 
@@ -321,28 +321,30 @@ def parse_skill_labels(
     location: str,
     skill_names: SkillLabelNames | None,
 ) -> tuple[str | None, list[str], list[str], list[str]]:
-    def resolve(name: str) -> str:
+    def resolve(name: str, *, require_available: bool = True) -> str:
         if skill_names is None:
             return name
         if name not in skill_names:
             raise DatasetValidationError(f"{location}: unknown skill {name!r}")
         canonical, unavailable_reason = skill_names[name]
-        if unavailable_reason:
+        if require_available and unavailable_reason:
             raise DatasetValidationError(
                 f"{location}: skill {name!r} is unavailable under current settings: "
                 f"{unavailable_reason}"
             )
         return canonical
 
-    def labels(field: str) -> list[str]:
+    def labels(field: str, *, require_available: bool = True) -> list[str]:
         return [
-            resolve(name)
+            resolve(name, require_available=require_available)
             for name in _read_skill_list(row.get(field), field_name=field, location=location)
         ]
 
     raw_primary = row.get("expected_skill", row.get("primary_skill"))
+    if raw_primary is not None and not isinstance(raw_primary, str):
+        raise DatasetValidationError(f"{location}: expected_skill must be a string or null")
     primary = (
-        resolve(raw_primary.removeprefix("@").strip())
+        resolve(raw_primary.strip().removeprefix("@").strip())
         if isinstance(raw_primary, str) and raw_primary.strip()
         else None
     )
@@ -357,7 +359,7 @@ def parse_skill_labels(
     pins = labels("pinned_skills")
     pins.extend(resolve(name) for name in leading_skill_pins(task, skill_names or ()))
     pins = list(dict.fromkeys(pins))
-    forbidden = list(dict.fromkeys(labels("forbidden_skills")))
+    forbidden = list(dict.fromkeys(labels("forbidden_skills", require_available=False)))
     if {primary, *secondaries, *pins}.intersection(forbidden):
         raise DatasetValidationError(f"{location}: expected and forbidden skills overlap")
     return (

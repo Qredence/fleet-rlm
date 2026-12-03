@@ -6,6 +6,8 @@ The baseline starts from checkpoint `75120dc1dc7f78af210fbd56e75156da82a8753f` o
 
 ```sh
 cd backend
+export FLEET_EVAL_OUTPUT="${FLEET_EVAL_OUTPUT:-../.fleet-evidence}"
+mkdir -p "$FLEET_EVAL_OUTPUT"
 uv run --locked python ../scripts/dspy_baseline.py --pilot --repeats 1 --output-dir "$FLEET_EVAL_OUTPUT"
 uv run --locked python ../scripts/dspy_baseline.py --output-dir "$FLEET_EVAL_OUTPUT"
 uv run --locked python ../scripts/fleet_workflow_baseline.py --large --output-dir "$FLEET_EVAL_OUTPUT"
@@ -16,6 +18,8 @@ The workflow runner creates labeled sessions and synthetic memory candidates, th
 The DSPy runner disables model caching to measure independent inference. Seven fixture-free cases share the same reviewed inputs and serving model. It retains only relevant synthetic memories from the source traces. RLM runs with Fleet's Daytona interpreter and no additional tools. Tool-free Flex starts with its single-predictor implementation. The comparison excludes workspace-dependent cases, including the missing-file check, and makes no claim about Flex serving, delegation, or workspace execution.
 
 ## Automatic skill routing (2026-12-03)
+
+The session and MLflow links in this section refer to the evaluation host’s local services.
 
 The [frozen dataset](../backend/eval_datasets/skill_routing_implicit.jsonl) has 26 training lineages and 30 held-out lineages. The [paired runner](../scripts/skill_routing_acceptance.py) completed three cache-free repeats per holdout with `typesafe:jev-1.14.0` and DSPy 3.5.0. The incumbent was `57eb08464`. The candidate used the `0.70` default for every skill.
 

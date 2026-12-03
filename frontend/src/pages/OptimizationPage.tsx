@@ -142,6 +142,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
   const [launchDefaults, setLaunchDefaults] = useState<LaunchDefaults>({})
   const [diffJob, setDiffJob] = useState<OptimizationJobDetail | null>(null)
   const [guideOpen, setGuideOpen] = useState(false)
+  const [metricsRefresh, setMetricsRefresh] = useState(0)
 
   const [dialects, setDialects] = useState<ProviderDialectView[]>([])
   const [providers, setProviders] = useState<LLMProviderView[] | null>(null)
@@ -197,6 +198,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
   }
 
   async function handleRefreshEverything() {
+    setMetricsRefresh(value => value + 1)
     await Promise.all([refreshAll(), refreshProviders()])
   }
 
@@ -423,7 +425,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
               selectedIndex={activeTab}
               idPrefix="optimization-tabs"
             >
-              <MetricsSection api={api} />
+              <MetricsSection key={metricsRefresh} api={api} />
             </TabsPanel>
 
             <TabsPanel
