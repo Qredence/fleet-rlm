@@ -1,0 +1,14 @@
+backend/skills/skill-creator/SKILL.md
+  h_f276322eb5eb9f 10,12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "57eb084649eb212b1a80d789dbdb845ec2496143",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
