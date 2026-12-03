@@ -1,0 +1,41 @@
+scripts/neon/rehearse_roles.py
+  s_aeef90d19b027c::t_81d7c8ede3eddb 62-63,69
+  s_aeef90d19b027c::t_83089caff63d0e 119-131
+  s_aeef90d19b027c::t_f9be8a33c0eeb8 21
+  s_aeef90d19b027c::t_2ae15f8c8910ef 51
+  s_aeef90d19b027c::t_4ba751cb3c68f5 135-145,151-156
+  s_aeef90d19b027c::t_92223c25190522 147-148
+docs/runbooks/neon-role-rehearsal.md
+  s_aeef90d19b027c::t_f726fd83673fe2 3
+  s_aeef90d19b027c::t_c958b166826047 23
+  s_aeef90d19b027c::t_1203df6bf55659 13
+  s_aeef90d19b027c::t_776fea3518956c 25
+  s_aeef90d19b027c::t_593fe018cdce4e 27
+backend/src/fleet_rlm/opt_runner.py
+  s_aeef90d19b027c::t_0800703df1b3bd 15
+  s_aeef90d19b027c::t_f46bd7cc106531 986,988-991
+  s_aeef90d19b027c::t_141d2acbc299d4 45-46
+scripts/neon/fleet_roles.sql
+  s_aeef90d19b027c::t_b1e7bea163eaa6 2-14
+  s_aeef90d19b027c::t_0eab8b84e8025f 50-51
+  s_aeef90d19b027c::t_1361579f2e7311 39,41
+backend/tests/test_optimization_ui_api.py
+  s_aeef90d19b027c::t_64d14ce91a0cd9 2402-2404
+  s_aeef90d19b027c::t_84e4b638129453 2377,2380
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d537e124c3d8054fa4bca7d708056250223ec4a",
+  "prompts": {},
+  "sessions": {
+    "s_aeef90d19b027c": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "595e81bd-905e-4c71-9853-56198c931e03",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
