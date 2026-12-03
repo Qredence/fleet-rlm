@@ -2374,8 +2374,10 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
         }
     )
     requests_seen: list[tuple[str, str, dict[str, str]]] = []
+    bodies: list[bytes] = []
 
     def neon_handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
         requests_seen.append((request.method, request.url.path, dict(request.url.params)))
         if request.method == "POST":
             return httpx.Response(201, json={"branch": {"id": "br-leaked-1"}})
@@ -2397,6 +2399,9 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
             await opt_runner.create_ephemeral_neon_branch(neon_settings, "skills", uuid4())
 
     assert requests_seen[0][0] == "POST"
+    created = json.loads(bodies[0])
+    expires_at = datetime.fromisoformat(created["branch"]["expires_at"].replace("Z", "+00:00"))
+    assert timedelta(hours=47) < expires_at - datetime.now(UTC) < timedelta(hours=49)
     assert requests_seen[1][0] == "GET"
     assert requests_seen[1][2]["database_name"] == "custom_db"
     assert requests_seen[1][2]["role_name"] == "custom_role"

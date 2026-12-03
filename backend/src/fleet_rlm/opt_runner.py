@@ -12,7 +12,7 @@ import weakref
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, Literal, Protocol, cast
@@ -42,6 +42,8 @@ type RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decis
 
 OPT_LOG_MAX_BYTES = 32 * 1024
 NEON_API_BASE = "https://console.neon.tech/api/v2"
+# Outlives the longest optimization stale window so Neon deletes the branch after the job.
+_EPHEMERAL_BRANCH_TTL = timedelta(hours=48)
 CANCEL_SIGKILL_GRACE_SECONDS = 60.0
 SKILL_REVISION_BENCHMARK = "route-skill-revision"
 MEMORY_EVALUATION_POOL_SIZE = 2
@@ -981,8 +983,12 @@ async def create_ephemeral_neon_branch(
     if not api_key or not project_id:
         raise RuntimeError("Auto ephemeral Neon branch is not configured")
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+    expires_at = (datetime.now(UTC) + _EPHEMERAL_BRANCH_TTL).strftime("%Y-%m-%dT%H:%M:%SZ")
     branch_payload: dict[str, Any] = {
-        "branch": {"name": f"opt-ui-{target}-{job_id.hex[:8]}"},
+        "branch": {
+            "name": f"opt-ui-{target}-{job_id.hex[:8]}",
+            "expires_at": expires_at,
+        },
         "endpoints": [{"type": "read_write"}],
     }
     if settings.neon_parent_branch_id:
