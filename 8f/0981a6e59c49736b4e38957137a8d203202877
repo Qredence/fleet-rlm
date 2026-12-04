@@ -1,0 +1,24 @@
+frontend/src/lib/settings-draft.test.ts
+  s_982ad37381a58b::t_b0677268d26b85 7,71-88
+  s_982ad37381a58b::t_bc135b925a4f71 89
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_982ad37381a58b::t_b0677268d26b85 36,43-44,184,188-189,191,194,199-204,210-212,219-222,241,254-257,259,265-270,288-301,304,315,329,333,336,339,473,603-604,622,648,650,682,694,733,778,782,800,802
+frontend/src/lib/settings-draft.ts
+  s_982ad37381a58b::t_b0677268d26b85 64-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8f0981a6e59c49736b4e38957137a8d203202877",
+  "prompts": {},
+  "sessions": {
+    "s_982ad37381a58b": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "2985247e-27ef-41b1-a1e5-7eb07a679da4",
+        "model": "custom:GLM-5.3-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
