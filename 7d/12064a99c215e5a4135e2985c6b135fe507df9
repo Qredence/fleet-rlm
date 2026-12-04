@@ -1,0 +1,21 @@
+backend/pyproject.toml
+  s_fd2de42accef19::t_34a35c99f2e49b 63
+backend/uv.lock
+  s_fd2de42accef19::t_4c0e56bd054078 2,671,2227-2247
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7d12064a99c215e5a4135e2985c6b135fe507df9",
+  "prompts": {},
+  "sessions": {
+    "s_fd2de42accef19": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "5e748b64-2df9-4e61-a728-67553394f4c7",
+        "model": "default"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
