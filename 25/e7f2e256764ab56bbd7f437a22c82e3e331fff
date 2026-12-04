@@ -1,0 +1,42 @@
+frontend/src/App.tsx
+  s_982ad37381a58b::t_b0677268d26b85 21,25-27,53,156,158,163
+frontend/src/index.css
+  s_982ad37381a58b::t_b0677268d26b85 296-313,398-401
+  s_982ad37381a58b::t_0ec3efbb80dae8 314-325,327
+frontend/src/components/agent/ChatPlaceholder.tsx
+  s_982ad37381a58b::t_b0677268d26b85 19
+frontend/src/components/AppSidebar.tsx
+  s_982ad37381a58b::t_b0677268d26b85 55,59,63,143,147,206,225
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_982ad37381a58b::t_b0677268d26b85 2,24,33-37,47-48,64,86-88,90-97,208,244-266,269,284-289,292-293,295-299,315,317-319,321,323,335-336,338-342,351,363-366,376,384,393,450,515-517,524-541
+frontend/src/lib/workspace-browser.test.ts
+  s_982ad37381a58b::t_b0677268d26b85 2,23-30,46-58
+  s_982ad37381a58b::t_11696ef5fd8c44 59
+frontend/src/components/agent/FileTree.tsx
+  s_982ad37381a58b::t_b0677268d26b85 10-16,18,21-22,66-69,72,81-82,89,132-133
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  s_982ad37381a58b::t_b0677268d26b85 5,24,36,44,62,82,104,175
+frontend/src/components/ui/sidebar.tsx
+  s_982ad37381a58b::t_b0677268d26b85 466,471-475,482,560,566,573-576,578,588
+frontend/src/lib/workspace-browser.ts
+  s_982ad37381a58b::t_b0677268d26b85 19-29,33-43
+  s_982ad37381a58b::t_b73ba9d2ccb195 44
+frontend/src/components/PageHeader.tsx
+  s_982ad37381a58b::t_b0677268d26b85 4,6-7,17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "25e7f2e256764ab56bbd7f437a22c82e3e331fff",
+  "prompts": {},
+  "sessions": {
+    "s_982ad37381a58b": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "2985247e-27ef-41b1-a1e5-7eb07a679da4",
+        "model": "custom:GLM-5.3-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
