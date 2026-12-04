@@ -12,3 +12,12 @@ pnpm dev
 Vite forwards API requests to FastAPI in development. If the server requires a bearer token, enter it in **Settings → General → API Bearer Token**. The token is kept in the current browser tab's session storage.
 
 Use `pnpm typecheck` to check the application and Vite configuration, and `pnpm build` to produce the static frontend in `dist/`.
+
+## Design policy in lint
+
+`pnpm lint` rejects new violations in product code under `src/`, including shared UI code. It compares with the same Git base as the existing lint ratchet: the merge base with `origin/main`, `HEAD^` on CircleCI main, or `FLEET_HYGIENE_BASE` when set. Existing occurrences are matched by file and syntax, including the enclosing JSX tags and static `data-slot`/`id` when present. Line shifts alone do not affect the match. Moving a violation to another file or a different JSX region can make it new.
+
+- Use CSS classes, semantic tokens, or component variants for static appearance. The check looks for fixed JSX `style` values, including the fixed `fontWeights` presets. In JSX classes it recognizes literal palette or color values, including named colors and arbitrary color declarations like `[color:red]`, as well as arbitrary numeric typography and `transition-all`. It checks direct props, literal JSX spreads, conditional values, and literal class strings in `cn()` calls. Computed geometry such as measured width, Motion values, renderer-provided styles and CSS variables with runtime values still work. Only the sidebar registry's `sidebar-wrapper` slot can set its two fixed width variables inline.
+- Use the matching `@/components/ui/*` wrapper instead of importing a covered Base UI primitive directly. The rule includes covered value imports from package subpaths and the umbrella entry, direct umbrella namespace access (including on an awaited literal import), and literal lazy imports and re-exports of wrapped families. Actual wrapper/adapter files can import the family they implement. Unwrapped families, utilities such as `useRender`, and type-only imports are allowed. The explicit mapping lives in `check-design.mjs`; update it when adding a wrapper.
+
+The check uses Vite's TSX parser, not a source-text search. It does not evaluate arbitrary class helpers, follow imported style data, or infer UI behavior from classes. Use browser checks for layout, appearance and focus changes. Run the policy fixtures with `pnpm test check-design.test.mjs`.
