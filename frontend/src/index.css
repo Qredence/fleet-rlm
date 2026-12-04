@@ -293,8 +293,38 @@
 }
 
 /* Fleet's sidebar rows share a Fluid hover fill while keeping shadcn's selected and focus styles. */
+[data-sidebar-density="comfortable"] {
+    --sidebar-control-height: 2.25rem;
+}
+
+@media (pointer: coarse) {
+    [data-sidebar-density="comfortable"] {
+        --sidebar-control-height: 2.75rem;
+    }
+
+    [data-sidebar-density="comfortable"] [data-slot="input-group-control"] {
+        font-size: 1rem;
+    }
+}
+
+[data-sidebar-density="comfortable"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"], [data-sidebar="menu-skeleton"], [data-slot="input-group"]) {
+    min-block-size: var(--sidebar-control-height);
+}
+
+/* Selected and pressed rows fill at row level so the fill spans inline row actions too,
+   matching the Fluid hover highlight, which is also sized to the whole row. */
+.fleet-sidebar-row:has(> [data-sidebar="menu-button"][data-active]),
+.fleet-sidebar-row:has(> [data-sidebar="menu-button"]:active) {
+    background-color: var(--sidebar-accent);
+    border-radius: var(--radius-md);
+}
+
+.fleet-sidebar-row > [data-sidebar="menu-button"]:is([data-active], :active) {
+    background-color: transparent;
+}
+
 @media (hover: hover) {
-    .fleet-sidebar-row > [data-sidebar="menu-button"]:not([data-active], :active):hover {
+    .fleet-sidebar-row > [data-sidebar="menu-button"]:hover {
         background-color: transparent;
     }
 }
@@ -365,6 +395,10 @@
 }
 
 @layer components {
+    .chat-content-rail {
+        @apply mx-auto w-full max-w-3xl px-3 sm:px-6;
+    }
+
     [data-slot="prompt-input"] {
         --prompt-inner-radius: max(0px, calc(var(--radius-2xl) - (var(--spacing) * 2) - 1px));
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filesInWorkspaceTab, initialWorkspaceSelection, workspaceSelection } from './workspace-browser'
+import { filesInWorkspaceTab, initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, workspaceSelection } from './workspace-browser'
 import type { WorkspaceFileEntry } from './messages'
 
 const input = { path: 'files/report.md', kind: 'input', sha256: 'input', size_bytes: 90 } satisfies WorkspaceFileEntry
@@ -20,6 +20,14 @@ describe('workspace browser selection', () => {
     expect(upload).toEqual({ tab: 'workspace', path: input.path, reveal: { path: input.path } })
   })
 
+  it('remembers the folders opened by a transcript reveal after the panel remounts', () => {
+    const collapsed = new Map([['artifacts/charts/', false], ['artifacts/notes/', false]])
+    expect(revealFileFolders(collapsed, artifact.path)).toEqual(new Map([
+      ['artifacts/', true], ['artifacts/charts/', true], ['artifacts/notes/', false],
+    ]))
+    expect(collapsed.get('artifacts/charts/')).toBe(false)
+  })
+
   it('keeps visible selections and clears an upload hidden by the artifact filter', () => {
     const current = workspaceSelection(initialWorkspaceSelection, { type: 'open', path: artifact.path })
     expect(workspaceSelection(current, { type: 'tab', tab: 'artifacts' }).path).toBe(artifact.path)
@@ -33,5 +41,19 @@ describe('workspace browser selection', () => {
       tab: 'artifacts', focus: artifact.path,
     })
     expect(initialWorkspaceSelection).toEqual({ tab: 'workspace' })
+  })
+})
+
+describe('responsive Files panel', () => {
+  it('moves an open dock to a drawer and keeps it there when the pane grows', () => {
+    const drawer = resizeFilesPanel({ canDock: true, drawerOpen: false }, false, true)
+    expect(drawer).toEqual({ canDock: false, drawerOpen: true })
+    expect(resizeFilesPanel(drawer, true, true)).toEqual({ canDock: true, drawerOpen: true })
+  })
+
+  it('keeps explicitly closed Files closed as the pane shrinks or grows', () => {
+    const closed = resizeFilesPanel({ canDock: true, drawerOpen: false }, false, false)
+    expect(closed).toEqual({ canDock: false, drawerOpen: false })
+    expect(resizeFilesPanel(closed, true, false)).toEqual({ canDock: true, drawerOpen: false })
   })
 })

@@ -16,8 +16,30 @@ type WorkspaceAction =
 
 export const initialWorkspaceSelection: WorkspaceSelection = { tab: 'workspace' }
 
-function tabForFile(path: string): WorkspaceTab {
+type FilesPanel = { canDock: boolean; drawerOpen: boolean }
+
+export function resizeFilesPanel(panel: FilesPanel, canDock: boolean, preferDock: boolean): FilesPanel {
+  if (panel.canDock === canDock) return panel
+  return {
+    canDock,
+    drawerOpen: panel.drawerOpen || (panel.canDock && !canDock && preferDock),
+  }
+}
+
+export function tabForFile(path: string): WorkspaceTab {
   return path.startsWith('artifacts/') ? 'artifacts' : 'workspace'
+}
+
+export function revealFileFolders(current: ReadonlyMap<string, boolean>, path: string): Map<string, boolean> {
+  const overrides = new Map(current)
+  const segments = path.split('/').filter(Boolean)
+  segments.pop()
+  let folder = ''
+  for (const segment of segments) {
+    folder += `${segment}/`
+    overrides.set(folder, true)
+  }
+  return overrides
 }
 
 export function workspaceSelection(state: WorkspaceSelection, action: WorkspaceAction): WorkspaceSelection {

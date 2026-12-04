@@ -9,7 +9,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useSessions } from '@/hooks/use-sessions'
 import { useTheme } from '@/hooks/use-theme'
 import { createApi, errorMessage, type SessionUpdate, type Skill } from '@/lib/api'
-import { cn } from '@/lib/utils'
 
 const tokenKey = 'fleet-rlm.bearer-token'
 const loadChat = () => import('@/components/agent/SessionWorkspace')
@@ -19,11 +18,13 @@ const MemoriesPage = lazy(() => import('@/pages/MemoriesPage').then(({ MemoriesP
 const OptimizationPage = lazy(() => import('@/pages/OptimizationPage').then(({ OptimizationPage }) => ({ default: OptimizationPage })))
 const SettingsDialog = lazy(() => import('@/components/agent/SettingsDialog').then(({ SettingsDialog }) => ({ default: SettingsDialog })))
 
-function PageLoading({ title }: { title: string }) {
+function PageLoading({ title, chat = false }: { title: string; chat?: boolean }) {
   return (
     <>
       <PageHeader title={title} />
-      <div role="status" aria-label={`Loading ${title.toLowerCase()}`} className="mx-auto grid w-full max-w-4xl gap-3 p-4 sm:p-7">
+      <div role="status" aria-label={`Loading ${title.toLowerCase()}`} className={chat
+        ? 'chat-content-rail grid gap-3 pt-5 sm:pt-7'
+        : 'mx-auto grid w-full max-w-4xl gap-3 p-4 sm:p-7'}>
         <Skeleton className="h-8 w-48 motion-reduce:animate-none" />
         <Skeleton className="h-24 w-full motion-reduce:animate-none" />
       </div>
@@ -49,7 +50,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   const [actionError, setActionError] = useState('')
   const [deleteError, setDeleteError] = useState<{ id: string; message: string }>()
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [filesDocked, setFilesDocked] = useState(true)
+  const [preferFilesDock, setPreferFilesDock] = useState(true)
   const [sidebarOpen, setSidebarOpen] = useState(() => !document.cookie.split('; ').includes('sidebar_state=false'))
   const skillsRequest = useRef<AbortController | null>(null)
   const recentStops = useRef(new Map<string, number>())
@@ -152,17 +153,14 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
         onDelete={deleteSession}
         onSettings={() => { setActionError(''); setSettingsOpen(true) }}
       />
-      <SidebarInset className={cn(
-        'min-h-0 min-w-0 overflow-hidden',
-        chatRoute && session && filesDocked && 'xl:bg-transparent xl:shadow-none xl:peer-data-[variant=inset]:my-0 xl:peer-data-[variant=inset]:rounded-none',
-      )}>
+      <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
         {session && !session.deleting && (chatRoute || hasOpenedChat) && (
-          <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} /> : null}>
+          <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} chat /> : null}>
             <SessionWorkspace
               api={api} token={token} session={session} skills={skills ?? []}
               skillsError={skillsError ? `Skills: ${skillsError}` : ''}
               visible={Boolean(chatRoute)} recentStops={recentStops}
-              filesDocked={filesDocked} setFilesDocked={setFilesDocked}
+              preferFilesDock={preferFilesDock} setPreferFilesDock={setPreferFilesDock}
               onActivity={setRunning} onTurnAccepted={refreshSessions} onTurnComplete={onTurnComplete}
               onFilesUploaded={refreshSessions} onSkillInstalled={addInstalledSkill}
               settingsOpen={settingsOpen} onChatSettingsChange={(changes) => sessions.update(session.id, changes)}

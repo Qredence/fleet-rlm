@@ -2,6 +2,7 @@ import { Archive, ArrowLeft, Brain, FolderOpen, HardDrive, Upload } from 'lucide
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { cn } from 'cn'
+import { PaneHeader } from '@/components/PageHeader'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty'
@@ -20,7 +21,7 @@ const workspaceTabs = [
 
 export function WorkspaceSidePanel({
   session, files, error, canUpload, attachments, wide, tab, selectedPath, reveal, focusPath,
-  filePreview, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview,
+  folderOverrides, filePreview, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview, onFolderChange,
 }: {
   session: Session
   files: WorkspaceFileEntry[] | null
@@ -32,6 +33,7 @@ export function WorkspaceSidePanel({
   selectedPath?: string
   reveal?: { path: string }
   focusPath?: string
+  folderOverrides: ReadonlyMap<string, boolean>
   filePreview?: ReactNode
   onTabChange: (tab: WorkspaceTab) => void
   onBack: () => void
@@ -39,6 +41,7 @@ export function WorkspaceSidePanel({
   onUpload: (files: File[]) => void
   onDownload: (path: string) => void
   onPreview: (path: string) => void
+  onFolderChange: (path: string, open: boolean) => void
 }) {
   const [dragging, setDragging] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
@@ -56,7 +59,7 @@ export function WorkspaceSidePanel({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className={cn('flex h-(--pane-header-height) shrink-0 items-center gap-2 border-b px-2.5', !wide && 'pr-12')}>
+      <PaneHeader className={cn('px-2.5 sm:px-2.5', !wide && 'pr-12 sm:pr-12')}>
         {previewOnly ? (
           <Button ref={back} variant="ghost" size="sm" onClick={() => {
             // Keep focus inside the Sheet while its Back button is removed.
@@ -76,7 +79,7 @@ export function WorkspaceSidePanel({
               aria-label="Workspace views"
             >
               {workspaceTabs.map(({ value, label, icon }, index) => (
-                <TabsItem key={value} index={index} label={label} icon={icon} />
+                <TabsItem key={value} index={index} label={label} icon={icon} data-files-focus={`tab:${value}`} />
               ))}
             </Tabs>
             <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -98,7 +101,7 @@ export function WorkspaceSidePanel({
             if (canUpload) onUpload(selected)
           }}
         />
-      </div>
+      </PaneHeader>
       {/* Keep the active panel and preview mounted when a file belongs to both views. */}
       <TabsPanel
         ref={content}
@@ -169,7 +172,7 @@ export function WorkspaceSidePanel({
                 <FileTree
                   key={tab} files={visibleFiles} preview={onPreview} download={onDownload}
                   compact selectedPath={selectedPath} reveal={reveal} focusPath={focusPath}
-                  hidden={previewOnly}
+                  hidden={previewOnly} folderOverrides={folderOverrides} onFolderChange={onFolderChange}
                 />
               ) : (
                 <Empty className="p-3">
