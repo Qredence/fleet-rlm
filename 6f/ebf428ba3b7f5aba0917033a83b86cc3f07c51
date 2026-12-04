@@ -1,0 +1,26 @@
+frontend/README.md
+  s_982ad37381a58b::t_b0677268d26b85 15-23
+frontend/check-lint.mjs
+  s_982ad37381a58b::t_b0677268d26b85 5-10,47-49
+  s_982ad37381a58b::t_f2609d854f2925 50
+frontend/check-design.mjs
+  s_982ad37381a58b::t_b0677268d26b85 1-404
+frontend/check-design.test.mjs
+  s_982ad37381a58b::t_b0677268d26b85 1-181
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6febf428ba3b7f5aba0917033a83b86cc3f07c51",
+  "prompts": {},
+  "sessions": {
+    "s_982ad37381a58b": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "2985247e-27ef-41b1-a1e5-7eb07a679da4",
+        "model": "custom:GLM-5.3-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
