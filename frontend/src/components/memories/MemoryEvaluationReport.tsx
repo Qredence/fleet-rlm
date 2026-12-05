@@ -214,7 +214,7 @@ function verdict(passed: boolean | undefined, incomplete?: boolean) {
 }
 
 const columns: ColumnDef<Row>[] = [
-  { id: 'case', header: 'Case / run', accessorFn: (row) => caseName(row.case) + ' / ' + row.repeat },
+  { id: 'case', header: 'Case / run', filterFn: 'includesString', accessorFn: (row) => caseName(row.case) + ' / ' + row.repeat },
   { id: 'version', header: 'Version', accessorFn: (row) => armLabels[row.arm] },
   { id: 'answer', header: 'Answer', accessorFn: (row) => verdict(row.correct, row.missing) },
   { id: 'source', header: 'Source', accessorFn: (row) => verdict(row.supported) },
@@ -228,7 +228,6 @@ const columns: ColumnDef<Row>[] = [
 ]
 
 function EvidenceTable({ rows }: { rows: Row[] }) {
-  'use no memo'
   const table = useDataTable({
     data: rows, columns, getRowId: (row) => row.case + ':' + row.repeat + ':' + row.arm,
   })
