@@ -2,6 +2,22 @@
 
 Verify backend and sandbox image changes on isolated staging resources before rollout.
 
+## SDK 2.5.0 recovery check
+
+A named `FLEET_DAYTONA_REGION` now filters pending workspace searches to that
+region. Keep the region consistent across backend workers and drain pending
+allocations before changing it. The SDK retries transient search-page failures;
+Fleet uses the persisted sandbox ID, or confirms a pending name match by ID
+before reuse or deletion.
+
+On the upgraded staging build in the configured region, start a turn, execute
+Python, and publish a file with known bytes. Run a second turn on the same
+sandbox and verify that the input and artifact bytes match. Stop a running turn
+and verify all tagged workers are gone. Then force replacement with the
+migration runner below and verify a different sandbox ID, the same bytes,
+and no orphan after Session deletion. Keep this live gate separate from
+offline CI.
+
 ## Verify the staged application
 
 - **Zero-VM files.** In a new Session, upload a CSV and XLSX, list, preview, download, and verify exact bytes. Confirm the sandbox ID remains null and the provider inventory shows no allocation for the Session. Repeat download and artifact preview after manually deleting its test VM.
