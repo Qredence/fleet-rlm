@@ -86,17 +86,14 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
   )
 }
 
-export function FileTree({ files, preview, download, compact, selectedPath, reveal, focusPath, hidden, folderOverrides, onFolderChange }:
-  FileActions & TreeDisplay & { files: WorkspaceFileEntry[]; focusPath?: string; hidden?: boolean }) {
+export function FileTree({ files, preview, download, compact, selectedPath, reveal, focusPath, onFocusRestored, hidden, folderOverrides, onFolderChange }:
+  FileActions & TreeDisplay & { files: WorkspaceFileEntry[]; focusPath?: string; onFocusRestored?: (path: string) => void; hidden?: boolean }) {
   const roots = buildFileTree(files)
   const tree = useRef<HTMLDivElement>(null)
   const handledReveal = useRef<typeof reveal>(undefined)
-  const handledFocus = useRef<string>(undefined)
 
   useEffect(() => {
-    if (!focusPath) handledFocus.current = undefined
-    const shouldFocus = Boolean(focusPath && focusPath !== handledFocus.current)
-    const path = shouldFocus ? focusPath : reveal !== handledReveal.current ? reveal?.path : undefined
+    const path = focusPath ?? (reveal !== handledReveal.current ? reveal?.path : undefined)
     if (hidden || !path) return
     let frame: number
     let attempts = 0
@@ -115,15 +112,15 @@ export function FileTree({ files, preview, download, compact, selectedPath, reve
         if (top < bounds.top) viewport.scrollTop += top - bounds.top
         else if (bottom > bounds.bottom) viewport.scrollTop += bottom - bounds.bottom
       }
-      if (shouldFocus) {
+      if (focusPath) {
         row.focus({ preventScroll: true })
-        handledFocus.current = path
+        onFocusRestored?.(path)
       }
       handledReveal.current = reveal
     }
     frame = requestAnimationFrame(moveToRow)
     return () => cancelAnimationFrame(frame)
-  }, [files, focusPath, hidden, reveal])
+  }, [files, focusPath, hidden, onFocusRestored, reveal])
 
   return (
     <div ref={tree} className={cn('grid min-w-0 grid-cols-[minmax(0,1fr)]', !compact && 'gap-0.5')}>

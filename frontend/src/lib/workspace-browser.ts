@@ -13,6 +13,7 @@ type WorkspaceAction =
   | { type: 'tab'; tab: WorkspaceTab }
   | { type: 'open'; path: string; fromChat?: boolean }
   | { type: 'close'; restoreFocus?: boolean }
+  | { type: 'focus-restored'; path: string }
 
 export const initialWorkspaceSelection: WorkspaceSelection = { tab: 'workspace' }
 
@@ -59,6 +60,8 @@ export function workspaceSelection(state: WorkspaceSelection, action: WorkspaceA
       }
     case 'close':
       return { tab: state.tab, focus: action.restoreFocus ? state.path : undefined }
+    case 'focus-restored':
+      return state.focus === action.path ? { ...state, focus: undefined } : state
   }
 }
 

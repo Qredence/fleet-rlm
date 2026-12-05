@@ -1,5 +1,5 @@
 import { Brain, PanelRight, Terminal } from 'lucide-react'
-import { lazy, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
+import { lazy, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Deferred } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
@@ -87,6 +87,7 @@ export function SessionWorkspace({
   const { canDock, drawerOpen } = filesPanel
   const dockFiles = canDock && preferFilesDock && !drawerOpen
   const [selection, selectFile] = useReducer(workspaceSelection, initialWorkspaceSelection)
+  const onFocusRestored = useCallback((path: string) => selectFile({ type: 'focus-restored', path }), [])
   const shell = useRef<HTMLDivElement>(null)
   const rem = useRef<HTMLSpanElement>(null)
   const dock = useRef<HTMLElement>(null)
@@ -334,7 +335,7 @@ export function SessionWorkspace({
       session={session} files={files.files} error={files.error} canUpload={canUpload}
       attachments={dockFiles ? undefined : attachments}
       wide={dockFiles} tab={selection.tab} selectedPath={previewPath}
-      reveal={selection.reveal} focusPath={selection.focus}
+      reveal={selection.reveal} focusPath={selection.focus} onFocusRestored={onFocusRestored}
       folderOverrides={folderOverrides[selection.tab]}
       onFolderChange={(path, open) => {
         const { tab } = selection

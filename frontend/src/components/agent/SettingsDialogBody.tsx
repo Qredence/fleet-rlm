@@ -40,6 +40,7 @@ import {
 
 type SettingsTab = 'general' | 'providers' | 'models' | 'limits' | 'sandbox'
 const CUSTOM_ENVIRONMENT_MODEL = 'custom-environment-model:'
+const SETTINGS_READ_TIMEOUT_MS = 15_000
 // A write can outlive the dialog. A reopened dialog on the same API must read after it settles.
 const pendingSettingsWrites = new WeakMap<FleetApi, Promise<void>>()
 
@@ -186,22 +187,34 @@ export function SettingsDialogBody({
   const [notice, setNotice] = useState('')
   const settingsRequestRef = useRef<AbortController | null>(null)
   // Serialize reads and writes so a refresh cannot replace a saved snapshot.
-  const settingsOperation = useRef<'read' | 'save' | 'reset' | null>('read')
+  const settingsReadPending = useRef(true)
+  const settingsWriteRef = useRef<Promise<void> | null>(null)
   const sessionModelValue = sessionModelDraft ?? (session?.model_override ?? '')
   const isMutating = mutation !== null
 
   const loadSettings = useCallback(() => {
-    settingsOperation.current = 'read'
+    settingsReadPending.current = true
     settingsRequestRef.current?.abort()
     const request = new AbortController()
     settingsRequestRef.current = request
     const { signal } = request
-    const pendingWrite = pendingSettingsWrites.get(api)
-    const readSettings = () => {
+    const readSettings = async () => {
       signal.throwIfAborted()
-      return api.getSettings(signal)
+      setLoading(true)
+      setError('')
+      setReadyStatus('checking')
+      setReadyError('')
+      await Promise.all([settingsWriteRef.current, pendingSettingsWrites.get(api)])
+      signal.throwIfAborted()
+      const deadline = AbortSignal.timeout(SETTINGS_READ_TIMEOUT_MS)
+      try {
+        return await api.getSettings(AbortSignal.any([signal, deadline]))
+      } catch (failure) {
+        if (deadline.aborted) throw new Error('Loading workspace settings timed out. Try refreshing Settings.')
+        throw failure
+      }
     }
-    void (pendingWrite ? pendingWrite.then(readSettings) : readSettings())
+    void Promise.resolve().then(readSettings)
       .then((view) => {
         if (signal.aborted) return
         setError('')
@@ -217,7 +230,7 @@ export function SettingsDialogBody({
       })
       .finally(() => {
         if (!signal.aborted) {
-          settingsOperation.current = null
+          settingsReadPending.current = false
           setLoading(false)
         }
       })
@@ -238,11 +251,7 @@ export function SettingsDialogBody({
   }, [api])
 
   function refreshSettings() {
-    if (settingsOperation.current) return
-    setLoading(true)
-    setError('')
-    setReadyStatus('checking')
-    setReadyError('')
+    if (settingsReadPending.current || settingsWriteRef.current) return
     loadSettings()
   }
 
@@ -252,7 +261,7 @@ export function SettingsDialogBody({
   }, [loadSettings])
 
   function isWritePending() {
-    return settingsOperation.current === 'save' || settingsOperation.current === 'reset'
+    return settingsWriteRef.current !== null
   }
 
   function updateField<K extends keyof SettingsDraft>(key: K, value: string) {
@@ -286,22 +295,22 @@ export function SettingsDialogBody({
   }
 
   async function runSettingsWrite(kind: 'save' | 'reset', write: () => Promise<void>) {
-    settingsOperation.current = kind
     setMutation(kind)
     const pending = write().catch((failure) => setError(errorMessage(failure)))
+    settingsWriteRef.current = pending
     pendingSettingsWrites.set(api, pending)
     try {
       await pending
     } finally {
       pendingSettingsWrites.delete(api)
-      settingsOperation.current = null
+      settingsWriteRef.current = null
       setMutation(null)
     }
   }
 
   async function handleSave(event: React.FormEvent) {
     event.preventDefault()
-    if (settingsOperation.current || !hasChanges) return
+    if (settingsReadPending.current || isWritePending() || !hasChanges) return
     setError('')
     setNotice('')
 
@@ -330,7 +339,7 @@ export function SettingsDialogBody({
   }
 
   async function handleResetDefaults() {
-    if (settingsOperation.current || !hasOverrides) return
+    if (settingsReadPending.current || isWritePending() || !hasOverrides) return
     setError('')
     setNotice('')
     await runSettingsWrite('reset', async () => {

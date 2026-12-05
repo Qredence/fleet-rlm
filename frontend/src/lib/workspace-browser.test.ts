@@ -37,9 +37,12 @@ describe('workspace browser selection', () => {
 
   it('returns focus to the previous file and starts each fresh session unselected', () => {
     const opened = workspaceSelection(initialWorkspaceSelection, { type: 'open', path: artifact.path, fromChat: true })
-    expect(workspaceSelection(opened, { type: 'close', restoreFocus: true })).toEqual({
+    const closed = workspaceSelection(opened, { type: 'close', restoreFocus: true })
+    expect(closed).toEqual({
       tab: 'artifacts', focus: artifact.path,
     })
+    expect(workspaceSelection(closed, { type: 'focus-restored', path: input.path })).toBe(closed)
+    expect(workspaceSelection(closed, { type: 'focus-restored', path: artifact.path }).focus).toBeUndefined()
     expect(initialWorkspaceSelection).toEqual({ tab: 'workspace' })
   })
 })

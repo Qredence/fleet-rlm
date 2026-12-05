@@ -24,15 +24,24 @@ function compare(before, after) {
 it('rejects new static product styles without rejecting computed geometry', () => {
   const diagnostics = compare({}, {
     'Pane.tsx': `
-      export function Pane({ width, style }) {
-        return <div style={{ ...style, '--pane-width': width + 'px', width: width ?? 0, color: '#123456' }} />
+      export function Pane({ compact, width, style }) {
+        return <div style={{ ...style, '--pane-width': width ?? '0px', width: compact ? (width ?? 0) : width, height: compact ? (width ?? 0) : 120, color: '#123456' }} />
       }
     `,
   })
 
   expect(diagnostics).toEqual([
+    expect.objectContaining({ file: 'src/Pane.tsx', line: 3, rule: 'static-jsx-style', detail: 'height' }),
     expect.objectContaining({ file: 'src/Pane.tsx', line: 3, rule: 'static-jsx-style', detail: 'color' }),
   ])
+})
+
+it('checks standalone template interpolations and skips partial class tokens', () => {
+  const diagnostics = compare({}, {
+    'Pane.tsx': "export const Pane = ({ active, tone }) => <div className={`px-2 ${active ? 'bg-red-500' : 'bg-blue-500'} bg-${tone}-500 ${'text-red-500'}${tone}`} />",
+  })
+
+  expect(diagnostics.map(({ detail }) => detail)).toEqual(['bg-red-500', 'bg-blue-500'])
 })
 
 it('rejects literal lazy loads and re-exports of wrapped families, not unwrapped families', () => {

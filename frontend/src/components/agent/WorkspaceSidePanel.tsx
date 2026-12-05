@@ -20,7 +20,7 @@ const workspaceTabs = [
 ] as const
 
 export function WorkspaceSidePanel({
-  session, files, error, canUpload, attachments, wide, tab, selectedPath, reveal, focusPath,
+  session, files, error, canUpload, attachments, wide, tab, selectedPath, reveal, focusPath, onFocusRestored,
   folderOverrides, filePreview, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview, onFolderChange,
 }: {
   session: Session
@@ -33,6 +33,7 @@ export function WorkspaceSidePanel({
   selectedPath?: string
   reveal?: { path: string }
   focusPath?: string
+  onFocusRestored: (path: string) => void
   folderOverrides: ReadonlyMap<string, boolean>
   filePreview?: ReactNode
   onTabChange: (tab: WorkspaceTab) => void
@@ -172,6 +173,7 @@ export function WorkspaceSidePanel({
                 <FileTree
                   key={tab} files={visibleFiles} preview={onPreview} download={onDownload}
                   compact selectedPath={selectedPath} reveal={reveal} focusPath={focusPath}
+                  onFocusRestored={onFocusRestored}
                   hidden={previewOnly} folderOverrides={folderOverrides} onFolderChange={onFolderChange}
                 />
               ) : (

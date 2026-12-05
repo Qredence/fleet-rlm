@@ -82,15 +82,15 @@ function expression(node) {
   return node
 }
 
-function* alternatives(node) {
+function* alternatives(node, skip) {
   node = expression(node)
-  if (!node) return
+  if (!node || skip?.(node)) return
   if (node.type === 'ConditionalExpression') {
-    yield* alternatives(node.consequent)
-    yield* alternatives(node.alternate)
+    yield* alternatives(node.consequent, skip)
+    yield* alternatives(node.alternate, skip)
   } else if (node.type === 'LogicalExpression') {
-    if (node.operator !== '&&') yield* alternatives(node.left)
-    yield* alternatives(node.right)
+    if (node.operator !== '&&') yield* alternatives(node.left, skip)
+    yield* alternatives(node.right, skip)
   } else {
     yield node
   }
@@ -143,11 +143,21 @@ function* classStrings(node, helpers) {
       }
     }
     if (value.type === 'TemplateLiteral') {
-      for (const [index, quasi] of value.quasis.entries()) {
-        let part = quasi.value.cooked ?? ''
+      const parts = value.quasis.map(quasi => quasi.value.cooked ?? '')
+      for (const [index, text] of parts.entries()) {
+        let part = text
         if (index > 0) part = part.replace(/^\S+/, '')
         if (index < value.expressions.length) part = part.replace(/\S+$/, '')
         yield part
+        if (index === value.expressions.length) continue
+        const next = parts[index + 1]
+        const startsToken = /\s$/.test(text) || (index === 0 && text === '')
+        const endsToken = /^\s/.test(next) || (index + 1 === value.expressions.length && next === '')
+        if (startsToken && endsToken) {
+          for (const item of alternatives(value.expressions[index])) {
+            if (item.type === 'Literal' && typeof item.value === 'string') yield item.value
+          }
+        }
       }
     }
   }
@@ -339,8 +349,8 @@ function violations(file, source) {
           report('static-jsx-style', 'style', start, [owner, jsxPath, literal.value])
         }
         for (const [key, property] of objectProperties(input)) {
-          if (registryGeometry(file, node, key) || runtimeGeometryFallback(key, property.value, bindings)) continue
-          for (const value of alternatives(property.value)) {
+          if (registryGeometry(file, node, key)) continue
+          for (const value of alternatives(property.value, branch => runtimeGeometryFallback(key, branch, bindings))) {
             const fixed = staticValue(value, bindings)
             if (fixed !== undefined) {
               report('static-jsx-style', key, Math.max(start, property.start), [owner, jsxPath, key, fixed])
