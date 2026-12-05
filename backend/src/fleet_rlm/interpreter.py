@@ -205,11 +205,13 @@ async def allocate_session_sandbox(
         if recovering:
             matches = await daytona.v2.find_by_name(name, region=settings.daytona_region)
             if matches:
-                sandbox = matches[0]
-                if sandbox.state not in _TERMINAL_SANDBOX_STATES:
-                    return sandbox
-                # Deletion releases Daytona's name-derived key before recreating.
-                await delete_sandbox_by_id(daytona, sandbox.id)
+                # Name search can lag writes. Confirm state by ID before reusing or deleting.
+                with suppress(NotFoundError):
+                    sandbox = await daytona.v2.get(matches[0].id)
+                    if sandbox.state not in _TERMINAL_SANDBOX_STATES:
+                        return sandbox
+                    # Deletion releases Daytona's name-derived key before recreating.
+                    await delete_sandbox_by_id(daytona, sandbox.id)
         return await _create_sandbox(daytona, settings, name)
     except DaytonaError as error:
         raise SandboxStartupError("Daytona workspace allocation failed") from error
