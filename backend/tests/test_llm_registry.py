@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
+import sys
 from typing import Any
 
 import dspy
@@ -68,6 +71,34 @@ def test_chat_effort_uses_the_provider_wire_format(monkeypatch, dialect, model, 
         for key in path:
             value = value.get(key) if isinstance(value, dict) else None
         assert value == selection
+
+
+def test_default_dspy_disk_cache_only_reads_supported_types(tmp_path):
+    # A fresh process exercises DSPy's lazy default without mutating other tests' global cache.
+    script = """
+from datetime import date
+
+import dspy
+
+cache = dspy.cache
+assert cache.enable_disk_cache
+try:
+    valid = {"prompt": "normal response"}
+    unsupported = {"prompt": "unregistered cached type"}
+    cache.put(valid, {"output": "ok"})
+    cache.put(unsupported, date(2000, 1, 1))
+    cache.reset_memory_cache()
+    assert cache.get(valid) == {"output": "ok"}
+    assert cache.get(unsupported) is None
+finally:
+    cache.disk_cache.close()
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "DSPY_CACHEDIR": str(tmp_path)},
+        check=True,
+        timeout=30,
+    )
 
 
 def _make_settings(**overrides: Any) -> Settings:
