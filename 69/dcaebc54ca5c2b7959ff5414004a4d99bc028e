@@ -1,0 +1,28 @@
+frontend/check-design.mjs
+  h_f276322eb5eb9f 85,87,89-90,92-93,146-148,152-160,352-353
+frontend/check-design.test.mjs
+  h_f276322eb5eb9f 27-28,34,39-46
+frontend/src/components/agent/FileTree.tsx
+  h_f276322eb5eb9f 89-90,96,115,117,123
+frontend/src/components/agent/SessionWorkspace.tsx
+  h_f276322eb5eb9f 2,90,338
+frontend/src/components/agent/SettingsDialogBody.tsx
+  h_f276322eb5eb9f 43,190-191,196,201,203-215,217,233,254,264,300,306,313,342
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  h_f276322eb5eb9f 23,36,176
+frontend/src/lib/workspace-browser.test.ts
+  h_f276322eb5eb9f 40-41,44-45
+frontend/src/lib/workspace-browser.ts
+  h_f276322eb5eb9f 16,63-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "69dcaebc54ca5c2b7959ff5414004a4d99bc028e",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
