@@ -27,6 +27,20 @@ ingress where possible; they do not require bearer authentication.
 Follow the [shared deployment runbook](docs/runbooks/operating-fleet-rlm.md#configure-providers-and-shared-access)
 for proxy setup and credential handling.
 
+## DSPy response cache
+
+The backend and sandbox image pin DSPy 3.5.0, which uses a restricted
+deserializer for its default on-disk response cache. Do not opt out with
+`restrict_pickle=False` or load untrusted cache files. If configuring
+`DSPY_CACHEDIR`, use a directory writable only by the service account and
+do not share it with untrusted users, sandbox mounts, or other tenants.
+
+DiskCache 5.6.3 is still a DSPy dependency, so package scanners may report
+[GHSA-w8v5-vhqr-4h9v](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v).
+DSPy's configured serializer does not change DiskCache's defaults for
+unrelated code that uses it directly. GitHub lists no patched DiskCache
+version for this advisory.
+
 ## Reporting a Vulnerability
 
 If you discover a security vulnerability in Fleet-RLM, please report it privately.
