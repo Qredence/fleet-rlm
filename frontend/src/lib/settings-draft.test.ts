@@ -4,6 +4,7 @@ import {
   buildSettingsPatch,
   hasDraftChanges,
   NUMERIC_FIELDS,
+  rebaseSettingsDraft,
   toDraft,
 } from './settings-draft'
 
@@ -65,6 +66,25 @@ describe('settings-draft', () => {
         history_max_turns: 0,
       },
     })
+  })
+
+  it('only patches intentional local edits after refreshing settings', () => {
+    const draft = { ...toDraft(BASE_EFFECTIVE), rlm_max_iters: '21' }
+    const fresh = { ...BASE_EFFECTIVE, rlm_max_llm_calls: 55, sub_llm_model: 'openai/new-sub' }
+    const rebased = rebaseSettingsDraft(BASE_EFFECTIVE, draft, fresh)
+
+    expect(rebased.rlm_max_llm_calls).toBe('55')
+    expect(rebased.sub_llm_model).toBe('openai/new-sub')
+    expect(buildSettingsPatch(fresh, rebased)).toEqual({ patch: { rlm_max_iters: 21 } })
+  })
+
+  it('preserves invalid local values for correction without changing untouched fields', () => {
+    const draft = { ...toDraft(BASE_EFFECTIVE), rlm_max_depth: '8', llm_model: '' }
+    const fresh = { ...BASE_EFFECTIVE, rlm_max_depth: 5, llm_model: 'openai/new-root', history_max_turns: 9 }
+    const rebased = rebaseSettingsDraft(BASE_EFFECTIVE, draft, fresh)
+
+    expect(rebased).toMatchObject({ rlm_max_depth: '8', llm_model: '', history_max_turns: '9' })
+    expect(buildSettingsPatch(fresh, rebased)).toEqual({ patch: {}, validationError: 'llm_model cannot be empty.' })
   })
 
   it('accepts exact min and max boundaries for every numeric field', () => {

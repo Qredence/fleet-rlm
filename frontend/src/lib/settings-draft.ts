@@ -61,6 +61,19 @@ export function hasDraftChanges(effective: WorkspaceSettingsFields, draft: Setti
   return (Object.keys(baseline) as (keyof SettingsDraft)[]).some((key) => baseline[key] !== draft[key])
 }
 
+export function rebaseSettingsDraft(
+  previous: WorkspaceSettingsFields,
+  draft: SettingsDraft,
+  fresh: WorkspaceSettingsFields,
+): SettingsDraft {
+  const baseline = toDraft(previous)
+  const rebased = toDraft(fresh)
+  for (const key of Object.keys(baseline) as (keyof SettingsDraft)[]) {
+    if (draft[key] !== baseline[key]) rebased[key] = draft[key]
+  }
+  return rebased
+}
+
 export function parseNumericSetting(value: string, { min, max }: NumericFieldSpec): number | undefined {
   const parsed = value.trim() ? Number(value) : Number.NaN
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) return undefined

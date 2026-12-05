@@ -33,12 +33,16 @@ import {
   hasDraftChanges,
   NUMERIC_FIELDS,
   parseNumericSetting,
+  rebaseSettingsDraft,
   toDraft,
   type SettingsDraft,
 } from '@/lib/settings-draft'
 
 type SettingsTab = 'general' | 'providers' | 'models' | 'limits' | 'sandbox'
 const CUSTOM_ENVIRONMENT_MODEL = 'custom-environment-model:'
+const SETTINGS_READ_TIMEOUT_MS = 15_000
+// A write can outlive the dialog. A reopened dialog on the same API must read after it settles.
+const pendingSettingsWrites = new WeakMap<FleetApi, Promise<void>>()
 
 const settingsNavigation = [
   { value: 'general', label: 'General', description: 'Appearance, API access, and infrastructure status.', icon: Activity },
@@ -178,33 +182,57 @@ export function SettingsDialogBody({
   const [readyStatus, setReadyStatus] = useState<'checking' | 'ready' | 'error'>('checking')
   const [readyError, setReadyError] = useState('')
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [resetting, setResetting] = useState(false)
+  const [mutation, setMutation] = useState<'save' | 'reset' | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const settingsRequestRef = useRef<AbortController | null>(null)
+  // Serialize reads and writes so a refresh cannot replace a saved snapshot.
+  const settingsReadPending = useRef(true)
+  const settingsWriteRef = useRef<Promise<void> | null>(null)
   const sessionModelValue = sessionModelDraft ?? (session?.model_override ?? '')
+  const isMutating = mutation !== null
 
   const loadSettings = useCallback(() => {
+    settingsReadPending.current = true
     settingsRequestRef.current?.abort()
     const request = new AbortController()
     settingsRequestRef.current = request
     const { signal } = request
-    void api.getSettings(signal)
+    const readSettings = async () => {
+      signal.throwIfAborted()
+      setLoading(true)
+      setError('')
+      setReadyStatus('checking')
+      setReadyError('')
+      await Promise.all([settingsWriteRef.current, pendingSettingsWrites.get(api)])
+      signal.throwIfAborted()
+      const deadline = AbortSignal.timeout(SETTINGS_READ_TIMEOUT_MS)
+      try {
+        return await api.getSettings(AbortSignal.any([signal, deadline]))
+      } catch (failure) {
+        if (deadline.aborted) throw new Error('Loading workspace settings timed out. Try refreshing Settings.')
+        throw failure
+      }
+    }
+    void Promise.resolve().then(readSettings)
       .then((view) => {
         if (signal.aborted) return
         setError('')
         setWorkspace(current => ({
           view,
-          draft: current && hasDraftChanges(current.view.effective, current.draft)
-            ? current.draft : toDraft(view.effective),
+          draft: current
+            ? rebaseSettingsDraft(current.view.effective, current.draft, view.effective)
+            : toDraft(view.effective),
         }))
       })
       .catch((failure) => {
         if (!signal.aborted) setError(errorMessage(failure))
       })
       .finally(() => {
-        if (!signal.aborted) setLoading(false)
+        if (!signal.aborted) {
+          settingsReadPending.current = false
+          setLoading(false)
+        }
       })
 
     void api.readiness(signal)
@@ -223,10 +251,7 @@ export function SettingsDialogBody({
   }, [api])
 
   function refreshSettings() {
-    setLoading(true)
-    setError('')
-    setReadyStatus('checking')
-    setReadyError('')
+    if (settingsReadPending.current || settingsWriteRef.current) return
     loadSettings()
   }
 
@@ -235,10 +260,21 @@ export function SettingsDialogBody({
     return () => settingsRequestRef.current?.abort()
   }, [loadSettings])
 
+  function isWritePending() {
+    return settingsWriteRef.current !== null
+  }
+
   function updateField<K extends keyof SettingsDraft>(key: K, value: string) {
+    if (isWritePending()) return
     setNotice('')
     setError('')
     setWorkspace(current => current && { ...current, draft: { ...current.draft, [key]: value } })
+  }
+
+  function updateSessionModel(model: string | null) {
+    if (isWritePending()) return
+    setNotice('')
+    setSessionModelDraft(model ?? '')
   }
 
   const sessionOverrideChanged = Boolean(
@@ -258,9 +294,23 @@ export function SettingsDialogBody({
     setCustomModelRole(null)
   }
 
+  async function runSettingsWrite(kind: 'save' | 'reset', write: () => Promise<void>) {
+    setMutation(kind)
+    const pending = write().catch((failure) => setError(errorMessage(failure)))
+    settingsWriteRef.current = pending
+    pendingSettingsWrites.set(api, pending)
+    try {
+      await pending
+    } finally {
+      pendingSettingsWrites.delete(api)
+      settingsWriteRef.current = null
+      setMutation(null)
+    }
+  }
+
   async function handleSave(event: React.FormEvent) {
     event.preventDefault()
-    if (!hasChanges) return
+    if (settingsReadPending.current || isWritePending() || !hasChanges) return
     setError('')
     setNotice('')
 
@@ -271,8 +321,7 @@ export function SettingsDialogBody({
       return
     }
 
-    setSaving(true)
-    try {
+    await runSettingsWrite('save', async () => {
       if (Object.keys(patch).length > 0) {
         applySavedSettings(await api.updateSettings(patch))
       }
@@ -286,31 +335,22 @@ export function SettingsDialogBody({
         setSessionModelDraft(null)
       }
       setNotice('Settings saved.')
-    } catch (failure) {
-      setError(errorMessage(failure))
-    } finally {
-      setSaving(false)
-    }
+    })
   }
 
   async function handleResetDefaults() {
-    setResetting(true)
+    if (settingsReadPending.current || isWritePending() || !hasOverrides) return
     setError('')
     setNotice('')
-    try {
+    await runSettingsWrite('reset', async () => {
       applySavedSettings(await api.resetSettings())
       setNotice('Reset workspace settings to .env defaults.')
-    } catch (failure) {
-      setError(errorMessage(failure))
-    } finally {
-      setResetting(false)
-    }
+    })
   }
 
   const currentSection = settingsNavigation.find(section => section.value === tab) ?? settingsNavigation[0]
   const themeIcons = { system: Monitor, light: Sun, dark: Moon }
   const status = workspace?.view.status
-  const isMutating = saving || resetting
 
   return (
     <form onSubmit={(event) => void handleSave(event)} className="flex min-h-0 flex-1 flex-col">
@@ -439,7 +479,7 @@ export function SettingsDialogBody({
                     size="icon-xs"
                     variant="ghost"
                     aria-label="Refresh status"
-                    disabled={loading}
+                    disabled={loading || isMutating}
                     onClick={refreshSettings}
                   >
                     <RefreshCw className={loading ? 'animate-spin' : ''} />
@@ -569,7 +609,8 @@ export function SettingsDialogBody({
                     const enteringModel = customModelRole === role
                     return <SettingRow key={role} label={label} id={`workspace-${role}`}>
                       <div className="grid w-56 max-w-full grid-cols-1 gap-2">
-                        <Select value={enteringModel ? CUSTOM_ENVIRONMENT_MODEL : current} onValueChange={value => {
+                        <Select disabled={isMutating} value={enteringModel ? CUSTOM_ENVIRONMENT_MODEL : current} onValueChange={value => {
+                          if (isWritePending()) return
                           if (role !== 'decision_model' && value === CUSTOM_ENVIRONMENT_MODEL) {
                             setCustomModelRole(role)
                             if (current.startsWith('provider/')) updateField(role, environmentDefault)
@@ -587,6 +628,7 @@ export function SettingsDialogBody({
                           </SelectContent>
                         </Select>
                         {enteringModel && <Input
+                          disabled={isMutating}
                           aria-label={`${label} environment model name`}
                           placeholder="e.g. openai/gpt-5-mini"
                           value={current}
@@ -612,12 +654,9 @@ export function SettingsDialogBody({
                       description={`Overrides the primary LLM only for “${session.title}”.`}>
                       <div className="flex flex-wrap items-center gap-2">
                         <ModelSelector api={api} model={sessionModelValue || null}
-                          disabled={loading} saving={saving} onChange={model => {
-                            setNotice('')
-                            setSessionModelDraft(model ?? '')
-                          }} />
+                          disabled={loading || isMutating} saving={mutation === 'save'} onChange={updateSessionModel} />
                         {sessionModelValue.trim() && (
-                          <Button type="button" size="xs" variant="ghost" onClick={() => setSessionModelDraft('')}>
+                          <Button type="button" size="xs" variant="ghost" disabled={isMutating} onClick={() => updateSessionModel(null)}>
                             Clear override
                           </Button>
                         )}
@@ -649,6 +688,7 @@ export function SettingsDialogBody({
                       }>
                         <div className="flex max-w-full items-center gap-3">
                           <Slider
+                            disabled={isMutating}
                             variant={key === 'rlm_max_depth' ? 'pips' : 'scrubber'}
                             aria-label={label}
                             className="w-48 min-w-0"
@@ -660,6 +700,7 @@ export function SettingsDialogBody({
                           />
                           {exactEntry && (
                             <Input
+                              disabled={isMutating}
                               type="number"
                               aria-label={`${label} exact value`}
                               aria-invalid={parsed === undefined}
@@ -698,6 +739,7 @@ export function SettingsDialogBody({
                   <FieldGroup className="gap-0">
                     {NUMERIC_FIELDS.slice(6).map(({ key, label, min, max }) => (
                       <SettingField
+                        disabled={isMutating}
                         key={key}
                         label={label}
                         hint={`Default: ${workspace.view.defaults[key]} · Range: ${min}–${max}`}
@@ -742,11 +784,11 @@ export function SettingsDialogBody({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isMutating || !hasOverrides}
+                disabled={loading || isMutating || !hasOverrides}
                 onClick={() => void handleResetDefaults()}
               >
                 <RotateCcw data-icon="inline-start" />
-                {resetting ? 'Resetting…' : 'Reset defaults'}
+                {mutation === 'reset' ? 'Resetting…' : 'Reset defaults'}
               </Button>
               {error && (
                 <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
@@ -764,9 +806,9 @@ export function SettingsDialogBody({
               <Button
                 type="submit"
                 size="sm"
-                disabled={isMutating || !hasChanges}
+                disabled={loading || isMutating || !hasChanges}
               >
-                {saving ? 'Saving…' : 'Save changes'}
+                {mutation === 'save' ? 'Saving…' : 'Save changes'}
               </Button>
             </div>
           </div>

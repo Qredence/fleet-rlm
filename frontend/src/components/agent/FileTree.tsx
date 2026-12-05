@@ -7,12 +7,19 @@ import { buildFileTree, formatFileSize, type FileTreeNodeData } from '@/lib/file
 import type { WorkspaceFileEntry } from '@/lib/messages'
 
 type FileActions = { preview: (path: string) => void; download: (path: string) => void }
-type TreeDisplay = { compact?: boolean; selectedPath?: string; reveal?: { path: string } }
+type TreeDisplay = {
+  compact?: boolean
+  selectedPath?: string
+  reveal?: { path: string }
+  folderOverrides?: ReadonlyMap<string, boolean>
+  onFolderChange?: (path: string, open: boolean) => void
+}
 
-function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, download }:
+function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, download, folderOverrides, onFolderChange }:
   FileActions & TreeDisplay & { node: FileTreeNodeData; prefix: string }) {
   const folderPath = `${prefix}${node.name}/`
-  const [expanded, setExpanded] = useState(!compact || !prefix || selectedPath?.startsWith(folderPath) === true)
+  const [expanded, setExpanded] = useState(() => folderOverrides?.get(folderPath)
+    ?? (!compact || !prefix || selectedPath?.startsWith(folderPath) === true))
 
   const [lastReveal, setLastReveal] = useState(reveal)
   if (node.type === 'folder' && lastReveal !== reveal && reveal?.path.startsWith(folderPath)) {
@@ -56,9 +63,13 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
   }
 
   return (
-    <Collapsible open={expanded} onOpenChange={setExpanded}>
+    <Collapsible open={expanded} onOpenChange={(open) => {
+      setExpanded(open)
+      onFolderChange?.(folderPath, open)
+    }}>
       <CollapsibleTrigger
         render={<Button variant="ghost" size={compact ? 'xs' : 'sm'} className="group w-full justify-start" />}
+        data-files-focus={`folder:${folderPath}`}
       >
         <ChevronRight className="transition-transform group-aria-expanded:rotate-90" />
         <Folder />
@@ -67,24 +78,22 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
       <CollapsibleContent className={compact ? 'ml-2.5 border-l pl-1' : 'ml-3 border-l pl-1.5'}>
         {[...node.children].map(([name, child]) => (
           <FileTreeNode key={name} node={child} prefix={folderPath} compact={compact}
-            selectedPath={selectedPath} reveal={reveal} preview={preview} download={download} />
+            selectedPath={selectedPath} reveal={reveal} preview={preview} download={download}
+            folderOverrides={folderOverrides} onFolderChange={onFolderChange} />
         ))}
       </CollapsibleContent>
     </Collapsible>
   )
 }
 
-export function FileTree({ files, preview, download, compact, selectedPath, reveal, focusPath, hidden }:
-  FileActions & TreeDisplay & { files: WorkspaceFileEntry[]; focusPath?: string; hidden?: boolean }) {
+export function FileTree({ files, preview, download, compact, selectedPath, reveal, focusPath, onFocusRestored, hidden, folderOverrides, onFolderChange }:
+  FileActions & TreeDisplay & { files: WorkspaceFileEntry[]; focusPath?: string; onFocusRestored?: (path: string) => void; hidden?: boolean }) {
   const roots = buildFileTree(files)
   const tree = useRef<HTMLDivElement>(null)
   const handledReveal = useRef<typeof reveal>(undefined)
-  const handledFocus = useRef<string>(undefined)
 
   useEffect(() => {
-    if (!focusPath) handledFocus.current = undefined
-    const shouldFocus = Boolean(focusPath && focusPath !== handledFocus.current)
-    const path = shouldFocus ? focusPath : reveal !== handledReveal.current ? reveal?.path : undefined
+    const path = focusPath ?? (reveal !== handledReveal.current ? reveal?.path : undefined)
     if (hidden || !path) return
     let frame: number
     let attempts = 0
@@ -103,21 +112,22 @@ export function FileTree({ files, preview, download, compact, selectedPath, reve
         if (top < bounds.top) viewport.scrollTop += top - bounds.top
         else if (bottom > bounds.bottom) viewport.scrollTop += bottom - bounds.bottom
       }
-      if (shouldFocus) {
+      if (focusPath) {
         row.focus({ preventScroll: true })
-        handledFocus.current = path
+        onFocusRestored?.(path)
       }
       handledReveal.current = reveal
     }
     frame = requestAnimationFrame(moveToRow)
     return () => cancelAnimationFrame(frame)
-  }, [files, focusPath, hidden, reveal])
+  }, [files, focusPath, hidden, onFocusRestored, reveal])
 
   return (
     <div ref={tree} className={cn('grid min-w-0 grid-cols-[minmax(0,1fr)]', !compact && 'gap-0.5')}>
       {[...roots].map(([name, node]) => (
         <FileTreeNode key={name} node={node} prefix="" compact={compact}
-          selectedPath={selectedPath} reveal={reveal} preview={preview} download={download} />
+          selectedPath={selectedPath} reveal={reveal} preview={preview} download={download}
+          folderOverrides={folderOverrides} onFolderChange={onFolderChange} />
       ))}
     </div>
   )

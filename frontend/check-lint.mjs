@@ -2,6 +2,12 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
+import { newDesignViolations } from './check-design.mjs'
+
+const designGuidance = {
+  'static-jsx-style': 'Use a semantic class, token-backed stylesheet, or component variant for static styling.',
+  'base-ui-bypass': 'Use the approved local primitive wrapper.',
+}
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
 const base = process.env.FLEET_HYGIENE_BASE || (process.env.CIRCLE_BRANCH === 'main'
@@ -37,6 +43,10 @@ try {
       console.error(key, 'increased from', limit, 'to', count)
       process.exitCode = 1
     }
+  }
+  for (const { file, line, rule, detail } of newDesignViolations(directory, process.cwd())) {
+    console.error(`${file}:${line}: ${rule} (${detail}). ${designGuidance[rule]}`)
+    process.exitCode = 1
   }
 } finally {
   rmSync(directory, { recursive: true, force: true })

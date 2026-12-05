@@ -52,14 +52,15 @@ function FluidMenu({ label, children }: {
   )
 }
 
-function FluidRow({ index, register, children }: {
+function FluidRow({ index, register, children, withAction }: {
   index: number
   register: UseFluidHoverReturn['registerItem']
   children: ReactNode
+  withAction?: boolean
 }) {
   const ref = useRef<HTMLLIElement>(null)
   useRegisterFluidHoverItem(register, index, ref)
-  return <SidebarMenuItem ref={ref} className="fleet-sidebar-row">{children}</SidebarMenuItem>
+  return <SidebarMenuItem ref={ref} layout={withAction ? 'with-action' : undefined} className="fleet-sidebar-row">{children}</SidebarMenuItem>
 }
 
 interface AppSidebarProps {
@@ -139,11 +140,11 @@ export function AppSidebar({
         variant="inset" collapsible="offcanvas"
         mobileFinalFocus={() => document.getElementById('fleet-sidebar-trigger')}
       >
-        <div className="flex size-full min-h-0 flex-col" inert={collapsed} aria-hidden={collapsed || undefined}>
+        <div data-sidebar-density="comfortable" className="flex size-full min-h-0 flex-col" inert={collapsed} aria-hidden={collapsed || undefined}>
           <SidebarHeader className="shrink-0 px-2 pt-0 pb-2">
             <div className="flex h-(--pane-header-height) items-center gap-2 px-2 pb-px">
               <span className="flex-1 truncate text-sm font-semibold">Fleet RLM</span>
-              <SidebarTrigger aria-label="Close navigation sidebar" title="Close navigation sidebar" className="md:hidden" />
+              <SidebarTrigger aria-label="Close navigation sidebar" title="Close navigation sidebar" className="size-(--sidebar-control-height) md:hidden" />
             </div>
             <nav aria-label="Main navigation">
               <SidebarGroup className="p-0">
@@ -202,7 +203,7 @@ export function AppSidebar({
                             {visibleSessions.map((session, index) => {
                               const href = `/sessions/${session.id}`
                               return (
-                                <FluidRow key={session.id} index={index} register={register}>
+                                <FluidRow key={session.id} index={index} register={register} withAction>
                                   <SidebarMenuButton
                                     render={<NavLink to={href} id={`fleet-sidebar-session-${session.id}`} />}
                                     isActive={pathname === href} title={session.title}
@@ -221,7 +222,7 @@ export function AppSidebar({
                                     modal={false} align="end"
                                     trigger={(
                                       <SidebarMenuAction
-                                        showOnHover disabled={changing}
+                                        placement="inline" showOnHover disabled={changing}
                                         aria-label={`More options for ${session.title}`} title={`More options for ${session.title}`}
                                         onPointerDown={(event) => { actionTrigger.current = event.currentTarget }}
                                         onFocus={(event) => { actionTrigger.current = event.currentTarget }}

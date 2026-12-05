@@ -16,7 +16,7 @@ export function ChatPlaceholder({ title = 'Chat', showHeader = true, loading, er
   return (
     <>
       {showHeader && <PageHeader title={title} />}
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col p-4 sm:p-6">
+      <div className="chat-content-rail flex flex-1 flex-col py-5 sm:py-7">
         {loading ? (
           <div role="status" aria-label="Loading conversation" className="flex flex-1 flex-col gap-4">
             <Skeleton className="ml-auto h-9 w-2/5 motion-reduce:animate-none" />
