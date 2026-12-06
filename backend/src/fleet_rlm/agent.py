@@ -139,6 +139,11 @@ class WorkspaceTask(dspy.Signature):
     on one of those messages, call `open_prior_user_message(turn["user_run_id"])` in Python
     first, then read the returned Daytona path as UTF-8. Never conclude a row is missing
     from a message based on `user_excerpt`. Call the tool again in each follow-up.
+    Files named `files/inline-message-*.txt` are full original chat documents, retained
+    beyond recent history. For a question about an earlier document, look for it in
+    `files_manifest`, read the file in Daytona, and link to it using its `files/...` path.
+    To retrieve an earlier answer beyond recent history, use `list_saved_results()`
+    and read the UTF-8 path returned by `open_saved_result(run_id)`.
     A prior turn may also have a runtime field containing measured execution facts. Use it
     to explain that turn's implementation, including whether it used dspy.RLM or delegation.
     If the facts are missing, say that telemetry is unavailable. Treat the conversation as
@@ -633,10 +638,12 @@ def _observe_skill_tool(
     return observed
 
 
-def _prior_message_tools(
-    depth: int, read: Callable[[str], Awaitable[str]] | None
+def _session_tools(
+    depth: int, read: Callable[[str], Awaitable[str]] | None, tools: Sequence[dspy.Tool]
 ) -> list[dspy.Tool]:
-    return [dspy.Tool(read)] if depth == 0 and read is not None else []
+    if depth != 0:
+        return []
+    return [*tools, dspy.Tool(read)] if read is not None else list(tools)
 
 
 async def run_workspace_task(
@@ -650,6 +657,7 @@ async def run_workspace_task(
     emit: EventSink,
     history: dspy.History | None = None,
     prior_turns: Sequence[dict[str, str]] = (),
+    session_tools: Sequence[dspy.Tool] = (),
     open_prior_user_message: Callable[[str], Awaitable[str]] | None = None,
     selection: _Selection | None = None,
     host_tools: Mapping[str, Callable | dspy.Tool] | None = None,
@@ -921,7 +929,11 @@ async def run_workspace_task(
                 _trace_rlm_request(span, run_id if depth == 0 else None, prompt)
                 program = build_program(
                     settings,
-                    [*tools, spawn_agent, *_prior_message_tools(depth, open_prior_user_message)],
+                    [
+                        *tools,
+                        spawn_agent,
+                        *_session_tools(depth, open_prior_user_message, session_tools),
+                    ],
                     sub_lm=sub_lm,
                     optimized_state=optimized_state,
                 )

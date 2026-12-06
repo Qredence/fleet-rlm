@@ -440,7 +440,7 @@ async def upload_workspace_file(
 
 @asynccontextmanager
 async def stage_prior_prompt(
-    sandbox: AsyncSandbox, prompt: str, *, run_id: str, timeout: int
+    sandbox: AsyncSandbox, prompt: str, *, run_id: str, timeout: int, source_kind: str = "prompt"
 ) -> AsyncGenerator[str]:
     """Expose a saved prompt to Python for this turn without creating a workspace attachment."""
     destination = f"/tmp/fleet-history-{uuid4().hex}.txt"
@@ -454,6 +454,7 @@ async def stage_prior_prompt(
                     "daytona.sandbox_id": sandbox.id,
                     "fleet.prior_run_id": run_id,
                     "fleet.prompt_size_bytes": len(data),
+                    "fleet.session_source": source_kind,
                 },
             ),
         ):

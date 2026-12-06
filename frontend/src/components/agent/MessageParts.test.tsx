@@ -121,6 +121,15 @@ it('previews published artifacts from Markdown and preserves ordinary links', ()
   expect(html).toContain('<a href="mailto:help@example.org">Contact</a>')
 })
 
+it('opens a saved inline document link from the latest Workspace inventory', () => {
+  const path = 'files/inline-message-original.txt'
+  const html = render([
+    { type: 'data-file-tree', data: { files: [{ path, kind: 'input', size_bytes: 20_000 }] } },
+    { type: 'text', text: `[Original ledger](/workspace/${path})` },
+  ])
+  expect(html).toMatch(/<button[^>]*>Original ledger<\/button>/)
+})
+
 it.each(['text', 'reasoning'] as const)('renders %s without loading Markdown images', (type) => {
   const html = render([{
     type, state: 'streaming', text: [

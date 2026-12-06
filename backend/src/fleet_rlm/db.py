@@ -50,6 +50,8 @@ from sqlalchemy.sql.elements import ColumnElement
 from fleet_rlm.config import Settings
 
 _ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
+INLINE_DOCUMENT_PREFIX = "files/inline-message-"
+INLINE_DOCUMENT_MIN_CHARS = 16_384
 _RUNNING_ROOT = text("parent_run_id IS NULL AND status = 'running'")
 _OPT_JOB_LOCK_INDEX = "uq_optimization_jobs_one_active_per_target"
 _ACTIVE_OPT_JOB = text("status IN ('queued', 'running')")
@@ -964,6 +966,76 @@ async def get_session_prior_prompt(db: SessionFactory, session_id: UUID, run_id:
     if prompt is None:
         raise ValueError("Saved user message is unavailable")
     return prompt
+
+
+def inline_document_path(run_id: UUID) -> str:
+    return f"{INLINE_DOCUMENT_PREFIX}{run_id}.txt"
+
+
+async def list_unpublished_inline_documents(db: SessionFactory, session_id: UUID) -> list[UUID]:
+    registered = select(File.id).where(
+        File.session_id == session_id,
+        File.path == literal(INLINE_DOCUMENT_PREFIX) + cast(Run.id, Text) + literal(".txt"),
+    )
+    async with db() as connection:
+        rows = await connection.scalars(
+            select(Run.id)
+            .where(
+                Run.session_id == session_id,
+                Run.parent_run_id.is_(None),
+                Run.status == "completed",
+                Run.answer.is_not(None),
+                func.length(Run.prompt) > INLINE_DOCUMENT_MIN_CHARS,
+                ~registered.exists(),
+            )
+            .order_by(Run.id)
+        )
+        return list(rows)
+
+
+async def publish_root_inputs(
+    db: SessionFactory, session_id: UUID, run_id: UUID, files: list[StagedFile]
+) -> list[File]:
+    async with db.begin() as connection:
+        session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
+        if session is None or session.deleting:
+            raise SessionNotFoundError(session_id)
+        await _require_active_root(connection, session_id, run_id)
+        return await _publish_files(connection, session_id, files)
+
+
+async def list_saved_results(
+    db: SessionFactory, session_id: UUID, before: UUID | None = None
+) -> list[dict[str, str]]:
+    query = select(Run.id, func.left(Run.prompt, 160), func.left(Run.answer, 160)).where(
+        Run.session_id == session_id,
+        Run.parent_run_id.is_(None),
+        Run.status == "completed",
+        Run.answer.is_not(None),
+    )
+    if before is not None:
+        query = query.where(Run.id < before)
+    async with db() as connection:
+        rows = (await connection.execute(query.order_by(Run.id.desc()).limit(20))).all()
+    return [
+        {"run_id": str(run_id), "question": prompt, "result_excerpt": answer}
+        for run_id, prompt, answer in rows
+    ]
+
+
+async def get_saved_result(db: SessionFactory, session_id: UUID, run_id: UUID) -> str:
+    async with db() as connection:
+        answer = await connection.scalar(
+            select(Run.answer).where(
+                Run.id == run_id,
+                Run.session_id == session_id,
+                Run.parent_run_id.is_(None),
+                Run.status == "completed",
+            )
+        )
+    if answer is None:
+        raise ValueError("Saved result is unavailable")
+    return answer
 
 
 async def upsert_file_record(

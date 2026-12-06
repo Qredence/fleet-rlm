@@ -16,7 +16,7 @@ Model selection, RLM and history budgets, and the Python cell timeout are editab
 
 Chat accepts request bodies up to 1 MiB by default. For large inline prompts, set `FLEET_CHAT_MAX_BODY_BYTES=3145728` in `backend/.env` and restart with `make dev-backend`. This raises the chat request limit to 3 MiB, measured in bytes of JSON. Open large messages from chat to page through their text in Workspace.
 
-For follow-ups, the agent can read the full text of a clipped user message from the same session and configured history window. Fleet stages it in Daytona on demand and removes the temporary file when the turn ends.
+Fleet automatically saves large inline documents in the session's object storage and lists them in Workspace. On the next turn, Fleet also saves qualifying documents from older completed turns in an existing session. Daytona restores the files even if the original turn is outside recent model history or the sandbox has been replaced. The agent can also find and read earlier completed answers from the same session. Those answers are staged in temporary Daytona files on demand.
 
 ## Use a ChatGPT plan locally
 

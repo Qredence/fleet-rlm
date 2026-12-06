@@ -394,6 +394,72 @@ async def _restore_turn_files(
             record(span.set_attribute, "fleet.restored_file_count", restored)
 
 
+async def _put_run_file(runtime: Runtime, turn: Turn, key: str, local: Path) -> tuple[str, int]:
+    async def register(upload_id: str) -> None:
+        await store.register_object_write(
+            runtime.sessionmaker, turn.session_id, key, upload_id, run_id=turn.run_id
+        )
+
+    return await runtime.storage.put(key, local, register=register)
+
+
+async def _retain_inline_documents(runtime: Runtime, turn: Turn) -> None:
+    run_ids = await store.list_unpublished_inline_documents(runtime.sessionmaker, turn.session_id)
+    if len(turn.prompt) > store.INLINE_DOCUMENT_MIN_CHARS:
+        run_ids.append(turn.run_id)
+    if not run_ids:
+        return
+    files: list[store.StagedFile] = []
+    with TemporaryDirectory(prefix="fleet-inline-") as temporary:
+        local = Path(temporary) / "prompt.txt"
+        for run_id in run_ids:
+            prompt = (
+                turn.prompt
+                if run_id == turn.run_id
+                else await store.get_session_prior_prompt(
+                    runtime.sessionmaker, turn.session_id, run_id
+                )
+            )
+            local.write_text(prompt, encoding="utf-8", newline="")
+            key = ObjectStorage.new_key(turn.session_id)
+            digest, size = await _put_run_file(runtime, turn, key, local)
+            files.append(
+                store.StagedFile(
+                    path=store.inline_document_path(run_id),
+                    kind="input",
+                    object_key=key,
+                    sha256=digest,
+                    size_bytes=size,
+                )
+            )
+    await store.publish_root_inputs(runtime.sessionmaker, turn.session_id, turn.run_id, files)
+
+
+def _saved_result_tools(
+    sessionmaker: store.SessionFactory,
+    session_id: UUID,
+    sandbox: AsyncSandbox,
+    history_files: AsyncExitStack,
+    timeout: int,
+) -> list[dspy.Tool]:
+    async def list_saved_results(before: str = "") -> list[dict[str, str]]:
+        """List saved answers in this session. Pass the last run_id as before for older answers."""
+        return await store.list_saved_results(
+            sessionmaker, session_id, UUID(before) if before else None
+        )
+
+    async def open_saved_result(run_id: str) -> str:
+        """Get a Daytona file containing a saved answer from list_saved_results."""
+        answer = await store.get_saved_result(sessionmaker, session_id, UUID(run_id))
+        return await history_files.enter_async_context(
+            stage_prior_prompt(
+                sandbox, answer, run_id=run_id, timeout=timeout, source_kind="result"
+            )
+        )
+
+    return [dspy.Tool(list_saved_results), dspy.Tool(open_saved_result)]
+
+
 def _prior_prompt_reader(
     sessionmaker: store.SessionFactory,
     session_id: UUID,
@@ -1004,14 +1070,6 @@ async def _stage_turn_artifacts(
 ) -> list[store.StagedFile]:
     artifacts: list[store.StagedFile] = []
 
-    async def stage_artifact(key: str, local: Path) -> tuple[str, int]:
-        async def register(upload_id: str) -> None:
-            await store.register_object_write(
-                runtime.sessionmaker, turn.session_id, key, upload_id, run_id=turn.run_id
-            )
-
-        return await runtime.storage.put(key, local, register=register)
-
     with (
         workspace_span("fleet.workspace.publish") as publication,
         TemporaryDirectory(prefix="fleet-publish-") as temporary,
@@ -1029,7 +1087,7 @@ async def _stage_turn_artifacts(
             if local.stat().st_size != expected_size:
                 raise ArtifactSizeMismatch
             key = ObjectStorage.new_key(turn.session_id)
-            digest, size = await stage_artifact(key, local)
+            digest, size = await _put_run_file(runtime, turn, key, local)
             if (digest, size) != (expected_digest, expected_size):
                 raise StorageError("Artifact changed during publication")
             artifacts.append(
@@ -1222,6 +1280,8 @@ async def _execute_turn(
                 max_turns=effective.history_max_turns,
                 max_chars=effective.history_max_chars,
             )
+            stage = "workspace.retain"
+            await _retain_inline_documents(runtime, turn)
             stage = "sandbox.acquire"
             with (
                 activity.step("sandbox") as (sandbox_row, acquired),
@@ -1358,6 +1418,13 @@ async def _execute_turn(
                 emit=emit,
                 history=dspy.History.model_validate(session.history_json),
                 prior_turns=prior_turns,
+                session_tools=_saved_result_tools(
+                    sessionmaker,
+                    turn.session_id,
+                    sandbox,
+                    history_files,
+                    effective.daytona_exec_timeout_seconds,
+                ),
                 open_prior_user_message=_prior_prompt_reader(
                     sessionmaker,
                     turn.session_id,

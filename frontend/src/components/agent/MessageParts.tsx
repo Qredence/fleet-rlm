@@ -70,8 +70,10 @@ export function MessageParts({ parts, live = false, openInline, preview, downloa
     ...chatMarkdown.components,
     a: ({ href, children, ...attributes }) => {
       const path = href?.replace(/^\/workspace\//, '')
-      if (!path?.startsWith('artifacts/')) return <ChatMarkdownLink {...attributes} href={href}>{children}</ChatMarkdownLink>
-      const artifact = publishedArtifacts.find(file => (
+      const source = path?.startsWith('files/inline-message-')
+      if (!source && !path?.startsWith('artifacts/')) return <ChatMarkdownLink {...attributes} href={href}>{children}</ChatMarkdownLink>
+      const candidates = source ? latestTree?.data.files : publishedArtifacts
+      const artifact = candidates?.find(file => (
         file.path === path || file.path.split('/').map(encodeURIComponent).join('/') === path
       ))
       if (!artifact) return <span>{children}</span>

@@ -392,6 +392,9 @@ async def upload_file(
     name = file.filename or ""
     if not _safe_component(name):
         raise HTTPException(400, "Invalid filename")
+    path = f"files/{name}"
+    if path.startswith(store.INLINE_DOCUMENT_PREFIX):
+        raise HTTPException(400, "This filename prefix is reserved for saved inline documents")
 
     key = ObjectStorage.new_key(session_id)
     async with runtime.sessionmaker() as db, db.begin():
@@ -400,7 +403,6 @@ async def upload_file(
             raise HTTPException(409, "Session already has an upload in progress")
         session.upload_key = key
         session.upload_started_at = datetime.now(UTC)
-    path = f"files/{name}"
 
     async def register(upload_id: str) -> None:
         await store.register_object_write(runtime.sessionmaker, session_id, key, upload_id)
