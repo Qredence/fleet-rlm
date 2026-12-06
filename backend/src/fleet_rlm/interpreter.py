@@ -103,7 +103,7 @@ class SandboxStartupError(RuntimeError):
 
 
 class SandboxCleanupError(CodeInterpreterError):
-    """The sandbox must be retired because its worker could not be stopped."""
+    """The sandbox must be retired because its turn resources could not be cleaned up."""
 
 
 def sandbox_cleanup_failed(error: BaseException) -> bool:
@@ -433,7 +433,54 @@ async def upload_workspace_file(
     size: int,
     timeout: int,
 ) -> None:
-    destination = f"{WORKSPACE}/{relative_path}"
+    await _upload_verified_file(
+        sandbox, source, f"{WORKSPACE}/{relative_path}", sha256=sha256, size=size, timeout=timeout
+    )
+
+
+@asynccontextmanager
+async def stage_prior_prompt(
+    sandbox: AsyncSandbox, prompt: str, *, run_id: str, timeout: int
+) -> AsyncGenerator[str]:
+    """Expose a saved prompt to Python for this turn without creating a workspace attachment."""
+    destination = f"/tmp/fleet-history-{uuid4().hex}.txt"
+    data = prompt.encode("utf-8")
+    try:
+        with (
+            TemporaryDirectory(prefix="fleet-history-") as temporary,
+            workspace_span(
+                "daytona.history.stage",
+                attributes={
+                    "daytona.sandbox_id": sandbox.id,
+                    "fleet.prior_run_id": run_id,
+                    "fleet.prompt_size_bytes": len(data),
+                },
+            ),
+        ):
+            source = Path(temporary) / "prompt.txt"
+            source.write_bytes(data)
+            await _upload_verified_file(
+                sandbox,
+                source,
+                destination,
+                sha256=hashlib.sha256(data).hexdigest(),
+                size=len(data),
+                timeout=timeout,
+            )
+        yield destination
+    finally:
+        try:
+            async with asyncio.timeout(min(timeout, 10)):
+                await sandbox.fs.remove(destination)
+        except (NotFoundError, DaytonaFileNotFoundError):
+            pass
+        except (DaytonaError, TimeoutError) as error:
+            raise SandboxCleanupError("Could not remove the staged prior message") from error
+
+
+async def _upload_verified_file(
+    sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
+) -> None:
     async with asyncio.timeout(timeout):
         result = await sandbox.process.run(
             argv=["mkdir", "-p", str(PurePosixPath(destination).parent)],

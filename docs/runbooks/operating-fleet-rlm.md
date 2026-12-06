@@ -16,6 +16,8 @@ Model selection, RLM and history budgets, and the Python cell timeout are editab
 
 Chat accepts request bodies up to 1 MiB by default. For large inline prompts, set `FLEET_CHAT_MAX_BODY_BYTES=3145728` in `backend/.env` and restart with `make dev-backend`. This raises the chat request limit to 3 MiB, measured in bytes of JSON. Open large messages from chat to page through their text in Workspace.
 
+For follow-ups, the agent can read the full text of a clipped user message from the same session and configured history window. Fleet stages it in Daytona on demand and removes the temporary file when the turn ends.
+
 ## Use a ChatGPT plan locally
 
 On a single-user installation, set `FLEET_CHATGPT_PLAN_ENABLED=true` and restart the backend on `127.0.0.1:8000`. In the local frontend, use **Settings → Providers → Continue with ChatGPT**, approve access, and return to Settings after the callback. Use the provider administrator token if the installation has bearer authentication.

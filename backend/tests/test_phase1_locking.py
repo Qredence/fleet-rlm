@@ -33,6 +33,7 @@ from fleet_rlm.db import (
     delete_llm_provider,
     finish_run,
     get_session_or_raise,
+    get_session_prior_prompt,
     get_session_prior_turns,
     get_session_ui_messages,
     get_turn_for_refinement,
@@ -263,6 +264,13 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             "dspy.RLM, 2 root actions, 1 child RLMs started, "
             "3 sub-LM queries launched. Completion: submit."
         )
+        (excerpt,) = await get_session_prior_turns(db, session.id, max_turns=1, max_chars=1)
+        assert excerpt["user_excerpt"] == root.prompt[:1]
+        assert "user" not in excerpt
+        assert excerpt["user_run_id"] == str(root.id)
+        assert await get_session_prior_prompt(db, session.id, root.id) == root.prompt
+        with pytest.raises(ValueError, match="unavailable"):
+            await get_session_prior_prompt(db, uuid4(), root.id)
         next_root = await acquire_root_run(db, session.id, "Next turn")
         assert next_root.id != root.id
         assert next_root.status == "running"

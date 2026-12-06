@@ -313,7 +313,7 @@ def _routing_exchanges(prior_turns: Sequence[dict[str, str]], settings: Settings
     for turn in islice(reversed(prior_turns), count):
         if not remaining:
             break
-        user = turn.get("user", "")[:remaining]
+        user = turn.get("user", turn.get("user_excerpt", ""))[:remaining]
         assistant = turn.get("assistant", "")[: remaining - len(user)]
         remaining -= len(user) + len(assistant)
         yield {"user": _utf8_prefix(user, 1000), "assistant": _utf8_prefix(assistant, 1000)}

@@ -906,6 +906,8 @@ async def get_session_prior_turns(
         rows = (
             await connection.execute(
                 select(
+                    Run.id,
+                    func.length(Run.prompt),
                     func.left(Run.prompt, max_chars),
                     func.left(Run.answer, max_chars),
                     func.jsonb_path_query_first(
@@ -925,10 +927,16 @@ async def get_session_prior_turns(
 
     turns = []
     remaining = max_chars
-    for prompt, answer, details in rows:
+    for run_id, prompt_length, prompt, answer, details in rows:
+        if remaining == 0 and prompt_length <= max_chars:
+            continue
         user = prompt[:remaining]
         assistant = answer[: remaining - len(user)]
-        turn = {"user": user, "assistant": assistant}
+        turn = (
+            {"user_run_id": str(run_id), "user_excerpt": user, "assistant": assistant}
+            if len(user) < prompt_length
+            else {"user": user, "assistant": assistant}
+        )
         if details and details.get("runtime") == "dspy.RLM":
             turn["runtime"] = (
                 f"dspy.RLM, {details['root_actions']} root actions, "
@@ -938,10 +946,24 @@ async def get_session_prior_turns(
             )
         turns.append(turn)
         remaining -= len(user) + len(assistant)
-        if remaining == 0:
-            break
     turns.reverse()
     return turns
+
+
+async def get_session_prior_prompt(db: SessionFactory, session_id: UUID, run_id: UUID) -> str:
+    async with db() as connection:
+        prompt = await connection.scalar(
+            select(Run.prompt).where(
+                Run.id == run_id,
+                Run.session_id == session_id,
+                Run.parent_run_id.is_(None),
+                Run.status == "completed",
+                Run.answer.is_not(None),
+            )
+        )
+    if prompt is None:
+        raise ValueError("Saved user message is unavailable")
+    return prompt
 
 
 async def upsert_file_record(

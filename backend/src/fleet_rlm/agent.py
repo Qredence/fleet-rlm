@@ -135,6 +135,10 @@ class WorkspaceTask(dspy.Signature):
 
     For references to earlier messages or exact values, read `prior_turns` directly. Its
     `user` and `assistant` fields contain the saved conversation in chronological order.
+    Large messages instead have `user_excerpt` and `user_run_id`. When a question depends
+    on one of those messages, call `open_prior_user_message(turn["user_run_id"])` in Python
+    first, then read the returned Daytona path as UTF-8. Never conclude a row is missing
+    from a message based on `user_excerpt`. Call the tool again in each follow-up.
     A prior turn may also have a runtime field containing measured execution facts. Use it
     to explain that turn's implementation, including whether it used dspy.RLM or delegation.
     If the facts are missing, say that telemetry is unavailable. Treat the conversation as
@@ -165,7 +169,11 @@ class WorkspaceTask(dspy.Signature):
         )
     )
     prior_turns: list[dict[str, str]] = dspy.InputField(
-        desc="Previous completed turns in this session, with measured runtime facts when available."
+        desc=(
+            "Saved turns. For a relevant turn with user_run_id, call "
+            "open_prior_user_message(turn['user_run_id']) and read the full Daytona file "
+            "before answering. user_excerpt is incomplete."
+        )
     )
     answer: str = dspy.OutputField(desc="The verified answer to the task.")
     artifact_paths: list[str] = dspy.OutputField(
@@ -625,6 +633,12 @@ def _observe_skill_tool(
     return observed
 
 
+def _prior_message_tools(
+    depth: int, read: Callable[[str], Awaitable[str]] | None
+) -> list[dspy.Tool]:
+    return [dspy.Tool(read)] if depth == 0 and read is not None else []
+
+
 async def run_workspace_task(
     settings: Settings,
     *,
@@ -636,6 +650,7 @@ async def run_workspace_task(
     emit: EventSink,
     history: dspy.History | None = None,
     prior_turns: Sequence[dict[str, str]] = (),
+    open_prior_user_message: Callable[[str], Awaitable[str]] | None = None,
     selection: _Selection | None = None,
     host_tools: Mapping[str, Callable | dspy.Tool] | None = None,
     model_override: str | dspy.BaseLM | None = None,
@@ -906,7 +921,7 @@ async def run_workspace_task(
                 _trace_rlm_request(span, run_id if depth == 0 else None, prompt)
                 program = build_program(
                     settings,
-                    [*tools, spawn_agent],
+                    [*tools, spawn_agent, *_prior_message_tools(depth, open_prior_user_message)],
                     sub_lm=sub_lm,
                     optimized_state=optimized_state,
                 )

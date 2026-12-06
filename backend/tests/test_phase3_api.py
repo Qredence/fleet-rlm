@@ -1393,6 +1393,52 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_chat_stages_full_prior_user_message_on_demand(offline, monkeypatch, cleanup_fails):
+    prior_id = uuid4()
+    prompt = "ledger\n" + "界" * 800_000 + "\nlast row"
+    prior = [{"user_run_id": str(prior_id), "user_excerpt": "ledger", "assistant": ""}]
+    monkeypatch.setattr(db, "get_session_prior_turns", AsyncMock(return_value=prior))
+    lookup = AsyncMock(return_value=prompt)
+    monkeypatch.setattr(db, "get_session_prior_prompt", lookup)
+
+    async def upload(source, _path, *, atomic):
+        assert atomic and source.read_bytes() == prompt.encode()
+
+    sandbox = offline.daytona.v2.get.return_value
+    sandbox.process = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=0)))
+    sandbox.fs = SimpleNamespace(
+        upload_file=AsyncMock(side_effect=upload),
+        remove=AsyncMock(side_effect=DaytonaError("remove failed") if cleanup_fails else None),
+    )
+
+    async def run_workspace_task(_settings, **kwargs):
+        read = kwargs["open_prior_user_message"]
+        lookup.assert_not_awaited()
+        with pytest.raises(ValueError, match="user_run_id"):
+            await read(str(uuid4()))
+        path = await read(str(prior_id))
+        assert path.startswith("/tmp/fleet-history-")
+        assert await read(str(prior_id)) == path
+        sandbox.fs.remove.assert_not_awaited()
+        return dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
+
+    monkeypatch.setattr(agent, "run_workspace_task", AsyncMock(side_effect=run_workspace_task))
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+
+    assert response.status_code == 200
+    if cleanup_fails:
+        assert offline.finish.await_args.kwargs["status"] == "failed"
+        offline.daytona.v2.delete.assert_awaited_once()
+    else:
+        assert offline.finish.await_args.kwargs["status"] == "completed"
+        assert "Verified" in response.text
+    lookup.assert_awaited_once_with(offline.store, offline.store.session_id, prior_id)
+    sandbox.fs.upload_file.assert_awaited_once()
+    sandbox.fs.remove.assert_awaited_once_with(sandbox.fs.upload_file.await_args.args[1])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decision_available", [True, False])
 async def test_refine_saved_turn_creates_one_reviewable_memory(
     offline, monkeypatch, caplog, decision_available

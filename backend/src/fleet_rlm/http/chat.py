@@ -3,8 +3,8 @@
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, suppress
 from contextvars import Context
 from dataclasses import asdict, dataclass
 from os import getenv
@@ -46,6 +46,7 @@ from ..interpreter import (
     reset_managed_workspace,
     reusable_session_sandbox,
     sandbox_cleanup_failed,
+    stage_prior_prompt,
     upload_workspace_file,
 )
 from ..model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
@@ -391,6 +392,37 @@ async def _restore_turn_files(
         restored = await _hydrate_workspace(runtime, sandbox, files, timeout, reused=reused)
         if span is not None:
             record(span.set_attribute, "fleet.restored_file_count", restored)
+
+
+def _prior_prompt_reader(
+    sessionmaker: store.SessionFactory,
+    session_id: UUID,
+    sandbox: AsyncSandbox,
+    prior_turns: list[dict[str, str]],
+    history_files: AsyncExitStack,
+    timeout: int,
+) -> Callable[[str], Awaitable[str]] | None:
+    allowed = {entry["user_run_id"] for entry in prior_turns if "user_run_id" in entry}
+    if not allowed:
+        return None
+    paths: dict[str, str] = {}
+    lock = asyncio.Lock()
+
+    async def open_prior_user_message(run_id: str) -> str:
+        """Get a Daytona file with the full user message for a user_run_id from prior_turns."""
+        if run_id not in allowed:
+            raise ValueError("Use a user_run_id from prior_turns")
+        async with lock:
+            if run_id not in paths:
+                prompt = await store.get_session_prior_prompt(
+                    sessionmaker, session_id, UUID(run_id)
+                )
+                paths[run_id] = await history_files.enter_async_context(
+                    stage_prior_prompt(sandbox, prompt, run_id=run_id, timeout=timeout)
+                )
+            return paths[run_id]
+
+    return open_prior_user_message
 
 
 async def _retire_workspace(runtime: Runtime, sandbox_id: str) -> None:
@@ -1175,7 +1207,7 @@ async def _execute_turn(
             stream.discard_child(child.id)
 
     try:
-        async with asyncio.timeout_at(turn.deadline):
+        async with asyncio.timeout_at(turn.deadline), AsyncExitStack() as history_files:
             await send_frame(stream.start())
             effective = await _effective_settings(runtime)
             active_artifacts = await opt_runner.resolve_active_artifacts(runtime, effective)
@@ -1326,6 +1358,14 @@ async def _execute_turn(
                 emit=emit,
                 history=dspy.History.model_validate(session.history_json),
                 prior_turns=prior_turns,
+                open_prior_user_message=_prior_prompt_reader(
+                    sessionmaker,
+                    turn.session_id,
+                    sandbox,
+                    prior_turns,
+                    history_files,
+                    effective.daytona_exec_timeout_seconds,
+                ),
                 selection=selection,
                 host_tools=load_host_tools(
                     runtime.skills, selection, effective, owners=tool_skills
@@ -1374,7 +1414,7 @@ async def _execute_turn(
                 )
             await send_frame(stream.turn_details(details("completed")))
             await stream.publish(root_id, agent.RunResultEvent(result.answer))
-            status = "completed"
+        status = "completed"
     except asyncio.CancelledError:
         status = "cancelled"
         error_type = "CancelledError"
