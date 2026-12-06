@@ -1,0 +1,20 @@
+SECURITY.md
+  h_96c5ee0d8eb7a4 30-43
+backend/tests/test_llm_registry.py
+  h_96c5ee0d8eb7a4 6,8-9,76-103
+frontend/pnpm-lock.yaml
+  h_96c5ee0d8eb7a4 8,1852-1853,3162,4178
+frontend/pnpm-workspace.yaml
+  h_96c5ee0d8eb7a4 2-3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e1da9c82d63fdb4887e2c635c9eaec17f192a5cb",
+  "prompts": {},
+  "humans": {
+    "h_96c5ee0d8eb7a4": {
+      "author": "Zochory <60674042+Zochory@users.noreply.github.com>"
+    }
+  }
+}
