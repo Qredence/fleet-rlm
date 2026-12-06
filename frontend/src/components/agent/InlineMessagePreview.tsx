@@ -5,6 +5,22 @@ import { Button } from '@/components/ui/button'
 const inlinePageSize = 4_096
 
 export function InlineMessagePreview({ text, onClose }: { text: string; onClose?: () => void }) {
+  return (
+    <section aria-label="Inline message preview" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
+        <h3 className="min-w-0 flex-1 text-sm font-medium">Inline message</h3>
+        {onClose && (
+          <Button size="icon-sm" variant="ghost" aria-label="Close inline message preview" onClick={onClose}>
+            <X />
+          </Button>
+        )}
+      </header>
+      <InlineMessagePages text={text} />
+    </section>
+  )
+}
+
+export function InlineMessagePages({ text }: { text: string }) {
   const [page, setPage] = useState(1)
   const boundaries = useMemo(() => {
     const offsets = [0]
@@ -21,15 +37,7 @@ export function InlineMessagePreview({ text, onClose }: { text: string; onClose?
   const current = Math.min(page, pageCount)
 
   return (
-    <section aria-label="Inline message preview" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
-        <h3 className="min-w-0 flex-1 text-sm font-medium">Inline message</h3>
-        {onClose && (
-          <Button size="icon-sm" variant="ghost" aria-label="Close inline message preview" onClick={onClose}>
-            <X />
-          </Button>
-        )}
-      </header>
+    <>
       <div role="group" aria-label="Inline message pages" className="flex shrink-0 flex-wrap items-center gap-1 border-b px-3 py-1">
         <Button size="icon-xs" variant="ghost" aria-label="First page" disabled={current === 1} onClick={() => setPage(1)}>
           <ChevronFirst />
@@ -48,6 +56,6 @@ export function InlineMessagePreview({ text, onClose }: { text: string; onClose?
       <pre key={current} tabIndex={0} aria-label="Inline message text" className="min-h-0 flex-1 overflow-auto overscroll-contain whitespace-pre-wrap wrap-anywhere p-3 font-mono text-xs leading-relaxed">
         {text.slice(boundaries[current - 1], boundaries[current])}
       </pre>
-    </section>
+    </>
   )
 }

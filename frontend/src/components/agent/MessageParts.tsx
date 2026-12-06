@@ -11,6 +11,7 @@ import { followMarkdownFragment } from '@/lib/markdown-fragments'
 import type { Memory } from '@/lib/api'
 import type { FleetPart, RecordedSpan, RunActivity } from '@/lib/messages'
 import { runActivityTitle } from '@/lib/run-activity'
+import { isInlineDocument } from '@/lib/workspace-browser'
 import { FileTree } from './FileTree'
 import { RecordedTrace } from './ExecutionEvidence'
 import { PythonToolTrace } from './PythonToolTrace'
@@ -70,7 +71,7 @@ export function MessageParts({ parts, live = false, openInline, preview, downloa
     ...chatMarkdown.components,
     a: ({ href, children, ...attributes }) => {
       const path = href?.replace(/^\/workspace\//, '')
-      const source = path?.startsWith('files/inline-message-')
+      const source = isInlineDocument(path)
       if (!source && !path?.startsWith('artifacts/')) return <ChatMarkdownLink {...attributes} href={href}>{children}</ChatMarkdownLink>
       const candidates = source ? latestTree?.data.files : publishedArtifacts
       const artifact = candidates?.find(file => (

@@ -474,7 +474,7 @@ async def stage_prior_prompt(
             async with asyncio.timeout(min(timeout, 10)):
                 await sandbox.fs.remove(destination)
         except (NotFoundError, DaytonaFileNotFoundError):
-            pass
+            pass  # The staged file is already absent, so cleanup is complete.
         except (DaytonaError, TimeoutError) as error:
             raise SandboxCleanupError("Could not remove the staged prior message") from error
 

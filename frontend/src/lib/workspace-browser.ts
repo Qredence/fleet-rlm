@@ -1,6 +1,7 @@
 import type { WorkspaceFileEntry } from './messages'
 
 export type WorkspaceTab = 'workspace' | 'artifacts'
+export const isInlineDocument = (path?: string) => path?.startsWith('files/inline-message-') === true
 export type InlineMessageSelection = { messageId: string; partIndex: number }
 
 type WorkspaceSelection = {
