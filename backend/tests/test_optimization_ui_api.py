@@ -1077,7 +1077,8 @@ async def test_registered_typesafe_workspace_decision_model(opt_app):
     assert "Decision Model" in blocked.json()["detail"]
     reassigned = await client.patch("/api/settings", headers=_AUTH, json={"decision_model": None})
     assert reassigned.status_code == 200
-    assert (await client.delete(route, headers=_AUTH)).status_code == 204
+    deleted = await client.delete(route, headers=_AUTH)
+    assert deleted.status_code == 204
     deleted_assignment = await client.patch(
         "/api/settings", headers=_AUTH, json={"llm_model": qualified}
     )

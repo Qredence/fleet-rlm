@@ -78,10 +78,11 @@ def _scenario_rows(name, demand, solar, prices, actions, start, fee):
 
 
 def solve_dispatch(dispatch_inputs):
-    demand, solar, prices, capacity, start, end, fee, hour, new_price, csv_path, md_path = (
-        dispatch_inputs
-    )
-    _validate_dispatch(demand, solar, prices, capacity, start, end, fee, hour, new_price)
+    match dispatch_inputs:
+        case (demand, solar, prices, capacity, start, end, fee, hour, new_price, csv_path, md_path):
+            _validate_dispatch(demand, solar, prices, capacity, start, end, fee, hour, new_price)
+        case _:
+            raise ValueError("Expected 11 dispatch inputs")
     sensitive = (*prices[: hour - 1], new_price, *prices[hour:])
     scenarios = (("base", prices), (f"hour{hour}_price_{new_price}", sensitive))
     results = []

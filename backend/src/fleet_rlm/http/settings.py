@@ -221,7 +221,7 @@ def _registered_model_reference(selected: str) -> tuple[UUID, str]:
         if name.strip():
             return UUID(provider_id), name
     except ValueError:
-        pass
+        raise ValueError("Select a valid provider and model") from None
     raise ValueError("Select a valid provider and model")
 
 

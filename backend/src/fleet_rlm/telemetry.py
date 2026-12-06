@@ -22,7 +22,8 @@ from .tracing import telemetry_operation
 
 class TrackingRuntime(Protocol):
     @property
-    def settings(self) -> Settings: ...
+    def settings(self) -> Settings:
+        raise NotImplementedError
 
     mlflow_experiment_id: str | None
     mlflow_optimization_experiment_id: str | None
@@ -46,6 +47,7 @@ def _background_call[T, **P](
             try:
                 result.set_result(operation(*args, **kwargs))
             except BaseException as error:
+                # The awaiting task must see cancellation and terminal worker failures.
                 result.set_exception(error)
 
     Thread(target=run, name="fleet-mlflow", daemon=True).start()
