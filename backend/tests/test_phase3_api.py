@@ -3024,9 +3024,11 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     assert [item["path"] for item in files_resp.json()] == ["artifacts/a.txt", "files/z.csv"]
 
     # Delete session: 404 unknown, 409 active root, 204 deletes DB + Daytona sandbox.
-    assert (await offline.client.delete(f"/api/sessions/{uuid4()}")).status_code == 404
+    missing_session = await offline.client.delete(f"/api/sessions/{uuid4()}")
+    assert missing_session.status_code == 404
     offline.store.active = uuid4()
-    assert (await offline.client.delete(offline.base)).status_code == 409
+    busy_session = await offline.client.delete(offline.base)
+    assert busy_session.status_code == 409
     offline.store.active = None
 
     deleted_resp = await offline.client.delete(offline.base)
@@ -3040,7 +3042,8 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     custom_uuid = UUID(custom_id)
     offline.store.sessions[custom_uuid].daytona_sandbox_id = "remote-missing"
     offline.daytona.v2.delete.side_effect = NotFoundError("VM already deleted")
-    assert (await offline.client.delete(f"/api/sessions/{custom_id}")).status_code == 204
+    deleted_missing_vm = await offline.client.delete(f"/api/sessions/{custom_id}")
+    assert deleted_missing_vm.status_code == 204
     assert custom_uuid not in offline.store.sessions
 
     default_uuid = UUID(default_body["id"])
@@ -3151,7 +3154,8 @@ async def test_memories_crud_filters_and_limit(offline):
     assert patched.json()["approved"] is True
 
     # DELETE /api/memories/{id}
-    assert (await offline.client.delete(f"/api/memories/{uuid4()}")).status_code == 404
+    missing_memory = await offline.client.delete(f"/api/memories/{uuid4()}")
+    assert missing_memory.status_code == 404
     deleted = await offline.client.delete(f"/api/memories/{m1.id}")
     assert deleted.status_code == 204
     assert m1.id not in offline.store.memories
@@ -4270,8 +4274,27 @@ def test_mlflow_context_preserves_turn_cancellation(monkeypatch, failure):
 
     monkeypatch.setattr(mlflow.tracing, "context", faulty_context)
     cancellation = asyncio.CancelledError()
-    with pytest.raises(asyncio.CancelledError) as raised, without_tracing():
+
+    def cancel_turn():
+        with without_tracing():
+            raise cancellation
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        cancel_turn()
+    assert raised.value is cancellation
+
+
+@pytest.mark.asyncio
+async def test_mlflow_worker_relays_cancellation():
+    from fleet_rlm import telemetry
+
+    cancellation = asyncio.CancelledError()
+
+    def cancel_sdk_call():
         raise cancellation
+
+    with pytest.raises(asyncio.CancelledError) as raised:
+        await asyncio.wait_for(telemetry._background_call(cancel_sdk_call), timeout=1)
     assert raised.value is cancellation
 
 

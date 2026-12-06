@@ -88,41 +88,72 @@ _SUBPROCESS_ENV_PASSTHROUGH: tuple[str, ...] = (
 
 class OptimizationRuntimeLike(Protocol):
     @property
-    def settings(self) -> Settings: ...
+    def settings(self) -> Settings:
+        raise NotImplementedError
+
     @property
-    def sessionmaker(self) -> store.SessionFactory: ...
+    def sessionmaker(self) -> store.SessionFactory:
+        raise NotImplementedError
+
     @property
-    def daytona(self) -> Any: ...
+    def daytona(self) -> Any:
+        raise NotImplementedError
+
     @property
-    def volume_daytona(self) -> Any: ...
+    def volume_daytona(self) -> Any:
+        raise NotImplementedError
+
     @property
-    def storage(self) -> ObjectStorage: ...
+    def storage(self) -> ObjectStorage:
+        raise NotImplementedError
+
     @property
-    def skills(self) -> SkillRegistry: ...
+    def skills(self) -> SkillRegistry:
+        raise NotImplementedError
+
     @property
-    def sub_lm(self) -> dspy.BaseLM: ...
+    def sub_lm(self) -> dspy.BaseLM:
+        raise NotImplementedError
+
     @property
-    def decision_lm(self) -> dspy.BaseLM: ...
+    def decision_lm(self) -> dspy.BaseLM:
+        raise NotImplementedError
+
     @property
-    def optimized_program_state(self) -> dict[str, Any] | None: ...
+    def optimized_program_state(self) -> dict[str, Any] | None:
+        raise NotImplementedError
+
     @property
-    def mlflow_experiment_id(self) -> str | None: ...
+    def mlflow_experiment_id(self) -> str | None:
+        raise NotImplementedError
+
     @property
     def mlflow_optimization_experiment_id(self) -> str | None:
         raise NotImplementedError
 
     @property
-    def artifact_cache_dir(self) -> Path: ...
+    def artifact_cache_dir(self) -> Path:
+        raise NotImplementedError
+
     @property
-    def rlm_state_cache(self) -> dict[str, dict[str, Any]]: ...
+    def rlm_state_cache(self) -> dict[str, dict[str, Any]]:
+        raise NotImplementedError
+
     @property
-    def optimization_tasks(self) -> dict[UUID, asyncio.Task[None]]: ...
+    def optimization_tasks(self) -> dict[UUID, asyncio.Task[None]]:
+        raise NotImplementedError
+
     @property
-    def optimization_procs(self) -> dict[UUID, Any]: ...
+    def optimization_procs(self) -> dict[UUID, Any]:
+        raise NotImplementedError
+
     @property
-    def optimization_cancel_events(self) -> dict[UUID, asyncio.Event]: ...
+    def optimization_cancel_events(self) -> dict[UUID, asyncio.Event]:
+        raise NotImplementedError
+
     @property
-    def shutdown_event(self) -> asyncio.Event: ...
+    def shutdown_event(self) -> asyncio.Event:
+        raise NotImplementedError
 
 
 @dataclass(frozen=True)

@@ -1432,7 +1432,7 @@ def model_provider_id(value: object) -> UUID | None:
         if name.strip():
             return UUID(provider_id)
     except ValueError:
-        pass
+        raise OptimizationConflictError("Select a valid provider and model") from None
     raise OptimizationConflictError("Select a valid provider and model")
 
 

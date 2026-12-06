@@ -266,16 +266,22 @@ ChildStatus = Literal["completed", "failed", "cancelled"]
 
 class _Skill(Protocol):
     @property
-    def name(self) -> str: ...
+    def name(self) -> str:
+        raise NotImplementedError
+
     @property
-    def body(self) -> str: ...
+    def body(self) -> str:
+        raise NotImplementedError
 
 
 class _Selection(Protocol):
     @property
-    def active_skills(self) -> Sequence[_Skill]: ...
+    def active_skills(self) -> Sequence[_Skill]:
+        raise NotImplementedError
+
     @property
-    def allowed_tools(self) -> Sequence[str]: ...
+    def allowed_tools(self) -> Sequence[str]:
+        raise NotImplementedError
 
 
 class _ActiveSkills(str, dspy.SandboxSerializable):
@@ -332,7 +338,8 @@ def _render_active_skills(skills: Sequence[_Skill]) -> str:
 
 
 class _AbortableInterpreter(Protocol):
-    async def abort(self) -> None: ...
+    async def abort(self) -> None:
+        raise NotImplementedError
 
 
 @dataclass(frozen=True)

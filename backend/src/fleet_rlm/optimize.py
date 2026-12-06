@@ -74,7 +74,6 @@ DEFAULT_HOLDOUT_REPEATS = 3
 _AUTO_APPROVE_THRESHOLD = 0.90
 _MAX_CASE_DELTAS = 50
 _MAX_CANDIDATE_HISTORY = 100
-_MISSING = object()
 
 _VALID_ROLE_NAMES: frozenset[str] = frozenset(
     {"root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"}
@@ -101,7 +100,7 @@ def _collect_settings_secrets(
                         if parsed.password:
                             secrets.append(parsed.password)
                 except ValueError:
-                    pass
+                    continue
     for env_key in (
         "TYPESAFE_API_KEY",
         "OPENAI_API_KEY",
@@ -179,20 +178,23 @@ def _role_provenance(
     }
 
 
+def _warn_if_permissive(path: Path, label: str) -> None:
+    if os.name != "posix":
+        return
+    try:
+        mode = path.stat().st_mode & 0o777
+    except OSError:
+        # The read reports access and file errors; this check is advisory.
+        return
+    if mode & 0o077:
+        _LOG.warning("%s file %s has permissive mode %04o; expected 0600", label, path, mode)
+
+
 def load_role_credentials(path: Path) -> dict[RoleName, RoleModelConfig]:
     """Load per-role LLM credentials from a private JSON file."""
     if not path.is_file():
         raise FileNotFoundError(f"Credentials file not found: {path}")
-    try:
-        mode = path.stat().st_mode & 0o777
-        if os.name == "posix" and mode & 0o077:
-            _LOG.warning(
-                "Credentials file %s has permissive mode %04o; expected 0600",
-                path,
-                mode,
-            )
-    except OSError:
-        pass
+    _warn_if_permissive(path, "Credentials")
 
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, Mapping):
@@ -274,12 +276,23 @@ def load_role_credentials(path: Path) -> dict[RoleName, RoleModelConfig]:
 
 
 class _MlflowTracking(Protocol):
-    def set_tracking_uri(self, uri: str) -> None: ...
-    def set_experiment(self, experiment_name: str) -> Any: ...
-    def start_run(self, *, run_name: str | None = None) -> AbstractContextManager[Any]: ...
-    def log_params(self, params: dict[str, Any]) -> None: ...
-    def log_metrics(self, metrics: dict[str, float]) -> None: ...
-    def log_artifact(self, local_path: str) -> None: ...
+    def set_tracking_uri(self, uri: str) -> None:
+        raise NotImplementedError
+
+    def set_experiment(self, experiment_name: str) -> Any:
+        raise NotImplementedError
+
+    def start_run(self, *, run_name: str | None = None) -> AbstractContextManager[Any]:
+        raise NotImplementedError
+
+    def log_params(self, params: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def log_metrics(self, metrics: dict[str, float]) -> None:
+        raise NotImplementedError
+
+    def log_artifact(self, local_path: str) -> None:
+        raise NotImplementedError
 
 
 def _mlflow_api() -> _MlflowTracking:
@@ -3259,6 +3272,7 @@ def _ephemeral_daytona_pool(
                 ready.set()
                 await release_event.wait()
         except BaseException as error:
+            # Relay cancellation and terminal exceptions to the caller after cleanup.
             if not ready.is_set():
                 startup_error = error
                 ready.set()
@@ -3271,6 +3285,7 @@ def _ephemeral_daytona_pool(
         try:
             loop.run_until_complete(lifecycle())
         except BaseException as error:
+            # Failures of the loop itself need the same cross-thread handoff.
             if not ready.is_set():
                 startup_error = error
             else:
@@ -4810,16 +4825,7 @@ def build_parser() -> argparse.ArgumentParser:
 def _read_database_url_file(path: Path) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"Database URL file not found: {path}")
-    try:
-        mode = path.stat().st_mode & 0o777
-        if os.name == "posix" and mode & 0o077:
-            _LOG.warning(
-                "Database URL file %s has permissive mode %04o; expected 0600",
-                path,
-                mode,
-            )
-    except OSError:
-        pass
+    _warn_if_permissive(path, "Database URL")
     value = path.read_text(encoding="utf-8").strip()
     if not value:
         raise ValueError(f"Database URL file is empty: {path}")

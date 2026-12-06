@@ -3368,6 +3368,12 @@ def test_activity_projects_declared_output_without_native_thinking():
     assert projected == {"Finish reason": "stop", "code": "print('[REDACTED]')"}
 
 
+@pytest.mark.parametrize("count", [3, 10, 12])
+def test_dispatch_solver_rejects_malformed_input_shape(count):
+    with pytest.raises(ValueError, match="Expected 11 dispatch inputs"):
+        dispatch_solver.solve_dispatch((None,) * count)
+
+
 def test_dispatch_solver_checks_changed_schedules_and_disagreement(tmp_path, monkeypatch):
     paths = (tmp_path / "dispatch.csv", tmp_path / "summary.md")
     args = ((2, 2, 2), (0, 0, 0), (2, 8, 3), 2, 1, 1, 0, 2, 1, *paths)

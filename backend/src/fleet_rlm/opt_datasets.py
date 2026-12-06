@@ -103,19 +103,23 @@ def optimizer_settings_secrets(settings: Settings, *urls: str | None) -> list[st
 
 
 @overload
-def scrub_secrets(value: str, extra_secrets: Sequence[str] = ()) -> str: ...
+def scrub_secrets(value: str, extra_secrets: Sequence[str] = ()) -> str:
+    pass
 
 
 @overload
-def scrub_secrets(value: dict[str, Any], extra_secrets: Sequence[str] = ()) -> dict[str, Any]: ...
+def scrub_secrets(value: dict[str, Any], extra_secrets: Sequence[str] = ()) -> dict[str, Any]:
+    pass
 
 
 @overload
-def scrub_secrets(value: list[Any], extra_secrets: Sequence[str] = ()) -> list[Any]: ...
+def scrub_secrets(value: list[Any], extra_secrets: Sequence[str] = ()) -> list[Any]:
+    pass
 
 
 @overload
-def scrub_secrets(value: Any, extra_secrets: Sequence[str] = ()) -> Any: ...
+def scrub_secrets(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
+    pass
 
 
 def scrub_secrets(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
