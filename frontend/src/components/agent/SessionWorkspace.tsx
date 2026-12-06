@@ -24,6 +24,7 @@ import type { FleetMessage } from '@/lib/messages'
 import { initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection } from '@/lib/workspace-browser'
 import { ChatComposer } from './ChatComposer'
 import { ChatPlaceholder } from './ChatPlaceholder'
+import { InlineMessagePreview } from './InlineMessagePreview'
 import { ModelSelector } from './ModelSelector'
 import { WorkspaceAttachments } from './WorkspaceAttachments'
 import { WorkspaceSidePanel } from './WorkspaceSidePanel'
@@ -86,8 +87,8 @@ export function SessionWorkspace({
   const [filesPanel, setFilesPanel] = useState({ canDock: false, drawerOpen: false })
   const { canDock, drawerOpen } = filesPanel
   const dockFiles = canDock && preferFilesDock && !drawerOpen
-  const [selection, selectFile] = useReducer(workspaceSelection, initialWorkspaceSelection)
-  const onFocusRestored = useCallback((path: string) => selectFile({ type: 'focus-restored', path }), [])
+  const [selection, selectWorkspace] = useReducer(workspaceSelection, initialWorkspaceSelection)
+  const onFocusRestored = useCallback((path: string) => selectWorkspace({ type: 'focus-restored', path }), [])
   const shell = useRef<HTMLDivElement>(null)
   const rem = useRef<HTMLSpanElement>(null)
   const dock = useRef<HTMLElement>(null)
@@ -97,6 +98,7 @@ export function SessionWorkspace({
     workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(),
   }))
   const filesTrigger = useRef<HTMLButtonElement>(null)
+  const inlineTrigger = useRef<HTMLButtonElement>(null)
   const restoreFilesFocus = useRef(false)
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const { refresh } = files
@@ -207,7 +209,7 @@ export function SessionWorkspace({
   }, [active, onActivity, session.id])
 
   if (!visible && (canDock || drawerOpen)) setFilesPanel({ canDock: false, drawerOpen: false })
-  if (!visible && selection.path) selectFile({ type: 'close' })
+  if (!visible && (selection.path || selection.inline)) selectWorkspace({ type: 'close' })
 
   const modelResolving = !modelInfo && !modelInfoError
 
@@ -285,14 +287,20 @@ export function SessionWorkspace({
   const filesOpen = dockFiles || drawerOpen
 
   function closeFilesDrawer() {
+    if (selection.inline) selectWorkspace({ type: 'close' })
     setPreferFilesDock(false)
     setFilesPanel((current) => ({ ...current, drawerOpen: false }))
   }
 
   function openFromChat(path: string) {
+    inlineTrigger.current = null
     const tab = tabForFile(path)
     setFolderOverrides((current) => ({ ...current, [tab]: revealFileFolders(current[tab], path) }))
-    selectFile({ type: 'open', path, fromChat: true })
+    selectWorkspace({ type: 'open', path, fromChat: true })
+    showWorkspace()
+  }
+
+  function showWorkspace() {
     if (canDock && !drawerOpen) {
       setPreferFilesDock(true)
     } else {
@@ -301,9 +309,20 @@ export function SessionWorkspace({
   }
 
   function closePreview() {
-    selectFile({ type: 'close', restoreFocus: true })
+    if (selection.inline) {
+      if (drawerOpen) {
+        closeFilesDrawer()
+      } else {
+        selectWorkspace({ type: 'close' })
+        inlineTrigger.current?.focus({ preventScroll: true })
+      }
+      return
+    }
+    selectWorkspace({ type: 'close', restoreFocus: true })
   }
 
+  const inline = selection.inline
+  const inlinePart = inline && messages.find(({ id }) => id === inline.messageId)?.parts[inline.partIndex]
   const previewPath = selection.path
   // A just-published chat artifact already has its digest before the Files panel refreshes.
   const publishedTree = previewPath && latestMessage?.parts.findLast(part => part.type === 'data-file-tree')
@@ -315,8 +334,12 @@ export function SessionWorkspace({
         ref={filesTrigger} variant={filesOpen ? 'secondary' : 'ghost'} size="icon-sm"
         aria-label="Toggle Files panel" aria-expanded={filesOpen} aria-haspopup={canDock && !drawerOpen ? undefined : 'dialog'}
         onClick={() => {
+          if (!selection.inline) inlineTrigger.current = null
           if (drawerOpen) {
             closeFilesDrawer()
+          } else if (dockFiles && selection.inline) {
+            closePreview()
+            setPreferFilesDock(false)
           } else if (canDock) {
             restoreFilesFocus.current = true
             setPreferFilesDock(!dockFiles)
@@ -341,11 +364,18 @@ export function SessionWorkspace({
         const { tab } = selection
         setFolderOverrides((current) => ({ ...current, [tab]: new Map(current[tab]).set(path, open) }))
       }}
-      onTabChange={(tab) => selectFile({ type: 'tab', tab })}
+      onTabChange={(tab) => selectWorkspace({ type: 'tab', tab })}
       onBack={closePreview}
       filesToggle={dockFiles ? filesToggle : undefined}
-      onUpload={upload} onPreview={(path) => selectFile({ type: 'open', path })} onDownload={files.download}
-      filePreview={previewPath && (
+      onUpload={upload} onPreview={(path) => {
+        inlineTrigger.current = null
+        selectWorkspace({ type: 'open', path })
+      }} onDownload={files.download}
+      inlinePreview={inlinePart?.type === 'text'}
+      preview={inline && inlinePart?.type === 'text' ? (
+        <InlineMessagePreview key={`${inline.messageId}:${inline.partIndex}`} text={inlinePart.text}
+          onClose={dockFiles ? closePreview : undefined} />
+      ) : previewPath ? (
         <Deferred fallback={<Skeleton role="status" aria-label="Loading preview" className="m-3 h-32 motion-reduce:animate-none" />}>
           <FilePreview
             key={`${previewPath}:${previewFile?.sha256 ?? previewFile?.revision ?? ''}`} api={api} sessionId={session.id} path={previewPath}
@@ -354,7 +384,7 @@ export function SessionWorkspace({
             onSkillInstalled={onSkillInstalled}
           />
         </Deferred>
-      )}
+      ) : undefined}
     />
   )
 
@@ -407,7 +437,12 @@ export function SessionWorkspace({
                                 {user ? (
                                   <Bubble variant="muted" align="end" className="max-w-[90%] sm:max-w-[80%]">
                                     <BubbleContent>
-                                      <MessageParts parts={message.parts} preview={openFromChat} download={files.download} />
+                                      <MessageParts parts={message.parts} preview={openFromChat} download={files.download}
+                                        openInline={(partIndex, trigger) => {
+                                          inlineTrigger.current = trigger
+                                          selectWorkspace({ type: 'open-inline', inline: { messageId: message.id, partIndex } })
+                                          showWorkspace()
+                                        }} />
                                     </BubbleContent>
                                   </Bubble>
                                 ) : (
@@ -523,10 +558,10 @@ export function SessionWorkspace({
         )}
       </ResizablePanelGroup>
       <DeferredSheet
-        open={drawerOpen} onOpenChange={(open) => { if (!open) closeFilesDrawer() }} title="Workspace files"
+        open={drawerOpen} onOpenChange={(open) => { if (!open) closeFilesDrawer() }} title="Workspace"
         headerClassName="sr-only"
         content={{
-          ref: drawer, side: 'right', finalFocus: filesTrigger,
+          ref: drawer, side: 'right', finalFocus: () => inlineTrigger.current?.isConnected ? inlineTrigger.current : filesTrigger.current,
           initialFocus: () => {
             const name = drawerFocus.current
             drawerFocus.current = undefined

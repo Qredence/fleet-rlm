@@ -68,6 +68,7 @@ from .tracing import span as workspace_span
 WORKSPACE = "/workspace"
 ARTIFACTS = f"{WORKSPACE}/artifacts"
 _MAX_FRAME = 1024 * 1024
+_MAX_REQUEST_FRAME = 4 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
 
 StdoutObserver = Callable[[str], Awaitable[None]]
@@ -102,7 +103,7 @@ class SandboxStartupError(RuntimeError):
 
 
 class SandboxCleanupError(CodeInterpreterError):
-    """The sandbox must be retired because its worker could not be stopped."""
+    """The sandbox must be retired because its turn resources could not be cleaned up."""
 
 
 def sandbox_cleanup_failed(error: BaseException) -> bool:
@@ -432,7 +433,55 @@ async def upload_workspace_file(
     size: int,
     timeout: int,
 ) -> None:
-    destination = f"{WORKSPACE}/{relative_path}"
+    await _upload_verified_file(
+        sandbox, source, f"{WORKSPACE}/{relative_path}", sha256=sha256, size=size, timeout=timeout
+    )
+
+
+@asynccontextmanager
+async def stage_prior_prompt(
+    sandbox: AsyncSandbox, prompt: str, *, run_id: str, timeout: int, source_kind: str = "prompt"
+) -> AsyncGenerator[str]:
+    """Expose a saved prompt to Python for this turn without creating a workspace attachment."""
+    destination = f"/tmp/fleet-history-{uuid4().hex}.txt"
+    data = prompt.encode("utf-8")
+    try:
+        with (
+            TemporaryDirectory(prefix="fleet-history-") as temporary,
+            workspace_span(
+                "daytona.history.stage",
+                attributes={
+                    "daytona.sandbox_id": sandbox.id,
+                    "fleet.prior_run_id": run_id,
+                    "fleet.prompt_size_bytes": len(data),
+                    "fleet.session_source": source_kind,
+                },
+            ),
+        ):
+            source = Path(temporary) / "prompt.txt"
+            source.write_bytes(data)
+            await _upload_verified_file(
+                sandbox,
+                source,
+                destination,
+                sha256=hashlib.sha256(data).hexdigest(),
+                size=len(data),
+                timeout=timeout,
+            )
+        yield destination
+    finally:
+        try:
+            async with asyncio.timeout(min(timeout, 10)):
+                await sandbox.fs.remove(destination)
+        except (NotFoundError, DaytonaFileNotFoundError):
+            pass  # The staged file is already absent, so cleanup is complete.
+        except (DaytonaError, TimeoutError) as error:
+            raise SandboxCleanupError("Could not remove the staged prior message") from error
+
+
+async def _upload_verified_file(
+    sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
+) -> None:
     async with asyncio.timeout(timeout):
         result = await sandbox.process.run(
             argv=["mkdir", "-p", str(PurePosixPath(destination).parent)],
@@ -1027,8 +1076,10 @@ class DaytonaCodeInterpreter:
         self._worker_context = None
 
     async def _send(self, handle: AsyncProcessHandle, frame: dict) -> None:
-        message = json.dumps(frame, allow_nan=False, separators=(",", ":")) + "\n"
-        if len(message) > 2 * _MAX_FRAME:
+        message = (
+            json.dumps(frame, allow_nan=False, ensure_ascii=False, separators=(",", ":")) + "\n"
+        )
+        if len(message.encode("utf-8")) > _MAX_REQUEST_FRAME:
             raise CodeInterpreterError("Interpreter request exceeds the size limit")
         # Serialize stdin writes. A request with unknown delivery must never be replayed.
         async with self._stdin_lock:

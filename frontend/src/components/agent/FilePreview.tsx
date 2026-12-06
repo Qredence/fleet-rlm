@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { errorMessage, type FleetApi, type Skill } from '@/lib/api'
 import { formatFileSize } from '@/lib/file-tree'
+import { isInlineDocument } from '@/lib/workspace-browser'
+import { InlineMessagePages } from './InlineMessagePreview'
 import { PdfPreview } from './PdfPreview'
 
 const textLimit = 128 * 1024
@@ -25,6 +27,7 @@ const textExtensions = new Set([
 
 type Preview =
   | { kind: 'text'; content: string; truncated: boolean; skillDigest?: string }
+  | { kind: 'inline'; content: string }
   | { kind: 'image'; url: string }
   | { kind: 'pdf'; bytes: Uint8Array }
   | { kind: 'unavailable'; message: string }
@@ -85,6 +88,11 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
         return
       }
       const response = await api.getFile(sessionId, path, request.signal)
+      if (isInlineDocument(path)) {
+        const content = await response.text()
+        if (!request.signal.aborted) setPreview({ kind: 'inline', content })
+        return
+      }
       const limit = isText ? textLimit : mediaLimit
       if (mediaType && Number(response.headers.get('content-length')) > limit) {
         await response.body?.cancel()
@@ -177,44 +185,46 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
           Installed @{installed.name}. It is available in Skills for all sessions.
         </p>
       )}
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-background">
-        <div className="min-h-32 min-w-0">
-          {!preview && <Skeleton role="status" aria-label="Loading preview" className="h-32 motion-reduce:animate-none" />}
-          {preview?.kind === 'unavailable' && <p className="p-4 text-muted-foreground">{preview.message}</p>}
-          {preview?.kind === 'error' && <Alert variant="destructive"><AlertDescription>{preview.message}</AlertDescription></Alert>}
-          {preview?.kind === 'text' && (
-            <>
-              {preview.truncated && <p className="border-b px-4 py-2 text-xs text-muted-foreground">Showing the first 128 KiB.</p>}
-              {isMarkdown && preview.content ? (
-                <div aria-label="File contents" tabIndex={0} className="min-w-0 wrap-anywhere p-4">
-                  <div className="markdown min-w-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
-                    <Markdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={['a', 'img']} unwrapDisallowed>
-                      {preview.content}
-                    </Markdown>
+      {preview?.kind === 'inline' ? <InlineMessagePages text={preview.content} /> : (
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain bg-background">
+          <div className="min-h-32 min-w-0">
+            {!preview && <Skeleton role="status" aria-label="Loading preview" className="h-32 motion-reduce:animate-none" />}
+            {preview?.kind === 'unavailable' && <p className="p-4 text-muted-foreground">{preview.message}</p>}
+            {preview?.kind === 'error' && <Alert variant="destructive"><AlertDescription>{preview.message}</AlertDescription></Alert>}
+            {preview?.kind === 'text' && (
+              <>
+                {preview.truncated && <p className="border-b px-4 py-2 text-xs text-muted-foreground">Showing the first 128 KiB.</p>}
+                {isMarkdown && preview.content ? (
+                  <div aria-label="File contents" tabIndex={0} className="min-w-0 wrap-anywhere p-4">
+                    <div className="markdown min-w-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+                      <Markdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={['a', 'img']} unwrapDisallowed>
+                        {preview.content}
+                      </Markdown>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <pre aria-label="File contents" tabIndex={0} className="whitespace-pre-wrap wrap-anywhere p-4 font-mono text-xs leading-relaxed">
-                  {preview.content || 'This file is empty.'}
-                </pre>
-              )}
-            </>
-          )}
-          {preview?.kind === 'image' && (
-            <div className="mx-auto max-w-[min(100%,112dvh)]">
-              <AspectRatio ratio={16 / 9}>
-                <img
-                  src={preview.url}
-                  alt={name}
-                  className="size-full object-contain"
-                  onError={() => setPreview({ kind: 'error', message: 'The browser could not display this image.' })}
-                />
-              </AspectRatio>
-            </div>
-          )}
-          {preview?.kind === 'pdf' && <PdfPreview bytes={preview.bytes} />}
+                ) : (
+                  <pre aria-label="File contents" tabIndex={0} className="whitespace-pre-wrap wrap-anywhere p-4 font-mono text-xs leading-relaxed">
+                    {preview.content || 'This file is empty.'}
+                  </pre>
+                )}
+              </>
+            )}
+            {preview?.kind === 'image' && (
+              <div className="mx-auto max-w-[min(100%,112dvh)]">
+                <AspectRatio ratio={16 / 9}>
+                  <img
+                    src={preview.url}
+                    alt={name}
+                    className="size-full object-contain"
+                    onError={() => setPreview({ kind: 'error', message: 'The browser could not display this image.' })}
+                  />
+                </AspectRatio>
+              </div>
+            )}
+            {preview?.kind === 'pdf' && <PdfPreview bytes={preview.bytes} />}
+          </div>
         </div>
-      </div>
+      )}
     </section>
   )
 }

@@ -21,7 +21,7 @@ const workspaceTabs = [
 
 export function WorkspaceSidePanel({
   session, files, error, canUpload, attachments, wide, tab, selectedPath, reveal, focusPath, onFocusRestored,
-  folderOverrides, filePreview, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview, onFolderChange,
+  folderOverrides, preview, inlinePreview, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview, onFolderChange,
 }: {
   session: Session
   files: WorkspaceFileEntry[] | null
@@ -35,7 +35,8 @@ export function WorkspaceSidePanel({
   focusPath?: string
   onFocusRestored: (path: string) => void
   folderOverrides: ReadonlyMap<string, boolean>
-  filePreview?: ReactNode
+  preview?: ReactNode
+  inlinePreview: boolean
   onTabChange: (tab: WorkspaceTab) => void
   onBack: () => void
   filesToggle?: ReactNode
@@ -50,7 +51,7 @@ export function WorkspaceSidePanel({
   const content = useRef<HTMLDivElement>(null)
   const tabsId = useId()
   const selectedIndex = tab === 'workspace' ? 0 : 1
-  const previewOnly = !wide && Boolean(selectedPath)
+  const previewOnly = !wide && (Boolean(selectedPath) || inlinePreview)
   const showUpload = tab === 'workspace'
   const visibleFiles = files && filesInWorkspaceTab(files, tab)
 
@@ -67,7 +68,7 @@ export function WorkspaceSidePanel({
             content.current?.focus({ preventScroll: true })
             onBack()
           }}>
-            <ArrowLeft data-icon="inline-start" /> Back to files
+            <ArrowLeft data-icon="inline-start" /> {inlinePreview ? 'Back to chat' : 'Back to files'}
           </Button>
         ) : (
           <>
@@ -110,7 +111,7 @@ export function WorkspaceSidePanel({
         selectedIndex={selectedIndex}
         idPrefix={tabsId}
         aria-labelledby={previewOnly ? undefined : `${tabsId}-tab-${selectedIndex}`}
-        aria-label={previewOnly ? 'File preview' : undefined}
+        aria-label={previewOnly ? (inlinePreview ? 'Inline message' : 'File preview') : undefined}
         className={cn(
           'relative grid min-h-0 min-w-0 flex-1 overflow-hidden text-sm',
           wide ? 'grid-cols-[minmax(0,1fr)_clamp(11rem,32%,16rem)]' : 'grid-cols-[minmax(0,1fr)]',
@@ -118,7 +119,7 @@ export function WorkspaceSidePanel({
       >
         {(wide || previewOnly) && (
           <div className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden', wide && 'border-r')}>
-            {filePreview ?? (
+            {preview ?? (
               <Empty className="m-auto p-4">
                 <EmptyHeader>
                   <EmptyMedia variant="icon"><FolderOpen /></EmptyMedia>

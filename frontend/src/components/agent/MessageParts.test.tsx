@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import type { FleetPart, RunActivity } from '@/lib/messages'
 import { runActivityTitle } from '@/lib/run-activity'
 import { EvidenceSections } from './ExecutionEvidence'
+import { InlineMessagePreview } from './InlineMessagePreview'
 import { MessageParts } from './MessageParts'
 
 const parts: FleetPart[] = [
@@ -17,6 +18,26 @@ const parts: FleetPart[] = [
 function render(items: FleetPart[], live = false) {
   return renderToStaticMarkup(<MessageParts parts={items} live={live} preview={() => {}} download={() => {}} />)
 }
+
+it('keeps large inline messages compact in chat and paginates their Workspace preview', () => {
+  const firstPage = '**Inline ledger**'.padEnd(4095, 'x')
+  const text = `${firstPage}😀${'y'.repeat(2_269_000)}End of ledger.`
+  const chat = renderToStaticMarkup(
+    <MessageParts parts={[{ type: 'text', text }]} openInline={() => {}} preview={() => {}} download={() => {}} />,
+  )
+
+  expect(chat).toContain('Open in Workspace')
+  expect(chat).toContain(`${firstPage.slice(0, 240)}…</p>`)
+  expect(chat).not.toContain('Inline message pages')
+  expect(chat.length).toBeLessThan(4_000)
+
+  const preview = renderToStaticMarkup(<InlineMessagePreview text={text} />)
+  expect(preview).toContain('Page 1 of 555')
+  expect(preview).toContain(`${firstPage}</pre>`)
+  expect(preview).not.toContain('End of ledger.')
+  expect(preview).not.toContain('<strong>')
+  expect(preview.length).toBeLessThan(12_000)
+})
 
 it('shows which skills were pinned and whether automatic routing was available', () => {
   const row: RunActivity = {
@@ -98,6 +119,15 @@ it('previews published artifacts from Markdown and preserves ordinary links', ()
   expect(html).toContain('<a href="#details">Section</a>')
   expect(html).toContain('<a href="/api/files">Download</a>')
   expect(html).toContain('<a href="mailto:help@example.org">Contact</a>')
+})
+
+it('opens a saved inline document link from the latest Workspace inventory', () => {
+  const path = 'files/inline-message-original.txt'
+  const html = render([
+    { type: 'data-file-tree', data: { files: [{ path, kind: 'input', size_bytes: 20_000 }] } },
+    { type: 'text', text: `[Original ledger](/workspace/${path})` },
+  ])
+  expect(html).toMatch(/<button[^>]*>Original ledger<\/button>/)
 })
 
 it.each(['text', 'reasoning'] as const)('renders %s without loading Markdown images', (type) => {

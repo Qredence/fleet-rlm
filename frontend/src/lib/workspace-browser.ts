@@ -1,10 +1,13 @@
 import type { WorkspaceFileEntry } from './messages'
 
 export type WorkspaceTab = 'workspace' | 'artifacts'
+export const isInlineDocument = (path?: string) => path?.startsWith('files/inline-message-') === true
+export type InlineMessageSelection = { messageId: string; partIndex: number }
 
 type WorkspaceSelection = {
   tab: WorkspaceTab
   path?: string
+  inline?: InlineMessageSelection
   reveal?: { path: string }
   focus?: string
 }
@@ -12,6 +15,7 @@ type WorkspaceSelection = {
 type WorkspaceAction =
   | { type: 'tab'; tab: WorkspaceTab }
   | { type: 'open'; path: string; fromChat?: boolean }
+  | { type: 'open-inline'; inline: InlineMessageSelection }
   | { type: 'close'; restoreFocus?: boolean }
   | { type: 'focus-restored'; path: string }
 
@@ -58,6 +62,8 @@ export function workspaceSelection(state: WorkspaceSelection, action: WorkspaceA
         path: action.path,
         reveal: action.fromChat ? { path: action.path } : undefined,
       }
+    case 'open-inline':
+      return { tab: 'workspace', inline: action.inline }
     case 'close':
       return { tab: state.tab, focus: action.restoreFocus ? state.path : undefined }
     case 'focus-restored':
