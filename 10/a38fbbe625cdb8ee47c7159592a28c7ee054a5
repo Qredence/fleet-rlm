@@ -1,0 +1,42 @@
+backend/.env.example
+  h_f276322eb5eb9f 14-15
+backend/src/fleet_rlm/db.py
+  h_f276322eb5eb9f 1182-1183
+backend/src/fleet_rlm/http/chat.py
+  h_f276322eb5eb9f 10,112-124,1463
+backend/src/fleet_rlm/interpreter.py
+  h_f276322eb5eb9f 71,1031-1034
+backend/tests/test_phase1_locking.py
+  h_f276322eb5eb9f 663-668
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 964-965
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 797-805
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 17-18
+frontend/src/components/agent/InlineMessagePreview.tsx
+  h_f276322eb5eb9f 1-53
+frontend/src/components/agent/MessageParts.test.tsx
+  h_f276322eb5eb9f 6,22-41
+frontend/src/components/agent/MessageParts.tsx
+  h_f276322eb5eb9f 6,46-48,51,223-230
+frontend/src/components/agent/SessionWorkspace.tsx
+  h_f276322eb5eb9f 27,90-91,101,212,290,296,299-303,312-321,324-325,337,340-342,367,370-378,387,440-445,561,564
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  h_f276322eb5eb9f 24,38-39,54,71,114,122
+frontend/src/lib/workspace-browser.test.ts
+  h_f276322eb5eb9f 38-48
+frontend/src/lib/workspace-browser.ts
+  h_f276322eb5eb9f 4,9,17,64-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "10a38fbbe625cdb8ee47c7159592a28c7ee054a5",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
