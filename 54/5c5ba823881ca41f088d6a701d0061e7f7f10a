@@ -1,0 +1,34 @@
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 269-271,273-274,279-281,283-284,341-342
+backend/src/fleet_rlm/db.py
+  h_f276322eb5eb9f 1435
+backend/src/fleet_rlm/dispatch_solver.py
+  h_f276322eb5eb9f 81-85
+backend/src/fleet_rlm/http/settings.py
+  h_f276322eb5eb9f 224
+backend/src/fleet_rlm/opt_datasets.py
+  h_f276322eb5eb9f 106-107,111-112,116-117,121-122
+backend/src/fleet_rlm/opt_runner.py
+  h_f276322eb5eb9f 91-93,95-97,99-101,103-105,107-109,111-113,115-117,119-121,123-125,127-129,135-137,139-141,143-145,147-149,151-153,155-156
+backend/src/fleet_rlm/optimize.py
+  h_f276322eb5eb9f 103,181-192,197,279-295,3275,3288,4828
+backend/src/fleet_rlm/telemetry.py
+  h_f276322eb5eb9f 25-26,50
+backend/tests/test_optimization_ui_api.py
+  h_f276322eb5eb9f 1080-1081
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 3371-3376
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 3027-3028,3030-3031,3045-3046,3157-3158,4277-4293,4295-4297
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "545c5ba823881ca41f088d6a701d0061e7f7f10a",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
