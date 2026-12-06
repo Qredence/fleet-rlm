@@ -961,6 +961,8 @@ async def test_interpreter_outputs_artifacts_and_cancelled_replies(settings, tmp
 
     try:
         assert await execute("print('ABCDEFGHIJK')") == "ABCDEFGH"
+        # A multi-megabyte UTF-8 variable should fit without JSON's ASCII escape expansion.
+        assert await execute("print(len(task))", {"task": "界" * 800_000}) == "800000\n"
         assert await execute("result = add(x, y)\nprint(result)", {"x": 2, "y": 5}) == "7\n"
         with pytest.raises(CodeExecutionError, match="nonempty answer"):
             await execute("SUBMIT('   ')")

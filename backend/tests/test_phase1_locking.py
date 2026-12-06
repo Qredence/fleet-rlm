@@ -660,6 +660,12 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
         topical_hits = await search_memories(db, session_a.id, topical_prompt)
         assert [m.id for m in topical_hits] == [session_a_mem.id]
 
+        ledger_terms = " ".join(f"ledger{row:05d}" for row in range(50_000))
+        large_prompt_hits = await search_memories(
+            db, session_a.id, f"{topical_prompt} {ledger_terms}"
+        )
+        assert [m.id for m in large_prompt_hits] == [session_a_mem.id]
+
         # Ordinary prompts without lexical matches should not receive arbitrary memories.
         assert await search_memories(db, session_a.id, f"unmatched{uuid4().hex[:8]}") == []
         synthesis_memories = await list_approved_session_memories(db, session_a.id)

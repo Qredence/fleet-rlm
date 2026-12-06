@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from contextvars import Context
 from dataclasses import asdict, dataclass
+from os import getenv
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -106,6 +107,19 @@ _MEMORY_ADMISSION_SECONDS = 1
 
 
 _MEMORY_EXECUTION_SECONDS = 30
+
+
+def _chat_body_limit() -> int | None:
+    raw = getenv("FLEET_CHAT_MAX_BODY_BYTES")
+    if raw is None:
+        return None  # Inherit the app's request limit.
+    try:
+        limit = int(raw)
+    except ValueError:
+        limit = 0
+    if limit <= 0:
+        raise ValueError("FLEET_CHAT_MAX_BODY_BYTES must be a positive integer")
+    return limit
 
 
 class _TurnPermit:
@@ -1446,6 +1460,7 @@ async def _execute_turn(
 @router.post(
     "/sessions/{session_id}/chat",
     response_class=EventSourceResponse,
+    max_body_size=_chat_body_limit(),
     responses={
         409: {"description": "Session already has a running turn"},
         503: {"description": "Turn admission timed out"},

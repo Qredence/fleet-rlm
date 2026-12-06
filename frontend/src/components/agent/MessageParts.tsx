@@ -3,6 +3,7 @@ import { useState, type ComponentProps } from 'react'
 import Markdown, { type Components, type ExtraProps, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle,
 } from '@/components/ui/trace'
@@ -42,9 +43,12 @@ type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' |
 // Saved turns from before `requested` was recorded spend a request on these outcomes.
 const spendingOutcomes = ['results', 'no_results', 'opened', 'truncated']
 
-export function MessageParts({ parts, live = false, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
+const inlineMarkdownLimit = 16_384
+const inlineExcerptLength = 240
+export function MessageParts({ parts, live = false, openInline, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
   parts: FleetPart[]
   live?: boolean
+  openInline?: (index: number, trigger: HTMLButtonElement) => void
   preview: (path: string) => void
   download: (path: string) => void
   refine?: () => Promise<Memory | null>
@@ -216,6 +220,14 @@ export function MessageParts({ parts, live = false, preview, download, refine, r
         )
       }
       case 'text':
+        if (openInline && part.text.length > inlineMarkdownLimit) return (
+          <div className="min-w-0 space-y-2" key={index}>
+            <p className="wrap-anywhere text-sm">{Array.from(part.text.slice(0, inlineExcerptLength * 2)).slice(0, inlineExcerptLength).join('')}…</p>
+            <Button size="sm" variant="outline" onClick={(event) => openInline(index, event.currentTarget)}>
+              Open in Workspace
+            </Button>
+          </div>
+        )
         return (
           <div className="markdown min-w-0" key={index} onClick={followMarkdownFragment}>
             <Markdown {...chatMarkdown} components={answerComponents}>{part.text}</Markdown>

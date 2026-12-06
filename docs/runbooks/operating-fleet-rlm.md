@@ -14,6 +14,8 @@ Preserve the public host and scheme in the reverse proxy. Set Uvicorn’s `--for
 
 Model selection, RLM and history budgets, and the Python cell timeout are editable in **Settings**. Use environment variables for the Daytona image, region and lifecycle, storage, model gateway, MLflow, and worker concurrency. To run Daytona v2 outside `make dev-backend`, unset `DAYTONA_V2_API_URL`.
 
+Chat accepts request bodies up to 1 MiB by default. For large inline prompts, set `FLEET_CHAT_MAX_BODY_BYTES=3145728` in `backend/.env` and restart with `make dev-backend`. This raises the chat request limit to 3 MiB, measured in bytes of JSON. Open large messages from chat to page through their text in Workspace.
+
 ## Use a ChatGPT plan locally
 
 On a single-user installation, set `FLEET_CHATGPT_PLAN_ENABLED=true` and restart the backend on `127.0.0.1:8000`. In the local frontend, use **Settings → Providers → Continue with ChatGPT**, approve access, and return to Settings after the callback. Use the provider administrator token if the installation has bearer authentication.

@@ -1179,6 +1179,8 @@ async def search_memories(
 async def _match_memories(
     connection: AsyncSession, query: str, filters: list[ColumnElement[bool]], limit: int
 ) -> list[Memory]:
+    # Keep PostgreSQL full-text queries within its parser limits for large chat messages.
+    query = query[:8192]
     relaxed_q = cast(
         func.replace(cast(func.plainto_tsquery("english", query), Text), " & ", " | "),
         TSQUERY,

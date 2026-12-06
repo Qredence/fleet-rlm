@@ -68,6 +68,7 @@ from .tracing import span as workspace_span
 WORKSPACE = "/workspace"
 ARTIFACTS = f"{WORKSPACE}/artifacts"
 _MAX_FRAME = 1024 * 1024
+_MAX_REQUEST_FRAME = 4 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
 
 StdoutObserver = Callable[[str], Awaitable[None]]
@@ -1027,8 +1028,10 @@ class DaytonaCodeInterpreter:
         self._worker_context = None
 
     async def _send(self, handle: AsyncProcessHandle, frame: dict) -> None:
-        message = json.dumps(frame, allow_nan=False, separators=(",", ":")) + "\n"
-        if len(message) > 2 * _MAX_FRAME:
+        message = (
+            json.dumps(frame, allow_nan=False, ensure_ascii=False, separators=(",", ":")) + "\n"
+        )
+        if len(message.encode("utf-8")) > _MAX_REQUEST_FRAME:
             raise CodeInterpreterError("Interpreter request exceeds the size limit")
         # Serialize stdin writes. A request with unknown delivery must never be replayed.
         async with self._stdin_lock:

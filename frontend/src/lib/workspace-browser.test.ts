@@ -35,6 +35,17 @@ describe('workspace browser selection', () => {
     expect(workspaceSelection(upload, { type: 'tab', tab: 'artifacts' }).path).toBeUndefined()
   })
 
+  it('opens inline text in Workspace and replaces it on file selection, tab change, or close', () => {
+    const file = workspaceSelection(initialWorkspaceSelection, { type: 'open', path: artifact.path, fromChat: true })
+    const inline = { messageId: 'message', partIndex: 2 }
+    const selected = workspaceSelection(file, { type: 'open-inline', inline })
+
+    expect(selected).toEqual({ tab: 'workspace', inline })
+    expect(workspaceSelection(selected, { type: 'open', path: input.path })).toEqual({ tab: 'workspace', path: input.path })
+    expect(workspaceSelection(selected, { type: 'tab', tab: 'artifacts' }).inline).toBeUndefined()
+    expect(workspaceSelection(selected, { type: 'close' })).toEqual(initialWorkspaceSelection)
+  })
+
   it('returns focus to the previous file and starts each fresh session unselected', () => {
     const opened = workspaceSelection(initialWorkspaceSelection, { type: 'open', path: artifact.path, fromChat: true })
     const closed = workspaceSelection(opened, { type: 'close', restoreFocus: true })

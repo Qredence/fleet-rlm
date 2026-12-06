@@ -794,7 +794,15 @@ async def test_active_root_is_http_409(offline):
 
 
 @pytest.mark.asyncio
-async def test_body_size_limits(offline):
+async def test_body_size_limits(offline, monkeypatch):
+    monkeypatch.delenv("FLEET_CHAT_MAX_BODY_BYTES", raising=False)
+    assert chat_routes._chat_body_limit() is None
+    monkeypatch.setenv("FLEET_CHAT_MAX_BODY_BYTES", str(3 * _MIB))
+    assert chat_routes._chat_body_limit() == 3 * _MIB
+    monkeypatch.setenv("FLEET_CHAT_MAX_BODY_BYTES", "0")
+    with pytest.raises(ValueError, match="positive integer"):
+        chat_routes._chat_body_limit()
+
     prefix = b'{"messages":[],"padding":"'
     suffix = b'"}'
     body = prefix + b"x" * (_MIB - len(prefix) - len(suffix)) + suffix
