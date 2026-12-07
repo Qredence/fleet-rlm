@@ -214,7 +214,7 @@ class MemoryOptStore:
     async def create_job(self, _sessionmaker, **kwargs) -> db.OptimizationJob:
         for existing in self.jobs.values():
             if existing.target == kwargs["target"] and existing.status in {"queued", "running"}:
-                raise db.OptimizationConflictError(
+                raise db.OptimizationJobBusyError(
                     f"Target '{kwargs['target']}' already has an active optimization job"
                 )
         now = datetime.now(UTC)
@@ -313,6 +313,12 @@ class MemoryOptStore:
     # --- Promotions & Overview ---
 
     async def promote(self, _sessionmaker, **kwargs) -> db.OptimizationPromotion:
+        if kwargs["target"] == "rlm":
+            incumbent = kwargs["rlm_incumbent"]
+            active = next((p for p in self.promotions if p.target == "rlm" and p.active), None)
+            db._check_rlm_promotion_identity(active, incumbent)
+            if active is None and incumbent != kwargs["rlm_fallback"]:
+                raise db.StaleRlmIncumbentError("The serving RLM changed")
         for p in self.promotions:
             if p.target == kwargs["target"] and p.active:
                 p.active = False
@@ -1584,11 +1590,15 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
         out_path = Path(cmd_list[cmd_list.index("--output") + 1])
         prog_path = Path(cmd_list[cmd_list.index("--progress-file") + 1])
         rep_path = Path(cmd_list[cmd_list.index("--report-file") + 1])
+        incumbent_path = Path(cmd_list[cmd_list.index("--incumbent-file") + 1])
 
         captured["db_file"] = db_file
         captured["cred_file"] = cred_file
         captured["db_file_mode"] = db_file.stat().st_mode & 0o777
         captured["cred_file_mode"] = cred_file.stat().st_mode & 0o777
+        captured["incumbent_file_mode"] = incumbent_path.stat().st_mode & 0o777
+        incumbent = json.loads(incumbent_path.read_text(encoding="utf-8"))
+        captured["incumbent_identity"] = incumbent["identity"]
         captured["db_file_text"] = db_file.read_text(encoding="utf-8")
         captured["cred_file_json"] = json.loads(cred_file.read_text(encoding="utf-8"))
         captured["env"] = dict(kwargs["env"])
@@ -1620,6 +1630,9 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
                     "report": {
                         "eligible": True,
                         "saved": True,
+                        "rlm_incumbent": incumbent["identity"],
+                        "candidate_sha256": hashlib.sha256(out_path.read_bytes()).hexdigest(),
+                        "holdout_evidence": {"complete": True},
                         "debug_note": "leaked sk-proj-reflectkey9876543210 and primarysecret",
                     },
                 }
@@ -1696,6 +1709,9 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     # Verify 0600 private files & deletion in finally:
     assert captured["db_file_mode"] == 0o600
     assert captured["cred_file_mode"] == 0o600
+    assert captured["incumbent_file_mode"] == 0o600
+    assert captured["incumbent_identity"] == cfg["rlm_incumbent"]
+    assert cfg["rlm_incumbent"]["source"] == "default"
     assert "opt-branch-host" in str(captured["db_file_text"])
     creds = captured["cred_file_json"]
     assert isinstance(creds, dict)
@@ -2038,6 +2054,100 @@ async def test_optimization_ownership_checks_around_artifact_publication(
         assert job.error == "Optimization job timed out or worker restarted"
         assert job.artifact_object_key is None
         assert not storage.objects
+
+
+@pytest.mark.asyncio
+async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
+    opt_app, monkeypatch, tmp_path
+) -> None:
+    store = opt_app.store
+    runtime = api.app.state.runtime
+    admitted = {}
+
+    async def record_admission(_runtime, job_id, *, incumbent, **_kwargs):
+        admitted[job_id] = incumbent
+
+    monkeypatch.setattr(opt_runner, "supervise_optimization_job", record_admission)
+
+    async def complete(instruction: str, *, eligible: bool = True):
+        response = await opt_app.client.post(
+            "/api/optimizations/jobs",
+            headers=_AUTH,
+            json={"target": "rlm", "branch_mode": "configured_branch", "force": not eligible},
+        )
+        assert response.status_code == 201, response.text
+        job_id = UUID(response.json()["id"])
+        await runtime.optimization_tasks[job_id]
+        incumbent = admitted[job_id]
+        program = agent.build_program(
+            runtime.settings, [], sub_lm=runtime.sub_lm, optimized_state=incumbent.state
+        )
+        signature = program.generate_action.signature
+        program.generate_action.signature = signature.append_instructions(instruction)
+        path = tmp_path / f"{job_id}.json"
+        program.save(path)
+        key = opt_app.storage.optimization_artifact_key(job_id, "rlm")
+        digest, size = await opt_app.storage.put_object(key, path)
+        await store.finish_job(
+            runtime.sessionmaker,
+            job_id,
+            status="completed",
+            stage="completed",
+            saved=True,
+            artifact_object_key=key,
+            artifact_sha256=digest,
+            artifact_size_bytes=size,
+            report_json={
+                "rlm_incumbent": incumbent.identity.model_dump(mode="json"),
+                "eligible": eligible,
+                "holdout_evidence": {"complete": True},
+                "candidate_sha256": digest,
+            },
+        )
+        return store.jobs[job_id]
+
+    async def promote(job, *, confirm=False):
+        return await opt_app.client.post(
+            f"/api/optimizations/jobs/{job.id}/promote",
+            headers=_AUTH,
+            json={"confirm_non_qualifying": confirm},
+        )
+
+    first = await complete("First incumbent improvement")
+    competing = await complete("Earlier experiment", eligible=False)
+    assert first.config_json["rlm_incumbent"]["source"] == "default"
+    assert first.config_json["rlm_incumbent"] == competing.config_json["rlm_incumbent"]
+
+    incumbent = first.config_json.pop("rlm_incumbent")
+    legacy = await promote(first, confirm=True)
+    assert legacy.status_code == 409 and "lacks an incumbent snapshot" in legacy.text
+    first.config_json["rlm_incumbent"] = incumbent
+
+    first.report_json["holdout_evidence"]["complete"] = False
+    incomplete = await promote(first, confirm=True)
+    assert incomplete.status_code == 409 and "lacks complete evidence" in incomplete.text
+    first.report_json["holdout_evidence"]["complete"] = True
+    first.report_json["candidate_sha256"] = "0" * 64
+    assert (await promote(first, confirm=True)).status_code == 409
+    first.report_json["candidate_sha256"] = first.artifact_sha256
+
+    unconfirmed = await promote(competing)
+    assert unconfirmed.status_code == 409 and "confirm_non_qualifying" in unconfirmed.text
+    promoted = await promote(first)
+    assert promoted.status_code == 200 and promoted.json()["activation_mode"] == "qualified"
+    stale = await promote(competing, confirm=True)
+    assert stale.status_code == 409 and "serving RLM changed" in stale.text
+
+    next_job = await complete("Fresh experiment", eligible=False)
+    assert next_job.config_json["rlm_incumbent"]["promotion_id"] == promoted.json()["id"]
+    snapshot = admitted[next_job.id]
+    assert (
+        "First incumbent improvement"
+        in snapshot.state["generate_action"]["signature"]["instructions"]
+    )
+    experimental = await promote(next_job, confirm=True)
+    assert experimental.status_code == 200, experimental.text
+    assert experimental.json()["activation_mode"] == "experimental"
 
 
 @pytest.mark.asyncio

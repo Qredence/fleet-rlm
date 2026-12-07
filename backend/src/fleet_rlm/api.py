@@ -1,13 +1,11 @@
 """FastAPI application assembly, startup, and health probes."""
 
 import asyncio
-import json
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
 from pathlib import Path
 from tempfile import gettempdir
-from typing import Any
 
 import dspy
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -38,20 +36,6 @@ from .telemetry import tracking_client
 _LOG = logging.getLogger(__name__)
 
 
-def _load_optimized_program_state(settings: Settings, sub_lm: dspy.BaseLM) -> dict[str, Any] | None:
-    path = settings.optimized_program_path
-    if path is None:
-        return None
-    if path.suffix != ".json":
-        raise ValueError(f"Optimized program path must end with .json, received: {path}")
-    state = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(state, dict):
-        raise ValueError(f"Optimized program state in {path} must be a JSON object")
-    # Validate artifact state once at startup before serving requests.
-    agent.build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
-    return state
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = Settings()
@@ -70,7 +54,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         lm = agent._model(settings, settings.llm_model)
         sub_lm = agent._model(settings, settings.sub_llm_model)
         decision_lm = dspy.LM(settings.decision_model)
-        optimized_program_state = _load_optimized_program_state(settings, sub_lm)
+        optimized_program_state = (
+            agent.read_rlm_state(path, settings, sub_lm)
+            if (path := settings.optimized_program_path) is not None
+            else None
+        )
         turn_semaphore = asyncio.Semaphore(settings.max_concurrent_turns_per_worker)
         cache_dir = opt_runner.ensure_private_cache_dir(
             settings.artifact_cache_dir or (Path(gettempdir()) / "fleet-rlm-artifacts")

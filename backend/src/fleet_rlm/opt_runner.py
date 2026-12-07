@@ -27,6 +27,7 @@ from sqlalchemy import or_, select, tuple_
 from . import agent, interpreter, llm_registry, opt_datasets
 from . import db as store
 from .config import Settings
+from .rlm_incumbent import RlmIncumbent, snapshot
 from .skill_names import SkillLabelNames
 from .skills import SkillRegistry, _bundled_skills_dir, read_skill_calibration
 from .storage import ObjectStorage, StorageIntegrityError
@@ -655,16 +656,62 @@ async def delete_dataset_from_backend(
 # ---------------------------------------------------------------------------
 
 
-def _load_and_validate_rlm_state(
-    settings: Settings,
-    sub_lm: dspy.BaseLM,
-    path: Path,
+async def _promoted_rlm_state(
+    runtime: OptimizationRuntimeLike, settings: Settings, promotion: store.OptimizationPromotion
 ) -> dict[str, Any]:
-    loaded = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(loaded, dict):
-        raise ValueError("Promoted RLM artifact must be a JSON object")
-    agent.build_program(settings, [], sub_lm=sub_lm, optimized_state=loaded)
-    return loaded
+    if promotion.program_kind == "flex":
+        raise ValueError("A Flex promotion cannot supply RLM state")
+    digest = promotion.artifact_sha256
+    cached = runtime.rlm_state_cache.get(digest)
+    if cached is not None:
+        return cached
+    path = await materialize_artifact(
+        runtime,
+        object_key=promotion.artifact_object_key,
+        sha256=digest,
+        size_bytes=promotion.artifact_size_bytes,
+    )
+    state = await asyncio.to_thread(agent.read_rlm_state, path, settings, runtime.sub_lm)
+    if len(runtime.rlm_state_cache) >= 8:
+        runtime.rlm_state_cache.pop(next(iter(runtime.rlm_state_cache)))
+    runtime.rlm_state_cache[digest] = state
+    return state
+
+
+async def fallback_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbent:
+    state = runtime.optimized_program_state
+    canonical = await asyncio.to_thread(
+        agent.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
+    )
+    return snapshot(canonical, source="configured" if state is not None else "default")
+
+
+async def _resolve_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbent:
+    promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
+    if (promotion := promotions.get("rlm")) is None:
+        return await fallback_rlm_incumbent(runtime)
+    state = await _promoted_rlm_state(runtime, runtime.settings, promotion)
+    canonical = await asyncio.to_thread(
+        agent.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
+    )
+    return snapshot(
+        canonical,
+        source="promotion",
+        promotion_id=promotion.id,
+        artifact_sha256=promotion.artifact_sha256,
+    )
+
+
+async def _admission_incumbent(
+    runtime: OptimizationRuntimeLike, spec: JobRunSpec
+) -> RlmIncumbent | None:
+    if spec.target != "rlm" or spec.program_kind != "rlm":
+        return None
+    try:
+        return await _resolve_rlm_incumbent(runtime)
+    except Exception as error:
+        _LOG.warning("Could not verify the serving RLM for admission (%s)", type(error).__name__)
+        raise JobAdmissionError("The serving RLM could not be verified") from error
 
 
 def _validate_artifact_sync(
@@ -677,14 +724,12 @@ def _validate_artifact_sync(
     if target == "skills":
         read_skill_calibration(path).validate_decision_model(decision_model)
         return
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError("Artifact file must contain a JSON object")
     if target == "rlm":
-        agent.build_program(settings, [], sub_lm=sub_lm, optimized_state=raw)
+        agent.read_rlm_state(path, settings, sub_lm)
     else:
-        predictor = dspy.Predict(agent.MemoryGate)
-        predictor.load(path)
+        if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+            raise ValueError("Artifact file must contain a JSON object")
+        dspy.Predict(agent.MemoryGate).load(path)
 
 
 async def validate_artifact_before_promote(
@@ -822,22 +867,7 @@ async def resolve_active_artifacts(
             )
         else:
             try:
-                cached_state = runtime.rlm_state_cache.get(rlm_promo.artifact_sha256)
-                if cached_state is None:
-                    path = await materialize_artifact(
-                        runtime,
-                        object_key=rlm_promo.artifact_object_key,
-                        sha256=rlm_promo.artifact_sha256,
-                        size_bytes=rlm_promo.artifact_size_bytes,
-                    )
-                    loaded = await asyncio.to_thread(
-                        _load_and_validate_rlm_state, updated, runtime.sub_lm, path
-                    )
-                    if len(runtime.rlm_state_cache) >= 8:
-                        runtime.rlm_state_cache.pop(next(iter(runtime.rlm_state_cache)))
-                    runtime.rlm_state_cache[rlm_promo.artifact_sha256] = loaded
-                    cached_state = loaded
-                rlm_state = cached_state
+                rlm_state = await _promoted_rlm_state(runtime, updated, rlm_promo)
             except Exception as error:
                 _LOG.warning(
                     "Could not materialize promoted RLM artifact %s (%s); "
@@ -1289,9 +1319,12 @@ async def admit_optimization_job(
             )
         except llm_registry.EndpointValidationError as error:
             raise JobAdmissionError(str(error)) from error
-    snapshot = _job_config_snapshot(spec, effective, mode)
+    config_snapshot = _job_config_snapshot(spec, effective, mode)
+    incumbent = await _admission_incumbent(runtime, spec)
+    if incumbent is not None:
+        config_snapshot["rlm_incumbent"] = incumbent.identity.model_dump(mode="json")
     if spec.memory_id is not None:
-        snapshot["evaluation_fingerprint"] = spec.evaluation["fingerprint"]
+        config_snapshot["evaluation_fingerprint"] = spec.evaluation["fingerprint"]
 
     async def create_row() -> store.OptimizationJob:
         return await store.create_optimization_job(
@@ -1304,14 +1337,15 @@ async def admit_optimization_job(
             decision_provider_id=spec.decision_provider_id,
             memory_id=spec.memory_id,
             expected_memory_content=spec.evaluation.get("content"),
-            config_json=snapshot,
+            config_json=config_snapshot,
             mlflow_experiment=optimization_experiment(runtime.settings),
+            rlm_incumbent=incumbent.identity if incumbent is not None else None,
         )
 
     try:
         try:
             job = await create_row()
-        except store.OptimizationConflictError:
+        except store.OptimizationJobBusyError:
             reaped = await store.reap_stale_optimization_jobs(
                 runtime.sessionmaker, runtime.settings.optimization_heartbeat_stale_seconds
             )
@@ -1334,6 +1368,7 @@ async def admit_optimization_job(
             builtin_dataset_path=dataset.path,
             custom_dataset=dataset.record,
             db_url=url,
+            incumbent=incumbent,
         )
     )
     return job
@@ -1661,6 +1696,7 @@ async def _worker_command(
     branch_mode: OptimizationBranchMode | None,
     work_dir: Path,
     dataset_arg: Path | None,
+    incumbent: RlmIncumbent | None = None,
 ) -> list[str]:
     db_url_file = work_dir / "database.url"
     report_path = work_dir / "report.json"
@@ -1713,9 +1749,54 @@ async def _worker_command(
     if spec.role_credentials:
         await _write_worker_credentials(credentials_file, spec)
         cmd.extend(["--credentials-file", str(credentials_file)])
+    if incumbent is not None:
+        incumbent_path = work_dir / "incumbent.json"
+        await asyncio.to_thread(
+            _write_private_secret_file, incumbent_path, incumbent.model_dump_json()
+        )
+        cmd.extend(["--incumbent-file", str(incumbent_path)])
     cmd.extend(_optimizer_arguments(spec, dataset_arg, branch_mode))
 
     return cmd
+
+
+async def _publish_worker_artifact(
+    runtime: OptimizationRuntimeLike,
+    job_id: UUID,
+    target: store.OptimizationJobTarget,
+    path: Path,
+    report: Mapping[str, Any],
+    report_fields: Mapping[str, Any],
+    incumbent: RlmIncumbent | None,
+) -> tuple[str | None, str | None, int | None] | None:
+    """Verify the worker output and publish it while the job still owns its slot."""
+    has_artifact = path.is_file()
+    candidate_digest = report_fields.get("candidate_sha256")
+    if incumbent is not None:
+        if report_fields.get("rlm_incumbent") != incumbent.identity.model_dump(mode="json"):
+            raise RuntimeError("Reported RLM incumbent does not match admission")
+        if report.get("saved") is not has_artifact:
+            raise RuntimeError("Reported RLM artifact does not match the worker output")
+        evidence = report_fields.get("holdout_evidence")
+        if has_artifact and (
+            not isinstance(evidence, dict) or evidence.get("complete") is not True
+        ):
+            raise RuntimeError("RLM artifact is missing complete holdout evidence")
+        if has_artifact and (
+            not isinstance(candidate_digest, str)
+            or not await asyncio.to_thread(_verify_cached_file, path, candidate_digest)
+        ):
+            raise RuntimeError("RLM artifact digest does not match qualification")
+    if not has_artifact:
+        return None, None, None
+    if not await store.touch_optimization_job_heartbeat(runtime.sessionmaker, job_id):
+        return None
+    key = runtime.storage.optimization_artifact_key(job_id, target)
+    digest, size = await runtime.storage.put_object(key, path)
+    if incumbent is not None and candidate_digest != digest:
+        await runtime.storage.delete_object(key)
+        raise RuntimeError("Published RLM artifact digest does not match qualification")
+    return key, digest, size
 
 
 async def supervise_optimization_job(
@@ -1728,6 +1809,7 @@ async def supervise_optimization_job(
     builtin_dataset_path: Path | None,
     custom_dataset: store.OptimizationDataset | None,
     db_url: str | None,
+    incumbent: RlmIncumbent | None = None,
 ) -> None:
     """Supervise an isolated optimization subprocess with hardened env, files, and cleanup."""
     cancel_event = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
@@ -1834,7 +1916,7 @@ async def supervise_optimization_job(
                 await asyncio.to_thread(_write_private_secret_file, db_url_file, db_url)
 
             credentials_file = work_dir / "credentials.json"
-            cmd = await _worker_command(spec, branch_mode, work_dir, dataset_arg)
+            cmd = await _worker_command(spec, branch_mode, work_dir, dataset_arg, incumbent)
 
             env = build_subprocess_env(
                 effective,
@@ -1961,17 +2043,6 @@ async def supervise_optimization_job(
                 )
                 return
 
-            artifact_key: str | None = None
-            artifact_sha256: str | None = None
-            artifact_size: int | None = None
-            if artifact_path.is_file():
-                if not await store.touch_optimization_job_heartbeat(runtime.sessionmaker, job_id):
-                    return
-                artifact_key = runtime.storage.optimization_artifact_key(job_id, spec.target)
-                artifact_sha256, artifact_size = await runtime.storage.put_object(
-                    artifact_key, artifact_path
-                )
-
             if spec.target == "skill_revision" and report_payload is None:
                 raise RuntimeError("Skill revision worker did not produce an evaluation report")
             report = report_payload or {}
@@ -1979,6 +2050,13 @@ async def supervise_optimization_job(
             if not isinstance(report_inner, dict):
                 report_inner = report_payload
             report_fields = report_inner or {}
+            published = await _publish_worker_artifact(
+                runtime, job_id, spec.target, artifact_path, report, report_fields, incumbent
+            )
+            if published is None:
+                return
+            artifact_key, artifact_sha256, artifact_size = published
+
             mlflow_run_id = str(
                 report.get("mlflow_run_id") or report_fields.get("mlflow_run_id") or ""
             )

@@ -12,13 +12,14 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from fastapi import File as Upload
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from .. import chatgpt_plan, llm_registry, opt_datasets, opt_runner
 from .. import db as store
 from ..config import Settings
 from ..interpreter import DatasetVolumeError
+from ..rlm_incumbent import IncumbentIdentity
 from ..storage import StorageError
 from .dependencies import (
     Runtime,
@@ -55,6 +56,7 @@ class OptimizationPromotionView(BaseModel):
     program_kind: str | None = None
     optimized_score: float | None = None
     baseline_score: float | None = None
+    activation_mode: Literal["qualified", "experimental"] | None = None
     active: bool
     promoted_at: datetime
     rolled_back_at: datetime | None = None
@@ -211,11 +213,17 @@ def _promotion_view(
     provider_name: str | None = None,
 ) -> OptimizationPromotionView:
     base = OptimizationPromotionView.model_validate(promo)
+    activation_mode = None
+    if job is not None and job.target == "rlm" and job.config_json.get("rlm_incumbent"):
+        activation_mode = (
+            "qualified" if (job.report_json or {}).get("eligible") is True else "experimental"
+        )
     return base.model_copy(
         update={
             "decision_provider_name": provider_name,
             "baseline_score": job.baseline_score if job is not None else None,
             "optimized_score": job.optimized_score if job is not None else None,
+            "activation_mode": activation_mode,
         }
     )
 
@@ -881,6 +889,29 @@ def _report_only_reason(job: store.OptimizationJob) -> str | None:
     return None
 
 
+def _verified_promotion_incumbent(job: store.OptimizationJob) -> IncumbentIdentity:
+    report = job.report_json or {}
+    try:
+        identity = IncumbentIdentity.model_validate(job.config_json.get("rlm_incumbent"))
+    except ValidationError as error:
+        raise HTTPException(
+            409, "Candidate lacks an incumbent snapshot. Start a new optimization job."
+        ) from error
+    evidence = report.get("holdout_evidence")
+    if (
+        report.get("rlm_incumbent") != identity.model_dump(mode="json")
+        or report.get("candidate_sha256") != job.artifact_sha256
+        or job.saved is not True
+        or not isinstance(evidence, dict)
+        or evidence.get("complete") is not True
+    ):
+        raise HTTPException(
+            409,
+            "Candidate lacks complete evidence for this artifact. Start a new optimization job.",
+        )
+    return identity
+
+
 @router.post("/optimizations/jobs/{job_id}/promote")
 async def promote_optimization_job(
     job_id: UUID,
@@ -899,6 +930,7 @@ async def promote_optimization_job(
             409, "This run did not produce a saved artifact (gate discarded candidate)"
         )
 
+    rlm_incumbent = _verified_promotion_incumbent(job) if job.target == "rlm" else None
     report_eligible = (
         job.report_json.get("eligible") is True if isinstance(job.report_json, dict) else False
     )
@@ -929,6 +961,11 @@ async def promote_optimization_job(
     decision_provider_id = job.decision_provider_id if pin_reanchor else None
     resolved_decision_model = job.resolved_decision_model if pin_reanchor else None
     promo_program_kind = job.program_kind if target == "rlm" else None
+    rlm_fallback = (
+        (await opt_runner.fallback_rlm_incumbent(runtime)).identity
+        if rlm_incumbent is not None and rlm_incumbent.promotion_id is None
+        else None
+    )
 
     try:
         promotion = await store.promote_optimization_artifact(
@@ -941,6 +978,8 @@ async def promote_optimization_job(
             resolved_decision_model=resolved_decision_model,
             decision_provider_id=decision_provider_id,
             program_kind=promo_program_kind,
+            rlm_incumbent=rlm_incumbent,
+            rlm_fallback=rlm_fallback,
         )
     except store.OptimizationConflictError as error:
         raise HTTPException(409, str(error)) from error

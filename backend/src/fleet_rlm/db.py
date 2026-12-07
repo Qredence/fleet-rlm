@@ -48,6 +48,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
 from fleet_rlm.config import Settings
+from fleet_rlm.rlm_incumbent import IncumbentIdentity
 
 _ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
@@ -57,6 +58,7 @@ _OPT_JOB_LOCK_INDEX = "uq_optimization_jobs_one_active_per_target"
 _ACTIVE_OPT_JOB = text("status IN ('queued', 'running')")
 _OPT_PROMOTION_LOCK_INDEX = "uq_optimization_promotions_one_active_per_target"
 _ACTIVE_OPT_PROMOTION = text("active = true")
+_RLM_PROMOTION_LOCK = (0x464C4545, 1)
 _LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 _OPT_DATASET_NAME_CONSTRAINT = "uq_optimization_datasets_name"
 _UPLOAD_LEASE = timedelta(minutes=5)
@@ -428,6 +430,14 @@ class UploadConflictError(TurnConflictError):
 
 
 class OptimizationConflictError(RuntimeError):
+    pass
+
+
+class OptimizationJobBusyError(OptimizationConflictError):
+    pass
+
+
+class StaleRlmIncumbentError(OptimizationConflictError):
     pass
 
 
@@ -1772,6 +1782,38 @@ async def _lock_pending_evaluation_memory(
         raise MemoryEvaluationConflictError("Memory changed while evaluation was starting")
 
 
+async def _lock_active_rlm_promotion(connection: AsyncSession) -> OptimizationPromotion | None:
+    # Serialize transitions even when there is no active row to lock.
+    await connection.execute(select(func.pg_advisory_xact_lock(*_RLM_PROMOTION_LOCK)))
+    return await connection.scalar(
+        select(OptimizationPromotion)
+        .where(OptimizationPromotion.target == "rlm", OptimizationPromotion.active.is_(True))
+        .with_for_update()
+    )
+
+
+def _check_rlm_promotion_identity(
+    active: OptimizationPromotion | None, expected: IncumbentIdentity
+) -> None:
+    if (active.id if active else None) != expected.promotion_id or (
+        active.artifact_sha256 if active else None
+    ) != expected.artifact_sha256:
+        raise StaleRlmIncumbentError("The serving RLM changed. Start a new optimization job.")
+
+
+async def _check_rlm_admission(
+    connection: AsyncSession,
+    target: OptimizationJobTarget,
+    program_kind: str | None,
+    incumbent: IncumbentIdentity | None,
+) -> None:
+    if target != "rlm" or program_kind == "flex":
+        return
+    if incumbent is None:
+        raise ValueError("RLM job admission requires an incumbent snapshot")
+    _check_rlm_promotion_identity(await _lock_active_rlm_promotion(connection), incumbent)
+
+
 async def create_optimization_job(
     db: SessionFactory,
     *,
@@ -1785,9 +1827,11 @@ async def create_optimization_job(
     decision_provider_id: UUID | None = None,
     memory_id: UUID | None = None,
     expected_memory_content: str | None = None,
+    rlm_incumbent: IncumbentIdentity | None = None,
 ) -> OptimizationJob:
     try:
         async with db.begin() as connection:
+            await _check_rlm_admission(connection, target, program_kind, rlm_incumbent)
             if dataset_id is not None:
                 dataset = await connection.get(
                     OptimizationDataset,
@@ -1828,7 +1872,7 @@ async def create_optimization_job(
         return job
     except IntegrityError as exc:
         if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == _OPT_JOB_LOCK_INDEX:
-            raise OptimizationConflictError(
+            raise OptimizationJobBusyError(
                 f"Target '{target}' already has an active optimization job"
             ) from exc
         raise
@@ -2042,6 +2086,8 @@ async def promote_optimization_artifact(
     resolved_decision_model: str | None,
     decision_provider_id: UUID | None = None,
     program_kind: str | None = None,
+    rlm_incumbent: IncumbentIdentity | None = None,
+    rlm_fallback: IncumbentIdentity | None = None,
 ) -> OptimizationPromotion:
     try:
         async with db.begin() as connection:
@@ -2053,16 +2099,29 @@ async def promote_optimization_artifact(
                 )
                 if provider is None:
                     raise LookupError(f"LLM provider {decision_provider_id} does not exist")
-            active_rows = (
-                await connection.scalars(
-                    select(OptimizationPromotion)
-                    .where(
-                        OptimizationPromotion.target == target,
-                        OptimizationPromotion.active.is_(True),
+            if target == "rlm":
+                if rlm_incumbent is None:
+                    raise StaleRlmIncumbentError(
+                        "This candidate lacks an incumbent snapshot. Start a new optimization job."
                     )
-                    .with_for_update()
-                )
-            ).all()
+                active = await _lock_active_rlm_promotion(connection)
+                _check_rlm_promotion_identity(active, rlm_incumbent)
+                if active is None and rlm_incumbent != rlm_fallback:
+                    raise StaleRlmIncumbentError(
+                        "The serving RLM changed. Start a new optimization job."
+                    )
+                active_rows = [active] if active is not None else []
+            else:
+                active_rows = (
+                    await connection.scalars(
+                        select(OptimizationPromotion)
+                        .where(
+                            OptimizationPromotion.target == target,
+                            OptimizationPromotion.active.is_(True),
+                        )
+                        .with_for_update()
+                    )
+                ).all()
             for current in active_rows:
                 current.active = False
                 current.rolled_back_at = func.now()
@@ -2102,13 +2161,17 @@ async def rollback_optimization_target(
 ) -> OptimizationPromotion | None:
     try:
         async with db.begin() as connection:
-            current = await connection.scalar(
-                select(OptimizationPromotion)
-                .where(
-                    OptimizationPromotion.target == target,
-                    OptimizationPromotion.active.is_(True),
+            current = (
+                await _lock_active_rlm_promotion(connection)
+                if target == "rlm"
+                else await connection.scalar(
+                    select(OptimizationPromotion)
+                    .where(
+                        OptimizationPromotion.target == target,
+                        OptimizationPromotion.active.is_(True),
+                    )
+                    .with_for_update()
                 )
-                .with_for_update()
             )
             if current is None:
                 return None
