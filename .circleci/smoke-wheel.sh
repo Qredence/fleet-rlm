@@ -14,11 +14,13 @@ import os
 from importlib.metadata import version
 from io import BytesIO
 
+import dspy
 from PIL import Image
 
 from fleet_rlm import optimize
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
+from fleet_rlm.eval_metrics import rlm_metric
 from fleet_rlm.opt_runner import resolve_eval_datasets_dir
 from fleet_rlm.optimize import load_memory_dataset, load_rlm_dataset, load_skills_dataset
 from fleet_rlm.skills import SkillRegistry
@@ -46,6 +48,10 @@ with BytesIO() as buffer:
     image = Image.new("RGB", (100, 100))
     image.putpixel((0, 0), (255, 255, 255))
     image.save(buffer, format="PNG")
-    assert optimize._verify_png_nonblank(buffer.getvalue())[0]
+    example = dspy.Example(
+        verifier={"type": "artifact", "artifacts": {"chart.png": {"png_nonblank": True}}},
+    )
+    prediction = dspy.Prediction(artifacts={"chart.png": buffer.getvalue()})
+    assert rlm_metric(example, prediction).score == 1.0
 assert "/healthz" in app.openapi()["paths"]
 PY
