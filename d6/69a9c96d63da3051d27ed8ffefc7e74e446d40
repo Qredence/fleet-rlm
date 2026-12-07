@@ -1,0 +1,14 @@
+.circleci/smoke-wheel.sh
+  h_f276322eb5eb9f 17,23,51-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d669a9c96d63da3051d27ed8ffefc7e74e446d40",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
