@@ -1,0 +1,39 @@
+docs/evaluation-baseline.md
+  s_c1f3aca2ad1824::t_f695b0aabfa4fd 3-4
+backend/src/fleet_rlm/agent.py
+  s_637822cff1b74e::t_5c9a1b596328ed 16,27,257-269,273-296
+backend/src/fleet_rlm/api.py
+  s_637822cff1b74e::t_cc6b4f615f817f 57-61
+backend/src/fleet_rlm/http/optimizations.py
+  s_637822cff1b74e::t_9075da3716c83a 15,22,59,216-220,226,892-914,933,964-968,981-982
+backend/src/fleet_rlm/opt_datasets.py
+  s_637822cff1b74e::t_98fa6d127a0727 624-628
+backend/tests/test_optimization_db_schema.py
+  s_637822cff1b74e::t_e1219da7a7435c 5,7,14,21,27,375,381-398,400-405,407-490
+docs/architecture.md
+  s_637822cff1b74e::t_dbf4df0b222c96 35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b8561b4b12932fac0d24f9bcc01d63b01d6c81a0",
+  "prompts": {},
+  "sessions": {
+    "s_637822cff1b74e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24e7a-50ce-7cb2-8d75-ca438b1627fe",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c1f3aca2ad1824": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "4f1bd4f5-2b7e-4354-94e3-547035360ef9",
+        "model": "custom:openai-byok/gpt-6.2-sol"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
