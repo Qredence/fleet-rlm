@@ -863,8 +863,7 @@ def has_verified_ground_truth(verifier: Mapping[str, Any] | None, answer: str = 
             except (ValueError, RecursionError):
                 return False
             return True
-        case _:
-            return False
+    return False
 
 
 def decision_value(value: Any) -> Any:

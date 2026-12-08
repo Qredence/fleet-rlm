@@ -51,11 +51,12 @@ def main():
         return record
 
     def wait_probe(target):
-        for attempt in range(3):
+        for _ in range(2):
             result = probe(target)
-            if result["status"] != "rate_limit" or attempt == 2:
+            if result["status"] != "rate_limit":
                 return result
             time.sleep(45)
+        return probe(target)
 
     with client:
         low = wait_probe(500000)
