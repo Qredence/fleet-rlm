@@ -31,6 +31,7 @@ def main():
     run_turn = chat._run_turn
     resolve = chat._interactive_models
     transport = StdlibTransport.stream
+    run_workspace = chat.agent.run_workspace_task
 
     def append(record):
         with (args.directory / "fleet-meter.jsonl").open("a") as out:
@@ -45,7 +46,10 @@ def main():
             raise ValueError("This worker serves only the frozen benchmark questions")
         budget = Budget(case["corpus_tokens"])
         run_id = str(turn.run_id)
-        scope = active.set((str(turn.session_id), run_id, budget, threading.Lock()))
+        evidence = {}
+        scope = active.set(
+            (str(turn.session_id), run_id, budget, threading.Lock(), evidence)
+        )
         try:
             return await run_turn(request, runtime, turn, queue, background)
         finally:
@@ -59,9 +63,23 @@ def main():
                     "input_tokens": budget.input_tokens,
                     "output_tokens": budget.output_tokens,
                     "cached_tokens": budget.cached_tokens,
+                    **evidence,
                 }
             )
             active.reset(scope)
+
+    async def metered_workspace(*args, **kwargs):
+        scope = active.get()
+        if scope is not None:
+            model = kwargs["model_override"]
+            scope[4].update(
+                files={
+                    entry["path"]: entry["sha256"] for entry in kwargs["files_manifest"]
+                },
+                model=model.model,
+                effort=model.kwargs.get("reasoning_effort"),
+            )
+        return await run_workspace(*args, **kwargs)
 
     async def models(*values, **options):
         (root, label), sub = await resolve(*values, **options)
@@ -85,7 +103,7 @@ def main():
             with transport(self, request) as response:
                 yield response
             return
-        session, run, budget, lock = scope
+        session, run, budget, lock, _ = scope
         body = json.loads(request.body)
         model = body.get("model")
         if not model:
@@ -161,6 +179,7 @@ def main():
             yield Buffered()
 
     chat._run_turn = metered_turn
+    chat.agent.run_workspace_task = metered_workspace
     chat._interactive_models = models
     StdlibTransport.stream = metered_stream
     uvicorn.run("fleet_rlm.api:app", host="127.0.0.1", port=args.port)

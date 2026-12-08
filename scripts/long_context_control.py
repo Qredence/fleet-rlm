@@ -35,24 +35,27 @@ class Budget:
     def __init__(self, corpus_tokens):
         self.limit = 3 * corpus_tokens
         self.deadline = time.monotonic() + 1800
+        self.pending_input = self.pending_output = 0
         self.requests = self.input_tokens = self.output_tokens = self.cached_tokens = 0
 
     def admit(self, estimate, reserve=CAP):
         if (
             time.monotonic() >= self.deadline
             or self.requests >= 128
-            or self.input_tokens + estimate > self.limit
-            or self.output_tokens + reserve > 512000
+            or self.input_tokens + self.pending_input + estimate > self.limit
+            or self.output_tokens + self.pending_output + reserve > 512000
         ):
             raise BudgetExhausted()
         self.requests += 1
-        self.input_tokens += estimate
-        self.output_tokens += reserve
+        self.pending_input += estimate
+        self.pending_output += reserve
 
     def reconcile(self, estimate, usage, reserve=CAP):
+        self.pending_input -= estimate
+        self.pending_output -= reserve
+        self.input_tokens += usage["prompt_tokens"] if usage else estimate
+        self.output_tokens += usage["completion_tokens"] if usage else reserve
         if usage:
-            self.input_tokens += usage["prompt_tokens"] - estimate
-            self.output_tokens += usage["completion_tokens"] - reserve
             self.cached_tokens += (usage.get("prompt_tokens_details") or {}).get(
                 "cached_tokens", 0
             )
@@ -164,15 +167,22 @@ def pairs_by_key(records, key):
 
 def fixed(luna, case, files):
     aggregate = case["family"] == "aggregation"
-    instruction = (
-        'Return a JSON object with "rows", an array of matching source ID strings.'
-        if aggregate
-        else 'Return a JSON object with "rows", containing copies of current assignment records '
-        "for the listed accounts and copies of active policy records. Preserve all fields."
-    )
 
     def extract(item):
         name, chunk = item
+        instruction = (
+            'Return a JSON object with "rows", an array of matching source ID strings.'
+        )
+        if not aggregate:
+            records = (
+                "current assignment records for the listed accounts"
+                if name == "assignments.jsonl"
+                else "active policy records"
+            )
+            instruction = (
+                f'Return a JSON object with "rows", containing copies of {records}. '
+                "Preserve all fields."
+            )
         value = json.loads(
             luna.ask(
                 case["question"]

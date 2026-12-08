@@ -270,6 +270,8 @@ measured suite use separate record lineages.
 
 The Fleet launcher is an isolated benchmark process. It meters the native
 buffered transport and records provider usage without request bodies or
-credentials. Input admission is estimated with `o200k_base` and reconciled with
+credentials. The report validates the file hashes and model settings recorded
+for each turn. Meter logs created before those fields were recorded cannot
+substantiate a new verdict. Input admission is estimated with `o200k_base` and reconciled with
 provider usage. The effective context bound uses the direct route’s accepted
 input usage and an explicit rejection above that point.

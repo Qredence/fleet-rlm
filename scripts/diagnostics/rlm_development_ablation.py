@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import runpy
 import threading
@@ -16,10 +17,10 @@ import dspy
 import httpx
 import mlflow
 from dspy.teleprompt.gepa import InstructionProposer
-from fleet_rlm import optimize
+from fleet_rlm import interpreter, optimize
 from fleet_rlm.config import Settings
 from fleet_rlm.eval_metrics import RlmCaseOutcome, load_strict_json, rlm_metric
-from fleet_rlm.rlm_incumbent import RlmIncumbent
+from fleet_rlm.rlm_incumbent import RlmIncumbent, canonical_json_sha256
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 
 FIXTURES = (
@@ -183,6 +184,12 @@ def action_only(state, trajectories, subsample_scores, candidate_idx, candidate)
     return [ACTION]
 
 
+def reservation_amount(amount):
+    if type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0:
+        raise ValueError("Reservation must be a finite, nonnegative amount")
+    return amount
+
+
 class Meter:
     """Reserve before sending model requests or provisioning a sandbox."""
 
@@ -193,7 +200,7 @@ class Meter:
         usage = path / "provider-usage.jsonl"
         self.reserved = (
             sum(
-                json.loads(line)["usd"]
+                reservation_amount(json.loads(line)["usd"])
                 for line in reservations.read_text().splitlines()
             )
             if reservations.exists()
@@ -217,6 +224,7 @@ class Meter:
         }
 
     def reserve(self, amount, purpose):
+        amount = reservation_amount(amount)
         with self.lock:
             if self.ceiling is not None and self.reserved + amount > self.ceiling:
                 raise RuntimeError(f"Budget ceiling reached before {purpose}")
@@ -619,20 +627,39 @@ def main():
         "image": IMAGE,
         "scoring_model": LUNA,
         "sandboxes": [],
-        "fixture_digests": {
-            key: {
-                name: hashlib.sha256(data).hexdigest()
-                for name, data in example.input_files.items()
+        "recipe_sha256": canonical_json_sha256(
+            {
+                "runner": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                "settings": settings.model_dump(
+                    mode="json",
+                    include={
+                        "rlm_max_iters",
+                        "rlm_max_llm_calls",
+                        "rlm_max_depth",
+                        "rlm_max_output_chars",
+                        "daytona_exec_timeout_seconds",
+                    },
+                ),
+                "cases": {
+                    key: {
+                        "task": example.task,
+                        "verifier": example.verifier,
+                        "files": {
+                            name: hashlib.sha256(data).hexdigest()
+                            for name, data in example.input_files.items()
+                        },
+                    }
+                    for key, example in examples.items()
+                },
             }
-            for key, example in examples.items()
-        },
+        ),
     }
     meter = Meter(output)
     if args.resume:
         recorded = json.loads((output / "report.json").read_text())
         if any(
-            recorded[key] != report[key]
-            for key in ("incumbent_sha256", "image", "scoring_model", "fixture_digests")
+            recorded.get(key) != report[key]
+            for key in ("incumbent_sha256", "image", "scoring_model", "recipe_sha256")
         ):
             raise ValueError("Resume configuration differs from the original run")
         if (
@@ -678,7 +705,8 @@ def main():
             resolved = meter.usage[-1].get("returned_model") or ""
             if resolved != LUNA and not resolved.startswith(f"{LUNA}-"):
                 raise RuntimeError("OpenAI response did not confirm GPT-6 Luna")
-            parent = program(settings, lune, None, examples, incumbent)
+            with dspy.context(interpreter_factory=interpreter.DaytonaCodeInterpreter):
+                parent = program(settings, lune, None, examples, incumbent)
             original = instruction_set(parent)[ACTION]
             manual = original + "\n\n" + GUIDANCE
             report["manual_instruction_diff"] = optimize._build_instruction_diffs(

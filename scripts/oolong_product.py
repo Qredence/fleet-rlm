@@ -216,7 +216,7 @@ async def direct_case(client, row, effort="none"):
             score=score,
         )
     except httpx.HTTPStatusError as error:
-        result.update(status="provider_failure", error=str(error), exact=False, score=0)
+        result.update(status="provider_failure", error=str(error))
     except (httpx.RequestError, ValueError) as error:
         result.update(status="interrupted", error=str(error))
     return dict(result, elapsed_ms=round((time.monotonic() - started) * 1000))

@@ -20,17 +20,11 @@ def read_lines(path):
 
 def fleet_result(client, case, run, ledger):
     base = f"sessions/{run['session']}"
-    files = client.get(base + "/files").raise_for_status().json()
-    assert {f["path"]: f["sha256"] for f in files} == {
-        "files/" + f["name"]: f["sha256"] for f in case["files"]
-    }
     messages = client.get(base + "/messages?limit=25").raise_for_status().json()
     users = [m for m in messages if m["role"] == "user"]
     assistant = [m for m in messages if m["role"] == "assistant"]
     if len(assistant) != 1:
         return None
-    model = client.get(base + "/chat-model").raise_for_status().json()
-    assert model["id"].endswith("/gpt-6-luna") and model["effort"] == "medium"
     assert len(users) == 1
     prompt = "".join(p["text"] for p in users[0]["parts"] if p["type"] == "text")
     assert prompt.split("\n\n", 1)[-1] == case["question"]
@@ -46,7 +40,15 @@ def fleet_result(client, case, run, ledger):
     if terminal is None:
         return None
     status, score = "scored", 0
-    if any(r["kind"] == "budget_exhausted" for r in meter):
+    expected_files = {"files/" + f["name"]: f["sha256"] for f in case["files"]}
+    if (
+        terminal.get("id") != case["id"]
+        or terminal.get("files") != expected_files
+        or not str(terminal.get("model", "")).endswith("/gpt-6-luna")
+        or terminal.get("effort") != "medium"
+    ):
+        status = "invalid_evidence"
+    elif any(r["kind"] == "budget_exhausted" for r in meter):
         status = "budget_exhausted"
     elif details.get("completion") in {"error", "cancelled", "timeout", None}:
         status = details.get("completion") or "product_failure"
@@ -142,6 +144,11 @@ def report(directory, url):
                 results.append(result)
     indexed = {(r["id"], r["repeat"], r["arm"]): r for r in results}
     assert len(indexed) == len(results)
+    fleet_executions = [
+        (r["session"], r["turn"]) for r in results if r["arm"] == "fleet"
+    ]
+    if len(set(fleet_executions)) != len(fleet_executions):
+        raise ValueError("A Fleet turn cannot count toward more than one result")
     planned = {
         (case, repeat, arm)
         for case in cases
@@ -177,8 +184,13 @@ def report(directory, url):
         r["turn"]
         for r in results
         if r["arm"] == "fleet"
-        and r["status"] in {"scored", "invalid_answer"}
-        and not serving_names.issubset(r["trace_spans"])
+        and (
+            r["status"] == "invalid_evidence"
+            or (
+                r["status"] in {"scored", "invalid_answer"}
+                and not serving_names.issubset(r["trace_spans"])
+            )
+        )
     ]
     if not missing and not incomplete_evidence and not manifest["pilot"]:
         largest = max(c["target_tokens"] for c in cases.values())
