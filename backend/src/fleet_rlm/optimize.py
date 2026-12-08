@@ -4162,25 +4162,10 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
                     candidate=args.compare_candidate,
                 ),
             )
-        elif args.target == "skills":
-            train_ratio = 0.7 if args.train_ratio is None else args.train_ratio
-            result = optimize_skills(
-                resolved_settings,
-                database_url=database_url,
-                dataset=args.dataset,
-                output_path=args.output,
-                train_ratio=train_ratio,
-                seed=args.seed,
-                num_threads=args.num_threads,
-                allow_direct=args.allow_direct,
-                log_dir=args.log_dir,
-                force=args.force,
-                progress=progress,
-                role_models=role_models,
-            )
         else:
             train_ratio = 0.7 if args.train_ratio is None else args.train_ratio
-            result = optimize_memory(
+            optimize_reanchor = optimize_skills if args.target == "skills" else optimize_memory
+            result = optimize_reanchor(
                 resolved_settings,
                 database_url=database_url,
                 dataset=args.dataset,
