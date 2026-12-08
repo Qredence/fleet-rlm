@@ -12,6 +12,7 @@ import pytest
 
 from fleet_rlm import skill_revision_eval
 from fleet_rlm.config import Settings
+from fleet_rlm.eval_metrics import has_verified_ground_truth, rlm_metric
 from fleet_rlm.skill_revision_eval import (
     ARTIFACT_PATH,
     behavior_verdict,
@@ -39,6 +40,52 @@ def test_svg_verifier_checks_bar_geometry_not_only_labels(eu: int, us: int, vali
       <text>Region</text><text>Revenue EUR</text>
     </svg>""".encode()
     assert _verify_chart("artifacts/revenue.svg", svg) is valid
+
+
+@pytest.mark.parametrize(
+    ("eu", "us", "label", "viewbox", "us_width", "passed"),
+    [
+        (120, 80, b"EU", b"220 200", b"35", True),
+        (80, 120, b"EU", b"220 200", b"35", False),
+        (120, 80, b"AP", b"220 200", b"35", False),
+        (120, 80, b"EU", b"1 1", b"35", False),
+        (120, 80, b"EU", b"220 200", b"0", False),
+    ],
+)
+def test_canonical_metric_checks_chart_geometry_and_axis_labels(
+    eu, us, label, viewbox, us_width, passed
+):
+    svg = (
+        chart_fixture(eu, us)
+        .replace(b">EU</text>", b">" + label + b"</text>")
+        .replace(b'viewBox="0 0 220 200"', b'viewBox="0 0 ' + viewbox + b'"')
+        .replace(b'width="35" height="80"', b'width="' + us_width + b'" height="80"')
+    )
+    path = "artifacts/revenue.svg"
+    verifier = {
+        "type": "artifact",
+        "artifacts": {
+            path: {
+                "svg_bars": {
+                    "baseline": 160,
+                    "units_per_value": 1,
+                    "bars": {"EU": {"x": 65, "value": 120}, "US": {"x": 135, "value": 80}},
+                }
+            }
+        },
+    }
+    score = rlm_metric(dspy.Example(verifier=verifier), dspy.Prediction(artifacts={path: svg}))
+    assert score.outcome.passed is passed
+    assert score.score == float(passed)
+
+
+@pytest.mark.parametrize(
+    ("spec", "verified"),
+    [(True, False), ({"typo": 1}, False), ({"json_equals": {}}, True)],
+)
+def test_artifact_qualification_requires_content_evidence(spec, verified):
+    verifier = {"type": "artifact", "artifacts": {"artifacts/result.json": spec}}
+    assert has_verified_ground_truth(verifier) is verified
 
 
 @pytest.mark.parametrize(

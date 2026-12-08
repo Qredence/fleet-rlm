@@ -17,7 +17,7 @@ from fleet_rlm import skills
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize import load_skills_dataset
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DATASET = ROOT / "backend/eval_datasets/skill_routing_implicit.jsonl"
 INSTALLED = DATASET.parent / "skill_candidates/parcel-threshold-demo-1203/SKILL.md"
 

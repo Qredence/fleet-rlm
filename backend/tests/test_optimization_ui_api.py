@@ -2100,6 +2100,8 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
             report_json={
                 "rlm_incumbent": incumbent.identity.model_dump(mode="json"),
                 "eligible": eligible,
+                "verified_ground_truth": True,
+                "evaluation_mode": "qualify",
                 "holdout_evidence": {"complete": True},
                 "candidate_sha256": digest,
             },
@@ -2127,6 +2129,14 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     incomplete = await promote(first, confirm=True)
     assert incomplete.status_code == 409 and "lacks complete evidence" in incomplete.text
     first.report_json["holdout_evidence"]["complete"] = True
+    first.report_json["verified_ground_truth"] = False
+    unverified = await promote(first, confirm=True)
+    assert unverified.status_code == 409 and "verified qualification evidence" in unverified.text
+    first.report_json["verified_ground_truth"] = True
+    first.report_json["evaluation_mode"] = "search"
+    experimental_search = await promote(first, confirm=True)
+    assert experimental_search.status_code == 409
+    first.report_json["evaluation_mode"] = "qualify"
     first.report_json["candidate_sha256"] = "0" * 64
     assert (await promote(first, confirm=True)).status_code == 409
     first.report_json["candidate_sha256"] = first.artifact_sha256

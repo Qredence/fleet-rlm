@@ -107,6 +107,304 @@ def test_guard_database_url_rejects_configured_urls_unless_allowed(settings: Set
     ) == optimize._normalize_database_url(settings.database_url)
 
 
+def test_oolong_meter_allows_reservations_over_nine_dollars(monkeypatch, tmp_path):
+    from runpy import run_path
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts/diagnostics"
+    monkeypatch.syspath_prepend(str(scripts))
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    audit = run_path(str(scripts / "oolong_workspace_audit.py"))
+    meter = audit["runtime"].Meter(tmp_path, ceiling=None)
+    meter.reserve(10, "test")
+    assert meter.reserved == 10
+    capped = audit["runtime"].Meter(tmp_path, ceiling=11)
+    with pytest.raises(RuntimeError, match="Budget ceiling"):
+        capped.reserve(2, "test")
+    assert capped.reserved == 10
+
+
+def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeypatch):
+    from runpy import run_path
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts/diagnostics"
+    monkeypatch.syspath_prepend(str(scripts))
+    control = run_path(str(scripts / "classification_control.py"))
+    gold = dspy.Example(gold={"a": "open", "b": "closed"})
+    many = {str(i): "open" for i in range(188)}
+    for payload in (
+        json.dumps(many | {"unexpected1": "closed", "unexpected2": "closed"}),
+        json.dumps(many)[:-1] + ', "1": "open", "2": "open"}',
+    ):
+        outcome = control["verify"](
+            dspy.Example(gold=many),
+            dspy.Prediction(answer='{"open_count":188}', artifacts={"labels.json": payload}),
+        ).outcome
+        assert not outcome["coverage"] and outcome["verified_count"] is None
+    for artifact, expected in (
+        (b'{"a":"open","b":"closed"}', 1),
+        (b'{"a":"closed","b":"open"}', 0),
+        (b'{"a":"open","a":"open","b":"closed"}', 0),
+        (b'{"a":"open","c":"closed"}', 0),
+    ):
+        result = control["verify"](
+            gold, dspy.Prediction(answer='{"open_count":1}', artifacts={"labels.json": artifact})
+        )
+        assert result.score == expected
+        assert result.outcome["verified_count"] == (1 if expected else None)
+
+
+def test_oolong_workspace_audit_scores_without_exposing_gold(monkeypatch):
+    from runpy import run_path
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts/diagnostics"
+    monkeypatch.syspath_prepend(str(scripts))
+    audit = run_path(str(scripts / "oolong_workspace_audit.py"))
+    score = audit["score_answer"]
+    assert score("Answer: 14", 14) == ("14", True, 1)
+    assert score("Answer: 13", 14) == ("13", False, 0.75)
+    assert score("Answer: unknown", 14) == ("unknown", False, 0)
+    assert score("Label: **abbreviation**", "abbreviation") == ("abbreviation", True, 1)
+    assert score("Label: entity", "abbreviation") == ("entity", False, 0)
+
+    fixtures, cases = audit["examples_from_rows"](
+        [{"id": 7, "question": "How many entries?", "gold": 14, "context": "Unlabeled records"}]
+    )
+    assert list(fixtures) == ["7"]
+    assert fixtures["7"].input_files == {"context.txt": b"Unlabeled records"}
+    assert "gold" not in fixtures["7"]
+    assert [example.repeat for example in cases] == [1, 2]
+    assert all(set(example.inputs().keys()) == {"task", "case_id"} for example in cases)
+    assert not audit["collect_result"](cases[0], dspy.Prediction(), 0)["measured"]
+    matched = list(audit["paired_cases"](cases, [{"id": 7, "question": "How many entries?"}]))
+    assert [example.arm for example in matched] == ["direct", "fleet", "fleet", "direct"]
+    assert [example.repeat for example in matched] == [1, 1, 2, 2]
+    assert all("gold" not in example.inputs() for example in matched)
+    assert matched[0].task == "How many entries?"
+    assert matched[1].task.endswith(matched[0].task)
+    prediction = dspy.Prediction(
+        answer="Answer: 14", telemetry=optimize._RolloutTelemetry(root_actions=2), trajectory=[]
+    )
+    serialized = json.loads(json.dumps(audit["collect_result"](cases[0], prediction, 1.0)))
+    assert serialized["telemetry"]["root_actions"] == 2
+    assert serialized["exact_pass"] and serialized["scorer_agrees"]
+
+
+def test_luna_ablation_schedule_gate_and_native_feedback():
+    from runpy import run_path
+
+    script = Path(__file__).resolve().parents[2] / "scripts/diagnostics/rlm_development_ablation.py"
+    ablation = run_path(str(script))
+    examples = ablation["cases"]()
+    schedule = ablation["schedule"](examples)
+    assert len(examples) == 12
+    assert len(schedule) == 48
+    assert all(case.split == "val" for case in schedule)
+    assert all(
+        (a.case_id, a.eval_repeat) == (b.case_id, b.eval_repeat) and a.arm != b.arm
+        for a, b in zip(schedule[::2], schedule[1::2], strict=True)
+    )
+    assert sum(case.arm == 0 for case in schedule[::2]) == 12
+    for arm in (0, 1):
+        assert sum(case.arm == arm and case.family == "long-context" for case in schedule) == 18
+        assert sum(case.arm == arm and case.family == "workspace" for case in schedule) == 6
+    generator = run_path(str(ablation["FIXTURES"]))["development_case"]
+    with pytest.raises(ValueError, match="Unknown development case"):
+        generator("holdout:long-context:0")
+    assert generator("fresh:long-context:0") == generator("fresh:long-context:0")
+
+    rows = [
+        {"case_id": ex.case_id, "arm": ex.arm, "repeat": ex.eval_repeat, "passed": False}
+        for ex in schedule
+    ]
+    fresh = [row for row in rows if row["arm"] == 1 and row["case_id"].startswith("fresh:")]
+    for row in fresh[:4]:
+        row["passed"] = True
+    assert ablation["gate"](rows)["passed"]
+    fresh[0]["passed"] = False
+    assert not ablation["gate"](rows)["passed"]
+    fresh[0]["passed"] = True
+    workspace = next(row for row in rows if row["arm"] == 0 and ":workspace:" in row["case_id"])
+    workspace["passed"] = True
+    assert not ablation["gate"](rows)["passed"]
+    assert not ablation["gate"](rows[:-1])["complete"]
+
+    example = examples["fresh:long-context:0"]
+    prediction = dspy.Prediction(answer="{'counts': {}}")
+    action = ablation["ACTION"]
+    ordinary = eval_metrics.rlm_metric(example, prediction)
+    enriched = ablation["feedback_metric"](example, prediction, pred_name=action)
+    assert ordinary.score == enriched.score
+    assert "failed strict JSON" in enriched.feedback
+    assert ablation["action_only"](None, [], [], 0, {action: "", "rlm.extract": ""}) == [action]
+
+
+def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, monkeypatch):
+    from runpy import run_path
+
+    directory = Path(__file__).resolve().parents[1] / "eval_datasets" / "challenge-v1"
+    generator = run_path(str(directory / "fixtures.py"))
+    assert list(generator["rows"]()) == list(
+        json.loads(line) for line in (directory / "cases.jsonl").read_text().splitlines()
+    )
+    assert len((directory.parent / "rlm.jsonl").read_text().splitlines()) == 34
+    expected_cases = set()
+
+    class BaselineOnly:
+        def __init__(self, *, devset, **_kwargs):
+            self.devset = devset
+
+        def __call__(self, _program):
+            expected_cases.update((ex.split, ex.family) for ex in self.devset)
+            return _holdout_at_score(self.devset, 50.0)
+
+    def forbid_gepa(**_kwargs):
+        pytest.fail("The evaluation-only baseline must not initialize GEPA")
+
+    monkeypatch.setattr(dspy, "Evaluate", BaselineOnly)
+    monkeypatch.setattr(dspy, "GEPA", forbid_gepa)
+    outcome = optimize.optimize_rlm(
+        settings,
+        database_url=_BRANCH_URL,
+        dataset=directory / "cases.jsonl",
+        output_path=tmp_path / "candidate.json",
+        local_interpreter=True,
+        holdout_repeats=1,
+        experiment=optimize.RlmExperiment(mode="baseline"),
+    )
+    assert expected_cases == {
+        (split, family) for split in ("train", "val") for family in ("long-context", "workspace")
+    }
+    assert not outcome.saved and outcome.optimized_score is None
+    assert outcome.report["baseline_evidence"]["complete"]
+    assert len(outcome.report["baseline_cases"]) == 12
+
+
+def test_challenge_search_and_independent_comparison_use_separate_splits(
+    settings, tmp_path, monkeypatch
+):
+    import hashlib
+
+    directory = Path(__file__).resolve().parents[1] / "eval_datasets" / "challenge-v1"
+    evaluation_splits = []
+    compile_splits = []
+
+    class RecordedEvaluate:
+        def __init__(self, *, devset, **_kwargs):
+            self.devset = devset
+
+        def __call__(self, _program):
+            evaluation_splits.append({case.split for case in self.devset})
+            return _holdout_at_score(self.devset, 50.0)
+
+    def compile_candidate(student, *, trainset, valset, **_kwargs):
+        compile_splits.append(({case.split for case in trainset}, {case.split for case in valset}))
+        return student.deepcopy()
+
+    monkeypatch.setattr(dspy, "Evaluate", RecordedEvaluate)
+    monkeypatch.setattr(optimize, "_compile_rlm_candidate", compile_candidate)
+    candidate = tmp_path / "search.json"
+    options = dict(
+        database_url=_BRANCH_URL,
+        dataset=directory / "cases.jsonl",
+        local_interpreter=True,
+        holdout_repeats=1,
+    )
+    search = optimize.optimize_rlm(
+        settings,
+        **options,
+        output_path=candidate,
+        force=True,
+        experiment=optimize.RlmExperiment(mode="search", variant="guided"),
+    )
+    assert search.saved and not search.report["eligible"]
+    assert set(search.report["provenance"]["split_sha256"]) == {"train", "val"}
+    assert evaluation_splits == [{"val"}, {"val"}]
+    assert compile_splits == [({"train"}, {"val"})]
+
+    compared = optimize.optimize_rlm(
+        settings,
+        **options,
+        output_path=tmp_path / "independent.json",
+        experiment=optimize.RlmExperiment(mode="compare", candidate=candidate),
+    )
+    assert evaluation_splits[2:] == [{"holdout"}, {"holdout"}]
+    assert len(compile_splits) == 1
+    assert not compared.saved and not compared.report["eligible"]
+    assert set(compared.report["provenance"]["split_sha256"]) == {"holdout"}
+    assert (
+        compared.report["compared_candidate_sha256"]
+        == hashlib.sha256(candidate.read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '{"source":"unverified#p3","count":1}',
+        '{"source":"verified#p2","count":true}',
+        '{"source":"unverified#p3","source":"verified#p2","count":1}',
+        '{"source":"verified#p2","count":NaN}',
+    ],
+)
+def test_canonical_structured_claim_rejects_unsupported_source_or_invalid_value(answer):
+    gold = dspy.Example(
+        verifier={
+            "type": "json",
+            "strict_json": True,
+            "expected": {"source": "verified#p2", "count": 1},
+        }
+    )
+    assert eval_metrics.rlm_metric(gold, dspy.Prediction(answer=answer)).score == 0.0
+    assert (
+        eval_metrics.rlm_metric(
+            gold, dspy.Prediction(answer='{"source":"verified#p2","count":1}')
+        ).score
+        == 1.0
+    )
+
+
+def test_native_predictor_feedback_shares_one_judge_result(monkeypatch):
+    calls = []
+
+    def judge(*_args):
+        calls.append(True)
+        return 0.82, "Useful source and caveat."
+
+    monkeypatch.setattr(eval_metrics, "_judge_rubric", judge)
+    gold = dspy.Example(verifier={"type": "rubric"})
+    pred = dspy.Prediction(
+        answer="Checked evidence", telemetry={"root_actions": 3, "python_errors": 1}
+    )
+    base = eval_metrics.rlm_metric(gold, pred, objectives=True)
+    action = eval_metrics.rlm_metric(
+        gold, pred, pred_name="rlm.generate_action", pred_trace=[(None, {}, pred)], objectives=True
+    )
+    extract = eval_metrics.rlm_metric(
+        gold, pred, pred_name="rlm.extract", pred_trace=[(None, {}, pred)]
+    )
+    assert base.score == action.score == extract.score
+    assert action.objective_scores == base.objective_scores
+    assert "Python errors 1" in action.feedback
+    assert "Extraction" in extract.feedback
+    assert len(calls) == 1
+    assert "_fleet_rlm_outcome" not in pred.toDict()
+
+
+def test_rubric_rejects_an_extra_unsupported_citation_before_judging(monkeypatch):
+    allowed = "https://example.test/ledger#p2"
+    monkeypatch.setattr(eval_metrics, "_judge_rubric", lambda *_args: (1.0, "Verified."))
+    gold = dspy.Example(
+        verifier={"type": "rubric", "allowed_urls": [allowed], "required_urls": [allowed]}
+    )
+    credited = f"The ledger supports it [{allowed}]."
+    assert eval_metrics.rlm_metric(gold, dspy.Prediction(answer=credited)).score == 1.0
+    result = eval_metrics.rlm_metric(
+        gold, dspy.Prediction(answer=credited + " See https://example.test/fabricated.")
+    )
+    assert result.score == 0.0
+    assert "Unsupported citations" in result.feedback
+
+
 def test_cli_refuses_primary_database_url_with_exit_code_2(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

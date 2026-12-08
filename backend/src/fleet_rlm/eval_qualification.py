@@ -56,6 +56,8 @@ def holdout_evidence(examples: Sequence[dspy.Example], result: Any) -> HoldoutEv
         row = {
             "case_id": case_id,
             "lineage": example_lineage(example),
+            "family": getattr(example, "family", None),
+            "split": getattr(example, "split", None),
             "repeat": repeat,
             "blocking": bool(getattr(example, "blocking", False)),
         }
@@ -94,6 +96,7 @@ def summarize_holdout(rows: Sequence[Mapping[str, Any]]) -> dict[str, float]:
     total = len(rows)
     telemetry = [row["telemetry"] for row in rows]
     return {
+        "pass_rate": round(sum(row["passed"] is True for row in rows) / total, 6),
         "correctness": round(sum(float(row["correctness"]) for row in rows) / total, 6),
         "submit_rate": round(
             sum(item.get("completion") == "submit" for item in telemetry) / total, 6
@@ -103,6 +106,29 @@ def summarize_holdout(rows: Sequence[Mapping[str, Any]]) -> dict[str, float]:
         ),
         "py_errors": float(sum(int(item.get("python_errors") or 0) for item in telemetry)),
     }
+
+
+def summarize_families(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    grouped = defaultdict(list)
+    for row in rows:
+        family = f"{row.get('split') or 'eval'}.{row.get('family') or 'general'}"
+        grouped[family].append(row)
+    summaries = {}
+    for family, members in grouped.items():
+        measured = [row for row in members if row["passed"] is not None]
+        latencies = [
+            elapsed
+            for row in measured
+            if (elapsed := row["telemetry"].get("elapsed_ms")) is not None
+        ]
+        summaries[family] = {
+            "expected": len(members),
+            "measured": len(measured),
+            "failed": [row["case_id"] for row in measured if row["passed"] is False],
+            "mean_elapsed_ms": sum(latencies) / len(latencies) if latencies else None,
+            **(summarize_holdout(measured) if measured else {}),
+        }
+    return summaries
 
 
 def rlm_gate_checks(

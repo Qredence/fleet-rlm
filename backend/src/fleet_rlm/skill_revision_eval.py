@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from . import agent, interpreter
 from .config import Settings
+from .eval_metrics import load_strict_json
 from .opt_runner import SKILL_REVISION_BENCHMARK
 from .optimize import (
     _active_mlflow_run_id,
@@ -86,7 +87,7 @@ def revision_artifact(artifacts: dict[str, bytes]):
 def score_probe(answer: str, expected: dict, *, submitted: bool) -> dict:
     excerpt = answer[:2048]
     try:
-        observed = json.loads(answer)
+        observed = load_strict_json(answer)
         wire = json.dumps(observed, allow_nan=False, ensure_ascii=False).encode()
         if b"\\u0000" in wire:
             observed = None

@@ -14,8 +14,10 @@ contracts and do not produce serving RLM artifacts.
 against its example. RLM verifiers cover exact answers, legacy token overlap,
 structured JSON with numeric tolerances, fact checklists, and rubric judgments.
 Artifact verifiers inspect collected bytes for the requested path and content,
-including structured data, nonblank PNGs, SVG labels, and valid skill documents.
-The rubric judge supplies feedback for cases that need qualitative judgment.
+including structured data, nonblank PNGs, SVG labels and bar geometry, and valid
+skill documents. Structured answers and artifacts reject duplicate keys and
+non-finite numbers. Cases can declare allowed citation URLs or verify exact
+source IDs. The rubric judge supplies feedback for qualitative judgments.
 Skill Selector uses set F1 and gives explicit exclusions a score of zero.
 MemoryGate scores the decision to save, the requested action, and scope.
 
@@ -97,3 +99,174 @@ Use the model roles and execution settings from the original report when
 replaying. Compare the recorded input digests before interpreting a new score.
 Model responses can vary across repeats. See the [evaluation baseline](evaluation-baseline.md)
 for dated measurements and their benchmark definitions.
+
+## Challenge benchmark and GEPA comparisons
+
+The [34-case regression suite](../backend/eval_datasets/rlm.jsonl) checks existing
+workflows. [Fleet challenge v1](../backend/eval_datasets/challenge-v1/cases.jsonl)
+has six training, six validation, and six holdout lineages. The long-context
+cases use an OOLONG-style aggregation task over 384–1,536 appeals with competing
+preliminary and final outcomes. The workspace cases reconcile revisioned
+ledger rows across files and check structured totals, rendered SVG bar
+geometry, or the exact source ID for an applicable policy. The [fixture
+generator](../backend/eval_datasets/challenge-v1/fixtures.py) independently
+assigns the latent outcomes and computes the reference values. Only rendered
+input files are staged in the workspace.
+[OOLONG paper](https://arxiv.org/abs/2511.02817)
+
+Use the same incumbent artifact, model roles, cache policy, interpreter
+settings, repeats, and seed for each comparison. Use fresh output directories
+so GEPA cannot resume a previous arm's search state.
+
+1. Run `--baseline-only` on the challenge dataset. It uses train and validation
+   and reports failures by split and family. Start search after reviewing
+   which families have measurable, actionable misses in both development splits.
+2. Run `--search-only --max-metric-calls <budget> --gepa-variant <variant>` for
+   `standard`, `diagnostic`, and `guided`. Standard uses program-level feedback.
+   Diagnostic adds predictor-specific feedback with the same scalar score.
+   Guided adds trusted reflection guidance through DSPy's native
+   `InstructionProposer`. Use `--force` when you need to export a validation
+   candidate for analysis even if it missed the comparison gates.
+3. Keep the frontier at `instance` in the three-way comparison. A separate
+   `--gepa-frontier hybrid` arm adds correctness and correctness-weighted action
+   efficiency for frontier selection. Scalar scoring and qualification are unchanged.
+4. Choose the candidate and freeze the comparison before opening the holdout.
+   Run `--compare-candidate <candidate.json>` in a fresh job to compare it against
+   the original incumbent on the six holdout cases. Review pass-rate regressions,
+   correctness, action counts, latency, usage, and the instruction diff together.
+
+Baseline and search resolve development fixtures only. Independent comparison
+resolves holdout fixtures only. The provenance digests cover the splits used
+in each run.
+
+Native GEPA reports validation lineage and proposal outcomes. Predictor
+feedback reuses the grade attached to the same prediction. For real runs,
+record provider usage and sandbox runtime alongside the existing MLflow run ID.
+[DSPy 3.5.0 GEPA](https://github.com/stanfordnlp/dspy/blob/3.5.0/dspy/teleprompt/gepa/gepa.py) ·
+[GEPA 0.1.4 API](https://github.com/gepa-ai/gepa/blob/v0.1.4/src/gepa/api.py)
+
+Legacy token overlap and answers recovered from historical DB runs are
+experimental evidence. Serving activation requires the verified qualification
+path. Search and independent comparison reports remain experimental.
+
+## GPT-6 Luna development ablation
+
+The [development runner](../scripts/diagnostics/rlm_development_ablation.py) uses the frozen
+incumbent from the challenge v1 pilot and constructs only its development
+allowlist. Run it from `backend/` with the archived incumbent snapshot and a
+fresh private output directory.
+
+```sh
+uv run --locked --env-file .env python ../scripts/diagnostics/rlm_development_ablation.py \
+  --incumbent "$FLEET_EVAL_INCUMBENT" --output "$FLEET_EVAL_OUTPUT"
+```
+
+The report includes the 48 native DSPy case outcomes, the paired gate, model
+usage and the MLflow run ID. The Command Code reflection model is used only
+after a passing gate. Further GEPA gains require a fresh development recheck.
+If an ablation is interrupted, pass `--resume` with its existing output
+directory and the same incumbent snapshot. The runner keeps measured scores
+and spend reservations and retries unmeasured slots on fresh sandboxes.
+
+## Product OOLONG benchmark
+
+Use the running Fleet app for product performance measurements. The
+[benchmark of record](evaluation-baseline.md#product-benchmark-of-record-oolong-2026-12-07)
+was submitted through the frontend. The scripted runner uses the same public
+FastAPI session, file upload, model selection, and chat endpoints and labels its
+results as FastAPI runs.
+
+Start the app with its usual Neon, Daytona, and MLflow configuration. Set the
+workspace default to GPT-6 Luna and use a fresh private output directory.
+From `backend/`, run:
+
+```sh
+uv run --locked --env-file .env python ../scripts/fleet_workflow_baseline.py \
+  --oolong --url http://127.0.0.1:8000 --output-dir "$FLEET_EVAL_OUTPUT"
+```
+
+The default is two paired repeats of all eight pinned public cases. Use
+`--repeats 1 --oolong-case 13000023 --oolong-case 13000034` for a small smoke
+run. The runner verifies the committed file hash and effort `none` before
+sending each Fleet prompt. The direct comparator uses `OPENAI_API_KEY` and
+the identical context inline. The report keeps terminal results, trace evidence,
+cache observations, and unscored setup or connection failures. Benchmark
+sessions remain available for trace inspection.
+
+Standalone offline experiments live under `scripts/diagnostics/`. Their
+outputs describe development controls and optimization qualification.
+
+## External OOLONG workspace audit
+
+The offline [audit runner](../scripts/diagnostics/oolong_workspace_audit.py) freezes eight public
+OOLONG-synth validation rows from a pinned Hugging Face revision. It recomputes
+their label and count answers from upstream labeled records, checks alignment
+with the unlabeled records, and stages only the unlabeled context in Daytona.
+The question retains the original benchmark wording.
+
+Run from `backend/` with the serving RLM snapshot and a private output directory.
+
+```sh
+uv run --locked --env-file .env python ../scripts/diagnostics/oolong_workspace_audit.py \
+  --incumbent "$FLEET_EVAL_INCUMBENT" --output "$FLEET_EVAL_OUTPUT"
+```
+
+The runner evaluates two independent GPT-6 Luna repeats per case. The report
+keeps exact pass counts separate from OOLONG's graded numeric score. Reuse the
+same output directory to recover unmeasured slots. The public sample stays
+outside Fleet training, selection, and holdout qualification.
+
+Add `--compare-direct` and use a separate output directory containing a copy
+of the same `frozen.json` to run a paired comparison. The direct arm sends
+the unlabeled context and original question inline in one OpenAI request.
+The offline Workspace RLM arm uses the same context as a workspace file. Both use the same
+scorer and model response limit. The report includes raw answers, per-arm
+usage, and any unmeasured slots.
+
+The OOLONG audit and direct comparison record model usage and Daytona
+reservations without a fixed dollar ceiling. The case schedule, retry limits,
+and per-request and sandbox limits still apply.
+
+For the harder paired classification control, run
+`uv run --locked --env-file .env python ../scripts/diagnostics/classification_control.py --reviewed --incumbent "$FLEET_EVAL_INCUMBENT" --output "$FLEET_EVAL_OUTPUT"`
+from `backend/`. This runs the frozen Workspace RLM directly through DSPy and
+Daytona. Each file has a labeled and unlabeled version. The report separates
+row coverage, row accuracy, aggregate consistency, and exact passes.
+
+## Beyond Luna’s context window
+
+The long context extension is reported separately from public OOLONG. It uses
+generated appeals and cross-document policy joins with frozen source hashes,
+stable record IDs, and exact reference answers. Its development suite and
+measured suite use separate record lineages.
+
+- Run `scripts/long_context_cases.py OUTPUT --pilot` for the two development cases.
+  Run `scripts/long_context_probe.py PROBE.json` with the direct OpenAI credentials
+  to bracket the large input limit. Freeze the measured suite with
+  `scripts/long_context_cases.py OUTPUT --effective-limit TOKENS` after recording an
+  accepted request and an explicit provider context-length rejection. Rate limits
+  and request-size limits are separate outcomes.
+- Run `scripts/long_context_control.py OUTPUT --arm direct` and repeat with
+  `--arm fixed`. Use `uv run --no-project --with tiktoken --with httpx` from the
+  repository root with `backend/.env` loaded. The controls append one result
+  per case and repeat and skip outcomes already present in the output.
+- From `backend/`, run `uv run --env-file .env --with tiktoken python
+  ../scripts/long_context_fleet.py OUTPUT`. Point the Fleet frontend proxy at
+  the worker (port 8004 by default). In each fresh frontend session, upload
+  the sources, verify committed upload hashes against the manifest, select Luna
+  at medium, and submit the manifest question preceded by
+  `Benchmark case: CASE_ID. Use the supplied workspace files as the source.`
+  and a blank line.
+  Keep the stream connected until the terminal result persists.
+- Save the browser session mapping as `ui-sessions.json`, an array of objects
+  containing `id`, `repeat`, and `session`. Run
+  `scripts/long_context_report.py OUTPUT` with the same dependencies as the
+  controls. Load the worker's `FLEET_API_BEARER_TOKEN` if it requires one.
+  Keep the report, provider probe, and meter alongside the frozen
+  manifest. Keep the existing Fleet holdout sealed.
+
+The Fleet launcher is an isolated benchmark process. It meters the native
+buffered transport and records provider usage without request bodies or
+credentials. Input admission is estimated with `o200k_base` and reconciled with
+provider usage. The effective context bound uses the direct route’s accepted
+input usage and an explicit rejection above that point.
