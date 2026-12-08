@@ -1,0 +1,24 @@
+backend/src/fleet_rlm/db.py
+  h_f276322eb5eb9f 1785-1790,1793,1817,2105,2116-2118,2155
+backend/src/fleet_rlm/eval_qualification.py
+  h_f276322eb5eb9f 244-245,252-253,256,266,288,290,300
+backend/src/fleet_rlm/optimize.py
+  h_f276322eb5eb9f 2103,2351,2355,2380,2855
+backend/tests/test_optimization_db_schema.py
+  h_f276322eb5eb9f 362-364
+backend/tests/test_phase5_optimize.py
+  h_f276322eb5eb9f 1544-1545,1550,1552,1554,1558-1559,2451,2463-2464,2479-2493,2500,2515-2516,2521,2545,3891,3931
+scripts/diagnostics/rlm_development_ablation.py
+  h_f276322eb5eb9f 409
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "550e2347520f4b8219125aed456a66daa0fa500a",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
