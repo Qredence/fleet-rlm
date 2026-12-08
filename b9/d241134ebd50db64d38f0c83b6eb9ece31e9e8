@@ -1,0 +1,21 @@
+docs/evaluation.md
+  s_5cc0a6291562db::t_74853f069bff80 173-175
+docs/fleet-rlm-benchmark-findings.md
+  s_5cc0a6291562db::t_4846187247c96e 1-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b9d241134ebd50db64d38f0c83b6eb9ece31e9e8",
+  "prompts": {},
+  "sessions": {
+    "s_5cc0a6291562db": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255d4-d193-7e80-bfcc-7425ed70c799",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
