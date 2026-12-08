@@ -359,8 +359,9 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
 
     # Concurrent promotion race maps IntegrityError on active unique index -> ConflictError
     class RaceConn:
-        async def scalars(self, _stmt: Any):
-            return SimpleNamespace(all=lambda: [])
+        async def scalar(self, stmt: Any):
+            assert "FOR UPDATE" in _compile_pg(stmt)
+            return None
 
         async def flush(self) -> None:
             return None

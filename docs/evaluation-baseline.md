@@ -1,4 +1,41 @@
-# Fleet DSPy evaluation baseline
+# Fleet RLM evaluation baseline
+
+## Product benchmark of record: OOLONG (2026-12-07)
+
+Fleet RLM ran through the frontend and normal FastAPI chat endpoint. All 16
+Fleet turns persisted through the Neon-backed app, and traces verified workspace
+hydration, DSPy RLM, and Daytona execution. The comparison used eight pinned
+public OOLONG-synth validation cases, two repeats per arm, and GPT-6 Luna.
+Fleet received the unlabeled context as a verified workspace file. Direct Luna
+received the identical context inline with the original question.
+
+| Measure | Fleet frontend via FastAPI | Direct GPT-6 Luna |
+| --- | ---: | ---: |
+| Exact answers | 10/16 | 4/16 |
+| Categorical exact | 8/8 | 4/8 |
+| Numeric exact | 2/8 | 0/8 |
+| Mean official score, all 16 pairs | 69.84% | 38.65% |
+| Mean official score, 15 effort-matched pairs | 67.83% | 41.22% |
+| Median recorded latency | 26.32 s | 1.25 s |
+
+The latency figures measure Fleet turn runtime and direct HTTP round-trip,
+respectively. Both arms used effort `none` in the matched pairs. Fleet case
+`14000012`, repeat 2, recorded `medium` while direct Luna used `none`.
+
+Fleet recorded 197 model calls, including 87 cache hits and 110 calls with
+provider usage reported. Direct Luna made 16 requests. The Fleet arm used
+normal serving cache behavior, so shared cached work limits the independence of
+fresh-session repeats.
+
+For case `13000034`, Fleet returned the correct winner, `abbreviation`, twice.
+Both traces show counted sets covering 173 distinct rows out of 188, with 15
+unclassified and one overlap. OOLONG scored the final answer. The separate
+row-audit prompt verified complete coverage as a diagnostic experiment.
+
+The paired report, committed file hashes, terminal outcomes, trace references,
+and row coverage notes are under `.fleet-evidence/fleet-oolong-product/`.
+The Fleet holdout stayed sealed and GEPA did not run. See the
+[product benchmark command](evaluation.md#product-oolong-benchmark).
 
 For the current scoring and incumbent comparison workflow, see the [evaluation guide](evaluation.md).
 
@@ -10,8 +47,8 @@ The baseline starts from checkpoint `75120dc1dc7f78af210fbd56e75156da82a8753f` o
 cd backend
 export FLEET_EVAL_OUTPUT="${FLEET_EVAL_OUTPUT:-../.fleet-evidence}"
 mkdir -p "$FLEET_EVAL_OUTPUT"
-uv run --locked python ../scripts/dspy_baseline.py --pilot --repeats 1 --output-dir "$FLEET_EVAL_OUTPUT"
-uv run --locked python ../scripts/dspy_baseline.py --output-dir "$FLEET_EVAL_OUTPUT"
+uv run --locked python ../scripts/diagnostics/dspy_baseline.py --pilot --repeats 1 --output-dir "$FLEET_EVAL_OUTPUT"
+uv run --locked python ../scripts/diagnostics/dspy_baseline.py --output-dir "$FLEET_EVAL_OUTPUT"
 uv run --locked python ../scripts/fleet_workflow_baseline.py --large --output-dir "$FLEET_EVAL_OUTPUT"
 ```
 
@@ -19,11 +56,200 @@ The workflow runner creates labeled sessions and synthetic memory candidates, th
 
 The DSPy runner disables model caching to measure independent inference. Seven fixture-free cases share the same reviewed inputs and serving model. It retains only relevant synthetic memories from the source traces. RLM runs with Fleet's Daytona interpreter and no additional tools. Tool-free Flex starts with its single-predictor implementation. The comparison excludes workspace-dependent cases, including the missing-file check, and makes no claim about Flex serving, delegation, or workspace execution.
 
+## Offline diagnostic: direct GPT-6 Luna versus Workspace RLM on OOLONG (2026-12-07)
+
+The [matched audit](evaluation.md#external-oolong-workspace-audit) repeated
+the same eight frozen OOLONG cases twice per arm. The direct arm sent the
+unlabeled context inline in one OpenAI request. Fleet received the context as
+a file in Daytona and used the incumbent instructions with the same model.
+
+| Measure | Direct | Fleet |
+| --- | ---: | ---: |
+| Exact passes | 5/16 | 2/16 |
+| Numeric exact passes | 0/8 | 0/8 |
+| Categorical exact passes | 5/8 | 2/8 |
+| Mean OOLONG score | 47.34% | 23.27% |
+| Median elapsed time | 1.04 s | 22.80 s |
+| Model requests | 16 | 140 |
+| Estimated model spend | $0.01485 | $0.08379 |
+
+All 32 slots were scored. One Fleet slot recovered after a Daytona transport
+timeout. Fleet usage includes the failed attempt. The $8.14 conservative
+reservation includes five Daytona allocations. Run
+`0860c1de2ad648b48f4af4aac6cd8afe` contains both arms and the raw answers.
+This offline sample compares inline inference with the Workspace RLM module
+in Daytona. It measures that diagnostic setup. The holdout stayed sealed.
+
+## Offline diagnostic: reviewed classification control (2026-12-07)
+
+Three hand-authored development fixtures cover support, claims, and incident
+records with misleading historical cues and explicit current dispositions.
+Each fixture has 12 shuffled records with a 6–6 label split. GPT-6 Luna passed
+6/6 with labels and 6/6 without labels on Daytona. Both conditions had complete
+ID coverage, 72/72 correct row labels, and 6/6 consistent aggregates. The
+deterministic scorer rejected both 190 IDs for a 188-row input and a wrong
+label mapping with a correct aggregate.
+
+The pilot verified the scorer and classification contract on short inputs.
+It did not reproduce the longer OOLONG coverage failure. No GEPA ran and the
+Fleet holdout stayed sealed. MLflow run `c3018bbf672b4a21ae659af1da934e8c`
+recorded 12 scored rollouts. Estimated model spend was $0.01476 and the
+combined reservation was $4.61.
+
+## Offline diagnostic: paired classification control (2026-12-07)
+
+The [development runner](../scripts/diagnostics/classification_control.py) compared the same
+24-, 40-, and 64-record files with visible and hidden status labels, twice per
+condition with GPT-6 Luna on Daytona. It required a complete row-ID-to-label
+artifact with every label correct before certifying the reported open count.
+A deterministic test rejected a correct total produced by two swapped labels,
+duplicate IDs, and missing or unexpected IDs.
+
+Both conditions passed 6/6. All 256 row labels per condition matched the source.
+The short synthetic fixtures use a small vocabulary of current-status phrases,
+so this establishes the verification path without reproducing the semantic
+classification difficulty of the public OOLONG sample. The repeatability gate
+found zero qualifying failure lineages. GEPA was skipped and the holdout
+remained sealed. MLflow run `d743194a9bdb4de7aa07b6661cb7cb5a` archived all 12
+rollouts. Model spend was estimated at $0.018 and the combined reservation
+was $4.63. Evidence is under
+`.fleet-evidence/fleet-classification-control-2026-12-07/`.
+
+## Offline diagnostic: external OOLONG workspace audit (2026-12-07)
+
+The [audit runner](evaluation.md#external-oolong-workspace-audit) evaluated
+the current native default RLM with OpenAI direct GPT-6 Luna and Daytona.
+The eight OOLONG-synth validation rows came from Hugging Face revision
+`81d2f8d9349f6ff329d695f9be494051e9f05cb9`. They used eight distinct context
+windows across the 8K and 16K tiers, with four categorical and four numeric
+questions. Recounting the labeled source records confirmed all eight gold
+answers. The local scorer matched the pinned upstream scorer on 32 controls.
+[Dataset revision](https://huggingface.co/datasets/oolongbench/oolong-synth/tree/81d2f8d9349f6ff329d695f9be494051e9f05cb9) ·
+[Upstream scorer](https://github.com/abertsch72/oolong/blob/0bb7eabe839218fee7fe8d007f41cfc2fd3ae24c/src/eval/eval_helpers.py)
+
+| Answer type | Exact passes | Mean OOLONG score |
+| --- | ---: | ---: |
+| Categorical | 5/8 | 62.50% |
+| Numeric | 0/8 | 22.69% |
+| Total | 5/16 | 42.59% |
+
+The Daytona traces show file reads on all 16 rollouts. Median latency was
+24.66 seconds and mean root actions were 8.31. Numeric misses included
+27 versus 28 and 166 versus 140. The graded score credits near misses.
+The workspace input format differs from the benchmark's inline format.
+The public sample stayed outside GEPA, and Fleet's six holdout cases stayed sealed.
+
+The first MLflow run `2fa28730a05d443bbbb6a65351fac264` completed four rollouts
+before the local report writer failed. The resumed run
+`d0d7c55612574b469eb63e4f0ebf008a` retained those four scored outcomes and
+completed the other 12. The local report and trace summary were verified
+against the archived MLflow run. The 180 OpenAI calls cost an estimated
+$0.10 at uncached rates. The combined conservative reservation was $6.67,
+including $6.00 for four Daytona allocations. Evidence is under
+`.fleet-evidence/fleet-oolong-workspace-2026-12-07/`.
+
+## Fleet challenge v1 (2026-12-07)
+
+### GPT-6 Luna action-instruction ablation
+
+The [development runner](evaluation.md#gpt-6-luna-development-ablation) compared
+the frozen incumbent with a short instruction to identify the governing clause,
+check record coverage, derive the last matching ID in file order, and submit
+checked JSON. Both arms ran with OpenAI direct `gpt-6-luna`, reasoning effort
+`none`, and the same Daytona image and limits. Each completion had a
+2,048-token ceiling. Four responses reached that ceiling.
+
+| Development result | Incumbent | Added action instruction |
+| --- | ---: | ---: |
+| Long-context exact passes | 10/18 | 12/18 |
+| Fresh long-context subset | 4/9 | 6/9 |
+| Workspace control passes | 4/6 | 4/6 |
+| Long-context valid JSON | 18/18 | 18/18 |
+| Long-context exact counts | 10/18 | 14/18 |
+| Long-context exact last ID | 18/18 | 15/18 |
+| Composite score | 57.92% | 64.79% |
+| Median case latency | 14.99 s | 35.48 s |
+
+All 48 scheduled outcomes were measured. The two additional long-context
+passes fell short of the four-pass gate. The fresh lineages account for the
+entire pass gain. Both arms failed both chart-control repeats. GEPA was
+skipped, Command Code received zero requests, and the holdout stayed sealed.
+
+Daytona 503s produced 19 unscored attempts. Retries on fresh sandboxes filled
+the unmeasured slots and preserved completed scores. The failed MLflow run
+`a6b94c93bc3e44c09633032948e71c1b` and the completed run
+`98f5800382a749229e806dfd165f4492` share one local experiment. The archive has
+48 completed rollout traces and the final DSPy-derived reports. A separate
+preflight stopped before scoring when Daytona initially omitted its resource
+limits. The reservation for that attempt stayed in the ledger.
+
+Including that preflight, 657 OpenAI requests returned GPT-6 Luna. Model usage
+cost an estimated $0.37 at uncached rates. The conservative reservation was
+$14.51 of the $25 cap, including $12.00 reserved for eight Daytona allocations.
+The inventory confirmed all eight were destroyed. Private results and cost
+ledgers are under `.fleet-evidence/fleet-challenge-v1-luna-2026-12-07-run/`.
+[GPT-6 Luna pricing](https://developers.openai.com/api/docs/models/gpt-6-luna) ·
+[Daytona pricing](https://www.daytona.com/pricing)
+
+### Initial challenge pilot
+
+The [challenge pilot](evaluation.md#challenge-benchmark-and-gepa-comparisons) used the native default RLM resolved from the serving configuration, based on [PR #857](https://github.com/Qredence/fleet-rlm/pull/857). Its state digest was `77b8d0ee803d2224f4dde2efb730362a0199270fb2260ad10372a8d806c63c37`. All model roles used `gpt-4.1-mini-2025-04-14` as the evaluation profile on real Daytona workspaces. The configured deployment model was DeepSeek V4.1 Flash. These are measurements of the default instructions under the pinned evaluation profile.
+
+### Evaluation-only baseline
+
+| Family | Train passes | Validation passes |
+| --- | ---: | ---: |
+| OOLONG-style long-context ledger | 0/3 | 0/3 |
+| Computational workspace | 2/3 | 1/3 |
+| Total | 2/6 | 1/6 |
+
+All 12 development cases returned measurable outcomes in one worker lane before search began. Both workspace policy-source cases passed. Both chart cases failed the full answer and artifact contract, and the validation chart explicitly failed bar geometry. Across development, six answers failed strict JSON parsing and three parsed but gave wrong values. Median case latency was 31.19 seconds. MLflow run `32653c20a68d4fb4ab64801c4221c7f5` contains the case-level evidence.
+
+### Comparison protocol
+
+Standard, diagnostic and guided GEPA used the same six training and six validation cases, seed 7, two worker lanes, an explicit budget of 30 search metric calls per arm, and one scored validation repeat per arm. DSPy caches were disabled. All arms used an instance frontier, ten RLM iterations, a shared budget of five sub-model and child-agent calls, and recursion depth two. Standard used program-level feedback. Diagnostic added component feedback. Guided kept the diagnostic metric and supplied trusted instructions to the native proposer.
+
+The selection rule ranked changed candidates by validation pass count, then by validation composite score, then by standard, diagnostic, guided order. Only a selected changed candidate and the incumbent could enter the paired holdout. The development baseline predates the optional URL allowlist check. The three search arms used the same metric revision, and the challenge rows use exact source IDs and structured verifiers throughout.
+
+### Live results
+
+| GEPA arm | Search metric calls | Native seed → selected score | Fresh validation passes, incumbent → selected | Median case latency, incumbent → selected |
+| --- | ---: | ---: | ---: | ---: |
+| Standard | 21 | 16.67% → 16.67% | 1/6 → 3/6 | 33.18 s → 26.53 s |
+| Diagnostic | 21 | 33.33% → 33.33% | 0/6 → 2/6 | 27.35 s → 32.88 s |
+| Guided proposer | 27 | 45.83% → 45.83% | 1/6 → 0/6 | 31.13 s → 34.30 s |
+
+**All three arms retained the incumbent instructions.** Fresh validation scores and latency moved even when instructions stayed identical. Every fresh validation pass came from workspace cases. The single seed, one repeat per case, and shared task templates limit the comparison to a pilot on new fixture lineages.
+
+- Standard admitted one action proposal to full validation. It carried training source IDs and region labels into its instructions and scored 0/6.
+- Diagnostic rejected both action proposals on their training mini-batches. Each scored 0.75 against its parent's 1.0 total.
+- Guided tied its parent on the first action proposal. Its other proposal told the RLM to derive IDs and policy rules from the input, verify intermediate computations, and keep the requested output format. It scored 0/6 on full validation.
+- An extraction round in each arm had no usable examples in native GEPA's selected mini-batch. Those rounds produced no proposals. Across the four live runs the model histories recorded no sub-model calls, so the pilot provides no evidence of improved recursive decomposition.
+
+**Independent qualification was skipped.** No search arm selected a changed program. The six holdout cases stayed sealed and no candidate was promoted.
+
+| Phase | MLflow run ID | Provider calls | Input tokens | Output tokens | Estimated model cost |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Development baseline | `32653c20a68d4fb4ab64801c4221c7f5` | 80 | 380,447 | 19,938 | $0.18 |
+| Standard | `d3da5d32599e4d8bac709ee401f6965c` | 242 | 1,140,984 | 53,821 | $0.54 |
+| Diagnostic | `bbe9698409524ceab044472ddc643108` | 224 | 1,072,385 | 50,483 | $0.51 |
+| Guided | `3f7be507015449d5b937fe13a559d1db` | 259 | 1,213,600 | 59,366 | $0.58 |
+
+All 805 metered provider requests succeeded. Model usage totals $1.82 at uncached rates. The model reservation ledger recorded $9.89. Pricing seven allocations at their 15-minute timeout, the observed resource limits, the highest listed core and memory rates, and a 2× regional multiplier gives a $10.45 Daytona ceiling. Together the reservations and resource ceiling total $20.34 against the $25 cap. The Daytona figure is a capacity estimate. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-4.1-mini) · [Daytona pricing](https://www.daytona.com/pricing)
+
+Per-case reports, provider usage, reflection outcomes and the SQLite MLflow experiment are archived privately under `.fleet-evidence/fleet-challenge-v1-2026-12-07/`. The archive contains 122 completed traces. The pinned real-model profile used a 2,048-token cap per completion and a 250 KB request envelope.
+
+### Deterministic verification
+
+The canonical verifiers accepted matching charts and rejected the same labels on swapped bars, a mislabeled chart, unsupported source citations, and malformed structured responses. The original 34-case file matched PR #857 byte for byte. `make check-backend` passed with 442 tests passed and five skipped, and the installed-wheel smoke loaded all 18 challenge fixtures.
+
+The native hybrid frontier was exercised separately with a deterministic DSPy 3.5.0 and GEPA 0.1.4 seed program. The native result exposed `correctness` and `verified_efficiency` aggregate objectives with values `1.0` and `1.0`. This verified objective plumbing on the seed. [DSPy 3.5.0 GEPA implementation](https://github.com/stanfordnlp/dspy/blob/3.5.0/dspy/teleprompt/gepa/gepa.py) · [GEPA 0.1.4 API](https://github.com/gepa-ai/gepa/blob/v0.1.4/src/gepa/api.py)
+
 ## Automatic skill routing (2026-12-03)
 
 The session and MLflow links in this section refer to the evaluation host’s local services.
 
-The [frozen dataset](../backend/eval_datasets/skill_routing_implicit.jsonl) has 26 training lineages and 30 held-out lineages. The [paired runner](../scripts/skill_routing_acceptance.py) completed three cache-free repeats per holdout with `typesafe:jev-1.14.0` and DSPy 3.5.0. The incumbent was `57eb08464`. The candidate used the `0.70` default for every skill.
+The [frozen dataset](../backend/eval_datasets/skill_routing_implicit.jsonl) has 26 training lineages and 30 held-out lineages. The [paired runner](../scripts/diagnostics/skill_routing_acceptance.py) completed three cache-free repeats per holdout with `typesafe:jev-1.14.0` and DSPy 3.5.0. The incumbent was `57eb08464`. The candidate used the `0.70` default for every skill.
 
 | Holdout metric | Incumbent | Candidate | Gate |
 | --- | ---: | ---: | --- |
@@ -77,7 +303,7 @@ Discard the isolated skills directories when the evaluation is complete.
 Run the RLM correctness pilot after reviewing the baseline. Supply `FLEET_EVAL_DATABASE_URL` for an isolated Neon branch. The pilot uses the JSONL-equivalent reviewed fixture set from MLflow, so it does not read examples from Neon. Its database URL guard prevents selecting the serving endpoint.
 
 ```sh
-uv run --locked python ../scripts/gepa_pilot.py --output-dir "$FLEET_EVAL_OUTPUT/gepa"
+uv run --locked python ../scripts/diagnostics/gepa_pilot.py --output-dir "$FLEET_EVAL_OUTPUT/gepa"
 ```
 
 GEPA uses seven trace-derived training rows and six separately authored validation rows. The frozen holdout contains six additional cases from disjoint fixture lineages. The comparison runs the incumbent and candidate five times per holdout case. A candidate is eligible for a separate live canary only if it improves exact correctness, passes all blocking rows, and introduces zero paired regressions.

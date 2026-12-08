@@ -17,16 +17,17 @@ import mlflow
 import yaml
 from bundled_skill_cases import cases as bundled_cases
 from bundled_skill_cases import verify_chart
-from dspy_baseline import (
+from fleet_rlm.config import Settings
+from fleet_rlm.db import create_db, save_or_update_memory
+from mlflow import MlflowClient
+from workflow_evidence import (
     CASES,
     answer_passes,
     workspace_trace_root,
     workspace_trace_task,
     workspace_trace_usage,
 )
-from fleet_rlm.config import Settings
-from fleet_rlm.db import create_db, save_or_update_memory
-from mlflow import MlflowClient
+from workflow_http import chat_frames, chat_payload, message_text
 
 
 async def evaluate(
@@ -117,11 +118,7 @@ async def evaluate(
         async def turn(session_id, prompt, skill=None, *, pins=()):
             started = time.monotonic()
             start_ms = time.time_ns() // 1_000_000
-            payload = {
-                "messages": [
-                    {"role": "user", "parts": [{"type": "text", "text": prompt}]}
-                ]
-            }
+            payload = chat_payload(prompt)
             if pins or skill:
                 payload["pinned_skills"] = list(pins) if pins else [skill]
             result = await call(
@@ -129,11 +126,7 @@ async def evaluate(
             )
             if "[DONE]" not in result.text:
                 raise RuntimeError("Fleet stream did not terminate")
-            frames = [
-                json.loads(line[6:])
-                for line in result.text.splitlines()
-                if line.startswith("data: {")
-            ]
+            frames = chat_frames(result.text)
             errors = [
                 frame.get("errorText") for frame in frames if frame["type"] == "error"
             ]
@@ -143,9 +136,7 @@ async def evaluate(
                 await call("GET", f"/api/sessions/{session_id}/messages")
             ).json()
             message = messages[-1]
-            answer = "".join(
-                part["text"] for part in message["parts"] if part["type"] == "text"
-            )
+            answer = message_text(message)
             if message["role"] != "assistant" or not answer:
                 raise RuntimeError("Fleet did not persist a final answer")
             image_queries = {
@@ -784,8 +775,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--repeats", type=int, choices=range(1, 6), default=5)
+    parser.add_argument("--repeats", type=int, choices=range(1, 6))
     suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--oolong", action="store_true")
+    parser.add_argument("--oolong-effort", choices=("none", "medium"), default="none")
+    parser.add_argument("--oolong-case", type=int, action="append", default=[])
     suites.add_argument("--large", action="store_true")
     suites.add_argument(
         "--daytona-migration",
@@ -822,6 +816,25 @@ def main():
         "--resume", type=Path, help="Keep scored results and retry missing executions."
     )
     args = parser.parse_args()
+    if args.oolong:
+        from oolong_product import run
+
+        if args.resume:
+            parser.error("--resume is unavailable for OOLONG")
+        if not asyncio.run(
+            run(
+                args.url,
+                args.output_dir,
+                args.repeats or 2,
+                args.oolong_case,
+                args.oolong_effort,
+            )
+        ):
+            raise SystemExit(1)
+        return
+    if args.oolong_case:
+        parser.error("--oolong-case requires --oolong")
+    args.repeats = args.repeats or 5
     if args.case and not (args.bundled_skills or args.catalog_skills):
         parser.error("--case requires --bundled-skills or --catalog-skills")
     if args.daytona_migration:

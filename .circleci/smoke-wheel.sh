@@ -39,8 +39,12 @@ assert pin_names["spreadsheet-audit"] is pin_names["xlsx"]
 datasets = resolve_eval_datasets_dir(settings)
 assert load_skills_dataset(datasets / "skills.jsonl", registry)
 assert load_memory_dataset(datasets / "memory.jsonl")
+challenge = load_rlm_dataset(datasets / "challenge-v1" / "cases.jsonl", settings=settings)
+assert {example.split for example in challenge} == {"train", "val", "holdout"}
+challenge_specs, _ = optimize._build_case_specs(challenge, freeze_fixtures=True)
+assert len(challenge_specs) == 18 and all(spec.input_files for spec in challenge_specs.values())
 examples = load_rlm_dataset(datasets / "rlm.jsonl", settings=settings, registry=registry)
-specs, _, _ = optimize._build_case_spec_tables(examples)
+specs, _ = optimize._build_case_specs(examples)
 fixture = next(spec for spec in specs.values() if spec.fixture_id)
 files, web = optimize._resolve_case_fixtures(fixture)
 assert files or web

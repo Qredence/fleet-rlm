@@ -9,7 +9,7 @@ import dspy
 import mlflow
 import mlflow.dspy
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
-from dspy_baseline import CASES, INPUTS, answer_passes, example_from_trace
+from dspy_baseline import INPUTS, example_from_trace
 from fleet_rlm import agent
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize import (
@@ -19,6 +19,7 @@ from fleet_rlm.optimize import (
 )
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 from mlflow import MlflowClient
+from workflow_evidence import CASES, answer_passes
 
 
 def case_example(case_id, lineage, task, expected, **context):

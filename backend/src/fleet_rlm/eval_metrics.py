@@ -152,6 +152,88 @@ def _verify_svg_labels(payload: bytes, required_labels: Sequence[str]) -> tuple[
     return True, "all required SVG text labels present"
 
 
+def _svg_number(node: ElementTree.Element, key: str) -> float:
+    value = float(node.attrib[key])
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite {key}")
+    return value
+
+
+def _svg_viewport(root: ElementTree.Element) -> tuple[float, float, float, float]:
+    dimensions = tuple(
+        float(root.get(key, default))
+        for key, default in (
+            ("width", "300"),
+            ("height", "150"),
+        )
+    )
+    if not all(math.isfinite(value) and value > 0 for value in dimensions):
+        raise ValueError("Invalid SVG dimensions")
+    if "viewBox" in root.attrib:
+        x, y, width, height = map(float, re.split(r"[\s,]+", root.attrib["viewBox"].strip()))
+    else:
+        x, y = 0.0, 0.0
+        width, height = dimensions
+    if not all(map(math.isfinite, (x, y, width, height))) or min(width, height) <= 0:
+        raise ValueError("Invalid SVG viewport")
+    return x, y, x + width, y + height
+
+
+def _svg_bar_bounds(bar: ElementTree.Element) -> tuple[float, float, float, float]:
+    x, y, width, height = (_svg_number(bar, key) for key in ("x", "y", "width", "height"))
+    return x, y, x + width, y + height
+
+
+def _verify_svg_bars(payload: bytes, spec: Mapping[str, Any]) -> list[str]:
+    """Verify a simple, fixed-axis SVG against independent category/value labels."""
+    root = ElementTree.fromstring(payload)
+    if root.tag.split("}")[-1] != "svg" or any(
+        attr in node.attrib
+        for node in root.iter()
+        for attr in (
+            "transform",
+            "clip-path",
+            "style",
+            "display",
+            "visibility",
+            "opacity",
+            "fill-opacity",
+            "mask",
+            "filter",
+        )
+    ):
+        return ["unsupported SVG bar geometry"]
+    if root.findall(".//{*}style"):
+        return ["unsupported SVG stylesheet"]
+    bars = root.findall("{*}rect")
+    expected = spec["bars"]
+    if len(bars) != len(expected):
+        return ["incorrect number of plotted bars"]
+    labels = {"".join(node.itertext()).strip(): node for node in root.findall("{*}text")}
+    if any(bar.get("fill", root.get("fill", "black")) in {"none", "transparent"} for bar in bars):
+        return ["bars must have visible fill"]
+    left, top, right, bottom = _svg_viewport(root)
+    by_x = sorted(map(_svg_bar_bounds, bars))
+    if any(not (left <= x < x2 <= right and top <= y <= y2 <= bottom) for x, y, x2, y2 in by_x):
+        return ["plotted bars must fit inside the viewport"]
+    if any(a[2] > b[0] for a, b in zip(by_x, by_x[1:], strict=False)):
+        return ["plotted bars must not overlap"]
+    failures = []
+    for (x, y, x2, y2), (category, bar_spec) in zip(
+        by_x, sorted(expected.items(), key=lambda item: item[1]["x"]), strict=True
+    ):
+        label = labels.get(category)
+        if label is None or not x <= _svg_number(label, "x") <= x2:
+            failures.append(f"{category}: wrong or misplaced axis label")
+        if not (
+            abs(x - bar_spec["x"]) <= 1
+            and abs(y2 - spec["baseline"]) <= 1
+            and abs(y2 - y - bar_spec["value"] * spec["units_per_value"]) <= 1
+        ):
+            failures.append(f"{category}: plotted geometry disagrees with source values")
+    return failures
+
+
 def _verify_skill_md(payload: bytes, spec: Mapping[str, Any]) -> tuple[bool, str]:
     max_bytes = int(spec.get("max_bytes", skills.MAX_SKILL_BYTES))
     if len(payload) > max_bytes:
@@ -226,19 +308,43 @@ def _verify_json_answer(
         expected_obj = json.loads(expected_raw)
     candidate_text = actual_raw if strict_json else _strip_json_fences(actual_raw)
     try:
-        actual_obj = json.loads(candidate_text)
-    except json.JSONDecodeError as error:
+        actual_obj = load_strict_json(candidate_text)
+    except (ValueError, RecursionError) as error:
         mode = "strict JSON" if strict_json else "JSON"
         return (
             0.0,
             False,
-            f"Expected valid {mode} answer, failed to parse ({error.msg}).",
+            f"Expected valid {mode} answer, failed to parse ({error}).",
         )
     diffs = _json_equal(actual_obj, expected_obj, abs_tol=abs_tol)
     if not diffs:
         return 1.0, True, "JSON verification passed."
     summary = "; ".join(diffs[:6])
     return 0.0, False, f"JSON verification failed: {summary}."
+
+
+def load_strict_json(raw: str | bytes) -> Any:
+    def unique_object(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("duplicate object keys")
+        return values
+
+    def reject_constant(value):
+        raise ValueError(f"non-finite number {value}")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            reject_constant(value)
+        return number
+
+    return json.loads(
+        raw,
+        object_pairs_hook=unique_object,
+        parse_constant=reject_constant,
+        parse_float=finite_float,
+    )
 
 
 def _checklist_constraints(verifier: Mapping[str, Any], actual_raw: str) -> list[str]:
@@ -314,6 +420,12 @@ def _check_artifact_media(norm_path, payload, check_spec) -> list[str]:
         ok, msg = _verify_png_nonblank(payload, min_size=int(check_spec.get("min_size", 100)))
         if not ok:
             artifact_failures.append(f"{norm_path}: {msg}")
+    if chart := check_spec.get("svg_bars"):
+        try:
+            failures = _verify_svg_bars(payload, chart)
+        except (ElementTree.ParseError, KeyError, TypeError, ValueError):
+            failures = ["invalid SVG bar geometry"]
+        artifact_failures.extend(f"{norm_path}: {failure}" for failure in failures)
     return artifact_failures
 
 
@@ -321,8 +433,8 @@ def _check_artifact_json(norm_path, payload, check_spec) -> list[str]:
     artifact_failures: list[str] = []
     if "json_equals" in check_spec and check_spec["json_equals"] is not None:
         try:
-            parsed_json = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            parsed_json = load_strict_json(payload)
+        except (ValueError, RecursionError) as error:
             artifact_failures.append(f"{norm_path}: invalid JSON ({error})")
         else:
             diffs = _json_equal(
@@ -427,6 +539,14 @@ def _evaluate_verifier(
 
     if not verifier:
         return _legacy_token_f1(expected_raw, actual_raw)
+
+    if "allowed_urls" in verifier:
+        cited = {
+            url.rstrip(".,;:!?") for url in re.findall(r"https?://[^\s<>()\[\]\"']+", actual_raw)
+        }
+        unsupported = cited - set(verifier["allowed_urls"])
+        if unsupported:
+            return 0.0, False, "Unsupported citations: " + ", ".join(sorted(unsupported)[:4])
 
     vtype = str(verifier.get("type", "")).strip()
     if vtype == "exact":
@@ -646,10 +766,104 @@ def rlm_metric(
     program_trace: Any = None,
     *,
     judge_lm: dspy.BaseLM | None = None,
+    diagnostics: bool = True,
+    objectives: bool = False,
 ) -> ScoreWithFeedback:
     """Verifier-first hybrid GEPA metric combining correctness with execution discipline."""
-    outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm)
-    return ScoreWithFeedback(score=outcome.score, feedback=outcome.feedback, outcome=outcome)
+    cached = getattr(pred, "_fleet_rlm_outcome", None)
+    if cached is not None and cached[0] is gold and cached[1] is judge_lm:
+        outcome = cached[2]
+    else:
+        outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm)
+        if isinstance(pred, dspy.Prediction):
+            # Native GEPA reuses this prediction when requesting component feedback.
+            pred._fleet_rlm_outcome = (gold, judge_lm, outcome)
+    feedback = (
+        _predictor_feedback(pred_name, pred_trace, outcome) if diagnostics else outcome.feedback
+    )
+    scores = {
+        "correctness": outcome.correctness,
+        "verified_efficiency": outcome.correctness
+        / (1 + (outcome.telemetry.get("root_actions") or 0) / 10),
+    }
+    return ScoreWithFeedback(
+        score=outcome.score,
+        feedback=feedback,
+        outcome=outcome,
+        objective_scores=scores if objectives else None,
+    )
+
+
+def _predictor_feedback(pred_name: str | None, pred_trace: Any, outcome: RlmCaseOutcome) -> str:
+    component = (pred_name or "").rpartition(".")[-1]
+    telemetry = outcome.telemetry
+    if not pred_trace:
+        return outcome.feedback
+    if component == "generate_action":
+        code = str(getattr(pred_trace[-1][2], "code", ""))
+        step = "This action called SUBMIT. " if re.search(r"\bSUBMIT\s*\(", code) else ""
+        feedback = (
+            step + f"Root actions {telemetry.get('root_actions', 'unknown')}, "
+            f"Python errors {telemetry.get('python_errors', 'unknown')}, "
+            f"child RLMs {telemetry.get('child_rlms', 'unknown')}. "
+            "Use focused reads and check intermediate totals, source IDs, and saved outputs. "
+            "Delegate independent chunks only when their evidence can be combined reliably."
+        )
+    elif component == "extract":
+        feedback = (
+            "Extraction ran after the action loop. Use only evidence in the execution state. "
+            "Check output types and required fields, preserve verified source IDs and artifacts, "
+            "and acknowledge any unresolved values."
+        )
+    else:
+        return outcome.feedback
+    return f"{feedback} Overall task {'passed' if outcome.passed else 'failed'}."
+
+
+def _has_artifact_checks(spec: Any, *, answer_verified: bool) -> bool:
+    if not isinstance(spec, Mapping):
+        return False
+    skill_spec = spec.get("skill_md")
+    return bool(
+        spec.get("json_equals") is not None
+        or any(spec.get(key) for key in ("text_contains", "svg_bars", "svg_labels"))
+        or (isinstance(skill_spec, Mapping) and skill_spec.get("required_tokens"))
+        or (answer_verified and spec.get("png_nonblank"))
+    )
+
+
+def has_verified_ground_truth(verifier: Mapping[str, Any] | None, answer: str = "") -> bool:
+    if not isinstance(verifier, Mapping):
+        return False
+    match verifier.get("type"):
+        case "artifact":
+            artifacts = verifier.get("artifacts")
+            answer_verified = has_verified_ground_truth(verifier.get("answer_verifier"), answer)
+            return (
+                isinstance(artifacts, Mapping)
+                and bool(artifacts)
+                and all(
+                    _has_artifact_checks(spec, answer_verified=answer_verified)
+                    for spec in artifacts.values()
+                )
+                and ("answer_verifier" not in verifier or answer_verified)
+            )
+        case "fact_checklist":
+            return bool(verifier.get("required_patterns"))
+        case "rubric":
+            return bool(verifier.get("required_facts") or verifier.get("required_urls"))
+        case "exact":
+            expected = verifier.get("expected")
+            return bool(str(expected if expected is not None else answer).strip())
+        case "json":
+            if verifier.get("expected") is not None:
+                return True
+            try:
+                load_strict_json(answer)
+            except (ValueError, RecursionError):
+                return False
+            return True
+    return False
 
 
 def decision_value(value: Any) -> Any:

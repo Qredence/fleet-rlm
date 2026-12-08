@@ -1114,7 +1114,7 @@ async def test_expired_turn_does_not_start_a_worker(settings, tmp_path):
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_benchmark_reads_only_the_rlm_subtree(monkeypatch, wrapped):
     monkeypatch.syspath_prepend(Path(__file__).resolve().parents[2] / "scripts")
-    from dspy_baseline import workspace_trace_root, workspace_trace_task, workspace_trace_usage
+    from workflow_evidence import workspace_trace_root, workspace_trace_task, workspace_trace_usage
 
     usage = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}
     rlm = SimpleNamespace(

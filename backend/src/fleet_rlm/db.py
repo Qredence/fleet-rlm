@@ -1782,12 +1782,15 @@ async def _lock_pending_evaluation_memory(
         raise MemoryEvaluationConflictError("Memory changed while evaluation was starting")
 
 
-async def _lock_active_rlm_promotion(connection: AsyncSession) -> OptimizationPromotion | None:
-    # Serialize transitions even when there is no active row to lock.
-    await connection.execute(select(func.pg_advisory_xact_lock(*_RLM_PROMOTION_LOCK)))
+async def _lock_active_promotion(
+    connection: AsyncSession, target: OptimizationTarget
+) -> OptimizationPromotion | None:
+    if target == "rlm":
+        # Serialize transitions even when there is no active row to lock.
+        await connection.execute(select(func.pg_advisory_xact_lock(*_RLM_PROMOTION_LOCK)))
     return await connection.scalar(
         select(OptimizationPromotion)
-        .where(OptimizationPromotion.target == "rlm", OptimizationPromotion.active.is_(True))
+        .where(OptimizationPromotion.target == target, OptimizationPromotion.active.is_(True))
         .with_for_update()
     )
 
@@ -1811,7 +1814,7 @@ async def _check_rlm_admission(
         return
     if incumbent is None:
         raise ValueError("RLM job admission requires an incumbent snapshot")
-    _check_rlm_promotion_identity(await _lock_active_rlm_promotion(connection), incumbent)
+    _check_rlm_promotion_identity(await _lock_active_promotion(connection, target), incumbent)
 
 
 async def create_optimization_job(
@@ -2099,32 +2102,20 @@ async def promote_optimization_artifact(
                 )
                 if provider is None:
                     raise LookupError(f"LLM provider {decision_provider_id} does not exist")
+            active = await _lock_active_promotion(connection, target)
             if target == "rlm":
                 if rlm_incumbent is None:
                     raise StaleRlmIncumbentError(
                         "This candidate lacks an incumbent snapshot. Start a new optimization job."
                     )
-                active = await _lock_active_rlm_promotion(connection)
                 _check_rlm_promotion_identity(active, rlm_incumbent)
                 if active is None and rlm_incumbent != rlm_fallback:
                     raise StaleRlmIncumbentError(
                         "The serving RLM changed. Start a new optimization job."
                     )
-                active_rows = [active] if active is not None else []
-            else:
-                active_rows = (
-                    await connection.scalars(
-                        select(OptimizationPromotion)
-                        .where(
-                            OptimizationPromotion.target == target,
-                            OptimizationPromotion.active.is_(True),
-                        )
-                        .with_for_update()
-                    )
-                ).all()
-            for current in active_rows:
-                current.active = False
-                current.rolled_back_at = func.now()
+            if active is not None:
+                active.active = False
+                active.rolled_back_at = func.now()
             await connection.flush()
             effective_program_kind = (
                 program_kind if program_kind is not None else ("rlm" if target == "rlm" else None)
@@ -2161,18 +2152,7 @@ async def rollback_optimization_target(
 ) -> OptimizationPromotion | None:
     try:
         async with db.begin() as connection:
-            current = (
-                await _lock_active_rlm_promotion(connection)
-                if target == "rlm"
-                else await connection.scalar(
-                    select(OptimizationPromotion)
-                    .where(
-                        OptimizationPromotion.target == target,
-                        OptimizationPromotion.active.is_(True),
-                    )
-                    .with_for_update()
-                )
-            )
+            current = await _lock_active_promotion(connection, target)
             if current is None:
                 return None
             current.active = False

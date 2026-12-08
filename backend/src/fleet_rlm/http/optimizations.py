@@ -909,6 +909,11 @@ def _verified_promotion_incumbent(job: store.OptimizationJob) -> IncumbentIdenti
             409,
             "Candidate lacks complete evidence for this artifact. Start a new optimization job.",
         )
+    if (
+        report.get("verified_ground_truth") is not True
+        or report.get("evaluation_mode") != "qualify"
+    ):
+        raise HTTPException(409, "Serving activation requires verified qualification evidence.")
     return identity
 
 

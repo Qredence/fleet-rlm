@@ -56,6 +56,8 @@ def holdout_evidence(examples: Sequence[dspy.Example], result: Any) -> HoldoutEv
         row = {
             "case_id": case_id,
             "lineage": example_lineage(example),
+            "family": getattr(example, "family", None),
+            "split": getattr(example, "split", None),
             "repeat": repeat,
             "blocking": bool(getattr(example, "blocking", False)),
         }
@@ -94,6 +96,7 @@ def summarize_holdout(rows: Sequence[Mapping[str, Any]]) -> dict[str, float]:
     total = len(rows)
     telemetry = [row["telemetry"] for row in rows]
     return {
+        "pass_rate": round(sum(row["passed"] is True for row in rows) / total, 6),
         "correctness": round(sum(float(row["correctness"]) for row in rows) / total, 6),
         "submit_rate": round(
             sum(item.get("completion") == "submit" for item in telemetry) / total, 6
@@ -103,6 +106,29 @@ def summarize_holdout(rows: Sequence[Mapping[str, Any]]) -> dict[str, float]:
         ),
         "py_errors": float(sum(int(item.get("python_errors") or 0) for item in telemetry)),
     }
+
+
+def summarize_families(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    grouped = defaultdict(list)
+    for row in rows:
+        family = f"{row.get('split') or 'eval'}.{row.get('family') or 'general'}"
+        grouped[family].append(row)
+    summaries = {}
+    for family, members in grouped.items():
+        measured = [row for row in members if row["passed"] is not None]
+        latencies = [
+            elapsed
+            for row in measured
+            if (elapsed := row["telemetry"].get("elapsed_ms")) is not None
+        ]
+        summaries[family] = {
+            "expected": len(members),
+            "measured": len(measured),
+            "failed": [row["case_id"] for row in measured if row["passed"] is False],
+            "mean_elapsed_ms": sum(latencies) / len(latencies) if latencies else None,
+            **(summarize_holdout(measured) if measured else {}),
+        }
+    return summaries
 
 
 def rlm_gate_checks(
@@ -199,30 +225,11 @@ def _group_case_rows(
 
 
 def _case_rates(rows: Sequence[Mapping[str, Any]]) -> tuple[float, float, float]:
-    if not rows:
-        return 0.0, 0.0, 0.0
     count = len(rows)
     return (
         sum(float(row["score"]) for row in rows) / count,
         sum(float(row["correctness"]) for row in rows) / count,
         sum(bool(row["passed"]) for row in rows) / count,
-    )
-
-
-def _case_metadata(
-    example: dspy.Example | None, rows: Sequence[Mapping[str, Any]]
-) -> tuple[str, str | None, bool]:
-    lineage = example_lineage(example) if example is not None else None
-    preview = str(getattr(example, "task", "") or "")[:180]
-    blocking = (
-        any(bool(row.get("blocking")) for row in rows)
-        if example is None
-        else bool(getattr(example, "blocking", False))
-    )
-    return (
-        preview,
-        lineage or next((r["lineage"] for r in rows if r.get("lineage") is not None), None),
-        blocking,
     )
 
 
@@ -234,23 +241,19 @@ def rlm_case_report(
     blocking_failures: Sequence[Mapping[str, Any]],
     limit: int = 50,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Pair holdout repeats once for both display deltas and the promotion gate."""
-    examples_by_id = {
-        str(getattr(ex, "case_id", None) or f"row-{index}"): ex
-        for index, ex in enumerate(holdout_examples, 1)
-    }
+    """Summarize two complete arms measured on the same case-and-repeat schedule."""
+    examples_by_id = {str(ex.case_id): ex for ex in holdout_examples}
     base_by_id = _group_case_rows(baseline_rows)
     cand_by_id = _group_case_rows(candidate_rows)
 
     blocking_failed_ids = {str(row.get("case_id")) for row in blocking_failures}
     regressions: list[dict[str, Any]] = []
     deltas: list[dict[str, Any]] = []
-    for case_id in sorted(base_by_id.keys() | cand_by_id.keys()):
-        b_rows = base_by_id.get(case_id, [])
-        c_rows = cand_by_id.get(case_id, [])
+    for case_id, b_rows in sorted(base_by_id.items()):
+        c_rows = cand_by_id[case_id]
         b_score, b_corr, b_pass = _case_rates(b_rows)
         c_score, c_corr, c_pass = _case_rates(c_rows)
-        paired_regression = bool(b_rows and c_rows and c_pass < b_pass)
+        paired_regression = c_pass < b_pass
         if paired_regression:
             regressions.append(
                 {
@@ -260,9 +263,7 @@ def rlm_case_report(
                 }
             )
 
-        preview, lineage, is_blocking = _case_metadata(
-            examples_by_id.get(case_id), (*c_rows, *b_rows)
-        )
+        preview = str(examples_by_id[case_id].task or "")[:180]
         blocking_failed = case_id in blocking_failed_ids
 
         if paired_regression or blocking_failed or c_score < b_score:
@@ -284,9 +285,9 @@ def rlm_case_report(
         deltas.append(
             {
                 "case_id": case_id,
-                "lineage": lineage,
+                "lineage": b_rows[0]["lineage"],
                 "input_preview": preview,
-                "blocking": is_blocking,
+                "blocking": b_rows[0]["blocking"],
                 "blocking_failed": blocking_failed,
                 "paired_regression": paired_regression,
                 "baseline_score": round(b_score, 6),
@@ -296,7 +297,7 @@ def rlm_case_report(
                 "baseline_pass_rate": round(b_pass, 6),
                 "candidate_pass_rate": round(c_pass, 6),
                 "delta": round(c_score - b_score, 6),
-                "repeats": len(c_rows) or len(b_rows),
+                "repeats": len(c_rows),
                 "outcome": outcome,
                 "baseline_feedback": b_fb[:240],
                 "candidate_feedback": c_fb[:240],
