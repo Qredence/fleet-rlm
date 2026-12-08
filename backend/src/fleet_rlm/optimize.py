@@ -4,8 +4,8 @@ import argparse
 import asyncio
 import copy
 import difflib
+import hashlib
 import importlib.util
-import io
 import json
 import logging
 import math
@@ -17,18 +17,19 @@ import signal
 import sys
 import threading
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, AsyncExitStack, contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
+from importlib.metadata import version
 from ipaddress import ip_address
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from xml.etree import ElementTree
 
 import dspy
 import httpx
@@ -38,13 +39,29 @@ from dspy.experimental import ReAnchor
 from dspy.primitives.code_interpreter import CodeExecutionError
 from dspy.primitives.sandbox_guest import CALL_TOOL, LM_TOOL, TAG, WIRE
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
+from gepa.core.callbacks import BudgetUpdatedEvent, OptimizationEndEvent
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 from sqlalchemy import select
 
-from . import agent, db, interpreter, llm_registry, skills
+from . import agent, db, eval_metrics, eval_qualification, interpreter, llm_registry, skills
 from .config import Settings
+from .eval_metrics import (
+    decision_probability,
+    decision_value,
+    memory_metric,
+    rlm_metric,
+    skill_metric,
+    skill_sets,
+)
+from .eval_qualification import (
+    holdout_evidence,
+    rlm_case_report,
+    rlm_gate_checks,
+    summarize_holdout,
+)
 from .opt_datasets import (
     decode_inline_files,
+    example_lineage,
     optimizer_settings_secrets,
     parse_lineage,
     parse_prior_turns,
@@ -56,6 +73,7 @@ from .opt_datasets import (
     read_jsonl,
     scrub_secrets,
 )
+from .rlm_incumbent import RlmIncumbent, canonical_json_sha256, snapshot
 
 _LOG = logging.getLogger(__name__)
 
@@ -476,6 +494,7 @@ class _RolloutTelemetry:
     web_exhausted: bool = False
     completion: Literal["submit", "iteration_limit", "unknown"] = "unknown"
     error_samples: list[str] = field(default_factory=list)
+    elapsed_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -488,16 +507,6 @@ class _CaseSpec:
     web_fixtures: dict[str, Any] | None = None
     enable_web_tools: bool = False
     enable_spawn_agent: bool = True
-
-
-@dataclass(frozen=True)
-class _RlmCaseOutcome:
-    score: float
-    correctness: float
-    passed: bool
-    feedback: str
-    blocking: bool
-    telemetry: dict[str, Any]
 
 
 @dataclass
@@ -746,175 +755,45 @@ def _build_instruction_diffs(
     return diffs
 
 
-def _extract_gepa_candidate_history(
-    detailed: Any,
-    *,
-    extra_secrets: Sequence[str] = (),
-) -> list[dict[str, Any]]:
-    """Safely extract structured GEPA candidate trajectory from compiled.detailed_results."""
-    if detailed is None:
+def _extract_gepa_candidate_history(detailed: Any) -> list[dict[str, Any]]:
+    """Project native candidate results into the existing run inspector fields."""
+    scores = getattr(detailed, "val_aggregate_scores", None)
+    if not scores:
         return []
+    best_idx = detailed.best_idx
+    indices: Sequence[int] = range(len(scores))
+    if len(scores) > _MAX_CANDIDATE_HISTORY:
+        pinned = {0, best_idx}
+        tail = range(len(scores) - _MAX_CANDIDATE_HISTORY + len(pinned), len(scores))
+        indices = sorted(pinned.union(tail))
 
-    raw_scores = getattr(detailed, "val_aggregate_scores", None)
-    raw_parents = getattr(detailed, "parents", None)
-    raw_counts = getattr(detailed, "discovery_eval_counts", None)
-    raw_candidates = getattr(detailed, "candidates", None)
-    raw_reflections = getattr(detailed, "reflection_summaries", None)
-    if raw_reflections is None:
-        raw_reflections = getattr(detailed, "reflections", None)
-    raw_accepted = getattr(detailed, "accepted", None)
-
-    scores: list[Any] = (
-        list(raw_scores)
-        if isinstance(raw_scores, Sequence) and not isinstance(raw_scores, (str, bytes))
-        else []
-    )
-    parents: list[Any] = (
-        list(raw_parents)
-        if isinstance(raw_parents, Sequence) and not isinstance(raw_parents, (str, bytes))
-        else []
-    )
-    counts: list[Any] = (
-        list(raw_counts)
-        if isinstance(raw_counts, Sequence) and not isinstance(raw_counts, (str, bytes))
-        else []
-    )
-    candidates: list[Any] = (
-        list(raw_candidates)
-        if isinstance(raw_candidates, Sequence) and not isinstance(raw_candidates, (str, bytes))
-        else []
-    )
-    reflections: list[Any] = (
-        list(raw_reflections)
-        if isinstance(raw_reflections, Sequence) and not isinstance(raw_reflections, (str, bytes))
-        else []
-    )
-    accepted_flags: list[Any] = (
-        list(raw_accepted)
-        if isinstance(raw_accepted, Sequence) and not isinstance(raw_accepted, (str, bytes))
-        else []
-    )
-
-    total = max(len(scores), len(candidates))
-    if total == 0:
-        return []
-
-    numeric_scores: list[float | None] = []
-    for idx in range(total):
-        val = scores[idx] if idx < len(scores) else None
-        if (
-            isinstance(val, (int, float))
-            and not isinstance(val, bool)
-            and math.isfinite(float(val))
-        ):
-            numeric_scores.append(round(float(val), 6))
-        else:
-            numeric_scores.append(None)
-
-    raw_best_idx = getattr(detailed, "best_idx", None)
-    if (
-        isinstance(raw_best_idx, int)
-        and not isinstance(raw_best_idx, bool)
-        and 0 <= raw_best_idx < total
-    ):
-        best_idx: int | None = raw_best_idx
-    else:
-        valid_pairs = [(idx, sc) for idx, sc in enumerate(numeric_scores) if sc is not None]
-        best_idx = max(valid_pairs, key=lambda pair: pair[1])[0] if valid_pairs else None
-
-    cand_instructions: list[dict[str, str]] = []
-    for idx in range(total):
-        if idx < len(candidates):
-            try:
-                cand_instructions.append(_extract_predictor_instructions(candidates[idx]))
-            except Exception:
-                cand_instructions.append({})
-        else:
-            cand_instructions.append({})
-
-    history: list[dict[str, Any]] = []
-    for idx in range(total):
-        val_score = numeric_scores[idx]
-        parent_list: list[int] = []
-        if idx < len(parents):
-            raw_parent = parents[idx]
-            if isinstance(raw_parent, int) and not isinstance(raw_parent, bool):
-                parent_list = [raw_parent]
-            elif isinstance(raw_parent, Sequence) and not isinstance(raw_parent, (str, bytes)):
-                parent_list = [
-                    p
-                    for p in raw_parent
-                    if isinstance(p, int) and not isinstance(p, bool) and 0 <= p < total
-                ]
-        parent_idx = parent_list[0] if parent_list else None
-
-        metric_calls: int | None = None
-        if idx < len(counts):
-            raw_count = counts[idx]
-            if isinstance(raw_count, int) and not isinstance(raw_count, bool):
-                metric_calls = raw_count
-
-        if idx < len(accepted_flags) and isinstance(accepted_flags[idx], bool):
-            accepted = accepted_flags[idx]
-        elif idx == 0 or parent_idx is None:
-            accepted = True
-        else:
-            parent_score = numeric_scores[parent_idx]
-            accepted = (
-                True
-                if (val_score is not None and (parent_score is None or val_score > parent_score))
-                or idx == best_idx
-                else False
+    history = []
+    for index in indices:
+        parents = [parent for parent in detailed.parents[index] if parent is not None]
+        parent = parents[0] if parents else None
+        summary = "Incumbent seed candidate" if index == 0 else None
+        if parent is not None:
+            before = _extract_predictor_instructions(detailed.candidates[parent])
+            after = _extract_predictor_instructions(detailed.candidates[index])
+            changed = sorted(
+                name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
             )
-
-        reflection_summary: str | None = None
-        if (
-            idx < len(reflections)
-            and isinstance(reflections[idx], str)
-            and reflections[idx].strip()
-        ):
-            reflection_summary = scrub_secrets(reflections[idx].strip(), extra_secrets)[:300]
-        elif idx == 0:
-            reflection_summary = "Baseline seed candidate"
-        elif parent_idx is not None and cand_instructions[idx] and cand_instructions[parent_idx]:
-            changed_parts: list[str] = []
-            for pred_name, after_text in cand_instructions[idx].items():
-                before_text = cand_instructions[parent_idx].get(pred_name, "")
-                if before_text != after_text:
-                    added = 0
-                    removed = 0
-                    for line in difflib.unified_diff(
-                        before_text.splitlines(), after_text.splitlines(), lineterm=""
-                    ):
-                        if line.startswith("+") and not line.startswith("+++"):
-                            added += 1
-                        elif line.startswith("-") and not line.startswith("---"):
-                            removed += 1
-                    changed_parts.append(f"{pred_name} (+{added}/-{removed} lines)")
-            if changed_parts:
-                reflection_summary = f"Mutated {', '.join(changed_parts)}"[:300]
-
+            if changed:
+                summary = f"Changed {', '.join(changed)}"[:300]
+        score = scores[index]
         history.append(
             {
-                "candidate_idx": idx,
-                "val_score": val_score,
-                "parent": parent_idx,
-                "parents": parent_list,
-                "accepted": accepted,
-                "is_best": idx == best_idx,
-                "metric_calls": metric_calls,
-                "reflection_summary": reflection_summary,
+                "candidate_idx": index,
+                "val_score": round(score, 6) if math.isfinite(score) else None,
+                "parent": parent,
+                "parents": parents,
+                "accepted": True,
+                "is_best": index == best_idx,
+                "metric_calls": detailed.discovery_eval_counts[index],
+                "reflection_summary": summary,
             }
         )
-
-    if len(history) <= _MAX_CANDIDATE_HISTORY:
-        return history
-    pinned_indices = {0, len(history) - 1}
-    if best_idx is not None:
-        pinned_indices.add(best_idx)
-    tail_slots = _MAX_CANDIDATE_HISTORY - len(pinned_indices)
-    selected = sorted(pinned_indices | set(range(max(0, len(history) - tail_slots), len(history))))
-    return [history[idx] for idx in selected[:_MAX_CANDIDATE_HISTORY]]
+    return history
 
 
 def _build_reanchor_gate_checks(
@@ -983,90 +862,6 @@ def _memory_false_positive_check(
     }
 
 
-def _build_rlm_gate_checks(
-    *,
-    instructions_changed: bool,
-    baseline_score: float,
-    optimized_score: float,
-    baseline_correctness: float,
-    candidate_correctness: float,
-    blocking_failure_count: int,
-    paired_regression_count: int,
-) -> list[dict[str, Any]]:
-    score_improved = optimized_score > baseline_score
-    correctness_ok = candidate_correctness >= baseline_correctness
-    zero_blocking = blocking_failure_count == 0
-    zero_regressions = paired_regression_count == 0
-    return [
-        {
-            "name": "instructions_changed",
-            "label": "Instructions changed from baseline",
-            "passed": bool(instructions_changed),
-            "actual": bool(instructions_changed),
-            "threshold": True,
-            "reason": (
-                "Compiled program modified instructions or module source"
-                if instructions_changed
-                else "Compiled program instructions are identical to baseline"
-            ),
-        },
-        {
-            "name": "holdout_score_improved",
-            "label": "Holdout score improved over baseline",
-            "passed": bool(score_improved),
-            "actual": optimized_score,
-            "threshold": f"> {baseline_score:.2f}",
-            "reason": (
-                f"Holdout score improved from {baseline_score:.2f} to {optimized_score:.2f}"
-                if score_improved
-                else (
-                    f"Holdout score {optimized_score:.2f} did not beat "
-                    f"baseline {baseline_score:.2f}"
-                )
-            ),
-        },
-        {
-            "name": "correctness_non_regression",
-            "label": "Correctness did not regress",
-            "passed": bool(correctness_ok),
-            "actual": candidate_correctness,
-            "threshold": f">= {baseline_correctness:.4f}",
-            "reason": (
-                f"Correctness {candidate_correctness:.4f} >= baseline {baseline_correctness:.4f}"
-                if correctness_ok
-                else (
-                    f"Correctness regressed from {baseline_correctness:.4f} "
-                    f"to {candidate_correctness:.4f}"
-                )
-            ),
-        },
-        {
-            "name": "zero_blocking_failures",
-            "label": "Zero blocking case failures",
-            "passed": bool(zero_blocking),
-            "actual": blocking_failure_count,
-            "threshold": 0,
-            "reason": (
-                "All blocking holdout cases passed"
-                if zero_blocking
-                else f"{blocking_failure_count} blocking holdout failure(s) detected"
-            ),
-        },
-        {
-            "name": "zero_paired_regressions",
-            "label": "Zero paired case regressions",
-            "passed": bool(zero_regressions),
-            "actual": paired_regression_count,
-            "threshold": 0,
-            "reason": (
-                "No holdout case pass rate regressed vs baseline"
-                if zero_regressions
-                else f"{paired_regression_count} holdout case(s) regressed vs baseline"
-            ),
-        },
-    ]
-
-
 def _build_reanchor_case_deltas(
     before_records: Sequence[Mapping[str, Any]],
     after_records: Sequence[Mapping[str, Any]],
@@ -1112,137 +907,6 @@ def _build_reanchor_case_deltas(
     return combined, fixed[:limit], regressed[:limit]
 
 
-def _group_case_rows(
-    rows: Sequence[Mapping[str, Any]],
-) -> dict[str, list[Mapping[str, Any]]]:
-    grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for row in rows:
-        grouped[str(row["case_id"])].append(row)
-    return grouped
-
-
-def _case_rates(rows: Sequence[Mapping[str, Any]]) -> tuple[float, float, float]:
-    if not rows:
-        return 0.0, 0.0, 0.0
-    count = len(rows)
-    return (
-        sum(float(row["score"]) for row in rows) / count,
-        sum(float(row["correctness"]) for row in rows) / count,
-        sum(bool(row["passed"]) for row in rows) / count,
-    )
-
-
-def _case_metadata(
-    example: dspy.Example | None, rows: Sequence[Mapping[str, Any]]
-) -> tuple[str, str | None, bool]:
-    lineage = _example_lineage(example) if example is not None else None
-    preview = str(getattr(example, "task", "") or "")[:180]
-    blocking = (
-        any(bool(row.get("blocking")) for row in rows)
-        if example is None
-        else bool(getattr(example, "blocking", False))
-    )
-    return (
-        preview,
-        lineage or next((r["lineage"] for r in rows if r.get("lineage") is not None), None),
-        blocking,
-    )
-
-
-def _build_rlm_case_report(
-    baseline_rows: Sequence[Mapping[str, Any]],
-    candidate_rows: Sequence[Mapping[str, Any]],
-    holdout_examples: Sequence[dspy.Example],
-    *,
-    blocking_failures: Sequence[Mapping[str, Any]],
-    limit: int = _MAX_CASE_DELTAS,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Pair holdout repeats once for both display deltas and the promotion gate."""
-    examples_by_id = {
-        str(getattr(ex, "case_id", None) or f"row-{index}"): ex
-        for index, ex in enumerate(holdout_examples, 1)
-    }
-    base_by_id = _group_case_rows(baseline_rows)
-    cand_by_id = _group_case_rows(candidate_rows)
-
-    blocking_failed_ids = {str(row.get("case_id")) for row in blocking_failures}
-    regressions: list[dict[str, Any]] = []
-    deltas: list[dict[str, Any]] = []
-    for case_id in sorted(base_by_id.keys() | cand_by_id.keys()):
-        b_rows = base_by_id.get(case_id, [])
-        c_rows = cand_by_id.get(case_id, [])
-        b_score, b_corr, b_pass = _case_rates(b_rows)
-        c_score, c_corr, c_pass = _case_rates(c_rows)
-        paired_regression = bool(b_rows and c_rows and c_pass < b_pass)
-        if paired_regression:
-            regressions.append(
-                {
-                    "case_id": case_id,
-                    "baseline_pass_rate": round(b_pass, 6),
-                    "candidate_pass_rate": round(c_pass, 6),
-                }
-            )
-
-        preview, lineage, is_blocking = _case_metadata(
-            examples_by_id.get(case_id), (*c_rows, *b_rows)
-        )
-        blocking_failed = case_id in blocking_failed_ids
-
-        if paired_regression or blocking_failed or c_score < b_score:
-            outcome: Literal["fixed", "regressed", "unchanged"] = "regressed"
-        elif c_pass > b_pass or c_score > b_score:
-            outcome = "fixed"
-        else:
-            outcome = "unchanged"
-
-        b_fb = next((str(r.get("feedback") or "") for r in b_rows if r.get("feedback")), "")
-        c_fb = next(
-            (
-                str(r.get("feedback") or "")
-                for r in c_rows
-                if not r.get("passed") and r.get("feedback")
-            ),
-            next((str(r.get("feedback") or "") for r in c_rows if r.get("feedback")), ""),
-        )
-        deltas.append(
-            {
-                "case_id": case_id,
-                "lineage": lineage,
-                "input_preview": preview,
-                "blocking": is_blocking,
-                "blocking_failed": blocking_failed,
-                "paired_regression": paired_regression,
-                "baseline_score": round(b_score, 6),
-                "candidate_score": round(c_score, 6),
-                "baseline_correctness": round(b_corr, 6),
-                "candidate_correctness": round(c_corr, 6),
-                "baseline_pass_rate": round(b_pass, 6),
-                "candidate_pass_rate": round(c_pass, 6),
-                "delta": round(c_score - b_score, 6),
-                "repeats": len(c_rows) or len(b_rows),
-                "outcome": outcome,
-                "baseline_feedback": b_fb[:240],
-                "candidate_feedback": c_fb[:240],
-            }
-        )
-
-    def sort_key(item: Mapping[str, Any]) -> tuple[int, float, str]:
-        if item["blocking_failed"]:
-            rank = 0
-        elif item["paired_regression"]:
-            rank = 1
-        elif item["outcome"] == "regressed":
-            rank = 2
-        elif item["outcome"] == "fixed":
-            rank = 3
-        else:
-            rank = 4
-        return (rank, -abs(float(item["delta"])), str(item["case_id"]))
-
-    deltas.sort(key=sort_key)
-    return deltas[:limit], regressions
-
-
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(payload, indent=2, default=str) + "\n"
@@ -1280,16 +944,11 @@ def _example_split(example: dspy.Example) -> str | None:
     return raw.strip() if isinstance(raw, str) and raw.strip() else None
 
 
-def _example_lineage(example: dspy.Example) -> str | None:
-    raw = getattr(example, "lineage", None)
-    return raw.strip() if isinstance(raw, str) and raw.strip() else None
-
-
 def _validate_disjoint_lineages(*partitions: Sequence[dspy.Example]) -> None:
     seen: dict[str, int] = {}
     for split_idx, part in enumerate(partitions):
         for example in part:
-            lineage = _example_lineage(example)
+            lineage = example_lineage(example)
             if lineage is None:
                 continue
             prev = seen.get(lineage)
@@ -1301,7 +960,7 @@ def _validate_disjoint_lineages(*partitions: Sequence[dspy.Example]) -> None:
 def _group_by_lineage(examples: Sequence[dspy.Example]) -> list[list[dspy.Example]]:
     grouped: dict[str, list[dspy.Example]] = defaultdict(list)
     for index, example in enumerate(examples):
-        lineage = _example_lineage(example)
+        lineage = example_lineage(example)
         key = f"lineage:{lineage}" if lineage is not None else f"row:{index}"
         grouped[key].append(example)
     return list(grouped.values())
@@ -1398,7 +1057,7 @@ def split_examples(
         _validate_disjoint_lineages(train, holdout)
         return train, holdout
 
-    has_lineage = any(_example_lineage(ex) is not None for ex in examples)
+    has_lineage = any(example_lineage(ex) is not None for ex in examples)
     if not has_lineage and stratify_key is None:
         items = list(examples)
         random.Random(seed).shuffle(items)
@@ -1462,7 +1121,7 @@ def split_train_val_holdout(
 
     train_target = max(1, min(total - 2, round(total * train_ratio)))
     val_target = max(1, min(total - train_target - 1, round(total * val_ratio)))
-    if not any(_example_lineage(ex) is not None for ex in examples):
+    if not any(example_lineage(ex) is not None for ex in examples):
         items = list(examples)
         random.Random(seed).shuffle(items)
         val_end = train_target + val_target
@@ -1983,658 +1642,6 @@ def load_memory_dataset(path: Path) -> list[dspy.Example]:
     return examples
 
 
-def _normalize_text(text: str) -> str:
-    return " ".join(text.split()).casefold()
-
-
-def _strip_json_fences(raw: str) -> str:
-    text = raw.strip()
-    match = re.fullmatch(r"```(?:json)?\s*\n?(.*?)\n?```", text, flags=re.DOTALL | re.IGNORECASE)
-    return match.group(1).strip() if match else text
-
-
-def _json_equal(actual: Any, expected: Any, *, abs_tol: float = 0.0, path: str = "$") -> list[str]:
-    if isinstance(expected, bool):
-        if isinstance(actual, bool) and actual == expected:
-            return []
-        return [f"{path}: expected bool {expected!r}, got {actual!r}"]
-    if isinstance(expected, (int, float)):
-        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
-            return [f"{path}: expected number {expected!r}, got {actual!r}"]
-        if not (math.isfinite(float(actual)) and math.isfinite(float(expected))):
-            return [f"{path}: non-finite number (expected {expected!r}, got {actual!r})"]
-        if math.isclose(float(actual), float(expected), rel_tol=0.0, abs_tol=abs_tol):
-            return []
-        return [f"{path}: expected {expected!r} (±{abs_tol}), got {actual!r}"]
-    if isinstance(expected, dict):
-        if not isinstance(actual, dict):
-            return [f"{path}: expected object, got {type(actual).__name__}"]
-        diffs: list[str] = []
-        missing = sorted(set(expected) - set(actual))
-        extra = sorted(set(actual) - set(expected))
-        if missing:
-            diffs.append(f"{path}: missing keys {missing}")
-        if extra:
-            diffs.append(f"{path}: unexpected keys {extra}")
-        for key in sorted(set(expected) & set(actual)):
-            diffs.extend(
-                _json_equal(actual[key], expected[key], abs_tol=abs_tol, path=f"{path}.{key}")
-            )
-        return diffs
-    if isinstance(expected, list):
-        if not isinstance(actual, list):
-            return [f"{path}: expected list, got {type(actual).__name__}"]
-        if len(actual) != len(expected):
-            return [f"{path}: expected list of length {len(expected)}, got {len(actual)}"]
-        diffs = []
-        for idx, (a_item, e_item) in enumerate(zip(actual, expected, strict=True)):
-            diffs.extend(_json_equal(a_item, e_item, abs_tol=abs_tol, path=f"{path}[{idx}]"))
-        return diffs
-    if actual != expected:
-        return [f"{path}: expected {expected!r}, got {actual!r}"]
-    return []
-
-
-def _count_sentences(text: str) -> int:
-    cleaned = text.strip()
-    if not cleaned:
-        return 0
-    segments = [seg.strip() for seg in re.split(r"(?<=[.!?])(?:\s+|$)", cleaned) if seg.strip()]
-    return len(segments)
-
-
-def _normalize_artifact_key(path: str) -> str:
-    cleaned = path.strip().removeprefix("/workspace/").lstrip("/")
-    return cleaned
-
-
-def _verify_png_nonblank(payload: bytes, *, min_size: int = 100) -> tuple[bool, str]:
-    from PIL import Image
-
-    try:
-        with Image.open(io.BytesIO(payload)) as image:
-            if image.format != "PNG":
-                return False, f"expected PNG image, got {image.format!r}"
-            if min(image.size) < min_size:
-                return False, f"PNG dimensions {image.size} smaller than {min_size}px"
-            image.verify()
-        with Image.open(io.BytesIO(payload)) as image:
-            extrema = image.convert("RGB").getextrema()
-            nonblank = any(
-                isinstance(channel, tuple) and channel[0] != channel[1] for channel in extrema
-            )
-            if not nonblank:
-                return False, "PNG image is blank (uniform pixel values)"
-    except Exception as error:
-        return False, f"invalid PNG payload ({type(error).__name__}: {error})"
-    return True, "valid non-blank PNG"
-
-
-def _verify_svg_labels(payload: bytes, required_labels: Sequence[str]) -> tuple[bool, str]:
-    try:
-        root = ElementTree.fromstring(payload)
-    except ElementTree.ParseError as error:
-        return False, f"invalid SVG XML ({error})"
-    labels = {"".join(node.itertext()).strip() for node in root.findall(".//{*}text")}
-    missing = [
-        label
-        for label in required_labels
-        if label not in labels and not any(label in text for text in labels)
-    ]
-    if missing:
-        return (
-            False,
-            f"SVG missing required <text> labels {missing} (found {sorted(labels)[:12]})",
-        )
-    return True, "all required SVG text labels present"
-
-
-def _verify_skill_md(payload: bytes, spec: Mapping[str, Any]) -> tuple[bool, str]:
-    max_bytes = int(spec.get("max_bytes", skills.MAX_SKILL_BYTES))
-    if len(payload) > max_bytes:
-        return False, f"SKILL.md size {len(payload)} exceeds max_bytes={max_bytes}"
-    try:
-        parsed = skills._parse_skill(payload, Path("SKILL.md"), strict=True)
-    except Exception as error:
-        return False, f"invalid SKILL.md ({error})"
-    expected_name = spec.get("name")
-    if isinstance(expected_name, str) and parsed.name != expected_name:
-        return False, f"SKILL.md name {parsed.name!r} != expected {expected_name!r}"
-    decoded = payload.decode("utf-8", errors="replace")
-    required_tokens = [str(token) for token in spec.get("required_tokens") or ()]
-    missing = [token for token in required_tokens if token not in decoded]
-    if missing:
-        return False, f"SKILL.md missing required tokens {missing}"
-    forbidden_tokens = [str(token) for token in spec.get("forbidden_tokens") or ()]
-    present_forbidden = [token for token in forbidden_tokens if token in decoded]
-    if present_forbidden:
-        return False, f"SKILL.md contains forbidden tokens {present_forbidden}"
-    return True, "valid SKILL.md"
-
-
-class _RubricJudge(dspy.Signature):
-    """Evaluate a workspace agent's answer against explicit rubric criteria.
-
-    Score strictly on groundedness, completeness, citation/evidence fidelity, and caveat handling.
-    """
-
-    task: str = dspy.InputField()
-    reference_answer: str = dspy.InputField()
-    criteria: list[str] = dspy.InputField()
-    candidate_answer: str = dspy.InputField()
-    score: float = dspy.OutputField(desc="Numeric quality score between 0.0 and 1.0.")
-    critique: str = dspy.OutputField(desc="Concise diagnostic critique naming strengths and gaps.")
-
-
-def _legacy_token_f1(expected_raw: str, actual_raw: str) -> tuple[float, bool, str]:
-    expected = _normalize_text(expected_raw)
-    actual = _normalize_text(actual_raw)
-    if expected == actual and expected:
-        return 1.0, True, "Exact answer match."
-    if not expected or not actual:
-        return (
-            0.0,
-            False,
-            f"Expected {expected_raw!r}, got {actual_raw!r} (empty answer).",
-        )
-    expected_tokens = expected.split()
-    actual_tokens = actual.split()
-    expected_counts: dict[str, int] = {}
-    for token in expected_tokens:
-        expected_counts[token] = expected_counts.get(token, 0) + 1
-    overlap = 0
-    for token in actual_tokens:
-        remaining = expected_counts.get(token, 0)
-        if remaining > 0:
-            overlap += 1
-            expected_counts[token] = remaining - 1
-    if overlap == 0:
-        score = 0.0
-    else:
-        precision = overlap / len(actual_tokens)
-        recall = overlap / len(expected_tokens)
-        score = 2 * precision * recall / (precision + recall)
-    return (
-        score,
-        score >= 1.0,
-        f"Expected {expected_raw!r}, got {actual_raw!r} (token F1={score:.2f}).",
-    )
-
-
-def _verify_json_answer(
-    verifier: Mapping[str, Any], expected_raw: str, actual_raw: str
-) -> tuple[float, bool, str]:
-    strict_json = bool(verifier.get("strict_json", False))
-    abs_tol = float(verifier.get("abs_tol", 0.0))
-    expected_obj = verifier.get("expected")
-    if expected_obj is None:
-        expected_obj = json.loads(expected_raw)
-    candidate_text = actual_raw if strict_json else _strip_json_fences(actual_raw)
-    try:
-        actual_obj = json.loads(candidate_text)
-    except json.JSONDecodeError as error:
-        mode = "strict JSON" if strict_json else "JSON"
-        return (
-            0.0,
-            False,
-            f"Expected valid {mode} answer, failed to parse ({error.msg}).",
-        )
-    diffs = _json_equal(actual_obj, expected_obj, abs_tol=abs_tol)
-    if not diffs:
-        return 1.0, True, "JSON verification passed."
-    summary = "; ".join(diffs[:6])
-    return 0.0, False, f"JSON verification failed: {summary}."
-
-
-def _checklist_constraints(verifier: Mapping[str, Any], actual_raw: str) -> list[str]:
-    forbidden = list(verifier.get("forbidden_patterns") or ())
-    max_sentences = verifier.get("max_sentences")
-    max_words = verifier.get("max_words")
-    failures: list[str] = []
-
-    for pattern in forbidden:
-        if re.search(str(pattern), actual_raw, re.IGNORECASE):
-            failures.append(f"matched forbidden pattern {pattern!r}")
-    if max_sentences is not None:
-        sentence_count = _count_sentences(actual_raw)
-        if sentence_count > int(max_sentences):
-            failures.append(f"sentence count {sentence_count} > max_sentences {max_sentences}")
-    if max_words is not None:
-        word_count = len(actual_raw.split())
-        if word_count > int(max_words):
-            failures.append(f"word count {word_count} > max_words {max_words}")
-
-    return failures
-
-
-def _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths):
-    required = list(verifier.get("required_patterns") or ())
-    if not actual_raw and not (required and attachment_paths):
-        return 0.0, False, "Fact checklist failed: empty answer."
-
-    failures = _checklist_constraints(verifier, actual_raw)
-
-    matched = 0
-    missing_patterns: list[str] = []
-    for item in required:
-        alternatives = item if isinstance(item, list) else [item]
-        if any(
-            re.search(str(pattern), actual_raw, re.IGNORECASE)
-            or any(re.fullmatch(str(pattern), path) for path in attachment_paths)
-            for pattern in alternatives
-        ):
-            matched += 1
-        else:
-            missing_patterns.append(" | ".join(str(pattern) for pattern in alternatives))
-
-    if failures:
-        if missing_patterns:
-            failures.append(f"missing required patterns {missing_patterns[:4]}")
-        return 0.0, False, "Fact checklist failed: " + "; ".join(failures) + "."
-    if not required:
-        return 1.0, True, "Fact checklist passed."
-    if matched == len(required):
-        return 1.0, True, "Fact checklist passed."
-    if bool(getattr(gold, "blocking", False)):
-        return (
-            0.0,
-            False,
-            f"Blocking fact checklist failed: missing {missing_patterns[:4]}.",
-        )
-    score = matched / len(required)
-    return (
-        score,
-        False,
-        f"Fact checklist partial ({matched}/{len(required)}): missing {missing_patterns[:4]}.",
-    )
-
-
-def _check_artifact_media(norm_path, payload, check_spec) -> list[str]:
-    artifact_failures: list[str] = []
-    if "svg_labels" in check_spec and check_spec["svg_labels"]:
-        ok, msg = _verify_svg_labels(payload, list(check_spec["svg_labels"]))
-        if not ok:
-            artifact_failures.append(f"{norm_path}: {msg}")
-    if check_spec.get("png_nonblank"):
-        ok, msg = _verify_png_nonblank(payload, min_size=int(check_spec.get("min_size", 100)))
-        if not ok:
-            artifact_failures.append(f"{norm_path}: {msg}")
-    return artifact_failures
-
-
-def _check_artifact_json(norm_path, payload, check_spec) -> list[str]:
-    artifact_failures: list[str] = []
-    if "json_equals" in check_spec and check_spec["json_equals"] is not None:
-        try:
-            parsed_json = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            artifact_failures.append(f"{norm_path}: invalid JSON ({error})")
-        else:
-            diffs = _json_equal(
-                parsed_json,
-                check_spec["json_equals"],
-                abs_tol=float(check_spec.get("abs_tol", 0.0)),
-            )
-            if diffs:
-                artifact_failures.append(f"{norm_path}: {'; '.join(diffs[:4])}")
-    return artifact_failures
-
-
-def _check_artifact_document(norm_path, payload, check_spec) -> list[str]:
-    artifact_failures: list[str] = []
-    if "text_contains" in check_spec and check_spec["text_contains"]:
-        decoded = payload.decode("utf-8", errors="replace")
-        for needle in check_spec["text_contains"]:
-            if str(needle) not in decoded:
-                artifact_failures.append(f"{norm_path}: missing text {needle!r}")
-    if "text_excludes" in check_spec and check_spec["text_excludes"]:
-        decoded = payload.decode("utf-8", errors="replace")
-        for needle in check_spec["text_excludes"]:
-            if str(needle) in decoded:
-                artifact_failures.append(f"{norm_path}: contains forbidden text {needle!r}")
-    if "skill_md" in check_spec and isinstance(check_spec["skill_md"], Mapping):
-        ok, msg = _verify_skill_md(payload, check_spec["skill_md"])
-        if not ok:
-            artifact_failures.append(f"{norm_path}: {msg}")
-    return artifact_failures
-
-
-def _artifact_failures(specs, artifact_map) -> list[str]:
-    artifact_failures: list[str] = []
-    for raw_path, check_spec in specs.items():
-        norm_path = _normalize_artifact_key(str(raw_path))
-        payload = artifact_map.get(norm_path)
-        if payload is None:
-            artifact_failures.append(f"missing artifact {norm_path!r}")
-            continue
-        if not isinstance(check_spec, Mapping):
-            continue
-        for check in (_check_artifact_media, _check_artifact_json, _check_artifact_document):
-            artifact_failures.extend(check(norm_path, payload, check_spec))
-
-    return artifact_failures
-
-
-def _verify_artifacts(gold, pred, verifier, judge_lm):
-    answer_verifier = verifier.get("answer_verifier")
-    answer_score = 1.0
-    answer_passed = True
-    feedback_parts: list[str] = []
-    raw_artifacts = getattr(pred, "artifacts", None)
-    artifact_map: dict[str, bytes] = {}
-    if isinstance(raw_artifacts, Mapping):
-        for key, value in raw_artifacts.items():
-            artifact_map[_normalize_artifact_key(str(key))] = (
-                value if isinstance(value, bytes) else str(value).encode("utf-8")
-            )
-
-    specs = verifier.get("artifacts") or {}
-    if not isinstance(specs, Mapping):
-        raise ValueError("Artifact verifier requires an 'artifacts' mapping")
-    if isinstance(answer_verifier, Mapping):
-        # WorkspaceTask submits the answer and its attachments in separate fields.
-        # Only a declared, collected artifact can supply a checklist path.
-        reported = getattr(pred, "artifact_paths", None)
-        declared = {_normalize_artifact_key(str(path)) for path in specs}
-        attachments = (
-            {_normalize_artifact_key(path) for path in reported if isinstance(path, str)}
-            if isinstance(reported, (list, tuple))
-            else set()
-        )
-        answer_score, answer_passed, ans_fb = _evaluate_verifier(
-            gold,
-            pred,
-            answer_verifier,
-            judge_lm=judge_lm,
-            attachment_paths=sorted(attachments.intersection(declared, artifact_map)),
-        )
-        feedback_parts.append(ans_fb)
-    artifact_failures = _artifact_failures(specs, artifact_map)
-    if artifact_failures:
-        feedback_parts.append("Artifact checks failed: " + "; ".join(artifact_failures) + ".")
-        return 0.0, False, " ".join(feedback_parts)
-    if answer_score <= 0.0:
-        return 0.0, False, " ".join(feedback_parts)
-    feedback_parts.append("All artifact checks passed.")
-    return answer_score, answer_passed, " ".join(feedback_parts)
-
-
-def _evaluate_verifier(
-    gold: dspy.Example,
-    pred: Any,
-    verifier: Mapping[str, Any] | None,
-    *,
-    judge_lm: dspy.BaseLM | None = None,
-    attachment_paths: Sequence[str] = (),
-) -> tuple[float, bool, str]:
-    actual_raw = str(getattr(pred, "answer", "") or "").strip()
-    expected_raw = str(getattr(gold, "answer", "") or "").strip()
-
-    if not verifier:
-        return _legacy_token_f1(expected_raw, actual_raw)
-
-    vtype = str(verifier.get("type", "")).strip()
-    if vtype == "exact":
-        expected = str(
-            verifier["expected"] if verifier.get("expected") is not None else expected_raw
-        ).strip()
-        if actual_raw == expected:
-            return 1.0, True, "Exact match passed."
-        return 0.0, False, f"Exact match failed: expected {expected!r}, got {actual_raw!r}."
-
-    if vtype == "json":
-        return _verify_json_answer(verifier, expected_raw, actual_raw)
-
-    if vtype == "fact_checklist":
-        return _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths)
-
-    if vtype == "artifact":
-        return _verify_artifacts(gold, pred, verifier, judge_lm)
-
-    if vtype == "rubric":
-        if not actual_raw:
-            return 0.0, False, "Rubric check failed: empty answer."
-        required_facts = [str(p) for p in verifier.get("required_facts") or ()]
-        required_urls = [str(u) for u in verifier.get("required_urls") or ()]
-        forbidden_claims = [str(p) for p in verifier.get("forbidden_claims") or ()]
-        criteria = [str(c) for c in verifier.get("criteria") or ()]
-
-        actual_folded = actual_raw.casefold()
-        for claim in forbidden_claims:
-            if claim.casefold() in actual_folded:
-                return 0.0, False, f"Rubric check failed: matched forbidden claim {claim!r}."
-
-        missing_facts = [fact for fact in required_facts if fact.casefold() not in actual_folded]
-        missing_urls = [u for u in required_urls if u not in actual_raw]
-
-        resolved_judge = judge_lm if judge_lm is not None else getattr(dspy.settings, "lm", None)
-        if resolved_judge is None:
-            raise ValueError(
-                "Rubric verifier requires a configured judge_lm or active dspy.settings.lm"
-            )
-
-        judge = dspy.Predict(_RubricJudge)
-        with dspy.context(lm=resolved_judge):
-            judged = judge(
-                task=str(getattr(gold, "task", "")),
-                reference_answer=expected_raw,
-                criteria=criteria
-                or ["Groundedness, completeness, citation fidelity, and caveats."],
-                candidate_answer=actual_raw,
-                lm=resolved_judge,
-                config={"cache": False},
-            )
-        raw_score = getattr(judged, "score", 0.0)
-        try:
-            judge_score = float(raw_score)
-        except (TypeError, ValueError):
-            judge_score = 0.0
-        if not math.isfinite(judge_score):
-            judge_score = 0.0
-        judge_score = max(0.0, min(1.0, judge_score))
-        critique = str(getattr(judged, "critique", "") or "").strip()
-
-        total_guards = len(required_facts) + len(required_urls)
-        if total_guards > 0:
-            matched_guards = total_guards - len(missing_facts) - len(missing_urls)
-            guard_ratio = matched_guards / total_guards
-            combined = round(judge_score * guard_ratio, 6)
-        else:
-            combined = round(judge_score, 6)
-
-        notes: list[str] = [f"Rubric score={combined:.2f} (judge={judge_score:.2f})."]
-        if critique:
-            notes.append(critique)
-        if missing_facts:
-            notes.append(f"Missing required facts: {missing_facts[:4]}.")
-        if missing_urls:
-            notes.append(f"Missing required URLs: {missing_urls[:4]}.")
-        passed = combined >= 0.7 and not missing_facts and not missing_urls
-        return combined, passed, " ".join(notes)
-
-    raise ValueError(f"Unsupported verifier type: {vtype!r}")
-
-
-def _telemetry_dict(pred: Any) -> dict[str, Any]:
-    raw = getattr(pred, "telemetry", None)
-    if raw is None:
-        return {}
-    if isinstance(raw, Mapping):
-        return dict(raw)
-    if hasattr(raw, "__dataclass_fields__"):
-        return asdict(raw)
-    return {
-        key: getattr(raw, key)
-        for key in (
-            "root_actions",
-            "child_rlms",
-            "sub_lm_queries",
-            "python_errors",
-            "web_calls",
-            "repeated_web_opens",
-            "web_exhausted",
-            "completion",
-            "error_samples",
-        )
-        if hasattr(raw, key)
-    }
-
-
-def _evaluate_rlm_case(
-    gold: dspy.Example,
-    pred: Any,
-    *,
-    judge_lm: dspy.BaseLM | None = None,
-) -> _RlmCaseOutcome:
-    verifier = getattr(gold, "verifier", None)
-    blocking = bool(getattr(gold, "blocking", False))
-    correctness, passed, correctness_feedback = _evaluate_verifier(
-        gold, pred, verifier, judge_lm=judge_lm
-    )
-    telemetry = _telemetry_dict(pred)
-
-    if correctness <= 0.0:
-        return _RlmCaseOutcome(
-            score=0.0,
-            correctness=0.0,
-            passed=False,
-            feedback=correctness_feedback,
-            blocking=blocking,
-            telemetry=telemetry,
-        )
-
-    score = correctness
-    notes: list[str] = [correctness_feedback]
-
-    completion = telemetry.get("completion")
-    if completion == "iteration_limit":
-        score *= 0.75
-        notes.append(
-            "Hit iteration limit instead of calling SUBMIT cleanly; budget actions earlier."
-        )
-
-    python_errors = int(telemetry.get("python_errors") or 0)
-    if python_errors > 0:
-        py_penalty = min(0.15, 0.05 * python_errors)
-        score -= py_penalty
-        samples = telemetry.get("error_samples") or []
-        sample_hint = f" (e.g. {samples[0]})" if samples else ""
-        notes.append(
-            f"Encountered {python_errors} avoidable Python error(s) "
-            f"(-{py_penalty:.2f}){sample_hint}."
-        )
-
-    repeated_web_opens = int(telemetry.get("repeated_web_opens") or 0)
-    if repeated_web_opens > 0:
-        web_penalty = min(0.10, 0.05 * repeated_web_opens)
-        score -= web_penalty
-        notes.append(
-            f"Reopened {repeated_web_opens} previously opened URL(s) (-{web_penalty:.2f}); "
-            "reuse extracted content."
-        )
-
-    if telemetry.get("web_exhausted") and completion == "iteration_limit":
-        notes.append("Web allowance ran out without a clean SUBMIT synthesis.")
-
-    max_expected_actions = getattr(gold, "max_expected_actions", None)
-    root_actions = int(telemetry.get("root_actions") or 0)
-    if isinstance(max_expected_actions, int) and root_actions > max_expected_actions:
-        score -= 0.05
-        notes.append(f"Used {root_actions} root actions (target <= {max_expected_actions}, -0.05).")
-
-    final_score = max(0.0, min(1.0, round(score, 6)))
-    return _RlmCaseOutcome(
-        score=final_score,
-        correctness=round(correctness, 6),
-        passed=passed,
-        feedback=" ".join(notes),
-        blocking=blocking,
-        telemetry=telemetry,
-    )
-
-
-def rlm_metric(
-    gold: dspy.Example,
-    pred: Any,
-    trace: Any = None,
-    pred_name: str | None = None,
-    pred_trace: Any = None,
-    program_trace: Any = None,
-    *,
-    judge_lm: dspy.BaseLM | None = None,
-) -> ScoreWithFeedback:
-    """Verifier-first hybrid GEPA metric combining correctness with execution discipline."""
-    outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm)
-    return ScoreWithFeedback(score=outcome.score, feedback=outcome.feedback)
-
-
-def _make_rlm_metric(judge_lm: dspy.BaseLM | None = None) -> Callable[..., ScoreWithFeedback]:
-    def metric(
-        gold: dspy.Example,
-        pred: Any,
-        trace: Any = None,
-        pred_name: str | None = None,
-        pred_trace: Any = None,
-        program_trace: Any = None,
-    ) -> ScoreWithFeedback:
-        return rlm_metric(
-            gold,
-            pred,
-            trace,
-            pred_name,
-            pred_trace,
-            program_trace,
-            judge_lm=judge_lm,
-        )
-
-    return metric
-
-
-def _decision_value(value: Any) -> Any:
-    return getattr(value, "value", value)
-
-
-def _decision_probability(value: Any) -> float | None:
-    prob = getattr(value, "probability", None)
-    if isinstance(prob, (int, float)) and not isinstance(prob, bool):
-        return float(prob)
-    return None
-
-
-def _skill_sets(gold: dspy.Example, pred: Any) -> tuple[set[str], set[str], set[str]]:
-    expected = set(gold.expected_skills)
-    actual = {*gold.pinned_skills, *pred.selected_skills}
-    return expected, actual, actual.intersection(gold.forbidden_skills)
-
-
-def skill_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
-    """Full-set F1, with explicit exclusions scoring zero."""
-    expected, actual, forbidden = _skill_sets(gold, pred)
-    if forbidden:
-        return 0.0
-    count = len(expected) + len(actual)
-    return 2 * len(expected & actual) / count if count else 1.0
-
-
-def memory_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
-    """Precision-tilted score in [0.0, 1.0] for MemoryGate (worth_saving, action, scope)."""
-    pred_worth = bool(_decision_value(getattr(pred, "worth_saving", False)))
-    pred_action = _decision_value(getattr(pred, "action", None))
-    pred_scope = _decision_value(getattr(pred, "scope", None))
-    gold_worth = bool(getattr(gold, "worth_saving", False))
-
-    if not gold_worth:
-        return 1.0 if (not pred_worth or pred_action == "skip") else 0.0
-    if not pred_worth or pred_action == "skip":
-        return 0.0
-    score = 0.4
-    if pred_action == getattr(gold, "action", None):
-        score += 0.3
-    if pred_scope == getattr(gold, "scope", None):
-        score += 0.3
-    return round(score, 6)
-
-
 def _clear_predictor_lms(module: Any) -> None:
     if hasattr(module, "lm"):
         module.lm = None
@@ -2655,10 +1662,6 @@ def _save_program(module: Any, output_path: Path) -> None:
     _clear_predictor_lms(to_save)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     to_save.save(output_path)
-
-
-def _eval_score(result: Any) -> float:
-    return float(result.score if hasattr(result, "score") else result)
 
 
 def _pin_reminder(env_var: str, output_path: Path, decision_model: str) -> str:
@@ -3035,6 +2038,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         settings: Settings,
         *,
         sub_lm: dspy.BaseLM | None = None,
+        optimized_state: dict[str, Any] | None = None,
         pool: _DaytonaSandboxPool | None = None,
         include_web_tools: bool = False,
         case_specs: Mapping[str, _CaseSpec] | None = None,
@@ -3056,6 +2060,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
             settings.model_copy(update={"optimized_program_path": None}),
             offline_tools,
             sub_lm=self._sub_lm,
+            optimized_state=optimized_state,
         )
         agent.apply_submission_guidance(self.rlm)
 
@@ -3111,6 +2116,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         enable_web_tools: bool | None = None,
         enable_spawn_agent: bool | None = None,
     ) -> dspy.Prediction:
+        started = time.monotonic()
         resolved_manifest = list(files_manifest or [])
         resolved_memories = list(memories or [])
         resolved_prior_turns = list(prior_turns or [])
@@ -3223,6 +2229,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
                     )
                 )
 
+            telemetry.elapsed_ms = round((time.monotonic() - started) * 1000, 3)
             return dspy.Prediction(
                 answer=str(getattr(result, "answer", "")),
                 artifact_paths=list(getattr(result, "artifact_paths", []) or []),
@@ -3358,22 +2365,28 @@ def _rlm_execution_context(
         pool_size = max(1, min(num_threads or 2, 4))
         with (
             _ephemeral_daytona_pool(settings, pool_size=pool_size) as pool,
-            dspy.context(lm=root_lm, interpreter_factory=pool.interpreter_factory),
+            dspy.context(
+                lm=root_lm, interpreter_factory=pool.interpreter_factory, track_usage=True
+            ),
         ):
             yield pool
         return
-    with dspy.context(lm=root_lm):
+    with dspy.context(lm=root_lm, track_usage=True):
         yield None
 
 
 def _build_case_spec_tables(
     examples: Sequence[dspy.Example],
+    *,
+    freeze_fixtures: bool = False,
 ) -> tuple[dict[str, _CaseSpec], dict[tuple[str, str, str, str], _CaseSpec], bool]:
     by_id: dict[str, _CaseSpec] = {}
     by_key: dict[tuple[str, str, str, str], _CaseSpec] = {}
     any_web = False
     for index, example in enumerate(examples, 1):
         case_id = str(getattr(example, "case_id", None) or f"row-{index}")
+        if case_id in by_id:
+            raise ValueError(f"Duplicate RLM case ID: {case_id!r}")
         raw_mod_path = getattr(example, "fixtures_module_path", None)
         raw_fallback_dirs = getattr(example, "fixtures_fallback_dirs", None) or ()
         enable_web = bool(getattr(example, "enable_web_tools", False))
@@ -3388,6 +2401,9 @@ def _build_case_spec_tables(
             enable_web_tools=enable_web,
             enable_spawn_agent=bool(getattr(example, "enable_spawn_agent", True)),
         )
+        if freeze_fixtures and spec.fixture_id is not None:
+            files, web = _resolve_case_fixtures(spec)
+            spec = replace(spec, fixture_id=None, input_files=files, web_fixtures=web)
         by_id[case_id] = spec
         key = _case_lookup_key(
             str(getattr(example, "task", "")),
@@ -3411,6 +2427,58 @@ def _with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]
             )
         )
     return wrapped
+
+
+def _dataset_provenance(
+    examples: Sequence[dspy.Example],
+    splits: Mapping[str, Sequence[dspy.Example]],
+    specs: Mapping[str, _CaseSpec],
+) -> dict[str, Any]:
+    cases: dict[str, str] = {}
+    fixtures: dict[str, str] = {}
+    instructions: dict[str, str] = {}
+    for example in examples:
+        case_id = str(example.case_id)
+        spec = specs[case_id]
+        fields = example.toDict()
+        for key in (
+            "fixtures_module_path",
+            "fixtures_fallback_dirs",
+            "input_files",
+            "web_fixtures",
+        ):
+            fields.pop(key, None)
+        context = str(fields.pop("active_skills", "") or "")
+        if context:
+            instructions[case_id] = hashlib.sha256(context.encode()).hexdigest()
+        if spec.input_files or spec.web_fixtures is not None:
+            fixtures[case_id] = canonical_json_sha256(
+                {
+                    "files": {
+                        path: hashlib.sha256(content).hexdigest()
+                        for path, content in spec.input_files.items()
+                    },
+                    "web": spec.web_fixtures,
+                },
+                allow_nan=True,
+            )
+        cases[case_id] = canonical_json_sha256(
+            {
+                "example": fields,
+                "instructions_sha256": instructions.get(case_id),
+                "fixtures_sha256": fixtures.get(case_id),
+            },
+            allow_nan=True,
+        )
+    return {
+        "dataset_sha256": canonical_json_sha256({"cases": list(cases.values())}),
+        "split_sha256": {
+            name: canonical_json_sha256({"cases": [cases[str(ex.case_id)] for ex in split]})
+            for name, split in splits.items()
+        },
+        "skill_instructions_sha256": instructions,
+        "fixtures_sha256": fixtures,
+    }
 
 
 def _repeat_holdout_examples(
@@ -3460,115 +2528,26 @@ def _program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
     return False
 
 
-class _HoldoutMetricCollector:
-    """Thread-safe holdout metric wrapper capturing per-(case, repeat) outcomes once."""
+@dataclass(frozen=True)
+class _GepaProgress:
+    progress: _ProgressEmitter
+    baseline_score: float | None
+    budget: int | None
 
-    def __init__(self, *, judge_lm: dspy.BaseLM | None) -> None:
-        self._judge_lm = judge_lm
-        self._lock = threading.Lock()
-        self.outcomes: dict[tuple[str, int], _RlmCaseOutcome] = {}
+    def on_budget_updated(self, event: BudgetUpdatedEvent) -> None:
+        self._emit(event["metric_calls_used"])
 
-    def reset(self) -> None:
-        with self._lock:
-            self.outcomes.clear()
+    def on_optimization_end(self, event: OptimizationEndEvent) -> None:
+        self._emit(event["total_metric_calls"])
 
-    def metric(self, gold: dspy.Example, pred: Any, trace: Any = None) -> ScoreWithFeedback:
-        outcome = _evaluate_rlm_case(gold, pred, judge_lm=self._judge_lm)
-        case_id = str(getattr(gold, "case_id", None) or getattr(gold, "task", ""))
-        repeat = int(getattr(gold, "eval_repeat", 1))
-        with self._lock:
-            self.outcomes[(case_id, repeat)] = outcome
-        return ScoreWithFeedback(score=outcome.score, feedback=outcome.feedback)
-
-
-def _extract_holdout_rows(
-    eval_result: Any,
-    collector_outcomes: Mapping[tuple[str, int], _RlmCaseOutcome],
-    *,
-    judge_lm: dspy.BaseLM | None,
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    results = getattr(eval_result, "results", None)
-    if results:
-        for index, item in enumerate(results, 1):
-            example, prediction, raw_score = item
-            case_id = str(getattr(example, "case_id", None) or f"row-{index}")
-            repeat = int(getattr(example, "eval_repeat", 1))
-            outcome = collector_outcomes.get((case_id, repeat))
-            if outcome is None:
-                if (
-                    hasattr(prediction, "answer")
-                    and getattr(prediction, "answer", None) is not None
-                ):
-                    outcome = _evaluate_rlm_case(example, prediction, judge_lm=judge_lm)
-                else:
-                    numeric = float(raw_score.score if hasattr(raw_score, "score") else raw_score)
-                    outcome = _RlmCaseOutcome(
-                        score=numeric,
-                        correctness=numeric,
-                        passed=numeric >= 1.0,
-                        feedback=str(getattr(raw_score, "feedback", "")),
-                        blocking=bool(getattr(example, "blocking", False)),
-                        telemetry=_telemetry_dict(prediction),
-                    )
-            rows.append(
-                {
-                    "case_id": case_id,
-                    "lineage": _example_lineage(example),
-                    "repeat": repeat,
-                    "score": outcome.score,
-                    "correctness": outcome.correctness,
-                    "passed": outcome.passed,
-                    "blocking": outcome.blocking,
-                    "feedback": outcome.feedback,
-                    "telemetry": outcome.telemetry,
-                }
-            )
-    elif collector_outcomes:
-        for (case_id, repeat), outcome in sorted(collector_outcomes.items()):
-            rows.append(
-                {
-                    "case_id": case_id,
-                    "lineage": None,
-                    "repeat": repeat,
-                    "score": outcome.score,
-                    "correctness": outcome.correctness,
-                    "passed": outcome.passed,
-                    "blocking": outcome.blocking,
-                    "feedback": outcome.feedback,
-                    "telemetry": outcome.telemetry,
-                }
-            )
-    return rows
-
-
-def _summarize_holdout_rows(
-    rows: Sequence[Mapping[str, Any]], fallback_score: float
-) -> dict[str, float]:
-    if not rows:
-        return {
-            "correctness": round(fallback_score / 100.0, 6),
-            "submit_rate": 0.0,
-            "mean_actions": 0.0,
-            "py_errors": 0.0,
-        }
-    total = len(rows)
-    correctness = sum(float(row["correctness"]) for row in rows) / total
-    submit_count = sum(
-        1 for row in rows if (row.get("telemetry") or {}).get("completion") == "submit"
-    )
-    mean_actions = (
-        sum(int((row.get("telemetry") or {}).get("root_actions") or 0) for row in rows) / total
-    )
-    py_errors = float(
-        sum(int((row.get("telemetry") or {}).get("python_errors") or 0) for row in rows)
-    )
-    return {
-        "correctness": round(correctness, 6),
-        "submit_rate": round(submit_count / total, 6),
-        "mean_actions": round(mean_actions, 6),
-        "py_errors": py_errors,
-    }
+    def _emit(self, calls: int) -> None:
+        self.progress.emit(
+            "gepa_compile",
+            "Running GEPA prompt evolution",
+            completed=calls,
+            total=self.budget,
+            baseline_score=self.baseline_score,
+        )
 
 
 def _write_report_artifact(
@@ -3615,14 +2594,17 @@ def optimize_rlm(
     log_dir: Path | None = None,
     progress: _ProgressEmitter | None = None,
     role_models: Mapping[RoleName, RoleModelConfig] | None = None,
+    incumbent: RlmIncumbent | None = None,
 ) -> OptimizationResult:
-    """Compile dspy.RLM or dspy.Flex with GEPA and promote only on verified holdout improvement."""
+    """Compare native GEPA's candidate against a frozen incumbent on paired holdout cases."""
     if auto is not None and max_metric_calls is not None:
         raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
     if max_metric_calls is not None and max_metric_calls < 1:
         raise ValueError("max_metric_calls must be positive")
     if holdout_repeats < 1:
         raise ValueError("holdout_repeats must be positive")
+    if incumbent is not None and program_kind != "rlm":
+        raise ValueError("An incumbent snapshot requires the RLM program")
 
     extra_secrets = _collect_settings_secrets(
         settings, database_url=database_url, role_models=role_models
@@ -3643,6 +2625,10 @@ def optimize_rlm(
 
     if not examples:
         raise ValueError("No labeled RLM examples found")
+    examples = [
+        example if getattr(example, "case_id", None) else example.copy(case_id=f"row-{index}")
+        for index, example in enumerate(examples, 1)
+    ]
 
     resolved_val_ratio = val_ratio if val_ratio is not None else (1.0 - train_ratio) / 2.0
     trainset, valset, holdout = split_train_val_holdout(
@@ -3668,6 +2654,8 @@ def optimize_rlm(
                 provider_name=spec.provider_name,
                 extra_secrets=extra_secrets,
             )
+            prov["api_mode"] = spec.api_mode
+            prov["timeout"] = spec.timeout
             if spec.reasoning_effort:
                 prov["reasoning_effort"] = spec.reasoning_effort
             return lm_obj, routed_model, prov
@@ -3688,6 +2676,13 @@ def optimize_rlm(
     resolved_judge_lm, judge_model_name, judge_prov = resolve_role(
         "judge_lm", judge_lm or settings.llm_model
     )
+    if incumbent is None and program_kind == "rlm":
+        path = settings.optimized_program_path
+        configured = agent.read_rlm_state(path, settings, sub_lm) if path is not None else None
+        incumbent = snapshot(
+            agent.canonical_rlm_state(settings, sub_lm, configured),
+            source="configured" if configured is not None else "default",
+        )
 
     if disable_cache:
         root_lm.cache = False
@@ -3700,9 +2695,41 @@ def optimize_rlm(
     if auto is None and resolved_max_metric_calls is None:
         resolved_max_metric_calls = DEFAULT_MAX_METRIC_CALLS
 
-    case_specs_by_id, case_specs_by_key, any_web_tools = _build_case_spec_tables(examples)
-    raw_gepa_metric = _make_rlm_metric(judge_lm=resolved_judge_lm)
-    holdout_collector = _HoldoutMetricCollector(judge_lm=resolved_judge_lm)
+    case_specs_by_id, case_specs_by_key, any_web_tools = _build_case_spec_tables(
+        examples, freeze_fixtures=program_kind == "rlm"
+    )
+    splits = {"train": trainset, "val": valset, "holdout": holdout}
+    provenance = _dataset_provenance(examples, splits, case_specs_by_id)
+    provenance.update(
+        dspy_version=version("dspy"),
+        gepa_version=version("gepa"),
+        metric_sha256=hashlib.sha256(Path(eval_metrics.__file__).read_bytes()).hexdigest(),
+        qualification_sha256=hashlib.sha256(
+            Path(eval_qualification.__file__).read_bytes()
+        ).hexdigest(),
+        dataset_source="jsonl" if dataset is not None else "db_runs",
+        execution={
+            "seed": seed,
+            "num_threads": num_threads or dspy.settings.num_threads,
+            "local_interpreter": local_interpreter,
+            "daytona_pool_size": (
+                max(1, min(num_threads or 2, 4))
+                if program_kind == "rlm" and not local_interpreter
+                else 0
+            ),
+            "daytona_image": (
+                settings.daytona_image if program_kind == "rlm" and not local_interpreter else None
+            ),
+            "daytona_exec_timeout_seconds": settings.daytona_exec_timeout_seconds,
+            "rlm_max_iters": settings.rlm_max_iters,
+            "rlm_max_llm_calls": settings.rlm_max_llm_calls,
+            "rlm_max_output_chars": settings.rlm_max_output_chars,
+            "rlm_max_depth": settings.rlm_max_depth,
+            "history_max_turns": settings.history_max_turns,
+            "history_max_chars": settings.history_max_chars,
+        },
+    )
+    metric = partial(rlm_metric, judge_lm=resolved_judge_lm)
 
     gepa_trainset = _with_case_id_inputs(trainset) if program_kind == "rlm" else list(trainset)
     gepa_valset = _with_case_id_inputs(valset) if program_kind == "rlm" else list(valset)
@@ -3719,7 +2746,7 @@ def optimize_rlm(
         gold: dspy.Example, pred: Any, trace: Any = None
     ) -> ScoreWithFeedback:
         nonlocal holdout_done
-        result = holdout_collector.metric(gold, pred, trace)
+        result = metric(gold, pred, trace)
         if progress is not None:
             with holdout_lock:
                 holdout_done += 1
@@ -3737,42 +2764,6 @@ def optimize_rlm(
                 total=holdout_total,
                 baseline_score=baseline_score_live,
             )
-        return result
-
-    gepa_lock = threading.Lock()
-    gepa_calls = 0
-    gepa_window: deque[float] = deque(maxlen=max(1, len(gepa_valset)))
-    gepa_best_score: float | None = None
-
-    def tracked_gepa_metric(
-        gold: dspy.Example,
-        pred: Any,
-        trace: Any = None,
-        pred_name: str | None = None,
-        pred_trace: Any = None,
-        program_trace: Any = None,
-    ) -> ScoreWithFeedback:
-        nonlocal gepa_calls, gepa_best_score
-        result = raw_gepa_metric(gold, pred, trace, pred_name, pred_trace, program_trace)
-        if progress is not None:
-            score_val = float(result.score) if math.isfinite(float(result.score)) else 0.0
-            with gepa_lock:
-                gepa_calls += 1
-                calls = gepa_calls
-                gepa_window.append(score_val)
-                window_pct = round(100.0 * (sum(gepa_window) / len(gepa_window)), 2)
-                if gepa_best_score is None or window_pct > gepa_best_score:
-                    gepa_best_score = window_pct
-                live_best = gepa_best_score
-            if calls == 1 or calls % 3 == 0 or calls == resolved_max_metric_calls:
-                progress.emit(
-                    "gepa_compile",
-                    "Running GEPA prompt evolution",
-                    completed=calls,
-                    total=resolved_max_metric_calls,
-                    baseline_score=baseline_score_live,
-                    best_score=live_best,
-                )
         return result
 
     mlflow_run_id: str | None = None
@@ -3797,6 +2788,7 @@ def optimize_rlm(
                 else _OfflineWorkspaceProgram(
                     settings,
                     sub_lm=sub_lm,
+                    optimized_state=incumbent.state if incumbent is not None else None,
                     pool=pool,
                     include_web_tools=any_web_tools,
                     case_specs=case_specs_by_id,
@@ -3806,7 +2798,7 @@ def optimize_rlm(
             progress_active = progress is not None and progress.enabled
             evaluator = dspy.Evaluate(
                 devset=repeated_holdout,
-                metric=tracked_holdout_metric if progress_active else holdout_collector.metric,
+                metric=tracked_holdout_metric if progress_active else metric,
                 num_threads=num_threads,
                 display_progress=False,
             )
@@ -3817,21 +2809,23 @@ def optimize_rlm(
                     completed=0,
                     total=holdout_total,
                 )
-            holdout_collector.reset()
-            baseline_eval = evaluator(student)
-            baseline_score = _eval_score(baseline_eval)
+            baseline = holdout_evidence(repeated_holdout, evaluator(student))
+            baseline_score = baseline.score
             baseline_score_live = baseline_score
-            baseline_rows = _extract_holdout_rows(
-                baseline_eval, holdout_collector.outcomes, judge_lm=resolved_judge_lm
-            )
 
+            gepa_options: dict[str, Any] = {}
+            if progress is not None and progress.enabled:
+                gepa_options["callbacks"] = [
+                    _GepaProgress(progress, baseline_score, resolved_max_metric_calls)
+                ]
             gepa_kwargs: dict[str, Any] = {
-                "metric": tracked_gepa_metric if progress_active else raw_gepa_metric,
+                "metric": metric,
                 "reflection_lm": resolved_reflection_lm,
                 "num_threads": num_threads,
                 "log_dir": str(log_dir) if log_dir else None,
                 "seed": seed,
                 "track_stats": True,
+                "gepa_kwargs": gepa_options,
             }
             if auto is not None:
                 gepa_kwargs["auto"] = auto
@@ -3846,7 +2840,7 @@ def optimize_rlm(
                 )
                 gepa_kwargs["max_metric_calls"] = resolved_max_metric_calls
                 gepa_kwargs["reflection_minibatch_size"] = minibatch
-                gepa_kwargs["gepa_kwargs"] = {"stop_callbacks": MaxMetricCallsStopper(stop_limit)}
+                gepa_options["stop_callbacks"] = MaxMetricCallsStopper(stop_limit)
 
             if progress is not None:
                 progress.emit(
@@ -3857,11 +2851,10 @@ def optimize_rlm(
                     baseline_score=baseline_score,
                 )
             gepa = dspy.GEPA(**gepa_kwargs)
-            compiled = gepa.compile(student, trainset=gepa_trainset, valset=gepa_valset)
+            compiled = gepa.compile(student.deepcopy(), trainset=gepa_trainset, valset=gepa_valset)
 
             eval_phase = "holdout"
             holdout_done = 0
-            holdout_collector.reset()
             if progress is not None:
                 progress.emit(
                     "holdout_eval",
@@ -3869,41 +2862,48 @@ def optimize_rlm(
                     completed=0,
                     total=holdout_total,
                     baseline_score=baseline_score,
-                    best_score=gepa_best_score,
                 )
-            optimized_eval = evaluator(compiled)
-            optimized_score = _eval_score(optimized_eval)
-            candidate_rows = _extract_holdout_rows(
-                optimized_eval, holdout_collector.outcomes, judge_lm=resolved_judge_lm
-            )
+            candidate = holdout_evidence(repeated_holdout, evaluator(compiled))
+            optimized_score = candidate.score
 
         instructions_changed = _program_changed(student, compiled)
         baseline_instructions = _extract_predictor_instructions(student)
         optimized_instructions = _extract_predictor_instructions(compiled)
         instruction_diffs = _build_instruction_diffs(baseline_instructions, optimized_instructions)
-        baseline_summary = _summarize_holdout_rows(baseline_rows, baseline_score)
-        candidate_summary = _summarize_holdout_rows(candidate_rows, optimized_score)
+        complete = baseline.complete and candidate.complete
+        baseline_summary = summarize_holdout(baseline.rows) if baseline.complete else {}
+        candidate_summary = summarize_holdout(candidate.rows) if candidate.complete else {}
         blocking_failures = [
-            row for row in candidate_rows if row.get("blocking") and not row.get("passed")
+            row for row in candidate.rows if row["blocking"] and row["passed"] is False
         ]
-        case_deltas, paired_regressions = _build_rlm_case_report(
-            baseline_rows,
-            candidate_rows,
-            holdout,
-            blocking_failures=blocking_failures,
-        )
-
-        gate_checks = _build_rlm_gate_checks(
-            instructions_changed=instructions_changed,
-            baseline_score=baseline_score,
-            optimized_score=optimized_score,
-            baseline_correctness=baseline_summary["correctness"],
-            candidate_correctness=candidate_summary["correctness"],
-            blocking_failure_count=len(blocking_failures),
-            paired_regression_count=len(paired_regressions),
-        )
+        if complete:
+            assert baseline_score is not None and optimized_score is not None
+            case_deltas, paired_regressions = rlm_case_report(
+                baseline.rows, candidate.rows, holdout, blocking_failures=blocking_failures
+            )
+            gate_checks = rlm_gate_checks(
+                instructions_changed=instructions_changed,
+                baseline_score=baseline_score,
+                optimized_score=optimized_score,
+                baseline_correctness=baseline_summary["correctness"],
+                candidate_correctness=candidate_summary["correctness"],
+                blocking_failure_count=len(blocking_failures),
+                paired_regression_count=len(paired_regressions),
+            )
+        else:
+            case_deltas, paired_regressions = [], []
+            gate_checks = [
+                {
+                    "name": "complete_holdout_evidence",
+                    "label": "All holdout repeats produced evidence",
+                    "passed": False,
+                    "actual": False,
+                    "threshold": True,
+                    "reason": "A holdout arm has missing or invalid evaluation evidence.",
+                }
+            ]
         eligible = all(check["passed"] for check in gate_checks)
-        saved = eligible or force
+        saved = complete and (eligible or force)
         if progress is not None:
             progress.emit(
                 "saving_artifact",
@@ -3912,14 +2912,17 @@ def optimize_rlm(
                 best_score=optimized_score,
                 message="Saved" if saved else "Discarded by holdout gate",
             )
+        candidate_sha256 = None
         if saved:
             _save_program(compiled, target_path)
+            with target_path.open("rb") as artifact:
+                candidate_sha256 = hashlib.file_digest(artifact, "sha256").hexdigest()
 
         detailed = getattr(compiled, "detailed_results", None)
         search_metric_calls = getattr(detailed, "total_metric_calls", None)
         if not isinstance(search_metric_calls, int) or isinstance(search_metric_calls, bool):
             search_metric_calls = None
-        candidate_history = _extract_gepa_candidate_history(detailed, extra_secrets=extra_secrets)
+        candidate_history = _extract_gepa_candidate_history(detailed)
         report: dict[str, Any] = {
             "target": "rlm",
             "program_kind": program_kind,
@@ -3931,6 +2934,9 @@ def optimize_rlm(
             "gate_checks": gate_checks,
             "saved": saved,
             "force": force,
+            "rlm_incumbent": incumbent.identity.model_dump(mode="json") if incumbent else None,
+            "provenance": provenance,
+            "candidate_sha256": candidate_sha256,
             "mlflow_run_id": mlflow_run_id,
             "mlflow_experiment": settings.mlflow_experiment if mlflow_active else None,
             "holdout_repeats": holdout_repeats,
@@ -3948,29 +2954,33 @@ def optimize_rlm(
             },
             "candidate_history": candidate_history,
             "lineages": {
-                "train": sorted({name for ex in trainset if (name := _example_lineage(ex))}),
-                "val": sorted({name for ex in valset if (name := _example_lineage(ex))}),
-                "holdout": sorted({name for ex in holdout if (name := _example_lineage(ex))}),
+                split: sorted({name for ex in cases if (name := example_lineage(ex))})
+                for split, cases in splits.items()
             },
             "metrics": {
                 "baseline_holdout_score": baseline_score,
                 "optimized_holdout_score": optimized_score,
-                "baseline_correctness": baseline_summary["correctness"],
-                "optimized_correctness": candidate_summary["correctness"],
-                "baseline_submit_rate": baseline_summary["submit_rate"],
-                "optimized_submit_rate": candidate_summary["submit_rate"],
-                "baseline_mean_actions": baseline_summary["mean_actions"],
-                "optimized_mean_actions": candidate_summary["mean_actions"],
-                "baseline_py_errors": baseline_summary["py_errors"],
-                "optimized_py_errors": candidate_summary["py_errors"],
+                "baseline_correctness": baseline_summary.get("correctness"),
+                "optimized_correctness": candidate_summary.get("correctness"),
+                "baseline_submit_rate": baseline_summary.get("submit_rate"),
+                "optimized_submit_rate": candidate_summary.get("submit_rate"),
+                "baseline_mean_actions": baseline_summary.get("mean_actions"),
+                "optimized_mean_actions": candidate_summary.get("mean_actions"),
+                "baseline_py_errors": baseline_summary.get("py_errors"),
+                "optimized_py_errors": candidate_summary.get("py_errors"),
                 "paired_regressions": len(paired_regressions),
                 "blocking_failures": len(blocking_failures),
             },
             "blocking_failures": blocking_failures,
             "paired_regressions": paired_regressions,
             "case_deltas": case_deltas,
-            "baseline_cases": baseline_rows,
-            "candidate_cases": candidate_rows,
+            "baseline_cases": baseline.rows,
+            "candidate_cases": candidate.rows,
+            "holdout_evidence": {
+                "complete": complete,
+                "baseline_issues": baseline.issues,
+                "candidate_issues": candidate.issues,
+            },
         }
         _write_report_artifact(report, log_dir=log_dir, mlflow_active=mlflow_active)
 
@@ -3994,22 +3004,8 @@ def optimize_rlm(
                 }
             )
             tracking.log_metrics(
-                {
-                    "baseline_holdout_score": baseline_score,
-                    "optimized_holdout_score": optimized_score,
-                    "baseline_correctness": baseline_summary["correctness"],
-                    "optimized_correctness": candidate_summary["correctness"],
-                    "baseline_submit_rate": baseline_summary["submit_rate"],
-                    "optimized_submit_rate": candidate_summary["submit_rate"],
-                    "baseline_mean_actions": baseline_summary["mean_actions"],
-                    "optimized_mean_actions": candidate_summary["mean_actions"],
-                    "baseline_py_errors": baseline_summary["py_errors"],
-                    "optimized_py_errors": candidate_summary["py_errors"],
-                    "paired_regressions": float(len(paired_regressions)),
-                    "blocking_failures": float(len(blocking_failures)),
-                    "instructions_changed": 1.0 if instructions_changed else 0.0,
-                    "saved": 1.0 if saved else 0.0,
-                }
+                {key: value for key, value in report["metrics"].items() if value is not None}
+                | {"instructions_changed": float(instructions_changed), "saved": float(saved)}
             )
             if saved:
                 tracking.log_artifact(str(target_path))
@@ -4155,7 +3151,7 @@ def _evaluate_skill_diagnostics(
     with dspy.context(lm=decision_lm):
         for index, ex in enumerate(examples, 1):
             pred = predictor(**ex.inputs())
-            expected, actual, forbidden = _skill_sets(ex, pred)
+            expected, actual, forbidden = skill_sets(ex, pred)
             total_required += len(expected)
             required_found += len(expected & actual)
             extra_turns += bool(actual - expected)
@@ -4165,7 +3161,7 @@ def _evaluate_skill_diagnostics(
                 records.append(
                     {
                         "case_id": str(getattr(ex, "case_id", None) or f"holdout-{index}"),
-                        "lineage": _example_lineage(ex),
+                        "lineage": example_lineage(ex),
                         "input_preview": ex.raw_task[:180],
                         "expected": ", ".join(sorted(expected)) or "none",
                         "pred_label": ", ".join(sorted(actual)) or "none",
@@ -4234,10 +3230,10 @@ def _evaluate_memory_diagnostics(
             pred = predictor(**ex.inputs())
             gold_worth = bool(getattr(ex, "worth_saving", False))
             worth_obj = getattr(pred, "worth_saving", False)
-            pred_worth = bool(_decision_value(worth_obj))
-            pred_prob = _decision_probability(worth_obj)
-            pred_action = _decision_value(getattr(pred, "action", None))
-            pred_scope = _decision_value(getattr(pred, "scope", None))
+            pred_worth = bool(decision_value(worth_obj))
+            pred_prob = decision_probability(worth_obj)
+            pred_action = decision_value(getattr(pred, "action", None))
+            pred_scope = decision_value(getattr(pred, "scope", None))
 
             saved_pred = pred_worth and pred_action != "skip"
             if not gold_worth:
@@ -4265,7 +3261,7 @@ def _evaluate_memory_diagnostics(
                 records.append(
                     {
                         "case_id": str(getattr(ex, "case_id", None) or f"holdout-{index}"),
-                        "lineage": _example_lineage(ex),
+                        "lineage": example_lineage(ex),
                         "input_preview": str(getattr(ex, "task", "") or "")[:180],
                         "expected": expected_label,
                         "pred_label": pred_label,
@@ -4351,29 +3347,20 @@ def _run_reanchor(
 
     reanchor_lock = threading.Lock()
     reanchor_calls = 0
-    reanchor_window: deque[float] = deque(maxlen=max(1, len(trainset)))
-    reanchor_best_score: float | None = None
 
     def tracked_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
-        nonlocal reanchor_calls, reanchor_best_score
+        nonlocal reanchor_calls
         score = float(metric(gold, pred, trace))
         if progress is not None and progress.enabled:
             with reanchor_lock:
                 reanchor_calls += 1
                 calls = reanchor_calls
-                if math.isfinite(score):
-                    reanchor_window.append(score)
-                    mean_score = round(sum(reanchor_window) / len(reanchor_window), 6)
-                    if reanchor_best_score is None or mean_score > reanchor_best_score:
-                        reanchor_best_score = mean_score
-                live_best = reanchor_best_score
             if calls == 1 or calls % 10 == 0:
                 progress.emit(
                     "reanchor_cv",
                     "Calibrating decision thresholds via ReAnchor CV",
                     completed=calls,
                     total=None,
-                    best_score=live_best,
                 )
         return score
 
@@ -4819,6 +3806,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional JSON path for structured OptimizationResult output.",
     )
+    parser.add_argument("--incumbent-file", type=Path, help=argparse.SUPPRESS)
     return parser
 
 
@@ -4832,7 +3820,7 @@ def _read_database_url_file(path: Path) -> str:
     return value
 
 
-def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
+def _parse_optimization_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = build_parser()
     args = parser.parse_args(argv)
     if bool(args.database_url) == bool(args.database_url_file):
@@ -4841,6 +3829,8 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
         parser.error(f"--dataset is required for --target {args.target}")
     if args.target == "rlm" and args.auto is not None and args.max_metric_calls is not None:
         parser.error("Specify at most one of --auto and --max-metric-calls")
+    if args.incumbent_file is not None and (args.target != "rlm" or args.program != "rlm"):
+        parser.error("--incumbent-file requires --target rlm --program rlm")
     if args.target == "rlm" and args.dataset is None:
         print(
             "Warning: running --target rlm without --dataset uses unverified past DB runs "
@@ -4849,6 +3839,11 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
             file=sys.stderr,
         )
 
+    return args
+
+
+def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
+    args = _parse_optimization_args(argv)
     progress = _ProgressEmitter(args.progress_file)
     resolved_settings = settings or Settings.model_validate({})
     extra_secrets = _collect_settings_secrets(resolved_settings)
@@ -4888,6 +3883,11 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
         guard_database_url(database_url, resolved_settings, allow_direct=args.allow_direct)
         if args.target == "rlm":
             train_ratio = 0.6 if args.train_ratio is None else args.train_ratio
+            incumbent = (
+                RlmIncumbent.model_validate_json(args.incumbent_file.read_bytes())
+                if args.incumbent_file is not None
+                else None
+            )
             result = optimize_rlm(
                 resolved_settings,
                 database_url=database_url,
@@ -4911,6 +3911,7 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
                 log_dir=args.log_dir,
                 progress=progress,
                 role_models=role_models,
+                incumbent=incumbent,
             )
         elif args.target == "skills":
             train_ratio = 0.7 if args.train_ratio is None else args.train_ratio

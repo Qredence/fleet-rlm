@@ -13,6 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import count
+from pathlib import Path
 from threading import Lock
 from time import monotonic
 from typing import Any, Literal, Protocol, Self, cast
@@ -23,6 +24,7 @@ import dspy
 import mlflow
 from dspy.experimental import Choice, Noul
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
+from dspy.primitives.python_interpreter import PythonInterpreter
 from dspy.primitives.repl_types import REPL_ENTRY_KEY, ExtractFallbackMarker, REPLEntry
 from dspy.primitives.sandbox_guest import CALL_TOOL, LM_TOOL, TAG, WIRE
 from dspy.utils.callback import BaseCallback
@@ -252,12 +254,44 @@ def build_program(
         action_signature = program.generate_action.signature
         assert action_signature is not None
         current_instructions = action_signature.instructions or ""
-        if runtime_tool_docs or _TOOL_DOCS_HEADER in current_instructions:
-            base_instructions = strip_dynamic_tool_docs(current_instructions)
-            program.generate_action.signature = action_signature.with_instructions(
-                base_instructions + runtime_tool_docs
-            )
+        base_instructions = strip_dynamic_tool_docs(current_instructions)
+        default_rules = program._format_interpreter_rules(
+            PythonInterpreter.execution_instructions, ""
+        )
+        runtime_rules = program._format_interpreter_rules(
+            program._initial_execution_instructions, ""
+        )
+        # A stock snapshot carries the native Python environment until bound to a runtime.
+        instructions = (
+            base_instructions.replace(default_rules, runtime_rules, 1) + runtime_tool_docs
+        )
+        if instructions != current_instructions:
+            program.generate_action.signature = action_signature.with_instructions(instructions)
     return program
+
+
+def read_rlm_state(path: Path, settings: Settings, sub_lm: dspy.BaseLM) -> dict[str, Any]:
+    if path.suffix != ".json":
+        raise ValueError(f"Optimized program path must end with .json, received: {path}")
+    state = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(state, dict):
+        raise ValueError(f"Optimized program state in {path} must be a JSON object")
+    build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
+    return state
+
+
+def canonical_rlm_state(
+    settings: Settings, sub_lm: dspy.BaseLM, state: dict[str, Any] | None
+) -> dict[str, Any]:
+    with dspy.context(interpreter_factory=None):
+        program = build_program(
+            settings.model_copy(update={"optimized_program_path": None}),
+            [],
+            sub_lm=sub_lm,
+            optimized_state=state,
+        )
+    apply_submission_guidance(program)
+    return program.dump_state()
 
 
 Execution = Callable[[Callable[[str], Awaitable[None]] | None], Awaitable[str | FinalOutput]]

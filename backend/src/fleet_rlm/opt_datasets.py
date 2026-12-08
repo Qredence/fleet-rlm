@@ -621,3 +621,8 @@ def validate_and_summarize_jsonl(
     else:
         summary["blocking_count"] = blocking_count
     return rows, summary
+
+
+def example_lineage(example: object) -> str | None:
+    raw = getattr(example, "lineage", None)
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None

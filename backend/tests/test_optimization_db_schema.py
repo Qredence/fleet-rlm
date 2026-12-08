@@ -2,25 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from pydantic import ValidationError
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, delete, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 
 from fleet_rlm import db
 from fleet_rlm.config import Settings
+from fleet_rlm.rlm_incumbent import IncumbentIdentity, snapshot
 
 
 def _base_settings(**overrides: Any) -> Settings:
@@ -368,14 +372,122 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
     with pytest.raises(db.OptimizationConflictError, match="concurrent promotion"):
         await db.promote_optimization_artifact(
             race_factory,  # type: ignore[arg-type]
-            target="rlm",
+            target="skills",
             job_id=uuid4(),
             artifact_object_key="k",
             artifact_sha256="d" * 64,
             artifact_size_bytes=5,
             resolved_decision_model=None,
-            program_kind="rlm",
         )
+
+
+@pytest.mark.asyncio
+async def test_rlm_promotion_serializes_first_activation_replacement_and_rollback() -> None:
+    url = os.environ.get("FLEET_TEST_OPTIMIZATION_DATABASE_URL")
+    if not url:
+        pytest.skip("Requires a disposable, migrated PostgreSQL 18 fleet_incumbent_test DB")
+    parsed = urlsplit(url)
+    assert parsed.hostname in {"127.0.0.1", "localhost"} and parsed.path == "/fleet_incumbent_test"
+    engine, factory = db.create_db(_base_settings(database_url=url, database_direct_url=url))
+    fallback = snapshot({"test": "default"}, source="default").identity
+    job_ids = []
+
+    async def completed(incumbent: IncumbentIdentity) -> UUID:
+        job = await db.create_optimization_job(
+            factory,
+            target="rlm",
+            program_kind="rlm",
+            dataset_source="builtin",
+            dataset_name="rlm.jsonl",
+            dataset_id=None,
+            mlflow_experiment=None,
+            config_json={"rlm_incumbent": incumbent.model_dump(mode="json")},
+            rlm_incumbent=incumbent,
+        )
+        job_ids.append(job.id)
+        await db.finish_optimization_job(factory, job.id, status="completed", stage="completed")
+        return job.id
+
+    def promote(job_id: UUID, incumbent: IncumbentIdentity):
+        return db.promote_optimization_artifact(
+            factory,
+            target="rlm",
+            job_id=job_id,
+            program_kind="rlm",
+            artifact_object_key=str(job_id),
+            artifact_sha256="b" * 64,
+            artifact_size_bytes=100,
+            resolved_decision_model=None,
+            rlm_incumbent=incumbent,
+            rlm_fallback=fallback if incumbent.promotion_id is None else None,
+        )
+
+    async def race(incumbent: IncumbentIdentity) -> db.OptimizationPromotion:
+        first, second = await completed(incumbent), await completed(incumbent)
+        results = await asyncio.gather(
+            promote(first, incumbent), promote(second, incumbent), return_exceptions=True
+        )
+        winners = [item for item in results if isinstance(item, db.OptimizationPromotion)]
+        assert len(winners) == 1
+        assert sum(isinstance(item, db.StaleRlmIncumbentError) for item in results) == 1
+        assert (await db.list_active_optimization_promotions(factory))["rlm"].id == winners[0].id
+        return winners[0]
+
+    def identity(promotion: db.OptimizationPromotion) -> IncumbentIdentity:
+        return snapshot(
+            {"test": str(promotion.id)},
+            source="promotion",
+            promotion_id=promotion.id,
+            artifact_sha256=promotion.artifact_sha256,
+        ).identity
+
+    try:
+        assert "rlm" not in await db.list_active_optimization_promotions(factory)
+        first = await race(fallback)
+        with pytest.raises(db.StaleRlmIncumbentError, match="serving RLM changed"):
+            await completed(fallback)
+        second = await race(identity(first))
+        next_incumbent = identity(second)
+        candidate = await completed(next_incumbent)
+        promoted, rolled_back = await asyncio.gather(
+            promote(candidate, next_incumbent),
+            db.rollback_optimization_target(factory, "rlm"),
+            return_exceptions=True,
+        )
+        assert isinstance(rolled_back, db.OptimizationPromotion)
+        if isinstance(promoted, db.StaleRlmIncumbentError):
+            assert rolled_back.id == first.id
+        else:
+            assert isinstance(promoted, db.OptimizationPromotion)
+            assert rolled_back.id == second.id
+        assert (await db.list_active_optimization_promotions(factory))["rlm"].id == rolled_back.id
+        assert await db.rollback_optimization_target(factory, "rlm", mode="env") is None
+        assert "rlm" not in await db.list_active_optimization_promotions(factory)
+
+        # A restarted worker with different configured state also fences a first promotion.
+        candidate = await completed(fallback)
+        changed = snapshot({"test": "updated"}, source="configured").identity
+        with pytest.raises(db.StaleRlmIncumbentError, match="serving RLM changed"):
+            await db.promote_optimization_artifact(
+                factory,
+                target="rlm",
+                job_id=candidate,
+                artifact_object_key=str(candidate),
+                artifact_sha256="c" * 64,
+                artifact_size_bytes=100,
+                resolved_decision_model=None,
+                rlm_incumbent=fallback,
+                rlm_fallback=changed,
+            )
+    finally:
+        async with factory.begin() as connection:
+            await connection.execute(
+                delete(db.OptimizationPromotion).where(db.OptimizationPromotion.job_id.in_(job_ids))
+            )
+            await connection.execute(
+                delete(db.OptimizationJob).where(db.OptimizationJob.id.in_(job_ids))
+            )
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

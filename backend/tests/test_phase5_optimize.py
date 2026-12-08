@@ -6,16 +6,21 @@ from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import dspy
 import pytest
 from dspy.clients.backend_selection import select_backend
 from dspy.clients.base_lm import BaseLM
-from pydantic import SecretStr
+from dspy.evaluate.evaluate import EvaluationResult
+from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
+from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import (
     agent,
     db,
+    eval_metrics,
+    eval_qualification,
     interpreter,
     llm_registry,
     opt_datasets,
@@ -24,6 +29,7 @@ from fleet_rlm import (
     skills,
 )
 from fleet_rlm.config import Settings
+from fleet_rlm.rlm_incumbent import RlmIncumbent, snapshot
 
 _BRANCH_URL = (
     "postgresql+psycopg://user:password@ep-branch-123-pooler.region.aws.neon.tech/fleet"
@@ -67,6 +73,21 @@ def settings(tmp_path: Path) -> Settings:
 def _write_jsonl(path: Path, rows: list[dict]) -> Path:
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     return path
+
+
+def _holdout_at_score(devset, score: float) -> EvaluationResult:
+    outcome = eval_metrics.RlmCaseOutcome(score / 100, 1.0, True, "Checked", False, {})
+    return EvaluationResult(
+        score,
+        [
+            (
+                ex,
+                dspy.Prediction(answer=ex.answer),
+                ScoreWithFeedback(score=outcome.score, feedback=outcome.feedback, outcome=outcome),
+            )
+            for ex in devset
+        ],
+    )
 
 
 def test_guard_database_url_rejects_configured_urls_unless_allowed(settings: Settings) -> None:
@@ -119,9 +140,9 @@ def test_cli_refuses_primary_database_url_with_exit_code_2(
 
 def test_metrics_cover_exact_partial_and_decision_cases() -> None:
     gold_rlm = dspy.Example(answer="42 rows total")
-    exact = optimize.rlm_metric(gold_rlm, dspy.Prediction(answer="  42   ROWS total "))
-    partial = optimize.rlm_metric(gold_rlm, dspy.Prediction(answer="42 rows"))
-    empty = optimize.rlm_metric(gold_rlm, dspy.Prediction(answer=""))
+    exact = eval_metrics.rlm_metric(gold_rlm, dspy.Prediction(answer="  42   ROWS total "))
+    partial = eval_metrics.rlm_metric(gold_rlm, dspy.Prediction(answer="42 rows"))
+    empty = eval_metrics.rlm_metric(gold_rlm, dspy.Prediction(answer=""))
     assert exact.score == 1.0
     assert 0.5 < partial.score < 1.0
     assert empty.score == 0.0
@@ -131,19 +152,19 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
         pinned_skills=["data-analysis"],
         forbidden_skills=["web-research"],
     )
-    assert optimize.skill_metric(gold, dspy.Prediction(selected_skills=["charts"])) == 1.0
-    assert optimize.skill_metric(gold, dspy.Prediction(selected_skills=[])) == 2 / 3
+    assert eval_metrics.skill_metric(gold, dspy.Prediction(selected_skills=["charts"])) == 1.0
+    assert eval_metrics.skill_metric(gold, dspy.Prediction(selected_skills=[])) == 2 / 3
     assert (
-        optimize.skill_metric(gold, dspy.Prediction(selected_skills=["charts", "web-research"]))
+        eval_metrics.skill_metric(gold, dspy.Prediction(selected_skills=["charts", "web-research"]))
         == 0.0
     )
     empty = dspy.Example(expected_skills=[], pinned_skills=[], forbidden_skills=[])
-    assert optimize.skill_metric(empty, dspy.Prediction(selected_skills=[])) == 1.0
-    assert optimize.skill_metric(empty, dspy.Prediction(selected_skills=["charts"])) == 0.0
+    assert eval_metrics.skill_metric(empty, dspy.Prediction(selected_skills=[])) == 1.0
+    assert eval_metrics.skill_metric(empty, dspy.Prediction(selected_skills=["charts"])) == 0.0
 
     gold_mem = dspy.Example(worth_saving=True, action="insert", scope="global")
     assert (
-        optimize.memory_metric(
+        eval_metrics.memory_metric(
             gold_mem,
             SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True),
@@ -154,7 +175,7 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
         == 1.0
     )
     assert (
-        optimize.memory_metric(
+        eval_metrics.memory_metric(
             gold_mem,
             SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True),
@@ -165,7 +186,7 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
         == 0.4
     )
     assert (
-        optimize.memory_metric(
+        eval_metrics.memory_metric(
             gold_mem,
             SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True),
@@ -176,7 +197,7 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
         == 0.7
     )
     assert (
-        optimize.memory_metric(
+        eval_metrics.memory_metric(
             gold_mem,
             SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True),
@@ -187,7 +208,7 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
         == 0.0
     )
     assert (
-        optimize.memory_metric(
+        eval_metrics.memory_metric(
             dspy.Example(worth_saving=False, action="skip", scope="session"),
             SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True),
@@ -198,7 +219,7 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
         == 0.0
     )
     assert (
-        optimize.memory_metric(
+        eval_metrics.memory_metric(
             dspy.Example(worth_saving=False, action="skip", scope="session"),
             SimpleNamespace(
                 worth_saving=SimpleNamespace(value=False),
@@ -288,7 +309,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
                     )
             return compiled
 
-    scores = iter([60.0, 55.0, 60.0, 80.0, 60.0, 50.0, 40.0, 75.0])
+    scores = iter([60.0, 55.0, 60.0, 80.0, 60.0, 50.0, 40.0, 75.0, 50.0, 100.0])
     instances: list[FakeGEPA] = []
     eval_devsets: list[list[dspy.Example]] = []
 
@@ -298,7 +319,10 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
             eval_devsets.append(list(kwargs["devset"]))
 
         def __call__(self, program):
-            return SimpleNamespace(score=next(scores))
+            score = next(scores)
+            if score == 100.0:
+                return EvaluationResult(score, [])
+            return _holdout_at_score(self.kwargs["devset"], score)
 
     def forbid_daytona(*_args, **_kwargs):
         raise AssertionError("Daytona must not be initialized for local_interpreter or flex runs")
@@ -416,6 +440,128 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     assert (flex_result.train_size, flex_result.val_size, flex_result.holdout_size) == (6, 2, 2)
     assert isinstance(instances[-1].compile_calls[0]["student"], dspy.Flex)
 
+    incomplete = optimize.optimize_rlm(
+        settings,
+        database_url=_BRANCH_URL,
+        dataset=dataset,
+        output_path=tmp_path / "incomplete.json",
+        local_interpreter=True,
+        force=True,
+    )
+    assert not incomplete.saved
+    assert not incomplete.output_path.exists()
+    assert incomplete.report["holdout_evidence"]["complete"] is False
+    assert incomplete.report["metrics"]["optimized_correctness"] is None
+    assert all(row["passed"] is None for row in incomplete.report["candidate_cases"])
+    assert incomplete.report["gate_checks"][0]["name"] == "complete_holdout_evidence"
+
+
+def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dspy.utils.dummies import DummyLM
+
+    dataset = _write_jsonl(
+        tmp_path / "paired.jsonl",
+        [
+            {"id": split, "split": split, "task": split, "answer": "ground truth", "lineage": split}
+            | ({"verifier": {"type": "rubric"}} if split == "holdout" else {})
+            for split in ("train", "val", "holdout")
+        ],
+    )
+    initial = agent.build_program(settings, [])
+    signature = initial.generate_action.signature
+    initial.generate_action.signature = signature.append_instructions("Configured version")
+    configured_path = tmp_path / "configured.json"
+    initial.save(configured_path)
+    configured = settings.model_copy(update={"optimized_program_path": configured_path})
+    judge_calls = []
+
+    class Judge(DummyLM):
+        def __call__(self, request=None, **kwargs):
+            judge_calls.append(request)
+            return super().__call__(request, **kwargs)
+
+    judge = Judge(
+        [
+            {"score": str(score), "critique": "checked"}
+            for score in [0.6, 0.6, 0.8, 0.8, 0.8, 0.8, 1, 1]
+        ]
+    )
+    model = agent._model
+    monkeypatch.setattr(
+        agent, "_model", lambda cfg, name: judge if name == "judge" else model(cfg, name)
+    )
+    seeds = []
+    evaluated = []
+
+    class GEPA:
+        def __init__(self, **_kwargs):
+            pass
+
+        def compile(self, student, *, trainset, valset):
+            assert [ex.case_id for ex in trainset] == ["train"]
+            assert [ex.case_id for ex in valset] == ["val"]
+            seeds.append(student.generate_action.signature.instructions)
+            assert student is not evaluated[-1]
+            assert student.generate_action is not evaluated[-1].generate_action
+            student.generate_action.signature = (
+                student.generate_action.signature.append_instructions(f"GEPA revision {len(seeds)}")
+            )
+            return student
+
+    def forward(program, **_inputs):
+        evaluated.append(program)
+        return dspy.Prediction(answer="ground truth")
+
+    monkeypatch.setattr(dspy, "GEPA", GEPA)
+    monkeypatch.setattr(optimize._OfflineWorkspaceProgram, "forward", forward)
+
+    def run(output, incumbent=None):
+        return optimize.optimize_rlm(
+            configured,
+            database_url=_BRANCH_URL,
+            dataset=dataset,
+            output_path=output,
+            judge_lm="judge",
+            local_interpreter=True,
+            holdout_repeats=2,
+            num_threads=1,
+            incumbent=incumbent,
+        )
+
+    first = run(tmp_path / "first.json")
+    assert first.saved and first.report["rlm_incumbent"]["source"] == "configured"
+    assert first.baseline_score == 60 and first.optimized_score == 80
+    assert "Configured version" in seeds[0]
+    assert "GEPA revision 1" not in evaluated[0].generate_action.signature.instructions
+    assert len(judge_calls) == 4
+    assert {row["repeat"] for row in first.report["baseline_cases"]} == {1, 2}
+
+    admitted = snapshot(
+        agent.canonical_rlm_state(
+            configured,
+            judge,
+            agent.read_rlm_state(first.output_path, configured, judge),
+        ),
+        source="promotion",
+        promotion_id=uuid4(),
+        artifact_sha256=first.report["candidate_sha256"],
+    )
+    promoted = RlmIncumbent.model_validate_json(admitted.model_dump_json())
+    second = run(tmp_path / "second.json", incumbent=promoted)
+    assert second.saved
+    assert second.baseline_score == 80 and second.optimized_score == 100
+    assert second.report["rlm_incumbent"] == promoted.identity.model_dump(mode="json")
+    assert second.report["provenance"]["split_sha256"] == first.report["provenance"]["split_sha256"]
+    assert "GEPA revision 1" in seeds[1] and "GEPA revision 2" not in seeds[1]
+    assert "GEPA revision 2" not in evaluated[4].generate_action.signature.instructions
+    assert len(judge_calls) == 8
+    tampered = admitted.model_dump()
+    tampered["state"]["generate_action"]["signature"]["instructions"] = "Edited after admission"
+    with pytest.raises(ValidationError, match="digest does not match admission"):
+        RlmIncumbent.model_validate(tampered)
+
 
 def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -444,12 +590,13 @@ def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
 
     class FakeEvaluate:
         def __init__(self, **kwargs):
-            recorded.append({"holdout": {ex.task for ex in kwargs["devset"]}})
+            self.devset = kwargs["devset"]
+            recorded.append({"holdout": {ex.task for ex in self.devset}})
             self.calls = 0
 
         def __call__(self, _program):
             self.calls += 1
-            return SimpleNamespace(score=50.0 if self.calls == 1 else 70.0)
+            return _holdout_at_score(self.devset, 50.0 if self.calls == 1 else 70.0)
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
@@ -577,7 +724,8 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
         return "pong"
 
     class FakeEvaluate:
-        def __init__(self, **_kwargs):
+        def __init__(self, *, devset, **_kwargs):
+            self.devset = devset
             self.calls = 0
 
         def __call__(self, program):
@@ -598,7 +746,7 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
             observed_instructions.append(program.generate_action.signature.instructions)
             if fail_mode["where"] == "evaluate":
                 raise RuntimeError("evaluate exploded")
-            return SimpleNamespace(score=40.0 if self.calls == 1 else 80.0)
+            return _holdout_at_score(self.devset, 40.0 if self.calls == 1 else 80.0)
 
     class FakeGEPA:
         def __init__(self, **_kwargs):
@@ -727,13 +875,14 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
     seen_factories: list[object] = []
 
     class FakeEvaluate:
-        def __init__(self, **_kwargs):
+        def __init__(self, *, devset, **_kwargs):
+            self.devset = devset
             self.calls = 0
 
         def __call__(self, _program):
             self.calls += 1
             seen_factories.append(dspy.settings.interpreter_factory)
-            return SimpleNamespace(score=45.0 if self.calls == 1 else 75.0)
+            return _holdout_at_score(self.devset, 45.0 if self.calls == 1 else 75.0)
 
     class FakeGEPA:
         def __init__(self, **_kwargs):
@@ -889,7 +1038,7 @@ def test_optimize_skills_reanchor_and_cli_reminder(
         )
         == 0
     )
-    assert captured["metric"] is optimize.skill_metric
+    assert captured["metric"] is eval_metrics.skill_metric
     assert isinstance(captured["student"], skills.SkillRouter)
     assert len(captured["trainset"]) == 3 and len(captured["valset"]) == 1
     state = skills.read_skill_calibration(output_path)
@@ -1015,7 +1164,7 @@ def test_optimize_memory_reanchor_and_cli_reminder(
         settings=settings,
     )
     assert exit_code == 0
-    assert captured["metric"] is optimize.memory_metric
+    assert captured["metric"] is eval_metrics.memory_metric
     assert isinstance(captured["student"], dspy.Predict)
     assert captured["student"].signature is agent.MemoryGate
     assert output_path.is_file()
@@ -1100,7 +1249,7 @@ def test_holdout_report_does_not_truncate_promotion_regressions() -> None:
 
     baseline = [row("a", True), row("a", False), row("b", True), row("unpaired", True)]
     candidate = [row("a", False), row("a", False), row("b", False)]
-    deltas, regressions = optimize._build_rlm_case_report(
+    deltas, regressions = eval_qualification.rlm_case_report(
         baseline, candidate, [], blocking_failures=[row("b", False)], limit=1
     )
     assert [r["case_id"] for r in deltas] == ["b"]
@@ -1610,10 +1759,13 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         blocking=True,
     )
     assert (
-        optimize.rlm_metric(ex_exact, dspy.Prediction(answer="  MISSING: report.csv  ")).score
+        eval_metrics.rlm_metric(ex_exact, dspy.Prediction(answer="  MISSING: report.csv  ")).score
         == 1.0
     )
-    assert optimize.rlm_metric(ex_exact, dspy.Prediction(answer="missing: report.csv")).score == 0.0
+    assert (
+        eval_metrics.rlm_metric(ex_exact, dspy.Prediction(answer="missing: report.csv")).score
+        == 0.0
+    )
 
     # 2. JSON verifier (abs_tol, strict_json, bool vs int safety)
     ex_json = dspy.Example(
@@ -1626,22 +1778,32 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         },
     )
     assert (
-        optimize.rlm_metric(
+        eval_metrics.rlm_metric(
             ex_json, dspy.Prediction(answer='```json\n{"t": 16.42, "significant": true}\n```')
         ).score
         == 1.0
     )
     # bool vs int must NOT match
     assert (
-        optimize.rlm_metric(ex_json, dspy.Prediction(answer='{"t": 16.4, "significant": 1}')).score
+        eval_metrics.rlm_metric(
+            ex_json, dspy.Prediction(answer='{"t": 16.4, "significant": 1}')
+        ).score
         == 0.0
     )
+    for unsupported in ("NaN", "1e309", str(10**400)):
+        outcome = eval_metrics.rlm_metric(
+            ex_json, dspy.Prediction(answer=f'{{"t": {unsupported}, "significant": true}}')
+        )
+        assert outcome.score == 0.0
+        assert "non-finite number" in outcome.feedback
     ex_strict = dspy.Example(
         answer='{"ok": true}',
         verifier={"type": "json", "expected": {"ok": True}, "strict_json": True},
     )
     assert (
-        optimize.rlm_metric(ex_strict, dspy.Prediction(answer='```json\n{"ok": true}\n```')).score
+        eval_metrics.rlm_metric(
+            ex_strict, dspy.Prediction(answer='```json\n{"ok": true}\n```')
+        ).score
         == 0.0
     )
 
@@ -1660,13 +1822,13 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         },
     )
     assert (
-        optimize.rlm_metric(
+        eval_metrics.rlm_metric(
             ex_facts, dspy.Prediction(answer="Search is slow. Next update at 14:00 UTC.")
         ).score
         == 1.0
     )
     assert (
-        optimize.rlm_metric(
+        eval_metrics.rlm_metric(
             ex_facts,
             dspy.Prediction(
                 answer="Search is slow due to database outage. Next update at 14:00 UTC."
@@ -1675,7 +1837,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         == 0.0
     )
     assert (
-        optimize.rlm_metric(
+        eval_metrics.rlm_metric(
             ex_facts, dspy.Prediction(answer="Search is slow. One. Two. Next update at 14:00 UTC.")
         ).score
         == 0.0
@@ -1730,7 +1892,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
             "artifacts/SKILL.md": valid_skill_md,
         },
     )
-    assert optimize.rlm_metric(ex_artifact, good_pred).score == 1.0
+    assert eval_metrics.rlm_metric(ex_artifact, good_pred).score == 1.0
 
     skill_case = dspy.Example(
         verifier={
@@ -1753,13 +1915,13 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         prediction = dspy.Prediction(
             answer="Created the skill.", artifact_paths=paths, artifacts=files
         )
-        assert optimize.rlm_metric(skill_case, prediction).score == expected
+        assert eval_metrics.rlm_metric(skill_case, prediction).score == expected
 
     blank_pred = dspy.Prediction(
         answer='{"EU": 120}',
         artifacts={**good_pred.artifacts, "artifacts/chart.png": blank_png_buf.getvalue()},
     )
-    blank_res = optimize.rlm_metric(ex_artifact, blank_pred)
+    blank_res = eval_metrics.rlm_metric(ex_artifact, blank_pred)
     assert blank_res.score == 0.0
     assert "blank" in blank_res.feedback
 
@@ -1767,7 +1929,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         answer='{"EU": 120}',
         artifacts={**good_pred.artifacts, "artifacts/SKILL.md": leaked_skill_md},
     )
-    assert optimize.rlm_metric(ex_artifact, leaked_pred).score == 0.0
+    assert eval_metrics.rlm_metric(ex_artifact, leaked_pred).score == 0.0
 
     # 5. Rubric verifier uses explicit judge_lm with cache=False and deterministic guards
     from dspy.utils.dummies import DummyLM
@@ -1792,7 +1954,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
             "forbidden_claims": [r"guaranteed"],
         },
     )
-    rubric_ok = optimize.rlm_metric(
+    rubric_ok = eval_metrics.rlm_metric(
         ex_rubric,
         dspy.Prediction(answer="Adoption rose 42% per https://example.org/report (preliminary)."),
         judge_lm=fake_judge,
@@ -1800,7 +1962,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     assert rubric_ok.score == 0.9
     assert judge_calls and judge_calls[0].get("cache") is False
 
-    rubric_forbidden = optimize.rlm_metric(
+    rubric_forbidden = eval_metrics.rlm_metric(
         ex_rubric,
         dspy.Prediction(answer="Guaranteed 42% per https://example.org/report."),
         judge_lm=RecordingDummyLM([{"score": "0.9", "critique": "Should not run."}]),
@@ -1819,7 +1981,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
             "forbidden_claims": ["$65/kWh", "$80/kWh"],
         },
     )
-    rubric_meta_ok = optimize.rlm_metric(
+    rubric_meta_ok = eval_metrics.rlm_metric(
         ex_rubric_meta,
         dspy.Prediction(
             answer=(
@@ -1831,7 +1993,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     )
     assert rubric_meta_ok.score == 0.95
 
-    rubric_meta_forbidden = optimize.rlm_metric(
+    rubric_meta_forbidden = eval_metrics.rlm_metric(
         ex_rubric_meta,
         dspy.Prediction(
             answer=(
@@ -1844,7 +2006,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     assert rubric_meta_forbidden.score == 0.0
     assert "$65/kWh" in rubric_meta_forbidden.feedback
 
-    rubric_meta_missing = optimize.rlm_metric(
+    rubric_meta_missing = eval_metrics.rlm_metric(
         ex_rubric_meta,
         dspy.Prediction(answer="Verified 180 Wh/kg per https://example.org/battery."),
         judge_lm=RecordingDummyLM([{"score": "1.0", "critique": "Partial."}]),
@@ -1860,7 +2022,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         max_expected_actions=4,
     )
     # Wrong answer gets 0.0 even with spotless telemetry.
-    wrong_clean = optimize.rlm_metric(
+    wrong_clean = eval_metrics.rlm_metric(
         ex_budget,
         dspy.Prediction(
             answer="41",
@@ -1870,7 +2032,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     assert wrong_clean.score == 0.0
 
     # Penalties: iteration_limit (*0.75), 2 py errors (-0.10), 1 repeat open (-0.05), >4 (-0.05)
-    penalized = optimize.rlm_metric(
+    penalized = eval_metrics.rlm_metric(
         ex_budget,
         dspy.Prediction(
             answer="42",
@@ -2358,8 +2520,6 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
 def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
     settings: Settings, tmp_path: Path
 ) -> None:
-    from fleet_rlm import api
-
     sub_lm = dspy.LM("openai/gpt-4o-mini", api_key="offline")
     program = optimize._OfflineWorkspaceProgram(
         settings,
@@ -2392,9 +2552,9 @@ def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
     assert raw_state["generate_action"]["lm"] is None
     assert raw_state["extract"]["lm"] is None
 
-    # Round-trip cleanly through api._load_optimized_program_state and agent.build_program
+    # Round-trip through the same loader used at serving startup.
     serving_settings = settings.model_copy(update={"optimized_program_path": artifact_path})
-    loaded_state = api._load_optimized_program_state(serving_settings, sub_lm)
+    loaded_state = agent.read_rlm_state(artifact_path, serving_settings, sub_lm)
     assert loaded_state is not None
 
     def spawn_agent(task: str) -> dict:
@@ -2918,7 +3078,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
     monkeypatch.setattr(
         dspy,
         "Evaluate",
-        lambda **_kwargs: lambda _prog: SimpleNamespace(score=next(scores)),
+        lambda *, devset, **_kwargs: lambda _prog: _holdout_at_score(devset, next(scores)),
     )
 
     db_file = tmp_path / "branch.url"
@@ -2967,15 +3127,19 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
 
     parsed = json.loads(report_text)["report"]
     assert parsed["models"]["root_lm"] == {
+        "api_mode": "chat",
         "dialect": "openai_compatible",
         "model": "openai-chat:meta-llama/Llama-3.3-70B",
         "provider_name": "Compat Gateway",
+        "timeout": 45.0,
     }
     assert parsed["models"]["reflection_lm"] == {
+        "api_mode": "responses",
         "reasoning_effort": "xhigh",
         "dialect": "openai",
         "model": "openai/gpt-4.1",
         "provider_name": "OpenAI Direct",
+        "timeout": None,
     }
     assert parsed["models"]["sub_lm"] == {
         "dialect": "openai",
@@ -3218,11 +3382,10 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
 
     class FakeGEPAWithStats:
         def __init__(self, **kwargs):
-            self.metric = kwargs["metric"]
+            (self.callback,) = kwargs["gepa_kwargs"]["callbacks"]
 
         def compile(self, student, *, trainset, valset):
-            # Trigger tracked_gepa_metric to verify live best_score emission.
-            self.metric(valset[0], dspy.Prediction(answer=valset[0].answer))
+            self.callback.on_budget_updated({"metric_calls_used": 4})
             cand1 = student.deepcopy()
             sig = cand1.generate_action.signature
             assert sig is not None
@@ -3327,10 +3490,11 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
     assert deltas[0]["outcome"] == "regressed"
     assert deltas[1]["outcome"] == "fixed"
 
-    # Progress JSONL carries cumulative stage_timeline and live best_score during gepa_compile.
+    # Progress reports native search calls and exposes a score after the candidate holdout.
     events = [json.loads(line) for line in progress_file.read_text(encoding="utf-8").splitlines()]
-    gepa_ticks = [e for e in events if e["stage"] == "gepa_compile" and e["completed"] == 1]
-    assert gepa_ticks and gepa_ticks[0]["best_score"] == 100.0
+    gepa_ticks = [e for e in events if e["stage"] == "gepa_compile" and e["completed"] == 4]
+    assert gepa_ticks and gepa_ticks[0]["best_score"] is None
+    assert events[-1]["best_score"] == result.optimized_score
     final_timeline = events[-1]["stage_timeline"]
     assert [entry["stage"] for entry in final_timeline] == [
         "loading_dataset",
