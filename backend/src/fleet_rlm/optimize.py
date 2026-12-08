@@ -2029,20 +2029,6 @@ def _build_offline_tools(*, include_web_tools: bool) -> list[Callable | dspy.Too
     return tools
 
 
-def _case_lookup_key(
-    task: str,
-    active_skills: str,
-    memories: Sequence[str],
-    prior_turns: Sequence[Mapping[str, Any]],
-) -> tuple[str, str, str, str]:
-    return (
-        task,
-        str(active_skills),
-        json.dumps(list(memories), sort_keys=True),
-        json.dumps(list(prior_turns), sort_keys=True),
-    )
-
-
 class _OfflineWorkspaceProgram(dspy.Module):
     """Full-fidelity offline RLM wrapper preserving GEPA signature.equals invariants."""
 
@@ -2055,7 +2041,6 @@ class _OfflineWorkspaceProgram(dspy.Module):
         pool: _DaytonaSandboxPool | None = None,
         include_web_tools: bool = False,
         case_specs: Mapping[str, _CaseSpec] | None = None,
-        case_specs_by_key: Mapping[tuple[str, str, str, str], _CaseSpec] | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
@@ -2065,9 +2050,6 @@ class _OfflineWorkspaceProgram(dspy.Module):
         self._pool = pool
         self._include_web_tools = include_web_tools
         self._case_specs: dict[str, _CaseSpec] = dict(case_specs or {})
-        self._case_specs_by_key: dict[tuple[str, str, str, str], _CaseSpec] = dict(
-            case_specs_by_key or {}
-        )
         offline_tools = _build_offline_tools(include_web_tools=include_web_tools)
         self.rlm = agent.build_program(
             settings.model_copy(update={"optimized_program_path": None}),
@@ -2096,24 +2078,8 @@ class _OfflineWorkspaceProgram(dspy.Module):
         copied._pool = self._pool
         copied._include_web_tools = self._include_web_tools
         copied._case_specs = self._case_specs
-        copied._case_specs_by_key = self._case_specs_by_key
         copied.rlm = self.rlm.deepcopy()
         return copied
-
-    def _resolve_spec(
-        self,
-        *,
-        task: str,
-        active_skills: str,
-        memories: Sequence[str],
-        prior_turns: Sequence[Mapping[str, Any]],
-        case_id: str | None,
-    ) -> _CaseSpec | None:
-        if case_id is not None and case_id in self._case_specs:
-            return self._case_specs[case_id]
-        return self._case_specs_by_key.get(
-            _case_lookup_key(task, active_skills, memories, prior_turns)
-        )
 
     def forward(
         self,
@@ -2134,13 +2100,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         resolved_memories = list(memories or [])
         resolved_prior_turns = list(prior_turns or [])
 
-        spec = self._resolve_spec(
-            task=task,
-            active_skills=active_skills,
-            memories=resolved_memories,
-            prior_turns=resolved_prior_turns,
-            case_id=case_id,
-        )
+        spec = self._case_specs.get(case_id) if case_id is not None else None
         staged_files: dict[str, bytes] = {}
         resolved_web: dict[str, Any] | None = None
         if spec is not None:
@@ -2388,13 +2348,12 @@ def _rlm_execution_context(
         yield None
 
 
-def _build_case_spec_tables(
+def _build_case_specs(
     examples: Sequence[dspy.Example],
     *,
     freeze_fixtures: bool = False,
-) -> tuple[dict[str, _CaseSpec], dict[tuple[str, str, str, str], _CaseSpec], bool]:
+) -> tuple[dict[str, _CaseSpec], bool]:
     by_id: dict[str, _CaseSpec] = {}
-    by_key: dict[tuple[str, str, str, str], _CaseSpec] = {}
     any_web = False
     for index, example in enumerate(examples, 1):
         case_id = str(getattr(example, "case_id", None) or f"row-{index}")
@@ -2418,14 +2377,7 @@ def _build_case_spec_tables(
             files, web = _resolve_case_fixtures(spec)
             spec = replace(spec, fixture_id=None, input_files=files, web_fixtures=web)
         by_id[case_id] = spec
-        key = _case_lookup_key(
-            str(getattr(example, "task", "")),
-            str(getattr(example, "active_skills", "")),
-            list(getattr(example, "memories", []) or []),
-            list(getattr(example, "prior_turns", []) or []),
-        )
-        by_key[key] = spec
-    return by_id, by_key, any_web
+    return by_id, any_web
 
 
 def _with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]:
@@ -2900,7 +2852,7 @@ def optimize_rlm(
     active_splits = experiment.fixture_splits(splits)
     active_ids = {id(example) for members in active_splits.values() for example in members}
     active_examples = [example for example in examples if id(example) in active_ids]
-    case_specs_by_id, case_specs_by_key, any_web_tools = _build_case_spec_tables(
+    case_specs_by_id, any_web_tools = _build_case_specs(
         active_examples, freeze_fixtures=program_kind == "rlm"
     )
     provenance = _dataset_provenance(active_examples, active_splits, case_specs_by_id)
@@ -3025,7 +2977,6 @@ def optimize_rlm(
                     pool=pool,
                     include_web_tools=any_web_tools,
                     case_specs=case_specs_by_id,
-                    case_specs_by_key=case_specs_by_key,
                 )
             )
             progress_active = progress is not None and progress.enabled

@@ -406,14 +406,13 @@ class PairedPrograms(dspy.Module):
 
 
 def program(settings, lune, pool, examples, incumbent, instruction=None):
-    specs, lookup, _ = optimize._build_case_spec_tables(list(examples.values()))
+    specs, _ = optimize._build_case_specs(list(examples.values()))
     student = optimize._OfflineWorkspaceProgram(
         settings,
         sub_lm=lune,
         pool=pool,
         optimized_state=incumbent.state,
         case_specs=specs,
-        case_specs_by_key=lookup,
     )
     if instruction is not None:
         signature = student.generate_action.signature

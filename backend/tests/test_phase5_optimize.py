@@ -1541,17 +1541,22 @@ def test_holdout_report_does_not_truncate_promotion_regressions() -> None:
         return {
             "case_id": case,
             "passed": passed,
+            "lineage": f"lineage-{case}",
+            "blocking": case == "b",
             "score": float(passed),
             "correctness": float(passed),
         }
 
-    baseline = [row("a", True), row("a", False), row("b", True), row("unpaired", True)]
+    baseline = [row("a", True), row("a", False), row("b", True)]
     candidate = [row("a", False), row("a", False), row("b", False)]
+    examples = [dspy.Example(case_id=case, task=f"Task {case}") for case in ("a", "b")]
     deltas, regressions = eval_qualification.rlm_case_report(
-        baseline, candidate, [], blocking_failures=[row("b", False)], limit=1
+        baseline, candidate, examples, blocking_failures=[row("b", False)], limit=1
     )
     assert [r["case_id"] for r in deltas] == ["b"]
     assert deltas[0]["blocking_failed"] and deltas[0]["paired_regression"]
+    assert deltas[0]["input_preview"] == "Task b"
+    assert deltas[0]["lineage"] == "lineage-b" and deltas[0]["blocking"]
     assert regressions == [
         {"case_id": "a", "baseline_pass_rate": 0.5, "candidate_pass_rate": 0.0},
         {"case_id": "b", "baseline_pass_rate": 1.0, "candidate_pass_rate": 0.0},
@@ -2443,7 +2448,7 @@ def get_case_fixtures(fixture_id: str):
                 "id": "case-web",
                 "lineage": "lin-web",
                 "split": "train",
-                "task": "Research fact and read notes.txt",
+                "task": "Read the workspace file",
                 "answer": "99",
                 "skill_names": ["data-analysis"],
                 "fixture_id": "web-case",
@@ -2455,7 +2460,8 @@ def get_case_fixtures(fixture_id: str):
                 "id": "case-plain",
                 "lineage": "lin-plain",
                 "split": "val",
-                "task": "Read plain.csv",
+                "task": "Read the workspace file",
+                "skill_names": ["data-analysis"],
                 "answer": "1",
                 "fixture_id": "plain-case",
                 "enable_web_tools": False,
@@ -2470,17 +2476,30 @@ def get_case_fixtures(fixture_id: str):
     assert loaded[1].enable_web_tools is False
     assert loaded[1].enable_spawn_agent is False
 
-    by_id, by_key, any_web = optimize._build_case_spec_tables(loaded)
+    staged_files = []
+
+    async def stage_files(_sandbox, files, *, timeout):
+        staged_files.append(files)
+        return []
+
+    async def collect_artifacts(_sandbox, _paths, *, timeout):
+        return {}
+
+    slot = SimpleNamespace(sandbox=object(), factory=lambda **_kwargs: None)
+    pool = SimpleNamespace(checkout=lambda: nullcontext(slot), run_coro=asyncio.run)
+    monkeypatch.setattr(interpreter, "stage_workspace_bytes", stage_files)
+    monkeypatch.setattr(interpreter, "collect_workspace_artifacts", collect_artifacts)
+
+    by_id, any_web = optimize._build_case_specs(loaded)
     assert any_web is True
 
     sub_lm = dspy.LM("openai/gpt-4o-mini", api_key="offline")
     program = optimize._OfflineWorkspaceProgram(
         settings,
         sub_lm=sub_lm,
-        pool=None,
+        pool=pool,
         include_web_tools=any_web,
         case_specs=by_id,
-        case_specs_by_key=by_key,
     )
     # deepcopy succeeds cleanly without lock/thread errors
     copied = program.deepcopy()
@@ -2493,14 +2512,13 @@ def get_case_fixtures(fixture_id: str):
     sig_before = program.rlm.generate_action.signature
 
     def fake_rlm_call(**kwargs):
-        if "Research fact" in kwargs["task"]:
-            search_res = optimize._offline_web_search("fact")
+        search_res = optimize._offline_web_search("fact")
+        if "results" in search_res:
             open_res = optimize._offline_web_open(search_res["results"][0]["url"])
             assert "Primary fact: 99" in open_res["markdown"]
             answer = "99"
         else:
-            unavail = optimize._offline_web_search("should fail")
-            assert unavail["error_code"] == "tool_unavailable"
+            assert search_res["error_code"] == "tool_unavailable"
             with pytest.raises(CodeExecutionError, match="disabled"):
                 optimize._offline_spawn_agent("disallowed child")
             answer = "1"
@@ -2524,6 +2542,7 @@ def get_case_fixtures(fixture_id: str):
     pred_web = program(**loaded[0].inputs(), case_id=loaded[0].case_id)
     pred_plain = program(**loaded[1].inputs(), case_id=loaded[1].case_id)
 
+    assert staged_files == [{"notes.txt": b"alpha=1\n"}, {"plain.csv": b"x\n1\n"}]
     assert pred_web.answer == "99"
     assert pred_web.telemetry.completion == "submit"
     assert pred_web.telemetry.web_calls == 2
@@ -3869,7 +3888,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
         )
         loaded = optimize.load_rlm_dataset(custom_jsonl, settings=settings)
         assert len(loaded) == 1
-        by_id, _by_key, _any_web = optimize._build_case_spec_tables(loaded)
+        by_id, _any_web = optimize._build_case_specs(loaded)
         files, _web = optimize._resolve_case_fixtures(by_id["custom-inv-1"])
         assert files and any(name.endswith(".csv") for name in files)
 
@@ -3909,7 +3928,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
             ],
         )
         loaded_dir = optimize.load_rlm_dataset(dir_jsonl, settings=dir_settings)
-        by_id_dir, _by_key_dir, _any_web_dir = optimize._build_case_spec_tables(loaded_dir)
+        by_id_dir, _any_web_dir = optimize._build_case_specs(loaded_dir)
         dir_files, dir_web = optimize._resolve_case_fixtures(by_id_dir["dir-1"])
         assert dir_files == {"metrics.csv": b"k,v\na,10\n"}
         assert dir_web == {"limit": 2, "searches": {}, "pages": {}}
