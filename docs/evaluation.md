@@ -170,6 +170,9 @@ and spend reservations and retries unmeasured slots on fresh sandboxes.
 
 ## Product OOLONG benchmark
 
+The [benchmark findings](fleet-rlm-benchmark-findings.md) compare public OOLONG,
+cache effects, and performance beyond Luna's input window.
+
 Use the running Fleet app for product performance measurements. The
 [benchmark of record](evaluation-baseline.md#product-benchmark-of-record-oolong-2026-12-07)
 was submitted through the frontend. The scripted runner uses the same public
