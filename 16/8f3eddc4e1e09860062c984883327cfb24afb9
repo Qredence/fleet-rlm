@@ -1,0 +1,24 @@
+docs/evaluation.md
+  h_f276322eb5eb9f 273-275
+scripts/diagnostics/rlm_development_ablation.py
+  h_f276322eb5eb9f 6,20,23,187-192,203,227,630-653,655,661-662,708-709
+scripts/long_context_control.py
+  h_f276322eb5eb9f 38,45-46,50-51,54-57,173-185
+scripts/long_context_fleet.py
+  h_f276322eb5eb9f 34,49-52,66,71-83,106,182
+scripts/long_context_report.py
+  h_f276322eb5eb9f 43-51,147-151,187-193
+scripts/oolong_product.py
+  h_f276322eb5eb9f 219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "168f3eddc4e1e09860062c984883327cfb24afb9",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
