@@ -1,0 +1,63 @@
+backend/eval_datasets/challenge-v1/fixtures.py
+  s_c1f3aca2ad1824::t_77ec3ae183b050 1-238
+.circleci/smoke-wheel.sh
+  s_637822cff1b74e::t_da40770480e653 42-45
+backend/eval_datasets/challenge-v1/cases.jsonl
+  s_637822cff1b74e::t_db173c9aec93d5 1-18
+backend/src/fleet_rlm/eval_qualification.py
+  s_637822cff1b74e::t_d290e0d239bdd2 59-60,99,111-133
+backend/src/fleet_rlm/http/optimizations.py
+  s_637822cff1b74e::t_b8754d118ec11a 912-916
+backend/src/fleet_rlm/skill_revision_eval.py
+  s_637822cff1b74e::t_9b33e1b0c70ac3 13,90
+backend/tests/test_optimization_ui_api.py
+  s_637822cff1b74e::t_b295167f84a27d 2103-2104,2132-2139
+backend/tests/test_phase2_engine.py
+  s_dd76960054c6b7::t_7cd43fd97091bd 1117
+docs/evaluation-baseline.md
+  s_dd76960054c6b7::t_e29f19482bd5dd 1-38,50-51,59-247,252,306
+docs/runbooks/operating-fleet-rlm.md
+  s_dd76960054c6b7::t_9630161a5a755c 87
+scripts/diagnostics/README.md
+  s_dd76960054c6b7::t_0bdafdbc868357 1-7
+scripts/diagnostics/skill_routing_acceptance.py
+  s_dd76960054c6b7::t_929b1e5b6ee944 20
+scripts/long_context_control.py
+  s_dd76960054c6b7::t_4788af11b3956a 1-316
+scripts/long_context_fleet.py
+  s_dd76960054c6b7::t_5979e7be8b4a7f 1-170
+scripts/long_context_probe.py
+  s_dd76960054c6b7::t_91aed269f5f852 1-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2d9dfd1314e81431c960a8dedb1bc3a28ae2188b",
+  "prompts": {},
+  "sessions": {
+    "s_637822cff1b74e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24e7a-50ce-7cb2-8d75-ca438b1627fe",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c1f3aca2ad1824": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "4f1bd4f5-2b7e-4354-94e3-547035360ef9",
+        "model": "custom:Deepseek-V4.1-Flash-1017---Command-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_dd76960054c6b7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25112-9515-7130-a034-44361d242f92",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
