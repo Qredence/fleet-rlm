@@ -142,6 +142,7 @@ class _FakeVolumeSandbox:
         self.id = sandbox_id
         self.state = "started"
         self.wait = AsyncMock()
+        self.refresh_data = AsyncMock()
         self.store = store
         self.atomic_calls: list[bool] = []
         self.fs = SimpleNamespace(
@@ -152,10 +153,12 @@ class _FakeVolumeSandbox:
         )
 
     async def _write_bytes(self, path: str, content: bytes, *, atomic: bool = False) -> None:
+        self.refresh_data.assert_awaited_once()
         self.atomic_calls.append(atomic)
         self.store[path] = bytes(content)
 
     async def _read_bytes(self, path: str, *, max_response_bytes: int | None = None) -> bytes:
+        self.refresh_data.assert_awaited_once()
         if path not in self.store:
             raise DaytonaFileNotFoundError("not found")
         data = self.store[path]
@@ -251,6 +254,19 @@ async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
 
         with pytest.raises(DatasetVolumeObjectMissing):
             await read_volume_dataset(settings, "datasets/sample.jsonl", daytona=daytona)
+
+        async def create_lost_helper(image, **kwargs):
+            sandbox = await fake_create(image, **kwargs)
+            sandbox.refresh_data.side_effect = lambda: setattr(sandbox, "state", "destroyed")
+            return sandbox
+
+        daytona.v2.create.side_effect = create_lost_helper
+        deletes = daytona.v2.delete.await_count
+        with pytest.raises(DatasetVolumeError, match="Could not start Daytona dataset helper"):
+            await write_volume_dataset(settings, "lost.jsonl", b"fixture", daytona=daytona)
+        assert not created_sandboxes[-1].atomic_calls
+        assert daytona.v2.delete.await_count == deletes + 1
+        daytona.v2.delete.assert_awaited_with(created_sandboxes[-1].id, timeout=30)
 
         # Path traversal is rejected before touching Daytona
         with pytest.raises(ValueError, match="Invalid dataset volume path"):

@@ -64,6 +64,7 @@ from fleet_rlm.interpreter import (
     DaytonaConnectionError,
     DaytonaError,
     NotFoundError,
+    NotSupportedError,
     SandboxCleanupError,
     SandboxStartupError,
     allocate_session_sandbox,
@@ -406,6 +407,7 @@ class _LocalSandbox:
         self.state = "started"
         self.id = "test-sandbox"
         self.wait = AsyncMock()
+        self.refresh_data = AsyncMock()
 
     async def write_bytes(self, path, data, *, atomic):
         assert atomic
@@ -476,6 +478,7 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     sandbox.process.run.assert_awaited_once()
     sandbox.process.run.reset_mock()
     sandbox.state = "starting"
+    sandbox.refresh_data.side_effect = lambda: setattr(sandbox, "state", "started")
     assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
     sandbox.wait.assert_awaited_once_with(until="started", timeout=110)
     sandbox.process.run.assert_awaited_once()
@@ -547,13 +550,101 @@ async def test_pending_daytona_search_stale_id_replays_named_create(settings):
     daytona.v2.delete.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_pending_daytona_cleanup_retries_regional_search_page(settings, monkeypatch):
+@pytest.fixture
+def daytona_http_fallback(monkeypatch):
     monkeypatch.delenv("DAYTONA_V2_API_URL", raising=False)
     monkeypatch.setenv("DAYTONA_SANDBOX_EVENTS", "0")
     for proxy in ("ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(proxy, raising=False)
         monkeypatch.delenv(proxy.lower(), raising=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "create_status,detail_status",
+    [
+        ("booting", "running"),
+        ("running", "running"),
+        ("booting", "deleted"),
+    ],
+)
+async def test_daytona_prepares_sparse_create_handle(
+    settings, monkeypatch, daytona_http_fallback, create_status, detail_status
+):
+    settings = settings.model_copy(update={"daytona_region": "eu"})
+    detail = {
+        "id": "test-sandbox",
+        "name": "fleet-pending",
+        "class": "linux",
+        "status": "running",
+        "cpu": 1,
+        "cores_max": 1,
+        "memory_mib": 1024,
+        "disk_mib": 2048,
+        "port_map": [],
+        "region_id": "eu",
+    }
+    calls = []
+
+    async def send(_client, request, **_kwargs):
+        path = request.url.path
+        calls.append(path)
+        if path == "/sandboxes":
+            assert request.method == "POST"
+            body = {"id": detail["id"], "status": create_status, "access_token": "fixture-token"}
+        elif path == "/sandboxes/batch-wait":
+            body = {"sandboxes": [detail]}
+        elif path == "/sandboxes/test-sandbox":
+            body = {
+                **detail,
+                "status": detail_status,
+                "toolbox_proxy_url": "https://toolbox.invalid",
+            }
+        else:
+            assert path == "/test-sandbox/processes" and request.method == "POST"
+            assert json.loads(request.content)["argv"] == [
+                "mkdir",
+                "-p",
+                "/workspace/files",
+                "/workspace/artifacts",
+            ]
+            body = {
+                "id": "probe",
+                "kind": "exec",
+                "state": "terminal",
+                "cwd": "/",
+                "stdin": "closed",
+                "keepLogs": "on_exit_ttl",
+                "truncatedHead": False,
+                "createdAt": "2026-01-01T00:00:00Z",
+                "reason": "exited",
+                "exitCode": 0,
+                "logs": {"frames": [], "nextCursor": "", "eof": True, "truncatedHead": False},
+            }
+        return httpx.Response(200, request=request, json=body)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    async with make_daytona_client(settings) as daytona:
+        sandbox = await allocate_session_sandbox(daytona, settings, "fleet-pending")
+        if detail_status == "deleted":
+            with pytest.raises(SandboxStartupError, match="stopped before toolbox preparation"):
+                await prepare_sandbox(sandbox)
+        else:
+            await prepare_sandbox(sandbox)
+    expected = ["/sandboxes"]
+    if create_status == "booting":
+        expected.append("/sandboxes/batch-wait")
+    expected.append("/sandboxes/test-sandbox")
+    if detail_status == "running":
+        expected.append("/test-sandbox/processes")
+    assert calls == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_outcome", ["complete", "partial", "missing_route"])
+async def test_pending_daytona_cleanup_retries_regional_search_page(
+    settings, monkeypatch, daytona_http_fallback, batch_outcome
+):
     sandbox_name = "fleet-pending"
     settings = settings.model_copy(update={"daytona_region": "eu"})
     cursors = []
@@ -571,6 +662,17 @@ async def test_pending_daytona_cleanup_retries_regional_search_page(settings, mo
             assert sandbox_id in deleted
             assert request.url.params["wait_exact"] == "deleted"
             confirmed.append(sandbox_id)
+            if batch_outcome == "missing_route" or (
+                batch_outcome == "partial" and len(confirmed) == 2
+            ):
+                return httpx.Response(404, request=request)
+            if batch_outcome == "partial":
+                return httpx.Response(
+                    200,
+                    request=request,
+                    headers={"x-daytona-cells-failed": "fixture"},
+                    json={"sandboxes": []},
+                )
             return httpx.Response(200, request=request, json={"sandboxes": []})
         assert path.endswith("/sandboxes/search")
         assert request.headers["x-daytona-region"] == "eu"
@@ -609,10 +711,14 @@ async def test_pending_daytona_cleanup_retries_regional_search_page(settings, mo
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     async with make_daytona_client(settings) as daytona:
-        await delete_pending_sandbox(daytona, settings, sandbox_name)
+        if batch_outcome == "complete":
+            await delete_pending_sandbox(daytona, settings, sandbox_name)
+        else:
+            with pytest.raises(NotSupportedError):
+                await delete_pending_sandbox(daytona, settings, sandbox_name)
     assert cursors == [None, "next", "next"]
-    assert deleted == ["newer", "older"]
-    assert confirmed == deleted
+    assert deleted == (["newer", "older"] if batch_outcome == "complete" else ["newer"])
+    assert confirmed == (["newer", "newer"] if batch_outcome == "partial" else deleted)
 
 
 @pytest.mark.asyncio

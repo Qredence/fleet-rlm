@@ -2,7 +2,26 @@
 
 Verify backend and sandbox image changes on isolated staging resources before rollout.
 
-## SDK 2.5.0 recovery check
+## SDK 2.10.0 readiness and deletion
+
+Daytona waits can reach `started` from a regional event or a batch read
+without returning the toolbox URL. Fleet refreshes the sandbox by ID before
+its first workspace or dataset operation. A normal warm Session already
+fetches its bound sandbox by ID.
+
+Run staging with events enabled and the backend's project credentials. Verify
+regional event ticket minting and WebSocket access. The ticket requires
+`read:sandboxes`. Repeat one smoke cycle with `DAYTONA_SANDBOX_EVENTS=0` in
+both the staging backend and the smoke driver to exercise batch waits. Restore
+the default event configuration after the drill.
+
+In each mode, verify cold preparation, workspace replacement, dataset
+write/read/delete, and confirmed Session deletion. A partial batch result or
+failed wait must leave deletion retryable and keep the Session's stored files.
+Record cold startup time, the image, the region, event mode, trace IDs, and
+cleanup evidence.
+
+## Pending workspace recovery
 
 A named `FLEET_DAYTONA_REGION` now filters pending workspace searches to that
 region. Keep the region consistent across backend workers and drain pending
@@ -40,5 +59,5 @@ The runner writes the submitted answers, SSE events, trace IDs, cleanup status, 
 ## Release gates
 
 - **Go/no-go.** Require all sandbox, host S3, scripted trajectory, and full-stack correctness checks to pass with no missing trace or surviving test worker. Require five successful repetitions per real-model workflow and use the 120-second startup bound. When the deployed v2 release has evidence from the same workflows, models, and cache settings, flag any warm execution median more than 25% slower for review before rollout. A skipped required run leaves its gate pending.
-- **Rollout.** Promote the verified backend, image, and host configuration together. Smoke-test session creation, recursive execution, MLflow trace, artifact download, forced VM replacement, and clean deletion. Keep the previous backend and image pair for rollback when it supports the deployed database schema.
+- **Rollout.** Promote the verified backend, image, and host configuration together. Smoke-test session creation, recursive execution, MLflow trace, artifact download, forced VM replacement, and clean deletion. Roll back to the last verified compatible backend and image if startup or deletion gates fail in production.
 - **After rollout.** Check provisioning and hydration errors, warm and cold latency, VM allocations and cleanup, file publication failures, and missing trace correlations. Keep the run IDs, trace IDs, and evidence location in the release record.

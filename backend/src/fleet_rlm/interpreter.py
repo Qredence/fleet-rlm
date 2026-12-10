@@ -179,11 +179,19 @@ async def _create_sandbox(
     )
 
 
+async def _prepare_toolbox(sandbox: AsyncSandbox) -> None:
+    if sandbox.state != "started":
+        await sandbox.wait(until="started", timeout=110)
+    # A lifecycle wait can reach started without supplying the toolbox URL.
+    await sandbox.refresh_data()
+    if sandbox.state != "started":
+        raise SandboxStartupError("Daytona sandbox stopped before toolbox preparation")
+
+
 async def prepare_sandbox(sandbox: AsyncSandbox) -> None:
     try:
         async with asyncio.timeout(120):
-            if sandbox.state != "started":
-                await sandbox.wait(until="started", timeout=110)
+            await _prepare_toolbox(sandbox)
             result = await sandbox.process.run(
                 argv=["mkdir", "-p", f"{WORKSPACE}/files", ARTIFACTS],
                 timeout=10,
@@ -1603,14 +1611,13 @@ async def _create_volume_helper_sandbox(
                 sandbox = await create(
                     volumes=[VolumeMount(volume_id=volume_id, mount_path=DATASET_VOLUME_MOUNT)]
                 )
-            if sandbox.state != "started":
-                await sandbox.wait(until="started", timeout=110)
+            await _prepare_toolbox(sandbox)
             return sandbox
     except (Exception, asyncio.CancelledError) as error:
         if sandbox is not None:
             with suppress(DaytonaError, TimeoutError):
                 await delete_sandbox_by_id(daytona, sandbox.id)
-        if isinstance(error, (DaytonaError, TimeoutError)):
+        if isinstance(error, (DaytonaError, TimeoutError, SandboxStartupError)):
             raise DatasetVolumeError("Could not start Daytona dataset helper sandbox") from error
         raise
 
