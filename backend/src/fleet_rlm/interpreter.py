@@ -29,7 +29,6 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from time import monotonic
 from typing import Any, cast
 from uuid import uuid4
 
@@ -381,10 +380,7 @@ def _normalize_input_path(raw_path: str) -> str:
     if not all(_safe_workspace_component(part) for part in parts):
         raise ValueError(f"Invalid workspace input path: {raw_path!r}")
     normalized_parts = parts if parts[0] == "files" and len(parts) >= 2 else ["files", *parts]
-    posix = PurePosixPath(*normalized_parts)
-    if posix.is_absolute() or ".." in posix.parts or "." in posix.parts:
-        raise ValueError(f"Invalid workspace input path: {raw_path!r}")
-    return str(posix)
+    return "/".join(normalized_parts)
 
 
 async def stage_workspace_bytes(
@@ -481,7 +477,7 @@ async def stage_prior_prompt(
         try:
             async with asyncio.timeout(min(timeout, 10)):
                 await sandbox.fs.remove(destination)
-        except (NotFoundError, DaytonaFileNotFoundError):
+        except NotFoundError:
             pass  # The staged file is already absent, so cleanup is complete.
         except (DaytonaError, TimeoutError) as error:
             raise SandboxCleanupError("Could not remove the staged prior message") from error
@@ -1477,8 +1473,6 @@ class _DiskVolumeHelper:
     sandbox: AsyncSandbox
     client: AsyncDaytona
     exit_stack: AsyncExitStack | None
-    idle_seconds: float
-    last_used: float
     idle_task: asyncio.Task[None] | None = None
 
 
@@ -1503,10 +1497,7 @@ def _validate_dataset_rel_path(rel_path: str) -> str:
     parts = cleaned.split("/")
     if not all(_safe_workspace_component(part) for part in parts):
         raise ValueError(f"Invalid dataset volume path: {rel_path!r}")
-    posix = PurePosixPath(*parts)
-    if posix.is_absolute() or ".." in posix.parts or "." in posix.parts:
-        raise ValueError(f"Invalid dataset volume path: {rel_path!r}")
-    return str(posix)
+    return cleaned
 
 
 @asynccontextmanager
@@ -1547,17 +1538,15 @@ async def ensure_dataset_volume(
                     volume = await client.v2.volumes.get(volume_name)
                 except NotFoundError:
                     try:
-                        volume = await client.v2.volumes.create(name=volume_name, type="bucket")
-                    except _BUCKET_FALLBACK_ERRORS:
-                        _LOG.info(
-                            "Daytona bucket volume %s unsupported or forbidden; "
-                            "falling back to disk",
-                            volume_name,
-                        )
                         try:
+                            volume = await client.v2.volumes.create(name=volume_name, type="bucket")
+                        except _BUCKET_FALLBACK_ERRORS:
+                            _LOG.info(
+                                "Daytona bucket volume %s unsupported or forbidden; "
+                                "falling back to disk",
+                                volume_name,
+                            )
                             volume = await client.v2.volumes.create(name=volume_name, type="disk")
-                        except NameConflictError:
-                            volume = await client.v2.volumes.get(volume_name)
                     except NameConflictError:
                         volume = await client.v2.volumes.get(volume_name)
         except DaytonaError as error:
@@ -1622,12 +1611,8 @@ async def _create_volume_helper_sandbox(
         raise
 
 
-async def _retire_disk_helper(volume_id: str, helper: _DiskVolumeHelper | None = None) -> None:
-    current = _DISK_HELPERS.get(volume_id)
-    if helper is not None and current is not helper:
-        target = helper
-    else:
-        target = _DISK_HELPERS.pop(volume_id, None)
+async def _retire_disk_helper(volume_id: str) -> None:
+    target = _DISK_HELPERS.pop(volume_id, None)
     if target is None:
         return
     if target.idle_task is not None and target.idle_task is not asyncio.current_task():
@@ -1643,19 +1628,11 @@ async def _retire_disk_helper(volume_id: str, helper: _DiskVolumeHelper | None =
 
 
 def _schedule_disk_helper_reap(helper: _DiskVolumeHelper) -> None:
-    if helper.idle_task is not None:
-        helper.idle_task.cancel()
-        helper.idle_task = None
-
     async def _reap_after_idle() -> None:
-        try:
-            await asyncio.sleep(helper.idle_seconds)
-            async with _volume_lock():
-                if _DISK_HELPERS.get(helper.volume_id) is helper:
-                    if monotonic() - helper.last_used >= helper.idle_seconds:
-                        await _retire_disk_helper(helper.volume_id, helper)
-        except asyncio.CancelledError:
-            return
+        await asyncio.sleep(_DISK_HELPER_IDLE_SECONDS)
+        async with _volume_lock():
+            if _DISK_HELPERS.get(helper.volume_id) is helper:
+                await _retire_disk_helper(helper.volume_id)
 
     helper.idle_task = asyncio.create_task(_reap_after_idle())
 
@@ -1689,7 +1666,7 @@ async def _run_on_volume_helper[T](
         for attempt in range(2):
             helper = _DISK_HELPERS.get(volume_id)
             if helper is not None and helper.sandbox.state != "started":
-                await _retire_disk_helper(volume_id, helper)
+                await _retire_disk_helper(volume_id)
                 helper = None
             if helper is None:
                 exit_stack: AsyncExitStack | None = None
@@ -1715,34 +1692,25 @@ async def _run_on_volume_helper[T](
                     sandbox=sandbox,
                     client=client,
                     exit_stack=exit_stack,
-                    idle_seconds=_DISK_HELPER_IDLE_SECONDS,
-                    last_used=monotonic(),
                 )
                 _DISK_HELPERS[volume_id] = helper
-            if helper.idle_task is not None:
-                helper.idle_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await helper.idle_task
-                helper.idle_task = None
             try:
-                result = await operation(helper.sandbox)
-                helper.last_used = monotonic()
-                _schedule_disk_helper_reap(helper)
-                return result
+                if helper.idle_task is not None:
+                    idle_task, helper.idle_task = helper.idle_task, None
+                    idle_task.cancel()
+                    await asyncio.gather(idle_task, return_exceptions=True)
+                return await operation(helper.sandbox)
             except (NotFoundError, SandboxNotRunningError) as error:
                 if isinstance(error, DaytonaFileNotFoundError):
-                    helper.last_used = monotonic()
-                    _schedule_disk_helper_reap(helper)
                     raise
-                await _retire_disk_helper(volume_id, helper)
+                await _retire_disk_helper(volume_id)
                 if attempt == 1:
                     raise DatasetVolumeError(
                         "Daytona disk dataset helper sandbox stopped unexpectedly"
                     ) from error
-            except BaseException:
-                helper.last_used = monotonic()
-                _schedule_disk_helper_reap(helper)
-                raise
+            finally:
+                if _DISK_HELPERS.get(volume_id) is helper:
+                    _schedule_disk_helper_reap(helper)
     raise AssertionError("Unreachable disk helper retry state")
 
 

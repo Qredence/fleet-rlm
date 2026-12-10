@@ -371,6 +371,29 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
         assert len(created) == 1
         assert daytona.v2.delete.await_count == 0
 
+        helper = interpreter._DISK_HELPERS["vol-disk-1"]
+        previous_timer = helper.idle_task
+        entered = asyncio.Event()
+        read_bytes = created[0].fs.read_bytes
+
+        async def stalled_read(*_args, **_kwargs):
+            entered.set()
+            await asyncio.Future()
+
+        created[0].fs.read_bytes = stalled_read
+        reading = asyncio.create_task(read_volume_dataset(settings, "ds.jsonl", daytona=daytona))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            assert previous_timer is not None and previous_timer.done()
+            assert helper.idle_task is None
+        finally:
+            reading.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reading
+            created[0].fs.read_bytes = read_bytes
+        assert helper.idle_task is not None and helper.idle_task is not previous_timer
+        assert daytona.v2.delete.await_count == 0
+
         # Wait for idle reaper to delete helper sandbox automatically
         await asyncio.sleep(0.12)
         assert daytona.v2.delete.await_count == 1
