@@ -1,5 +1,6 @@
 """Fleet evaluation metrics and task-specific verifiers for native DSPy programs."""
 
+import ast
 import io
 import json
 import math
@@ -796,28 +797,45 @@ def rlm_metric(
 
 def _predictor_feedback(pred_name: str | None, pred_trace: Any, outcome: RlmCaseOutcome) -> str:
     component = (pred_name or "").rpartition(".")[-1]
-    telemetry = outcome.telemetry
     if not pred_trace:
         return outcome.feedback
-    if component == "generate_action":
-        code = str(getattr(pred_trace[-1][2], "code", ""))
-        step = "This action called SUBMIT. " if re.search(r"\bSUBMIT\s*\(", code) else ""
-        feedback = (
-            step + f"Root actions {telemetry.get('root_actions', 'unknown')}, "
-            f"Python errors {telemetry.get('python_errors', 'unknown')}, "
-            f"child RLMs {telemetry.get('child_rlms', 'unknown')}. "
-            "Use focused reads and check intermediate totals, source IDs, and saved outputs. "
-            "Delegate independent chunks only when their evidence can be combined reliably."
+    if component == "extract":
+        return (
+            f"{outcome.feedback} Extraction produced the final output "
+            "after the action loop reached its iteration limit."
         )
-    elif component == "extract":
-        feedback = (
-            "Extraction ran after the action loop. Use only evidence in the execution state. "
-            "Check output types and required fields, preserve verified source IDs and artifacts, "
-            "and acknowledge any unresolved values."
-        )
-    else:
+    if component != "generate_action":
         return outcome.feedback
-    return f"{feedback} Overall task {'passed' if outcome.passed else 'failed'}."
+
+    output = pred_trace[-1][2]
+    code = output.get("code") if isinstance(output, (Mapping, dspy.Prediction)) else None
+    notes = []
+    if isinstance(code, str):
+        fenced = re.search(r"```(?:python|py)?[^\S\n]*\n(.*?)```", code, re.IGNORECASE | re.DOTALL)
+        try:
+            syntax = ast.parse((fenced[1] if fenced else code).strip())
+        except (SyntaxError, ValueError):
+            pass
+        else:
+            if any(
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "SUBMIT"
+                for node in ast.walk(syntax)
+            ):
+                notes.append("The generated action contains a SUBMIT call.")
+    telemetry = outcome.telemetry
+    counts = [
+        f"{label} {telemetry[key]}"
+        for key, label in (("root_actions", "Root actions"), ("python_errors", "Python errors"))
+        if telemetry.get(key) is not None
+    ]
+    if counts:
+        notes.append(", ".join(counts) + ".")
+    samples = telemetry.get("error_samples")
+    if samples and samples[0] not in outcome.feedback:
+        notes.append(f"Recorded execution error: {samples[0]}")
+    return " ".join([outcome.feedback, *notes])
 
 
 def _has_artifact_checks(spec: Any, *, answer_verified: bool) -> bool:
