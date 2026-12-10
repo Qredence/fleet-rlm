@@ -3047,12 +3047,18 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     assert custom_uuid not in offline.store.sessions
 
     default_uuid = UUID(default_body["id"])
+    session_path = f"/api/sessions/{default_uuid}"
+    uploaded = await offline.client.post(
+        session_path + "/files", files={"file": ("deletion-retry.csv", b"a\n1\n")}
+    )
+    assert uploaded.status_code == 201
+    retained = set(offline.storage.objects)
     offline.store.sessions[default_uuid].daytona_sandbox_id = "remote-error"
     offline.daytona.v2.delete.side_effect = DaytonaError("Gateway down", status_code=503)
     incomplete = await offline.client.delete(f"/api/sessions/{default_uuid}")
     assert incomplete.status_code == 503
     assert offline.store.sessions[default_uuid].deleting
-    session_path = f"/api/sessions/{default_uuid}"
+    assert set(offline.storage.objects) == retained
     listed = await offline.client.get("/api/sessions")
     assert any(item["id"] == str(default_uuid) and item["deleting"] for item in listed.json())
     detail = await offline.client.get(session_path)
@@ -3063,6 +3069,9 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     retried = await offline.client.delete(session_path)
     assert retried.status_code == 204
     assert default_uuid not in offline.store.sessions
+    assert all(
+        not key.startswith(offline.storage.prefix(default_uuid)) for key in offline.storage.objects
+    )
 
 
 @pytest.mark.asyncio

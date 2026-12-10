@@ -142,6 +142,7 @@ class _FakeVolumeSandbox:
         self.id = sandbox_id
         self.state = "started"
         self.wait = AsyncMock()
+        self.refresh_data = AsyncMock()
         self.store = store
         self.atomic_calls: list[bool] = []
         self.fs = SimpleNamespace(
@@ -152,10 +153,12 @@ class _FakeVolumeSandbox:
         )
 
     async def _write_bytes(self, path: str, content: bytes, *, atomic: bool = False) -> None:
+        self.refresh_data.assert_awaited_once()
         self.atomic_calls.append(atomic)
         self.store[path] = bytes(content)
 
     async def _read_bytes(self, path: str, *, max_response_bytes: int | None = None) -> bytes:
+        self.refresh_data.assert_awaited_once()
         if path not in self.store:
             raise DaytonaFileNotFoundError("not found")
         data = self.store[path]
@@ -251,6 +254,19 @@ async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
 
         with pytest.raises(DatasetVolumeObjectMissing):
             await read_volume_dataset(settings, "datasets/sample.jsonl", daytona=daytona)
+
+        async def create_lost_helper(image, **kwargs):
+            sandbox = await fake_create(image, **kwargs)
+            sandbox.refresh_data.side_effect = lambda: setattr(sandbox, "state", "destroyed")
+            return sandbox
+
+        daytona.v2.create.side_effect = create_lost_helper
+        deletes = daytona.v2.delete.await_count
+        with pytest.raises(DatasetVolumeError, match="Could not start Daytona dataset helper"):
+            await write_volume_dataset(settings, "lost.jsonl", b"fixture", daytona=daytona)
+        assert not created_sandboxes[-1].atomic_calls
+        assert daytona.v2.delete.await_count == deletes + 1
+        daytona.v2.delete.assert_awaited_with(created_sandboxes[-1].id, timeout=30)
 
         # Path traversal is rejected before touching Daytona
         with pytest.raises(ValueError, match="Invalid dataset volume path"):
@@ -353,6 +369,29 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
             await read_volume_dataset(settings, "missing.jsonl", daytona=daytona)
         # Same disk helper sandbox was reused across write and read
         assert len(created) == 1
+        assert daytona.v2.delete.await_count == 0
+
+        helper = interpreter._DISK_HELPERS["vol-disk-1"]
+        previous_timer = helper.idle_task
+        entered = asyncio.Event()
+        read_bytes = created[0].fs.read_bytes
+
+        async def stalled_read(*_args, **_kwargs):
+            entered.set()
+            await asyncio.Future()
+
+        created[0].fs.read_bytes = stalled_read
+        reading = asyncio.create_task(read_volume_dataset(settings, "ds.jsonl", daytona=daytona))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=1)
+            assert previous_timer is not None and previous_timer.done()
+            assert helper.idle_task is None
+        finally:
+            reading.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await reading
+            created[0].fs.read_bytes = read_bytes
+        assert helper.idle_task is not None and helper.idle_task is not previous_timer
         assert daytona.v2.delete.await_count == 0
 
         # Wait for idle reaper to delete helper sandbox automatically
