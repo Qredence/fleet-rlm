@@ -363,6 +363,105 @@ def test_canonical_structured_claim_rejects_unsupported_source_or_invalid_value(
     )
 
 
+@pytest.mark.parametrize(
+    ("verifier", "answer", "evidence"),
+    [
+        ({"type": "exact", "expected": "42"}, "41", "expected '42', got '41'"),
+        ({"type": "json", "expected": {"count": 42}}, '{"count": 41}', "$.count: expected 42"),
+        (
+            {"type": "artifact", "artifacts": {"report.txt": {"text_contains": ["verified"]}}},
+            "Done",
+            "report.txt",
+        ),
+    ],
+)
+def test_predictor_feedback_preserves_verifier_evidence(verifier, answer, evidence):
+    gold = dspy.Example(verifier=verifier)
+    pred = dspy.Prediction(
+        answer=answer, telemetry={"error_samples": ["[Error] ValueError: bad row"]}
+    )
+    base = eval_metrics.rlm_metric(gold, pred)
+    trace = [(None, {}, {"code": "SUBMIT(answer)"})]
+    assert evidence in base.feedback
+    for name in ("rlm.generate_action", "rlm.extract"):
+        result = eval_metrics.rlm_metric(gold, pred, pred_name=name, pred_trace=trace)
+        assert result.feedback.startswith(base.feedback + " ")
+        assert result.score == base.score
+    action = eval_metrics.rlm_metric(gold, pred, pred_name="generate_action", pred_trace=trace)
+    assert "[Error] ValueError: bad row" in action.feedback
+    for name, selected, diagnostics in (
+        ("other", trace, True),
+        ("rlm.generate_action", None, True),
+        ("rlm.extract", [], True),
+        ("rlm.generate_action", trace, False),
+    ):
+        result = eval_metrics.rlm_metric(
+            gold, pred, pred_name=name, pred_trace=selected, diagnostics=diagnostics
+        )
+        assert result.feedback == base.feedback
+
+
+@pytest.mark.parametrize("as_prediction", [False, True])
+@pytest.mark.parametrize(
+    ("code", "has_submit"),
+    [
+        ("SUBMIT(answer)", True),
+        ("```python\nSUBMIT(answer)\n```", True),
+        ('# SUBMIT(answer)\nprint("SUBMIT(answer)")', False),
+    ],
+)
+def test_predictor_feedback_detects_submit_in_trace_code(as_prediction, code, has_submit):
+    output = dspy.Prediction(code=code) if as_prediction else {"code": code}
+    gold = dspy.Example(verifier={"type": "exact", "expected": "42"})
+    result = eval_metrics.rlm_metric(
+        gold,
+        dspy.Prediction(answer="41"),
+        pred_name="generate_action",
+        pred_trace=[(None, {}, output)],
+    )
+    assert ("contains a SUBMIT call" in result.feedback) == has_submit
+
+
+@pytest.mark.parametrize("submit", [False, True])
+def test_native_gepa_reflection_records_keep_verifier_evidence(submit):
+    from dspy.primitives.local_interpreter import LocalInterpreter
+    from dspy.utils.dummies import DummyLM
+
+    student = dspy.RLM("task -> answer", max_iters=1, interpreter_factory=LocalInterpreter)
+    case = dspy.Example(task="Count the rows.", verifier={"type": "exact", "expected": "42"})
+    case = case.with_inputs("task")
+    feedback = {}
+
+    def record(candidate, reflective_dataset, components_to_update, **_kwargs):
+        feedback.update(
+            {name: records[0]["Feedback"] for name, records in reflective_dataset.items()}
+        )
+        return {name: candidate[name] + " Check the count." for name in components_to_update}
+
+    replies = (
+        [{"plan": "Submit", "code": "SUBMIT('41')"}]
+        if submit
+        else [{"plan": "Inspect", "code": "print(41)"}, {"answer": "41"}]
+    )
+    with dspy.context(lm=DummyLM(replies * 8)):
+        dspy.GEPA(
+            metric=eval_metrics.rlm_metric,
+            max_metric_calls=3,
+            reflection_minibatch_size=1,
+            num_threads=1,
+            component_selector="all",
+            instruction_proposer=record,
+        ).compile(student, trainset=[case], valset=[case])
+
+    assert "expected '42', got '41'" in feedback["generate_action"]
+    if submit:
+        assert "contains a SUBMIT call" in feedback["generate_action"]
+        assert "extract" not in feedback
+    else:
+        assert "expected '42', got '41'" in feedback["extract"]
+        assert "Extraction produced the final output" in feedback["extract"]
+
+
 def test_native_predictor_feedback_shares_one_judge_result(monkeypatch):
     calls = []
 
@@ -380,10 +479,13 @@ def test_native_predictor_feedback_shares_one_judge_result(monkeypatch):
         gold, pred, pred_name="rlm.generate_action", pred_trace=[(None, {}, pred)], objectives=True
     )
     extract = eval_metrics.rlm_metric(
-        gold, pred, pred_name="rlm.extract", pred_trace=[(None, {}, pred)]
+        gold, pred, pred_name="rlm.extract", pred_trace=[(None, {}, pred)], objectives=True
     )
     assert base.score == action.score == extract.score
-    assert action.objective_scores == base.objective_scores
+    assert action.objective_scores == extract.objective_scores == base.objective_scores
+    assert action.outcome is extract.outcome is base.outcome
+    assert action.feedback.startswith(base.feedback)
+    assert extract.feedback.startswith(base.feedback)
     assert "Python errors 1" in action.feedback
     assert "Extraction" in extract.feedback
     assert len(calls) == 1
