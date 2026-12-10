@@ -7,7 +7,9 @@ Verify backend and sandbox image changes on isolated staging resources before ro
 Daytona waits can reach `started` from a regional event or a batch read
 without returning the toolbox URL. Fleet refreshes the sandbox by ID before
 its first workspace or dataset operation. A normal warm Session already
-fetches its bound sandbox by ID.
+fetches its bound sandbox by ID. If the detail read still reports a
+provisioning state, Fleet retries the read within the existing startup
+deadline.
 
 Run staging with events enabled and the backend's project credentials. Verify
 regional event ticket minting and WebSocket access. The ticket requires

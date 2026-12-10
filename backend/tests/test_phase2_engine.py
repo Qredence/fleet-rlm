@@ -561,15 +561,16 @@ def daytona_http_fallback(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "create_status,detail_status",
+    "create_status,detail_statuses",
     [
-        ("booting", "running"),
-        ("running", "running"),
-        ("booting", "deleted"),
+        ("booting", ("running",)),
+        ("running", ("running",)),
+        ("booting", ("pending", "running")),
+        ("booting", ("deleted",)),
     ],
 )
 async def test_daytona_prepares_sparse_create_handle(
-    settings, monkeypatch, daytona_http_fallback, create_status, detail_status
+    settings, monkeypatch, daytona_http_fallback, create_status, detail_statuses
 ):
     settings = settings.model_copy(update={"daytona_region": "eu"})
     detail = {
@@ -585,6 +586,7 @@ async def test_daytona_prepares_sparse_create_handle(
         "region_id": "eu",
     }
     calls = []
+    statuses = iter(detail_statuses)
 
     async def send(_client, request, **_kwargs):
         path = request.url.path
@@ -597,7 +599,7 @@ async def test_daytona_prepares_sparse_create_handle(
         elif path == "/sandboxes/test-sandbox":
             body = {
                 **detail,
-                "status": detail_status,
+                "status": next(statuses),
                 "toolbox_proxy_url": "https://toolbox.invalid",
             }
         else:
@@ -626,7 +628,7 @@ async def test_daytona_prepares_sparse_create_handle(
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     async with make_daytona_client(settings) as daytona:
         sandbox = await allocate_session_sandbox(daytona, settings, "fleet-pending")
-        if detail_status == "deleted":
+        if detail_statuses[-1] == "deleted":
             with pytest.raises(SandboxStartupError, match="stopped before toolbox preparation"):
                 await prepare_sandbox(sandbox)
         else:
@@ -634,8 +636,8 @@ async def test_daytona_prepares_sparse_create_handle(
     expected = ["/sandboxes"]
     if create_status == "booting":
         expected.append("/sandboxes/batch-wait")
-    expected.append("/sandboxes/test-sandbox")
-    if detail_status == "running":
+    expected.extend("/sandboxes/test-sandbox" for _ in detail_statuses)
+    if detail_statuses[-1] == "running":
         expected.append("/test-sandbox/processes")
     assert calls == expected
 

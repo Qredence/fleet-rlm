@@ -178,13 +178,20 @@ async def _create_sandbox(
     )
 
 
+_STARTING_SANDBOX_STATES = frozenset({"queued", "creating", "starting"})
+
+
 async def _prepare_toolbox(sandbox: AsyncSandbox) -> None:
     if sandbox.state != "started":
         await sandbox.wait(until="started", timeout=110)
-    # A lifecycle wait can reach started without supplying the toolbox URL.
-    await sandbox.refresh_data()
-    if sandbox.state != "started":
-        raise SandboxStartupError("Daytona sandbox stopped before toolbox preparation")
+    # A wait can finish before a detail read supplies current state and the toolbox URL.
+    while True:
+        await sandbox.refresh_data()
+        if sandbox.state == "started":
+            return
+        if sandbox.state not in _STARTING_SANDBOX_STATES:
+            raise SandboxStartupError("Daytona sandbox stopped before toolbox preparation")
+        await asyncio.sleep(0.5)
 
 
 async def prepare_sandbox(sandbox: AsyncSandbox) -> None:
@@ -249,7 +256,7 @@ async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> As
         sandbox = await daytona.v2.get(sandbox_id)
         if sandbox.state == "started":
             return sandbox
-        if sandbox.state in {"queued", "creating", "starting"}:
+        if sandbox.state in _STARTING_SANDBOX_STATES:
             await prepare_sandbox(sandbox)
             return sandbox
         if sandbox.state not in _TERMINAL_SANDBOX_STATES:
