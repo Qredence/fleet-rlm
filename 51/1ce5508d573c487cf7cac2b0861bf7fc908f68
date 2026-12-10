@@ -1,0 +1,19 @@
+backend/src/fleet_rlm/interpreter.py
+  s_97e9ca4aa7d0de::t_bebffcbd921078 181-183,187-194,259
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "511ce5508d573c487cf7cac2b0861bf7fc908f68",
+  "prompts": {},
+  "sessions": {
+    "s_97e9ca4aa7d0de": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "73b23be9-7fea-47b1-9525-973cf760e3a1",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
