@@ -558,6 +558,7 @@ async def test_pending_daytona_cleanup_retries_regional_search_page(settings, mo
     settings = settings.model_copy(update={"daytona_region": "eu"})
     cursors = []
     deleted = []
+    confirmed = []
 
     async def send(_client, request, **_kwargs):
         path = request.url.path
@@ -565,8 +566,12 @@ async def test_pending_daytona_cleanup_retries_regional_search_page(settings, mo
             deleted.append(path.rsplit("/", 1)[-1])
             return httpx.Response(204, request=request)
         assert request.method == "GET"
-        if path.rsplit("/", 1)[-1] in deleted:
-            return httpx.Response(404, request=request)
+        if path.endswith("/sandboxes/batch-wait"):
+            sandbox_id = request.url.params["ids"]
+            assert sandbox_id in deleted
+            assert request.url.params["wait_exact"] == "deleted"
+            confirmed.append(sandbox_id)
+            return httpx.Response(200, request=request, json={"sandboxes": []})
         assert path.endswith("/sandboxes/search")
         assert request.headers["x-daytona-region"] == "eu"
         assert request.url.params["region_ids"] == "eu"
@@ -607,6 +612,7 @@ async def test_pending_daytona_cleanup_retries_regional_search_page(settings, mo
         await delete_pending_sandbox(daytona, settings, sandbox_name)
     assert cursors == [None, "next", "next"]
     assert deleted == ["newer", "older"]
+    assert confirmed == deleted
 
 
 @pytest.mark.asyncio
