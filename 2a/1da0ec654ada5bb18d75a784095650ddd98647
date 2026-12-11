@@ -1,0 +1,217 @@
+tests/sandbox/test_sandbox.py
+  s_d0c5a43056db72::t_2a1f41c2fce99c 6543-6553
+src/fleet_rlm/session.py
+  s_f17194f29830a3::t_66768cf3c87bc8 11,81-82,154,157-160,163,172-180,246,254,339-372,374-384,676
+.gitignore
+  s_642bf6d0f7c5e9::t_d6822673ab5c93 204-205
+docs/reference/evaluation.md
+  s_642bf6d0f7c5e9::t_b6600e1c649764 1-17,20-47,51-63,66-67,70-86,89-169
+src/fleet_rlm/tui/web_client.py
+  s_92e78b4269eb3b::t_04bc325ce6b356 10,27
+docs/runbooks/circleci-ci-release.md
+  s_642bf6d0f7c5e9::t_4608bb9a376cc2 1,3-5,7,9-11,28-32,34,41-42,44,46-48,50-52,54-58,60-63,65-68,70,72-73,79-82,84,86-92,94-95,98,101-103,105-109
+src/fleet_rlm/api/routes/turns.py
+  s_f17194f29830a3::t_47399e328b8edd 99-129,154
+docs/runbooks/evaluation-canary.md
+  s_642bf6d0f7c5e9::t_ec6b799bfaad74 3-5,7,9-14,16,18,24-26,28,30-31,34-35,38-40,42,44-45,48,51-54
+docs/reference/source-layout.md
+  s_92e78b4269eb3b::t_a004b51bf2bb2a 8
+  s_92e78b4269eb3b::t_af7d9b23113939 9-11
+src/fleet_rlm/api/routes/chat.py
+  s_d1fc5cd716d4cd::t_0ac7eb5b3d89c0 1-153
+tests/engine/test_runtime.py
+  s_d0c5a43056db72::t_05de7bc4e5d795 3149,3244
+  s_92e78b4269eb3b::t_8a8b4d20cccd71 84
+tests/store/test_store.py
+  s_92e78b4269eb3b::t_8e5fdfc4713a8c 28
+  s_92e78b4269eb3b::t_5156404ad8e1b3 94
+  s_92e78b4269eb3b::t_dd0624c7242246 723-724,1416,1544
+  s_d1fc5cd716d4cd::t_486b49f2fcdf09 12,40-43,97-104,112,141,157-158,181,187,242,259,261-262,264-267,286,342-344,374,376,394,396,420,429,439,452,475-479,618,621,714,749,772,873,1040,1050,1105-1106,1130-1131,1133,1155-1159,1370-1415,1417-1543,1545-1564
+src/fleet_rlm/store/sessions.py
+  s_d0c5a43056db72::t_e28c1f684f4767 6,22-23,30,40,51,65,89,97,102,110,144,156,166,181,197,200,211,227,230,244,264,285,298,307,315,320,337,360,366,374,393,406,422,429,451,470,474,482,488,502,510,522-544
+src/fleet_rlm/api/app.py
+  s_d0c5a43056db72::t_098de8da28b4da 17,102-110,155
+src/fleet_rlm/config/sources.py
+  s_d0c5a43056db72::t_206d99fd11a574 18-20
+src/fleet_rlm/engine/turn.py
+  s_92e78b4269eb3b::t_3ed655f3d0f538 22,49,285
+  s_f17194f29830a3::t_0ceb3f5f2df78c 12,117,124,198-200,216,219,234-250,403-429
+tests/optimize/test_optimization.py
+  s_92e78b4269eb3b::t_ea7368716c431a 5,23,29-30,167-168,442,445-446,582,665,683,935,977,1061,1073,1078,1136-1137,1142,1199,1212,1216,1236,1241,1245,1288,1290,1297,1312,1317,1319,1325,1333,1355,1357-1358,1362,1368,1586-1588,1614,1658,1660,1662,1664,1688,1691,1708,1723,1730-1731,1738,1756,1762-1763,1770,1772-1773,1777,1788-1789,1794-1795,1801,1812-1813,1819,1824-1825,1879,1903,1968,1982-1983,1988,1991,1993,2009,2013-2014,2020,2022-2023,2026,2033,2035,2039,2043,2082,2084-2085,2094,2107-2108,2118,2131,2136,2138-2139,2149,2169,2174-2176,2179,2205-2206,2215,2219,2246,2292,2365,2396,2408,2435,2439,2464,2480,2482-2483,2499,2515-2516,2525,2528-2530,2533,2542,2545-2546,2554,2556,2572,2576,2614,2627,2650-2653,2664,2678,2686,2688-2689,2692,2697,2709-2710,2722,2732-2733,2737,2755-2756,2764,2768,2774,2788,2790-2791,2815,2838,2840,2849,2877,2906,2927,2944,2949,2970-2971,2978,2995-2996,3008,3013,3020-3021,3023,3056,3080,3088,3090,3093,3108,3127,3137,3140,3143,3257,3267-3268,3762,3811
+src/fleet_rlm/engine/turn_prepare.py
+  s_92e78b4269eb3b::t_99ef8ffbc0be82 14,18,81,164,231
+src/fleet_rlm/api/routes/workspace.py
+  s_d0c5a43056db72::t_80d90ae68d69fe 43-44
+uv.lock
+  s_d0c5a43056db72::t_c5c96e72511714 1295,1338
+src/fleet_rlm/store/chat.py
+  s_d1fc5cd716d4cd::t_fd7f0f209f1989 1-166
+src/fleet_rlm/workspace.py
+  s_df78afed8a4ff8::t_cb527d17b6bf33 113,137
+ARCHITECTURE.md
+  s_92e78b4269eb3b::t_567c3099eb8929 35,67-78
+  s_dd3d14551a466a::t_693acb07f9f7db 85,92
+docs/runbooks/index.md
+  s_642bf6d0f7c5e9::t_15be009dd9791a 1-9
+docs/reference/database.md
+  s_642bf6d0f7c5e9::t_3d8b16961d03bb 3-5,7,9-13,15,17,19-65
+  s_dd3d14551a466a::t_da3b6b5f5b0b1b 6,8,14,16,18
+.env.example
+  s_94fdcd3f5499ce::t_1a04d82937d946 6,61-74
+src/fleet_rlm/config/settings.py
+  s_d0c5a43056db72::t_29b048d4f99093 242-243,245-252,642-649
+docs/index.md
+  s_5991c0ec43f137::t_b462a4b9d26266 7
+  s_642bf6d0f7c5e9::t_66ec1e98c8fb0c 1,3-6,8,10-11
+tests/api/test_chat.py
+  s_d1fc5cd716d4cd::t_93e09fed81ada5 1-68,100,127,140,181,206
+  s_d1fc5cd716d4cd::t_f19dc6a52bb9ba 69-71,97-99
+  s_d1fc5cd716d4cd::t_cbb221a098027d 101-103,124-126
+  s_d1fc5cd716d4cd::t_42b43e3a0c569a 128-130,137-139
+  s_d1fc5cd716d4cd::t_02c8642acbecc2 141-143,178-180
+  s_d1fc5cd716d4cd::t_8f08837f628843 182-184,203-205
+  s_d1fc5cd716d4cd::t_c4f8900665ac4a 207-209
+scripts/verify_gepa_live.py
+  s_92e78b4269eb3b::t_9dbcc076088a59 26-27
+src/fleet_rlm/store/leases.py
+  s_d0c5a43056db72::t_d60ae9d4b0bb1d 67,179,187,334,337,341-343,377,386,390,392-393,411,417,427,447
+README.md
+  s_dd3d14551a466a::t_8576995ec85a99 32
+src/fleet_rlm/cli.py
+  s_92e78b4269eb3b::t_23eea2bf86015b 10,296-363,510-515,576,599
+docs/reference/cli.md
+  s_642bf6d0f7c5e9::t_5372bcec417bb2 3-14,17,19,38-84,92-98,100-104,106-143
+  s_92e78b4269eb3b::t_b9c18040df689e 22-28,85-91
+src/fleet_rlm/doctor.py
+  s_d0c5a43056db72::t_cfc753f0734e8c 79,92,96,100
+openapi.yaml
+  s_f17194f29830a3::t_2786396ce4e66d 25-249,1633-1642,2317-2370,2509-2569,2667-2749,2910-2945,3039-3082
+docs/runbooks/benchmark-tasks.md
+  s_642bf6d0f7c5e9::t_4b7f8268991314 3-4,10,12-19,21-23,25-28,30,32-36,38-43,45-48,50,52,55,57,60-71
+tests/tui/test_clients.py
+  s_92e78b4269eb3b::t_5bea60a42df982 244-245,259-261,283,313,339,2835,2982,2997-3000,3005,3011,3022-3023,3036-3037,3060,3070-3071,3104,3128-3129,3203-3204,3344-3345,3379,3387-3388,3408,3418-3419,3439,3445,3478-3480,3498-3500,3515-3516,3562-3564,3669,3675,3881,3901-3902,3909,3913-3914,3917-3918,3923-3924,3945-3947,4097-4098,4119-4120,4127,4131,4144-4145,4154-4155,4161,4172-4173,4616-4617,4619-4625,4632-4633,4646-4647,4690-4691,4741-4742,5013-5086
+src/fleet_rlm/store/__init__.py
+  s_d0c5a43056db72::t_3be1edac337b47 14,37,127-134,136,150
+  s_92e78b4269eb3b::t_155ab8c60b38d7 34
+src/fleet_rlm/tui/commands.py
+  s_92e78b4269eb3b::t_6e4cb19ce5fdf9 22,35,237-238,554,580,589-591,594-595,597-598
+src/fleet_rlm/store/optimization.py
+  s_d0c5a43056db72::t_c3e409f368e7c7 44,78,88,111,120,159,193,200,218,227,243
+src/fleet_rlm/store/replays.py
+  s_d0c5a43056db72::t_9878d1cc606139 27,32,37,63,107,114,175-176,216,244-245,247,271-272,288,313,316,319,330,333,336,341
+docs/reference/http-api.md
+  s_642bf6d0f7c5e9::t_30a760f64dd58c 1,3-6,8,10,12-40,45,48-55,57-61,63-66,68,70-72,75,80-84,86-89,91-95,97-100,102,104-111,113-115,117,119-120,122-145
+src/fleet_rlm/tui/app.py
+  s_92e78b4269eb3b::t_0a3eb570831291 1363-1366,1368-1370
+tests/api/test_turns.py
+  s_92e78b4269eb3b::t_63e6f15d4609fb 1488,2591,2604
+  s_dd3d14551a466a::t_013d0a751064da 360,381,1135,1321,2213,2317,4642,6494-6601
+  s_92e78b4269eb3b::t_eb707cdc16fdfc 5451,5756
+  s_92e78b4269eb3b::t_a4c7a99bc9afaf 37,2639
+src/fleet_rlm/store/schema.py
+  s_d0c5a43056db72::t_46f22a0bd50a56 12,22,191-289
+  s_92e78b4269eb3b::t_c00e8c24939d13 318
+docs/reference/sandbox-environment.md
+  s_642bf6d0f7c5e9::t_970518d420d198 3-6,8,10,12-81
+pyproject.toml
+  s_d0c5a43056db72::t_27e675d22a9040 39
+src/fleet_rlm/object_storage.py
+  s_d0c5a43056db72::t_85c4ab304ba02a 1-136
+src/fleet_rlm/launcher.py
+  s_92e78b4269eb3b::t_d53215efcfaac4 135,148,155,175-176
+  s_d0c5a43056db72::t_383a20c215be25 106-110,203-206,323-332
+src/fleet_rlm/api/schemas.py
+  s_d1fc5cd716d4cd::t_cf7c54fcc6416c 5,35-39,473-557
+tests/fixtures.json
+  s_d0c5a43056db72::t_f7f7aeab887568 230-231
+CHANGELOG.md
+  s_98ff46c15cbe70::t_411afb61373845 223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2a1da0ec654ada5bb18d75a784095650ddd98647",
+  "prompts": {},
+  "sessions": {
+    "s_5991c0ec43f137": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e473-cc66-7fc3-af2a-e9542114cf54",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_642bf6d0f7c5e9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e463-ba29-77e1-8b5f-c112e6540f07",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_92e78b4269eb3b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e4ac-a6ab-7431-acab-d7d980a4e3c5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_94fdcd3f5499ce": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e42e-bdf7-74a1-87a1-b8db2e256106",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_98ff46c15cbe70": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23199-66b0-7c82-a9a4-14970b08b6de",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_d0c5a43056db72": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e2e6-b3f5-7e31-9641-40f22861e2fb",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_d1fc5cd716d4cd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e3d7-8709-7a63-8572-c2fc78b5b960",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_dd3d14551a466a": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "f4ba8716-5212-4fcd-9725-04d479db8c40",
+        "model": "deepseek/deepseek-v4.1-flash"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_df78afed8a4ff8": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "01a1e384-994a-73de-8a2a-13639c099744",
+        "model": "gpt-6-luna"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f17194f29830a3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e453-0f04-7de3-8c64-0980fd776f4a",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
