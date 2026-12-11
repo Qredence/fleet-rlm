@@ -13,7 +13,7 @@ import {
   type MetricEntry,
   type TargetMetricGuide,
 } from './metrics-catalog'
-import { asRecord, parseGateChecks } from './optimization-report'
+import { asRecord, reportSummary } from './optimization-report'
 
 const EMPTY = '—'
 
@@ -46,20 +46,43 @@ function revisionPassed(report: Record<string, unknown> | null, id: string): boo
   return source && typeof source.passed === 'boolean' ? source.passed : null
 }
 
-function resultLabel(job: OptimizationJobDetail): string | null {
+function resultLabel(job: OptimizationJobDetail, summary: ReturnType<typeof reportSummary>): string | null {
   const report = asRecord(job.report_json)
-  if (job.target === 'skill_revision') {
-    return typeof report?.verdict === 'string' ? report.verdict : null
-  }
-  if (report?.eligible === true) return 'Accepted'
-  if (report?.eligible === false) return 'Rejected'
-  return null
+  if (job.target === 'skill_revision') return typeof report?.verdict === 'string' ? report.verdict : null
+  if (summary.phase === 'baseline') return null
+  if (summary.comparisonVerdict) return summary.passed ? 'Passed' : 'Failed'
+  return typeof report?.eligible === 'boolean' ? (report.eligible ? 'Accepted' : 'Rejected') : null
 }
 
-function scoreLine(job: OptimizationJobDetail): string | null {
-  if (job.target === 'skill_revision') return null
-  if (job.baseline_score == null && job.optimized_score == null) return null
-  return `${formatScore(job.baseline_score, job.target)} → ${formatScore(job.optimized_score, job.target)}`
+function scoreLine(job: OptimizationJobDetail, phase: unknown): string | null {
+  if (job.target === 'skill_revision' || (job.baseline_score == null && job.optimized_score == null)) return null
+  const baseline = formatScore(job.baseline_score, job.target)
+  return phase === 'baseline' ? baseline : `${baseline} → ${formatScore(job.optimized_score, job.target)}`
+}
+
+function datasetSplitLabel(job: OptimizationJobDetail, phase: unknown): string {
+  if (job.train_size == null || job.holdout_size == null) return ''
+  return phase === 'baseline' || phase === 'search'
+    ? ` · ${job.train_size} train · ${job.val_size ?? EMPTY} validation`
+    : ` · ${job.train_size} train · ${job.holdout_size} holdout`
+}
+
+function measuredGuide(guide: TargetMetricGuide, summary: ReturnType<typeof reportSummary> | null) {
+  const { phase, checks = [] } = summary ?? {}
+  const label = phase === 'baseline' ? 'Development' : summary?.comparisonVerdict && summary.evaluationLabel
+  const legacySkills = guide.target === 'skills' && summary && !checks.some(check => check.name === 'explicit_skill_exclusions')
+  const gateRows = checks.map(check => ({ id: check.name, label: check.label, summary: '' }))
+  const metric = label || legacySkills
+    ? { ...guide, ...(legacySkills ? LEGACY_SKILL_METRIC : {}), gates: gateRows, diagnostics: [] }
+    : guide
+  return {
+    ...metric,
+    scoreLabel: label ? `${label} score` : 'Holdout number',
+    gateLabel: label ? 'Comparison checks' : 'Promotion gates',
+    aggregate: label ? 'Mean example score on a 0–100 scale.' : metric.aggregate,
+    comparison: phase === 'baseline' ? 'The development score measures the incumbent.'
+      : label ? 'The checks below compare the candidate with the incumbent.' : metric.comparison,
+  }
 }
 
 function resultVariant(label: string): 'outline' | 'destructive' | 'secondary' {
@@ -112,19 +135,11 @@ function TargetMetrics({
   unavailable: boolean
 }) {
   const report = asRecord(job?.report_json)
-  const gates = job ? parseGateChecks(job) : []
-  const usesLegacySkillScore =
-    job?.target === 'skills' && !gates.some(check => check.name === 'explicit_skill_exclusions')
-  const metric = usesLegacySkillScore
-    ? {
-        ...guide,
-        ...LEGACY_SKILL_METRIC,
-        gates: gates.map(check => ({ id: check.name, label: check.label, summary: '' })),
-        diagnostics: [],
-      }
-    : guide
-  const score = job ? scoreLine(job) : null
-  const verdict = job ? resultLabel(job) : null
+  const summary = job ? reportSummary(job) : null
+  const gates = summary?.checks ?? []
+  const metric = measuredGuide(guide, summary)
+  const score = job && scoreLine(job, summary?.phase)
+  const verdict = job && summary && resultLabel(job, summary)
   const status = loading
     ? 'Loading the latest completed run'
     : unavailable
@@ -149,9 +164,7 @@ function TargetMetrics({
               <>
                 Latest completed run
                 {job.dataset_name ? ` · ${job.dataset_name}` : ''}
-                {job.train_size != null && job.holdout_size != null
-                  ? ` · ${job.train_size} train · ${job.holdout_size} holdout`
-                  : ''}
+                {datasetSplitLabel(job, summary?.phase)}
               </>
             ) : status}
           </p>
@@ -174,7 +187,7 @@ function TargetMetrics({
             className={`${typeClass('caption')} text-foreground`}
             style={{ fontVariationSettings: fontWeights.semibold }}
           >
-            Holdout number
+            {metric.scoreLabel}
           </dt>
           <dd className={`${typeClass('body')} text-muted-foreground`}>
             {metric.aggregate}
@@ -198,7 +211,7 @@ function TargetMetrics({
             className={`${typeClass('body')} text-foreground`}
             style={{ fontVariationSettings: fontWeights.semibold }}
           >
-            Promotion gates
+            {metric.gateLabel}
           </h4>
           <ul className="flex flex-col gap-3">
             {metric.gates.map(({ id, label, summary }) => {
@@ -295,7 +308,7 @@ export function MetricsGuide({
         <p className={`${typeClass('body')} text-muted-foreground`}>
           A DSPy metric is a function of an example, a prediction, and an optional trace. It returns
           a score. Evaluation runs that function on each example, and the reported number is the
-          mean of those scores. Fleet’s holdout is that set.{' '}
+          mean of those scores.{' '}
           <a
             href={DSPY_METRICS_URL}
             target="_blank"

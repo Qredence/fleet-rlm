@@ -134,6 +134,26 @@ describe('MetricsGuide', () => {
     expect(revision).not.toContain('%')
   })
 
+  it('shows a completed search as a validation comparison', () => {
+    const search = job({
+      target: 'rlm',
+      dataset_name: 'Fleet Challenge v1',
+      baseline_score: 50,
+      optimized_score: 60,
+      train_size: 6,
+      val_size: 6,
+      holdout_size: 6,
+      report_json: { eligible: false, evaluation_mode: 'search', comparison_passed: true },
+    })
+    const html = renderToStaticMarkup(<MetricsGuide jobsByTarget={{ rlm: search }} />)
+    const rlm = html.match(/data-testid="metrics-rlm".*?<\/article>/)?.[0]
+    expect(rlm).toContain('6 train · 6 validation')
+    expect(rlm).toContain('Validation score')
+    expect(rlm).toContain('Passed')
+    expect(rlm).not.toContain('Rejected')
+    expect(rlm).not.toContain('Promotion gates')
+  })
+
   it('labels older Skill Selector scores and displays the gates used by the run', () => {
     const legacy = job({
       baseline_score: 0.7,

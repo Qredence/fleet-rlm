@@ -15,6 +15,7 @@ import { ActiveRunBanner } from '@/components/optimization/ActiveRunBanner'
 import { CliReferenceSection } from '@/components/optimization/CliReferenceSection'
 import { DatasetsSection } from '@/components/optimization/DatasetsSection'
 import {
+  FLEET_CHALLENGE_DATASET,
   LaunchOptimizationDialog,
   type LaunchDefaults,
 } from '@/components/optimization/LaunchOptimizationDialog'
@@ -23,6 +24,7 @@ import { ProvidersSection } from '@/components/optimization/ProvidersSection'
 import { RunFullDiffSheet } from '@/components/optimization/RunFullDiffSheet'
 import { RunHistorySection } from '@/components/optimization/RunHistorySection'
 import { TargetSummaryGrid } from '@/components/optimization/TargetSummaryGrid'
+import { asNumber, asRecord } from '@/components/optimization/optimization-report'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/fluid-tabs'
@@ -76,32 +78,38 @@ function extractRoleBinding(
 }
 
 function rerunDefaultsForJob(job: OptimizationJobSummary): LaunchDefaults {
-  const cfg = job.config_json
+  const cfg = job.config_json ?? {}
+  const experiment = cfg.rlm_experiment
+  const datasetId = job.dataset_source === 'builtin'
+    ? (job.dataset_name === 'Fleet Challenge v1'
+      ? FLEET_CHALLENGE_DATASET
+      : `builtin:${job.target}`)
+    : job.dataset_id ?? 'db'
   return {
     target: job.target,
-    datasetId:
-      job.dataset_source === 'custom' && job.dataset_id
-        ? job.dataset_id
-        : job.dataset_source === 'builtin'
-          ? `builtin:${job.target}`
-          : 'db',
+    datasetId,
     programKind: (job.program_kind === 'flex' ? 'flex' : 'rlm') as 'rlm' | 'flex',
-    seed: typeof cfg?.seed === 'number' ? cfg.seed : 0,
-    maxMetricCalls: typeof cfg?.max_metric_calls === 'number' ? cfg.max_metric_calls : 80,
-    holdoutRepeats: typeof cfg?.holdout_repeats === 'number' ? cfg.holdout_repeats : 3,
-    rootLm: extractRoleBinding(cfg, 'root_lm'),
-    subLm: extractRoleBinding(cfg, 'sub_lm'),
+    experiment: experiment === 'search' ? 'search' : 'baseline',
+    componentSelector: cfg.gepa_component_selector === 'action' ? 'action' : 'default',
+    comparisonJobId: typeof cfg.comparison_job_id === 'string' ? cfg.comparison_job_id : undefined,
+    seed: typeof cfg.seed === 'number' ? cfg.seed : 0,
+    maxMetricCalls: typeof cfg.max_metric_calls === 'number' ? cfg.max_metric_calls : 80,
+    holdoutRepeats: typeof cfg.holdout_repeats === 'number' ? cfg.holdout_repeats : 3,
+    disableCache: typeof cfg.disable_cache === 'boolean' ? cfg.disable_cache : undefined,
+    localInterpreter: typeof cfg.local_interpreter === 'boolean' ? cfg.local_interpreter : undefined,
+    rootLm: extractRoleBinding(cfg, 'root_lm', null, typeof cfg.llm_model === 'string' ? cfg.llm_model : null),
+    subLm: extractRoleBinding(cfg, 'sub_lm', null, typeof cfg.sub_llm_model === 'string' ? cfg.sub_llm_model : null),
     reflectionLm: extractRoleBinding(
       cfg,
       'reflection_lm_config',
       null,
-      typeof cfg?.reflection_lm === 'string' ? cfg.reflection_lm : null,
+      typeof cfg.reflection_lm === 'string' ? cfg.reflection_lm : null,
     ),
     judgeLm: extractRoleBinding(
       cfg,
       'judge_lm_config',
       null,
-      typeof cfg?.judge_lm === 'string' ? cfg.judge_lm : null,
+      typeof cfg.judge_lm === 'string' ? cfg.judge_lm : null,
     ),
     decisionLm: extractRoleBinding(
       cfg,
@@ -414,6 +422,14 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
                   onSelectJob={setSelectedJobId}
                   onPromote={handlePromote}
                   onRerun={(job) => openLaunch(rerunDefaultsForJob(job))}
+                  onCompare={(job) => {
+                    const execution = asRecord(asRecord(job.report_json?.provenance)?.execution)
+                    openLaunch({
+                      ...rerunDefaultsForJob(job),
+                      comparisonJobId: job.id,
+                      numThreads: asNumber(execution?.num_threads) ?? undefined,
+                    })
+                  }}
                   onOpenFullDiff={(job) => setDiffJob(job)}
                   onLaunchFirst={() => openLaunch({})}
                 />

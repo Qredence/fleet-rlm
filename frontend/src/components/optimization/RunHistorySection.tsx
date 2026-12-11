@@ -79,6 +79,7 @@ export function RunHistorySection({
   onSelectJob,
   onPromote,
   onRerun,
+  onCompare,
   onOpenFullDiff,
   onLaunchFirst,
 }: {
@@ -98,6 +99,7 @@ export function RunHistorySection({
     opts: { confirm_non_qualifying: boolean; pin_decision_model: boolean },
   ) => Promise<void>
   onRerun: (job: OptimizationJobSummary) => void
+  onCompare?: (job: OptimizationJobDetail) => void
   onOpenFullDiff?: (job: OptimizationJobDetail) => void
   onLaunchFirst: () => void
 }) {
@@ -240,6 +242,7 @@ export function RunHistorySection({
                       (item) => item.active_promotion?.job_id === job.id,
                     )
                     const statusBadge = STATUS_BADGE[job.status]
+                    const phase = job.config_json?.rlm_experiment
                     return (
                       <TableRow
                         key={job.id}
@@ -276,6 +279,13 @@ export function RunHistorySection({
                           <span style={{ fontVariationSettings: fontWeights.semibold }}>
                             {TARGET_LABEL[job.target]}
                           </span>
+                          {phase === 'baseline' && <div className={typeClass('caption')}>Development baseline</div>}
+                          {phase === 'search' && (
+                            <div className={typeClass('caption')}>
+                              {job.config_json?.gepa_component_selector === 'action' ? 'Action only' : 'Default'} search
+                            </div>
+                          )}
+                          {phase === 'compare' && <div className={typeClass('caption')}>Frozen holdout</div>}
                         </TableCell>
                         <TableCell data-label="Dataset" className="max-w-44 truncate">
                           {job.dataset_name ?? job.dataset_source}
@@ -292,7 +302,9 @@ export function RunHistorySection({
                               {formatScore(job.baseline_score, job.target)} → {formatScore(job.optimized_score, job.target)}
                             </span>
                           ) : (
-                            job.stage
+                            phase === 'baseline' && job.baseline_score !== null
+                              ? formatScore(job.baseline_score, job.target)
+                              : job.stage
                           )}
                         </TableCell>
                         <TableCell data-label="Started" className="text-right tabular-nums">
@@ -318,6 +330,7 @@ export function RunHistorySection({
             activeTargetSummary={activeTargetSummary}
             onPromote={onPromote}
             onRerun={onRerun}
+            onCompare={onCompare}
             onOpenFullDiff={onOpenFullDiff}
           />
         </div>
@@ -341,6 +354,10 @@ export function RunHistorySection({
                   setDrawerOpen(false)
                   onRerun(job)
                 }}
+                onCompare={onCompare && ((job) => {
+                  setDrawerOpen(false)
+                  onCompare(job)
+                })}
                 onOpenFullDiff={
                   onOpenFullDiff
                     ? (job) => {

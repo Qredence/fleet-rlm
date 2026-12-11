@@ -47,15 +47,23 @@ export interface LaunchDefaults {
   target?: OptimizationJobTarget
   datasetId?: string
   programKind?: 'rlm' | 'flex'
+  experiment?: 'baseline' | 'search'
+  componentSelector?: OptimizationJobCreate['gepa_component_selector']
+  comparisonJobId?: string
   seed?: number
   maxMetricCalls?: number
   holdoutRepeats?: number
+  disableCache?: boolean
+  localInterpreter?: boolean
+  numThreads?: number
   rootLm?: LMRoleSelection | null
   subLm?: LMRoleSelection | null
   reflectionLm?: LMRoleSelection | null
   judgeLm?: LMRoleSelection | null
   decisionLm?: LMRoleSelection | null
 }
+
+export const FLEET_CHALLENGE_DATASET = 'builtin:rlm:challenge-v1'
 
 const WORKSPACE_PROVIDER_VALUE = '__workspace__'
 
@@ -268,14 +276,15 @@ export function LaunchOptimizationFormBody({
   onProviderRefreshed,
 }: LaunchOptimizationFormBodyProps) {
   const formId = useId()
-  const initialTarget: OptimizationJobTarget = defaults.target ?? 'skills'
+  const comparisonJobId = defaults.comparisonJobId
+  const initialTarget: OptimizationJobTarget = comparisonJobId ? 'rlm' : (defaults.target ?? 'skills')
   const availableDatasets = useMemo(
     () => datasets.filter((item) => !item.summary_json.deletion_pending),
     [datasets],
   )
   const initialTargetDatasets = availableDatasets.filter((item) => item.target === initialTarget)
-  const initialDatasetId =
-    defaults.datasetId &&
+  const initialDatasetId = comparisonJobId ? FLEET_CHALLENGE_DATASET
+    : defaults.datasetId &&
     (defaults.datasetId === 'db' ||
       initialTargetDatasets.some((item) => item.id === defaults.datasetId))
       ? defaults.datasetId
@@ -283,6 +292,11 @@ export function LaunchOptimizationFormBody({
 
   const [target, setTarget] = useState<OptimizationJobTarget>(initialTarget)
   const [datasetId, setDatasetId] = useState<string>(initialDatasetId)
+  const isChallenge = target === 'rlm' && datasetId === FLEET_CHALLENGE_DATASET
+  const [benchmarkPhase, setBenchmarkPhase] = useState(defaults.experiment ?? 'baseline')
+  const [componentSelector, setComponentSelector] = useState(defaults.componentSelector ?? 'default')
+  const experiment = comparisonJobId ? 'compare' : isChallenge ? benchmarkPhase : 'qualify'
+  const usesGepa = experiment === 'qualify' || experiment === 'search'
   const [programKind, setProgramKind] = useState<'rlm' | 'flex'>(defaults.programKind ?? 'rlm')
   const [branchMode, setBranchMode] = useState<OptimizationBranchMode>(() =>
     defaultBranchForCapabilities(capabilities),
@@ -308,9 +322,9 @@ export function LaunchOptimizationFormBody({
   const [maxMetricCalls, setMaxMetricCalls] = useState(String(defaults.maxMetricCalls ?? 80))
   const [holdoutRepeats, setHoldoutRepeats] = useState(String(defaults.holdoutRepeats ?? 3))
   const [trainRatio, setTrainRatio] = useState('')
-  const [seed, setSeed] = useState(String(defaults.seed ?? 0))
-  const [disableCache, setDisableCache] = useState(true)
-  const [localInterpreter, setLocalInterpreter] = useState(false)
+  const [seed, setSeed] = useState(String(defaults.seed ?? (isChallenge ? 7 : 0)))
+  const [disableCache, setDisableCache] = useState(defaults.disableCache ?? true)
+  const [localInterpreter, setLocalInterpreter] = useState(defaults.localInterpreter ?? false)
   const [force, setForce] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(
     Boolean(defaults.subLm?.provider_id || defaults.subLm?.model || defaults.judgeLm?.provider_id || defaults.judgeLm?.model),
@@ -348,18 +362,17 @@ export function LaunchOptimizationFormBody({
     setTarget(nextTarget)
     const forTarget = availableDatasets.filter((item) => item.target === nextTarget)
     const nextDataset = forTarget[0]?.id ?? (nextTarget === 'rlm' ? 'db' : '')
-    setDatasetId(nextDataset)
-    if (nextDataset === 'db' && branchMode === 'direct_readonly') {
-      setBranchMode(defaultBranchForCapabilities(capabilities))
-      setAllowDirectOptIn(false)
-    }
-    setError('')
+    handleDatasetChange(nextDataset)
     setInvalidField(null)
   }
 
   const handleDatasetChange = (nextDatasetId: string) => {
     setDatasetId(nextDatasetId)
-    if (nextDatasetId === 'db' && branchMode === 'direct_readonly') {
+    if (nextDatasetId === FLEET_CHALLENGE_DATASET) {
+      setSeed('7')
+      setBenchmarkPhase('baseline')
+    }
+    if ((nextDatasetId === 'db' || nextDatasetId === FLEET_CHALLENGE_DATASET) && branchMode === 'direct_readonly') {
       setBranchMode(defaultBranchForCapabilities(capabilities))
       setAllowDirectOptIn(false)
     }
@@ -437,7 +450,7 @@ export function LaunchOptimizationFormBody({
       dataset_id: datasetId || null,
       branch_mode: branchMode,
       seed: parsedSeed,
-      force,
+      force: usesGepa && force,
     }
     if (branchMode === 'custom_branch') payload.custom_database_url = customDbUrl.trim()
     if (branchMode === 'direct_readonly') payload.allow_direct_opt_in = true
@@ -453,21 +466,27 @@ export function LaunchOptimizationFormBody({
     if (target === 'rlm') {
       const budget = Number.parseInt(maxMetricCalls, 10)
       const repeats = Number.parseInt(holdoutRepeats, 10)
-      if (Number.isNaN(budget) || budget < 1) {
+      if (usesGepa && (Number.isNaN(budget) || budget < 1)) {
         setError('GEPA max metric calls must be a positive integer.')
         setInvalidField('max_metric_calls')
         return
       }
       if (Number.isNaN(repeats) || repeats < 1) {
-        setError('Holdout repeats must be a positive integer.')
+        setError('Evaluation repeats must be a positive integer.')
         setInvalidField('holdout_repeats')
         return
       }
-      payload.program_kind = programKind
-      payload.max_metric_calls = budget
+      payload.program_kind = isChallenge ? 'rlm' : programKind
+      if (isChallenge) {
+        payload.rlm_experiment = experiment
+        payload.num_threads = defaults.numThreads ?? 2
+        if (experiment === 'search') payload.gepa_component_selector = componentSelector
+        if (comparisonJobId) payload.comparison_job_id = comparisonJobId
+      }
+      if (usesGepa) payload.max_metric_calls = budget
       payload.holdout_repeats = repeats
       payload.disable_cache = disableCache
-      if (capabilities?.allow_local_interpreter === true) {
+      if (localInterpreter || capabilities?.allow_local_interpreter === true) {
         payload.local_interpreter = localInterpreter
       }
       const rootConfig = toPayloadRoleSelection(rootLm)
@@ -476,7 +495,7 @@ export function LaunchOptimizationFormBody({
       const judgeConfig = toPayloadRoleSelection(judgeLm)
       if (rootConfig) payload.root_lm = rootConfig
       if (subConfig) payload.sub_lm = subConfig
-      if (reflectionConfig) payload.reflection_lm_config = reflectionConfig
+      if (usesGepa && reflectionConfig) payload.reflection_lm_config = reflectionConfig
       if (judgeConfig) payload.judge_lm_config = judgeConfig
     } else {
       const decisionConfig = toPayloadRoleSelection(decisionLm)
@@ -514,6 +533,7 @@ export function LaunchOptimizationFormBody({
             <FieldLabel htmlFor={`${formId}-target`}>Target</FieldLabel>
             <Select
               value={target}
+              disabled={Boolean(comparisonJobId)}
               onValueChange={(value) => handleTargetChange((value || 'skills') as OptimizationJobTarget)}
             >
               <SelectTrigger
@@ -536,7 +556,11 @@ export function LaunchOptimizationFormBody({
                 </SelectItem>
               </SelectContent>
             </Select>
-            <FieldDescription>{TARGET_EXPLANATION[target]}</FieldDescription>
+            <FieldDescription>
+              {comparisonJobId
+                ? 'Compares the saved candidate and its incumbent on Fleet Challenge v1 holdout cases.'
+                : isChallenge ? 'Evaluates Fleet Challenge v1 with the native Root RLM.' : TARGET_EXPLANATION[target]}
+            </FieldDescription>
           </Field>
 
           {target === 'skill_revision' ? (
@@ -556,7 +580,7 @@ export function LaunchOptimizationFormBody({
           ) : (<>
           <Field>
             <FieldLabel htmlFor={`${formId}-dataset`}>Dataset</FieldLabel>
-            <Select value={datasetId} onValueChange={handleDatasetChange}>
+            <Select value={datasetId} onValueChange={handleDatasetChange} disabled={experiment === 'compare'}>
               <SelectTrigger
                 id={`${formId}-dataset`}
                 aria-label="Evaluation dataset"
@@ -580,6 +604,27 @@ export function LaunchOptimizationFormBody({
               into the holdout gate.
             </FieldDescription>
           </Field>
+
+          {isChallenge && !comparisonJobId && (
+            <Field>
+              <FieldLabel htmlFor={`${formId}-experiment`}>Benchmark phase</FieldLabel>
+              <Select
+                value={benchmarkPhase}
+                onValueChange={(value) => setBenchmarkPhase(value === 'search' ? 'search' : 'baseline')}
+              >
+                <SelectTrigger id={`${formId}-experiment`} aria-label="Benchmark phase" />
+                <SelectContent>
+                  <SelectItem index={0} value="baseline">Development baseline</SelectItem>
+                  <SelectItem index={1} value="search">Development GEPA search</SelectItem>
+                </SelectContent>
+              </Select>
+              <FieldDescription>
+                {benchmarkPhase === 'baseline'
+                  ? `Scores 6 train and 6 validation cases (${12 * Number(holdoutRepeats)} rollouts). Holdout stays sealed.`
+                  : 'Searches the 6 training and 6 validation cases. Holdout stays sealed.'}
+              </FieldDescription>
+            </Field>
+          )}
 
           <Field>
             <FieldLabel htmlFor={`${formId}-branch-mode`}>Neon database isolation</FieldLabel>
@@ -612,7 +657,7 @@ export function LaunchOptimizationFormBody({
                 <SelectItem index={2} value="custom_branch">
                   Custom Neon branch URL
                 </SelectItem>
-                <SelectItem index={3} value="direct_readonly" disabled={datasetId === 'db'}>
+                <SelectItem index={3} value="direct_readonly" disabled={datasetId === 'db' || isChallenge}>
                   Primary DB (read-only JSONL only)
                 </SelectItem>
               </SelectContent>
@@ -723,7 +768,7 @@ export function LaunchOptimizationFormBody({
                   onRefreshProvider={(id) => void handleRefreshProvider(id)}
                 />
 
-                <RoleModelPicker
+                {usesGepa && <RoleModelPicker
                   idPrefix={`${formId}-reflection-lm`}
                   label="Reflection LM (GEPA prompt editor)"
                   description="Model that reads failing traces and proposes mutated RLM instructions each generation."
@@ -734,7 +779,7 @@ export function LaunchOptimizationFormBody({
                   refreshingProviderId={refreshingProviderId}
                   refreshError={providerRefreshError[reflectionLm.providerId]}
                   onRefreshProvider={(id) => void handleRefreshProvider(id)}
-                />
+                />}
               </>
             ) : (
               <>
@@ -773,7 +818,7 @@ export function LaunchOptimizationFormBody({
 
           {target === 'rlm' && (
             <>
-              <Field>
+              {!isChallenge && <Field>
                 <FieldLabel htmlFor={`${formId}-program-kind`}>Program module</FieldLabel>
                 <Select
                   value={programKind}
@@ -798,10 +843,26 @@ export function LaunchOptimizationFormBody({
                     ? 'dspy.Flex is evaluation-only for fast prompt experiments and cannot be promoted to live chat serving.'
                     : 'dspy.RLM runs full sandboxed Python workspace rollouts and produces artifacts eligible for live chat promotion.'}
                 </FieldDescription>
-              </Field>
+              </Field>}
+
+              {experiment === 'search' && (
+                <Field>
+                  <FieldLabel htmlFor={`${formId}-selector`}>GEPA component selector</FieldLabel>
+                  <Select
+                    value={componentSelector}
+                    onValueChange={(value) => setComponentSelector(value === 'action' ? 'action' : 'default')}
+                  >
+                    <SelectTrigger id={`${formId}-selector`} aria-label="GEPA component selector" />
+                    <SelectContent>
+                      <SelectItem index={0} value="default">Default (round-robin)</SelectItem>
+                      <SelectItem index={1} value="action">Action only (generate_action)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field data-invalid={invalidField === 'max_metric_calls' || undefined}>
+                {usesGepa && <Field data-invalid={invalidField === 'max_metric_calls' || undefined}>
                   <FieldLabel htmlFor={`${formId}-max-calls`}>GEPA max metric calls</FieldLabel>
                   <Input
                     id={`${formId}-max-calls`}
@@ -815,10 +876,12 @@ export function LaunchOptimizationFormBody({
                     }}
                   />
                   <FieldDescription>Total metric evaluations budgeted for GEPA search.</FieldDescription>
-                </Field>
+                </Field>}
 
                 <Field data-invalid={invalidField === 'holdout_repeats' || undefined}>
-                  <FieldLabel htmlFor={`${formId}-holdout-repeats`}>Holdout repeats</FieldLabel>
+                  <FieldLabel htmlFor={`${formId}-holdout-repeats`}>
+                    {experiment === 'qualify' || experiment === 'compare' ? 'Holdout repeats' : 'Development repeats'}
+                  </FieldLabel>
                   <Input
                     id={`${formId}-holdout-repeats`}
                     type="number"
@@ -831,7 +894,7 @@ export function LaunchOptimizationFormBody({
                     }}
                   />
                   <FieldDescription>
-                    Evaluates each holdout case N times to catch flaky regressions.
+                    Evaluates each case this many times.
                   </FieldDescription>
                 </Field>
               </div>
@@ -937,11 +1000,11 @@ export function LaunchOptimizationFormBody({
                 </Field>
               </div>
 
-              <Switch
-                label="Save artifact even if holdout gate does not improve (--force)"
+              {usesGepa && <Switch
+                label="Save candidate even if the quality checks fail"
                 checked={force}
                 onToggle={() => setForce((prev) => !prev)}
-              />
+              />}
             </div>
           )}
 
@@ -961,7 +1024,7 @@ export function LaunchOptimizationFormBody({
         </Button>
         <Button type="submit" form={formId} disabled={submitting} data-testid="submit-launch-run">
           <Play className="size-3.5" aria-hidden="true" />
-          {submitting ? 'Starting…' : target === 'skill_revision' ? 'Start evaluation' : 'Start optimization'}
+          {submitting ? 'Starting…' : experiment === 'baseline' ? 'Run development baseline' : experiment === 'compare' ? 'Run holdout comparison' : target === 'skill_revision' ? 'Start evaluation' : 'Start optimization'}
         </Button>
       </DialogFooter>
     </>

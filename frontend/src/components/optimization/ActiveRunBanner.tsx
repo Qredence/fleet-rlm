@@ -85,11 +85,14 @@ function stagesForJob(job: OptimizationJobDetail): StageDefinition[] {
     if (!isFlex && !isLocal) {
       base.push({ key: 'provisioning_sandboxes', label: 'Provision Daytona sandboxes' })
     }
+    const phase = job.config_json?.rlm_experiment
+    const split = phase === 'baseline' ? 'development' : phase === 'search' ? 'validation' : 'holdout'
+    base.push({ key: 'baseline_eval', label: `Baseline ${split} evaluation` })
+    if (phase === 'baseline') return base
+    if (phase !== 'compare') base.push({ key: 'gepa_compile', label: 'GEPA prompt evolution' })
     base.push(
-      { key: 'baseline_eval', label: 'Baseline holdout eval' },
-      { key: 'gepa_compile', label: 'GEPA prompt evolution' },
-      { key: 'holdout_eval', label: 'Candidate holdout eval' },
-      { key: 'saving_artifact', label: 'Holdout quality gate' },
+      { key: 'holdout_eval', label: `Candidate ${split} evaluation` },
+      { key: 'saving_artifact', label: `${split === 'validation' ? 'Validation' : 'Holdout'} quality gate` },
     )
     return base
   }

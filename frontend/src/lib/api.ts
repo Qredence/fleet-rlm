@@ -439,6 +439,9 @@ export interface OptimizationJobCreate {
   target: OptimizationJobTarget
   dataset_id?: string | null
   program_kind?: 'rlm' | 'flex'
+  rlm_experiment?: 'qualify' | 'baseline' | 'search' | 'compare'
+  gepa_component_selector?: 'default' | 'action'
+  comparison_job_id?: string
   branch_mode?: OptimizationBranchMode | null
   custom_database_url?: string | null
   allow_direct_opt_in?: boolean

@@ -177,6 +177,7 @@ export function RunInspectorPanel({
   activeTargetSummary = null,
   onPromote,
   onRerun,
+  onCompare,
   onOpenFullDiff,
 }: {
   job: OptimizationJobDetail | null
@@ -188,6 +189,7 @@ export function RunInspectorPanel({
     opts: { confirm_non_qualifying: boolean; pin_decision_model: boolean },
   ) => Promise<void>
   onRerun: (job: OptimizationJobSummary) => void
+  onCompare?: (job: OptimizationJobDetail) => void
   onOpenFullDiff?: (job: OptimizationJobDetail) => void
 }) {
   const [promoteOpen, setPromoteOpen] = useState(false)
@@ -250,18 +252,22 @@ export function RunInspectorPanel({
     job.program_kind ??
     (typeof job.config_json?.program_kind === 'string' ? job.config_json.program_kind : null)
   const isFlexEvaluationOnly = job.target === 'rlm' && programKind === 'flex'
+  const { phase, passed, comparisonVerdict, checks: gateChecklist, deltaLabel } = summary
+  const isBenchmark = phase === 'baseline' || comparisonVerdict !== null
+  const families = Object.entries(asRecord(report?.baseline_families) ?? {})
+  const baselineIncomplete = phase === 'baseline' && asRecord(report?.baseline_evidence)?.complete === false
   const requiresNonQualifyingConfirm = job.saved === false || report?.eligible !== true
-  const { passed: isQualifying, checks: gateChecklist, deltaLabel } = summary
   const isCurrentlyPromoted = activePromotionJobId === job.id
 
   const canPromote =
     job.status === 'completed' &&
+    !isBenchmark &&
     !isFlexEvaluationOnly &&
     Boolean(job.artifact_object_key) &&
     Boolean(job.artifact_sha256) &&
     !isCurrentlyPromoted
 
-  const promoteDisabledReason = isCurrentlyPromoted
+  const promoteDisabledReason = isCurrentlyPromoted || isBenchmark
     ? null
     : isFlexEvaluationOnly
       ? 'dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts.'
@@ -326,7 +332,16 @@ export function RunInspectorPanel({
         subtitle: job.progress_json?.label || job.stage,
       }
     }
-    if (isQualifying) {
+    if (comparisonVerdict) {
+      return {
+        kind: passed ? 'pass' as const : 'fail' as const,
+        title: comparisonVerdict,
+        subtitle: !passed && report?.force === true && job.saved === true
+          ? 'Candidate saved via --force.'
+          : null,
+      }
+    }
+    if (passed) {
       return {
         kind: 'pass' as const,
         title: 'Passed all promotion gates',
@@ -378,6 +393,13 @@ export function RunInspectorPanel({
                 {job.status}
               </Badge>
               {isFlexEvaluationOnly && <Badge variant="outline">dspy.Flex · eval only</Badge>}
+              {phase === 'baseline' && <Badge variant="outline">Development baseline</Badge>}
+              {phase === 'search' && (
+                <Badge variant="outline">
+                  Development search · {job.config_json?.gepa_component_selector === 'action' ? 'Action only' : 'Default'}
+                </Badge>
+              )}
+              {phase === 'compare' && <Badge variant="outline">Frozen holdout</Badge>}
               {isCurrentlyPromoted && <Badge variant="default">Active in runtime</Badge>}
             </div>
             <p className={`${typeClass('caption')} mt-1 text-muted-foreground`}>
@@ -401,7 +423,12 @@ export function RunInspectorPanel({
               <RotateCcw className="size-3.5" aria-hidden="true" />
               Re-run
             </Button>
-            <Button
+            {phase === 'search' && job.status === 'completed' && job.artifact_object_key && onCompare && (
+              <Button size="sm" variant="outline" onClick={() => onCompare(job)}>
+                Compare on holdout
+              </Button>
+            )}
+            {!isBenchmark && <Button
               size="sm"
               disabled={!canPromote}
               onClick={() => {
@@ -414,12 +441,12 @@ export function RunInspectorPanel({
             >
               <Sparkles className="size-3.5" aria-hidden="true" />
               {isCurrentlyPromoted ? 'Promoted' : 'Promote'}
-            </Button>
+            </Button>}
           </div>
         </div>
 
         {/* Verdict Banner */}
-        <div
+        {phase !== 'baseline' && <div
           className={`flex items-start gap-2.5 rounded-lg border p-3 ${
             verdict.kind === 'fail'
               ? 'border-destructive/30 bg-destructive/5'
@@ -443,11 +470,11 @@ export function RunInspectorPanel({
             >
               {verdict.title}
             </p>
-            <p className={`${typeClass('caption')} mt-0.5 text-muted-foreground`}>
-              {verdict.subtitle}
-            </p>
+            {verdict.subtitle && (
+              <p className={`${typeClass('caption')} mt-0.5 text-muted-foreground`}>{verdict.subtitle}</p>
+            )}
           </div>
-        </div>
+        </div>}
 
         {promoteDisabledReason && (
           <p className={`${typeClass('caption')} text-muted-foreground`} data-testid="promote-disabled-reason">
@@ -458,12 +485,15 @@ export function RunInspectorPanel({
         {/* 2x2 KPI metrics */}
         <dl className="grid grid-cols-2 gap-3">
           <div className="rounded-lg border p-3">
-            <dt className={`${typeClass('caption')} text-muted-foreground`}>Holdout score</dt>
+            <dt className={`${typeClass('caption')} text-muted-foreground`}>
+              {phase === 'baseline' ? 'Development score' : phase === 'search' ? 'Validation score' : 'Holdout score'}
+            </dt>
             <dd
               className={`${typeClass('title')} tabular-nums text-foreground`}
               style={{ fontVariationSettings: fontWeights.semibold }}
             >
-              {formatScore(job.baseline_score, job.target)} → {formatScore(job.optimized_score, job.target)}
+              {formatScore(job.baseline_score, job.target)}
+              {phase !== 'baseline' && ` → ${formatScore(job.optimized_score, job.target)}`}
             </dd>
             {deltaLabel !== null && (
               <dd className={`${typeClass('caption')} tabular-nums text-muted-foreground`}>
@@ -478,8 +508,10 @@ export function RunInspectorPanel({
               {job.val_size ? ` · ${job.val_size} val` : ''} · {job.holdout_size ?? '—'} holdout
             </dd>
           </div>
-          <div className="rounded-lg border p-3">
-            <dt className={`${typeClass('caption')} text-muted-foreground`}>Gate verdict</dt>
+          {phase !== 'baseline' && <div className="rounded-lg border p-3">
+            <dt className={`${typeClass('caption')} text-muted-foreground`}>
+              {comparisonVerdict ? 'Comparison verdict' : 'Gate verdict'}
+            </dt>
             <dd className={`${typeClass('body')} flex items-center gap-1.5 text-foreground`}>
               {verdict.kind === 'pass' ? (
                 <CheckCircle2 className="size-3.5 shrink-0 text-success" aria-hidden="true" />
@@ -493,13 +525,13 @@ export function RunInspectorPanel({
               <span>
                 {job.status !== 'completed'
                   ? job.stage
-                  : isQualifying
-                    ? 'Qualified'
-                    : 'Rejected'}
+                  : comparisonVerdict
+                    ? (passed ? 'Passed' : 'Failed')
+                    : (passed ? 'Qualified' : 'Rejected')}
               </span>
             </dd>
-          </div>
-          <div className="rounded-lg border p-3">
+          </div>}
+          {phase !== 'baseline' && <div className="rounded-lg border p-3">
             <dt className={`${typeClass('caption')} text-muted-foreground`}>
               {job.target === 'rlm' ? 'Modified predictors' : 'Calibrated parameters'}
             </dt>
@@ -508,11 +540,52 @@ export function RunInspectorPanel({
                 ? `${modifiedPredictorCount} predictor${modifiedPredictorCount === 1 ? '' : 's'}`
                 : `${changedParamCount} parameter${changedParamCount === 1 ? '' : 's'}`}
             </dd>
-          </div>
+          </div>}
         </dl>
 
+        {baselineIncomplete && (
+          <Alert>
+            <AlertDescription>
+              Development evidence is incomplete. See the scored and expected counts for each group.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {phase === 'baseline' && families.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className={`w-full text-left ${typeClass('caption')}`}>
+              <caption className="sr-only">Development results by split and family</caption>
+              <thead>
+                <tr className="border-b">
+                  <th scope="col" className="py-2 pr-3">Split and family</th>
+                  <th scope="col" className="py-2 pr-3">Exact passes</th>
+                  <th scope="col" className="py-2">Mean correctness</th>
+                </tr>
+              </thead>
+              <tbody>
+                {families.map(([family, value]) => {
+                  const row = asRecord(value)
+                  const measured = Number(row?.measured ?? 0)
+                  const passed = Math.round(Number(row?.pass_rate ?? 0) * measured)
+                  return (
+                    <tr key={family} className="border-b">
+                      <th scope="row" className="py-2 pr-3 text-left">{family.replace('.', ' · ')}</th>
+                      <td className="py-2 pr-3 tabular-nums">
+                        {passed}/{measured} scored{measured !== row?.expected ? ` (${row?.expected} expected)` : ''}
+                      </td>
+                      <td className="py-2 tabular-nums">
+                        {typeof row?.correctness === 'number' ? `${(row.correctness * 100).toFixed(1)}%` : '—'}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {/* Open Full Diff & Diagnostics CTA */}
-        {onOpenFullDiff && (
+        {phase !== 'baseline' && onOpenFullDiff && (
           <Button
             type="button"
             variant="outline"
@@ -536,7 +609,7 @@ export function RunInspectorPanel({
               className={typeClass('body')}
               style={{ fontVariationSettings: fontWeights.semibold }}
             >
-              Promotion gate checklist
+              {comparisonVerdict ? 'Comparison checklist' : 'Promotion gate checklist'}
             </h4>
             <ul className="flex flex-col gap-2">
               {gateChecklist.map((check) => (
