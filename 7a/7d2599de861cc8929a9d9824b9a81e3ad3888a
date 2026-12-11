@@ -1,0 +1,128 @@
+tests/api/test_turns.py
+  s_d092b13e78e0c9::t_3447eb7fff8c2e 31,2052-2072,2080-2101,2103-2214,2220-2251,2253-2255,2269-2270,2273,3030-3068
+  s_d092b13e78e0c9::t_20391b477574cd 2252
+  s_d092b13e78e0c9::t_b96cc8b5e512df 2215-2219
+  s_d092b13e78e0c9::t_169e1662190c4a 2073-2079
+  s_d092b13e78e0c9::t_626f65dab224f5 2102
+tests/optimize/test_evaluation.py
+  s_d092b13e78e0c9::t_34b759db1ec41e 552,608-612,751-844
+  s_d092b13e78e0c9::t_cb1a1c2acd01c5 624,630,632
+tests/lite/test_cli.py
+  s_d092b13e78e0c9::t_78886ecb3230f9 561-636
+src/fleet_rlm/engine/invocation.py
+  s_d092b13e78e0c9::t_eaf64bfc7dd1ab 14,32-39,99,124,137,140-157,239-243
+src/fleet_rlm/optimize/scorers.py
+  s_d092b13e78e0c9::t_744c5c2a4f1c19 459,465-466,476-478,512,526-532
+ARCHITECTURE.md
+  s_d092b13e78e0c9::t_e27a673c984abd 106-113,219,232,234
+  s_d092b13e78e0c9::t_2069cd0021e8ff 114-117
+docs/reference/http-api.md
+  s_d092b13e78e0c9::t_cb4fcee52e8b04 306
+docs/reference/source-layout.md
+  s_d092b13e78e0c9::t_95211cbcdd95dd 9,12-14,37,43,53-54,64-66,75-78
+docs/reference/evaluation.md
+  s_d092b13e78e0c9::t_0d79b5f6181c05 4,68-74,79-84,668-676
+tests/lite/test_configuration.py
+  s_d092b13e78e0c9::t_9127ade9712074 575-588
+.gitignore
+  s_d092b13e78e0c9::t_9d95316a3d11eb 45
+src/fleet_rlm/optimize/evaluation.py
+  s_d092b13e78e0c9::t_6b98af1b09e3e3 11,13,32,269,271,291-292,569-597,639,668-684,693-708,714-717
+  s_d092b13e78e0c9::t_1ceafc4ecd3185 722-732
+docs/reference/turn-results.md
+  s_d092b13e78e0c9::t_f1a3d2c6b410ce 34
+scripts/reconcile_mlflow_scorers.py
+  s_d092b13e78e0c9::t_4ad6faf07059ce 355-356,358-360
+  s_d092b13e78e0c9::t_355ce93232c239 429-430,434-435
+  s_d092b13e78e0c9::t_c4b85e609c79fe 323-325,329
+  s_d092b13e78e0c9::t_c97fe3a77df859 330
+  s_d092b13e78e0c9::t_063624a3551a76 326-328
+  s_d092b13e78e0c9::t_b567abbed0be00 33,37-42,83,319-322,331-354,357,361-428,431-433,436-442,450-521,527-532,538-546
+  s_d092b13e78e0c9::t_e5c4ce310f8a0a 443-445,449
+  s_d092b13e78e0c9::t_c5f6fc9a6d7ded 446-448
+tests/api/test_routes.py
+  s_d092b13e78e0c9::t_03d22edaaff332 671-674
+  s_d092b13e78e0c9::t_dd4c6fc5ddb5ae 668-670
+  s_d092b13e78e0c9::t_0cc4588324c776 675-677
+src/fleet_rlm/engine/programs.py
+  s_d092b13e78e0c9::t_98c01b142b8d3c 7,75,78
+tests/optimize/test_scorers.py
+  s_d092b13e78e0c9::t_9adfa5b479e64d 1141-1148
+src/fleet_rlm/engine/turn.py
+  s_d092b13e78e0c9::t_ff692a690ef8cc 278,280-285,287-353,446-450,459,888-889,934-935,937
+src/fleet_rlm/observability.py
+  s_d092b13e78e0c9::t_0386d4056f1625 112-115,193,195-197,199-203,205-212
+  s_d092b13e78e0c9::t_ef55cd8b559565 116-128
+tests/optimize/test_optimization.py
+  s_d092b13e78e0c9::t_408f110b5bac39 444
+  s_d092b13e78e0c9::t_8f7619f1d1f915 385-388,393-411
+  s_d092b13e78e0c9::t_4c223da69418c9 375-381,383-384,389
+  s_d092b13e78e0c9::t_85c4de66333550 549-551
+  s_d092b13e78e0c9::t_3f3b3a034e3e8f 412-413
+src/fleet_rlm/skills.py
+  s_d092b13e78e0c9::t_ebddc33fb0d0d1 420-424,427-429,433-438,440-443,462,464-480,590-604
+src/fleet_rlm/optimize/dataset.py
+  s_d092b13e78e0c9::t_46ac9b30c88a4d 179-190,192-196
+  s_d092b13e78e0c9::t_996ee0c2e4e90b 144-175
+src/fleet_rlm/api/routes/sessions.py
+  s_d092b13e78e0c9::t_6a139afabf7c5d 183-188,190,234,243-246,253
+docs/reference/cli.md
+  s_d092b13e78e0c9::t_772ed5737272ad 234-240
+tests/tui/test_menu.py
+  s_d092b13e78e0c9::t_3ac17965d2238d 477-478
+docs/reference/database.md
+  s_d092b13e78e0c9::t_cbe26b3ce0c4ea 186-188
+tests/api/fakes.py
+  s_d092b13e78e0c9::t_28ac6afdfb37e1 24-26,29,40,75
+tests/lite/test_agent_versions.py
+  s_d092b13e78e0c9::t_964256b3cbeef8 124,128-134
+  s_d092b13e78e0c9::t_33b35f2df3709f 125-127
+  s_d092b13e78e0c9::t_2b029dd4b287d7 66-123,135-136,256-259,264,269-270,272-275,277,279,285
+src/fleet_rlm/api/routes/workspace.py
+  s_d092b13e78e0c9::t_85df498af35cbb 20,26-32,41-42,67-68,82-86,117-118,137-138,169-170
+tests/lite/test_skills.py
+  s_d092b13e78e0c9::t_8b6939fa333662 85-143
+src/fleet_rlm/cli.py
+  s_d092b13e78e0c9::t_e0007deea216c0 149-177,182,376-380
+src/fleet_rlm/session.py
+  s_d092b13e78e0c9::t_f17b3cbcb490a8 550-551
+  s_d092b13e78e0c9::t_cfde642c8c067b 58,73-84,547-549,552-556,569-570
+tests/lite/test_session.py
+  s_d092b13e78e0c9::t_37175bcd74c8aa 883-963
+tests/optimize/test_scorer_registration.py
+  s_d092b13e78e0c9::t_73b597e53070b9 384-385
+  s_d092b13e78e0c9::t_950648df66ef82 354-355
+  s_d092b13e78e0c9::t_e0ad423e4507a7 337
+  s_d092b13e78e0c9::t_529bdb18fe5be2 434-444,446
+  s_d092b13e78e0c9::t_01e1a1fb25443d 334-336,338-353,356-383,386,392-393,396-400,402-410,412,414-433,445,447-504
+  s_d092b13e78e0c9::t_32a2936892d6af 394-395
+  s_d092b13e78e0c9::t_bd6f9583ca5bef 387-391
+  s_d092b13e78e0c9::t_907a011c1c766a 401
+  s_d092b13e78e0c9::t_1612b3ca15e3ca 411,413
+docs/runbooks/assessment-latency-rollout.md
+  s_d092b13e78e0c9::t_3ad4e7c497ff94 278
+  s_d092b13e78e0c9::t_d105631a14ddc5 239-258,261-262,264-277,279-328
+  s_d092b13e78e0c9::t_bb34e9a8378427 259-260,263
+src/fleet_rlm/store.py
+  s_d092b13e78e0c9::t_118793501e7cc1 459-460,462,464,466-467
+AGENTS.md
+  s_d092b13e78e0c9::t_6045816fd389b0 24,36-37
+tests/engine/test_programs.py
+  s_d092b13e78e0c9::t_466db2a74255d3 38-44,920-968
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7a7d2599de861cc8929a9d9824b9a81e3ad3888a",
+  "prompts": {},
+  "sessions": {
+    "s_d092b13e78e0c9": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "9200d842-a3a4-47a0-991c-01896d15fc9f",
+        "model": "grok-4.7"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
