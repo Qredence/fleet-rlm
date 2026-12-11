@@ -1,20 +1,41 @@
-.github/PULL_REQUEST_TEMPLATE.md
-  h_f276322eb5eb9f 27
-docs/architecture.md
-  h_f276322eb5eb9f 11-12,38-39
 docs/runbooks/neon-role-rehearsal.md
-  h_f276322eb5eb9f 1,3,5,7,13,19,25-27
+  s_2a99574d36de0c::t_e4f030b0d2d9f3 1,3,5,7,13,19,25-27
 scripts/neon/rehearse_roles.py
-  h_f276322eb5eb9f 1
+  s_2a99574d36de0c::t_87ea36f47a4db6 1
+.github/PULL_REQUEST_TEMPLATE.md
+  s_ca6312a8b99d78::t_72153c642bb2c8 27
+docs/architecture.md
+  s_f5ad239a7db6c3::t_0825f049d0affb 11-12,38-39
 ---
 {
   "schema_version": "authorship/3.0.0",
   "git_ai_version": "1.7.5",
   "base_commit_sha": "070f39348b10990308b80b7e6c219f91435e2cc7",
   "prompts": {},
-  "humans": {
-    "h_f276322eb5eb9f": {
-      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+  "sessions": {
+    "s_2a99574d36de0c": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "4ed89685-2f10-4e45-bc75-c59443703557",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f5ad239a7db6c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2560b-aab3-71b0-8ef3-c16115863c05",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
     }
   }
 }
