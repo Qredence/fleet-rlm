@@ -1,67 +1,53 @@
-frontend/components.json
-  s_4302bf5cfb0645::t_607eb4b8a2edda 24-26
-frontend/package.json
-  s_7dbea4a77f7c1c::t_904448397d6e20 18,24
-frontend/pnpm-lock.yaml
-  s_7dbea4a77f7c1c::t_19ea2f2a6d7221 20-22,38-40,589-599,1254-1267,1737-1756,2786-2790,3328-3336,3954-3967
-frontend/src/App.tsx
-  s_7dbea4a77f7c1c::t_4d4877257ca9ea 3-4,6,8-9,12,15-21,23,94,105,118-174,176,178,181,185-194,206-209,218-221,325,340-343,346-357,371,375,389-397,402-409,460,513,515-520,540,565-566,568-569,571-574,585,592,595-609,612-632
-frontend/src/components/agent/ChatComposer.tsx
-  s_7dbea4a77f7c1c::t_bd1ece137e3416 1-240
-frontend/src/components/agent/FileTree.tsx
-  s_2fdc5be4a87bca::t_393fde7bced9d8 11,18-19,23,35,39-41
-frontend/src/components/agent/MessageParts.tsx
-  s_7dbea4a77f7c1c::t_37762d36ffe860 2,19-98
-frontend/src/components/agent/PythonToolTrace.tsx
-  s_4302bf5cfb0645::t_7888f112e11a0e 3,5,17-18,49-50,69-77,80-93
 frontend/src/components/agent/SettingsDialog.tsx
-  s_7dbea4a77f7c1c::t_0b612846cd74ff 4-6,9,13,15-16,19,39,43-44,46,49-51,53,55-56,58-60,76-82,109-111,265-274,276-317,319-359,363-417,419-479,481-486,488-489,491-518,520,522,524-531,533-555,558-570,572,574-603,605-606,608-693,704,706
+  s_0013f30890577c::t_b7f0bde8b02a78 4-6,9,13,15-16,19,39,43-44,46,49-51,53,55-56,58-60,76-82,109-111,265-274,276-317,319-359,363-417,419-479,481-486,488-489,491-518,520,522,524-531,533-555,558-570,572,574-603,605-606,608-693,704,706
+frontend/components.json
+  s_9af83eb7d7f332::t_330726c2023d39 24-26
+frontend/package.json
+  s_a1227d1b11d6df::t_ae177468c23087 18,24
+frontend/pnpm-lock.yaml
+  s_a1227d1b11d6df::t_31508ebff3ff44 20-22,38-40,589-599,1254-1267,1737-1756,2786-2790,3328-3336,3954-3967
+frontend/src/components/agent/ChatComposer.tsx
+  s_7dbea4a77f7c1c::t_bf48c2776d3622 1-240
+frontend/src/components/agent/MessageParts.tsx
+  s_a1227d1b11d6df::t_b370ec603f964f 2,19-98
+frontend/src/components/agent/PythonToolTrace.tsx
+  s_c12d111723fcef::t_a4d19d3df3dbcc 3,5,17-18,49-50,69-77,80-93
 frontend/src/components/agent/SubagentTrace.tsx
-  s_4302bf5cfb0645::t_b989b1a50952d4 13,19-26,29-35
+  s_4302bf5cfb0645::t_2361ab1d0a4a78 13,19-26,29-35
 frontend/src/components/agent/WorkspaceSidePanel.tsx
-  s_7dbea4a77f7c1c::t_003e99e8c67d9b 2,4-6,9-11,14,20,37,67-70,73-96,100-110,112-137,139-141,153,166,254-258,260-271,273-279,281,283-285,287-297,299-313,315-316,320-334,336-337,339-347,349-352,354-384,386-398,404-426
+  s_a1227d1b11d6df::t_60a5917655c600 2,4-6,9-11,14,20,37,67-70,73-96,100-110,112-137,139-141,153,166,254-258,260-271,273-279,281,283-285,287-297,299-313,315-316,320-334,336-337,339-347,349-352,354-384,386-398,404-426
 frontend/src/components/ui/alert-dialog.tsx
-  s_7dbea4a77f7c1c::t_4c589935b57f71 1-185
+  s_7dbea4a77f7c1c::t_6e9d51b9cdb53d 1-185
 frontend/src/components/ui/alert.tsx
-  s_4302bf5cfb0645::t_7de3bd320c87d7 1-75
-frontend/src/components/ui/badge.tsx
-  s_4302bf5cfb0645::t_c0dc4fcd7edf2a 51-52
+  s_4302bf5cfb0645::t_f49df4ebe335c8 1-75
 frontend/src/components/ui/bubble.tsx
-  s_4302bf5cfb0645::t_1d053d3afc825b 1-127
-frontend/src/components/ui/button.tsx
-  s_7dbea4a77f7c1c::t_8e2ad761c824f5 57-58
-frontend/src/components/ui/card.tsx
-  s_7dbea4a77f7c1c::t_940cdb42857f57 1-102
+  s_4302bf5cfb0645::t_658506adcae1ac 1-127
 frontend/src/components/ui/dropdown-menu.tsx
-  s_7dbea4a77f7c1c::t_48daaecb5e9aea 1-265
+  s_7dbea4a77f7c1c::t_13d9da1a04208f 1-265
 frontend/src/components/ui/empty.tsx
-  s_4302bf5cfb0645::t_ee22d6a7f0d8a0 1-103
+  s_4302bf5cfb0645::t_14969bc60f0c5e 1-103
 frontend/src/components/ui/field.tsx
-  s_4302bf5cfb0645::t_7c4189b51a939b 1-236
+  s_4302bf5cfb0645::t_d86c23e89ab816 1-236
 frontend/src/components/ui/input-group.tsx
-  s_4302bf5cfb0645::t_5dc34b2a90c268 1-156
+  s_4302bf5cfb0645::t_b58fac1d67f038 1-156
 frontend/src/components/ui/label.tsx
-  s_4302bf5cfb0645::t_c8b3e4cd0359e0 1-17
+  s_4302bf5cfb0645::t_701aafd17d9735 1-17
 frontend/src/components/ui/message-scroller.tsx
-  s_4302bf5cfb0645::t_08743701991151 1-130
+  s_4302bf5cfb0645::t_5d6eb012d44d88 1-130
 frontend/src/components/ui/message.tsx
-  s_4302bf5cfb0645::t_c58fc1d7d3ad71 1-91
+  s_4302bf5cfb0645::t_738d6c1704eb71 1-91
 frontend/src/components/ui/prompt-input.tsx
-  s_7dbea4a77f7c1c::t_c76bada026631f 1-138
-frontend/src/components/ui/radio-group.tsx
-  s_4302bf5cfb0645::t_badc01bf531322 1-35
+  s_7dbea4a77f7c1c::t_8a253336a76b17 1-138
 frontend/src/components/ui/sheet.tsx
-  s_7dbea4a77f7c1c::t_a4ab9fd66bcf69 1-136
+  s_9af83eb7d7f332::t_be79acb6609ecb 1-136
 frontend/src/components/ui/tabs.tsx
-  s_4302bf5cfb0645::t_e7fd33862e67d1 80-81
+  s_4302bf5cfb0645::t_da4095a0bb06ca 80-81
 frontend/src/components/ui/toggle-group.tsx
-  s_4302bf5cfb0645::t_080e22c07f271f 1-87
+  s_4302bf5cfb0645::t_c439b00c69d893 1-87
 frontend/src/components/ui/toggle.tsx
-  s_4302bf5cfb0645::t_d46a54dd756b67 1-43
+  s_4302bf5cfb0645::t_9b6ae90c089f50 1-43
 frontend/src/hooks/use-media-query.ts
-  s_4302bf5cfb0645::t_67994e100265f0 1-11
-frontend/src/index.css
-  s_7dbea4a77f7c1c::t_441feacc51ea28 146
+  s_9af83eb7d7f332::t_6afda023d8a550 1-11
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -69,11 +55,11 @@ frontend/src/index.css
   "base_commit_sha": "2aac7022c865906a30baae1c03219b32a2549298",
   "prompts": {},
   "sessions": {
-    "s_2fdc5be4a87bca": {
+    "s_0013f30890577c": {
       "agent_id": {
-        "tool": "codex",
-        "id": "01a20778-77da-7f51-8ecd-43a56c6daa4f",
-        "model": "unknown"
+        "tool": "droid",
+        "id": "75a972be-7224-456d-8d8c-e7199d22a901",
+        "model": "custom:droidproxy:gemini-3.8-flash-high"
       },
       "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
     },
@@ -89,6 +75,30 @@ frontend/src/index.css
       "agent_id": {
         "tool": "codex",
         "id": "01a208df-bf08-7ad2-9742-d6b13d50de96",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_9af83eb7d7f332": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21760-7790-7ba0-b55f-3003070d7c46",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c12d111723fcef": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21d99-cd42-7000-a6cd-a0bd73886856",
         "model": "unknown"
       },
       "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
