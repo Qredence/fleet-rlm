@@ -245,6 +245,12 @@ The canonical verifiers accepted matching charts and rejected the same labels on
 
 The native hybrid frontier was exercised separately with a deterministic DSPy 3.5.0 and GEPA 0.1.4 seed program. The native result exposed `correctness` and `verified_efficiency` aggregate objectives with values `1.0` and `1.0`. This verified objective plumbing on the seed. [DSPy 3.5.0 GEPA implementation](https://github.com/stanfordnlp/dspy/blob/3.5.0/dspy/teleprompt/gepa/gepa.py) · [GEPA 0.1.4 API](https://github.com/gepa-ai/gepa/blob/v0.1.4/src/gepa/api.py)
 
+### Corrective XML retry (2026-12-11)
+
+The optimization worker requests one corrective XML response when the native RLM action fails both the initial XML parse and DSPy's JSON fallback. The two-case Daytona smoke used the same DeepSeek V4.1 Flash route and incumbent as the preceding Browser baseline. Both cases passed exact verification. `train:long-context:2` recovered one action after both parsers failed. `val:workspace:0` completed without correction. Daytona reported both smoke sandboxes destroyed. [Smoke traces](http://127.0.0.1:5001/#/experiments/74/runs/82644b19b88249f1bf35be121aabeec4)
+
+The Browser rerun accounted for all 36 development rollouts. It produced 35 usable outcomes and 29 exact passes, compared with 27 usable outcomes and 21 exact passes before the retry. Six of seven corrective retries recovered an action. The third `train:long-context:2` repeat remained unscored because the corrective response lacked the expected XML field tag. The six verifier failures came from the two workspace chart cases. Both Daytona sandboxes were destroyed. The 36-outcome gate remains unmet. The six holdout cases stayed sealed and GEPA did not run. [Browser job report](http://127.0.0.1:8000/api/optimizations/jobs/01a2672b-e703-7609-8a9a-726c3ced8410) · [Baseline traces](http://127.0.0.1:5001/#/experiments/74/runs/837b680f63b44071b33495a8bb13da8b)
+
 ## Automatic skill routing (2026-12-03)
 
 The session and MLflow links in this section refer to the evaluation host’s local services.

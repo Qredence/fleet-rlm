@@ -140,8 +140,18 @@ resolves holdout fixtures only. The provenance digests cover the splits used
 in each run.
 
 Native GEPA reports validation lineage and proposal outcomes. Predictor
-feedback reuses the grade attached to the same prediction. For real runs,
-record provider usage and sandbox runtime alongside the existing MLflow run ID.
+feedback reuses the grade attached to the same prediction. For native RLM,
+diagnostic and guided runs also give GEPA the terminal unparseable action and
+the expected output structure through DSPy's format-failure feedback.
+
+For the component-selection comparison, use diagnostic feedback and the instance
+frontier for both arms. Run `--gepa-component-selector default` for native
+round-robin selection and `--gepa-component-selector action` for selection of
+`generate_action` alone. The Fleet Challenge v1 Browser form exposes both arms
+under Development GEPA search. Use seed `7`, two Daytona workers, and 80 metric
+calls per arm. Start after all 36 development rollouts produce usable verifier
+outcomes and the baseline has been reviewed. Record proposals, usable traces
+per component, provider usage, and sandbox runtime alongside each MLflow run ID.
 [DSPy 3.5.0 GEPA](https://github.com/stanfordnlp/dspy/blob/3.5.0/dspy/teleprompt/gepa/gepa.py) ·
 [GEPA 0.1.4 API](https://github.com/gepa-ai/gepa/blob/v0.1.4/src/gepa/api.py)
 
