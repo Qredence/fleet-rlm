@@ -1,0 +1,38 @@
+frontend/src/components/optimization/RunFullDiffSheet.tsx
+  s_2a99574d36de0c::t_f8c1200a656075 1-2,548,640-641
+frontend/src/components/optimization/RunInspectorPanel.tsx
+  s_2a99574d36de0c::t_1b79306730f836 1-2,92-93,118,144,225,358,360
+frontend/src/pages/OptimizationPage.test.tsx
+  s_2a99574d36de0c::t_ba341afbfe7276 871-885
+frontend/src/components/optimization/optimization-report.ts
+  s_ca6312a8b99d78::t_f0e6f1c22ae00d 2,53,175-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "279c81d9d7a44fff47d0586810d731d93e15203d",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_2a99574d36de0c": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "4ed89685-2f10-4e45-bc75-c59443703557",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
