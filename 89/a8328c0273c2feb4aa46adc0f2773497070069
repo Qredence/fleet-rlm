@@ -1,0 +1,51 @@
+backend/tests/test_phase2_engine.py
+  s_75ae03ce5f3613::t_6c5bb4cc1944a5 22,30,37,89,898-968,3139,3172-3174,3177,3185,3197,3201-3202
+backend/src/fleet_rlm/agent.py
+  s_0cf8b022fdf2c5::t_18f667c4af89b2 65-71,128
+backend/src/fleet_rlm/eval_qualification.py
+  s_bd2b2dabd1a509::t_49defc8a2dba0a 143,145,165,170,173,200,202,212,214
+backend/src/fleet_rlm/http/optimizations.py
+  s_bd2b2dabd1a509::t_1ef7ed6d65f085 173-175,368,444-445,733-755,784,793-795
+backend/src/fleet_rlm/opt_datasets.py
+  s_bd2b2dabd1a509::t_1caeb79f04ad6d 26-32
+backend/src/fleet_rlm/opt_runner.py
+  s_bd2b2dabd1a509::t_00498a35eece70 14,33,212-215,550-554,587-589,723-767,1216,1221-1224,1323-1325,1381-1382,1656-1665
+backend/src/fleet_rlm/optimize.py
+  s_bd2b2dabd1a509::t_a6b42cf16b8df3 38,44,52,54,2330-2384,2394,2400-2403,2408,2563,2611-2619,2651-2655,2670-2686,2711-2713,2715-2744,2757-2758,2796,2816-2817,2824,2830,2886-2887,2920-2922,2977-2979,3117-3118,3220,3227,3231,3237-3239,3243,3246,3273-3275,3303,3343,3371,4181-4186,4215-4221,4316
+backend/tests/test_optimization_ui_api.py
+  s_bd2b2dabd1a509::t_c0b7785e80faec 1463-1566
+backend/tests/test_phase5_optimize.py
+  s_bd2b2dabd1a509::t_84e508dea0686c 17,283-326,342,346-351,356,363-370,375,379-380,384-393,395,400,406-410,543-668,974,976,1494-1495,1528-1529
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "89a8328c0273c2feb4aa46adc0f2773497070069",
+  "prompts": {},
+  "sessions": {
+    "s_0cf8b022fdf2c5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26681-2536-78f2-88fd-9e2019b75cab",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_75ae03ce5f3613": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "06680ac7-d839-443a-96b0-05926a713643",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_bd2b2dabd1a509": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26744-b2a3-7f60-b850-25ece222c0a0",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}

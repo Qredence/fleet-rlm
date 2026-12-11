@@ -1,0 +1,41 @@
+frontend/src/components/optimization/ActiveRunBanner.tsx
+  s_bd2b2dabd1a509::t_6e8fe59c3cb317 88-92,94-95
+frontend/src/components/optimization/LaunchOptimizationDialog.tsx
+  s_bd2b2dabd1a509::t_0a5a98e5b79efd 50-52,56-58,66-67,279-280,286-287,295-299,325-327,365,371-375,453,469,475,479-486,489,498,536,559-563,583,608-628,660,771,782,821,846-862,865,879,882-884,897,1003-1004,1007,1027
+frontend/src/components/optimization/MetricsSection.test.tsx
+  s_bd2b2dabd1a509::t_d5bbee4e8aebc1 137-156
+frontend/src/components/optimization/MetricsSection.tsx
+  s_bd2b2dabd1a509::t_bc906c9c5db95f 16,49,51-67,70-85,138-142,167,190,214,311
+frontend/src/components/optimization/RunFullDiffSheet.tsx
+  s_bd2b2dabd1a509::t_351d4faa38debc 331,339,553-554,559-562,615,632,644,646,650-651,655-659,668,809,1063,1103,1369
+frontend/src/components/optimization/RunHistorySection.tsx
+  s_bd2b2dabd1a509::t_2fb00caf90c37e 82,102,245,282-288,305-307,333,357-360
+frontend/src/components/optimization/RunInspectorPanel.tsx
+  s_bd2b2dabd1a509::t_f83cc11b8901dd 180,192,255-258,264,270,335-344,396-402,426-431,444,449,473-475,477,488-490,495-496,511-514,528-530,533-534,543,546-586,588,612
+frontend/src/components/optimization/TargetSummaryGrid.tsx
+  s_bd2b2dabd1a509::t_88a574d877a1ca 163-164,216,218,243
+frontend/src/components/optimization/optimization-report.ts
+  s_bd2b2dabd1a509::t_d4fac5c486c2f7 179-185,192-194
+frontend/src/lib/api.ts
+  s_bd2b2dabd1a509::t_f7bc5a05a048b2 442-444
+frontend/src/pages/OptimizationPage.test.tsx
+  s_bd2b2dabd1a509::t_043fbb7f91abfe 9,591-593,607,941-994
+frontend/src/pages/OptimizationPage.tsx
+  s_bd2b2dabd1a509::t_7589a3be1bf288 18,27,81-87,90,92-101,106,112,425-432
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4ebcd80bb2988bb7a81dc475025529f1bac82fe5",
+  "prompts": {},
+  "sessions": {
+    "s_bd2b2dabd1a509": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26744-b2a3-7f60-b850-25ece222c0a0",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
