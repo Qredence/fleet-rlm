@@ -1,7 +1,5 @@
 .circleci/continue-config.yml
-  s_4302bf5cfb0645::t_21b2886f26eacf 52-55
-.circleci/fleet_ci_pytest.py
-  s_4302bf5cfb0645::t_e937792749c371 1-23
+  s_aee2e3797145c6::t_1de1632db01e8b 52-55
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -9,10 +7,10 @@
   "base_commit_sha": "aee61ff452a6db47069f9ffb2f150361f66736f9",
   "prompts": {},
   "sessions": {
-    "s_4302bf5cfb0645": {
+    "s_aee2e3797145c6": {
       "agent_id": {
         "tool": "codex",
-        "id": "01a206d8-4a96-7ec2-8b96-bd7f602e3cdd",
+        "id": "01a235ac-5b17-7153-955a-9cead0a81ef5",
         "model": "unknown"
       },
       "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
