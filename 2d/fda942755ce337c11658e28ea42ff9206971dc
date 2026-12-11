@@ -1,0 +1,22 @@
+docs/reference/http-api.md
+  h_f276322eb5eb9f 265-271,291-295
+src/fleet_rlm/api/events.py
+  h_f276322eb5eb9f 229-230,244,246-248,268-270,307,309-310,313-321,323-332,351,453
+src/fleet_rlm/api/routes/turns.py
+  h_f276322eb5eb9f 11,55,68-69,74,139-153,209-211
+tests/api/test_events.py
+  h_f276322eb5eb9f 49-50,54,320,325-326,384-391,395,429-470
+tests/api/test_turns.py
+  h_f276322eb5eb9f 12,441,2074-2209,2519-2525
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2dfda942755ce337c11658e28ea42ff9206971dc",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
