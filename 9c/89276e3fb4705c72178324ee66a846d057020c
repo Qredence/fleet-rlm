@@ -1,7 +1,7 @@
-frontend/src/components/optimization/optimization-report.ts
-  h_f276322eb5eb9f 182
 frontend/src/pages/OptimizationPage.test.tsx
-  h_f276322eb5eb9f 871-885
+  s_2a99574d36de0c::t_a75b44f5a5da5e 871-885
+frontend/src/components/optimization/optimization-report.ts
+  s_ca6312a8b99d78::t_4db620d4b2f352 182
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -11,6 +11,24 @@ frontend/src/pages/OptimizationPage.test.tsx
   "humans": {
     "h_f276322eb5eb9f": {
       "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_2a99574d36de0c": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "4ed89685-2f10-4e45-bc75-c59443703557",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
     }
   }
 }
