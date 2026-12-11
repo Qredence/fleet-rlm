@@ -1,0 +1,18 @@
+frontend/README.md
+  h_f276322eb5eb9f 3-5,8
+README.md
+  h_f276322eb5eb9f 21-23,36
+.node-version
+  h_f276322eb5eb9f 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0012c16d3f27209fc9e5818482547c01bdc5440c",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
