@@ -747,6 +747,13 @@ def _validate_rlm_experiment(payload: OptimizationJobCreate) -> None:
         raise HTTPException(422, "Frozen holdout comparison requires a completed search run")
     if experiment == "search" and payload.max_metric_calls is None:
         raise HTTPException(422, "Development search requires an explicit metric-call budget")
+    if (
+        challenge
+        and experiment == "search"
+        and payload.max_metric_calls is not None
+        and payload.max_metric_calls < 6
+    ):
+        raise HTTPException(422, "Fleet Challenge search requires at least 6 metric calls")
     if experiment in {"baseline", "compare"} and (
         payload.auto is not None or payload.max_metric_calls is not None or payload.force
     ):

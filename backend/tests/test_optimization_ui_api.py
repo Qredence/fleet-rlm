@@ -1496,15 +1496,21 @@ async def test_challenge_development_jobs_preserve_holdout(
         "dataset_id": dataset_id,
         "rlm_experiment": phase,
         "gepa_component_selector": selector,
+        "num_threads": 8,
     }
     if phase == "search":
-        payload["max_metric_calls"] = 80
+        payload["max_metric_calls"] = 6
     result = await opt_app.client.post("/api/optimizations/jobs", headers=_AUTH, json=payload)
     assert result.status_code == 201, result.text
     job = result.json()
     await runtime.optimization_tasks[UUID(job["id"])]
     assert job["dataset_name"] == "Fleet Challenge v1"
     assert job["config_json"]["rlm_experiment"] == phase
+    assert job["config_json"]["num_threads"] == 8
+    assert (
+        job["config_json"]["daytona_exec_timeout_seconds"]
+        == runtime.settings.daytona_exec_timeout_seconds
+    )
     launch = supervise.call_args.kwargs
     cmd = await opt_runner._worker_command(
         launch["spec"], launch["branch_mode"], tmp_path, launch["builtin_dataset_path"]
@@ -1517,6 +1523,32 @@ async def test_challenge_development_jobs_preserve_holdout(
         assert "--gepa-component-selector" not in cmd
     else:
         assert cmd[cmd.index("--gepa-component-selector") + 1] == selector
+
+
+@pytest.mark.asyncio
+async def test_challenge_search_rejects_metric_budget_below_validation_size(
+    opt_app, monkeypatch
+) -> None:
+    runtime = api.app.state.runtime
+    supervise = AsyncMock()
+    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+
+    response = await opt_app.client.post(
+        "/api/optimizations/jobs",
+        headers=_AUTH,
+        json={
+            "target": "rlm",
+            "dataset_id": opt_datasets.CHALLENGE_DATASET_ID,
+            "rlm_experiment": "search",
+            "max_metric_calls": 5,
+        },
+    )
+
+    assert response.status_code == 422
+    assert "at least 6 metric calls" in response.json()["detail"]
+    assert not opt_app.store.jobs
+    assert not runtime.optimization_tasks
+    supervise.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1538,6 +1570,7 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
         artifact_object_key="candidate.json",
         artifact_sha256=digest,
         artifact_size_bytes=2,
+        config_json={"daytona_exec_timeout_seconds": runtime.settings.daytona_exec_timeout_seconds},
         report_json={
             "rlm_incumbent": incumbent.identity.model_dump(mode="json"),
             "evaluation_mode": "search",
@@ -1545,7 +1578,12 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
         },
     )
     monkeypatch.setattr(db, "get_optimization_job", AsyncMock(return_value=search))
-    comparison_candidate = await opt_runner._comparison_candidate(runtime, uuid4(), incumbent)
+    comparison_candidate = await opt_runner._comparison_candidate(
+        runtime,
+        uuid4(),
+        incumbent,
+        daytona_exec_timeout_seconds=runtime.settings.daytona_exec_timeout_seconds,
+    )
     work_dir = tmp_path / "worker"
     work_dir.mkdir()
     cmd = await opt_runner._worker_command(
@@ -1561,7 +1599,21 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
     assert worker_candidate.read_text(encoding="utf-8") == "{}"
     monkeypatch.setattr(opt_runner, "materialize_artifact", AsyncMock(side_effect=StorageError))
     with pytest.raises(opt_runner.JobAdmissionError, match="could not be retrieved or verified"):
-        await opt_runner._comparison_candidate(runtime, uuid4(), incumbent)
+        await opt_runner._comparison_candidate(
+            runtime,
+            uuid4(),
+            incumbent,
+            daytona_exec_timeout_seconds=runtime.settings.daytona_exec_timeout_seconds,
+        )
+    with pytest.raises(
+        opt_runner.JobAdmissionError, match="execution timeout is missing or has changed"
+    ):
+        await opt_runner._comparison_candidate(
+            runtime,
+            uuid4(),
+            incumbent,
+            daytona_exec_timeout_seconds=runtime.settings.daytona_exec_timeout_seconds + 1,
+        )
 
 
 @pytest.mark.asyncio

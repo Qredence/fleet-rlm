@@ -601,6 +601,30 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
         assert not any(row["iteration"] == 2 for row in attempts)
 
 
+def test_gepa_proposal_start_handles_missing_and_matching_provisional_rows():
+    progress = optimize._GepaProgress(None, None, 24)
+    event = {
+        "iteration": 1,
+        "components": ["generate_action"],
+        "reflective_dataset": {"generate_action": [object()]},
+    }
+
+    progress.on_proposal_start(event)
+    assert progress.reflection == [
+        {
+            "iteration": 1,
+            "event": "proposal_attempt",
+            "components": ["generate_action"],
+            "trace_counts": {"generate_action": 1},
+        }
+    ]
+
+    progress.reflection[-1] = {"iteration": 2, "event": "no_proposal", "components": []}
+    progress.on_proposal_start({**event, "iteration": 2})
+    assert progress.reflection[-1]["event"] == "proposal_attempt"
+    assert progress.reflection[-1]["iteration"] == 2
+
+
 @pytest.mark.parametrize("variant", ["standard", "diagnostic", "guided"])
 def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, variant):
     from dspy.primitives.local_interpreter import LocalInterpreter

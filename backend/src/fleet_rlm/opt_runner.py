@@ -721,7 +721,11 @@ async def _admission_incumbent(
 
 
 async def _comparison_candidate(
-    runtime: OptimizationRuntimeLike, job_id: UUID | None, incumbent: RlmIncumbent | None
+    runtime: OptimizationRuntimeLike,
+    job_id: UUID | None,
+    incumbent: RlmIncumbent | None,
+    *,
+    daytona_exec_timeout_seconds: int,
 ) -> Path | None:
     if job_id is None:
         return None
@@ -747,6 +751,11 @@ async def _comparison_candidate(
     ):
         raise JobAdmissionError(
             "The search candidate used a different incumbent. Run a fresh search."
+        )
+    search_timeout = (job.config_json or {}).get("daytona_exec_timeout_seconds")
+    if search_timeout != daytona_exec_timeout_seconds:
+        raise JobAdmissionError(
+            "The search execution timeout is missing or has changed. Run a fresh search."
         )
     try:
         candidate = await materialize_artifact(
@@ -1329,6 +1338,8 @@ def _job_config_snapshot(
         "seed": spec.seed,
         "auto": spec.auto,
         "max_metric_calls": spec.max_metric_calls if is_rlm and spec.auto is None else None,
+        "num_threads": spec.num_threads if is_rlm else None,
+        "daytona_exec_timeout_seconds": effective.daytona_exec_timeout_seconds,
         "holdout_repeats": spec.holdout_repeats if is_rlm else None,
         "disable_cache": spec.disable_cache if is_rlm else None,
         "local_interpreter": spec.local_interpreter if is_rlm else None,
@@ -1378,7 +1389,12 @@ async def admit_optimization_job(
             raise JobAdmissionError(str(error)) from error
     config_snapshot = _job_config_snapshot(spec, effective, mode)
     incumbent = await _admission_incumbent(runtime, spec)
-    candidate = await _comparison_candidate(runtime, spec.comparison_job_id, incumbent)
+    candidate = await _comparison_candidate(
+        runtime,
+        spec.comparison_job_id,
+        incumbent,
+        daytona_exec_timeout_seconds=effective.daytona_exec_timeout_seconds,
+    )
     spec = replace(spec, comparison_candidate=candidate)
     if incumbent is not None:
         config_snapshot["rlm_incumbent"] = incumbent.identity.model_dump(mode="json")

@@ -2610,12 +2610,23 @@ class _GepaProgress:
 
     def on_proposal_start(self, event: ProposalStartEvent) -> None:
         # GEPA builds each selected task's dataset before selecting the next task.
-        self.reflection[-1].update(
-            event="proposal_attempt",
-            trace_counts={
+        iteration = event["iteration"]
+        attempt = {
+            "iteration": iteration,
+            "event": "proposal_attempt",
+            "components": sorted(event["components"]),
+            "trace_counts": {
                 name: len(event["reflective_dataset"].get(name, [])) for name in event["components"]
             },
-        )
+        }
+        if (
+            self.reflection
+            and self.reflection[-1].get("iteration") == iteration
+            and self.reflection[-1].get("event") == "no_proposal"
+        ):
+            self.reflection[-1].update(attempt)
+        else:
+            self.reflection.append(attempt)
 
     def on_proposal_end(self, event: ProposalEndEvent) -> None:
         self.reflection.append(
