@@ -1,0 +1,52 @@
+backend/skills/data-analysis/SKILL.md
+  h_f276322eb5eb9f 9-10
+docs/evaluation-baseline.md
+  s_4c5656a3b33387::t_032caa26cb9919 134-182
+  h_f276322eb5eb9f 183-235
+backend/src/fleet_rlm/storage.py
+  h_f276322eb5eb9f 257-270,272
+backend/skills/skill-creator/SKILL.md
+  s_4c5656a3b33387::t_d5f10c2dcaace4 6,10
+backend/src/fleet_rlm/db.py
+  h_f276322eb5eb9f 576-587,616-618,630
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 791-833,1389-1393,1411,1413,1546-1566
+backend/tests/test_phase1_locking.py
+  h_f276322eb5eb9f 225-242
+backend/skills/document-extraction/SKILL.md
+  h_f276322eb5eb9f 3,6,8,10-30
+  h_f276322eb5eb9f 9
+backend/src/fleet_rlm/api.py
+  h_f276322eb5eb9f 10,191-192,1298-1300,1435-1436,1567-1587,1880,1883-1887,1934-1937
+backend/src/fleet_rlm/agent.py
+  s_f5ad239a7db6c3::t_b3b205de29ac27 128-130
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "341a8f796b251e54f6aba3699b6e47fe43160486",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_4c5656a3b33387": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21806-0f55-7b91-ae30-a0affa995212",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f5ad239a7db6c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2560b-aab3-71b0-8ef3-c16115863c05",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
