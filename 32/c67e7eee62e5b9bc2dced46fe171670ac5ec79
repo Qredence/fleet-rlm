@@ -1,0 +1,41 @@
+backend/src/fleet_rlm/agent.py
+  s_f5ad239a7db6c3::t_ef27978e3cd9f4 13,60-75,83,85,91,99-104,238,399-400,402-412,416-421,515,530-532
+backend/src/fleet_rlm/interpreter.py
+  s_877ecaf1027747::t_bf3ff509fb0949 7-8,18,21,44-82,157,177,408,413-418,445-450,461-467,469,487-490,492,500-516,520,523,526-528,533,535-543,546-553,556-568,578-592,598-601,606-612,615-630,632,644-646,652-657,660
+backend/src/fleet_rlm/skills.py
+  s_a1227d1b11d6df::t_7690f7085e7b55 121,150,181-192,200,214-216,227,240-249
+backend/tests/test_phase2_engine.py
+  s_877ecaf1027747::t_73a75ca8ebdf20 41,43-44,46,341,367,596-597,679-1122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32c67e7eee62e5b9bc2dced46fe171670ac5ec79",
+  "prompts": {},
+  "sessions": {
+    "s_877ecaf1027747": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a261a4-3c52-71d1-8535-100258e388e5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f5ad239a7db6c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2560b-aab3-71b0-8ef3-c16115863c05",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
