@@ -1,0 +1,65 @@
+frontend/src/components/agent/SettingsDialog.tsx
+  s_0013f30890577c::t_c5509ad632f26e 4,22-28,59-69,71,73-75,111,121-123,125,128-131,133-136,139,142,147-150,153,161-163,168,172,174,176-180,190,193-195,206-207,217,222,228,244,380-382,455-460,494-495,531-535,537,551,568,598,602,608,631-632,649,653,659,668-681
+frontend/src/lib/api.ts
+  s_2a99574d36de0c::t_8577a591b193b9 57,59,61,63
+frontend/package.json
+  s_a1227d1b11d6df::t_38ae21cf95c38e 11,39-40
+frontend/pnpm-lock.yaml
+  s_a1227d1b11d6df::t_7d0e8dc5403a4e 81-83,724-726,730-732,911-924,957-960,1004-1007,1162-1164,1181-1183,1196-1199,1730-1733,1977-1979,2043-2050,2187-2227,2238-2242,2886-2890,2895-2896,3000-3010,3037-3038,3075-3076,3193-3194,3203-3206,3236-3237,3906-3907,4236-4237,4291-4294,4425-4445,4454-4455
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  s_a1227d1b11d6df::t_34015c0638ca7f 17-18,148,173,178-181,201-222,242-243,355
+frontend/src/lib/chat-fetch.test.ts
+  s_ca6312a8b99d78::t_513443b64b82ad 1-182
+frontend/src/lib/file-tree.test.ts
+  s_4302bf5cfb0645::t_55af7d8b1c19d8 1-104
+frontend/src/lib/file-tree.ts
+  s_4302bf5cfb0645::t_c3f014488a6958 1-38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "92ea3f652ef3130e75d3480721624d2cf613b055",
+  "prompts": {},
+  "sessions": {
+    "s_0013f30890577c": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "75a972be-7224-456d-8d8c-e7199d22a901",
+        "model": "custom:droidproxy:gemini-3.8-flash-high"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_2a99574d36de0c": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "4ed89685-2f10-4e45-bc75-c59443703557",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_4302bf5cfb0645": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a206d8-4a96-7ec2-8b96-bd7f602e3cdd",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
