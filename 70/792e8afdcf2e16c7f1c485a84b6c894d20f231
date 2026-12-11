@@ -1,0 +1,71 @@
+frontend/src/lib/workspace-browser.test.ts
+  h_f276322eb5eb9f 40-41,44-45
+  s_982ad37381a58b::t_11696ef5fd8c44 62
+  s_982ad37381a58b::t_b0677268d26b85 2,23-30,49-61
+frontend/src/index.css
+  s_982ad37381a58b::t_0ec3efbb80dae8 314-325,327
+  s_982ad37381a58b::t_b0677268d26b85 296-313,398-401
+frontend/check-design.mjs
+  h_f276322eb5eb9f 85,87,89-90,92-93,146-148,152-160,352-353
+  s_982ad37381a58b::t_b0677268d26b85 1-84,86,88,91,94-145,149-151,161-351,354-414
+frontend/README.md
+  s_982ad37381a58b::t_b0677268d26b85 15-23
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  s_982ad37381a58b::t_b0677268d26b85 5,24,37,45,63,83,105,177
+  h_f276322eb5eb9f 23,36,176
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_982ad37381a58b::t_b0677268d26b85 24,33-37,47-48,64,86-88,91-98,209,245-267,270,285-290,293-294,296-300,316,318-320,322,324,336-337,339-343,352,364-367,377,385,394,451,516-518,525-542
+  h_f276322eb5eb9f 2,90,338
+frontend/src/components/AppSidebar.tsx
+  s_982ad37381a58b::t_b0677268d26b85 55,59,63,143,147,206,225
+frontend/src/components/agent/SettingsDialogBody.tsx
+  h_f276322eb5eb9f 43,190-191,196,201,203-215,217,233,254,264,300,306,313,342
+  s_982ad37381a58b::t_b0677268d26b85 36,44-45,185,189,193,202,216,223-225,232,234-235,263,265-266,268,274-279,297-299,301-305,307-310,324,338,345,348,482,612-613,631,657,659,691,703,742,787,791,809,811
+frontend/check-design.test.mjs
+  h_f276322eb5eb9f 27-28,34,39-46
+  s_982ad37381a58b::t_b0677268d26b85 1-26,29-33,35-38,47-190
+frontend/check-lint.mjs
+  s_982ad37381a58b::t_b0677268d26b85 5-10,47-49
+  s_982ad37381a58b::t_f2609d854f2925 50
+frontend/src/components/ui/sidebar.tsx
+  s_982ad37381a58b::t_b0677268d26b85 466,471-475,482,560,566,573-576,578,588
+frontend/src/components/PageHeader.tsx
+  s_982ad37381a58b::t_b0677268d26b85 4,6-7,17
+frontend/src/components/agent/FileTree.tsx
+  s_982ad37381a58b::t_b0677268d26b85 10-16,18,21-22,66-69,72,81-82,129-130
+  h_f276322eb5eb9f 89-90,96,115,117,123
+frontend/src/lib/workspace-browser.ts
+  h_f276322eb5eb9f 16,63-64
+  s_982ad37381a58b::t_b0677268d26b85 20-30,34-44
+  s_982ad37381a58b::t_b73ba9d2ccb195 45
+frontend/src/components/agent/ChatPlaceholder.tsx
+  s_982ad37381a58b::t_b0677268d26b85 19
+frontend/src/App.tsx
+  s_982ad37381a58b::t_b0677268d26b85 21,25-27,53,156,158,163
+frontend/src/lib/settings-draft.ts
+  s_982ad37381a58b::t_b0677268d26b85 64-76
+frontend/src/lib/settings-draft.test.ts
+  s_982ad37381a58b::t_b0677268d26b85 7,71-88
+  s_982ad37381a58b::t_bc135b925a4f71 89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "70792e8afdcf2e16c7f1c485a84b6c894d20f231",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_982ad37381a58b": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "2985247e-27ef-41b1-a1e5-7eb07a679da4",
+        "model": "custom:GLM-5.3-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
