@@ -1464,6 +1464,8 @@ def build_subprocess_env(
         target == "rlm" and program_kind == "rlm" and not local_interpreter
     )
     if needs_daytona:
+        env["FLEET_ARTIFACT_SCAN_MAX_ENTRIES"] = str(effective.artifact_scan_max_entries)
+        env["FLEET_ARTIFACT_SCAN_MAX_BYTES"] = str(effective.artifact_scan_max_bytes)
         env["FLEET_DAYTONA_API_KEY"] = effective.daytona_api_key.get_secret_value()
         env["FLEET_DAYTONA_IMAGE"] = effective.daytona_image
         if effective.daytona_region:

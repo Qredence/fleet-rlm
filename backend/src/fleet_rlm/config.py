@@ -47,6 +47,8 @@ class Settings(BaseSettings):
         default=None, validation_alias="TAVILY_API_KEY", repr=False
     )
 
+    artifact_scan_max_entries: int = Field(default=10_000, ge=1)
+    artifact_scan_max_bytes: int = Field(default=2 * 1024**3, ge=1)
     artifact_max_files: int = Field(default=0, ge=0)
     artifact_max_file_bytes: int = Field(default=0, ge=0)
     artifact_max_total_bytes: int = Field(default=0, ge=0)

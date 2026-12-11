@@ -1359,34 +1359,57 @@ def make_interpreter_factory(
     )
 
 
+class ArtifactScanLimit(RuntimeError):
+    """Discovery exceeded its work budget before artifact transfer."""
+
+
 async def list_new_artifacts(
     sandbox: AsyncSandbox,
     known_paths: Mapping[str, tuple[str, int]],
+    *,
+    settings: Settings,
 ) -> list[dict]:
-    """Hash new or modified regular files within the artifact tree without downloading contents."""
+    """Discover changed regular files within a bounded walk and hash pass."""
+    max_entries = settings.artifact_scan_max_entries
+    max_bytes = settings.artifact_scan_max_bytes
     known = {str(PurePosixPath(WORKSPACE) / path): info for path, info in known_paths.items()}
     manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"
     try:
         async with asyncio.timeout(60):
             await sandbox.fs.write_bytes(manifest, json.dumps(known).encode(), atomic=True)
-            return await _workspace_query(sandbox, _SCAN_ARTIFACTS, 60, ARTIFACTS, manifest)
+            result = await _workspace_query(
+                sandbox, _SCAN_ARTIFACTS, 60, ARTIFACTS, manifest, str(max_entries), str(max_bytes)
+            )
     except (Exception, asyncio.CancelledError):
         with suppress(DaytonaError):
             await sandbox.fs.remove(manifest)
         raise
+    if isinstance(result, list):
+        return result
+    limits = {
+        "entries": f"{max_entries:,} entries",
+        "bytes": f"{max_bytes:,} bytes hashed",
+        "depth": "64 nested directories",
+    }
+    if isinstance(result, str) and result in limits:
+        raise ArtifactScanLimit(
+            f"Artifact scan exceeded its limit ({limits[result]}). "
+            "Reduce the number or size of files in artifacts/."
+        )
+    raise RuntimeError("Invalid Daytona artifact scan result")
 
 
 async def collect_workspace_artifacts(
     sandbox: AsyncSandbox,
     known_files: Mapping[str, tuple[str, int]],
     *,
-    timeout: int,
+    settings: Settings,
     max_bytes: int = 2 * 1024 * 1024,
 ) -> dict[str, bytes]:
     """Download newly created or modified artifacts/... files within max_bytes."""
     if max_bytes < 0:
         raise ValueError("max_bytes must be non-negative")
-    discovered = await list_new_artifacts(sandbox, known_files)
+    discovered = await list_new_artifacts(sandbox, known_files, settings=settings)
     collected: dict[str, bytes] = {}
     if not discovered:
         return collected
@@ -1407,7 +1430,9 @@ async def collect_workspace_artifacts(
             if isinstance(size_bytes, int) and size_bytes > max_bytes:
                 continue
             local.unlink(missing_ok=True)
-            await download_workspace_file(sandbox, relative_path, local, timeout=timeout)
+            await download_workspace_file(
+                sandbox, relative_path, local, timeout=settings.daytona_exec_timeout_seconds
+            )
             data = local.read_bytes()
             if len(data) <= max_bytes:
                 collected[relative_path] = data
@@ -1421,33 +1446,71 @@ import os
 import stat
 import sys
 
-root, manifest = sys.argv[1:]
-with open(manifest, encoding='utf-8') as file:
+root, manifest, entry_limit, byte_limit = sys.argv[1:]
+with open(manifest, encoding="utf-8") as file:
     known = json.load(file)
 os.unlink(manifest)
-
+entries_left, bytes_left = int(entry_limit), int(byte_limit)
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 files = []
-if os.path.isdir(root) and not os.path.islink(root):
-    for directory, _, names, dir_fd in os.fwalk(root, follow_symlinks=False):
-        for name in names:
-            path = os.path.join(directory, name)
-            if not stat.S_ISREG(
-                os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
-            ):
-                continue
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-            with os.fdopen(fd, "rb") as data:
-                info = os.fstat(data.fileno())
-                if stat.S_ISREG(info.st_mode):
-                    digest = hashlib.file_digest(data, "sha256").hexdigest()
-                    if known.get(path) == [digest, info.st_size]:
-                        continue
-                    files.append({
-                        "path": path,
-                        "sha256": digest,
-                        "size_bytes": info.st_size,
-                    })
-print(json.dumps(sorted(files, key=lambda item: item["path"])))
+
+class ScanLimit(Exception):
+    pass
+
+def hash_file(name, dir_fd):
+    global bytes_left
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as data:
+        info = os.fstat(data.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if info.st_size > bytes_left:
+            raise ScanLimit("bytes")
+        digest = hashlib.sha256()
+        size = 0
+        # Probe one byte past the remaining allowance to distinguish EOF from a growing file.
+        while chunk := data.read(min(1024 * 1024, bytes_left + 1)):
+            if len(chunk) > bytes_left:
+                raise ScanLimit("bytes")
+            bytes_left -= len(chunk)
+            size += len(chunk)
+            digest.update(chunk)
+        return digest.hexdigest(), size
+
+def walk(path, dir_fd, depth):
+    global entries_left
+    with os.scandir(dir_fd) as entries:
+        for entry in entries:
+            if entries_left == 0:
+                raise ScanLimit("entries")
+            entries_left -= 1
+            mode = entry.stat(follow_symlinks=False).st_mode
+            child = os.path.join(path, entry.name)
+            if stat.S_ISDIR(mode):
+                if depth == 64:
+                    raise ScanLimit("depth")
+                child_fd = os.open(entry.name, dir_flags, dir_fd=dir_fd)
+                try:
+                    walk(child, child_fd, depth + 1)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(mode):
+                info = hash_file(entry.name, dir_fd)
+                if info is not None and known.get(child) != list(info):
+                    digest, size = info
+                    files.append({"path": child, "sha256": digest, "size_bytes": size})
+
+try:
+    if os.path.isdir(root) and not os.path.islink(root):
+        root_fd = os.open(root, dir_flags)
+        try:
+            walk(root, root_fd, 0)
+        finally:
+            os.close(root_fd)
+except ScanLimit as error:
+    print(json.dumps(str(error)))
+else:
+    print(json.dumps(sorted(files, key=lambda item: item["path"])))
 """
 
 

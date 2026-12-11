@@ -32,6 +32,7 @@ from ..config import Settings
 from ..dispatch import DISPATCH_SKILL, DispatchRequest, action_options, parse_dispatch_request
 from ..interpreter import (
     WORKSPACE,
+    ArtifactScanLimit,
     ArtifactSizeMismatch,
     AsyncSandbox,
     DaytonaError,
@@ -814,7 +815,7 @@ def _turn_failure_message(
         return "Turn timed out"
     if isinstance(error, SandboxStartupError):
         return _WORKSPACE_STARTUP_HELP
-    if isinstance(error, (ArtifactPublicationLimit, ArtifactSizeMismatch)):
+    if isinstance(error, (ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch)):
         return str(error)
     return "Turn failed"
 
@@ -1048,7 +1049,7 @@ async def _publication_candidates(
     sandbox: AsyncSandbox, known_files: dict[str, tuple[str, int]], settings: Settings
 ) -> list[tuple[str, str, int]]:
     pending = []
-    for artifact in await list_new_artifacts(sandbox, known_files):
+    for artifact in await list_new_artifacts(sandbox, known_files, settings=settings):
         path = artifact["path"].removeprefix(f"{WORKSPACE}/")
         if not (_valid_file_path(path) and path.startswith("artifacts/")):
             continue

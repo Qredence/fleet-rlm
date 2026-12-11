@@ -1534,6 +1534,17 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     monkeypatch.setenv("DAYTONA_V2_API_URL", "https://legacy-v2.daytona.invalid")
     monkeypatch.setenv("DAYTONA_API_KEY", "dtn_ambient_secret_key")
 
+    runtime = api.app.state.runtime
+    monkeypatch.setattr(
+        api.app.state,
+        "runtime",
+        replace(
+            runtime,
+            settings=runtime.settings.model_copy(
+                update={"artifact_scan_max_entries": 123, "artifact_scan_max_bytes": 456}
+            ),
+        ),
+    )
     # Configure workspace tuning overrides to verify propagation into subprocess env
     await client.patch(
         "/api/settings",
@@ -1746,6 +1757,8 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert env["FLEET_RLM_MAX_ITERS"] == "11"
     assert env["FLEET_HISTORY_MAX_TURNS"] == "4"
     assert env["FLEET_DAYTONA_EXEC_TIMEOUT_SECONDS"] == "77"
+    assert env["FLEET_ARTIFACT_SCAN_MAX_ENTRIES"] == "123"
+    assert env["FLEET_ARTIFACT_SCAN_MAX_BYTES"] == "456"
 
     # Verify recursive scrubbing of progress_json, report_json, and log_tail
     detail = (await client.get(f"/api/optimizations/jobs/{job_id}", headers=_AUTH)).json()
