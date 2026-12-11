@@ -1,0 +1,43 @@
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 67,410,481,553-554,560-563,565,570-572,574-588,590-601,603-630,632-638,641-649,667-677,716-720,722-723
+  s_877ecaf1027747::t_df7ef2b582f2fa 564,566-569,573,589,602,631,639-640
+docs/daytona-v2-migration.md
+  h_f276322eb5eb9f 5-9,13-26,64
+  s_877ecaf1027747::t_34ae7076edf135 10-12
+backend/src/fleet_rlm/interpreter.py
+  h_f276322eb5eb9f 184-186,195-196,200,390,487,1507,1549-1555,1610,1616,1621-1622,1639-1642,1676,1705-1709,1713,1718-1720
+  s_97e9ca4aa7d0de::t_bebffcbd921078 181-183,187-194,259
+backend/tests/test_volume_storage.py
+  h_f276322eb5eb9f 145,156,161,258-270,374-396
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 3050-3055,3061,3072-3074
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e506af55c198e5b78258bb7a083350fdf0edcdde",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_877ecaf1027747": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a261a4-3c52-71d1-8535-100258e388e5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_97e9ca4aa7d0de": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "73b23be9-7fea-47b1-9525-973cf760e3a1",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
