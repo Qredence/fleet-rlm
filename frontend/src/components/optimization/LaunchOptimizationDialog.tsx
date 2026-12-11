@@ -466,8 +466,9 @@ export function LaunchOptimizationFormBody({
     if (target === 'rlm') {
       const budget = Number.parseInt(maxMetricCalls, 10)
       const repeats = Number.parseInt(holdoutRepeats, 10)
-      if (usesGepa && (Number.isNaN(budget) || budget < 1)) {
-        setError('GEPA max metric calls must be a positive integer.')
+      const minimumBudget = isChallenge && experiment === 'search' ? 6 : 1
+      if (usesGepa && (Number.isNaN(budget) || budget < minimumBudget)) {
+        setError(`GEPA max metric calls must be at least ${minimumBudget}.`)
         setInvalidField('max_metric_calls')
         return
       }
@@ -867,7 +868,7 @@ export function LaunchOptimizationFormBody({
                   <Input
                     id={`${formId}-max-calls`}
                     type="number"
-                    min={1}
+                    min={isChallenge && experiment === 'search' ? 6 : 1}
                     max={2000}
                     value={maxMetricCalls}
                     onChange={(event) => {

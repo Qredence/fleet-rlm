@@ -992,6 +992,27 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     }
   })
 
+  it('requires six metric calls for a Fleet Challenge search', () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <Dialog open>
+          <LaunchOptimizationFormBody
+            api={createApi('token')}
+            capabilities={MOCK_OVERVIEW.capabilities}
+            datasets={[{ ...MOCK_DATASETS[1], id: FLEET_CHALLENGE_DATASET }]}
+            providers={MOCK_PROVIDERS}
+            defaults={{ target: 'rlm', datasetId: FLEET_CHALLENGE_DATASET, experiment: 'search' }}
+            onClose={() => {}}
+            onStarted={() => {}}
+            onManageProviders={() => {}}
+          />
+        </Dialog>
+      </TooltipProvider>,
+    )
+
+    expect(html).toContain('min="6"')
+  })
+
   it('renders RunInspectorPanel executive summary, gate checklist, Flex disabled reason, and RunFullDiffContent tabs for ReAnchor & GEPA', () => {
     const inspectorHtml = renderToStaticMarkup(
       <TooltipProvider>

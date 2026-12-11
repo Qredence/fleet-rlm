@@ -77,7 +77,19 @@ function extractRoleBinding(
   return null
 }
 
-function rerunDefaultsForJob(job: OptimizationJobSummary): LaunchDefaults {
+function numThreadsForJob(
+  job: OptimizationJobSummary & Partial<Pick<OptimizationJobDetail, 'report_json'>>,
+  config: Record<string, unknown>,
+) {
+  const execution = asRecord(asRecord(job.report_json?.provenance)?.execution)
+  return [config.num_threads, execution?.num_threads]
+    .map(asNumber)
+    .filter((value): value is number => value !== null)[0]
+}
+
+function rerunDefaultsForJob(
+  job: OptimizationJobSummary & Partial<Pick<OptimizationJobDetail, 'report_json'>>,
+): LaunchDefaults {
   const cfg = job.config_json ?? {}
   const experiment = cfg.rlm_experiment
   const datasetId = job.dataset_source === 'builtin'
@@ -94,6 +106,7 @@ function rerunDefaultsForJob(job: OptimizationJobSummary): LaunchDefaults {
     comparisonJobId: typeof cfg.comparison_job_id === 'string' ? cfg.comparison_job_id : undefined,
     seed: typeof cfg.seed === 'number' ? cfg.seed : 0,
     maxMetricCalls: typeof cfg.max_metric_calls === 'number' ? cfg.max_metric_calls : 80,
+    numThreads: numThreadsForJob(job, cfg),
     holdoutRepeats: typeof cfg.holdout_repeats === 'number' ? cfg.holdout_repeats : 3,
     disableCache: typeof cfg.disable_cache === 'boolean' ? cfg.disable_cache : undefined,
     localInterpreter: typeof cfg.local_interpreter === 'boolean' ? cfg.local_interpreter : undefined,
@@ -423,11 +436,10 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
                   onPromote={handlePromote}
                   onRerun={(job) => openLaunch(rerunDefaultsForJob(job))}
                   onCompare={(job) => {
-                    const execution = asRecord(asRecord(job.report_json?.provenance)?.execution)
+                    const defaults = rerunDefaultsForJob(job)
                     openLaunch({
-                      ...rerunDefaultsForJob(job),
+                      ...defaults,
                       comparisonJobId: job.id,
-                      numThreads: asNumber(execution?.num_threads) ?? undefined,
                     })
                   }}
                   onOpenFullDiff={(job) => setDiffJob(job)}
