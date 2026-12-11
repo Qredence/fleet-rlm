@@ -1,9 +1,7 @@
 .circleci/continue-config.yml
-  h_f276322eb5eb9f 99-106
-frontend/check-lint.mjs
-  h_f276322eb5eb9f 1-43
+  s_aee2e3797145c6::t_195d4f52e61131 99-106
 frontend/package.json
-  h_f276322eb5eb9f 9
+  s_a1227d1b11d6df::t_ddd38dcc590d58 9
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -13,6 +11,24 @@ frontend/package.json
   "humans": {
     "h_f276322eb5eb9f": {
       "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_aee2e3797145c6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a235ac-5b17-7153-955a-9cead0a81ef5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
     }
   }
 }
