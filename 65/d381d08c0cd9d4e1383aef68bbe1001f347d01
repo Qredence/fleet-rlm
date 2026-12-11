@@ -1,27 +1,27 @@
-Makefile
-  s_b7d8cf56425355::t_3ac648a0fa7d23 1,11,30-38
-README.md
-  s_b7d8cf56425355::t_51a84281f57c20 27,42,50-72
-backend/.env.example
-  s_b7d8cf56425355::t_857c4f03f67a5b 14
 backend/snapshot/Dockerfile
-  s_b7d8cf56425355::t_7f145ccdeef4d2 1,3-6,8
+  s_0013f30890577c::t_44b9139ac75002 1,3-6,8
+Makefile
+  s_aee2e3797145c6::t_7f20bc78aef9f3 1,11,30-38
+README.md
+  s_98ff46c15cbe70::t_8861841f101502 27,42,50-72
+backend/.env.example
+  s_a1227d1b11d6df::t_cd06946678d2ba 14
 backend/snapshot/requirements.in
-  s_b7d8cf56425355::t_1e5c307ec8cf1e 1-9
+  s_a1227d1b11d6df::t_e4902498c2b307 1-9
 backend/snapshot/requirements.lock
-  s_b7d8cf56425355::t_1f8a9bd4f13842 1-1502
+  s_a1227d1b11d6df::t_93cc46a1d39c3b 1-1502
 backend/src/fleet_rlm/api.py
-  s_b7d8cf56425355::t_06c787dbf771d9 36-38,70,118-119,1361-1386,1457-1466,1468-1473,1524,1536-1539,1561-1562,1606-1616,1619-1625,1627-1649
+  s_f5ad239a7db6c3::t_0518ea4e4e20da 36-38,70,118-119,1361-1386,1457-1466,1468-1473,1524,1536-1539,1561-1562,1606-1616,1619-1625,1627-1649
 backend/src/fleet_rlm/interpreter.py
-  s_b7d8cf56425355::t_73cc02434e25a9 17,20-21,41,55-75,626,635,642,711-715,718-719,721-734,744-745,777-790,794,1012-1013,1018,1031,1041-1042,1044
+  s_877ecaf1027747::t_b39c4e9a132957 17,20-21,41,55-75,626,635,642,711-715,718-719,721-734,744-745,777-790,794,1012-1013,1018,1031,1041-1042,1044
 backend/tests/test_phase2_engine.py
-  s_b7d8cf56425355::t_f18bf44b3e8599 397,409,411,531-537,702-753,758-759,844-845,1324-1364
+  s_877ecaf1027747::t_f7853df88e5daa 397,409,411,531-537,702-753,758-759,844-845,1324-1364
 backend/tests/test_phase3_api.py
-  s_b7d8cf56425355::t_65554909ae0cc4 21,1221-1232,1247-1264
-docs/daytona-v2-migration-plan.md
-  s_b7d8cf56425355::t_2af63334ae4099 14
+  s_877ecaf1027747::t_0590e5bc13ce7d 21,1221-1232,1247-1264
 scripts/daytona_migration_cases.py
-  s_b7d8cf56425355::t_a2a49351d8b324 15,244-245,252
+  s_f5ad239a7db6c3::t_32bdb3b8623b18 15,244-245,252
+scripts/fleet_workflow_baseline.py
+  s_f5ad239a7db6c3::t_a0fb97d53ae3d5 18-24,65,492,594,605,607-609,612-613
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -29,10 +29,50 @@ scripts/daytona_migration_cases.py
   "base_commit_sha": "65d381d08c0cd9d4e1383aef68bbe1001f347d01",
   "prompts": {},
   "sessions": {
-    "s_b7d8cf56425355": {
+    "s_0013f30890577c": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "75a972be-7224-456d-8d8c-e7199d22a901",
+        "model": "custom:droidproxy:gemini-3.8-flash-high"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_877ecaf1027747": {
       "agent_id": {
         "tool": "codex",
-        "id": "01a21118-c931-70c0-b67a-bd17e5861275",
+        "id": "01a261a4-3c52-71d1-8535-100258e388e5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_98ff46c15cbe70": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23199-66b0-7c82-a9a4-14970b08b6de",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_aee2e3797145c6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a235ac-5b17-7153-955a-9cead0a81ef5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f5ad239a7db6c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2560b-aab3-71b0-8ef3-c16115863c05",
         "model": "unknown"
       },
       "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
