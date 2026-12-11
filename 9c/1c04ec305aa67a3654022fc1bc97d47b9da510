@@ -1,0 +1,61 @@
+.circleci/config.yml
+  s_4c5656a3b33387::t_fd64e31f43a562 1-86
+.github/dependabot.yml
+  s_4302bf5cfb0645::t_07300e646eba27 3-4,7-8
+.pre-commit-config.yaml
+  s_aee2e3797145c6::t_e23c9d837cf543 37-38
+AGENTS.md
+  s_5df4440a3a19f9::t_4ebcb87380ed44 9,22,27,38,51-52
+Makefile
+  s_aee2e3797145c6::t_45adff641233b9 6-7,15,18
+README.md
+  s_98ff46c15cbe70::t_7af5437aa25e7a 13,19-20,30-31,70-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c1c04ec305aa67a3654022fc1bc97d47b9da510",
+  "prompts": {},
+  "sessions": {
+    "s_4302bf5cfb0645": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a206d8-4a96-7ec2-8b96-bd7f602e3cdd",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_4c5656a3b33387": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21806-0f55-7b91-ae30-a0affa995212",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_5df4440a3a19f9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f46-cb23-73c1-bea5-f10506cfafda",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_98ff46c15cbe70": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23199-66b0-7c82-a9a4-14970b08b6de",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_aee2e3797145c6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a235ac-5b17-7153-955a-9cead0a81ef5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
