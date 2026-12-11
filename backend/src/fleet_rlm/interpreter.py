@@ -58,7 +58,7 @@ from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreter
 from dspy.primitives.sandbox_guest import INTERPRETER_TOOL
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
-from .config import Settings
+from .config import DEFAULT_ARTIFACT_SCAN_BYTES, DEFAULT_ARTIFACT_SCAN_ENTRIES, Settings
 from .dispatch import DISPATCH_INSTRUCTIONS, DispatchRequest
 from .tracing import active_span, record
 from .tracing import payload as trace_payload
@@ -1359,21 +1359,43 @@ def make_interpreter_factory(
     )
 
 
+class ArtifactScanLimit(RuntimeError):
+    """Discovery exceeded its work budget before artifact transfer."""
+
+
 async def list_new_artifacts(
     sandbox: AsyncSandbox,
     known_paths: Mapping[str, tuple[str, int]],
+    *,
+    max_entries: int = DEFAULT_ARTIFACT_SCAN_ENTRIES,
+    max_bytes: int = DEFAULT_ARTIFACT_SCAN_BYTES,
 ) -> list[dict]:
-    """Hash new or modified regular files within the artifact tree without downloading contents."""
+    """Discover changed regular files within a bounded walk and hash pass."""
     known = {str(PurePosixPath(WORKSPACE) / path): info for path, info in known_paths.items()}
     manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"
     try:
         async with asyncio.timeout(60):
             await sandbox.fs.write_bytes(manifest, json.dumps(known).encode(), atomic=True)
-            return await _workspace_query(sandbox, _SCAN_ARTIFACTS, 60, ARTIFACTS, manifest)
+            result = await _workspace_query(
+                sandbox, _SCAN_ARTIFACTS, 60, ARTIFACTS, manifest, str(max_entries), str(max_bytes)
+            )
     except (Exception, asyncio.CancelledError):
         with suppress(DaytonaError):
             await sandbox.fs.remove(manifest)
         raise
+    if isinstance(result, list):
+        return result
+    limits = {
+        "entries": f"{max_entries:,} entries",
+        "bytes": f"{max_bytes:,} bytes hashed",
+        "depth": "64 nested directories",
+    }
+    if isinstance(result, str) and result in limits:
+        raise ArtifactScanLimit(
+            f"Artifact scan exceeded its limit ({limits[result]}). "
+            "Reduce the number or size of files in artifacts/."
+        )
+    raise RuntimeError("Invalid Daytona artifact scan result")
 
 
 async def collect_workspace_artifacts(
@@ -1421,33 +1443,71 @@ import os
 import stat
 import sys
 
-root, manifest = sys.argv[1:]
-with open(manifest, encoding='utf-8') as file:
+root, manifest, entry_limit, byte_limit = sys.argv[1:]
+with open(manifest, encoding="utf-8") as file:
     known = json.load(file)
 os.unlink(manifest)
-
+entries_left, bytes_left = int(entry_limit), int(byte_limit)
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 files = []
-if os.path.isdir(root) and not os.path.islink(root):
-    for directory, _, names, dir_fd in os.fwalk(root, follow_symlinks=False):
-        for name in names:
-            path = os.path.join(directory, name)
-            if not stat.S_ISREG(
-                os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
-            ):
-                continue
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-            with os.fdopen(fd, "rb") as data:
-                info = os.fstat(data.fileno())
-                if stat.S_ISREG(info.st_mode):
-                    digest = hashlib.file_digest(data, "sha256").hexdigest()
-                    if known.get(path) == [digest, info.st_size]:
-                        continue
-                    files.append({
-                        "path": path,
-                        "sha256": digest,
-                        "size_bytes": info.st_size,
-                    })
-print(json.dumps(sorted(files, key=lambda item: item["path"])))
+
+class ScanLimit(Exception):
+    pass
+
+def hash_file(name, dir_fd):
+    global bytes_left
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as data:
+        info = os.fstat(data.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if info.st_size > bytes_left:
+            raise ScanLimit("bytes")
+        digest = hashlib.sha256()
+        size = 0
+        # Probe one byte past the remaining allowance to distinguish EOF from a growing file.
+        while chunk := data.read(min(1024 * 1024, bytes_left + 1)):
+            if len(chunk) > bytes_left:
+                raise ScanLimit("bytes")
+            bytes_left -= len(chunk)
+            size += len(chunk)
+            digest.update(chunk)
+        return digest.hexdigest(), size
+
+def walk(path, dir_fd, depth):
+    global entries_left
+    with os.scandir(dir_fd) as entries:
+        for entry in entries:
+            if entries_left == 0:
+                raise ScanLimit("entries")
+            entries_left -= 1
+            mode = entry.stat(follow_symlinks=False).st_mode
+            child = os.path.join(path, entry.name)
+            if stat.S_ISDIR(mode):
+                if depth == 64:
+                    raise ScanLimit("depth")
+                child_fd = os.open(entry.name, dir_flags, dir_fd=dir_fd)
+                try:
+                    walk(child, child_fd, depth + 1)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(mode):
+                info = hash_file(entry.name, dir_fd)
+                if info is not None and known.get(child) != list(info):
+                    digest, size = info
+                    files.append({"path": child, "sha256": digest, "size_bytes": size})
+
+try:
+    if os.path.isdir(root) and not os.path.islink(root):
+        root_fd = os.open(root, dir_flags)
+        try:
+            walk(root, root_fd, 0)
+        finally:
+            os.close(root_fd)
+except ScanLimit as error:
+    print(json.dumps(str(error)))
+else:
+    print(json.dumps(sorted(files, key=lambda item: item["path"])))
 """
 
 

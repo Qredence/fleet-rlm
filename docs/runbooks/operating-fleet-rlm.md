@@ -51,7 +51,15 @@ Record the source revision, image ID, region, and architecture. Set the ready `i
 
 ## Limit artifact publication
 
-By default, Fleet does not impose additional artifact count or size limits.
+Artifact discovery visits at most 10,000 entries and hashes at most 2 GiB
+before transfer, within the existing scan deadline. Directories, skipped
+entries, and unchanged files still cost scan work. Override the positive
+integer budgets with `FLEET_ARTIFACT_SCAN_MAX_ENTRIES` and
+`FLEET_ARTIFACT_SCAN_MAX_BYTES`. Scans also stop at 64 nested directories.
+A failed scan does not publish a partial batch.
+
+Separate publication limits default to off: scan budgets constrain discovery,
+not how many of the discovered files a deployment wants to publish.
 To bound what a turn publishes, set any of `FLEET_ARTIFACT_MAX_FILES`,
 `FLEET_ARTIFACT_MAX_FILE_BYTES`, or `FLEET_ARTIFACT_MAX_TOTAL_BYTES` on each backend
 worker. Use nonnegative integers; zero disables that individual limit.

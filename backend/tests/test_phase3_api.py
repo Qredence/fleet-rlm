@@ -2201,6 +2201,39 @@ async def test_publication_limits_reject_entire_batch_before_transfer(
 
 
 @pytest.mark.asyncio
+async def test_artifact_scan_limit_prevents_publication_but_keeps_committed_bytes(
+    offline, monkeypatch
+):
+    runtime = api.app.state.runtime
+    api.app.state.runtime = replace(
+        runtime, settings=runtime.settings.model_copy(update={"artifact_scan_max_entries": 2})
+    )
+    path = "artifacts/committed.txt"
+    original = b"previously published"
+    offline.storage.seed(offline.store, path, original)
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(
+            return_value=dspy.Prediction(answer="Generated", history=dspy.History(messages=[]))
+        ),
+    )
+    scan = AsyncMock(side_effect=interpreter.ArtifactScanLimit("Artifact scan exceeded its limit"))
+    monkeypatch.setattr(chat_routes, "list_new_artifacts", scan)
+
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+
+    assert response.status_code == 200 and "Artifact scan exceeded its limit" in response.text
+    assert response.text.endswith("data: [DONE]\n\n")
+    assert scan.await_args.kwargs["max_entries"] == 2
+    assert offline.finish.await_args.kwargs["status"] == "failed"
+    offline.pull.assert_not_awaited()
+    offline.storage.put.assert_not_awaited()
+    download = await offline.client.get(f"{offline.base}/files/{path}")
+    assert download.status_code == 200 and download.content == original
+
+
+@pytest.mark.asyncio
 async def test_artifact_size_change_does_not_reach_object_storage(offline, monkeypatch):
     monkeypatch.setattr(
         agent,
@@ -3667,7 +3700,7 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
         observed["pinned_skills"] = list(pinned_skills or [])
         return real_select_skills(settings, registry, task, pinned_skills, **kwargs)
 
-    async def spy_list_artifacts(_sandbox, known):
+    async def spy_list_artifacts(_sandbox, known, **_):
         observed["known_files"] = dict(known)
         return [
             {

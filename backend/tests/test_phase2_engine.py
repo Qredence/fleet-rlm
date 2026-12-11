@@ -59,6 +59,7 @@ from fleet_rlm.agent import (
 from fleet_rlm.config import Settings
 from fleet_rlm.dispatch import DISPATCH_ACTION, action_options, parse_dispatch_request
 from fleet_rlm.interpreter import (
+    ArtifactScanLimit,
     ArtifactSizeMismatch,
     ClientTimeoutError,
     DaytonaConnectionError,
@@ -1665,6 +1666,47 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
         assert "sk-live-99999" not in messages[2]
     finally:
         await asyncio.to_thread(interpreter.shutdown)
+
+
+@pytest.mark.asyncio
+async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries(
+    tmp_path, monkeypatch
+):
+    sandbox = _LocalSandbox(tmp_path)
+    root = tmp_path / "artifacts"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "unchanged.txt").write_bytes(b"old")
+    (nested / "changed.txt").write_bytes(b"new")
+    (root / "link").symlink_to(nested, target_is_directory=True)
+    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(root))
+    known = {"artifacts/nested/unchanged.txt": (hashlib.sha256(b"old").hexdigest(), 3)}
+
+    assert await list_new_artifacts(sandbox, known, max_entries=4, max_bytes=6) == [
+        {
+            "path": str(nested / "changed.txt"),
+            "sha256": hashlib.sha256(b"new").hexdigest(),
+            "size_bytes": 3,
+        }
+    ]
+    with pytest.raises(ArtifactScanLimit, match="3 entries"):
+        await list_new_artifacts(sandbox, known, max_entries=3, max_bytes=6)
+    with pytest.raises(ArtifactScanLimit, match="5 bytes hashed"):
+        await list_new_artifacts(sandbox, known, max_entries=4, max_bytes=5)
+
+
+@pytest.mark.asyncio
+async def test_artifact_scan_bounds_directory_depth(tmp_path, monkeypatch):
+    sandbox = _LocalSandbox(tmp_path)
+    root = tmp_path / "artifacts"
+    path = root.joinpath(*(["d"] * 64))
+    path.mkdir(parents=True)
+    monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(root))
+    assert await list_new_artifacts(sandbox, {}, max_entries=65) == []
+    (path / "d").mkdir()
+    with pytest.raises(ArtifactScanLimit, match="64 nested directories"):
+        await list_new_artifacts(sandbox, {}, max_entries=65)
 
 
 @pytest.mark.asyncio

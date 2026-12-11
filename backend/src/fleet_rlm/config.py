@@ -5,6 +5,9 @@ from pathlib import Path
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_ARTIFACT_SCAN_ENTRIES = 10_000
+DEFAULT_ARTIFACT_SCAN_BYTES = 2 * 1024**3
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -47,6 +50,8 @@ class Settings(BaseSettings):
         default=None, validation_alias="TAVILY_API_KEY", repr=False
     )
 
+    artifact_scan_max_entries: int = Field(default=DEFAULT_ARTIFACT_SCAN_ENTRIES, ge=1)
+    artifact_scan_max_bytes: int = Field(default=DEFAULT_ARTIFACT_SCAN_BYTES, ge=1)
     artifact_max_files: int = Field(default=0, ge=0)
     artifact_max_file_bytes: int = Field(default=0, ge=0)
     artifact_max_total_bytes: int = Field(default=0, ge=0)
