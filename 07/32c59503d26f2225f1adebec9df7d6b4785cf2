@@ -1,0 +1,183 @@
+backend/src/fleet_rlm/http/dependencies.py
+  s_ba1b62bdaba8e6::t_db8bc928b55da4 9,81-87,89,100-101
+  s_2d4727388e1d22::t_5fe7b25b2c1218 88,90-99
+backend/tests/test_phase3_api.py
+  s_2d4727388e1d22::t_d0d4f03da747bb 2455-2459,2462-2464,2473-2488
+  s_ba1b62bdaba8e6::t_80416c7a01c64b 28,2008,2010-2011,2021-2024,2058-2060,2084-2086,2303,2454,2460-2461,2465-2472,2890-2892,2905
+  s_2d4727388e1d22::t_f42b2773933bc5 2489-2512
+backend/src/fleet_rlm/db.py
+  s_dd181b0a6308d8::t_37fcf8171dfb94 610,612,638-656
+  s_dd181b0a6308d8::t_9a7e0289746434 790-809
+backend/src/fleet_rlm/http/chat.py
+  s_dd181b0a6308d8::t_70f22952534a02 23,36,41,44,176-178,274,278-295,297-298,300,302-305,655,659-662,668-669
+  h_f276322eb5eb9f 6,30,898-976,1215,1286-1303,1305,1311,1321,1331
+backend/src/fleet_rlm/http/optimizations.py
+  s_dd181b0a6308d8::t_103f0f647edf61 23-29,332
+  h_f276322eb5eb9f 867,868,870,883-885,886,896
+backend/src/fleet_rlm/http/settings.py
+  s_dd181b0a6308d8::t_3015662df26678 19,166,170
+backend/src/fleet_rlm/interpreter.py
+  s_dd181b0a6308d8::t_fb5da448f85834 235-238
+  s_dd181b0a6308d8::t_153586346eef08 20-27,591-592,815-816,827-828,914-919,921,1216-1217,1223,1224,1226-1227,1242-1243,1253-1254,1256-1263
+  h_f276322eb5eb9f 65,1225
+backend/src/fleet_rlm/opt_runner.py
+  s_dd181b0a6308d8::t_c9406977e790c1 1217-1219,1222-1224,1368,1380,1382-1393,1397,1401-1403,1413,1475-1476,1514,1523,1541,1556,1558,1563-1564,1600-1601,1607-1613,1615,1617-1618,1620,1625-1630,1642-1654
+  h_f276322eb5eb9f 1154,1319-1321,1322-1332,1333-1338,1365,1497,1500,1507,1522,1525,1535,1538-1540,1557,1562,1579-1581,1656
+backend/tests/test_optimization_ui_api.py
+  s_dd181b0a6308d8::t_6b64dfcd1a593c 944-963,1516-1526,1546-1551,1555,1578-1582,1589-1607,1659,1695-1711,1714-1767,1768-1769,1771-1797
+  s_2d4727388e1d22::t_85cc295428c8a2 964-983
+  h_f276322eb5eb9f 1087-1092
+backend/tests/test_phase1_locking.py
+  s_dd181b0a6308d8::t_42121c659c2756 16,291-334
+backend/tests/test_phase2_engine.py
+  s_dd181b0a6308d8::t_59f7ac4ddcfedd 491-496,1558-1560
+  h_f276322eb5eb9f 58,3245
+frontend/src/hooks/use-optimizations.test.ts
+  s_dd181b0a6308d8::t_b17234083ad250 435-474,483-509
+frontend/src/hooks/use-optimizations.ts
+  s_dd181b0a6308d8::t_e28ab50d3ff1e5 226,240,346-370,375,391,398,401-407,411,413,416,426-427,441,448,567,585,602-603
+backend/skills/scientific-computing/SKILL.md
+  s_dd181b0a6308d8::t_6920bb71fb8f27 6-10
+backend/src/fleet_rlm/dispatch.py
+  s_dd181b0a6308d8::t_df5376a7384b8e 1-7,9-115
+  h_f276322eb5eb9f 8,116-124
+backend/src/fleet_rlm/dispatch_solver.py
+  s_dd181b0a6308d8::t_48aecb3dc6987a 1-149
+backend/src/fleet_rlm/http/workspace.py
+  s_dd181b0a6308d8::t_5404a75f49e877 24,327-329,338
+backend/src/fleet_rlm/model_budget.py
+  s_dd181b0a6308d8::t_1d3213508c51a8 1-116
+backend/src/fleet_rlm/model_usage.py
+  s_dd181b0a6308d8::t_7e2d462d00a34c 1-70
+backend/src/fleet_rlm/skills.py
+  s_dd181b0a6308d8::t_45c00537bb64d1 122-126,143-144
+backend/src/fleet_rlm/ui_stream.py
+  s_dd181b0a6308d8::t_a9b8e02625c3c1 3,10,38-40,149,206-215,260-263,266-305
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_dd181b0a6308d8::t_471d37bdeb07fe 187,368
+frontend/src/components/agent/TurnActivity.tsx
+  s_dd181b0a6308d8::t_d03c1b15272784 1,7-9,11,38-90
+frontend/src/lib/api.ts
+  s_dd181b0a6308d8::t_a26beab19ce3de 1,487-488
+  s_ca6312a8b99d78::t_d42a2ca652ac0d 158-167,181
+  h_f276322eb5eb9f 168-179
+frontend/src/lib/messages.ts
+  s_dd181b0a6308d8::t_d5124336160761 37-82,89
+frontend/src/lib/run-activity.ts
+  s_dd181b0a6308d8::t_fe526c01af91b0 1-24,25-30,42-47,49-51,53-54
+  h_f276322eb5eb9f 31-41,48,52
+backend/pyproject.toml
+  h_f276322eb5eb9f 33-34,95-98
+scripts/check_hygiene.py
+  h_f276322eb5eb9f 131-133
+scripts/dspy_baseline.py
+  h_f276322eb5eb9f 374-375
+scripts/fleet_workflow_baseline.py
+  h_f276322eb5eb9f 326-327,364-367,457-458,486-487,489-492,543-552,808-811
+scripts/gepa_pilot.py
+  h_f276322eb5eb9f 64-65,118-119,131-132,301-302
+backend/src/fleet_rlm/http/providers.py
+  h_f276322eb5eb9f 140-149,151,238-241
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_ca6312a8b99d78::t_3961508c13a8f7 512
+  s_ca6312a8b99d78::t_5d61a11d1f742a 659
+  h_f276322eb5eb9f 188-192,225,230-231,234-236,256,258-260,277,301,443
+frontend/src/pages/OptimizationPage.test.tsx
+  s_ca6312a8b99d78::t_e0160a813906d1 687,711,728
+  s_2a99574d36de0c::t_a75b44f5a5da5e 868-882
+  s_ca6312a8b99d78::t_884f401a9c1654 837-841
+backend/src/fleet_rlm/optimize.py
+  s_ca6312a8b99d78::t_ae3db341735860 2355-2417,2555
+  h_f276322eb5eb9f 50,96,2418-2527,2558
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 570-571,597
+backend/src/fleet_rlm/opt_datasets.py
+  h_f276322eb5eb9f 12-13,95-101,258-362,449-451,453-456,458-459
+.circleci/smoke-wheel.sh
+  h_f276322eb5eb9f 15-17,45-49
+backend/uv.lock
+  h_f276322eb5eb9f 626,629,654,657
+frontend/src/components/optimization/RunFullDiffSheet.tsx
+  s_2a99574d36de0c::t_848663a73b731a 1-2,548,640-641
+frontend/src/components/optimization/RunInspectorPanel.tsx
+  s_2a99574d36de0c::t_3cae0428d990c3 1-2,92-93,118,144,358,360
+  h_f276322eb5eb9f 225
+frontend/src/components/optimization/optimization-report.ts
+  s_ca6312a8b99d78::t_1d164086b4d273 2,53,175-181,183-191
+  s_ca6312a8b99d78::t_4db620d4b2f352 182
+frontend/src/components/optimization/ProvidersSection.tsx
+  h_f276322eb5eb9f 63,124
+frontend/src/lib/chat-fetch.test.ts
+  h_f276322eb5eb9f 2,222-245
+docs/architecture.md
+  h_f276322eb5eb9f 21-26
+docs/evaluation-baseline.md
+  h_f276322eb5eb9f 300-316,317-322
+docs/plans/hygiene/README.md
+  h_f276322eb5eb9f 1-14,15-29
+docs/plans/hygiene/backend.md
+  h_f276322eb5eb9f 1-14,15-20
+docs/plans/hygiene/frontend.md
+  h_f276322eb5eb9f 1-12,13-20
+frontend/src/components/ui/slider.tsx
+  s_ca6312a8b99d78::t_98bab64f6565f4 45,63
+frontend/src/components/ui/select.tsx
+  h_f276322eb5eb9f 30,768,785
+frontend/src/components/ui/banner.tsx
+  h_f276322eb5eb9f 119,194,212,216,247,250,269,271,279,287,301,304,391-392,401,407
+backend/tests/test_phase5_optimize.py
+  h_f276322eb5eb9f 16,2832-2841
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0732c59503d26f2225f1adebec9df7d6b4785cf2",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_2a99574d36de0c": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "4ed89685-2f10-4e45-bc75-c59443703557",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_2d4727388e1d22": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "ebc0e4d0-639b-40cf-8cd2-8974b484ce5f",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_ba1b62bdaba8e6": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "40bdd33a-e999-44ff-845c-cfbfcf422f2d",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_dd181b0a6308d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2213d-09f2-7940-8f24-193937bbd5d1",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
