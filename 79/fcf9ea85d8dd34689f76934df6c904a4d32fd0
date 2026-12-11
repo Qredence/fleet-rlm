@@ -1,14 +1,19 @@
 backend/tests/test_phase2_engine.py
-  h_f276322eb5eb9f 1348-1353,1355
+  s_877ecaf1027747::t_16a01d3e1afabf 1348-1353,1355
 ---
 {
   "schema_version": "authorship/3.0.0",
   "git_ai_version": "1.7.5",
   "base_commit_sha": "79fcf9ea85d8dd34689f76934df6c904a4d32fd0",
   "prompts": {},
-  "humans": {
-    "h_f276322eb5eb9f": {
-      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+  "sessions": {
+    "s_877ecaf1027747": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a261a4-3c52-71d1-8535-100258e388e5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
     }
   }
 }
