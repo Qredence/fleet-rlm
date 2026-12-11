@@ -189,7 +189,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
             if not submitted or ARTIFACT_PATH not in paths:
                 raise ValueError(f"The turn did not submit {ARTIFACT_PATH}")
             artifacts = await interpreter.collect_workspace_artifacts(
-                sandbox, {}, timeout=timeout, max_bytes=MAX_SKILL_BYTES
+                sandbox, {}, settings=settings, max_bytes=MAX_SKILL_BYTES
             )
             candidate, evidence = revision_artifact(artifacts)
         except ValueError as error:

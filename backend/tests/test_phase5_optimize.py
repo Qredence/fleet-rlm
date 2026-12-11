@@ -2584,7 +2584,8 @@ def get_case_fixtures(fixture_id: str):
         staged_files.append(files)
         return []
 
-    async def collect_artifacts(_sandbox, _paths, *, timeout):
+    async def collect_artifacts(_sandbox, _paths, *, settings):
+        assert settings.artifact_scan_max_entries == 123
         return {}
 
     slot = SimpleNamespace(sandbox=object(), factory=lambda **_kwargs: None)
@@ -2597,7 +2598,7 @@ def get_case_fixtures(fixture_id: str):
 
     sub_lm = dspy.LM("openai/gpt-4o-mini", api_key="offline")
     program = optimize._OfflineWorkspaceProgram(
-        settings,
+        settings.model_copy(update={"artifact_scan_max_entries": 123}),
         sub_lm=sub_lm,
         pool=pool,
         include_web_tools=any_web,

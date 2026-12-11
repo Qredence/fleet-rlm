@@ -1049,12 +1049,7 @@ async def _publication_candidates(
     sandbox: AsyncSandbox, known_files: dict[str, tuple[str, int]], settings: Settings
 ) -> list[tuple[str, str, int]]:
     pending = []
-    for artifact in await list_new_artifacts(
-        sandbox,
-        known_files,
-        max_entries=settings.artifact_scan_max_entries,
-        max_bytes=settings.artifact_scan_max_bytes,
-    ):
+    for artifact in await list_new_artifacts(sandbox, known_files, settings=settings):
         path = artifact["path"].removeprefix(f"{WORKSPACE}/")
         if not (_valid_file_path(path) and path.startswith("artifacts/")):
             continue

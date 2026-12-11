@@ -1115,7 +1115,7 @@ async def test_interpreter_outputs_artifacts_and_cancelled_replies(settings, tmp
     (root / "new.csv").write_bytes(b"x\n1\n")
     (root / "linked").symlink_to(root / "new.csv")
     known = {str(root / "old"): (hashlib.sha256(b"").hexdigest(), 0)}
-    assert await list_new_artifacts(sandbox, known) == [
+    assert await list_new_artifacts(sandbox, known, settings=settings) == [
         {
             "path": str(root / "new.csv"),
             "size_bytes": 4,
@@ -1670,7 +1670,7 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
 
 @pytest.mark.asyncio
 async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, settings
 ):
     sandbox = _LocalSandbox(tmp_path)
     root = tmp_path / "artifacts"
@@ -1683,7 +1683,10 @@ async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries
     monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(root))
     known = {"artifacts/nested/unchanged.txt": (hashlib.sha256(b"old").hexdigest(), 3)}
 
-    assert await list_new_artifacts(sandbox, known, max_entries=4, max_bytes=6) == [
+    settings = settings.model_copy(
+        update={"artifact_scan_max_entries": 4, "artifact_scan_max_bytes": 6}
+    )
+    assert await list_new_artifacts(sandbox, known, settings=settings) == [
         {
             "path": str(nested / "changed.txt"),
             "sha256": hashlib.sha256(b"new").hexdigest(),
@@ -1691,26 +1694,30 @@ async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries
         }
     ]
     with pytest.raises(ArtifactScanLimit, match="3 entries"):
-        await list_new_artifacts(sandbox, known, max_entries=3, max_bytes=6)
+        await list_new_artifacts(
+            sandbox, known, settings=settings.model_copy(update={"artifact_scan_max_entries": 3})
+        )
     with pytest.raises(ArtifactScanLimit, match="5 bytes hashed"):
-        await list_new_artifacts(sandbox, known, max_entries=4, max_bytes=5)
+        await list_new_artifacts(
+            sandbox, known, settings=settings.model_copy(update={"artifact_scan_max_bytes": 5})
+        )
 
 
 @pytest.mark.asyncio
-async def test_artifact_scan_bounds_directory_depth(tmp_path, monkeypatch):
+async def test_artifact_scan_bounds_directory_depth(tmp_path, monkeypatch, settings):
     sandbox = _LocalSandbox(tmp_path)
     root = tmp_path / "artifacts"
     path = root.joinpath(*(["d"] * 64))
     path.mkdir(parents=True)
     monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(root))
-    assert await list_new_artifacts(sandbox, {}, max_entries=65) == []
+    assert await list_new_artifacts(sandbox, {}, settings=settings) == []
     (path / "d").mkdir()
     with pytest.raises(ArtifactScanLimit, match="64 nested directories"):
-        await list_new_artifacts(sandbox, {}, max_entries=65)
+        await list_new_artifacts(sandbox, {}, settings=settings)
 
 
 @pytest.mark.asyncio
-async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch):
+async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch, settings):
     sandbox = _LocalSandbox(tmp_path)
     root = tmp_path / "artifacts"
     root.mkdir()
@@ -1738,7 +1745,7 @@ async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch):
     known_mapping.update(
         {f"files/{index:04d}-{'x' * 246}.csv": ("a" * 64, 1) for index in range(410)}
     )
-    assert await list_new_artifacts(sandbox, known_mapping) == []
+    assert await list_new_artifacts(sandbox, known_mapping, settings=settings) == []
 
     # Mutate two existing artifacts and create one brand-new artifact.
     overwritten.write_bytes(b"version-2-longer")
@@ -1746,7 +1753,7 @@ async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch):
     brand_new = root / "fresh.json"
     brand_new.write_bytes(b"{}")
 
-    changed = await list_new_artifacts(sandbox, known_mapping)
+    changed = await list_new_artifacts(sandbox, known_mapping, settings=settings)
     assert changed == [
         {
             "path": str(brand_new),
@@ -3162,7 +3169,9 @@ def test_format_selector_task_bounds_context_and_prioritizes_the_current_request
 
 
 @pytest.mark.asyncio
-async def test_stage_workspace_bytes_and_collect_workspace_artifacts(tmp_path, monkeypatch):
+async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
+    tmp_path, monkeypatch, settings
+):
     class _StageableLocalSandbox(_LocalSandbox):
         async def upload_file(self, source, destination, *, atomic=False):
             assert atomic
@@ -3266,7 +3275,15 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(tmp_path, m
         "artifacts/existing.txt": (hashlib.sha256(b"v1").hexdigest(), 2),
         "files/b.csv": (hashlib.sha256(csv_bytes).hexdigest(), len(csv_bytes)),
     }
-    collected = await collect_workspace_artifacts(sandbox, known_files, timeout=20, max_bytes=32)
+    with pytest.raises(ArtifactScanLimit, match="6 bytes hashed"):
+        await collect_workspace_artifacts(
+            sandbox,
+            known_files,
+            settings=settings.model_copy(update={"artifact_scan_max_bytes": 6}),
+        )
+    collected = await collect_workspace_artifacts(
+        sandbox, known_files, settings=settings, max_bytes=32
+    )
     assert collected == {
         "artifacts/report.json": b'{"ok": true}',
         "artifacts/sub/chart.svg": b"<svg/>",
@@ -3275,7 +3292,7 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(tmp_path, m
     # Overwriting a known artifact causes it to be collected on the next scan.
     existing.write_bytes(b"v2-updated")
     collected_after_update = await collect_workspace_artifacts(
-        sandbox, known_files, timeout=20, max_bytes=32
+        sandbox, known_files, settings=settings, max_bytes=32
     )
     assert collected_after_update["artifacts/existing.txt"] == b"v2-updated"
 

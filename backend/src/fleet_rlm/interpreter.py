@@ -58,7 +58,7 @@ from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreter
 from dspy.primitives.sandbox_guest import INTERPRETER_TOOL
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
-from .config import DEFAULT_ARTIFACT_SCAN_BYTES, DEFAULT_ARTIFACT_SCAN_ENTRIES, Settings
+from .config import Settings
 from .dispatch import DISPATCH_INSTRUCTIONS, DispatchRequest
 from .tracing import active_span, record
 from .tracing import payload as trace_payload
@@ -1367,10 +1367,11 @@ async def list_new_artifacts(
     sandbox: AsyncSandbox,
     known_paths: Mapping[str, tuple[str, int]],
     *,
-    max_entries: int = DEFAULT_ARTIFACT_SCAN_ENTRIES,
-    max_bytes: int = DEFAULT_ARTIFACT_SCAN_BYTES,
+    settings: Settings,
 ) -> list[dict]:
     """Discover changed regular files within a bounded walk and hash pass."""
+    max_entries = settings.artifact_scan_max_entries
+    max_bytes = settings.artifact_scan_max_bytes
     known = {str(PurePosixPath(WORKSPACE) / path): info for path, info in known_paths.items()}
     manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"
     try:
@@ -1402,13 +1403,13 @@ async def collect_workspace_artifacts(
     sandbox: AsyncSandbox,
     known_files: Mapping[str, tuple[str, int]],
     *,
-    timeout: int,
+    settings: Settings,
     max_bytes: int = 2 * 1024 * 1024,
 ) -> dict[str, bytes]:
     """Download newly created or modified artifacts/... files within max_bytes."""
     if max_bytes < 0:
         raise ValueError("max_bytes must be non-negative")
-    discovered = await list_new_artifacts(sandbox, known_files)
+    discovered = await list_new_artifacts(sandbox, known_files, settings=settings)
     collected: dict[str, bytes] = {}
     if not discovered:
         return collected
@@ -1429,7 +1430,9 @@ async def collect_workspace_artifacts(
             if isinstance(size_bytes, int) and size_bytes > max_bytes:
                 continue
             local.unlink(missing_ok=True)
-            await download_workspace_file(sandbox, relative_path, local, timeout=timeout)
+            await download_workspace_file(
+                sandbox, relative_path, local, timeout=settings.daytona_exec_timeout_seconds
+            )
             data = local.read_bytes()
             if len(data) <= max_bytes:
                 collected[relative_path] = data

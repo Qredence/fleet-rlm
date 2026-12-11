@@ -56,7 +56,8 @@ before transfer, within the existing scan deadline. Directories, skipped
 entries, and unchanged files still cost scan work. Override the positive
 integer budgets with `FLEET_ARTIFACT_SCAN_MAX_ENTRIES` and
 `FLEET_ARTIFACT_SCAN_MAX_BYTES`. Scans also stop at 64 nested directories.
-A failed scan does not publish a partial batch.
+The same discovery settings apply to chat and Daytona-based offline
+evaluation. A failed scan does not publish a partial batch.
 
 Separate publication limits default to off: scan budgets constrain discovery,
 not how many of the discovered files a deployment wants to publish.

@@ -2225,7 +2225,7 @@ async def test_artifact_scan_limit_prevents_publication_but_keeps_committed_byte
 
     assert response.status_code == 200 and "Artifact scan exceeded its limit" in response.text
     assert response.text.endswith("data: [DONE]\n\n")
-    assert scan.await_args.kwargs["max_entries"] == 2
+    assert scan.await_args.kwargs["settings"].artifact_scan_max_entries == 2
     assert offline.finish.await_args.kwargs["status"] == "failed"
     offline.pull.assert_not_awaited()
     offline.storage.put.assert_not_awaited()

@@ -2196,9 +2196,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
             if slot is not None and self._pool is not None:
                 collected_artifacts = self._pool.run_coro(
                     interpreter.collect_workspace_artifacts(
-                        slot.sandbox,
-                        {},
-                        timeout=self._settings.daytona_exec_timeout_seconds,
+                        slot.sandbox, {}, settings=self._settings
                     )
                 )
 
