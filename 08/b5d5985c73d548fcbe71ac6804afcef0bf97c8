@@ -1,0 +1,31 @@
+docs/evaluation-baseline.md
+  s_bd2b2dabd1a509::t_463b122efca2d6 248-253
+docs/evaluation.md
+  s_bd2b2dabd1a509::t_d9d8859e54dd45 143-154
+docs/roadmap.md
+  s_199b291ed9403f::t_e389e0f9017551 1-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08b5d5985c73d548fcbe71ac6804afcef0bf97c8",
+  "prompts": {},
+  "sessions": {
+    "s_199b291ed9403f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26721-e405-7022-a8e9-d9a41dd9f8c7",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_bd2b2dabd1a509": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26744-b2a3-7f60-b850-25ece222c0a0",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
