@@ -1,0 +1,50 @@
+frontend/src/lib/workspace-browser.ts
+  h_f276322eb5eb9f 4-5,10,18,65-66
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  h_f276322eb5eb9f 24,38-39,54,71,114,122
+frontend/src/components/agent/MessageParts.test.tsx
+  h_f276322eb5eb9f 6,22-41,124-132
+frontend/src/components/agent/InlineMessagePreview.tsx
+  h_f276322eb5eb9f 1-61
+backend/tests/test_phase1_locking.py
+  h_f276322eb5eb9f 36,267-273,671-676
+backend/src/fleet_rlm/db.py
+  h_f276322eb5eb9f 53-54,911-912,932-934,937-941,955-1040,1276-1277
+frontend/src/lib/workspace-browser.test.ts
+  h_f276322eb5eb9f 38-48
+backend/.env.example
+  h_f276322eb5eb9f 14-15
+frontend/src/components/agent/FilePreview.tsx
+  h_f276322eb5eb9f 11-12,30,91-95,188-203,205-225,227
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 17-20
+backend/src/fleet_rlm/http/workspace.py
+  h_f276322eb5eb9f 395-397
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 964-965
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 138-146,177-181,641-648,660-661,932-936
+frontend/src/components/agent/MessageParts.tsx
+  h_f276322eb5eb9f 6,14,47-49,52,74-77,226-233
+backend/src/fleet_rlm/interpreter.py
+  h_f276322eb5eb9f 71,106,436-484,1079-1082
+frontend/src/components/agent/SessionWorkspace.tsx
+  h_f276322eb5eb9f 27,90-91,101,212,290,296,299-303,312-321,324-325,337,340-342,367,370-378,387,440-445,561,564
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 571,798-806,1396-1485
+backend/src/fleet_rlm/skills.py
+  h_f276322eb5eb9f 316
+backend/src/fleet_rlm/http/chat.py
+  h_f276322eb5eb9f 6-7,10,49,113-125,397-493,1090,1268,1283-1284,1421-1435,1484,1570
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9fdbda3cbc94148d34467939c6061c26f9c6707c",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
