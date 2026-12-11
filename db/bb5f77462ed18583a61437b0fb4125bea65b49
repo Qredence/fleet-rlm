@@ -1,0 +1,16 @@
+tests/api/test_events.py
+  h_f276322eb5eb9f 29-30
+tests/optimize/test_rollout_state.py
+  h_f276322eb5eb9f 305,307-313,315-317,321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dbbb5f77462ed18583a61437b0fb4125bea65b49",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
