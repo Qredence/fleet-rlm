@@ -1,0 +1,499 @@
+src/fleet_rlm/engine/programs.py
+  s_f534a8b765963b::t_b0f8f571a5977c 88-93
+src/fleet_rlm/bundled_skills/document-extraction/SKILL.md
+  s_f534a8b765963b::t_54f6c3be1d8279 1-56
+src/fleet_rlm/session.py
+  s_d748ecc7c6949e::t_741c0278ff5d9a 544-545
+docs/reference/configuration.md
+  s_d748ecc7c6949e::t_880e525649ec92 35-36
+  s_f534a8b765963b::t_d7f0bc57cb8918 188
+  s_d748ecc7c6949e::t_37b3a603c78174 342
+src/fleet_rlm/api/schemas.py
+  s_d748ecc7c6949e::t_887306d808ba1c 167,172
+tests/engine/test_runtime.py
+  s_d748ecc7c6949e::t_51c13e109b8a5f 5591-5593,5595-5597
+  s_d748ecc7c6949e::t_9fb2e90b07480d 5599-5601
+  s_d748ecc7c6949e::t_291fc7cc365476 5112-5114
+  s_d748ecc7c6949e::t_41289872c32d8f 5178
+  s_d748ecc7c6949e::t_c3744aac3946bd 5387-5397
+  s_d748ecc7c6949e::t_46e7c38d01c257 5456
+  s_d748ecc7c6949e::t_a821c90db51f65 5473-5475,5542-5544
+  s_d748ecc7c6949e::t_93829fed70cd2a 5357-5360,5363-5364
+  s_d748ecc7c6949e::t_09fde07ebedc00 5434-5435
+  s_d748ecc7c6949e::t_d281c070418476 5090-5092
+  s_d748ecc7c6949e::t_ef862a4e1c3e1e 5144-5146,5150-5151,5153-5154
+  s_d748ecc7c6949e::t_b5638fa0efaa84 5455,5545-5552,5555-5556
+  s_d748ecc7c6949e::t_066441afd82426 5423-5433
+  s_d748ecc7c6949e::t_410eb196b1d97c 5557-5558
+  s_d748ecc7c6949e::t_65450aceadedcd 5451-5454
+  s_d748ecc7c6949e::t_1b00248a4d2bc6 5439-5441,5448-5450
+  s_d748ecc7c6949e::t_1cf8fe6dd64696 5553-5554
+  s_d748ecc7c6949e::t_bb886406d365fa 5119
+  s_d748ecc7c6949e::t_688b5e76a53540 5436-5438
+  s_d748ecc7c6949e::t_3d0593afdb0b76 5398-5399
+  s_d748ecc7c6949e::t_443d1d34ecc57a 1864-1865
+  s_d748ecc7c6949e::t_62a835ee42623c 5179-5180
+  s_d748ecc7c6949e::t_6cfaa94619ef94 5457-5459
+  s_f534a8b765963b::t_5b2061304218a5 6,148,154,161,645-649,664,695,1462,1474,1877-1886,5096-5099,5101-5102,5106-5108,5111,5157,5165-5168,5182-5184,5191,5194,5200-5203,5367-5379,5382-5384,5412-5419,5442-5447,5463-5468,5476-5541,5563-5586,5594,5602-5652,5669,6049-6244
+  s_d748ecc7c6949e::t_5834944bea0783 5115-5118
+  s_d748ecc7c6949e::t_3b9551d3fcee13 5400-5408,5472,5590,5598
+  s_d748ecc7c6949e::t_993ea6ea091e9e 5560-5562,5587-5589
+  s_d748ecc7c6949e::t_3beae26d80d776 5207-5211
+  s_d748ecc7c6949e::t_0a036f5cf7aff4 5204-5206
+  s_d748ecc7c6949e::t_60378b31a4e44e 5460-5462,5469-5471
+  s_d748ecc7c6949e::t_a2e84c6a3d3401 5365
+  s_d748ecc7c6949e::t_5fcb0480eac680 5409-5411,5420-5422
+  s_d748ecc7c6949e::t_660eba52a4bc3d 5559
+tests/api/test_turns.py
+  s_d748ecc7c6949e::t_22f21d61be6f8e 4238-4247,4249
+  s_d748ecc7c6949e::t_77bc18752bb518 4270
+  s_d748ecc7c6949e::t_d4730944f1b289 1437-1440
+  s_d748ecc7c6949e::t_c03902acf09cb7 1465-1466
+  s_d748ecc7c6949e::t_37cabf379babce 92
+docs/reference/http-api.md
+  s_d748ecc7c6949e::t_51341bd3f9eced 463-464
+  s_d748ecc7c6949e::t_65338fca754fb3 29
+  s_d748ecc7c6949e::t_470c72f1ac8c9c 231-233
+  s_d748ecc7c6949e::t_07680c82dfe027 38-39,41-44
+src/fleet_rlm/bundled_skills/file-editing/scripts/edit_tools.py
+  s_d748ecc7c6949e::t_a34fb0a99f9166 1-9,11-41,57-112,114-139,141-170,172-224,226-244
+  s_d748ecc7c6949e::t_99d78cf823dc29 42-56,113,140,171,225
+  s_d748ecc7c6949e::t_f6a0e51e7c60c9 10
+README.md
+  s_d748ecc7c6949e::t_d0fc5bf608d66c 118
+src/fleet_rlm/skills.py
+  s_d748ecc7c6949e::t_4bb0130380a330 301-303
+  s_d748ecc7c6949e::t_2b6ed315c0b628 181
+  s_d748ecc7c6949e::t_44c67c87c23e05 368
+  s_d748ecc7c6949e::t_3201013c898ba1 182,470,472-473,475-485
+  s_d748ecc7c6949e::t_70db89c6dbf318 300
+  s_d748ecc7c6949e::t_1f3743f553b2bc 675
+  s_8a580ac8e625c9::t_4f91d83116d043 13,37-47,60-64,94-116,175-179,211-272,276-281,293-298,311-312,450-456,465-468,501-502,579-580,644-659
+  s_d748ecc7c6949e::t_94424b4ff77794 369
+  s_d748ecc7c6949e::t_fc1ec87c36fdac 57-59
+  s_d748ecc7c6949e::t_05d119c609b02e 54
+  s_d748ecc7c6949e::t_111883b73c4dc1 486
+  s_d748ecc7c6949e::t_9aa694db7cf99a 676-693
+  s_d748ecc7c6949e::t_82dc004db7425a 366-367
+  s_d748ecc7c6949e::t_6e4ee97ad32855 26
+  s_d748ecc7c6949e::t_529bfab22700da 55-56
+  s_d748ecc7c6949e::t_fe4cc2c3b5b151 304
+openapi.yaml
+  s_d748ecc7c6949e::t_b5cbcdd061f28f 1559-1561,1567,1569
+src/fleet_rlm/bundled_skills/web-research/SKILL.md
+  s_d748ecc7c6949e::t_5359f6f48a2310 29-33
+  s_d748ecc7c6949e::t_33cbf7056b4a03 17
+  s_d748ecc7c6949e::t_de8e912d706af4 14-16
+  s_d748ecc7c6949e::t_fa9e84199a970c 18-20,26-28
+  s_d748ecc7c6949e::t_c7d84c6b1dd344 34-36
+  s_f534a8b765963b::t_9ed1398736d241 1-13,21-25,37-48
+config/fleet.toml.example
+  s_d748ecc7c6949e::t_6184fe336ec4ba 5
+tests/skill_selection_cases.json
+  s_f534a8b765963b::t_288408bfe8c66d 1-643
+src/fleet_rlm/config/sources.py
+  s_d748ecc7c6949e::t_201e88687b24bf 24-25
+src/fleet_rlm/engine/decisions.py
+  s_f534a8b765963b::t_22459f2792a12a 5,25,62,86-88,128,256,259-260,264-270,272-282,284,286,293-341
+src/fleet_rlm/bundled_skills/tabular-analysis/scripts/tabular_tools.py
+  s_f534a8b765963b::t_3f0379f2579596 1-422
+src/fleet_rlm/bundled_skills/skill-creator/SKILL.md
+  s_d748ecc7c6949e::t_9745b90038cff0 48-52
+  s_bbe249619ca2c1::t_ff6696ce8b3b20 3,15,17-30,32,34-44,56-58
+  s_d748ecc7c6949e::t_b020323c7da686 9-11
+  s_d748ecc7c6949e::t_b4691dead8a9fd 8
+  s_d748ecc7c6949e::t_0df65df5a0257f 45-47
+  s_d748ecc7c6949e::t_8e3213d9bcb3fe 53-55
+src/fleet_rlm/engine/turn.py
+  s_d748ecc7c6949e::t_dd6da71b920568 369
+src/fleet_rlm/sandbox/runtime/repl.py
+  s_d748ecc7c6949e::t_59bb9244772335 453
+  s_d748ecc7c6949e::t_eff7655224fa88 51,53-54
+  s_d748ecc7c6949e::t_443444037aada3 526
+  s_25a7bdc2c4c910::t_8d303181848dbc 49,55-62,392-394
+  s_d748ecc7c6949e::t_3663948bf91a88 435-438
+src/fleet_rlm/launcher.py
+  s_d748ecc7c6949e::t_904b2965e4f6c8 159-165,168
+  s_d2f974cade378e::t_fa9dbf7d1b8c1d 21
+  s_d748ecc7c6949e::t_e1e39f16e7580a 166-167
+  s_d748ecc7c6949e::t_271e8bb5947f0b 157-158
+src/fleet_rlm/optimize/artifacts.py
+  s_d748ecc7c6949e::t_fbdf0cd9d1b9c1 26
+  s_d748ecc7c6949e::t_4d0dd714b9425b 59-63
+src/fleet_rlm/bundled_skills/web-research/scripts/web_tools.py
+  s_d748ecc7c6949e::t_03d5df12490f50 20-23
+  s_f534a8b765963b::t_97dfc36b0c802f 1-5,29-31,39-65,172-175,207-224,234-489,517-689,703-710,729-734,742-763,771,779-780,788-822,830-833,846-861,869-931
+  s_d748ecc7c6949e::t_32eb501d47a9db 231-233,490-492
+  s_d748ecc7c6949e::t_fbd0f8975d7fe7 838-841
+  s_d748ecc7c6949e::t_8f80598ab3cf86 36-38,66-68
+  s_d748ecc7c6949e::t_ea5e3a5e9fdd5d 26-28,32-34
+  s_d748ecc7c6949e::t_389872455f6c49 714-722,725,784
+  s_d748ecc7c6949e::t_b0c9e130d9bf2c 866-868
+  s_d748ecc7c6949e::t_db1e79ec7065ec 179-203
+  s_d748ecc7c6949e::t_07eed175cfe5f4 768-770,772-774
+  s_d748ecc7c6949e::t_6916794d154582 837
+  s_d748ecc7c6949e::t_8e5d2746e328f5 776-778,781-783
+  s_d748ecc7c6949e::t_e9d3596f4a21f9 700-702,711-713
+  s_d748ecc7c6949e::t_da34c21b7cbc7e 204-206,225-227
+  s_d748ecc7c6949e::t_b59e3588ac303f 493-513,699,767,826,865
+  s_d748ecc7c6949e::t_495cc76a367b33 169-171,176-178
+  s_d748ecc7c6949e::t_c7d8acf3ee73e7 738
+  s_d748ecc7c6949e::t_e8449a807b3ce2 693-698
+  s_d748ecc7c6949e::t_d787f9450f8348 514-516,690-692
+  s_d748ecc7c6949e::t_ce2db51cc2b887 775
+  s_d748ecc7c6949e::t_599af047fd96bf 24-25
+  s_d748ecc7c6949e::t_21184d447d6dce 827-829,834-836
+  s_d748ecc7c6949e::t_bf29959e199852 228-230
+  s_d748ecc7c6949e::t_8b9c5eaffe4673 6-9
+  s_d748ecc7c6949e::t_e28a6689fc8ae5 726-728,735-737
+  s_d748ecc7c6949e::t_bc1b7880867be6 10-19
+  s_d748ecc7c6949e::t_45e55bbe6ad096 723-724
+  s_d748ecc7c6949e::t_5383bab153663c 35,70-168,842
+  s_d748ecc7c6949e::t_ea596f58bd354d 739-741,764-766
+  s_d748ecc7c6949e::t_d2915d931c8905 785-787,823-825
+  s_d748ecc7c6949e::t_2d94ff3c123b56 843-845,862-864
+  s_d748ecc7c6949e::t_bc7db93aee4b84 69
+ARCHITECTURE.md
+  s_f534a8b765963b::t_84d8382ad2555a 56-57,195-202,260
+src/fleet_rlm/config/settings.py
+  s_d748ecc7c6949e::t_9c857749980011 310-319
+src/fleet_rlm/bundled_skills/skill-creator/scripts/skill_tools.py
+  s_d748ecc7c6949e::t_70ba58c92f5397 5-7
+  s_3c29c07a091b96::t_b49fc9c8a2bf5e 1-4,29-302
+  s_d748ecc7c6949e::t_26bd9f1838ba82 26-28
+  s_d748ecc7c6949e::t_6376feb3f81135 8-25
+src/fleet_rlm/engine/invocation.py
+  s_d748ecc7c6949e::t_f9d94e25250490 261-263
+  s_d748ecc7c6949e::t_3bec9587a37cdc 264-267
+  s_d748ecc7c6949e::t_e75be87c4b831a 268-270
+  s_f534a8b765963b::t_42c1ca7e4e3c36 6,8-9,11,17,85,192-225,234-246,248-249,257-260,271-288
+src/fleet_rlm/doctor.py
+  s_d748ecc7c6949e::t_8c390d1fc66b3e 261-262
+src/fleet_rlm/bundled_skills/document-extraction/scripts/doc_tools.py
+  s_d748ecc7c6949e::t_ef8a7a8aed4f55 506
+  s_d748ecc7c6949e::t_2adc9acd2b117a 333
+  s_d748ecc7c6949e::t_7276d62ba9cfa5 334-336,363-365
+  s_d748ecc7c6949e::t_b47a7ceae0e282 544
+  s_d748ecc7c6949e::t_fd028d74327cf5 93-95
+  s_d748ecc7c6949e::t_581891759835fd 558
+  s_d748ecc7c6949e::t_c9acad5cefbf89 545-547,554-556
+  s_d748ecc7c6949e::t_d24b5fc3262ccd 560-562,564-566
+  s_d748ecc7c6949e::t_971c3d22a12333 559
+  s_f534a8b765963b::t_2582626a7333c7 1-92,115-329,337-362,370-502,510-540,548-553,563,571-841
+  s_d748ecc7c6949e::t_46a07c89408ce2 367-369,503-505
+  s_d748ecc7c6949e::t_d3a4279ba3a9e5 568-570
+  s_d748ecc7c6949e::t_075ebe749d9298 96-111
+  s_d748ecc7c6949e::t_4fbda7c3087cc3 557
+  s_d748ecc7c6949e::t_84b4d044c06dec 366
+  s_d748ecc7c6949e::t_961f3eec0c549b 112-114,330-332
+  s_d748ecc7c6949e::t_637ca76e42cb2b 567
+  s_d748ecc7c6949e::t_062ab7fb5cd9bb 507-509,541-543
+src/fleet_rlm/bundled_skills/tabular-analysis/SKILL.md
+  s_bbe249619ca2c1::t_e72afe130422b6 3,8-10,14-16,19-22,25,28-35,38-50,52-53,55-56
+src/fleet_rlm/bundled_skills/skill-creator/references/skill-authoring-guide.md
+  s_d748ecc7c6949e::t_2e2d6ba2eac931 5-7
+  s_d748ecc7c6949e::t_90fc10c3e28d29 11-13
+  s_d748ecc7c6949e::t_d8ea200f97b4fa 8-10
+  s_3c29c07a091b96::t_16584d4ab7599e 1-4,14-40
+src/fleet_rlm/bundled_skills/file-editing/SKILL.md
+  s_bbe249619ca2c1::t_c040d4b981ba90 7-17,40-48
+  s_d748ecc7c6949e::t_1ca26a06c109e7 21
+  s_d748ecc7c6949e::t_e01d002e232443 22-27
+  s_d748ecc7c6949e::t_1b2c115d64fbe7 3
+  s_d748ecc7c6949e::t_ee310fd084a7e7 4-6,18-20
+  s_d748ecc7c6949e::t_b589df66bdcd6c 37-39
+  s_d748ecc7c6949e::t_df97a31255ffe6 28-36
+  s_d748ecc7c6949e::t_78f52b2bd19331 1-2
+src/fleet_rlm/engine/compiled.py
+  s_f534a8b765963b::t_322dd4876c4b65 14,17,44
+tests/optimize/test_optimization.py
+  s_d748ecc7c6949e::t_74d34e950cb6d1 4548-4556
+  s_f534a8b765963b::t_2e13a935fa623c 1842,3439,3449,3514
+src/fleet_rlm/sandbox/interpreter.py
+  s_d748ecc7c6949e::t_03f4bfacf770d1 18
+  s_d748ecc7c6949e::t_5d1439a112f53f 676-679,775
+  s_d748ecc7c6949e::t_2090036b65cd54 78-155
+  s_d748ecc7c6949e::t_0e28841eb8f782 772-774
+  s_289edda0da4d02::t_169195136ed4b9 187,732-747,771,784
+  s_d748ecc7c6949e::t_1b47103e2a3195 189
+  s_d748ecc7c6949e::t_2e939d39f99451 480-506,512
+src/fleet_rlm/bundled_skills/tabular-analysis/references/formulas-and-verifiers.md
+  s_bbe249619ca2c1::t_d094bb56bb40ed 1-48
+src/fleet_rlm/optimize/runner.py
+  s_d748ecc7c6949e::t_edf66e8a8c009f 101
+  s_d748ecc7c6949e::t_582ea68ff47037 98
+  s_d748ecc7c6949e::t_9679dec50601ef 99-100
+  s_3c29c07a091b96::t_c31ba11b44ee63 56,91
+AGENTS.md
+  s_d748ecc7c6949e::t_baeca817cbdda9 22
+  s_d748ecc7c6949e::t_f47c037adea0b0 36
+src/fleet_rlm/sandbox/lifecycle.py
+  s_bbe249619ca2c1::t_a52972ea29e916 553
+  s_d748ecc7c6949e::t_fba76352940abc 154-155
+src/fleet_rlm/bundled_skills/delegation/SKILL.md
+  s_bbe249619ca2c1::t_e0da03efc85152 3,8-51
+src/fleet_rlm/optimize/validation.py
+  s_d748ecc7c6949e::t_38cc6f7d11ae1a 262-263
+CHANGELOG.md
+  s_d748ecc7c6949e::t_8daccb5c415034 13,18-29
+  s_d748ecc7c6949e::t_94a9798739bbee 7-12,14-17
+docs/reference/evaluation.md
+  s_f534a8b765963b::t_c3a83df8ac7114 347,519,529-536,550-573,575-576,711,883-904
+src/fleet_rlm/bundled_skills/repository-inspection/scripts/fetch_repo.py
+  s_d748ecc7c6949e::t_596ce622afab9e 247-250
+  s_d748ecc7c6949e::t_7358ef3099dfc9 53-55
+  s_d748ecc7c6949e::t_d1da086e6c49b4 217-219,244-246
+  s_8a580ac8e625c9::t_62d8db825d5108 1-52,60-189,220-243,254-639
+  s_d748ecc7c6949e::t_59dc31aea6c309 56,193-216
+  s_d748ecc7c6949e::t_2633bd3b698bb4 251-253
+  s_d748ecc7c6949e::t_6f9bf5da054ebf 57-59,190-192
+src/fleet_rlm/bundled_skills/repository-inspection/SKILL.md
+  s_bbe249619ca2c1::t_24385c24c9a2f2 3,8-55
+docs/reference/sandbox-environment.md
+  s_d748ecc7c6949e::t_5a32fc865a69aa 156
+  s_bbe249619ca2c1::t_bb829ed48ccad6 49-56,117-119,122-149
+  s_d748ecc7c6949e::t_3fca23177d7641 157-164
+  s_d748ecc7c6949e::t_336f8b836be937 150-152
+  s_d748ecc7c6949e::t_540cafdce90a58 72-78
+  s_d748ecc7c6949e::t_34bf1177c98008 108-113
+  s_d748ecc7c6949e::t_5d70e83224d9e8 153-155
+src/fleet_rlm/bundled_skills/web-research/references/search-and-extraction-patterns.md
+  s_bbe249619ca2c1::t_a07f89df4c21e2 1-3,12-21
+  s_d748ecc7c6949e::t_79cfb1f4c92859 4-6
+  s_d748ecc7c6949e::t_983ffed050ac64 7-8
+  s_d748ecc7c6949e::t_c930c2a8cfb954 9-11
+src/fleet_rlm/sandbox/repl.py
+  s_d748ecc7c6949e::t_3089e8406214cf 59-60
+  s_d748ecc7c6949e::t_8b24650ea6ac2b 46-47
+  s_d2f974cade378e::t_c7dbae670bd9e7 11,150-155
+  s_d748ecc7c6949e::t_fdac751866c3be 36-37
+tests/sandbox/test_sandbox.py
+  s_d748ecc7c6949e::t_69900047e9c1c6 774-782
+  s_d748ecc7c6949e::t_d45dcc8a36b0cd 1841,1853,1869,1877,1893,1911,1947,1950,2183-2250,2252-2283,4528
+  s_d748ecc7c6949e::t_0a8b54f9ea7797 1838-1840
+  s_d748ecc7c6949e::t_40f1c68b33d083 1894-1896,1908-1910
+  s_d748ecc7c6949e::t_ca08891f6836c4 1878-1880,1890-1892
+  s_d748ecc7c6949e::t_00df7e7c292b30 1870-1872,1874-1876
+  s_d748ecc7c6949e::t_5f966284f049ca 783-785
+  s_d748ecc7c6949e::t_d3182a73aeef38 1951-1953
+  s_d748ecc7c6949e::t_070b106b29f3b1 1945
+  s_d748ecc7c6949e::t_140c1af1c7b73b 757-758,1946
+  s_d748ecc7c6949e::t_3b84d5669a5fdd 2251
+  s_d748ecc7c6949e::t_a14dcdcbe5aea4 1948-1949
+  s_d748ecc7c6949e::t_6a1161631084e4 1912-1914,1934-1936
+  s_d748ecc7c6949e::t_dd55a67f8081cd 4219-4225
+  s_bbe249619ca2c1::t_d493a8cb7c11e3 786-800,958-959,1046,1051-1053,1808-1837,1845-1849,1857-1865,1873,1881-1889,1897-1907,1915-1933,1954,3413,4530,4552,6417-6424,6445-6540,6546
+  s_d748ecc7c6949e::t_c326fe758da361 1937-1944
+  s_d748ecc7c6949e::t_35cc678fe10805 1854-1856,1866-1868
+  s_d748ecc7c6949e::t_9da51b2efe189c 1842-1844,1850-1852
+  s_bbe249619ca2c1::t_5cfd4dd4028eb7 6541-6545
+  s_bbe249619ca2c1::t_2588407e0fbf89 6547-6549
+src/fleet_rlm/bundled_skills/long-context-search/SKILL.md
+  s_bbe249619ca2c1::t_a45f3efc36318d 3,8-9,13,16-18,21-22,24-51,53-54
+src/fleet_rlm/bundled_skills/repository-inspection/references/security-policy.md
+  s_bbe249619ca2c1::t_64ddf77fb96643 1-37
+.env.example
+  s_d748ecc7c6949e::t_490e9fed331128 10-12
+docs/reference/source-layout.md
+  s_f534a8b765963b::t_eb71acdb280b25 18,39
+tests/sandbox/test_bundled_skills.py
+  s_d748ecc7c6949e::t_f305b9a8425cf7 39-42,44,46,674-685,687-690
+  s_d748ecc7c6949e::t_98fad9c1c1e3f5 199,212,224,229,242,250,380,388,418,454,466,475,495,500,537,562,629,650,705,724,749,759,767,786,791,831,848,938-951,955-969,971-980,1101,1218
+  s_d748ecc7c6949e::t_cdb6003c9002d1 150-152,155-157
+  s_d748ecc7c6949e::t_78e30643a51264 792-794
+  s_d748ecc7c6949e::t_e544b77a253e6e 158,191,216,243,276-305,309
+  s_d748ecc7c6949e::t_5e04508999d775 32-34,36-38
+  s_d748ecc7c6949e::t_12ced7e0a30cb1 165-167,188-190
+  s_d748ecc7c6949e::t_c4b208b3491afd 1063-1065,1098-1100
+  s_d748ecc7c6949e::t_227bd4c98ca3eb 1219-1221,1233-1235
+  s_d748ecc7c6949e::t_3c22e07f1c18dd 651-653,671-673
+  s_d748ecc7c6949e::t_446be142d12529 251-253
+  s_d748ecc7c6949e::t_49b8a1d493f73f 982-984,1026-1028
+  s_d748ecc7c6949e::t_d6bbb405f14da7 501-503,534-536
+  s_d748ecc7c6949e::t_9d59cc9a50363b 630-632,647-649
+  s_d748ecc7c6949e::t_f8361ce655a78c 693
+  s_d748ecc7c6949e::t_ee8353db585cfd 768-770,783-785
+  s_d748ecc7c6949e::t_98601334bf6689 753
+  s_d748ecc7c6949e::t_38b6a35ae41e4c 192-194,196-198
+  s_d748ecc7c6949e::t_9bfc4ef383211c 238-241
+  s_d748ecc7c6949e::t_fe40f9abe5058b 757-758
+  s_d748ecc7c6949e::t_79fab614026404 1034-1036,1059-1061
+  s_d748ecc7c6949e::t_67ba4bf3c46efa 5-23
+  s_d748ecc7c6949e::t_c6dab5a726ae1d 756,952-954
+  s_d748ecc7c6949e::t_74b779ed5540e7 225
+  s_d748ecc7c6949e::t_bab70ec02801cd 24-26,28-30
+  s_d748ecc7c6949e::t_9c646eb34b05fc 686
+  s_d748ecc7c6949e::t_041cdfe926b34e 419-421,451-453
+  s_d748ecc7c6949e::t_33ddf26f663d70 694-696,702-704
+  s_d748ecc7c6949e::t_ade3e08b1af1e1 706-708,721-723
+  s_d748ecc7c6949e::t_43cbddb68dfbbc 1261-1262
+  s_d748ecc7c6949e::t_8ed73c0dc7f113 859
+  s_d748ecc7c6949e::t_37fb6a5e903845 268
+  s_d748ecc7c6949e::t_5caeee4044ad59 306-307
+  s_d748ecc7c6949e::t_5a880b15d6cfed 213-215
+  s_d748ecc7c6949e::t_6340b5b4d2404f 390-392,404-406
+  s_d748ecc7c6949e::t_ce06bddaba8a71 467-469,472-474
+  s_d748ecc7c6949e::t_1cc96977a74c8c 834-839
+  s_d748ecc7c6949e::t_0db2a2bd76519a 496-499
+  s_d748ecc7c6949e::t_fb9d56be57b451 310-312,377-379
+  s_d748ecc7c6949e::t_2ef3a017887807 832-833
+  s_d748ecc7c6949e::t_4f1d695b84b5db 538-540,559-561
+  s_d748ecc7c6949e::t_968c982df294ac 860-862,876-878
+  s_d748ecc7c6949e::t_6e334aeec472bb 1102-1104,1148-1150
+  s_d748ecc7c6949e::t_d16b8b49014c01 1183-1185,1215-1217
+  s_d748ecc7c6949e::t_120db962a5f001 247-249
+  s_d748ecc7c6949e::t_70072b916d55d0 691-692
+  s_d748ecc7c6949e::t_75b2e5932491f4 308,407,1029,1181-1182,1236-1259
+  s_d748ecc7c6949e::t_c188ef56f1c776 2-4
+  s_d748ecc7c6949e::t_51c9d11b7e5293 159-163
+  s_d748ecc7c6949e::t_b9fed730637361 563-565,626-628
+  s_d748ecc7c6949e::t_b3ddb1e5c1ee5e 755
+  s_d748ecc7c6949e::t_cc8a5ec819d03d 795-803
+  s_d748ecc7c6949e::t_36b020c2627d21 476-478,492-494
+  s_d748ecc7c6949e::t_841c5311b59053 200-202,209-211
+  s_d748ecc7c6949e::t_22dae08797b284 31
+  s_d748ecc7c6949e::t_f0e5515475c1eb 230-232,235-237
+  s_d748ecc7c6949e::t_4821f4ccc2f5d5 244-246
+  s_d748ecc7c6949e::t_54a14596f87d53 787-790
+  s_d748ecc7c6949e::t_9bdf2c118a47f5 226-228
+  s_d748ecc7c6949e::t_0f7aa4bef89e95 254
+  s_d748ecc7c6949e::t_42416ee4f4138f 1174-1176,1178-1180
+  s_d748ecc7c6949e::t_5a44d44efcd573 725-727,746-748
+  s_d748ecc7c6949e::t_e11e79d863473b 455-457,463-465
+  s_d748ecc7c6949e::t_5a2c1238141e7e 804-806,828-830
+  s_d748ecc7c6949e::t_62c0601a8322ef 76-149
+  s_d748ecc7c6949e::t_fdc7e952c65ac0 269-271,273-275
+  s_d748ecc7c6949e::t_dff2e5620c20da 43,45,164,879-937,981
+  s_d748ecc7c6949e::t_474562a2d1e260 750-752
+  s_d748ecc7c6949e::t_49e41b0bca71d3 849-851,856-858
+  s_d748ecc7c6949e::t_7187889fbf5a22 1031-1032
+  s_d748ecc7c6949e::t_62ee6bb7bc31f3 217-219,221-223
+  s_d748ecc7c6949e::t_8df7fd03f0d09a 970
+  s_d748ecc7c6949e::t_f531f17a519690 381-383,385-387
+  s_d748ecc7c6949e::t_92dcaefc757cb9 408-410,415-417
+  s_d748ecc7c6949e::t_ce3458ab2418f1 760-762,764-766
+  s_f534a8b765963b::t_d8d64daeb8635f 1,27,35,50-72,153-154,168-187,195,203-208,220,233-234,258-264,272,313-376,384,393-403,411-414,422-450,458-462,470-471,479-491,504-533,541-558,566-625,633-646,654-670,697-701,709-720,728-745,763,771-782,807-827,843-844,852-855,863-875,985-1025,1037-1058,1066-1097,1105-1147,1177,1186-1214,1222-1232,1263-1627,1631,1638,1641,1649,1669,1686,1709,1716,1719,1721,1725,1731,1741,1744,1753,1759,1761,1766-1767,1769,1775
+  s_d748ecc7c6949e::t_60079f5b3eb47f 255-257,265-267
+  s_d748ecc7c6949e::t_c04ef5aa2db81c 389
+  s_d748ecc7c6949e::t_2a822c5b961963 840-842,845-847
+  s_d748ecc7c6949e::t_6413eb63d9588c 754,1030,1033,1062,1151-1173
+  s_d748ecc7c6949e::t_0d47f22b13a57e 47-49,73-75
+  s_d748ecc7c6949e::t_eaf703fc2b38e5 1260
+  s_f534a8b765963b::t_5fe633f871fc13 1628-1630
+  s_f534a8b765963b::t_0af55e7f3bfa74 1632-1637
+  s_f534a8b765963b::t_3466d87d63e367 1639-1640
+  s_f534a8b765963b::t_03e635cc9b930b 1642-1644,1646-1648
+  s_f534a8b765963b::t_02a34af00a337d 1650-1652,1666-1668
+  s_f534a8b765963b::t_9b71ba51f2d6de 1670-1672,1683-1685
+  s_f534a8b765963b::t_fdc53afb6203a9 1687-1689,1706-1708
+  s_f534a8b765963b::t_3d3d8e8e0babf6 1710-1715
+  s_f534a8b765963b::t_a7b189c6930a62 1717-1718
+  s_f534a8b765963b::t_4398b35998e084 1720
+  s_f534a8b765963b::t_4494ac9fe4da88 1722-1724
+  s_f534a8b765963b::t_4efd04949d835b 1726-1730
+  s_f534a8b765963b::t_cc7f1be63ab079 1732-1734,1738-1740
+  s_f534a8b765963b::t_932502ac1952ad 1742-1743
+  s_f534a8b765963b::t_2fd92076f09e5c 1745-1747,1750-1752
+  s_f534a8b765963b::t_0ccaee6781bb09 1754-1758
+  s_f534a8b765963b::t_084b319bfa4185 1760
+  s_f534a8b765963b::t_958a87750978f4 1762-1765
+  s_f534a8b765963b::t_338428b017a06c 1768
+  s_f534a8b765963b::t_c49227acadbdb0 1770-1774
+  s_f534a8b765963b::t_b3207a89340cd7 1776
+src/fleet_rlm/engine/signatures.py
+  s_f534a8b765963b::t_c5a8ac84f16eec 23,31-51
+src/fleet_rlm/sandbox/budget.py
+  s_d748ecc7c6949e::t_e71f8f41720e8c 17-18
+  s_d748ecc7c6949e::t_1a79fb9cf9835d 266-285
+  s_d748ecc7c6949e::t_a95b0915558a9d 167-168
+src/fleet_rlm/sandbox/manager.py
+  s_d748ecc7c6949e::t_465c7451c54c54 372-374
+  s_d748ecc7c6949e::t_26aebf94b175c5 151-153
+  s_d748ecc7c6949e::t_009beff7d7bd99 107-108
+  s_d748ecc7c6949e::t_a27924aabf9e76 242,375
+  s_d748ecc7c6949e::t_b3a494989323a2 239-241
+  s_bbe249619ca2c1::t_7ab00230e4e130 224-231,237-238,246-249
+  s_d748ecc7c6949e::t_ab78bc348a7197 159-160
+  s_d748ecc7c6949e::t_9ec7ece8871ce9 243-245
+tests/tui/test_clients.py
+  s_d748ecc7c6949e::t_abd2a01f3905ae 36
+  s_d748ecc7c6949e::t_cda241f0b8c290 356-358
+  s_d748ecc7c6949e::t_f88b067bb84303 360-362
+  s_d748ecc7c6949e::t_47ed3a81101b90 13
+  s_d2f974cade378e::t_7f863a67a3deaf 320-323,327-336,339-355,363-383
+  s_d748ecc7c6949e::t_c0dbfba60267c9 4574-4575
+  s_d748ecc7c6949e::t_fe5f8d0873cdfa 4500-4504
+  s_d748ecc7c6949e::t_ced499b0aeb596 359,4544-4573
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "14c627dc48701efaf5d2b075f3ef10ce82ddd22d",
+  "prompts": {},
+  "sessions": {
+    "s_25a7bdc2c4c910": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "97128ad8-1fd7-451c-a7a2-43b7928ec20f",
+        "model": "custom:GLM-5.3-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_289edda0da4d02": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-aa9b1818a195c1556",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_3c29c07a091b96": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-aeab61f1db15143c1",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_8a580ac8e625c9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1df34-a4af-7380-8e87-b5da92b62520",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_bbe249619ca2c1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1df94-2c6d-7241-acc8-9fecf098d289",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_d2f974cade378e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a08a26476443fc2c6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_d748ecc7c6949e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ffc743af-885c-4c9c-a71f-7f0c1ba3bc9d",
+        "model": "system.ai.claude-opus-5-5"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f534a8b765963b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1e177-5006-7f31-9b68-f66b7d4bec75",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
