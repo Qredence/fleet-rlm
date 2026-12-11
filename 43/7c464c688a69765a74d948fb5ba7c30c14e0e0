@@ -34,6 +34,11 @@ frontend/src/lib/run-activity.ts
   "git_ai_version": "1.7.5",
   "base_commit_sha": "437c464c688a69765a74d948fb5ba7c30c14e0e0",
   "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
   "sessions": {
     "s_dd181b0a6308d8": {
       "agent_id": {
