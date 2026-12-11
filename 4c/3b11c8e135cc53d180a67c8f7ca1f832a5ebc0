@@ -1,0 +1,126 @@
+frontend/src/lib/messages.ts
+  s_31ac04ebb529d8::t_25a1d95f65cc0c 17-36,40-41
+backend/skills/skill-creator/SKILL.md
+  s_31ac04ebb529d8::t_a9cdf5c92886f0 3,6-10
+backend/src/fleet_rlm/agent.py
+  s_31ac04ebb529d8::t_940af40ebb4792 6,16-18,25,28,32-43,50-53,64-70,73-74,78,180-232,290-358,373,414,417,427,463-464,533-547,552-554,572,591-592,645-649,663-664,687-690,772-875
+backend/tests/test_phase5_optimize.py
+  s_31ac04ebb529d8::t_c7c65468c5f3ff 1080,1124,1126
+  h_f276322eb5eb9f 14,1125
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 26,455,1496-1498,1500-1502,1520-1526,1530,1536-1542,1548,1552-1553,2502-2541,2633-2635
+  s_877ecaf1027747::t_482927592d22fe 149-150,525,1113-1115,1141-1143,1149-1242,1347-1353,1438,1452-1453,1460,1478-1479,1512,1532-1535,1636-1639,2460,2500-2501,2542-2632,2636-2708
+backend/skills/web-research/scripts/host_tools.py
+  s_31ac04ebb529d8::t_d854c6ea3279a0 1-118
+frontend/src/pages/MemoriesPage.tsx
+  s_31ac04ebb529d8::t_c48603da4d3c05 35,43,78-79,88,92-93,107-108,125,130-132,152-153,221-223,249-255,283-287
+scripts/fleet_workflow_baseline.py
+  s_31ac04ebb529d8::t_831779dac36b1b 301-302
+backend/skills/scientific-computing/SKILL.md
+  s_31ac04ebb529d8::t_910a9cb107226f 3,6-8
+frontend/src/lib/api.ts
+  s_31ac04ebb529d8::t_3cb03316c0e79a 28-29,200,203,213-218
+backend/.env.example
+  s_31ac04ebb529d8::t_1472050bc4d4fb 54-56
+backend/src/fleet_rlm/ui_stream.py
+  s_31ac04ebb529d8::t_33f3f29c93f272 5,34-45,141,179-197,228-230
+backend/skills/chart-visualization/SKILL.md
+  s_31ac04ebb529d8::t_9c9fa023716a5f 3,6-8
+backend/src/fleet_rlm/skills.py
+  h_f276322eb5eb9f 38-48,68,104-111,120,387-394
+  s_a1227d1b11d6df::t_7ecb202f39cc5d 3,7,24-28,55-62,67,69,79,112-119,121-143,170-180,182-184,191-199,204-206,211-213,215,220-239,266,270,280,288-289,293-295,303-306,313,328,365,377-386,395-415,417,421,431,463
+backend/skills/recursive-synthesis/SKILL.md
+  s_31ac04ebb529d8::t_79ed6ac60d21a1 3,6-8
+backend/skills/document-extraction/SKILL.md
+  s_31ac04ebb529d8::t_164516a5951880 3,6-8
+backend/skills/web-research/SKILL.md
+  s_31ac04ebb529d8::t_338474c3cb5cea 1-11
+backend/alembic/versions/0007_turn_lessons.py
+  s_31ac04ebb529d8::t_a2014812cfd2dc 1-30
+backend/src/fleet_rlm/api.py
+  h_f276322eb5eb9f 1127,1260-1261,1263-1265,1714,1716-1720,1752
+  s_f5ad239a7db6c3::t_a4a024b6ef2406 15,72,91,114,118,124,143,368-369,385-388,607,1063,1070-1071,1105-1126,1128-1140,1144-1146,1152,1434-1459,1481-1482,1501-1512,1577,1581-1584,1586,1621-1626,1636,1641,1687,1715,1746-1751,1770-1780,1786-1789
+backend/src/fleet_rlm/db.py
+  s_31ac04ebb529d8::t_7fe787bdcb17bd 30,39,162,166-169,505-558,568-574,588,591-599,772-784,797-816,818,820-844,846-850,853,859,863-867,889-893
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_31ac04ebb529d8::t_505f29b784823b 3,61-62,74-86,121-122,266,305-309,311-313
+backend/src/fleet_rlm/config.py
+  s_31ac04ebb529d8::t_7f3b07318df91b 39-42
+backend/skills/spreadsheet-audit/SKILL.md
+  s_31ac04ebb529d8::t_d3959a3c8bfc6e 3,6-8
+backend/skills/data-analysis/SKILL.md
+  s_31ac04ebb529d8::t_bd67e22f2a47e1 3,6-8
+backend/pyproject.toml
+  s_31ac04ebb529d8::t_7e62f3f7d54b26 152-160
+backend/tests/test_phase1_locking.py
+  s_31ac04ebb529d8::t_46a2bce868c521 33,35,42,47,190-203,216-221,602-664
+frontend/src/components/agent/TurnActivity.tsx
+  s_35a22bf92eeaab::t_83d7a8b6328e31 1-135
+backend/src/fleet_rlm/optimize.py
+  s_0cf8b022fdf2c5::t_f6c0755b6c0890 782
+backend/tests/test_phase2_engine.py
+  s_877ecaf1027747::t_650d1c271e6cdf 28,39,1278,1280,1294-1296,1305-1308,1310,1326,1329-1334,1663,1674,1731,1789,1847,1859,1864-1920,1924-1925,1928,1936-1954,1962,1984-1989,2167-2335
+frontend/src/components/agent/MessageParts.tsx
+  s_a1227d1b11d6df::t_f4e7a421ed70a0 10,15,17,22,24-26,39-42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4c3b11c8e135cc53d180a67c8f7ca1f832a5ebc0",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_0cf8b022fdf2c5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26681-2536-78f2-88fd-9e2019b75cab",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_31ac04ebb529d8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21183-34a8-7d10-92b2-7d65775a6a81",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_35a22bf92eeaab": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356dfmUIO5ngrmMKcsSYq",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_877ecaf1027747": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a261a4-3c52-71d1-8535-100258e388e5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f5ad239a7db6c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2560b-aab3-71b0-8ef3-c16115863c05",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
