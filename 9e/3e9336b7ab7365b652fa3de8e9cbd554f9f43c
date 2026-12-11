@@ -1,9 +1,9 @@
 frontend/src/components/optimization/RunFullDiffSheet.tsx
-  h_f276322eb5eb9f 1-2,548,640-641
+  s_2a99574d36de0c::t_848663a73b731a 1-2,548,640-641
 frontend/src/components/optimization/RunInspectorPanel.tsx
-  h_f276322eb5eb9f 1-2,92-93,118,144,358,360
+  s_2a99574d36de0c::t_3cae0428d990c3 1-2,92-93,118,144,358,360
 frontend/src/components/optimization/optimization-report.ts
-  h_f276322eb5eb9f 2,53,175-191
+  s_ca6312a8b99d78::t_1d164086b4d273 2,53,175-191
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -13,6 +13,24 @@ frontend/src/components/optimization/optimization-report.ts
   "humans": {
     "h_f276322eb5eb9f": {
       "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_2a99574d36de0c": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "4ed89685-2f10-4e45-bc75-c59443703557",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_ca6312a8b99d78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22639-acfe-73a3-8b62-d0533d48ae83",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
     }
   }
 }
