@@ -1,0 +1,40 @@
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 15,46
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 911-912,1466,1566-1569,2031
+docs/evaluation-baseline.md
+  h_f276322eb5eb9f 84-85,89,95,102,139,307
+docs/architecture.md
+  h_f276322eb5eb9f 47
+backend/src/fleet_rlm/opt_runner.py
+  h_f276322eb5eb9f 302
+CHANGELOG.md
+  h_f276322eb5eb9f 12,46,51
+scripts/fleet_workflow_baseline.py
+  h_f276322eb5eb9f 792-793,833
+backend/src/fleet_rlm/interpreter.py
+  h_f276322eb5eb9f 29,57,81-82,150,212,226,247,262,1299,1302,1369,1518,1523,1528-1543,1545,1547,1549-1550,1558,1577-1578,1624,1745,1777
+scripts/daytona_migration_cases.py
+  h_f276322eb5eb9f 104,130,159-169,212-217,228,268,274,301,417,424-431,435,540,543,558,563
+backend/tests/test_volume_storage.py
+  h_f276322eb5eb9f 298-306,352-353
+backend/alembic/versions/0004_daytona_v2_cutover.py
+  h_f276322eb5eb9f 1
+Makefile
+  h_f276322eb5eb9f 27
+docs/daytona-v2-migration.md
+  h_f276322eb5eb9f 1,3,12,14,22,24,26-28
+README.md
+  h_f276322eb5eb9f 30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "517ef23bdd27e57e6d44f3acbdd83210602bf951",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
