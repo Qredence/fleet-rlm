@@ -1,0 +1,148 @@
+backend/eval_datasets/challenge-v1/cases.jsonl
+  s_637822cff1b74e::t_db173c9aec93d5 1-18
+backend/src/fleet_rlm/eval_metrics.py
+  h_f276322eb5eb9f 866
+  h_f276322eb5eb9f 155-236,311-312,317,326-349,423-428,436-437,543-550,769-770,773-865
+backend/eval_datasets/challenge-v1/fixtures.py
+  s_c1f3aca2ad1824::t_77ec3ae183b050 1-238
+scripts/oolong_product.py
+  h_f276322eb5eb9f 219
+  s_f5ad239a7db6c3::t_c24f5adf7cbb92 1-218,220-285
+docs/evaluation.md
+  h_f276322eb5eb9f 273-275
+  s_5cc0a6291562db::t_74853f069bff80 173-175
+  s_5cc0a6291562db::t_7429ec34ffdbd6 170-172
+  s_f5ad239a7db6c3::t_8d64b223d85d89 17-20,102-169,176-272,276-277
+backend/tests/test_optimization_ui_api.py
+  s_637822cff1b74e::t_b295167f84a27d 2103-2104,2132-2139
+scripts/long_context_probe.py
+  h_f276322eb5eb9f 54,56,59
+  s_dd76960054c6b7::t_91aed269f5f852 1-53,55,57-58,60-93
+backend/src/fleet_rlm/optimize.py
+  h_f276322eb5eb9f 2103,2351,2355,2380,2855
+  s_0cf8b022fdf2c5::t_f5ea478d5d0e74 41,43-50,59,66,70,1442-1443,2497-2536,2538,2541,2549-2582,2584-2585,2595-2638,2659-2724,2750,2759-2760,2852-2854,2856-2858,2867-2869,2891-2894,2896-2917,2922,2941,2943,2992,3000-3021,3023-3049,3057,3078,3101-3103,3131-3142,3154-3157,3160,3171-3172,3201-3203,4021-4040,4065-4070,4152-4163,4220-4221
+docs/runbooks/operating-fleet-rlm.md
+  s_dd76960054c6b7::t_9630161a5a755c 87
+scripts/diagnostics/README.md
+  s_dd76960054c6b7::t_0bdafdbc868357 1-7
+backend/tests/test_phase2_engine.py
+  s_dd76960054c6b7::t_7cd43fd97091bd 1117
+backend/src/fleet_rlm/http/optimizations.py
+  s_637822cff1b74e::t_b8754d118ec11a 912-916
+backend/tests/test_phase5_optimize.py
+  h_f276322eb5eb9f 1544-1545,1550,1552,1554,1558-1559,2451,2463-2464,2479-2493,2500,2515-2516,2521,2545,3891,3931
+  s_0cf8b022fdf2c5::t_95014d05414b56 110-407
+backend/src/fleet_rlm/skill_revision_eval.py
+  s_637822cff1b74e::t_9b33e1b0c70ac3 13,90
+.circleci/smoke-wheel.sh
+  s_637822cff1b74e::t_da40770480e653 42-43,45
+  h_f276322eb5eb9f 44,47
+backend/src/fleet_rlm/db.py
+  h_f276322eb5eb9f 1785-1790,1793,1817,2105,2116-2118,2155
+docs/fleet-rlm-benchmark-findings.md
+  s_5cc0a6291562db::t_4846187247c96e 1-47
+scripts/long_context_fleet.py
+  h_f276322eb5eb9f 34,49-52,66,71-83,106,182
+  s_dd76960054c6b7::t_5979e7be8b4a7f 1-33,35-48,53-65,67-70,84-105,107-181,183-189
+scripts/diagnostics/skill_routing_acceptance.py
+  s_dd76960054c6b7::t_929b1e5b6ee944 20
+scripts/long_context_control.py
+  s_dd76960054c6b7::t_4788af11b3956a 1-37,39-44,47-49,52-53,58-172,186-326
+  h_f276322eb5eb9f 38,45-46,50-51,54-57,173-185
+backend/tests/test_optimization_db_schema.py
+  h_f276322eb5eb9f 362-364
+backend/src/fleet_rlm/eval_qualification.py
+  s_637822cff1b74e::t_d290e0d239bdd2 59-60,99,111-133
+  h_f276322eb5eb9f 244-245,252-253,256,266,288,290,300
+scripts/long_context_report.py
+  h_f276322eb5eb9f 43-51,147-151,187-193
+  s_f5ad239a7db6c3::t_f3ab6ae2296c8b 1-42,52-146,152-186,194-271
+scripts/diagnostics/rlm_development_ablation.py
+  h_f276322eb5eb9f 6,20,23,187-192,203,227,417,630-653,655,661-662,708-709
+  s_f5ad239a7db6c3::t_793b716a9be994 1-5,7-19,21-22,24-186,193-202,204-226,228-416,418-629,654,656-660,663-707,710-804
+docs/evaluation-baseline.md
+  s_dd76960054c6b7::t_e29f19482bd5dd 1-38,50-51,59-247,252,306
+backend/tests/test_skill_workflow_fixtures.py
+  s_f5ad239a7db6c3::t_8e64c589e55dc7 15,45-90
+scripts/daytona_migration_cases.py
+  s_f5ad239a7db6c3::t_63c25cbbe5f188 21
+scripts/diagnostics/classification_control.py
+  s_f5ad239a7db6c3::t_3a20e98e560c07 1-433
+scripts/diagnostics/dspy_baseline.py
+  s_f5ad239a7db6c3::t_fb97bc62c9e3bc 6,18,20-25,28,35-37
+scripts/diagnostics/gepa_pilot.py
+  s_f5ad239a7db6c3::t_b58be90eb8b994 12,22
+scripts/diagnostics/oolong_workspace_audit.py
+  s_f5ad239a7db6c3::t_85c836a6a4ab9f 1-337
+scripts/fleet_workflow_baseline.py
+  s_f5ad239a7db6c3::t_ce4accade568cd 20-23,30,121,129,139,778,780-782,819-837
+scripts/long_context_cases.py
+  s_f5ad239a7db6c3::t_c591f9ec43e2c2 1-223
+scripts/oolong_cases.py
+  s_f5ad239a7db6c3::t_056018a58b9df3 1-128
+scripts/workflow_evidence.py
+  s_f5ad239a7db6c3::t_219ead0d92e777 1-177
+scripts/workflow_http.py
+  s_f5ad239a7db6c3::t_db7d83785a73f4 1-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "baf5cc423feb8119960d68a86a583a6f9a0753ac",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  },
+  "sessions": {
+    "s_0cf8b022fdf2c5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26681-2536-78f2-88fd-9e2019b75cab",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_5cc0a6291562db": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a255d4-d193-7e80-bfcc-7425ed70c799",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_637822cff1b74e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24e7a-50ce-7cb2-8d75-ca438b1627fe",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c1f3aca2ad1824": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "4f1bd4f5-2b7e-4354-94e3-547035360ef9",
+        "model": "custom:openai-byok/gpt-6.2-sol"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_dd76960054c6b7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25112-9515-7130-a034-44361d242f92",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_f5ad239a7db6c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2560b-aab3-71b0-8ef3-c16115863c05",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
