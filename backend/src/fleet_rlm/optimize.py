@@ -35,11 +35,13 @@ import dspy
 import httpx
 import mlflow
 import mlflow.dspy
+from dspy.clients.call_context import adapter_fallback_scope
 from dspy.experimental import ReAnchor
 from dspy.primitives.code_interpreter import CodeExecutionError
 from dspy.primitives.sandbox_guest import CALL_TOOL, LM_TOOL, TAG, WIRE
 from dspy.teleprompt.gepa import InstructionProposer
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
+from dspy.utils.exceptions import AdapterParseError
 from gepa.core.callbacks import (
     BudgetUpdatedEvent,
     CandidateAcceptedEvent,
@@ -47,7 +49,9 @@ from gepa.core.callbacks import (
     IterationEndEvent,
     OptimizationEndEvent,
     ProposalEndEvent,
+    ProposalStartEvent,
 )
+from gepa.strategies.component_selector import RoundRobinReflectionComponentSelector
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 from sqlalchemy import select
 
@@ -2323,6 +2327,61 @@ def _ephemeral_daytona_interpreter(
         yield pool.interpreter_factory
 
 
+_CORRECTIVE_XML_INSTRUCTIONS = (
+    "The previous action could not be parsed. Regenerate the same action using the exact "
+    "XML output fields described below. Put Python, including any workspace tool or SUBMIT "
+    "call, inside <code> and </code>. Do not emit provider tool-call markup or an outer "
+    "Markdown fence."
+)
+
+
+class _CorrectiveActionXMLAdapter(dspy.XMLAdapter):
+    """Keep normal DSPy fallback and correct only terminal native action parse failures."""
+
+    def __init__(self) -> None:
+        super().__init__(use_native_function_calling=True)
+        self._correction = dspy.XMLAdapter(
+            use_native_function_calling=True, use_json_adapter_fallback=False
+        )
+
+    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
+        if signature.input_fields.keys() != {"history", "variables_info", "iteration"} or (
+            signature.output_fields.keys() != {"reasoning", "code"}
+        ):
+            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+
+        with adapter_fallback_scope() as progress:
+            try:
+                return super().__call__(lm, lm_kwargs.copy(), signature, demos, inputs)
+            except AdapterParseError:
+                if progress.emitted:
+                    raise
+                span = mlflow.get_current_active_span()
+                if span is not None:
+                    span.set_attribute("fleet.rlm.corrective_xml_retry", "attempted")
+                try:
+                    result = self._correction(
+                        lm,
+                        lm_kwargs,
+                        signature.append_instructions(_CORRECTIVE_XML_INSTRUCTIONS),
+                        demos,
+                        inputs,
+                    )
+                except AdapterParseError as error:
+                    # DSPy matches terminal format failures to the declared predictor by
+                    # signature identity. The runtime and retry each derive a per-call signature.
+                    state = _ROLLOUT_STATE.get()
+                    declared_signature = (
+                        state.rlm.generate_action.signature if state is not None else signature
+                    )
+                    # AdapterParseError's annotation describes an instance, but DSPy stores a class.
+                    error.signature = cast(dspy.Signature, declared_signature)
+                    raise
+                if span is not None:
+                    span.set_attribute("fleet.rlm.corrective_xml_retry", "recovered")
+                return result
+
+
 @contextmanager
 def _rlm_execution_context(
     settings: Settings,
@@ -2332,17 +2391,21 @@ def _rlm_execution_context(
     local_interpreter: bool,
     num_threads: int | None = None,
 ) -> Generator[_DaytonaSandboxPool | None]:
+    adapter_options = {"adapter": _CorrectiveActionXMLAdapter()} if program_kind == "rlm" else {}
     if program_kind == "rlm" and not local_interpreter:
         pool_size = max(1, min(num_threads or 2, 4))
         with (
             _ephemeral_daytona_pool(settings, pool_size=pool_size) as pool,
             dspy.context(
-                lm=root_lm, interpreter_factory=pool.interpreter_factory, track_usage=True
+                lm=root_lm,
+                interpreter_factory=pool.interpreter_factory,
+                track_usage=True,
+                **adapter_options,
             ),
         ):
             yield pool
         return
-    with dspy.context(lm=root_lm, track_usage=True):
+    with dspy.context(lm=root_lm, track_usage=True, **adapter_options):
         yield None
 
 
@@ -2497,6 +2560,7 @@ class RlmExperiment:
     variant: Literal["standard", "diagnostic", "guided"] = "diagnostic"
     frontier: Literal["instance", "hybrid"] = "instance"
     candidate: Path | None = None
+    component_selector: Literal["default", "action"] = "default"
 
     def cases(self, splits: Mapping[str, list[dspy.Example]]) -> list[dspy.Example]:
         if self.mode == "baseline":
@@ -2544,6 +2608,15 @@ class _GepaProgress:
     def on_optimization_end(self, event: OptimizationEndEvent) -> None:
         self._emit(event["total_metric_calls"])
 
+    def on_proposal_start(self, event: ProposalStartEvent) -> None:
+        # GEPA builds each selected task's dataset before selecting the next task.
+        self.reflection[-1].update(
+            event="proposal_attempt",
+            trace_counts={
+                name: len(event["reflective_dataset"].get(name, [])) for name in event["components"]
+            },
+        )
+
     def on_proposal_end(self, event: ProposalEndEvent) -> None:
         self.reflection.append(
             {
@@ -2575,7 +2648,11 @@ class _GepaProgress:
 
     def on_iteration_end(self, event: IterationEndEvent) -> None:
         iteration = event["iteration"]
-        if not self.reflection or self.reflection[-1]["iteration"] != iteration:
+        if (
+            not self.reflection
+            or self.reflection[-1]["iteration"] != iteration
+            or self.reflection[-1]["event"] == "proposal_attempt"
+        ):
             self.reflection.append({"iteration": iteration, "event": "no_proposal"})
 
     def _emit(self, calls: int) -> None:
@@ -2588,6 +2665,23 @@ class _GepaProgress:
             total=self.budget,
             baseline_score=self.baseline_score,
         )
+
+
+def _bind_gepa_log_dir(log_dir: Path, selector: str) -> None:
+    marker = log_dir / "gepa-component-selector.txt"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    if not marker.exists() and (log_dir / "gepa_state.bin").exists() and selector != "default":
+        raise ValueError(
+            "GEPA checkpoint has no recorded component selector. Use a fresh --log-dir."
+        )
+    try:
+        with marker.open("x", encoding="utf-8") as file:
+            file.write(f"{selector}\n")
+    except FileExistsError:
+        if marker.read_text(encoding="utf-8").strip() != selector:
+            raise ValueError(
+                "GEPA component selector differs from --log-dir. Use a fresh directory."
+            ) from None
 
 
 def _compile_rlm_candidate(
@@ -2614,7 +2708,40 @@ def _compile_rlm_candidate(
         "seed": seed,
         "track_stats": True,
         "gepa_kwargs": options,
+        "add_format_failure_as_feedback": (
+            isinstance(student, _OfflineWorkspaceProgram) and experiment.variant != "standard"
+        ),
     }
+    round_robin = RoundRobinReflectionComponentSelector()
+    action_name = None
+    if experiment.component_selector == "action":
+        action_names = [
+            name
+            for name, _ in student.named_predictors()
+            if name.rsplit(".", 1)[-1] == "generate_action"
+        ]
+        if len(action_names) != 1:
+            raise ValueError("Action selection requires exactly one generate_action predictor")
+        action_name = action_names[0]
+
+    def select_components(state, trajectories, scores, candidate_idx, candidate):
+        names = (
+            [action_name]
+            if action_name is not None
+            else round_robin(state, trajectories, scores, candidate_idx, candidate)
+        )
+        # If dataset construction fails, no proposal callback will update this row.
+        progress.reflection.append(
+            {
+                "iteration": state.i + 1,
+                "event": "no_proposal",
+                "components": list(names),
+                "trace_counts": dict.fromkeys(names, 0),
+            }
+        )
+        return names
+
+    kwargs["component_selector"] = select_components
     if experiment.variant == "guided":
         kwargs["instruction_proposer"] = InstructionProposer(
             additional_instructions=_REFLECTION_GUIDANCE
@@ -2627,7 +2754,8 @@ def _compile_rlm_candidate(
         assert budget is not None
         minibatch = min(3, len(trainset))
         headroom = 2 * minibatch + len(valset)
-        stop_limit = budget - headroom + 1 if budget > headroom else budget
+        # GEPA scores the seed on validation before checking the iteration stop condition.
+        stop_limit = max(len(valset), budget - headroom + 1)
         kwargs.update(max_metric_calls=budget, reflection_minibatch_size=minibatch)
         options["stop_callbacks"] = MaxMetricCallsStopper(stop_limit)
     progress._emit(0)
@@ -2665,6 +2793,7 @@ def _finish_rlm_baseline(
     progress: _ProgressEmitter | None,
 ) -> OptimizationResult:
     families = summarize_families(baseline.rows)
+    score = baseline.score if baseline.complete else None
     report.update(
         saved=False,
         eligible=False,
@@ -2684,21 +2813,21 @@ def _finish_rlm_baseline(
             for name, value in summary.items()
             if isinstance(value, (int, float))
         }
-        if baseline.score is not None:
-            metrics["baseline_development_score"] = baseline.score
+        if score is not None:
+            metrics["baseline_development_score"] = score
         tracking.log_metrics(metrics)
     if progress is not None:
         progress.emit(
             "completed",
             "Incumbent evaluation complete",
             status="completed",
-            baseline_score=baseline.score,
+            baseline_score=score,
         )
     return OptimizationResult(
         target="rlm",
         output_path=target_path,
         saved=False,
-        baseline_score=baseline.score,
+        baseline_score=score,
         optimized_score=None,
         train_size=len(splits["train"]),
         val_size=len(splits["val"]),
@@ -2750,12 +2879,12 @@ def optimize_rlm(
     """Compare native GEPA's candidate against a frozen incumbent on paired holdout cases."""
     if auto is not None and max_metric_calls is not None:
         raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
-    if max_metric_calls is not None and max_metric_calls < 1:
-        raise ValueError("max_metric_calls must be positive")
     if holdout_repeats < 1:
         raise ValueError("holdout_repeats must be positive")
     if program_kind != "rlm" and (incumbent is not None or experiment != RlmExperiment()):
         raise ValueError("Incumbent snapshots and experiments require the RLM program")
+    if log_dir is not None and experiment.mode in {"search", "qualify"}:
+        _bind_gepa_log_dir(log_dir, experiment.component_selector)
 
     extra_secrets = _collect_settings_secrets(
         settings, database_url=database_url, role_models=role_models
@@ -2788,6 +2917,9 @@ def optimize_rlm(
         val_ratio=resolved_val_ratio,
         seed=seed,
     )
+    minimum_budget = len(valset) if experiment.mode == "search" else 1
+    if max_metric_calls is not None and max_metric_calls < minimum_budget:
+        raise ValueError(f"max_metric_calls must be at least {minimum_budget} for this run")
 
     target_path = output_path or DEFAULT_OUTPUTS["rlm"]
     roles = role_models or {}
@@ -2842,9 +2974,9 @@ def optimize_rlm(
     # Keep rubric judge evaluations uncached so repeated holdout measurements stay independent.
     resolved_judge_lm.cache = False
 
-    resolved_max_metric_calls = max_metric_calls if auto is None else None
-    if auto is None and resolved_max_metric_calls is None:
-        resolved_max_metric_calls = DEFAULT_MAX_METRIC_CALLS
+    resolved_max_metric_calls = (
+        (max_metric_calls or DEFAULT_MAX_METRIC_CALLS) if auto is None else None
+    )
 
     splits = {"train": trainset, "val": valset, "holdout": holdout}
     active_splits = experiment.fixture_splits(splits)
@@ -2982,6 +3114,8 @@ def optimize_rlm(
                 devset=repeated_holdout,
                 metric=tracked_holdout_metric if progress_active else metric,
                 num_threads=num_threads,
+                # Development evidence accounts for every slot, including missing predictions.
+                max_errors={"baseline": holdout_total + 1}.get(experiment.mode),
                 display_progress=False,
             )
             if progress is not None:
@@ -3083,29 +3217,33 @@ def optimize_rlm(
                 candidate_correctness=candidate_summary["correctness"],
                 blocking_failure_count=len(blocking_failures),
                 paired_regression_count=len(paired_regressions),
+                split_label=split_label,
             )
         else:
             case_deltas, paired_regressions = [], []
             gate_checks = [
                 {
                     "name": "complete_holdout_evidence",
-                    "label": "All holdout repeats produced evidence",
+                    "label": f"All {split_label} repeats produced evidence",
                     "passed": False,
                     "actual": False,
                     "threshold": True,
-                    "reason": "A holdout arm has missing or invalid evaluation evidence.",
+                    "reason": f"A {split_label} arm has missing or invalid evaluation evidence.",
                 }
             ]
         comparison_passed = all(check["passed"] for check in gate_checks)
         eligible = comparison_passed and verified_ground_truth and experiment.mode == "qualify"
         saved = complete and (comparison_passed or force) and experiment.mode != "compare"
+        comparison_message = (
+            f"{split_label.capitalize()} comparison {'passed' if comparison_passed else 'failed'}"
+        )
         if progress is not None:
             progress.emit(
                 "saving_artifact",
-                "Verifying holdout promotion gate",
+                f"Checking {split_label} results",
                 baseline_score=baseline_score,
                 best_score=optimized_score,
-                message="Saved" if saved else "Discarded by holdout gate",
+                message=comparison_message,
             )
         candidate_sha256 = None
         if saved:
@@ -3132,6 +3270,9 @@ def optimize_rlm(
             "evaluation_split": "val" if experiment.mode == "search" else "holdout",
             "gepa_variant": experiment.variant if experiment.mode != "compare" else None,
             "gepa_frontier": experiment.frontier if experiment.mode != "compare" else None,
+            "gepa_component_selector": (
+                experiment.component_selector if experiment.mode in {"search", "qualify"} else None
+            ),
             "reflection_outcomes": search_progress.reflection,
             "compared_candidate_sha256": compared_candidate_sha256,
             "model_usage": {role: _reported_model_usage(lm) for role, lm in active_models.items()},
@@ -3159,7 +3300,7 @@ def optimize_rlm(
             "candidate_history": candidate_history,
             "lineages": {
                 split: sorted({name for ex in cases if (name := example_lineage(ex))})
-                for split, cases in splits.items()
+                for split, cases in active_splits.items()
             },
             "metrics": {
                 "baseline_holdout_score": baseline_score,
@@ -3199,6 +3340,7 @@ def optimize_rlm(
                     "evaluation_mode": experiment.mode,
                     "gepa_variant": report["gepa_variant"],
                     "gepa_frontier": report["gepa_frontier"],
+                    "gepa_component_selector": report["gepa_component_selector"],
                     "auto": auto if auto is not None else "budget",
                     "max_metric_calls": resolved_max_metric_calls,
                     "holdout_repeats": holdout_repeats,
@@ -3226,7 +3368,7 @@ def optimize_rlm(
             status="completed",
             baseline_score=baseline_score,
             best_score=optimized_score,
-            message="Artifact saved" if saved else "Discarded by holdout gate",
+            message="Artifact saved" if saved else comparison_message,
         )
 
     return OptimizationResult(
@@ -4036,6 +4178,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--gepa-variant", choices=("standard", "diagnostic", "guided"), default="diagnostic"
     )
     parser.add_argument("--gepa-frontier", choices=("instance", "hybrid"), default="instance")
+    parser.add_argument(
+        "--gepa-component-selector",
+        choices=("default", "action"),
+        default="default",
+        help="GEPA selection for native RLM (action targets generate_action).",
+    )
     return parser
 
 
@@ -4064,6 +4212,13 @@ def _parse_optimization_args(argv: Sequence[str] | None) -> argparse.Namespace:
         args.target != "rlm" or args.program != "rlm" or args.dataset is None
     ):
         parser.error("RLM experiments require --target rlm --program rlm and an explicit dataset")
+    if args.gepa_component_selector != "default" and (
+        args.target != "rlm"
+        or args.program != "rlm"
+        or args.baseline_only
+        or args.compare_candidate
+    ):
+        parser.error("--gepa-component-selector action requires native RLM compilation")
     if args.search_only and args.max_metric_calls is None:
         parser.error("--search-only requires an explicit --max-metric-calls")
     if args.target == "rlm" and args.dataset is None:
@@ -4158,6 +4313,7 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
                     variant=args.gepa_variant,
                     frontier=args.gepa_frontier,
                     candidate=args.compare_candidate,
+                    component_selector=args.gepa_component_selector,
                 ),
             )
         else:

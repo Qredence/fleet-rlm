@@ -11,7 +11,7 @@ import sys
 import weakref
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -30,7 +30,7 @@ from .config import Settings
 from .rlm_incumbent import RlmIncumbent, snapshot
 from .skill_names import SkillLabelNames
 from .skills import SkillRegistry, _bundled_skills_dir, read_skill_calibration
-from .storage import ObjectStorage, StorageIntegrityError
+from .storage import ObjectStorage, StorageError, StorageIntegrityError
 
 _LOG = logging.getLogger(__name__)
 
@@ -209,6 +209,10 @@ class JobRunSpec:
 
     target: store.OptimizationJobTarget
     program_kind: Literal["rlm", "flex"] = "rlm"
+    rlm_experiment: Literal["qualify", "baseline", "search", "compare"] = "qualify"
+    gepa_component_selector: Literal["default", "action"] = "default"
+    comparison_job_id: UUID | None = None
+    comparison_candidate: Path | None = None
     train_ratio: float | None = None
     val_ratio: float | None = None
     seed: int = 0
@@ -543,11 +547,11 @@ async def materialize_dataset_bytes(
 def builtin_dataset_path(
     settings: Settings, dataset_id: str
 ) -> tuple[OptimizationTarget, Path] | None:
-    eval_dir = resolve_eval_datasets_dir(settings)
-    for target, (builtin_id, filename) in opt_datasets.BUILTIN_DATASETS.items():
-        if dataset_id == builtin_id:
-            return target, eval_dir / filename
-    return None
+    builtin = opt_datasets.BUILTIN_DATASETS.get(dataset_id)
+    if builtin is None:
+        return None
+    target, filename = builtin
+    return target, resolve_eval_datasets_dir(settings) / filename
 
 
 def summarize_builtin_dataset(
@@ -580,7 +584,9 @@ def summarize_builtin_dataset(
     )
     result = BuiltinDatasetSummaryData(
         id=dataset_id,
-        name=path.name,
+        name=opt_datasets.CHALLENGE_DATASET_NAME
+        if dataset_id == opt_datasets.CHALLENGE_DATASET_ID
+        else path.name,
         target=target,
         row_count=len(rows),
         size_bytes=len(raw),
@@ -712,6 +718,51 @@ async def _admission_incumbent(
     except Exception as error:
         _LOG.warning("Could not verify the serving RLM for admission (%s)", type(error).__name__)
         raise JobAdmissionError("The serving RLM could not be verified") from error
+
+
+async def _comparison_candidate(
+    runtime: OptimizationRuntimeLike, job_id: UUID | None, incumbent: RlmIncumbent | None
+) -> Path | None:
+    if job_id is None:
+        return None
+    job = await store.get_optimization_job(runtime.sessionmaker, job_id)
+    if job is None:
+        raise JobAdmissionError("Search run not found", not_found=True)
+    report = job.report_json or {}
+    if (
+        job.target != "rlm"
+        or job.status != "completed"
+        or job.dataset_name != opt_datasets.CHALLENGE_DATASET_NAME
+        or report.get("evaluation_mode") != "search"
+        or not job.artifact_object_key
+        or not job.artifact_sha256
+        or job.artifact_size_bytes is None
+        or report.get("candidate_sha256") != job.artifact_sha256
+    ):
+        raise JobAdmissionError(
+            "Select a completed Fleet Challenge v1 search with a saved candidate"
+        )
+    if incumbent is None or report.get("rlm_incumbent") != incumbent.identity.model_dump(
+        mode="json"
+    ):
+        raise JobAdmissionError(
+            "The search candidate used a different incumbent. Run a fresh search."
+        )
+    try:
+        candidate = await materialize_artifact(
+            runtime,
+            object_key=job.artifact_object_key,
+            sha256=job.artifact_sha256,
+            size_bytes=job.artifact_size_bytes,
+        )
+    except (OSError, StorageError) as error:
+        _LOG.warning(
+            "Could not verify the search candidate for %s (%s)", job_id, type(error).__name__
+        )
+        raise JobAdmissionError(
+            "The search candidate could not be retrieved or verified"
+        ) from error
+    return candidate.absolute()
 
 
 def _validate_artifact_sync(
@@ -1162,12 +1213,15 @@ async def _resolve_job_dataset(
             raise JobAdmissionError(f"Target '{target}' requires a labeled JSONL dataset")
         return _JobDataset("db", "Past Completed Neon Runs")
 
-    builtin_id = opt_datasets.BUILTIN_DATASETS[target][0] if requested is None else requested
+    builtin_id = f"builtin:{target}" if requested is None else requested
     if (builtin := builtin_dataset_path(runtime.settings, builtin_id)) is not None:
         ds_target, path = builtin
         if ds_target != target:
             raise JobAdmissionError(f"Dataset '{requested}' is for target '{ds_target}'")
-        return _select_builtin_job_dataset(target, path, explicit=requested is not None)
+        dataset = _select_builtin_job_dataset(target, path, explicit=requested is not None)
+        if builtin_id == opt_datasets.CHALLENGE_DATASET_ID:
+            return replace(dataset, name=opt_datasets.CHALLENGE_DATASET_NAME)
+        return dataset
 
     assert requested is not None  # every target has a built-in identifier
     try:
@@ -1266,6 +1320,9 @@ def _job_config_snapshot(
     models = {role: credential.model for role, credential in spec.role_credentials.items()}
     snapshot: dict[str, Any] = {
         "program_kind": spec.program_kind if is_rlm else None,
+        "rlm_experiment": spec.rlm_experiment if is_rlm else None,
+        "gepa_component_selector": spec.gepa_component_selector if is_rlm else None,
+        "comparison_job_id": str(spec.comparison_job_id) if spec.comparison_job_id else None,
         "branch_mode": mode,
         "train_ratio": spec.train_ratio,
         "val_ratio": spec.val_ratio,
@@ -1321,6 +1378,8 @@ async def admit_optimization_job(
             raise JobAdmissionError(str(error)) from error
     config_snapshot = _job_config_snapshot(spec, effective, mode)
     incumbent = await _admission_incumbent(runtime, spec)
+    candidate = await _comparison_candidate(runtime, spec.comparison_job_id, incumbent)
+    spec = replace(spec, comparison_candidate=candidate)
     if incumbent is not None:
         config_snapshot["rlm_incumbent"] = incumbent.identity.model_dump(mode="json")
     if spec.memory_id is not None:
@@ -1594,6 +1653,16 @@ def _optimizer_arguments(
 def _rlm_arguments(spec: JobRunSpec, dataset_arg: Path | None) -> list[str]:
     cmd: list[str] = []
     cmd.extend(["--program", spec.program_kind])
+    if spec.rlm_experiment == "compare" and spec.comparison_candidate is None:
+        raise ValueError("Frozen comparison requires a verified candidate")
+    cmd.extend(
+        {
+            "qualify": [],
+            "baseline": ["--baseline-only"],
+            "search": ["--search-only", "--gepa-component-selector", spec.gepa_component_selector],
+            "compare": ["--compare-candidate", str(spec.comparison_candidate)],
+        }[spec.rlm_experiment]
+    )
     if spec.val_ratio is not None:
         cmd.extend(["--val-ratio", str(spec.val_ratio)])
     if spec.auto is not None:

@@ -1461,6 +1461,110 @@ async def test_job_admission_selects_dataset_before_scheduling(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "selector", "flag"),
+    [
+        ("baseline", "default", "--baseline-only"),
+        ("search", "default", "--search-only"),
+        ("search", "action", "--search-only"),
+    ],
+)
+async def test_challenge_development_jobs_preserve_holdout(
+    opt_app, monkeypatch, tmp_path, phase, selector, flag
+) -> None:
+    runtime = api.app.state.runtime
+    dataset_id = "builtin:rlm:challenge-v1"
+    builtin = opt_runner.builtin_dataset_path(runtime.settings, dataset_id)
+    assert builtin is not None
+    _, path = builtin
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fixture = Path(__file__).resolve().parents[1] / "eval_datasets/challenge-v1/cases.jsonl"
+    path.write_bytes(fixture.read_bytes())
+    supervise = AsyncMock()
+    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+
+    preview = await opt_app.client.get(
+        f"/api/optimizations/datasets/{dataset_id}/preview", headers=_AUTH
+    )
+    assert preview.status_code == 200
+    assert preview.json()["dataset"]["row_count"] == 18
+    assert len(preview.json()["rows"]) == 12
+    assert {row["split"] for row in preview.json()["rows"]} == {"train", "val"}
+
+    payload = {
+        "target": "rlm",
+        "dataset_id": dataset_id,
+        "rlm_experiment": phase,
+        "gepa_component_selector": selector,
+    }
+    if phase == "search":
+        payload["max_metric_calls"] = 80
+    result = await opt_app.client.post("/api/optimizations/jobs", headers=_AUTH, json=payload)
+    assert result.status_code == 201, result.text
+    job = result.json()
+    await runtime.optimization_tasks[UUID(job["id"])]
+    assert job["dataset_name"] == "Fleet Challenge v1"
+    assert job["config_json"]["rlm_experiment"] == phase
+    launch = supervise.call_args.kwargs
+    cmd = await opt_runner._worker_command(
+        launch["spec"], launch["branch_mode"], tmp_path, launch["builtin_dataset_path"]
+    )
+    assert flag in cmd
+    assert "--compare-candidate" not in cmd
+    if phase == "baseline":
+        assert "--search-only" not in cmd
+        assert "--max-metric-calls" not in cmd
+        assert "--gepa-component-selector" not in cmd
+    else:
+        assert cmd[cmd.index("--gepa-component-selector") + 1] == selector
+
+
+@pytest.mark.asyncio
+async def test_comparison_worker_can_read_candidate_from_relative_cache(
+    opt_app, monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    runtime = api.app.state.runtime
+    runtime.artifact_cache_dir = Path("cache")
+    digest = hashlib.sha256(b"{}").hexdigest()
+    candidate = runtime.artifact_cache_dir / f"{digest}.json"
+    candidate.parent.mkdir()
+    candidate.write_text("{}", encoding="utf-8")
+    incumbent = await opt_runner._resolve_rlm_incumbent(runtime)
+    search = SimpleNamespace(
+        target="rlm",
+        status="completed",
+        dataset_name=opt_datasets.CHALLENGE_DATASET_NAME,
+        artifact_object_key="candidate.json",
+        artifact_sha256=digest,
+        artifact_size_bytes=2,
+        report_json={
+            "rlm_incumbent": incumbent.identity.model_dump(mode="json"),
+            "evaluation_mode": "search",
+            "candidate_sha256": digest,
+        },
+    )
+    monkeypatch.setattr(db, "get_optimization_job", AsyncMock(return_value=search))
+    comparison_candidate = await opt_runner._comparison_candidate(runtime, uuid4(), incumbent)
+    work_dir = tmp_path / "worker"
+    work_dir.mkdir()
+    cmd = await opt_runner._worker_command(
+        opt_runner.JobRunSpec(
+            target="rlm", rlm_experiment="compare", comparison_candidate=comparison_candidate
+        ),
+        "configured_branch",
+        work_dir,
+        dataset_arg=None,
+    )
+
+    worker_candidate = work_dir / cmd[cmd.index("--compare-candidate") + 1]
+    assert worker_candidate.read_text(encoding="utf-8") == "{}"
+    monkeypatch.setattr(opt_runner, "materialize_artifact", AsyncMock(side_effect=StorageError))
+    with pytest.raises(opt_runner.JobAdmissionError, match="could not be retrieved or verified"):
+        await opt_runner._comparison_candidate(runtime, uuid4(), incumbent)
+
+
+@pytest.mark.asyncio
 async def test_launch_security_guards_local_interpreter_primary_db_port_and_ssrf(opt_app) -> None:
     client = opt_app.client
 

@@ -19,6 +19,7 @@ import mlflow
 import pytest
 from daytona.v2.filesystem import AsyncFileSystemService
 from dspy.adapters.xml_adapter import XMLAdapter
+from dspy.clients.call_context import stream_emitted
 from dspy.lm15 import Message, Request, Response, StreamAssemblyError, TextPart, ThinkingPart, Usage
 from dspy.primitives.code_interpreter import (
     CodeExecutionError,
@@ -26,13 +27,14 @@ from dspy.primitives.code_interpreter import (
     FinalOutput,
 )
 from dspy.utils.dummies import DummyLM
-from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError
+from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError, LMUnexpectedError
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import dispatch_solver, skills, tracing
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import (
+    _ACTION_FORMAT_GUIDANCE,
     _ACTION_GUIDANCE,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
@@ -84,6 +86,7 @@ from fleet_rlm.interpreter import (
     upload_workspace_file,
 )
 from fleet_rlm.model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
+from fleet_rlm.optimize import _CORRECTIVE_XML_INSTRUCTIONS, _CorrectiveActionXMLAdapter
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
     SkillRegistry,
@@ -890,6 +893,77 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
     model_output = next(row["evidence"]["outputs"] for row in rows if row["kind"] == "model")
     assert model_output["answer"] == "Gateway echoed [REDACTED] and [REDACTED]"
     assert model_key not in json.dumps(rows) and call_key not in json.dumps(rows)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "call_count"),
+    [
+        ("corrected", 3),
+        ("still_malformed", 3),
+        ("ordinary_fallback", 2),
+        ("non_action", 2),
+        ("provider_error", 1),
+        ("visible_output", 1),
+    ],
+)
+def test_optimizer_corrective_xml_retry(scenario, call_count):
+    dsml = (
+        '<｜DSML｜function_calls><｜DSML｜invoke name="SUBMIT">'
+        "</｜DSML｜invoke></｜DSML｜function_calls>"
+    )
+    fenced = "```python\nSUBMIT('malformed output')\n```"
+    code = "SUBMIT('valid action')"
+    requests = []
+
+    class Engine:
+        def complete(self, request):
+            requests.append(request)
+            if scenario == "provider_error":
+                raise RuntimeError("provider failed")
+            if scenario == "visible_output":
+                stream_emitted()
+            if len(requests) == 1:
+                body = dsml
+            elif scenario == "ordinary_fallback":
+                body = json.dumps({"plan": "Finish the task.", "code": code})
+            elif len(requests) == 3 and scenario == "corrected":
+                body = f"<plan>Finish the task.</plan><code>{code}</code>"
+            else:
+                body = fenced
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(body),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    lm = dspy.LM("fixture/model", engine=Engine(), cache=False)
+    if scenario == "non_action":
+        predict = dspy.Predict("task -> answer")
+        inputs = {"task": "Return JSON only."}
+    else:
+        predict = dspy.RLM("task -> answer").generate_action
+        inputs = {
+            "history": dspy.History(messages=[]),
+            "variables_info": "task: str",
+            "iteration": "1",
+        }
+    with dspy.context(lm=lm, adapter=_CorrectiveActionXMLAdapter()):
+        if scenario in {"corrected", "ordinary_fallback"}:
+            assert predict(**inputs).code == code
+        elif scenario == "provider_error":
+            with pytest.raises(LMUnexpectedError, match="provider failed"):
+                predict(**inputs)
+        else:
+            with pytest.raises(AdapterParseError):
+                predict(**inputs)
+
+    assert len(requests) == call_count
+    for index, request in enumerate(requests):
+        assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (index == 2)
+        assert dsml not in repr(request)
+        assert fenced not in repr(request)
 
 
 @pytest.mark.asyncio
@@ -3062,6 +3136,7 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     once = program.generate_action.signature.instructions
     assert once.count(_SUBMISSION_GUIDANCE.strip()) == 1
     assert once.count(_ACTION_GUIDANCE.strip()) == 1
+    assert once.count(_ACTION_FORMAT_GUIDANCE.strip()) == 1
 
     apply_submission_guidance(program)
     assert program.generate_action.signature.instructions == once
@@ -3094,10 +3169,12 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
 
     # Previously saved state receives the new action guidance alongside its existing budget guide.
     program.generate_action.signature = program.generate_action.signature.with_instructions(
-        once.replace(_ACTION_GUIDANCE.strip(), "").strip()
+        once.replace(_ACTION_GUIDANCE.strip(), "")
+        .replace(_ACTION_FORMAT_GUIDANCE.strip(), "")
+        .strip()
     )
     state = program.dump_state()
-    root_lm = DummyLM([{"plan": "Submit", "code": "SUBMIT('done', [])"}])
+    root_lm = DummyLM([{"plan": "Submit", "code": "SUBMIT('{\"done\": true}', [])"}])
     sub_lm = DummyLM([{"text": "unused"}])
 
     async def emit(*_):
@@ -3105,7 +3182,7 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
 
     prediction = await run_workspace_task(
         settings,
-        task="Return done",
+        task='Return only a JSON object with "done" set to true.',
         files_manifest=[],
         memories=[],
         interpreter_factory=make_interpreter_factory(
@@ -3117,10 +3194,12 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
         sub_lm=sub_lm,
         optimized_state=state,
     )
-    assert prediction.answer == "done"
+    assert json.loads(prediction.answer) == {"done": True}
     prompt = json.dumps(root_lm.get_convo(0)[0])
     assert prompt.count("On the penultimate") == 1
     assert prompt.count("Return the action signature's code field") == 1
+    assert prompt.count("Follow the adapter's response format") == 1
+    assert "applies to the answer string" in prompt
     assert "spawn_agent(task: string)" in prompt
 
 

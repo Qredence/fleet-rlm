@@ -23,10 +23,13 @@ VALID_SPLITS: frozenset[str] = frozenset({"train", "val", "holdout"})
 VALID_VERIFIER_TYPES: frozenset[str] = frozenset(
     {"exact", "json", "fact_checklist", "artifact", "rubric"}
 )
-BUILTIN_DATASETS: dict[OptimizationTarget, tuple[str, str]] = {
-    "skills": ("builtin:skills", "skills.jsonl"),
-    "memory": ("builtin:memory", "memory.jsonl"),
-    "rlm": ("builtin:rlm", "rlm.jsonl"),
+CHALLENGE_DATASET_ID = "builtin:rlm:challenge-v1"
+CHALLENGE_DATASET_NAME = "Fleet Challenge v1"
+BUILTIN_DATASETS: dict[str, tuple[OptimizationTarget, str]] = {
+    "builtin:skills": ("skills", "skills.jsonl"),
+    "builtin:memory": ("memory", "memory.jsonl"),
+    "builtin:rlm": ("rlm", "rlm.jsonl"),
+    CHALLENGE_DATASET_ID: ("rlm", "challenge-v1/cases.jsonl"),
 }
 MAX_DATASET_BYTES = 10 * 1024 * 1024
 MAX_DATASET_ROWS = 2000

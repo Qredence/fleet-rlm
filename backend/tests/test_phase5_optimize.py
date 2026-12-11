@@ -14,6 +14,7 @@ from dspy.clients.backend_selection import select_backend
 from dspy.clients.base_lm import BaseLM
 from dspy.evaluate.evaluate import EvaluationResult
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
+from dspy.utils.exceptions import AdapterParseError
 from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import (
@@ -279,6 +280,50 @@ def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, mon
     assert len(outcome.report["baseline_cases"]) == 12
 
 
+def test_challenge_baseline_keeps_scored_results_after_parse_errors(
+    settings, tmp_path, monkeypatch
+):
+    dataset = Path(__file__).resolve().parents[1] / "eval_datasets/challenge-v1/cases.jsonl"
+    good_case = optimize.load_rlm_dataset(dataset)[0]
+    signature = dspy.Signature("task -> code")
+    seen = []
+
+    def forward(_program, *, case_id, **_inputs):
+        seen.append(case_id)
+        if case_id == good_case.case_id:
+            return dspy.Prediction(answer=json.dumps(good_case.verifier["expected"]))
+        raise AdapterParseError(
+            adapter_name="XMLAdapter",
+            signature=signature,
+            lm_response="",
+            message="Invalid action format",
+        )
+
+    def forbid_gepa(**_kwargs):
+        pytest.fail("The evaluation-only baseline must not initialize GEPA")
+
+    monkeypatch.setattr(optimize._OfflineWorkspaceProgram, "forward", forward)
+    monkeypatch.setattr(dspy, "GEPA", forbid_gepa)
+    result = optimize.optimize_rlm(
+        settings,
+        database_url=_BRANCH_URL,
+        dataset=dataset,
+        output_path=tmp_path / "candidate.json",
+        local_interpreter=True,
+        holdout_repeats=1,
+        num_threads=2,
+        experiment=optimize.RlmExperiment(mode="baseline"),
+    )
+    assert len(seen) == 12
+    rows = result.report["baseline_cases"]
+    assert len(rows) == 12
+    assert {row["split"] for row in rows} == {"train", "val"}
+    assert sum(row["passed"] is True for row in rows) == 1
+    assert sum(row["passed"] is None for row in rows) == 11
+    assert result.report["baseline_evidence"]["complete"] is False
+    assert result.baseline_score is None
+
+
 def test_challenge_search_and_independent_comparison_use_separate_splits(
     settings, tmp_path, monkeypatch
 ):
@@ -294,42 +339,75 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
 
         def __call__(self, _program):
             evaluation_splits.append({case.split for case in self.devset})
-            return _holdout_at_score(self.devset, 50.0)
+            return _holdout_at_score(self.devset, 60.0 if len(evaluation_splits) % 2 == 0 else 50.0)
 
     def compile_candidate(student, *, trainset, valset, **_kwargs):
         compile_splits.append(({case.split for case in trainset}, {case.split for case in valset}))
-        return student.deepcopy()
+        candidate = student.deepcopy()
+        action = candidate.rlm.generate_action
+        action.signature = action.signature.append_instructions(
+            "Check row counts before submitting."
+        )
+        return candidate
 
     monkeypatch.setattr(dspy, "Evaluate", RecordedEvaluate)
     monkeypatch.setattr(optimize, "_compile_rlm_candidate", compile_candidate)
     candidate = tmp_path / "search.json"
+    search_logs = tmp_path / "search-logs"
     options = dict(
         database_url=_BRANCH_URL,
         dataset=directory / "cases.jsonl",
         local_interpreter=True,
         holdout_repeats=1,
     )
+    with pytest.raises(ValueError, match="max_metric_calls must be at least 6"):
+        optimize.optimize_rlm(
+            settings,
+            **options,
+            max_metric_calls=5,
+            experiment=optimize.RlmExperiment(mode="search"),
+        )
+    assert not evaluation_splits
     search = optimize.optimize_rlm(
         settings,
         **options,
         output_path=candidate,
-        force=True,
+        log_dir=search_logs,
         experiment=optimize.RlmExperiment(mode="search", variant="guided"),
     )
     assert search.saved and not search.report["eligible"]
+    assert set(search.report["lineages"]) == {"train", "val"}
+    assert search.report["gate_checks"][1]["label"] == "Validation score improved over baseline"
     assert set(search.report["provenance"]["split_sha256"]) == {"train", "val"}
     assert evaluation_splits == [{"val"}, {"val"}]
     assert compile_splits == [({"train"}, {"val"})]
+    assert (search_logs / "gepa-component-selector.txt").read_text().strip() == "default"
+    (search_logs / "gepa_state.bin").write_bytes(b"previous search")
+    with pytest.raises(ValueError, match="GEPA component selector differs"):
+        optimize.optimize_rlm(
+            settings,
+            **options,
+            log_dir=search_logs,
+            experiment=optimize.RlmExperiment(mode="search", component_selector="action"),
+        )
+    assert evaluation_splits == [{"val"}, {"val"}]
 
+    progress_path = tmp_path / "compare-progress.jsonl"
     compared = optimize.optimize_rlm(
         settings,
         **options,
         output_path=tmp_path / "independent.json",
+        progress=optimize._ProgressEmitter(progress_path),
         experiment=optimize.RlmExperiment(mode="compare", candidate=candidate),
     )
     assert evaluation_splits[2:] == [{"holdout"}, {"holdout"}]
     assert len(compile_splits) == 1
     assert not compared.saved and not compared.report["eligible"]
+    assert compared.report["comparison_passed"]
+    assert set(compared.report["lineages"]) == {"holdout"}
+    assert json.loads(progress_path.read_text().splitlines()[-1])["message"] == (
+        "Holdout comparison passed"
+    )
     assert set(compared.report["provenance"]["split_sha256"]) == {"holdout"}
     assert (
         compared.report["compared_candidate_sha256"]
@@ -460,6 +538,132 @@ def test_native_gepa_reflection_records_keep_verifier_evidence(submit):
     else:
         assert "expected '42', got '41'" in feedback["extract"]
         assert "Extraction produced the final output" in feedback["extract"]
+
+
+@pytest.mark.parametrize(
+    ("selector", "nested"), [("default", True), ("action", False), ("action", True)]
+)
+def test_native_gepa_action_component_selection(selector, nested, caplog):
+    from dspy.primitives.local_interpreter import LocalInterpreter
+    from dspy.utils.dummies import DummyLM
+
+    class WrappedRLM(dspy.Module):
+        def __init__(self, rlm):
+            super().__init__()
+            self.inner = rlm
+
+        def forward(self, task):
+            return self.inner(task=task)
+
+    rlm = dspy.RLM("task -> answer", max_iters=1, interpreter_factory=LocalInterpreter)
+    student = WrappedRLM(rlm) if nested else rlm
+    prefix = "inner." if nested else ""
+    action = prefix + "generate_action"
+    extract = prefix + "extract"
+    case = dspy.Example(task="Count the rows.", verifier={"type": "exact", "expected": "42"})
+    case = case.with_inputs("task")
+    budget = 9
+    progress = optimize._GepaProgress(None, None, budget)
+    with dspy.context(lm=DummyLM([{"plan": "Submit", "code": "SUBMIT('41')"}] * budget)):
+        compiled = optimize._compile_rlm_candidate(
+            student,
+            trainset=[case],
+            valset=[case],
+            metric=eval_metrics.rlm_metric,
+            reflection_lm=DummyLM(
+                [{"new_instruction": "Check the row count before submission."}] * budget
+            ),
+            num_threads=1,
+            log_dir=None,
+            seed=0,
+            auto=None,
+            budget=budget,
+            experiment=optimize.RlmExperiment(component_selector=selector),
+            progress=progress,
+        )
+
+    attempts = [row for row in progress.reflection if row["event"] == "proposal_attempt"]
+    proposed = [row for row in progress.reflection if row["event"] == "proposed"]
+    assert attempts and proposed
+    assert all(row["components"] == [action] for row in proposed)
+    assert 1 < compiled.detailed_results.total_metric_calls <= budget
+    if selector == "action":
+        assert all(row["trace_counts"] == {action: 1} for row in attempts)
+        assert not any(row["event"] == "no_proposal" for row in progress.reflection)
+    else:
+        assert f"No valid reflective examples found for {extract}" in caplog.text
+        assert {
+            "iteration": 2,
+            "event": "no_proposal",
+            "components": [extract],
+            "trace_counts": {extract: 0},
+        } in progress.reflection
+        assert not any(row["iteration"] == 2 for row in attempts)
+
+
+@pytest.mark.parametrize("variant", ["standard", "diagnostic", "guided"])
+def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, variant):
+    from dspy.primitives.local_interpreter import LocalInterpreter
+    from dspy.teleprompt.gepa.gepa_utils import DspyAdapter
+    from dspy.utils.dummies import DummyLM
+
+    marker = "wrong action envelope"
+    lm = DummyLM([{"unexpected": marker}] * 3)
+    student = optimize._OfflineWorkspaceProgram(settings, sub_lm=lm)
+    case = dspy.Example(task="Count the rows.").with_inputs("task")
+    action = "rlm.generate_action"
+    extract = "rlm.extract"
+
+    class InspectNativeAdapter:
+        def __init__(self, *, metric, add_format_failure_as_feedback, **_kwargs):
+            self.metric = metric
+            self.include_format_failure = add_format_failure_as_feedback
+
+        def compile(self, program, *, trainset, valset):
+            adapter = DspyAdapter(
+                student_module=program,
+                metric_fn=self.metric,
+                feedback_map={},
+                num_threads=1,
+                add_format_failure_as_feedback=self.include_format_failure,
+            )
+            candidate = {
+                name: predictor.signature.instructions
+                for name, predictor in program.named_predictors()
+            }
+            results = adapter.evaluate(trainset, candidate, capture_traces=True)
+            assert results.scores == [0.0]
+            assert len(results.trajectories) == 1
+            if variant == "standard":
+                with pytest.raises(Exception, match="No valid predictions found for any module"):
+                    adapter.make_reflective_dataset(candidate, results, [action, extract])
+            else:
+                records = adapter.make_reflective_dataset(candidate, results, [action, extract])
+                assert list(records) == [action]
+                (record,) = records[action]
+                assert marker in record["Generated Outputs"]
+                assert "Your output failed to parse" in record["Feedback"]
+                assert "<code>" in record["Feedback"]
+            return program
+
+    monkeypatch.setattr(dspy, "GEPA", InspectNativeAdapter)
+    with dspy.context(
+        lm=lm, adapter=optimize._CorrectiveActionXMLAdapter(), interpreter_factory=LocalInterpreter
+    ):
+        optimize._compile_rlm_candidate(
+            student,
+            trainset=[case],
+            valset=[case],
+            metric=eval_metrics.rlm_metric,
+            reflection_lm=lm,
+            num_threads=1,
+            log_dir=None,
+            seed=7,
+            auto=None,
+            budget=9,
+            experiment=optimize.RlmExperiment(mode="search", variant=variant),
+            progress=optimize._GepaProgress(None, None, 9),
+        )
 
 
 def test_native_predictor_feedback_shares_one_judge_result(monkeypatch):
@@ -767,7 +971,9 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
         dataset=dataset,
         output_path=rejected_path,
         local_interpreter=True,
+        experiment=optimize.RlmExperiment(component_selector="action"),
     )
+    assert rejected.report["gepa_component_selector"] == "action"
     assert rejected.saved is False
     assert (rejected.train_size, rejected.val_size, rejected.holdout_size) == (6, 2, 2)
     assert (rejected.baseline_score, rejected.optimized_score) == (60.0, 55.0)
@@ -1285,8 +1491,8 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
             return _holdout_at_score(self.devset, 45.0 if self.calls == 1 else 75.0)
 
     class FakeGEPA:
-        def __init__(self, **_kwargs):
-            pass
+        def __init__(self, **kwargs):
+            assert callable(kwargs["component_selector"])
 
         def compile(self, student, *, trainset, valset):
             seen_factories.append(dspy.settings.interpreter_factory)
@@ -1319,6 +1525,8 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
             "--output",
             str(output_path),
             "--local-interpreter",
+            "--gepa-component-selector",
+            "action",
         ],
         settings=settings,
     )
