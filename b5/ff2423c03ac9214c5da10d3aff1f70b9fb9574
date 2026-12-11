@@ -1,0 +1,245 @@
+backend/tests/test_phase5_optimize.py
+  s_20f4a89fdd8261::t_32ccc43524cc95 3680-3762
+docs/runbooks/operating-fleet-rlm.md
+  s_5798c8805f29c4::t_fa27f0c3c85e7a 35
+frontend/src/lib/api.ts
+  s_20f4a89fdd8261::t_c72080287f80e3 30-31,37-38,42-91,590-593
+frontend/package.json
+  s_20f4a89fdd8261::t_428921c1337763 20
+frontend/src/components/memories/MemoryEvaluationReport.tsx
+  s_20f4a89fdd8261::t_73e61439df9e5d 1-284
+backend/tests/test_optimization_ui_api.py
+  s_016b87be2d844f::t_43bd43e84cafa5 2338-2421
+docs/architecture.md
+  s_20f4a89fdd8261::t_55a45ca8059e55 17-18,35-36
+frontend/src/components/agent/MessageParts.tsx
+  s_c7decf9e9fa22a::t_3d80e02da1b391 21-23,96-97
+  s_20f4a89fdd8261::t_56420644d591bc 95,100-102,113
+backend/tests/test_phase3_api.py
+  s_89981f26bd1bf4::t_1029221ed06659 4235-4236,4238-4239
+  s_09d218a39d8046::t_1c28ff35bb66d0 129
+  s_652419621fa89e::t_96a568bf48397f 10,16,31,1288-1296,1311-1313,1332-1334,1344-1349,1357-1360,1367,1370-1375,1379-1386,1397-1403,1408-1409,1439-1460,1466-1467,1471-1476,1490-1503,1514-1517,3551-3553,3608-3613,3622,3625-3644,3649-3650,3662-3667,3682-3683,3702-3703,3720,3724-3725,3727-3738,3740,3742-3746,3751,3762-3810,4131-4234,4237,4240-4380
+  s_85675242dc9b94::t_cbf6116fdffb46 3726,3739,3741
+backend/src/fleet_rlm/http/chat.py
+  s_20f4a89fdd8261::t_e0b9388b0642b3 185-188,199,760-762,781-783,787
+frontend/src/lib/messages.ts
+  s_20f4a89fdd8261::t_22a0bb82575b58 21
+  s_c7decf9e9fa22a::t_3d80e02da1b391 25
+README.md
+  s_5798c8805f29c4::t_fa27f0c3c85e7a 36
+backend/skills/workflows/evaluate-memory/evaluate.py
+  s_016b87be2d844f::t_14b34bad31f7db 1-606
+backend/src/fleet_rlm/db.py
+  s_39f82f5078b5ac::t_a74337b83a86d1 66,184-185,210,292-293,307-310,425-428,827,834,856-861,1137,1143-1147,1149,1151,1154,1159-1169,1171-1179,1183-1184,1187,1589-1598,1602,1610-1611,1633-1636,1639,1840
+  s_aa90b289290e00::t_ed1c6af27a212b 1180-1182
+backend/src/fleet_rlm/skills.py
+  s_20f4a89fdd8261::t_9f8c9f0cc33838 121-132,145,147
+backend/src/fleet_rlm/opt_runner.py
+  s_016b87be2d844f::t_fe5ab6ea19a268 30,45-48,174,191-196,970,1229-1233,1246-1247,1258-1259,1276-1277,1317,1381-1383,1579,1592,1596-1653,1667-1671,1679-1684,1691-1697,1739-1745,1769,1856-1858,1862-1864,1976-1980
+frontend/pnpm-lock.yaml
+  s_20f4a89fdd8261::t_55fc999641541b 29-31,828-838,3116-3123
+backend/alembic/versions/0013_memory_evaluation_jobs.py
+  s_20f4a89fdd8261::t_8e73b8e78946fc 1-39
+backend/src/fleet_rlm/http/workspace.py
+  s_fe64d53c6b65f5::t_e76ba0cfda4a51 764-767
+  s_45d120dff312a5::t_a951ea02a3df0d 634-741,745-756,758,760,763,817
+  s_45d120dff312a5::t_4f103fe5efb2af 814-816
+  s_45d120dff312a5::t_2c5ab0b343ed14 818
+  s_a1227d1b11d6df::t_695bb10e027804 38,48,129-130,134-135,146-147,795,798-800,806,808-813,822-824
+backend/skills/web-research/scripts/host_tools.py
+  s_20f4a89fdd8261::t_91098bffdd4d06 1,3,27,29,32-33,57,95,98-131,143,149-154
+backend/alembic/versions/0007_turn_lessons.py
+  s_20f4a89fdd8261::t_c7c0ba5624119b 1
+backend/src/fleet_rlm/agent.py
+  s_5cdb9d5642027f::t_79513c14a250c4 473-477,794
+  s_e3756717526e1e::t_e5fe442281fcb6 4,404,464,468-472,500-503,507
+  s_20f4a89fdd8261::t_384d24f503c62b 391-399,447-448,453-454,478-499,504-506,509-531,677,793,795-796,914,1044-1065,1067,1074-1076,1084,1122-1123,1131-1136,1145-1147,1153-1156,1167-1168,1170-1180
+  s_5e92b6ab4ccdaf::t_0b4daa5d3181ec 508
+  s_1713b50185fe36::t_bc56008e71e73f 1025-1028
+backend/src/fleet_rlm/http/optimizations.py
+  s_20f4a89fdd8261::t_1d64e0211331a5 66
+backend/src/fleet_rlm/http/memory_evaluations.py
+  s_59f7baa85b27a1::t_176e687766b1df 1-205
+frontend/src/pages/MemoriesPage.tsx
+  s_016b87be2d844f::t_23e87471810ec6 5,24,153,190-192,225-229,251-252,254,290-463
+backend/tests/test_phase1_locking.py
+  s_20f4a89fdd8261::t_5c33113ba41497 50,708,720-721,725,729,731,737,740-741,745,757-760,768-789,794-797,799-807,809-812
+  s_56d348c8f6c516::t_2bd24c955afc8c 712,714-715,813
+backend/skills/workflows/evaluate-memory/web-truncation-v1.jsonl
+  s_20f4a89fdd8261::t_65c0846263fee1 1-24
+frontend/src/components/agent/MessageParts.test.tsx
+  s_20f4a89fdd8261::t_04f7ef15c2c55f 21,23-24,26,30-32
+  s_c7decf9e9fa22a::t_3d80e02da1b391 22,25,27-29
+frontend/src/components/memories/MemoryEvaluationReport.test.tsx
+  s_20f4a89fdd8261::t_92200de59bff5f 1-46
+frontend/src/components/agent/TurnActivity.tsx
+  s_20f4a89fdd8261::t_78d8ee520f7d80 22-23,164,175,215,219-221,223
+backend/alembic/versions/0012_procedure_memory_scope.py
+  s_20f4a89fdd8261::t_94fcddcefd1214 1-20
+backend/skills/web-research/SKILL.md
+  s_20f4a89fdd8261::t_c4cf934eb4da86 9-10,13-15
+backend/skills/workflows/evaluate-memory/SKILL.md
+  s_20f4a89fdd8261::t_526008f8f31da0 1-6
+frontend/src/components/ui/data-table.tsx
+  s_20f4a89fdd8261::t_49de495d69557e 1-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b5ff2423c03ac9214c5da10d3aff1f70b9fb9574",
+  "prompts": {},
+  "sessions": {
+    "s_016b87be2d844f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22cdf-9b27-7f61-aac7-0cbba84d1d13",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_09d218a39d8046": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356cWxSUKof40tgTFpBpW",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_1713b50185fe36": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356ccROf6buOQc28guy3i",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_20f4a89fdd8261": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22904-b13b-73e3-bd2d-6142b361d245",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_39f82f5078b5ac": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22ca8-4308-79f3-b9b7-06e353ed532b",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_45d120dff312a5": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356cR7eMgMefgzrFZ56VX",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_56d348c8f6c516": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csqoWfOdfXXuTvweaY",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_5798c8805f29c4": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356cREhr5QfGrsFuSq8fk",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_59f7baa85b27a1": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "72e94267-b7ec-432f-aafc-144f40e3ae8d",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_5cdb9d5642027f": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356d3t0eYI3lQhkX4kyQV",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_5e92b6ab4ccdaf": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csFSUsAinTuP7wbK77",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_652419621fa89e": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356cSVdGEecx7Q9v89B5R",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_85675242dc9b94": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356ctiqQksyY02Yr67Kyu",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_89981f26bd1bf4": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356cbXgeDRrKMDxW5BSyB",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_aa90b289290e00": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csL8zBiufP1JdJ3y6l",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c7decf9e9fa22a": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356ct736dI5QcsR5DdGU8",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_e3756717526e1e": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356crz5j9C8ujoJU2gxb0",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_fe64d53c6b65f5": {
+      "agent_id": {
+        "tool": "amp",
+        "id": "TU-0356csXeLG989sBQyoULtE",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
