@@ -1,0 +1,21 @@
+frontend/src/components/agent/MessageParts.test.tsx
+  s_a1227d1b11d6df::t_11eab7412a98db 80-81,87,89-110
+frontend/src/components/agent/MessageParts.tsx
+  s_a1227d1b11d6df::t_de06673db58e05 2-3,19-39,65-67,69,181,217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bc083b2fdd4ad6386bbdc7e81752e211ce376340",
+  "prompts": {},
+  "sessions": {
+    "s_a1227d1b11d6df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24aab-7539-7231-9350-2306bfa7c530",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
