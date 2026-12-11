@@ -1,0 +1,29 @@
+backend/src/fleet_rlm/interpreter.py
+  s_877ecaf1027747::t_018495015a1b50 7,59
+backend/src/fleet_rlm/optimize.py
+  s_0cf8b022fdf2c5::t_022d656e67991e 11,22,121,372,380,382,404,482,567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77c4ea2a3212f5f2fbe316cb651a00268c016d7b",
+  "prompts": {},
+  "sessions": {
+    "s_0cf8b022fdf2c5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26681-2536-78f2-88fd-9e2019b75cab",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_877ecaf1027747": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a261a4-3c52-71d1-8535-100258e388e5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
