@@ -507,7 +507,7 @@ class _RolloutTelemetry:
     web_calls: int = 0
     repeated_web_opens: int = 0
     web_exhausted: bool = False
-    completion: Literal["submit", "iteration_limit", "unknown"] = "unknown"
+    completion: Literal["submit", "iteration_limit", "action_format_error", "unknown"] = "unknown"
     error_samples: list[str] = field(default_factory=list)
     elapsed_ms: float | None = None
 
@@ -2098,6 +2098,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         web_fixtures: Mapping[str, Any] | None = None,
         enable_web_tools: bool | None = None,
         enable_spawn_agent: bool | None = None,
+        verify_action_failure: bool = False,
     ) -> dspy.Prediction:
         started = time.monotonic()
         resolved_manifest = list(files_manifest or [])
@@ -2171,26 +2172,25 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 if scoped_factory is not None:
                     rlm_kwargs["interpreter_factory"] = scoped_factory
                 result = self.rlm(**rlm_kwargs)
+            except AdapterParseError:
+                # GEPA needs the original exception for native format feedback.
+                if not verify_action_failure or telemetry.completion != "action_format_error":
+                    raise
+                telemetry.elapsed_ms = round((time.monotonic() - started) * 1000, 3)
+                return dspy.Prediction(telemetry=telemetry)
             finally:
                 _ROLLOUT_STATE.reset(token)
 
             trajectory = list(getattr(result, "trajectory", []) or [])
             telemetry.root_actions = len(trajectory)
-            if slot is None:
-                for step in trajectory:
-                    if isinstance(step, Mapping) and str(step.get("output", "")).startswith(
-                        "[Error]"
-                    ):
-                        telemetry.python_errors += 1
-                        if len(telemetry.error_samples) < 5:
-                            telemetry.error_samples.append(str(step.get("output", ""))[:160])
-            else:
-                for step in trajectory:
-                    out = str(step.get("output", "")) if isinstance(step, Mapping) else ""
-                    if out.startswith("[Error] SyntaxError"):
-                        telemetry.python_errors += 1
-                        if len(telemetry.error_samples) < 5:
-                            telemetry.error_samples.append(out[:160])
+            # Daytona already observes runtime errors during execution.
+            error_prefix = "[Error]" if slot is None else "[Error] SyntaxError"
+            for step in trajectory:
+                out = str(step.get("output", "")) if isinstance(step, Mapping) else ""
+                if out.startswith(error_prefix):
+                    telemetry.python_errors += 1
+                    if len(telemetry.error_samples) < 5:
+                        telemetry.error_samples.append(out[:160])
 
             turn_tel = agent.TurnTelemetry()
             if hasattr(result, "history") and getattr(result.history, "messages", None):
@@ -2371,6 +2371,9 @@ class _CorrectiveActionXMLAdapter(dspy.XMLAdapter):
                     # DSPy matches terminal format failures to the declared predictor by
                     # signature identity. The runtime and retry each derive a per-call signature.
                     state = _ROLLOUT_STATE.get()
+                    if state is not None and state.depth == 0 and error.lm_response.strip():
+                        state.telemetry.completion = "action_format_error"
+                        state.telemetry.root_actions = len(inputs["history"].messages)
                     declared_signature = (
                         state.rlm.generate_action.signature if state is not None else signature
                     )
@@ -2512,6 +2515,7 @@ def _repeat_holdout_examples(
     *,
     repeats: int,
     include_case_id: bool,
+    experimental: bool = False,
 ) -> list[dspy.Example]:
     repeated: list[dspy.Example] = []
     input_keys = (
@@ -2525,7 +2529,11 @@ def _repeat_holdout_examples(
             copied = ex.copy()
             copied.case_id = case_id
             copied.eval_repeat = repeat
-            repeated.append(copied.with_inputs(*input_keys))
+            if experimental and getattr(ex, "benchmark", None) == "fleet-challenge-v1":
+                copied.verify_action_failure = True
+                repeated.append(copied.with_inputs(*input_keys, "verify_action_failure"))
+            else:
+                repeated.append(copied.with_inputs(*input_keys))
     return repeated
 
 
@@ -3060,7 +3068,10 @@ def optimize_rlm(
     gepa_trainset = _with_case_id_inputs(trainset) if program_kind == "rlm" else list(trainset)
     gepa_valset = _with_case_id_inputs(valset) if program_kind == "rlm" else list(valset)
     repeated_holdout = _repeat_holdout_examples(
-        eval_cases, repeats=holdout_repeats, include_case_id=(program_kind == "rlm")
+        eval_cases,
+        repeats=holdout_repeats,
+        include_case_id=(program_kind == "rlm"),
+        experimental=experiment.mode != "qualify",
     )
     holdout_total = len(repeated_holdout)
     eval_phase = "baseline"

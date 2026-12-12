@@ -2,8 +2,8 @@
 
 ## M1 — GEPA learning signal
 - [x] 1.1 Preserve verifier feedback
-- [ ] 1.2 Native component selection experiment
-  - Local tests cover native round-robin and action-only selection. The live comparison is pending review and a complete development baseline. The latest run scored 35 of 36 rollouts. [Comparison protocol](evaluation.md#challenge-benchmark-and-gepa-comparisons) · [Baseline evidence](evaluation-baseline.md#corrective-xml-retry-2026-12-11)
+- [x] 1.2 Native component selection experiment
+  - [Matched searches](evaluation-baseline.md#component-selection-experiment-2026-12-12) followed a 36/36 development baseline. Round-robin passed 18/18 fresh validation attempts and action-only passed 17/18. The [frozen round-robin candidate](evaluation-baseline.md#frozen-holdout-comparison) improved holdout passes from 15/18 to 18/18 by fixing one chart answer schema. Round-robin remains the default. Neither candidate is eligible for promotion.
 - [x] 1.3 Native format-failure feedback
   - Diagnostic and guided GEPA use DSPy's native format feedback for terminal action parse failures. Verified locally with a scripted model. [Recovery evidence](evaluation-baseline.md#corrective-xml-retry-2026-12-11)
 
