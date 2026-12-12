@@ -2221,9 +2221,12 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
             try:
                 await asyncio.wait_for(child_running.wait(), 20)
             finally:
+                stopping = asyncio.get_running_loop().time()
                 executing.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await executing
+                elapsed = asyncio.get_running_loop().time() - stopping
+                span.set_attribute("fleet.acceptance.stop_seconds", elapsed)
             assert callbacks.on_child_finish.await_args.args[1] == "cancelled"
         mlflow.flush_trace_async_logging()
         trace = mlflow.get_trace(span.trace_id)
@@ -2233,7 +2236,7 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
             if cell.attributes.get("daytona.execution.status") == "cancelled"
         ]
         assert len({cell.attributes["daytona.worker_id"] for cell in cancelled_cells}) == 2
-        print(f"recursive stop MLflow trace {span.trace_id}, sandbox {vm.id}")
+        print(f"recursive stop in {elapsed:.3f}s, MLflow trace {span.trace_id}, sandbox {vm.id}")
 
 
 @pytest.mark.skipif(
