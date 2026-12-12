@@ -1,0 +1,20 @@
+backend/src/fleet_rlm/eval_qualification.py
+  h_f276322eb5eb9f 158,167-174
+backend/src/fleet_rlm/optimize.py
+  h_f276322eb5eb9f 2667,2682-2684,2908-2910,2953,4340
+backend/tests/test_phase5_optimize.py
+  h_f276322eb5eb9f 530-537,545-555
+docs/evaluation.md
+  h_f276322eb5eb9f 128-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fb09051e93bb0907b72a2b1180f13757366c6cf9",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
