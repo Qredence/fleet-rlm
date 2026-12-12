@@ -1,0 +1,14 @@
+backend/tests/test_phase5_optimize.py
+  h_f276322eb5eb9f 419-420,432-433,546-559,561-568
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9ba0ad486840115aa7192f938bfe5bce43f27178",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
