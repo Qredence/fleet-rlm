@@ -1681,6 +1681,19 @@ def _save_program(module: Any, output_path: Path) -> None:
     to_save.save(output_path)
 
 
+def _save_candidate(compiled: Any, path: Path, frozen: bytes | None) -> str:
+    if frozen is None:
+        _save_program(compiled, path)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(frozen)
+    with path.open("rb") as artifact:
+        digest = hashlib.file_digest(artifact, "sha256").hexdigest()
+    if frozen is not None and digest != hashlib.sha256(frozen).hexdigest():
+        raise ValueError("Saved artifact differs from the frozen candidate")
+    return digest
+
+
 def _pin_reminder(env_var: str, output_path: Path, decision_model: str) -> str:
     return (
         f"IMPORTANT: Before deploying {output_path} via {env_var}, pin the exact "
@@ -2461,7 +2474,7 @@ def _repeat_holdout_examples(
             copied = ex.copy()
             copied.case_id = case_id
             copied.eval_repeat = repeat
-            if experimental and getattr(ex, "benchmark", None) == "fleet-challenge-v1":
+            if experimental and include_case_id:
                 copied.verify_action_failure = True
                 repeated.append(copied.with_inputs(*input_keys, "verify_action_failure"))
             else:
@@ -2500,6 +2513,7 @@ class RlmExperiment:
     variant: Literal["standard", "diagnostic", "guided"] = "diagnostic"
     frontier: Literal["instance", "hybrid"] = "instance"
     candidate: Path | None = None
+    search_report: Path | None = None
     component_selector: Literal["default", "action"] = "default"
 
     def cases(self, splits: Mapping[str, list[dspy.Example]]) -> list[dspy.Example]:
@@ -2516,14 +2530,46 @@ class RlmExperiment:
             return {"holdout": splits["holdout"]}
         return splits
 
-    def read_candidate(self) -> tuple[dict[str, Any], str]:
-        if self.candidate is None or self.candidate.suffix != ".json":
-            raise ValueError("An independent comparison requires a JSON candidate artifact")
+    def validate(
+        self,
+        program_kind: ProgramKind,
+        incumbent: RlmIncumbent | None,
+        repeats: int,
+        auto: str | None,
+        budget: int | None,
+        force: bool,
+        disable_cache: bool,
+        allow_direct: bool,
+    ) -> None:
+        if auto is not None and budget is not None:
+            raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
+        if repeats < 1:
+            raise ValueError("holdout_repeats must be positive")
+        if program_kind != "rlm" and (incumbent is not None or self != RlmExperiment()):
+            raise ValueError("Incumbent snapshots and experiments require the RLM program")
+        if self.candidate is None:
+            if self.mode == "compare" or self.search_report:
+                raise ValueError("An independent comparison requires a JSON candidate artifact")
+            return
+        if self.mode not in {"compare", "qualify"} or self.candidate.suffix != ".json":
+            raise ValueError("Frozen evaluation requires a JSON candidate artifact")
+        if self.search_report and allow_direct:
+            raise ValueError("Frozen search evaluation requires an isolated branch")
+        if self.mode == "qualify" and (
+            not self.search_report or force or not disable_cache or auto or budget is not None
+        ):
+            raise ValueError(
+                "Use an isolated uncached run and a search report without budget or force"
+            )
+
+    def read_candidate(self) -> tuple[dict[str, Any] | None, bytes | None, str | None]:
+        if self.candidate is None:
+            return None, None, None
         artifact = self.candidate.read_bytes()
         state = json.loads(artifact)
         if not isinstance(state, dict):
             raise ValueError("Candidate artifact must contain a JSON object")
-        return state, hashlib.sha256(artifact).hexdigest()
+        return state, artifact, hashlib.sha256(artifact).hexdigest()
 
 
 _REFLECTION_GUIDANCE = (
@@ -2800,6 +2846,65 @@ def _reported_model_usage(lm: dspy.BaseLM) -> dict[str, int | float | None]:
     }
 
 
+def _bind_frozen_search(
+    experiment: RlmExperiment,
+    provenance: dict[str, Any],
+    splits: dict[str, list[dspy.Example]],
+    case_specs_by_id: dict[str, _CaseSpec],
+    *,
+    dataset: Path | None,
+    incumbent: RlmIncumbent | None,
+    model_roles: dict[str, Any],
+    holdout_repeats: int,
+    disable_cache: bool,
+    verified_ground_truth: bool,
+    compared_candidate_sha256: str | None,
+) -> None:
+    """Bind the same development inputs and runtime before opening either evaluation arm."""
+    if experiment.mode != "search" and not experiment.search_report:
+        return
+    if dataset is None or incumbent is None:
+        raise ValueError("Frozen search requires an explicit dataset and incumbent")
+    development = {k: splits[k] for k in ("train", "val")}
+    dev_cases = [*splits["train"], *splits["val"]]
+    dev_specs = case_specs_by_id
+    if experiment.mode == "compare":
+        dev_specs, _ = _build_case_specs(dev_cases, freeze_fixtures=True)
+    binding = {
+        "dataset_file": hashlib.sha256(dataset.read_bytes()).hexdigest(),
+        "development": _dataset_provenance(dev_cases, development, dev_specs),
+        "incumbent": incumbent.identity.model_dump(mode="json"),
+        "models": model_roles,
+        "holdout_repeats": holdout_repeats,
+        "disable_cache": disable_cache,
+        **{
+            k: provenance[k]
+            for k in (
+                "execution",
+                "runtime_sha256",
+                "metric_sha256",
+                "qualification_sha256",
+                "dspy_version",
+                "gepa_version",
+                "daytona_version",
+            )
+        },
+    }
+    provenance["search_binding"] = canonical_json_sha256(binding)
+    if experiment.search_report:
+        search = json.loads(experiment.search_report.read_bytes())
+        eval_qualification.verify_frozen_search(
+            search,
+            candidate_sha256=compared_candidate_sha256,
+            provenance=provenance,
+            incumbent=incumbent.identity.model_dump(mode="json"),
+            models=model_roles,
+        )
+        provenance["search_run_id"] = search.get("mlflow_run_id")
+        if experiment.mode == "qualify":
+            eval_qualification.verify_independence(splits, provenance, verified_ground_truth)
+
+
 def optimize_rlm(
     settings: Settings,
     *,
@@ -2828,13 +2933,18 @@ def optimize_rlm(
     experiment: RlmExperiment = RlmExperiment(),
 ) -> OptimizationResult:
     """Compare native GEPA's candidate against a frozen incumbent on paired holdout cases."""
-    if auto is not None and max_metric_calls is not None:
-        raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
-    if holdout_repeats < 1:
-        raise ValueError("holdout_repeats must be positive")
-    if program_kind != "rlm" and (incumbent is not None or experiment != RlmExperiment()):
-        raise ValueError("Incumbent snapshots and experiments require the RLM program")
-    if log_dir is not None and experiment.mode in {"search", "qualify"}:
+    experiment.validate(
+        program_kind,
+        incumbent,
+        holdout_repeats,
+        auto,
+        max_metric_calls,
+        force,
+        disable_cache,
+        allow_direct,
+    )
+    frozen = experiment.candidate is not None
+    if log_dir is not None and not frozen and experiment.mode in {"search", "qualify"}:
         _bind_gepa_log_dir(log_dir, experiment.component_selector)
 
     extra_secrets = _collect_settings_secrets(
@@ -2931,6 +3041,8 @@ def optimize_rlm(
 
     splits = {"train": trainset, "val": valset, "holdout": holdout}
     active_splits = experiment.fixture_splits(splits)
+    if len({ex.case_id for ex in examples}) != len(examples):
+        raise ValueError("RLM case IDs must be unique across splits")
     active_ids = {id(example) for members in active_splits.values() for example in members}
     active_examples = [example for example in examples if id(example) in active_ids]
     case_specs_by_id, any_web_tools = _build_case_specs(
@@ -2938,6 +3050,19 @@ def optimize_rlm(
     )
     provenance = _dataset_provenance(active_examples, active_splits, case_specs_by_id)
     provenance.update(
+        daytona_version=version("daytona"),
+        runtime_sha256=canonical_json_sha256(
+            {
+                name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                for name in (
+                    "agent.py",
+                    "interpreter.py",
+                    "optimize.py",
+                    "opt_datasets.py",
+                    "llm_registry.py",
+                )
+            }
+        ),
         dspy_version=version("dspy"),
         gepa_version=version("gepa"),
         metric_sha256=hashlib.sha256(Path(eval_metrics.__file__).read_bytes()).hexdigest(),
@@ -2961,6 +3086,14 @@ def optimize_rlm(
                 settings.daytona_image if program_kind == "rlm" and not local_interpreter else None
             ),
             "daytona_exec_timeout_seconds": settings.daytona_exec_timeout_seconds,
+            "daytona_region": settings.daytona_region,
+            "network_allow_domains": sorted(settings.daytona_network_allow_domains),
+            "daytona_optimize_spot": settings.daytona_optimize_spot,
+            "artifact_scan_max_entries": settings.artifact_scan_max_entries,
+            "artifact_scan_max_bytes": settings.artifact_scan_max_bytes,
+            "artifact_max_files": settings.artifact_max_files,
+            "artifact_max_file_bytes": settings.artifact_max_file_bytes,
+            "artifact_max_total_bytes": settings.artifact_max_total_bytes,
             "rlm_max_iters": settings.rlm_max_iters,
             "rlm_max_llm_calls": settings.rlm_max_llm_calls,
             "rlm_max_output_chars": settings.rlm_max_output_chars,
@@ -2992,6 +3125,20 @@ def optimize_rlm(
         "reflection_lm": resolved_reflection_lm,
         "judge_lm": resolved_judge_lm,
     }
+    candidate_state, candidate_bytes, compared_candidate_sha256 = experiment.read_candidate()
+    _bind_frozen_search(
+        experiment,
+        provenance,
+        splits,
+        case_specs_by_id,
+        dataset=dataset,
+        incumbent=incumbent,
+        model_roles=model_roles,
+        holdout_repeats=holdout_repeats,
+        disable_cache=disable_cache,
+        verified_ground_truth=verified_ground_truth,
+        compared_candidate_sha256=compared_candidate_sha256,
+    )
     eval_cases = experiment.cases(splits)
     split_label = {"baseline": "development", "search": "validation"}.get(
         experiment.mode, "holdout"
@@ -3107,18 +3254,15 @@ def optimize_rlm(
                     },
                 )
             search_progress = _GepaProgress(progress, baseline_score, resolved_max_metric_calls)
-            compared_candidate_sha256 = None
-            if experiment.mode == "compare":
-                compiled = student.deepcopy()
-                assert isinstance(compiled, _OfflineWorkspaceProgram)
-                candidate_state, compared_candidate_sha256 = experiment.read_candidate()
-                compiled.rlm = agent.build_program(
+            if candidate_state is not None:
+                compiled = _OfflineWorkspaceProgram(
                     settings,
-                    _build_offline_tools(include_web_tools=any_web_tools),
                     sub_lm=sub_lm,
                     optimized_state=candidate_state,
+                    pool=pool,
+                    include_web_tools=any_web_tools,
+                    case_specs=case_specs_by_id,
                 )
-                agent.apply_submission_guidance(compiled.rlm)
             else:
                 compiled = _compile_rlm_candidate(
                     student,
@@ -3185,6 +3329,21 @@ def optimize_rlm(
                     "reason": f"A {split_label} arm has missing or invalid evaluation evidence.",
                 }
             ]
+        if complete and frozen and experiment.mode == "qualify":
+            reliable = (
+                candidate_summary["pass_rate"] == candidate_summary["submit_rate"] == 1
+                and candidate_summary["py_errors"] <= baseline_summary["py_errors"]
+            )
+            gate_checks.append(
+                {
+                    "name": "frozen_reliability",
+                    "label": "All repeats pass by submission without added Python errors",
+                    "passed": reliable,
+                    "actual": reliable,
+                    "threshold": True,
+                    "reason": "Require full passes, submission and no added Python errors.",
+                }
+            )
         comparison_passed = all(check["passed"] for check in gate_checks)
         eligible = comparison_passed and verified_ground_truth and experiment.mode == "qualify"
         saved = complete and (comparison_passed or force) and experiment.mode != "compare"
@@ -3201,9 +3360,7 @@ def optimize_rlm(
             )
         candidate_sha256 = None
         if saved:
-            _save_program(compiled, target_path)
-            with target_path.open("rb") as artifact:
-                candidate_sha256 = hashlib.file_digest(artifact, "sha256").hexdigest()
+            candidate_sha256 = _save_candidate(compiled, target_path, candidate_bytes)
 
         detailed = getattr(compiled, "detailed_results", None)
         search_metric_calls = getattr(detailed, "total_metric_calls", None)
@@ -3222,11 +3379,9 @@ def optimize_rlm(
             "verified_ground_truth": verified_ground_truth,
             "evaluation_mode": experiment.mode,
             "evaluation_split": "val" if experiment.mode == "search" else "holdout",
-            "gepa_variant": experiment.variant if experiment.mode != "compare" else None,
-            "gepa_frontier": experiment.frontier if experiment.mode != "compare" else None,
-            "gepa_component_selector": (
-                experiment.component_selector if experiment.mode in {"search", "qualify"} else None
-            ),
+            "gepa_variant": experiment.variant if not frozen else None,
+            "gepa_frontier": experiment.frontier if not frozen else None,
+            "gepa_component_selector": (experiment.component_selector if not frozen else None),
             "reflection_outcomes": search_progress.reflection,
             "compared_candidate_sha256": compared_candidate_sha256,
             "model_usage": {role: _reported_model_usage(lm) for role, lm in active_models.items()},
@@ -3244,10 +3399,8 @@ def optimize_rlm(
             "holdout_repeats": holdout_repeats,
             "disable_cache": disable_cache,
             "budget": {
-                "auto": auto if experiment.mode != "compare" else None,
-                "max_metric_calls": resolved_max_metric_calls
-                if experiment.mode != "compare"
-                else None,
+                "auto": auto if not frozen else None,
+                "max_metric_calls": resolved_max_metric_calls if not frozen else None,
                 "search_metric_calls": search_metric_calls,
             },
             "models": model_roles,
@@ -3296,7 +3449,7 @@ def optimize_rlm(
                     "gepa_frontier": report["gepa_frontier"],
                     "gepa_component_selector": report["gepa_component_selector"],
                     "auto": auto if auto is not None else "budget",
-                    "max_metric_calls": resolved_max_metric_calls,
+                    "max_metric_calls": report["budget"]["max_metric_calls"],
                     "holdout_repeats": holdout_repeats,
                     "disable_cache": disable_cache,
                     "reflection_lm": reflection_model_name,
@@ -4128,6 +4281,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Independently compare an exported RLM candidate on holdout.",
     )
+    experiment.add_argument(
+        "--qualify-candidate",
+        type=Path,
+        help="Qualify a frozen search artifact without recompiling.",
+    )
+    parser.add_argument(
+        "--search-report", type=Path, help="Original search report for frozen evaluation."
+    )
     parser.add_argument(
         "--gepa-variant", choices=("standard", "diagnostic", "guided"), default="diagnostic"
     )
@@ -4162,9 +4323,9 @@ def _parse_optimization_args(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error("Specify at most one of --auto and --max-metric-calls")
     if args.incumbent_file is not None and (args.target != "rlm" or args.program != "rlm"):
         parser.error("--incumbent-file requires --target rlm --program rlm")
-    if (args.baseline_only or args.search_only or args.compare_candidate) and (
-        args.target != "rlm" or args.program != "rlm" or args.dataset is None
-    ):
+    if (
+        args.baseline_only or args.search_only or args.compare_candidate or args.qualify_candidate
+    ) and (args.target != "rlm" or args.program != "rlm" or args.dataset is None):
         parser.error("RLM experiments require --target rlm --program rlm and an explicit dataset")
     if args.gepa_component_selector != "default" and (
         args.target != "rlm"
@@ -4266,7 +4427,8 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
                     else "qualify",
                     variant=args.gepa_variant,
                     frontier=args.gepa_frontier,
-                    candidate=args.compare_candidate,
+                    candidate=args.compare_candidate or args.qualify_candidate,
+                    search_report=args.search_report,
                     component_selector=args.gepa_component_selector,
                 ),
             )

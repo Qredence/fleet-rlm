@@ -422,7 +422,12 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
 
         def __call__(self, _program):
             evaluation_splits.append({case.split for case in self.devset})
-            return _holdout_at_score(self.devset, 60.0 if len(evaluation_splits) % 2 == 0 else 50.0)
+            result = _holdout_at_score(
+                self.devset, 60.0 if len(evaluation_splits) % 2 == 0 else 50.0
+            )
+            for _, _, metric in result.results:
+                metric.outcome.telemetry.update(completion="submit", python_errors=0)
+            return result
 
     def compile_candidate(student, *, trainset, valset, **_kwargs):
         compile_splits.append(({case.split for case in trainset}, {case.split for case in valset}))
@@ -496,6 +501,51 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         compared.report["compared_candidate_sha256"]
         == hashlib.sha256(candidate.read_bytes()).hexdigest()
     )
+
+    replay = optimize.RlmExperiment(
+        mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
+    )
+    with pytest.raises(ValueError, match="experimental only"):
+        optimize.optimize_rlm(settings, **options, experiment=replay)
+
+    # A separate, lineage-disjoint dataset supports frozen qualification.
+    options["dataset"] = _write_jsonl(
+        tmp_path / "independent.jsonl",
+        [
+            {
+                "id": split,
+                "lineage": split,
+                "split": split,
+                "task": f"Return {split}",
+                "answer": split,
+                "verifier": {"type": "exact"},
+            }
+            for split in ("train", "val", "holdout")
+        ],
+    )
+    optimize.optimize_rlm(
+        settings,
+        **options,
+        output_path=candidate,
+        log_dir=search_logs,
+        experiment=optimize.RlmExperiment(mode="search"),
+    )
+    assert len(compile_splits) == 2
+    for change in ({"seed": 4}, {"holdout_repeats": 2}):
+        with pytest.raises(ValueError, match="mismatch"):
+            optimize.optimize_rlm(settings, **(options | change), experiment=replay)
+    original = candidate.read_bytes()
+    candidate.write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="mismatch"):
+        optimize.optimize_rlm(settings, **options, experiment=replay)
+    candidate.write_bytes(original)
+    qualified = tmp_path / "qualified.json"
+    result = optimize.optimize_rlm(settings, **options, output_path=qualified, experiment=replay)
+    assert len(compile_splits) == 2
+    assert evaluation_splits[-2:] == [{"holdout"}, {"holdout"}]
+    assert result.report["eligible"] and result.saved
+    assert qualified.read_bytes() == original
+    assert result.report["budget"]["search_metric_calls"] is None
 
 
 @pytest.mark.parametrize(

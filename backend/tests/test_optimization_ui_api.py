@@ -1563,6 +1563,11 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
     candidate.parent.mkdir()
     candidate.write_text("{}", encoding="utf-8")
     incumbent = await opt_runner._resolve_rlm_incumbent(runtime)
+    config = opt_runner._job_config_snapshot(
+        opt_runner.JobRunSpec(target="rlm", rlm_experiment="search"),
+        runtime.settings,
+        "configured_branch",
+    )
     search = SimpleNamespace(
         target="rlm",
         status="completed",
@@ -1570,25 +1575,30 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
         artifact_object_key="candidate.json",
         artifact_sha256=digest,
         artifact_size_bytes=2,
-        config_json={"daytona_exec_timeout_seconds": runtime.settings.daytona_exec_timeout_seconds},
+        config_json=config,
         report_json={
             "rlm_incumbent": incumbent.identity.model_dump(mode="json"),
             "evaluation_mode": "search",
+            "provenance": {"search_binding": "a" * 64},
             "candidate_sha256": digest,
         },
     )
     monkeypatch.setattr(db, "get_optimization_job", AsyncMock(return_value=search))
-    comparison_candidate = await opt_runner._comparison_candidate(
+    comparison_candidate, report = await opt_runner._comparison_candidate(
         runtime,
         uuid4(),
         incumbent,
-        daytona_exec_timeout_seconds=runtime.settings.daytona_exec_timeout_seconds,
+        config=config,
+        dataset_name=search.dataset_name,
     )
     work_dir = tmp_path / "worker"
     work_dir.mkdir()
     cmd = await opt_runner._worker_command(
         opt_runner.JobRunSpec(
-            target="rlm", rlm_experiment="compare", comparison_candidate=comparison_candidate
+            target="rlm",
+            rlm_experiment="compare",
+            comparison_candidate=comparison_candidate,
+            search_report=report,
         ),
         "configured_branch",
         work_dir,
@@ -1603,17 +1613,24 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
             runtime,
             uuid4(),
             incumbent,
-            daytona_exec_timeout_seconds=runtime.settings.daytona_exec_timeout_seconds,
+            config=config,
+            dataset_name=search.dataset_name,
         )
-    with pytest.raises(
-        opt_runner.JobAdmissionError, match="execution timeout is missing or has changed"
+    for field, changed in (
+        ("daytona_exec_timeout_seconds", 999),
+        ("disable_cache", False),
+        ("models", {}),
+        ("holdout_repeats", 99),
     ):
-        await opt_runner._comparison_candidate(
-            runtime,
-            uuid4(),
-            incumbent,
-            daytona_exec_timeout_seconds=runtime.settings.daytona_exec_timeout_seconds + 1,
-        )
+        with pytest.raises(opt_runner.JobAdmissionError, match=field):
+            await opt_runner._comparison_candidate(
+                runtime,
+                uuid4(),
+                incumbent,
+                config={**config, field: changed},
+                dataset_name=search.dataset_name,
+            )
+    assert json.loads(Path(cmd[cmd.index("--search-report") + 1]).read_text()) == report
 
 
 @pytest.mark.asyncio
@@ -1913,6 +1930,7 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert env["FLEET_RLM_MAX_ITERS"] == "11"
     assert env["FLEET_HISTORY_MAX_TURNS"] == "4"
     assert env["FLEET_DAYTONA_EXEC_TIMEOUT_SECONDS"] == "77"
+    assert env["FLEET_ARTIFACT_MAX_FILES"] == str(runtime.settings.artifact_max_files)
     assert env["FLEET_ARTIFACT_SCAN_MAX_ENTRIES"] == "123"
     assert env["FLEET_ARTIFACT_SCAN_MAX_BYTES"] == "456"
 

@@ -131,6 +131,46 @@ def summarize_families(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str,
     return summaries
 
 
+def verify_frozen_search(
+    search: Mapping[str, Any],
+    *,
+    candidate_sha256: str | None,
+    provenance: Mapping[str, Any],
+    incumbent: Mapping[str, Any],
+    models: Mapping[str, Any],
+) -> None:
+    if (
+        search.get("evaluation_mode") != "search"
+        or search.get("saved") is not True
+        or search.get("candidate_sha256") != candidate_sha256
+        or search.get("rlm_incumbent") != incumbent
+        or search.get("models") != models
+        or search.get("holdout_evidence", {}).get("complete") is not True
+        or search.get("provenance", {}).get("search_binding") != provenance["search_binding"]
+    ):
+        raise ValueError("Frozen candidate or search configuration mismatch")
+
+
+def verify_independence(
+    splits: Mapping[str, Sequence[dspy.Example]],
+    provenance: Mapping[str, Any],
+    verified_ground_truth: bool,
+) -> None:
+    """The splitter already rejects shared lineages. Also check actual fixture bytes."""
+    if "fleet-challenge-v1" in provenance["benchmarks"]:
+        raise ValueError("Fleet Challenge v1 is experimental only")
+    if not verified_ground_truth or any(
+        not example_lineage(ex) for cases in splits.values() for ex in cases
+    ):
+        raise ValueError("Frozen qualification requires verified, lineage-separated examples")
+    fixtures = provenance["fixtures_sha256"]
+    development = {
+        fixtures.get(ex.case_id) for split in ("train", "val") for ex in splits[split]
+    } - {None}
+    if any(fixtures.get(ex.case_id) in development for ex in splits["holdout"]):
+        raise ValueError("Frozen qualification reuses development fixtures")
+
+
 def rlm_gate_checks(
     *,
     instructions_changed: bool,

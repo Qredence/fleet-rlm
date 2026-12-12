@@ -733,17 +733,24 @@ async def list_optimization_jobs(
 def _validate_rlm_experiment(payload: OptimizationJobCreate) -> None:
     experiment = payload.rlm_experiment
     challenge = payload.dataset_id == opt_datasets.CHALLENGE_DATASET_ID
-    if experiment != "qualify" and (
-        payload.target != "rlm" or payload.program_kind != "rlm" or not challenge
-    ):
-        raise HTTPException(422, "Benchmark phases require native RLM and Fleet Challenge v1")
-    if challenge and (experiment == "qualify" or payload.branch_mode == "direct_readonly"):
-        raise HTTPException(
-            422, "Fleet Challenge v1 requires a benchmark phase and isolated branch"
-        )
+    frozen = payload.comparison_job_id is not None
+    if experiment != "qualify" or frozen:
+        if (
+            payload.target != "rlm"
+            or payload.program_kind != "rlm"
+            or payload.dataset_id in (None, "db")
+            or payload.branch_mode == "direct_readonly"
+        ):
+            raise HTTPException(422, "RLM experiments require a dataset and an isolated branch")
+    if challenge and experiment == "qualify":
+        raise HTTPException(422, "Fleet Challenge v1 is experimental only")
+    if frozen and experiment == "qualify" and not payload.disable_cache:
+        raise HTTPException(422, "Frozen qualification requires uncached repeats")
     if payload.gepa_component_selector != "default" and experiment != "search":
         raise HTTPException(422, "The action selector requires development search")
-    if (payload.comparison_job_id is not None) != (experiment == "compare"):
+    if (experiment == "compare" and not frozen) or (
+        frozen and experiment not in {"compare", "qualify"}
+    ):
         raise HTTPException(422, "Frozen holdout comparison requires a completed search run")
     if experiment == "search" and payload.max_metric_calls is None:
         raise HTTPException(422, "Development search requires an explicit metric-call budget")
@@ -754,7 +761,7 @@ def _validate_rlm_experiment(payload: OptimizationJobCreate) -> None:
         and payload.max_metric_calls < 6
     ):
         raise HTTPException(422, "Fleet Challenge search requires at least 6 metric calls")
-    if experiment in {"baseline", "compare"} and (
+    if (experiment == "baseline" or frozen) and (
         payload.auto is not None or payload.max_metric_calls is not None or payload.force
     ):
         raise HTTPException(422, "Evaluation-only phases do not accept a GEPA budget or force")
