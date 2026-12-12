@@ -27,7 +27,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
-    "react-resizable-panels": "^4.25.1",
+    "react-resizable-panels": "^4.27.2",
     "react-router": "^8.5.3",
     "remark-gfm": "^4.0.1",
     "shadcn": "^4.23.0",
