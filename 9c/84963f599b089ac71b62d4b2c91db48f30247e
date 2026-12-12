@@ -1,0 +1,21 @@
+backend/tests/test_phase2_engine.py
+  s_49f831c535d701::t_b4030bee903925 2224,2228-2229,2239
+docs/architecture.md
+  s_49f831c535d701::t_b1261592a21177 27-38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c84963f599b089ac71b62d4b2c91db48f30247e",
+  "prompts": {},
+  "sessions": {
+    "s_49f831c535d701": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b12-f38f-7750-9645-483b8869172c",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
