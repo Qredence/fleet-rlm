@@ -1,0 +1,25 @@
+backend/src/fleet_rlm/optimize.py
+  s_797c0f43434405::t_0db1a0bd9e6f71 510,2101,2175-2180,2186-2193,2374-2376,2518,2532-2536,3071-3074
+backend/tests/test_phase5_optimize.py
+  s_797c0f43434405::t_f7311c68f72074 327-358
+docs/evaluation-baseline.md
+  s_797c0f43434405::t_67806ad44bb17b 254-408
+docs/roadmap.md
+  s_797c0f43434405::t_d304cd890a1c9a 5-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "df36b1dc59598bc7960fa7b09a0dd8d27bdff645",
+  "prompts": {},
+  "sessions": {
+    "s_797c0f43434405": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26892-2c1a-70d3-93bb-34edd48f02bc",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
