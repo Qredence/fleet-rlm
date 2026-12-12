@@ -92,6 +92,14 @@ example, prediction, score = result.results[0]
 
 ## How RLM candidates qualify
 
+DSPy 3.5.0 can resubmit a slow parallel evaluation item after 120 seconds.
+For workspace evaluation, workers share the first invocation and grade for
+the same case and repeat within one arm, including failures. The schedule
+is discarded between arms. This does not cache model calls across repeats
+or change native GEPA minibatches. Audit traces and provider requests as
+well as the final result count. Use `--num-threads 1` to avoid speculative
+submissions in DSPy's evaluator entirely.
+
 At admission the API snapshots the verified active promotion, the configured
 JSON state loaded at startup, or the native default. Admission requires a
 verifiable active artifact when a promotion exists. The worker evaluates that

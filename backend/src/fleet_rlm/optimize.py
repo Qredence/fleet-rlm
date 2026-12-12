@@ -19,6 +19,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
+from concurrent.futures import Future
 from contextlib import AbstractContextManager, AsyncExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
@@ -2019,6 +2020,33 @@ def _build_offline_tools(
     return tools
 
 
+def _scheduled_call(key: tuple, call: Callable[[], Any]) -> Any:
+    """Share a scheduled invocation if DSPy resubmits a slow item in the same arm."""
+    schedule = dspy.settings.get("fleet_evaluation")
+    if schedule is None:
+        return call()
+    lock, results = schedule
+    own = Future()
+    with lock:
+        result = results.setdefault(key, own)
+    if result is own:
+        try:
+            own.set_result(call())
+        except BaseException as error:
+            own.set_exception(error)
+            raise
+    return result.result()
+
+
+def _evaluate_arm(evaluator, program, cases: list[dspy.Example]) -> HoldoutEvidence:
+    # Evaluate 3.5.0 resubmits stragglers after 120s without exposing a disable switch.
+    # Its parallel executor propagates DSPy settings into each worker.
+    if not isinstance(program, _OfflineWorkspaceProgram):
+        return holdout_evidence(cases, evaluator(program))
+    with dspy.context(fleet_evaluation=(threading.Lock(), {})):
+        return holdout_evidence(cases, evaluator(program))
+
+
 class _OfflineWorkspaceProgram(dspy.Module):
     """Full-fidelity offline RLM wrapper preserving GEPA signature.equals invariants."""
 
@@ -2056,6 +2084,14 @@ class _OfflineWorkspaceProgram(dspy.Module):
     @property
     def generate_action(self) -> dspy.Predict:
         return self.rlm.generate_action
+
+    def __call__(self, *args, eval_repeat: int | None = None, **kwargs):
+        invoke = super().__call__
+        if eval_repeat is None:
+            return invoke(*args, **kwargs)
+        return _scheduled_call(
+            ("predict", kwargs["case_id"], eval_repeat), lambda: invoke(*args, **kwargs)
+        )
 
     @property
     def extract(self) -> dspy.Predict:
@@ -2464,7 +2500,15 @@ def _repeat_holdout_examples(
 ) -> list[dspy.Example]:
     repeated: list[dspy.Example] = []
     input_keys = (
-        ("task", "files_manifest", "memories", "active_skills", "prior_turns", "case_id")
+        (
+            "task",
+            "files_manifest",
+            "memories",
+            "active_skills",
+            "prior_turns",
+            "case_id",
+            "eval_repeat",
+        )
         if include_case_id
         else ("task", "files_manifest", "memories", "active_skills", "prior_turns")
     )
@@ -3166,6 +3210,11 @@ def optimize_rlm(
     def tracked_holdout_metric(
         gold: dspy.Example, pred: Any, trace: Any = None
     ) -> ScoreWithFeedback:
+        return _scheduled_call(
+            ("grade", gold.case_id, gold.eval_repeat), lambda: grade(gold, pred, trace)
+        )
+
+    def grade(gold: dspy.Example, pred: Any, trace: Any) -> ScoreWithFeedback:
         nonlocal holdout_done
         result = metric(gold, pred, trace)
         if progress is not None:
@@ -3215,10 +3264,9 @@ def optimize_rlm(
                     case_specs=case_specs_by_id,
                 )
             )
-            progress_active = progress is not None and progress.enabled
             evaluator = dspy.Evaluate(
                 devset=repeated_holdout,
-                metric=tracked_holdout_metric if progress_active else metric,
+                metric=tracked_holdout_metric,
                 num_threads=num_threads,
                 # Development evidence accounts for every slot, including missing predictions.
                 max_errors={"baseline": holdout_total + 1}.get(experiment.mode),
@@ -3231,7 +3279,7 @@ def optimize_rlm(
                     completed=0,
                     total=holdout_total,
                 )
-            baseline = holdout_evidence(repeated_holdout, evaluator(student))
+            baseline = _evaluate_arm(evaluator, student, repeated_holdout)
             baseline_score = baseline.score
             baseline_score_live = baseline_score
 
@@ -3294,7 +3342,7 @@ def optimize_rlm(
                     total=holdout_total,
                     baseline_score=baseline_score,
                 )
-            candidate = holdout_evidence(repeated_holdout, evaluator(compiled))
+            candidate = _evaluate_arm(evaluator, compiled, repeated_holdout)
             optimized_score = candidate.score
 
         instructions_changed = _program_changed(student, compiled)
