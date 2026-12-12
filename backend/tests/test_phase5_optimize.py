@@ -416,6 +416,8 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     evaluation_splits = []
     compile_splits = []
 
+    candidate_telemetry = {}
+
     class RecordedEvaluate:
         def __init__(self, *, devset, **_kwargs):
             self.devset = devset
@@ -427,6 +429,8 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
             )
             for _, _, metric in result.results:
                 metric.outcome.telemetry.update(completion="submit", python_errors=0)
+                if len(evaluation_splits) % 2 == 0:
+                    metric.outcome.telemetry.update(candidate_telemetry)
             return result
 
     def compile_candidate(student, *, trainset, valset, **_kwargs):
@@ -539,7 +543,29 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     with pytest.raises(ValueError, match="mismatch"):
         optimize.optimize_rlm(settings, **options, experiment=replay)
     candidate.write_bytes(original)
+    for changed in (
+        {"disable_cache": False},
+        {"allow_direct": True},
+        {"force": True},
+        {"max_metric_calls": 1},
+    ):
+        with pytest.raises(ValueError, match="isolated"):
+            optimize.optimize_rlm(settings, **(options | changed), experiment=replay)
+    snapshot = options["dataset"].read_bytes()
+    options["dataset"].write_bytes(snapshot.replace(b"Return train", b"Reply train"))
+    with pytest.raises(ValueError, match="mismatch"):
+        optimize.optimize_rlm(settings, **options, experiment=replay)
+    options["dataset"].write_bytes(snapshot)
+    assert len(evaluation_splits) == 6
     qualified = tmp_path / "qualified.json"
+    for failure in ({"completion": "iteration_limit"}, {"python_errors": 1}):
+        candidate_telemetry = failure
+        failed = optimize.optimize_rlm(
+            settings, **options, output_path=qualified, experiment=replay
+        )
+        assert not failed.saved and not failed.report["eligible"] and not qualified.exists()
+        assert failed.report["gate_checks"][-1]["name"] == "frozen_reliability"
+    candidate_telemetry = {}
     result = optimize.optimize_rlm(settings, **options, output_path=qualified, experiment=replay)
     assert len(compile_splits) == 2
     assert evaluation_splits[-2:] == [{"holdout"}, {"holdout"}]
