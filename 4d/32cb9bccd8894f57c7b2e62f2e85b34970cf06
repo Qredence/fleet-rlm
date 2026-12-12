@@ -1,0 +1,21 @@
+backend/src/fleet_rlm/eval_metrics.py
+  s_49f831c535d701::t_fe99009d6526b4 19,328-331,336,690-740,750-767,928-929
+backend/src/fleet_rlm/opt_datasets.py
+  s_49f831c535d701::t_3bf7cc2e2d3236 24,476-489,505-508
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4d32cb9bccd8894f57c7b2e62f2e85b34970cf06",
+  "prompts": {},
+  "sessions": {
+    "s_49f831c535d701": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b12-f38f-7750-9645-483b8869172c",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
