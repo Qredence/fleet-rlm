@@ -1,0 +1,19 @@
+docs/roadmap.md
+  s_f7127b31e59de3::t_e80a62562ac8c8 27-28,48-122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c8a39cfc6d9c8b0faac41646ecf291c1315c6fee",
+  "prompts": {},
+  "sessions": {
+    "s_f7127b31e59de3": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "76d93297-05b3-4a3d-a6ab-135b0de515e1",
+        "model": "headless"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
