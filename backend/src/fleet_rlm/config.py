@@ -49,9 +49,9 @@ class Settings(BaseSettings):
 
     artifact_scan_max_entries: int = Field(default=10_000, ge=1)
     artifact_scan_max_bytes: int = Field(default=2 * 1024**3, ge=1)
-    artifact_max_files: int = Field(default=0, ge=0)
-    artifact_max_file_bytes: int = Field(default=0, ge=0)
-    artifact_max_total_bytes: int = Field(default=0, ge=0)
+    artifact_max_files: int = Field(default=32, ge=0)
+    artifact_max_file_bytes: int = Field(default=64 * 1024**2, ge=0)
+    artifact_max_total_bytes: int = Field(default=128 * 1024**2, ge=0)
 
     s3_bucket: str = "fleet-workspaces"
     s3_endpoint_url: str | None = None

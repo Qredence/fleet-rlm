@@ -14,7 +14,7 @@ import rlm_development_ablation as runtime
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from fleet_rlm import optimize
 from fleet_rlm.config import Settings
-from fleet_rlm.eval_metrics import _telemetry_dict, load_strict_json
+from fleet_rlm.eval_metrics import _telemetry_dict, label_count_evidence
 from fleet_rlm.rlm_incumbent import RlmIncumbent
 
 ARTIFACT = "artifacts/labels.json"
@@ -276,53 +276,55 @@ def fixtures(reviewed=False, *, extended=False):
     return examples, specs
 
 
+def record_exposure(spans, records: dict[str, str]):
+    """Count literal source text in distinct LM prompts, excluding generated answers."""
+    if (
+        not records
+        or not all(records.values())
+        or len(set(records.values())) != len(records)
+    ):
+        raise ValueError("Exposure requires unique nonempty record texts")
+    parents = {s.span_id: s.name for s in spans}
+    seen = dict.fromkeys(records, 0)
+    queries = dict.fromkeys(records, 0)
+    for span in spans:
+        if span.name != "LM.__call__":
+            continue
+        prompt = (span.inputs or {}).get("prompt")
+        if isinstance(prompt, dict):
+            texts = []
+            for message in prompt.get("messages", []):
+                if message.get("role") == "user":
+                    texts.append(message.get("content"))
+                    texts.extend(part.get("text") for part in message.get("parts", []))
+        else:
+            texts = [prompt]
+        for key, source in records.items():
+            if any(isinstance(text, str) and source in text for text in texts):
+                seen[key] += 1
+                if parents.get(span.parent_id) == "daytona.python.execute":
+                    queries[key] += 1
+    return {
+        "observed": sum(n > 0 for n in seen.values()),
+        "queried": sum(n > 0 for n in queries.values()),
+        "repeated_queries": sum(max(0, n - 1) for n in queries.values()),
+        "counts": queries,
+    }
+
+
 def verify(gold, pred, trace=None, pred_name=None, pred_trace=None, program_trace=None):
     raw = getattr(pred, "artifacts", {}) or {}
     payload = raw.get(ARTIFACT) or raw.get("labels.json")
-    try:
-        labels = load_strict_json(payload) if payload else None
-    except (ValueError, RecursionError):
-        labels = None
-    invalid = not isinstance(labels, dict)
-    labels = labels if isinstance(labels, dict) else {}
-    missing = len(gold.gold.keys() - labels.keys())
-    extra = len(labels.keys() - gold.gold.keys())
-    wrong = sum(
-        labels[key] != gold.gold[key] for key in gold.gold.keys() & labels.keys()
+    result = label_count_evidence(
+        gold.gold,
+        payload,
+        getattr(pred, "answer", ""),
+        label="open",
+        count_key="open_count",
     )
-    try:
-        answer = load_strict_json(getattr(pred, "answer", ""))
-    except (ValueError, RecursionError):
-        answer = None
-    answer = (
-        answer.get("open_count")
-        if isinstance(answer, dict) and set(answer) == {"open_count"}
-        else None
+    return ScoreWithFeedback(
+        score=float(result["passed"]), feedback=json.dumps(result), outcome=result
     )
-    coverage = not (invalid or missing or extra)
-    # Only independently verified labels may establish the expected count.
-    label_pass = coverage and wrong == 0
-    counted = sum(value == "open" for value in labels.values()) if coverage else None
-    count_match = counted is not None and type(answer) is int and answer == counted
-    passed = label_pass and count_match
-    result = {
-        "passed": passed,
-        "coverage": coverage,
-        "invalid_artifact": invalid,
-        "missing": missing,
-        "extra": extra,
-        "wrong_labels": wrong,
-        "row_accuracy": (len(gold.gold) - missing - wrong) / len(gold.gold),
-        "rows": len(gold.gold),
-        "count_matches_artifact": count_match,
-        "verified_count": counted if label_pass else None,
-        "submitted_count": answer,
-    }
-    feedback = (
-        f"Artifact invalid: {invalid}. Missing IDs: {missing}. Unexpected IDs: {extra}. "
-        f"Incorrect labels among matching IDs: {wrong}. Count matches artifact: {count_match}."
-    )
-    return ScoreWithFeedback(score=float(passed), feedback=feedback, outcome=result)
 
 
 def main():

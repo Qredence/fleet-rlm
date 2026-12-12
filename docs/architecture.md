@@ -24,6 +24,18 @@ Fleet uses Sign in with ChatGPT’s open-source plan authorization for those mod
 
 ### Execution evidence and publication
 
+The serving and offline workspace programs share the native action XML
+adapter and a thread-safe delegation counter. The adapter retries one
+terminal action parse failure only when no output has streamed. An explicit
+adapter still takes precedence. Offline evaluation additionally preserves
+the failed predictor identity for GEPA. Each child inherits the same call
+budget and workspace, with its own interpreter and depth.
+
+The interpreter filters eligible artifact paths and checks the whole changed
+batch before either chat or evaluation starts downloads. Both paths verify
+the scanned size and digest. The evaluator keeps a separate per-file memory
+cap. Only the serving path publishes objects and commits the manifest.
+
 The [activity recorder](../backend/src/fleet_rlm/activity.py) produces structured evidence for the live stream. The [evidence policy](../backend/src/fleet_rlm/activity_evidence.py) redacts sensitive values, limits evidence to 16 KiB per row and 128 KiB per turn, and filters legacy transcript parts for public replay. The trace endpoint checks session and run ownership before reading historical evidence.
 
 The chat router buffers definitive artifact and answer frames until root finalization confirms the database write. A rejected write can persist a failed transcript. A worker that loses ownership withholds the buffered frames and leaves the winner's workspace binding intact. The HTTP suite covers disconnect, replay and rejected publication.

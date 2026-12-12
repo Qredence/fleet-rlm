@@ -213,6 +213,7 @@ class JobRunSpec:
     gepa_component_selector: Literal["default", "action"] = "default"
     comparison_job_id: UUID | None = None
     comparison_candidate: Path | None = None
+    search_report: Mapping[str, Any] | None = field(default=None, repr=False)
     train_ratio: float | None = None
     val_ratio: float | None = None
     seed: int = 0
@@ -725,10 +726,11 @@ async def _comparison_candidate(
     job_id: UUID | None,
     incumbent: RlmIncumbent | None,
     *,
-    daytona_exec_timeout_seconds: int,
-) -> Path | None:
+    dataset_name: str,
+    config: Mapping[str, Any],
+) -> tuple[Path | None, Mapping[str, Any] | None]:
     if job_id is None:
-        return None
+        return None, None
     job = await store.get_optimization_job(runtime.sessionmaker, job_id)
     if job is None:
         raise JobAdmissionError("Search run not found", not_found=True)
@@ -736,27 +738,36 @@ async def _comparison_candidate(
     if (
         job.target != "rlm"
         or job.status != "completed"
-        or job.dataset_name != opt_datasets.CHALLENGE_DATASET_NAME
+        or job.dataset_name != dataset_name
         or report.get("evaluation_mode") != "search"
         or not job.artifact_object_key
         or not job.artifact_sha256
         or job.artifact_size_bytes is None
         or report.get("candidate_sha256") != job.artifact_sha256
     ):
-        raise JobAdmissionError(
-            "Select a completed Fleet Challenge v1 search with a saved candidate"
-        )
+        raise JobAdmissionError("Select a completed search with a saved candidate for this dataset")
     if incumbent is None or report.get("rlm_incumbent") != incumbent.identity.model_dump(
         mode="json"
     ):
         raise JobAdmissionError(
             "The search candidate used a different incumbent. Run a fresh search."
         )
-    search_timeout = (job.config_json or {}).get("daytona_exec_timeout_seconds")
-    if search_timeout != daytona_exec_timeout_seconds:
-        raise JobAdmissionError(
-            "The search execution timeout is missing or has changed. Run a fresh search."
-        )
+    original = job.config_json or {}
+    for key in (
+        "seed",
+        "num_threads",
+        "holdout_repeats",
+        "disable_cache",
+        "local_interpreter",
+        "daytona_exec_timeout_seconds",
+        "llm_model",
+        "sub_llm_model",
+        "models",
+    ):
+        if original.get(key) != config.get(key):
+            raise JobAdmissionError(f"Search setting {key} has changed. Run a fresh search.")
+    if not (report.get("provenance") or {}).get("search_binding"):
+        raise JobAdmissionError("Search lacks frozen settings. Run a fresh search.")
     try:
         candidate = await materialize_artifact(
             runtime,
@@ -771,7 +782,7 @@ async def _comparison_candidate(
         raise JobAdmissionError(
             "The search candidate could not be retrieved or verified"
         ) from error
-    return candidate.absolute()
+    return candidate.absolute(), report
 
 
 def _validate_artifact_sync(
@@ -1389,13 +1400,14 @@ async def admit_optimization_job(
             raise JobAdmissionError(str(error)) from error
     config_snapshot = _job_config_snapshot(spec, effective, mode)
     incumbent = await _admission_incumbent(runtime, spec)
-    candidate = await _comparison_candidate(
+    candidate, search_report = await _comparison_candidate(
         runtime,
         spec.comparison_job_id,
         incumbent,
-        daytona_exec_timeout_seconds=effective.daytona_exec_timeout_seconds,
+        config=config_snapshot,
+        dataset_name=dataset.name,
     )
-    spec = replace(spec, comparison_candidate=candidate)
+    spec = replace(spec, comparison_candidate=candidate, search_report=search_report)
     if incumbent is not None:
         config_snapshot["rlm_incumbent"] = incumbent.identity.model_dump(mode="json")
     if spec.memory_id is not None:
@@ -1539,6 +1551,9 @@ def build_subprocess_env(
         target == "rlm" and program_kind == "rlm" and not local_interpreter
     )
     if needs_daytona:
+        env["FLEET_ARTIFACT_MAX_FILES"] = str(effective.artifact_max_files)
+        env["FLEET_ARTIFACT_MAX_FILE_BYTES"] = str(effective.artifact_max_file_bytes)
+        env["FLEET_ARTIFACT_MAX_TOTAL_BYTES"] = str(effective.artifact_max_total_bytes)
         env["FLEET_ARTIFACT_SCAN_MAX_ENTRIES"] = str(effective.artifact_scan_max_entries)
         env["FLEET_ARTIFACT_SCAN_MAX_BYTES"] = str(effective.artifact_scan_max_bytes)
         env["FLEET_DAYTONA_API_KEY"] = effective.daytona_api_key.get_secret_value()
@@ -1673,7 +1688,9 @@ def _rlm_arguments(spec: JobRunSpec, dataset_arg: Path | None) -> list[str]:
         raise ValueError("Frozen comparison requires a verified candidate")
     cmd.extend(
         {
-            "qualify": [],
+            "qualify": ["--qualify-candidate", str(spec.comparison_candidate)]
+            if spec.comparison_candidate
+            else [],
             "baseline": ["--baseline-only"],
             "search": ["--search-only", "--gepa-component-selector", spec.gepa_component_selector],
             "compare": ["--compare-candidate", str(spec.comparison_candidate)],
@@ -1842,6 +1859,12 @@ async def _worker_command(
             _write_private_secret_file, incumbent_path, incumbent.model_dump_json()
         )
         cmd.extend(["--incumbent-file", str(incumbent_path)])
+    if spec.search_report is not None:
+        search_path = work_dir / "search.json"
+        await asyncio.to_thread(
+            _write_private_secret_file, search_path, json.dumps(spec.search_report)
+        )
+        cmd.extend(["--search-report", str(search_path)])
     cmd.extend(_optimizer_arguments(spec, dataset_arg, branch_mode))
 
     return cmd

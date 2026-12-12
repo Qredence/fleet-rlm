@@ -31,7 +31,7 @@ from ..activity_evidence import evidence_secrets, historical_evidence
 from ..config import Settings
 from ..dispatch import DISPATCH_SKILL, DispatchRequest, action_options, parse_dispatch_request
 from ..interpreter import (
-    WORKSPACE,
+    ArtifactPublicationLimit,
     ArtifactScanLimit,
     ArtifactSizeMismatch,
     AsyncSandbox,
@@ -43,6 +43,7 @@ from ..interpreter import (
     list_new_artifacts,
     make_interpreter_factory,
     prepare_sandbox,
+    publication_candidates,
     reconcile_managed_workspace,
     reset_managed_workspace,
     reusable_session_sandbox,
@@ -1022,45 +1023,6 @@ def _record_turn_outcome(
     record(mlflow.update_current_trace, tags=tags, response_preview=response_preview)
 
 
-class ArtifactPublicationLimit(RuntimeError):
-    """New or changed artifacts exceeded the server's publication budget."""
-
-
-def _validate_artifact_budget(sizes: list[int], settings: Settings) -> None:
-    if settings.artifact_max_files and len(sizes) > settings.artifact_max_files:
-        raise ArtifactPublicationLimit(
-            f"New or changed artifacts exceed the count limit ({settings.artifact_max_files:,})."
-        )
-    if (
-        settings.artifact_max_file_bytes
-        and max(sizes, default=0) > settings.artifact_max_file_bytes
-    ):
-        raise ArtifactPublicationLimit(
-            f"An artifact exceeds the per-file limit ({settings.artifact_max_file_bytes:,} bytes)."
-        )
-    if settings.artifact_max_total_bytes and sum(sizes) > settings.artifact_max_total_bytes:
-        raise ArtifactPublicationLimit(
-            "Artifacts exceed the per-turn size limit "
-            f"({settings.artifact_max_total_bytes:,} bytes)."
-        )
-
-
-async def _publication_candidates(
-    sandbox: AsyncSandbox, known_files: dict[str, tuple[str, int]], settings: Settings
-) -> list[tuple[str, str, int]]:
-    pending = []
-    for artifact in await list_new_artifacts(sandbox, known_files, settings=settings):
-        path = artifact["path"].removeprefix(f"{WORKSPACE}/")
-        if not (_valid_file_path(path) and path.startswith("artifacts/")):
-            continue
-        size = artifact["size_bytes"]
-        if type(size) is not int or size < 0:
-            raise StorageError("Invalid artifact size")
-        pending.append((path, artifact["sha256"], size))
-    _validate_artifact_budget([size for _, _, size in pending], settings)
-    return pending
-
-
 async def _stage_turn_artifacts(
     runtime: Runtime,
     turn: Turn,
@@ -1076,7 +1038,8 @@ async def _stage_turn_artifacts(
         TemporaryDirectory(prefix="fleet-publish-") as temporary,
     ):
         local = Path(temporary) / "file"
-        pending = await _publication_candidates(sandbox, known_files, settings)
+        discovered = await list_new_artifacts(sandbox, known_files, settings=settings)
+        pending = publication_candidates(discovered, settings)
         for path, expected_digest, expected_size in pending:
             await download_workspace_file(
                 sandbox,

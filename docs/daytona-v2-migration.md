@@ -60,6 +60,15 @@ The runner writes the submitted answers, SSE events, trace IDs, cleanup status, 
 
 ## Release gates
 
+The [December staging measurements](evaluation-baseline.md#runtime-and-transfer-audit-2026-12-12)
+cover the SDK and serving components. Keep the release pending until the HTTP,
+browser, multi-worker and cleanup gates below pass on a matched deployment.
+Check the [publication defaults](runbooks/operating-fleet-rlm.md#limit-artifact-publication)
+on every worker. Include a warm turn that rejects 33 new outputs, then reload
+and download the previous committed file by digest. Verify no partial batch
+appears in Postgres or storage. A fast SDK lookup alone cannot clear the warm
+turn latency gate.
+
 - **Go/no-go.** Require all sandbox, host S3, scripted trajectory, and full-stack correctness checks to pass with no missing trace or surviving test worker. Require five successful repetitions per real-model workflow and use the 120-second startup bound. When the deployed v2 release has evidence from the same workflows, models, and cache settings, flag any warm execution median more than 25% slower for review before rollout. A skipped required run leaves its gate pending.
 - **Rollout.** Promote the verified backend, image, and host configuration together. Smoke-test session creation, recursive execution, MLflow trace, artifact download, forced VM replacement, and clean deletion. Roll back to the last verified compatible backend and image if startup or deletion gates fail in production.
 - **After rollout.** Check provisioning and hydration errors, warm and cold latency, VM allocations and cleanup, file publication failures, and missing trace correlations. Keep the run IDs, trace IDs, and evidence location in the release record.

@@ -16,6 +16,7 @@ import dspy
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 
 from . import skills
+from .opt_datasets import valid_label_count
 
 _ITERATION_LIMIT_MULTIPLIER = 0.75
 _PYTHON_ERROR_PENALTY = 0.05
@@ -324,11 +325,15 @@ def _verify_json_answer(
     return 0.0, False, f"JSON verification failed: {summary}."
 
 
+class DuplicateKeyError(ValueError):
+    """An object contains repeated keys."""
+
+
 def load_strict_json(raw: str | bytes) -> Any:
     def unique_object(pairs):
         values = dict(pairs)
         if len(values) != len(pairs):
-            raise ValueError("duplicate object keys")
+            raise DuplicateKeyError("duplicate object keys")
         return values
 
     def reject_constant(value):
@@ -682,6 +687,57 @@ def _telemetry_dict(pred: Any) -> dict[str, Any]:
     return telemetry
 
 
+def label_count_evidence(
+    expected: Mapping[str, str],
+    payload: bytes | str | None,
+    answer: str,
+    *,
+    label: str,
+    count_key: str,
+) -> dict[str, Any]:
+    """Reconcile the observed artifact with source IDs independently of the final answer."""
+    duplicate = False
+    try:
+        labels = load_strict_json(payload) if payload else None
+    except (ValueError, RecursionError) as error:
+        duplicate = isinstance(error, DuplicateKeyError)
+        labels = None
+    try:
+        result = load_strict_json(answer)
+    except (ValueError, RecursionError):
+        result = None
+    submitted = (
+        result[count_key] if isinstance(result, dict) and set(result) == {count_key} else None
+    )
+    schema = type(submitted) is int
+    valid = isinstance(labels, dict)
+    missing = extra = wrong = counted = accuracy = None
+    if isinstance(labels, dict):
+        missing = len(expected.keys() - labels.keys())
+        extra = len(labels.keys() - expected.keys())
+        wrong = sum(labels[k] != expected[k] for k in expected.keys() & labels.keys())
+        accuracy = (len(expected) - missing - wrong) / len(expected)
+        if missing == extra == 0:
+            counted = sum(v == label for v in labels.values())
+    coverage = counted is not None
+    matches = submitted == counted if coverage and schema else None
+    return {
+        "passed": coverage and wrong == 0 and matches is True,
+        "rows": len(expected),
+        "coverage": coverage,
+        "invalid_artifact": not valid,
+        "duplicate_keys": duplicate,
+        "missing": missing,
+        "extra": extra,
+        "wrong_labels": wrong,
+        "row_accuracy": accuracy,
+        "schema_valid": schema,
+        "count_matches_artifact": matches,
+        "verified_count": counted if wrong == 0 else None,
+        "submitted_count": submitted if schema else None,
+    }
+
+
 def _evaluate_rlm_case(
     gold: dspy.Example,
     pred: Any,
@@ -690,10 +746,25 @@ def _evaluate_rlm_case(
 ) -> RlmCaseOutcome:
     verifier = getattr(gold, "verifier", None)
     blocking = bool(getattr(gold, "blocking", False))
-    correctness, passed, correctness_feedback = _evaluate_verifier(
-        gold, pred, verifier, judge_lm=judge_lm
-    )
     telemetry = _telemetry_dict(pred)
+    if verifier and verifier.get("type") == "label_count":
+        path = _normalize_artifact_key(verifier["path"])
+        artifacts = getattr(pred, "artifacts", {}) or {}
+        evidence = label_count_evidence(
+            verifier["labels"],
+            artifacts.get(path),
+            str(getattr(pred, "answer", "")),
+            label=verifier["label"],
+            count_key=verifier["count_key"],
+        )
+        telemetry["classification"] = evidence
+        passed = evidence["passed"]
+        correctness = float(passed)
+        correctness_feedback = f"Label reconciliation: {json.dumps(evidence)}"
+    else:
+        correctness, passed, correctness_feedback = _evaluate_verifier(
+            gold, pred, verifier, judge_lm=judge_lm
+        )
 
     if correctness <= 0.0:
         return RlmCaseOutcome(
@@ -854,6 +925,8 @@ def has_verified_ground_truth(verifier: Mapping[str, Any] | None, answer: str = 
     if not isinstance(verifier, Mapping):
         return False
     match verifier.get("type"):
+        case "label_count":
+            return valid_label_count(verifier)
         case "artifact":
             artifacts = verifier.get("artifacts")
             answer_verified = has_verified_ground_truth(verifier.get("answer_verifier"), answer)

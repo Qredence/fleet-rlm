@@ -19,6 +19,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
+from concurrent.futures import Future
 from contextlib import AbstractContextManager, AsyncExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
@@ -35,7 +36,6 @@ import dspy
 import httpx
 import mlflow
 import mlflow.dspy
-from dspy.clients.call_context import adapter_fallback_scope
 from dspy.experimental import ReAnchor
 from dspy.primitives.code_interpreter import CodeExecutionError
 from dspy.primitives.sandbox_guest import CALL_TOOL, LM_TOOL, TAG, WIRE
@@ -502,6 +502,7 @@ class _RolloutTelemetry:
 
     root_actions: int = 0
     child_rlms: int = 0
+    max_child_depth: int = 0
     sub_lm_queries: int = 0
     python_errors: int = 0
     web_calls: int = 0
@@ -1681,6 +1682,19 @@ def _save_program(module: Any, output_path: Path) -> None:
     to_save.save(output_path)
 
 
+def _save_candidate(compiled: Any, path: Path, frozen: bytes | None) -> str:
+    if frozen is None:
+        _save_program(compiled, path)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(frozen)
+    with path.open("rb") as artifact:
+        digest = hashlib.file_digest(artifact, "sha256").hexdigest()
+    if frozen is not None and digest != hashlib.sha256(frozen).hexdigest():
+        raise ValueError("Saved artifact differs from the frozen candidate")
+    return digest
+
+
 def _pin_reminder(env_var: str, output_path: Path, decision_model: str) -> str:
     return (
         f"IMPORTANT: Before deploying {output_path} via {env_var}, pin the exact "
@@ -1844,27 +1858,13 @@ class _OfflineWebResearch:
         }
 
 
-class _SharedCallBudget:
-    """Thread-safe shared sub-LM / child-agent call budget across a rollout tree."""
-
-    def __init__(self, remaining: int) -> None:
-        self._remaining = remaining
-        self._lock = threading.Lock()
-
-    def reserve(self, count: int) -> None:
-        with self._lock:
-            if count > self._remaining:
-                raise CodeExecutionError("Shared sub-LM call limit reached")
-            self._remaining -= count
-
-
 @dataclass
 class _RolloutState:
     rlm: dspy.RLM
     settings: Settings
     sub_lm: dspy.BaseLM
     telemetry: _RolloutTelemetry
-    budget: _SharedCallBudget
+    budget: agent.DelegationBudget
     depth: int
     max_depth: int
     files_manifest: list[dict[str, Any]]
@@ -1874,9 +1874,6 @@ class _RolloutState:
     web_session: _OfflineWebResearch | None
     enable_web_tools: bool
     enable_spawn_agent: bool
-
-    def reserve(self, count: int) -> None:
-        self.budget.reserve(count)
 
 
 _ROLLOUT_STATE: ContextVar[_RolloutState | None] = ContextVar(
@@ -1910,7 +1907,7 @@ def _build_scoped_factory(state: _RolloutState) -> Callable[..., Any] | None:
                 if operation != "request":
                     options = args[2] if len(args) > 2 else kwargs.get("options")
                     calls = max(1, int((options or {}).get("n") or 1))
-                    state.reserve(calls)
+                    state.budget.reserve(calls)
                     state.telemetry.sub_lm_queries += calls
             elif name in {"llm_query", "llm_query_batched"}:
                 batched = name == "llm_query_batched"
@@ -1918,7 +1915,7 @@ def _build_scoped_factory(state: _RolloutState) -> Callable[..., Any] | None:
                 if isinstance(argument, dict) and argument.get(TAG) == WIRE:
                     argument = argument.get("value")
                 query_count = len(argument) if batched and isinstance(argument, list) else 1
-                state.reserve(query_count)
+                state.budget.reserve(query_count)
                 state.telemetry.sub_lm_queries += query_count
             return await invoke()
         finally:
@@ -1949,25 +1946,11 @@ def _offline_spawn_agent(task: str) -> dict[str, Any]:
         raise CodeExecutionError("spawn_agent is disabled for this task")
     if state.depth >= state.max_depth:
         raise CodeExecutionError("Maximum spawn_agent depth reached")
-    state.reserve(1)
+    state.budget.reserve(1)
     state.telemetry.child_rlms += 1
 
-    child_state = _RolloutState(
-        rlm=state.rlm,
-        settings=state.settings,
-        sub_lm=state.sub_lm,
-        telemetry=state.telemetry,
-        budget=state.budget,
-        depth=state.depth + 1,
-        max_depth=state.max_depth,
-        files_manifest=state.files_manifest,
-        memories=state.memories,
-        active_skills=state.active_skills,
-        slot=state.slot,
-        web_session=state.web_session,
-        enable_web_tools=state.enable_web_tools,
-        enable_spawn_agent=state.enable_spawn_agent,
-    )
+    child_state = replace(state, depth=state.depth + 1)
+    state.telemetry.max_child_depth = max(state.telemetry.max_child_depth, child_state.depth)
     child_factory = _build_scoped_factory(child_state)
     token = _ROLLOUT_STATE.set(child_state)
     try:
@@ -2021,8 +2004,12 @@ def _offline_web_open(url: str) -> dict[str, Any]:
     return state.web_session.web_open(url)
 
 
-def _build_offline_tools(*, include_web_tools: bool) -> list[Callable | dspy.Tool]:
-    tools: list[Callable | dspy.Tool] = [dspy.Tool(_offline_spawn_agent, name="spawn_agent")]
+def _build_offline_tools(
+    *, include_web_tools: bool, include_spawn: bool = True
+) -> list[Callable | dspy.Tool]:
+    tools: list[Callable | dspy.Tool] = []
+    if include_spawn:
+        tools.append(dspy.Tool(_offline_spawn_agent, name="spawn_agent"))
     if include_web_tools:
         tools.extend(
             [
@@ -2031,6 +2018,33 @@ def _build_offline_tools(*, include_web_tools: bool) -> list[Callable | dspy.Too
             ]
         )
     return tools
+
+
+def _scheduled_call(key: tuple, call: Callable[[], Any]) -> Any:
+    """Share a scheduled invocation if DSPy resubmits a slow item in the same arm."""
+    schedule = dspy.settings.get("fleet_evaluation")
+    if schedule is None:
+        return call()
+    lock, results = schedule
+    own = Future()
+    with lock:
+        result = results.setdefault(key, own)
+    if result is own:
+        try:
+            own.set_result(call())
+        except BaseException as error:
+            own.set_exception(error)
+            raise
+    return result.result()
+
+
+def _evaluate_arm(evaluator, program, cases: list[dspy.Example]) -> HoldoutEvidence:
+    # Evaluate 3.5.0 resubmits stragglers after 120s without exposing a disable switch.
+    # Its parallel executor propagates DSPy settings into each worker.
+    if not isinstance(program, _OfflineWorkspaceProgram):
+        return holdout_evidence(cases, evaluator(program))
+    with dspy.context(fleet_evaluation=(threading.Lock(), {})):
+        return holdout_evidence(cases, evaluator(program))
 
 
 class _OfflineWorkspaceProgram(dspy.Module):
@@ -2054,7 +2068,11 @@ class _OfflineWorkspaceProgram(dspy.Module):
         self._pool = pool
         self._include_web_tools = include_web_tools
         self._case_specs: dict[str, _CaseSpec] = dict(case_specs or {})
-        offline_tools = _build_offline_tools(include_web_tools=include_web_tools)
+        offline_tools = _build_offline_tools(
+            include_web_tools=include_web_tools,
+            include_spawn=not self._case_specs
+            or any(spec.enable_spawn_agent for spec in self._case_specs.values()),
+        )
         self.rlm = agent.build_program(
             settings.model_copy(update={"optimized_program_path": None}),
             offline_tools,
@@ -2066,6 +2084,14 @@ class _OfflineWorkspaceProgram(dspy.Module):
     @property
     def generate_action(self) -> dspy.Predict:
         return self.rlm.generate_action
+
+    def __call__(self, *args, eval_repeat: int | None = None, **kwargs):
+        invoke = super().__call__
+        if eval_repeat is None:
+            return invoke(*args, **kwargs)
+        return _scheduled_call(
+            ("predict", kwargs["case_id"], eval_repeat), lambda: invoke(*args, **kwargs)
+        )
 
     @property
     def extract(self) -> dspy.Predict:
@@ -2148,7 +2174,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 settings=self._settings,
                 sub_lm=self._sub_lm,
                 telemetry=telemetry,
-                budget=_SharedCallBudget(self._settings.rlm_max_llm_calls),
+                budget=agent.DelegationBudget(self._settings.rlm_max_llm_calls),
                 depth=0,
                 max_depth=self._settings.rlm_max_depth if spawn_enabled else 0,
                 files_manifest=resolved_manifest,
@@ -2327,62 +2353,17 @@ def _ephemeral_daytona_interpreter(
         yield pool.interpreter_factory
 
 
-_CORRECTIVE_XML_INSTRUCTIONS = (
-    "The previous action could not be parsed. Regenerate the same action using the exact "
-    "XML output fields described below. Put Python, including any workspace tool or SUBMIT "
-    "call, inside <code> and </code>. Do not emit provider tool-call markup or an outer "
-    "Markdown fence."
-)
-
-
-class _CorrectiveActionXMLAdapter(dspy.XMLAdapter):
-    """Keep normal DSPy fallback and correct only terminal native action parse failures."""
-
-    def __init__(self) -> None:
-        super().__init__(use_native_function_calling=True)
-        self._correction = dspy.XMLAdapter(
-            use_native_function_calling=True, use_json_adapter_fallback=False
-        )
-
-    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
-        if signature.input_fields.keys() != {"history", "variables_info", "iteration"} or (
-            signature.output_fields.keys() != {"reasoning", "code"}
-        ):
-            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
-
-        with adapter_fallback_scope() as progress:
-            try:
-                return super().__call__(lm, lm_kwargs.copy(), signature, demos, inputs)
-            except AdapterParseError:
-                if progress.emitted:
-                    raise
-                span = mlflow.get_current_active_span()
-                if span is not None:
-                    span.set_attribute("fleet.rlm.corrective_xml_retry", "attempted")
-                try:
-                    result = self._correction(
-                        lm,
-                        lm_kwargs,
-                        signature.append_instructions(_CORRECTIVE_XML_INSTRUCTIONS),
-                        demos,
-                        inputs,
-                    )
-                except AdapterParseError as error:
-                    # DSPy matches terminal format failures to the declared predictor by
-                    # signature identity. The runtime and retry each derive a per-call signature.
-                    state = _ROLLOUT_STATE.get()
-                    if state is not None and state.depth == 0 and error.lm_response.strip():
-                        state.telemetry.completion = "action_format_error"
-                        state.telemetry.root_actions = len(inputs["history"].messages)
-                    declared_signature = (
-                        state.rlm.generate_action.signature if state is not None else signature
-                    )
-                    # AdapterParseError's annotation describes an instance, but DSPy stores a class.
-                    error.signature = cast(dspy.Signature, declared_signature)
-                    raise
-                if span is not None:
-                    span.set_attribute("fleet.rlm.corrective_xml_retry", "recovered")
-                return result
+class _CorrectiveActionXMLAdapter(agent.WorkspaceAdapter):
+    def on_action_error(self, error, signature, inputs) -> None:
+        # DSPy matches terminal format failures to the declared predictor by
+        # signature identity. The runtime and retry each derive a per-call signature.
+        state = _ROLLOUT_STATE.get()
+        if state is not None and state.depth == 0 and error.lm_response.strip():
+            state.telemetry.completion = "action_format_error"
+            state.telemetry.root_actions = len(inputs["history"].messages)
+        declared_signature = state.rlm.generate_action.signature if state is not None else signature
+        # AdapterParseError's annotation describes an instance, but DSPy stores a class.
+        error.signature = cast(dspy.Signature, declared_signature)
 
 
 @contextmanager
@@ -2519,7 +2500,15 @@ def _repeat_holdout_examples(
 ) -> list[dspy.Example]:
     repeated: list[dspy.Example] = []
     input_keys = (
-        ("task", "files_manifest", "memories", "active_skills", "prior_turns", "case_id")
+        (
+            "task",
+            "files_manifest",
+            "memories",
+            "active_skills",
+            "prior_turns",
+            "case_id",
+            "eval_repeat",
+        )
         if include_case_id
         else ("task", "files_manifest", "memories", "active_skills", "prior_turns")
     )
@@ -2529,7 +2518,7 @@ def _repeat_holdout_examples(
             copied = ex.copy()
             copied.case_id = case_id
             copied.eval_repeat = repeat
-            if experimental and getattr(ex, "benchmark", None) == "fleet-challenge-v1":
+            if experimental and include_case_id:
                 copied.verify_action_failure = True
                 repeated.append(copied.with_inputs(*input_keys, "verify_action_failure"))
             else:
@@ -2568,6 +2557,7 @@ class RlmExperiment:
     variant: Literal["standard", "diagnostic", "guided"] = "diagnostic"
     frontier: Literal["instance", "hybrid"] = "instance"
     candidate: Path | None = None
+    search_report: Path | None = None
     component_selector: Literal["default", "action"] = "default"
 
     def cases(self, splits: Mapping[str, list[dspy.Example]]) -> list[dspy.Example]:
@@ -2584,14 +2574,46 @@ class RlmExperiment:
             return {"holdout": splits["holdout"]}
         return splits
 
-    def read_candidate(self) -> tuple[dict[str, Any], str]:
-        if self.candidate is None or self.candidate.suffix != ".json":
-            raise ValueError("An independent comparison requires a JSON candidate artifact")
+    def validate(
+        self,
+        program_kind: ProgramKind,
+        incumbent: RlmIncumbent | None,
+        repeats: int,
+        auto: str | None,
+        budget: int | None,
+        force: bool,
+        disable_cache: bool,
+        allow_direct: bool,
+    ) -> None:
+        if auto is not None and budget is not None:
+            raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
+        if repeats < 1:
+            raise ValueError("holdout_repeats must be positive")
+        if program_kind != "rlm" and (incumbent is not None or self != RlmExperiment()):
+            raise ValueError("Incumbent snapshots and experiments require the RLM program")
+        if self.candidate is None:
+            if self.mode == "compare" or self.search_report:
+                raise ValueError("An independent comparison requires a JSON candidate artifact")
+            return
+        if self.mode not in {"compare", "qualify"} or self.candidate.suffix != ".json":
+            raise ValueError("Frozen evaluation requires a JSON candidate artifact")
+        if self.search_report and allow_direct:
+            raise ValueError("Frozen search evaluation requires an isolated branch")
+        if self.mode == "qualify" and (
+            not self.search_report or force or not disable_cache or auto or budget is not None
+        ):
+            raise ValueError(
+                "Use an isolated uncached run and a search report without budget or force"
+            )
+
+    def read_candidate(self) -> tuple[dict[str, Any] | None, bytes | None, str | None]:
+        if self.candidate is None:
+            return None, None, None
         artifact = self.candidate.read_bytes()
         state = json.loads(artifact)
         if not isinstance(state, dict):
             raise ValueError("Candidate artifact must contain a JSON object")
-        return state, hashlib.sha256(artifact).hexdigest()
+        return state, artifact, hashlib.sha256(artifact).hexdigest()
 
 
 _REFLECTION_GUIDANCE = (
@@ -2686,7 +2708,7 @@ class _GepaProgress:
         )
 
 
-def _bind_gepa_log_dir(log_dir: Path, selector: str) -> None:
+def _bind_gepa_log_dir(log_dir: Path, selector: str, search_only: bool) -> None:
     marker = log_dir / "gepa-component-selector.txt"
     log_dir.mkdir(parents=True, exist_ok=True)
     if not marker.exists() and (log_dir / "gepa_state.bin").exists() and selector != "default":
@@ -2701,6 +2723,9 @@ def _bind_gepa_log_dir(log_dir: Path, selector: str) -> None:
             raise ValueError(
                 "GEPA component selector differs from --log-dir. Use a fresh directory."
             ) from None
+    # Native GEPA resumes any checkpoint here, even one from a different dataset.
+    if search_only and (log_dir / "gepa_state.bin").exists():
+        raise ValueError("Frozen search needs a fresh --log-dir without a GEPA checkpoint")
 
 
 def _compile_rlm_candidate(
@@ -2868,6 +2893,67 @@ def _reported_model_usage(lm: dspy.BaseLM) -> dict[str, int | float | None]:
     }
 
 
+def _bind_frozen_search(
+    experiment: RlmExperiment,
+    provenance: dict[str, Any],
+    splits: dict[str, list[dspy.Example]],
+    case_specs_by_id: dict[str, _CaseSpec],
+    *,
+    dataset: Path | None,
+    incumbent: RlmIncumbent | None,
+    model_roles: dict[str, Any],
+    holdout_repeats: int,
+    disable_cache: bool,
+    verified_ground_truth: bool,
+    compared_candidate_sha256: str | None,
+) -> None:
+    """Bind the same development inputs and runtime before opening either evaluation arm."""
+    if experiment.mode != "search" and not experiment.search_report:
+        return
+    if dataset is None or incumbent is None:
+        raise ValueError("Frozen search requires an explicit dataset and incumbent")
+    development = {k: splits[k] for k in ("train", "val")}
+    dev_cases = [*splits["train"], *splits["val"]]
+    dev_specs = case_specs_by_id
+    if experiment.mode == "compare":
+        dev_specs, _ = _build_case_specs(dev_cases, freeze_fixtures=True)
+    binding = {
+        "dataset_file": hashlib.sha256(dataset.read_bytes()).hexdigest(),
+        "development": _dataset_provenance(dev_cases, development, dev_specs),
+        "incumbent": incumbent.identity.model_dump(mode="json"),
+        "models": model_roles,
+        "holdout_repeats": holdout_repeats,
+        "disable_cache": disable_cache,
+        **{
+            k: provenance[k]
+            for k in (
+                "execution",
+                "runtime_sha256",
+                "metric_sha256",
+                "qualification_sha256",
+                "dspy_version",
+                "gepa_version",
+                "daytona_version",
+            )
+        },
+    }
+    provenance["search_binding"] = canonical_json_sha256(binding)
+    if experiment.search_report:
+        search = json.loads(experiment.search_report.read_bytes())
+        eval_qualification.verify_frozen_search(
+            search,
+            candidate_sha256=compared_candidate_sha256,
+            provenance=provenance,
+            incumbent=incumbent.identity.model_dump(mode="json"),
+            models=model_roles,
+        )
+        provenance["search_run_id"] = search.get("mlflow_run_id")
+        if experiment.mode == "qualify":
+            eval_qualification.verify_independence(
+                splits, provenance, verified_ground_truth, search
+            )
+
+
 def optimize_rlm(
     settings: Settings,
     *,
@@ -2896,14 +2982,19 @@ def optimize_rlm(
     experiment: RlmExperiment = RlmExperiment(),
 ) -> OptimizationResult:
     """Compare native GEPA's candidate against a frozen incumbent on paired holdout cases."""
-    if auto is not None and max_metric_calls is not None:
-        raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
-    if holdout_repeats < 1:
-        raise ValueError("holdout_repeats must be positive")
-    if program_kind != "rlm" and (incumbent is not None or experiment != RlmExperiment()):
-        raise ValueError("Incumbent snapshots and experiments require the RLM program")
-    if log_dir is not None and experiment.mode in {"search", "qualify"}:
-        _bind_gepa_log_dir(log_dir, experiment.component_selector)
+    experiment.validate(
+        program_kind,
+        incumbent,
+        holdout_repeats,
+        auto,
+        max_metric_calls,
+        force,
+        disable_cache,
+        allow_direct,
+    )
+    frozen = experiment.candidate is not None
+    if log_dir is not None and not frozen and experiment.mode in {"search", "qualify"}:
+        _bind_gepa_log_dir(log_dir, experiment.component_selector, experiment.mode == "search")
 
     extra_secrets = _collect_settings_secrets(
         settings, database_url=database_url, role_models=role_models
@@ -2999,6 +3090,8 @@ def optimize_rlm(
 
     splits = {"train": trainset, "val": valset, "holdout": holdout}
     active_splits = experiment.fixture_splits(splits)
+    if len({ex.case_id for ex in examples}) != len(examples):
+        raise ValueError("RLM case IDs must be unique across splits")
     active_ids = {id(example) for members in active_splits.values() for example in members}
     active_examples = [example for example in examples if id(example) in active_ids]
     case_specs_by_id, any_web_tools = _build_case_specs(
@@ -3006,6 +3099,19 @@ def optimize_rlm(
     )
     provenance = _dataset_provenance(active_examples, active_splits, case_specs_by_id)
     provenance.update(
+        daytona_version=version("daytona"),
+        runtime_sha256=canonical_json_sha256(
+            {
+                name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+                for name in (
+                    "agent.py",
+                    "interpreter.py",
+                    "optimize.py",
+                    "opt_datasets.py",
+                    "llm_registry.py",
+                )
+            }
+        ),
         dspy_version=version("dspy"),
         gepa_version=version("gepa"),
         metric_sha256=hashlib.sha256(Path(eval_metrics.__file__).read_bytes()).hexdigest(),
@@ -3029,6 +3135,14 @@ def optimize_rlm(
                 settings.daytona_image if program_kind == "rlm" and not local_interpreter else None
             ),
             "daytona_exec_timeout_seconds": settings.daytona_exec_timeout_seconds,
+            "daytona_region": settings.daytona_region,
+            "network_allow_domains": sorted(settings.daytona_network_allow_domains),
+            "daytona_optimize_spot": settings.daytona_optimize_spot,
+            "artifact_scan_max_entries": settings.artifact_scan_max_entries,
+            "artifact_scan_max_bytes": settings.artifact_scan_max_bytes,
+            "artifact_max_files": settings.artifact_max_files,
+            "artifact_max_file_bytes": settings.artifact_max_file_bytes,
+            "artifact_max_total_bytes": settings.artifact_max_total_bytes,
             "rlm_max_iters": settings.rlm_max_iters,
             "rlm_max_llm_calls": settings.rlm_max_llm_calls,
             "rlm_max_output_chars": settings.rlm_max_output_chars,
@@ -3060,6 +3174,20 @@ def optimize_rlm(
         "reflection_lm": resolved_reflection_lm,
         "judge_lm": resolved_judge_lm,
     }
+    candidate_state, candidate_bytes, compared_candidate_sha256 = experiment.read_candidate()
+    _bind_frozen_search(
+        experiment,
+        provenance,
+        splits,
+        case_specs_by_id,
+        dataset=dataset,
+        incumbent=incumbent,
+        model_roles=model_roles,
+        holdout_repeats=holdout_repeats,
+        disable_cache=disable_cache,
+        verified_ground_truth=verified_ground_truth,
+        compared_candidate_sha256=compared_candidate_sha256,
+    )
     eval_cases = experiment.cases(splits)
     split_label = {"baseline": "development", "search": "validation"}.get(
         experiment.mode, "holdout"
@@ -3082,6 +3210,11 @@ def optimize_rlm(
     def tracked_holdout_metric(
         gold: dspy.Example, pred: Any, trace: Any = None
     ) -> ScoreWithFeedback:
+        return _scheduled_call(
+            ("grade", gold.case_id, gold.eval_repeat), lambda: grade(gold, pred, trace)
+        )
+
+    def grade(gold: dspy.Example, pred: Any, trace: Any) -> ScoreWithFeedback:
         nonlocal holdout_done
         result = metric(gold, pred, trace)
         if progress is not None:
@@ -3131,10 +3264,9 @@ def optimize_rlm(
                     case_specs=case_specs_by_id,
                 )
             )
-            progress_active = progress is not None and progress.enabled
             evaluator = dspy.Evaluate(
                 devset=repeated_holdout,
-                metric=tracked_holdout_metric if progress_active else metric,
+                metric=tracked_holdout_metric,
                 num_threads=num_threads,
                 # Development evidence accounts for every slot, including missing predictions.
                 max_errors={"baseline": holdout_total + 1}.get(experiment.mode),
@@ -3147,7 +3279,7 @@ def optimize_rlm(
                     completed=0,
                     total=holdout_total,
                 )
-            baseline = holdout_evidence(repeated_holdout, evaluator(student))
+            baseline = _evaluate_arm(evaluator, student, repeated_holdout)
             baseline_score = baseline.score
             baseline_score_live = baseline_score
 
@@ -3175,18 +3307,15 @@ def optimize_rlm(
                     },
                 )
             search_progress = _GepaProgress(progress, baseline_score, resolved_max_metric_calls)
-            compared_candidate_sha256 = None
-            if experiment.mode == "compare":
-                compiled = student.deepcopy()
-                assert isinstance(compiled, _OfflineWorkspaceProgram)
-                candidate_state, compared_candidate_sha256 = experiment.read_candidate()
-                compiled.rlm = agent.build_program(
+            if candidate_state is not None:
+                compiled = _OfflineWorkspaceProgram(
                     settings,
-                    _build_offline_tools(include_web_tools=any_web_tools),
                     sub_lm=sub_lm,
                     optimized_state=candidate_state,
+                    pool=pool,
+                    include_web_tools=any_web_tools,
+                    case_specs=case_specs_by_id,
                 )
-                agent.apply_submission_guidance(compiled.rlm)
             else:
                 compiled = _compile_rlm_candidate(
                     student,
@@ -3213,7 +3342,7 @@ def optimize_rlm(
                     total=holdout_total,
                     baseline_score=baseline_score,
                 )
-            candidate = holdout_evidence(repeated_holdout, evaluator(compiled))
+            candidate = _evaluate_arm(evaluator, compiled, repeated_holdout)
             optimized_score = candidate.score
 
         instructions_changed = _program_changed(student, compiled)
@@ -3253,6 +3382,21 @@ def optimize_rlm(
                     "reason": f"A {split_label} arm has missing or invalid evaluation evidence.",
                 }
             ]
+        if complete and frozen and experiment.mode == "qualify":
+            reliable = (
+                candidate_summary["pass_rate"] == candidate_summary["submit_rate"] == 1
+                and candidate_summary["py_errors"] <= baseline_summary["py_errors"]
+            )
+            gate_checks.append(
+                {
+                    "name": "frozen_reliability",
+                    "label": "All repeats pass by submission without added Python errors",
+                    "passed": reliable,
+                    "actual": reliable,
+                    "threshold": True,
+                    "reason": "Require full passes, submission and no added Python errors.",
+                }
+            )
         comparison_passed = all(check["passed"] for check in gate_checks)
         eligible = comparison_passed and verified_ground_truth and experiment.mode == "qualify"
         saved = complete and (comparison_passed or force) and experiment.mode != "compare"
@@ -3269,9 +3413,7 @@ def optimize_rlm(
             )
         candidate_sha256 = None
         if saved:
-            _save_program(compiled, target_path)
-            with target_path.open("rb") as artifact:
-                candidate_sha256 = hashlib.file_digest(artifact, "sha256").hexdigest()
+            candidate_sha256 = _save_candidate(compiled, target_path, candidate_bytes)
 
         detailed = getattr(compiled, "detailed_results", None)
         search_metric_calls = getattr(detailed, "total_metric_calls", None)
@@ -3290,11 +3432,9 @@ def optimize_rlm(
             "verified_ground_truth": verified_ground_truth,
             "evaluation_mode": experiment.mode,
             "evaluation_split": "val" if experiment.mode == "search" else "holdout",
-            "gepa_variant": experiment.variant if experiment.mode != "compare" else None,
-            "gepa_frontier": experiment.frontier if experiment.mode != "compare" else None,
-            "gepa_component_selector": (
-                experiment.component_selector if experiment.mode in {"search", "qualify"} else None
-            ),
+            "gepa_variant": experiment.variant if not frozen else None,
+            "gepa_frontier": experiment.frontier if not frozen else None,
+            "gepa_component_selector": (experiment.component_selector if not frozen else None),
             "reflection_outcomes": search_progress.reflection,
             "compared_candidate_sha256": compared_candidate_sha256,
             "model_usage": {role: _reported_model_usage(lm) for role, lm in active_models.items()},
@@ -3312,10 +3452,8 @@ def optimize_rlm(
             "holdout_repeats": holdout_repeats,
             "disable_cache": disable_cache,
             "budget": {
-                "auto": auto if experiment.mode != "compare" else None,
-                "max_metric_calls": resolved_max_metric_calls
-                if experiment.mode != "compare"
-                else None,
+                "auto": auto if not frozen else None,
+                "max_metric_calls": resolved_max_metric_calls if not frozen else None,
                 "search_metric_calls": search_metric_calls,
             },
             "models": model_roles,
@@ -3364,7 +3502,7 @@ def optimize_rlm(
                     "gepa_frontier": report["gepa_frontier"],
                     "gepa_component_selector": report["gepa_component_selector"],
                     "auto": auto if auto is not None else "budget",
-                    "max_metric_calls": resolved_max_metric_calls,
+                    "max_metric_calls": report["budget"]["max_metric_calls"],
                     "holdout_repeats": holdout_repeats,
                     "disable_cache": disable_cache,
                     "reflection_lm": reflection_model_name,
@@ -4196,6 +4334,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Independently compare an exported RLM candidate on holdout.",
     )
+    experiment.add_argument(
+        "--qualify-candidate",
+        type=Path,
+        help="Qualify a frozen search artifact without recompiling.",
+    )
+    parser.add_argument(
+        "--search-report", type=Path, help="Original search report for frozen evaluation."
+    )
     parser.add_argument(
         "--gepa-variant", choices=("standard", "diagnostic", "guided"), default="diagnostic"
     )
@@ -4230,15 +4376,16 @@ def _parse_optimization_args(argv: Sequence[str] | None) -> argparse.Namespace:
         parser.error("Specify at most one of --auto and --max-metric-calls")
     if args.incumbent_file is not None and (args.target != "rlm" or args.program != "rlm"):
         parser.error("--incumbent-file requires --target rlm --program rlm")
-    if (args.baseline_only or args.search_only or args.compare_candidate) and (
-        args.target != "rlm" or args.program != "rlm" or args.dataset is None
-    ):
+    if (
+        args.baseline_only or args.search_only or args.compare_candidate or args.qualify_candidate
+    ) and (args.target != "rlm" or args.program != "rlm" or args.dataset is None):
         parser.error("RLM experiments require --target rlm --program rlm and an explicit dataset")
     if args.gepa_component_selector != "default" and (
         args.target != "rlm"
         or args.program != "rlm"
         or args.baseline_only
         or args.compare_candidate
+        or args.qualify_candidate
     ):
         parser.error("--gepa-component-selector action requires native RLM compilation")
     if args.search_only and args.max_metric_calls is None:
@@ -4334,7 +4481,8 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
                     else "qualify",
                     variant=args.gepa_variant,
                     frontier=args.gepa_frontier,
-                    candidate=args.compare_candidate,
+                    candidate=args.compare_candidate or args.qualify_candidate,
+                    search_report=args.search_report,
                     component_selector=args.gepa_component_selector,
                 ),
             )

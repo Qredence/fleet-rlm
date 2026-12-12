@@ -130,6 +130,34 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
     scripts = Path(__file__).resolve().parents[2] / "scripts/diagnostics"
     monkeypatch.syspath_prepend(str(scripts))
     control = run_path(str(scripts / "classification_control.py"))
+    spans = [
+        SimpleNamespace(name="daytona.python.execute", span_id="cell"),
+        SimpleNamespace(
+            name="LM.__call__",
+            span_id="root",
+            parent_id="predict",
+            inputs={
+                "prompt": {
+                    "messages": [
+                        {"role": "user", "parts": [{"text": "first item"}]},
+                        {"role": "assistant", "parts": [{"text": "invented item"}]},
+                    ]
+                }
+            },
+        ),
+        *[
+            SimpleNamespace(
+                name="LM.__call__",
+                span_id=key,
+                parent_id="cell",
+                inputs={"prompt": "second item"},
+            )
+            for key in ("sub1", "sub2")
+        ],
+    ]
+    assert control["record_exposure"](
+        spans, {"a": "first item", "b": "second item", "c": "invented item"}
+    ) == {"observed": 2, "queried": 1, "repeated_queries": 1, "counts": {"a": 0, "b": 2, "c": 0}}
     gold = dspy.Example(gold={"a": "open", "b": "closed"})
     many = {str(i): "open" for i in range(188)}
     for payload in (
@@ -152,6 +180,29 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
         )
         assert result.score == expected
         assert result.outcome["verified_count"] == (1 if expected else None)
+
+    gold.verifier = {
+        "type": "label_count",
+        "labels": gold.gold,
+        "label": "open",
+        "path": "artifacts/labels.json",
+        "count_key": "open_count",
+    }
+    for payload, answer, field, value in (
+        (None, "1", "missing", None),
+        (b'{"a":"open","a":"open"}', "1", "duplicate_keys", True),
+        (b'{"a":"open"}', "1", "missing", 1),
+        (b'{"a":"closed","b":"open"}', "1", "wrong_labels", 2),
+        (b'{"a":"open","b":"closed"}', "0", "count_matches_artifact", False),
+        (b'{"a":"open","b":"closed"}', "true", "schema_valid", False),
+        (b'{"a":"open","b":"closed"}', "1", "passed", True),
+    ):
+        pred = dspy.Prediction(
+            answer='{"open_count":' + answer + "}", artifacts={"artifacts/labels.json": payload}
+        )
+        result = eval_metrics.rlm_metric(gold, pred)
+        assert result.outcome.telemetry["classification"][field] == value
+        assert result.outcome.passed == (field == "passed")
 
 
 def test_oolong_workspace_audit_scores_without_exposing_gold(monkeypatch):
@@ -280,6 +331,34 @@ def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, mon
     assert len(outcome.report["baseline_cases"]) == 12
 
 
+def test_slow_evaluation_resubmissions_share_only_the_same_arm_and_repeat(settings, monkeypatch):
+    from dspy.utils.parallelizer import ParallelExecutor
+
+    program = optimize._OfflineWorkspaceProgram(settings, sub_lm=MagicMock())
+    forward = MagicMock(return_value=dspy.Prediction(answer="ok"))
+    monkeypatch.setattr(program, "forward", forward)
+    examples = optimize._repeat_holdout_examples(
+        [dspy.Example(task="Say ok", case_id="slow", answer="ok", verifier={"type": "exact"})],
+        repeats=2,
+        include_case_id=True,
+    )
+    execute = ParallelExecutor.execute
+
+    def resubmit(executor, fn, cases):
+        # A speculative copy runs on a second real DSPy worker. Only one result wins.
+        results = execute(executor, fn, [cases[0], cases[0], cases[1]])
+        return [results[0], results[2]]
+
+    monkeypatch.setattr(ParallelExecutor, "execute", resubmit)
+    evaluator = dspy.Evaluate(devset=examples, metric=eval_metrics.rlm_metric, num_threads=2)
+    for arm in (1, 2):
+        evidence = optimize._evaluate_arm(evaluator, program, examples)
+        assert evidence.complete
+        assert forward.call_count == 2 * arm
+        assert "eval_repeat" not in forward.call_args.kwargs
+    assert dspy.settings.get("fleet_evaluation") is None
+
+
 def test_challenge_baseline_keeps_scored_results_after_parse_errors(
     settings, tmp_path, monkeypatch
 ):
@@ -365,13 +444,22 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     evaluation_splits = []
     compile_splits = []
 
+    candidate_telemetry = {}
+
     class RecordedEvaluate:
         def __init__(self, *, devset, **_kwargs):
             self.devset = devset
 
         def __call__(self, _program):
             evaluation_splits.append({case.split for case in self.devset})
-            return _holdout_at_score(self.devset, 60.0 if len(evaluation_splits) % 2 == 0 else 50.0)
+            result = _holdout_at_score(
+                self.devset, 60.0 if len(evaluation_splits) % 2 == 0 else 50.0
+            )
+            for _, _, metric in result.results:
+                metric.outcome.telemetry.update(completion="submit", python_errors=0)
+                if len(evaluation_splits) % 2 == 0:
+                    metric.outcome.telemetry.update(candidate_telemetry)
+            return result
 
     def compile_candidate(student, *, trainset, valset, **_kwargs):
         compile_splits.append(({case.split for case in trainset}, {case.split for case in valset}))
@@ -445,6 +533,92 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         compared.report["compared_candidate_sha256"]
         == hashlib.sha256(candidate.read_bytes()).hexdigest()
     )
+
+    replay = optimize.RlmExperiment(
+        mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
+    )
+    with pytest.raises(ValueError, match="experimental only"):
+        optimize.optimize_rlm(settings, **options, experiment=replay)
+
+    # A separate, lineage-disjoint dataset supports frozen qualification.
+    options["dataset"] = _write_jsonl(
+        tmp_path / "independent.jsonl",
+        [
+            {
+                "id": split,
+                "lineage": split,
+                "split": split,
+                "task": f"Return {split}",
+                "answer": split,
+                "verifier": {"type": "exact"},
+            }
+            for split in ("train", "val", "holdout")
+        ],
+    )
+    with pytest.raises(ValueError, match="fresh --log-dir"):
+        optimize.optimize_rlm(
+            settings,
+            **options,
+            log_dir=search_logs,
+            experiment=optimize.RlmExperiment(mode="search"),
+        )
+    search_logs = tmp_path / "independent-logs"
+    optimize.optimize_rlm(
+        settings,
+        **options,
+        output_path=candidate,
+        log_dir=search_logs,
+        experiment=optimize.RlmExperiment(mode="search"),
+    )
+    replay = optimize.RlmExperiment(
+        mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
+    )
+    search_report = replay.search_report
+    assert search_report is not None
+    saved_report = search_report.read_bytes()
+    for change in ({"instructions_changed": False}, {"paired_regressions": [{"case_id": "val"}]}):
+        search_report.write_text(json.dumps(json.loads(saved_report) | change))
+        with pytest.raises(ValueError, match="non-regressing"):
+            optimize.optimize_rlm(settings, **options, experiment=replay)
+    search_report.write_bytes(saved_report)
+    assert len(compile_splits) == 2
+    for change in ({"seed": 4}, {"holdout_repeats": 2}):
+        with pytest.raises(ValueError, match="mismatch"):
+            optimize.optimize_rlm(settings, **(options | change), experiment=replay)
+    original = candidate.read_bytes()
+    candidate.write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="mismatch"):
+        optimize.optimize_rlm(settings, **options, experiment=replay)
+    candidate.write_bytes(original)
+    for changed in (
+        {"disable_cache": False},
+        {"allow_direct": True},
+        {"force": True},
+        {"max_metric_calls": 1},
+    ):
+        with pytest.raises(ValueError, match="isolated"):
+            optimize.optimize_rlm(settings, **(options | changed), experiment=replay)
+    snapshot = options["dataset"].read_bytes()
+    options["dataset"].write_bytes(snapshot.replace(b"Return train", b"Reply train"))
+    with pytest.raises(ValueError, match="mismatch"):
+        optimize.optimize_rlm(settings, **options, experiment=replay)
+    options["dataset"].write_bytes(snapshot)
+    assert len(evaluation_splits) == 6
+    qualified = tmp_path / "qualified.json"
+    for failure in ({"completion": "iteration_limit"}, {"python_errors": 1}):
+        candidate_telemetry = failure
+        failed = optimize.optimize_rlm(
+            settings, **options, output_path=qualified, experiment=replay
+        )
+        assert not failed.saved and not failed.report["eligible"] and not qualified.exists()
+        assert failed.report["gate_checks"][-1]["name"] == "frozen_reliability"
+    candidate_telemetry = {}
+    result = optimize.optimize_rlm(settings, **options, output_path=qualified, experiment=replay)
+    assert len(compile_splits) == 2
+    assert evaluation_splits[-2:] == [{"holdout"}, {"holdout"}]
+    assert result.report["eligible"] and result.saved
+    assert qualified.read_bytes() == original
+    assert result.report["budget"]["search_metric_calls"] is None
 
 
 @pytest.mark.parametrize(
@@ -2868,6 +3042,11 @@ def get_case_fixtures(fixture_id: str):
         include_web_tools=any_web,
         case_specs=by_id,
     )
+    disabled = optimize._OfflineWorkspaceProgram(
+        settings, sub_lm=sub_lm, case_specs={"case-plain": by_id["case-plain"]}
+    )
+    assert "spawn_agent" not in disabled.rlm.tools
+    assert "spawn_agent" in program.rlm.tools
     # deepcopy succeeds cleanly without lock/thread errors
     copied = program.deepcopy()
     assert copied.rlm is not program.rlm
