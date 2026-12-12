@@ -324,6 +324,38 @@ def test_challenge_baseline_keeps_scored_results_after_parse_errors(
     assert result.baseline_score is None
 
 
+def test_challenge_verifies_terminal_action_failures_only_in_experiments(settings, monkeypatch):
+    from dspy.primitives.local_interpreter import LocalInterpreter
+    from dspy.utils.dummies import DummyLM
+
+    dataset = Path(__file__).resolve().parents[1] / "eval_datasets" / "challenge-v1/cases.jsonl"
+    lm = DummyLM([{"unexpected": "wrong action envelope"}] * 3)
+    monkeypatch.setattr(agent, "_model", lambda *_args: lm)
+    monkeypatch.setattr(
+        optimize, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
+    )
+    with dspy.context(interpreter_factory=LocalInterpreter):
+        result = optimize.optimize_rlm(
+            settings,
+            database_url=_BRANCH_URL,
+            dataset=dataset,
+            local_interpreter=True,
+            holdout_repeats=1,
+            num_threads=1,
+            experiment=optimize.RlmExperiment(mode="baseline"),
+        )
+    (row,) = result.report["baseline_cases"]
+    assert result.report["baseline_evidence"]["complete"]
+    assert row["passed"] is False and row["score"] == 0
+    assert row["telemetry"]["completion"] == "action_format_error"
+    assert "Expected valid strict JSON" in row["feedback"]
+    assert len(lm.history) == 3
+    case = optimize.load_rlm_dataset(dataset)[0]
+    (qualification,) = optimize._repeat_holdout_examples([case], repeats=1, include_case_id=True)
+    assert "verify_action_failure" not in qualification.inputs()
+    assert "verify_action_failure" not in optimize._with_case_id_inputs([case])[0].inputs()
+
+
 def test_challenge_search_and_independent_comparison_use_separate_splits(
     settings, tmp_path, monkeypatch
 ):
