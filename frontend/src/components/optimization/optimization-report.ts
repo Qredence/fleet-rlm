@@ -176,16 +176,22 @@ export function buildModelsProvenance(
 
 export function reportSummary(job: OptimizationJobDetail) {
   const checks = parseGateChecks(job)
-  const eligible = asRecord(job.report_json)?.eligible
-  const passed = eligible !== false && (checks.length
-    ? checks.every(check => check.passed)
-    : job.saved === true)
+  const report = asRecord(job.report_json)
+  const phase = report?.evaluation_mode ?? job.config_json?.rlm_experiment
+  const evaluationLabel = phase === 'search' ? 'Validation' : 'Holdout'
+  const comparison = phase === 'search' || phase === 'compare'
+  const passed = comparison
+    ? report?.comparison_passed === true
+    : report?.eligible !== false && (checks.length ? checks.every(check => check.passed) : job.saved === true)
   const baseline = asNumber(job.baseline_score)
   const optimized = asNumber(job.optimized_score)
   const delta = baseline === null || optimized === null ? null : optimized - baseline
   return {
     checks,
     passed,
+    phase,
+    evaluationLabel,
+    comparisonVerdict: comparison ? `${evaluationLabel} comparison ${passed ? 'passed' : 'failed'}` : null,
     deltaLabel: delta === null ? null : `${delta >= 0 ? '+' : ''}${holdoutPoints(delta, job.target)} pts`,
   }
 }

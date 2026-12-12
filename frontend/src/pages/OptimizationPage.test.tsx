@@ -6,7 +6,7 @@ import { ModelSelector } from '@/components/agent/ModelSelector'
 import { ActiveRunBanner } from '@/components/optimization/ActiveRunBanner'
 import { CliReferenceSection } from '@/components/optimization/CliReferenceSection'
 import { DatasetsSection } from '@/components/optimization/DatasetsSection'
-import { LaunchOptimizationFormBody } from '@/components/optimization/LaunchOptimizationDialog'
+import { FLEET_CHALLENGE_DATASET, LaunchOptimizationFormBody } from '@/components/optimization/LaunchOptimizationDialog'
 import { ProvidersSection } from '@/components/optimization/ProvidersSection'
 import { RunFullDiffContent } from '@/components/optimization/RunFullDiffSheet'
 import { RunHistorySection } from '@/components/optimization/RunHistorySection'
@@ -588,7 +588,9 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
       <TargetSummaryGrid
         overview={{ ...MOCK_OVERVIEW, targets: MOCK_OVERVIEW.targets.map(target => ({
           ...target,
-          latest_scored_job: target.latest_job,
+          latest_scored_job: target.target === 'rlm'
+            ? { ...MOCK_RLM_JOB, config_json: { rlm_experiment: 'search' } }
+            : target.latest_job,
           latest_job: target.latest_job && { ...target.latest_job, status: 'cancelled', optimized_score: null },
         })) }}
         loading={false}
@@ -602,6 +604,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(gridHtml).toContain('Workspace TypeSafe')
     expect(gridHtml).toContain('typesafe:jev-1.14.0')
     expect(gridHtml).toContain('82.9%')
+    expect(gridHtml).toContain('Latest validation')
     expect(gridHtml).toContain('Rollback')
 
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -933,6 +936,81 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(inspector).toContain('Passed all promotion gates')
     expect(diff).toContain('Passed all promotion quality gates')
     expect(diff).toContain('Awaiting holdout evaluation results')
+  })
+
+  it.each([
+    ['search', true, 'Validation comparison passed'],
+    ['compare', true, 'Holdout comparison passed'],
+    ['compare', false, 'Holdout comparison failed'],
+  ] as const)('reports the %s comparison result in both views when comparison_passed is %s', (phase, passed, verdict) => {
+    const job = {
+      ...MOCK_RLM_JOB,
+      saved: phase === 'search',
+      report_json: { eligible: false, evaluation_mode: phase, comparison_passed: passed, force: false },
+    }
+    const inspector = renderToStaticMarkup(
+      <TooltipProvider><RunInspectorPanel job={job} loading={false} activePromotionJobId={null}
+        onPromote={async () => {}} onRerun={() => {}} /></TooltipProvider>,
+    )
+    const diff = renderToStaticMarkup(
+      <TooltipProvider><RunFullDiffContent job={job} /></TooltipProvider>,
+    )
+    for (const html of [inspector, diff]) {
+      expect(html).toContain(verdict)
+      expect(html).not.toContain('Gate rejected candidate')
+      expect(html).not.toContain('Saved via --force')
+    }
+  })
+
+  it('initializes a holdout comparison with the supplied cache and interpreter settings', () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <Dialog open>
+          <LaunchOptimizationFormBody
+            api={createApi('token')}
+            capabilities={{ ...MOCK_OVERVIEW.capabilities, allow_local_interpreter: true }}
+            datasets={[{ ...MOCK_DATASETS[1], id: FLEET_CHALLENGE_DATASET }]}
+            providers={MOCK_PROVIDERS}
+            defaults={{ comparisonJobId: MOCK_RLM_JOB.id, disableCache: false, localInterpreter: true }}
+            onClose={() => {}}
+            onStarted={() => {}}
+            onManageProviders={() => {}}
+          />
+        </Dialog>
+      </TooltipProvider>,
+    )
+    expect(html).toContain('Run holdout comparison')
+    expect(html).not.toContain('Reflection LM (GEPA prompt editor)')
+    for (const [label, checked] of [
+      ['Disable LM cache on rollouts &amp; holdout', false],
+      ['Use local DSPy interpreter instead of Daytona', true],
+    ] as const) {
+      const labelId = html.match(new RegExp(`id="([^"]+)"[^>]*>${label}</`))?.[1]
+      expect(labelId).toBeDefined()
+      const control = html.match(new RegExp(`<[^>]+aria-labelledby="${labelId}"[^>]+>`))?.[0]
+      expect(control).toContain(`aria-checked="${checked}"`)
+    }
+  })
+
+  it('requires six metric calls for a Fleet Challenge search', () => {
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <Dialog open>
+          <LaunchOptimizationFormBody
+            api={createApi('token')}
+            capabilities={MOCK_OVERVIEW.capabilities}
+            datasets={[{ ...MOCK_DATASETS[1], id: FLEET_CHALLENGE_DATASET }]}
+            providers={MOCK_PROVIDERS}
+            defaults={{ target: 'rlm', datasetId: FLEET_CHALLENGE_DATASET, experiment: 'search' }}
+            onClose={() => {}}
+            onStarted={() => {}}
+            onManageProviders={() => {}}
+          />
+        </Dialog>
+      </TooltipProvider>,
+    )
+
+    expect(html).toContain('min="6"')
   })
 
   it('renders RunInspectorPanel executive summary, gate checklist, Flex disabled reason, and RunFullDiffContent tabs for ReAnchor & GEPA', () => {

@@ -159,8 +159,9 @@ export function TargetSummaryGrid({
           )
           const hasActive = Boolean(summary.active_job)
           const shaShort = summary.active_promotion?.artifact_sha256.slice(0, 12)
-          const pinnedProvider = summary.active_promotion?.decision_provider_name
           const pinnedModel = summary.active_promotion?.resolved_decision_model
+          const pinnedModelLabel = [summary.active_promotion?.decision_provider_name, pinnedModel]
+            .filter(Boolean).join(' · ')
 
           return (
             <Elevated
@@ -212,9 +213,9 @@ export function TargetSummaryGrid({
                         <span className="text-muted-foreground">Pinned model</span>
                         <span
                           className="truncate font-mono text-foreground"
-                          title={pinnedProvider ? `${pinnedProvider} · ${pinnedModel}` : pinnedModel}
+                          title={pinnedModelLabel}
                         >
-                          {pinnedProvider ? `${pinnedProvider} · ${pinnedModel}` : pinnedModel}
+                          {pinnedModelLabel}
                         </span>
                       </div>
                     )}
@@ -239,7 +240,7 @@ export function TargetSummaryGrid({
                   <>
                     <div className="flex flex-col">
                       <span className={`${typeClass('caption')} text-muted-foreground`}>
-                        Latest holdout
+                        {scored.config_json?.rlm_experiment === 'search' ? 'Latest validation' : 'Latest holdout'}
                       </span>
                       <span
                         className={`${typeClass('title')} tabular-nums text-foreground`}

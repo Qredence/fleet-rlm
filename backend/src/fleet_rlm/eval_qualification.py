@@ -140,7 +140,9 @@ def rlm_gate_checks(
     candidate_correctness: float,
     blocking_failure_count: int,
     paired_regression_count: int,
+    split_label: str,
 ) -> list[dict[str, Any]]:
+    score_label = f"{split_label.capitalize()} score"
     score_improved = optimized_score > baseline_score
     correctness_ok = candidate_correctness >= baseline_correctness
     zero_blocking = blocking_failure_count == 0
@@ -160,15 +162,15 @@ def rlm_gate_checks(
         },
         {
             "name": "holdout_score_improved",
-            "label": "Holdout score improved over baseline",
+            "label": f"{score_label} improved over baseline",
             "passed": bool(score_improved),
             "actual": optimized_score,
             "threshold": f"> {baseline_score:.2f}",
             "reason": (
-                f"Holdout score improved from {baseline_score:.2f} to {optimized_score:.2f}"
+                f"{score_label} improved from {baseline_score:.2f} to {optimized_score:.2f}"
                 if score_improved
                 else (
-                    f"Holdout score {optimized_score:.2f} did not beat "
+                    f"{score_label} {optimized_score:.2f} did not beat "
                     f"baseline {baseline_score:.2f}"
                 )
             ),
@@ -195,9 +197,9 @@ def rlm_gate_checks(
             "actual": blocking_failure_count,
             "threshold": 0,
             "reason": (
-                "All blocking holdout cases passed"
+                f"All blocking {split_label} cases passed"
                 if zero_blocking
-                else f"{blocking_failure_count} blocking holdout failure(s) detected"
+                else f"{blocking_failure_count} blocking {split_label} failure(s) detected"
             ),
         },
         {
@@ -207,9 +209,9 @@ def rlm_gate_checks(
             "actual": paired_regression_count,
             "threshold": 0,
             "reason": (
-                "No holdout case pass rate regressed vs baseline"
+                f"No {split_label} case pass rate regressed vs baseline"
                 if zero_regressions
-                else f"{paired_regression_count} holdout case(s) regressed vs baseline"
+                else f"{paired_regression_count} {split_label} case(s) regressed vs baseline"
             ),
         },
     ]

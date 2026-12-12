@@ -328,6 +328,7 @@ interface CalibrationRow {
 function buildCalibrationMatrix(
   job: OptimizationJobDetail,
   report: Record<string, unknown> | null,
+  evaluationLabel: string,
 ): CalibrationRow[] {
   if (!report) return []
   if (job.target === 'rlm') {
@@ -335,7 +336,7 @@ function buildCalibrationMatrix(
     if (!metrics) return []
     return [
       {
-        label: 'Holdout score',
+        label: `${evaluationLabel} score`,
         unit: 'percent' as const,
         before: asNumber(metrics.baseline_holdout_score) ?? job.baseline_score,
         after: asNumber(metrics.optimized_holdout_score) ?? job.optimized_score,
@@ -549,12 +550,16 @@ export function RunFullDiffContent({
   const [caseFilter, setCaseFilter] = useState<'all' | 'regressed' | 'fixed' | 'blocking'>('all')
 
   const report = asRecord(job.report_json)
-  const { checks: gateChecks, passed: allGatesPassed, deltaLabel } = useMemo(() => reportSummary(job), [job])
+  const { checks: gateChecks, passed, phase, evaluationLabel, comparisonVerdict, deltaLabel } =
+    useMemo(() => reportSummary(job), [job])
   const parameterDiffs = useMemo(() => parseParameterDiffs(report), [report])
   const candidateHistory = useMemo(() => parseCandidateHistory(report), [report])
   const caseDeltas = useMemo(() => parseCaseDeltas(report), [report])
   const timeline = useMemo(() => parseTimeline(job), [job])
-  const calibrationRows = useMemo(() => buildCalibrationMatrix(job, report), [job, report])
+  const calibrationRows = useMemo(
+    () => buildCalibrationMatrix(job, report, evaluationLabel),
+    [job, report, evaluationLabel],
+  )
   const modelsProvenance = useMemo(() => buildModelsProvenance(job), [job])
 
   const instructionDiffs = asRecord(report?.instruction_diffs)
@@ -607,7 +612,7 @@ export function RunFullDiffContent({
           <TabsItem
             index={SHEET_TABS.cases}
             icon={ListFilter}
-            label={`Holdout Cases (${caseDeltas.length})`}
+            label={`${evaluationLabel} Cases (${caseDeltas.length})`}
           />
           <TabsItem index={SHEET_TABS.logs} icon={ScrollText} label="Logs & Provenance" />
         </Tabs>
@@ -624,7 +629,7 @@ export function RunFullDiffContent({
               {/* Verdict Summary Banner */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-3.5">
                 <div className="flex items-start gap-2.5">
-                  {allGatesPassed && job.status === 'completed' ? (
+                  {passed && job.status === 'completed' ? (
                     <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
                   ) : (
                     <XCircle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden="true" />
@@ -636,20 +641,22 @@ export function RunFullDiffContent({
                     >
                       {job.status !== 'completed'
                         ? `Run ${job.status}`
-                        : allGatesPassed
+                        : comparisonVerdict ?? (passed
                           ? 'Passed all promotion quality gates'
-                          : 'Gate rejected candidate'}
+                          : 'Gate rejected candidate')}
                     </p>
                     <p className={`${typeClass('caption')} text-muted-foreground`}>
                       {deltaLabel !== null
-                        ? `Holdout moved from ${formatHoldoutScore(job.baseline_score, job.target)} to ${formatHoldoutScore(job.optimized_score, job.target)} (${deltaLabel}).`
-                        : 'Awaiting holdout evaluation results.'}
+                        ? `${evaluationLabel} moved from ${formatHoldoutScore(job.baseline_score, job.target)} to ${formatHoldoutScore(job.optimized_score, job.target)} (${deltaLabel}).`
+                        : `Awaiting ${evaluationLabel.toLowerCase()} evaluation results.`}
                     </p>
                   </div>
                 </div>
-                <Badge variant={allGatesPassed && job.status === 'completed' ? 'default' : 'destructive'}>
-                  {job.saved === true ? 'Artifact saved' : job.saved === false ? 'Not saved' : job.status}
-                </Badge>
+                {phase !== 'compare' && (
+                  <Badge variant={passed && job.status === 'completed' ? 'default' : 'destructive'}>
+                    {job.saved === true ? 'Artifact saved' : job.saved === false ? 'Not saved' : job.status}
+                  </Badge>
+                )}
               </div>
 
               {/* Gate Checklist Table */}
@@ -658,7 +665,7 @@ export function RunFullDiffContent({
                   className={typeClass('subtitle')}
                   style={{ fontVariationSettings: fontWeights.semibold }}
                 >
-                  Promotion gate checklist
+                  {comparisonVerdict ? 'Comparison checklist' : 'Promotion gate checklist'}
                 </h3>
                 {gateChecks.length === 0 ? (
                   <p className={`${typeClass('body')} rounded-lg border p-3 text-muted-foreground`}>
@@ -799,7 +806,7 @@ export function RunFullDiffContent({
                     style={{ fontVariationSettings: fontWeights.semibold }}
                   >
                     {job.target === 'rlm'
-                      ? 'Before → After holdout metrics'
+                      ? `Before → After ${evaluationLabel.toLowerCase()} metrics`
                       : 'Before → After calibration matrix'}
                   </h3>
                   <div className="overflow-x-auto rounded-xl border">
@@ -1053,7 +1060,7 @@ export function RunFullDiffContent({
                 <p className={`${typeClass('caption')} text-muted-foreground`}>
                   Blocking failures and regressions are pinned first.
                 </p>
-                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter holdout cases">
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`Filter ${evaluationLabel.toLowerCase()} cases`}>
                   <Button
                     type="button"
                     size="xs"
@@ -1093,7 +1100,7 @@ export function RunFullDiffContent({
 
               {filteredCases.length === 0 ? (
                 <p className={`${typeClass('body')} rounded-lg border p-4 text-muted-foreground`}>
-                  No holdout case deltas match this filter.
+                  No {evaluationLabel.toLowerCase()} case deltas match this filter.
                 </p>
               ) : (
                 <div className="flex flex-col gap-2.5" data-testid="case-deltas-list">
@@ -1359,7 +1366,7 @@ export function RunFullDiffSheet({
           </SheetTitle>
           <SheetDescription>
             {job
-              ? `${job.dataset_name ?? job.dataset_source} · Inspect gate checks, parameter or instruction diffs, per-example holdout impact, and provenance.`
+              ? `${job.dataset_name ?? job.dataset_source} · Inspect gate checks, parameter or instruction diffs, per-example results, and provenance.`
               : 'Inspect run diagnostics.'}
           </SheetDescription>
         </SheetHeader>

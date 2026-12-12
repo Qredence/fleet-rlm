@@ -62,6 +62,13 @@ _ACTION_GUIDANCE = (
     "or saved results before\n"
     "repeating a calculation or rewriting a file.\n"
 )
+_ACTION_FORMAT_GUIDANCE = (
+    "Follow the adapter's response format on every action. Put the Python program in the code "
+    "field. Use Python calls in that field for all workspace tools, including SUBMIT. "
+    "Emit only the adapter's fields, without provider tool-call markup or an outer Markdown fence. "
+    "A task's output format, including a request for JSON only, applies to the answer string "
+    "passed to SUBMIT. Keep the action in the adapter's format while preparing and submitting it."
+)
 
 
 def _require_answer(answer: str) -> None:
@@ -118,7 +125,7 @@ def apply_submission_guidance(program: dspy.RLM) -> None:
     instructions = action_signature.instructions or ""
     missing = [
         block
-        for block in (_SUBMISSION_GUIDANCE, _ACTION_GUIDANCE)
+        for block in (_SUBMISSION_GUIDANCE, _ACTION_GUIDANCE, _ACTION_FORMAT_GUIDANCE)
         if block.strip() not in instructions
     ]
     if not missing:

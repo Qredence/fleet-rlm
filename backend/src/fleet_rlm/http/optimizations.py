@@ -170,6 +170,9 @@ class OptimizationJobCreate(BaseModel):
     target: OptimizationTarget | Literal["skill_revision"]
     dataset_id: str | None = None
     program_kind: Literal["rlm", "flex"] = "rlm"
+    rlm_experiment: Literal["qualify", "baseline", "search", "compare"] = "qualify"
+    gepa_component_selector: Literal["default", "action"] = "default"
+    comparison_job_id: UUID | None = None
     branch_mode: OptimizationBranchMode | None = None
     custom_database_url: SecretStr | None = Field(default=None, repr=False)
     allow_direct_opt_in: bool = False
@@ -362,8 +365,7 @@ async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDa
     eval_dir = opt_runner.resolve_eval_datasets_dir(runtime.settings)
 
     items: list[OptimizationDatasetSummary] = []
-    for target in opt_datasets.VALID_OPT_TARGETS:
-        builtin_id, filename = opt_datasets.BUILTIN_DATASETS[target]
+    for builtin_id, (target, filename) in opt_datasets.BUILTIN_DATASETS.items():
         summary = await asyncio.to_thread(
             opt_runner.summarize_builtin_dataset,
             target,
@@ -439,6 +441,8 @@ async def preview_optimization_dataset(
             sha256=cached.sha256,
             summary_json=cached.summary_json,
         )
+        if dataset_id == opt_datasets.CHALLENGE_DATASET_ID:
+            rows = [row for row in rows if row.get("split") != "holdout"]
         return OptimizationDatasetPreview(dataset=dataset_summary, rows=rows[:limit])
 
     try:
@@ -726,6 +730,36 @@ async def list_optimization_jobs(
     return [_job_summary(runtime, job) for job in jobs]
 
 
+def _validate_rlm_experiment(payload: OptimizationJobCreate) -> None:
+    experiment = payload.rlm_experiment
+    challenge = payload.dataset_id == opt_datasets.CHALLENGE_DATASET_ID
+    if experiment != "qualify" and (
+        payload.target != "rlm" or payload.program_kind != "rlm" or not challenge
+    ):
+        raise HTTPException(422, "Benchmark phases require native RLM and Fleet Challenge v1")
+    if challenge and (experiment == "qualify" or payload.branch_mode == "direct_readonly"):
+        raise HTTPException(
+            422, "Fleet Challenge v1 requires a benchmark phase and isolated branch"
+        )
+    if payload.gepa_component_selector != "default" and experiment != "search":
+        raise HTTPException(422, "The action selector requires development search")
+    if (payload.comparison_job_id is not None) != (experiment == "compare"):
+        raise HTTPException(422, "Frozen holdout comparison requires a completed search run")
+    if experiment == "search" and payload.max_metric_calls is None:
+        raise HTTPException(422, "Development search requires an explicit metric-call budget")
+    if (
+        challenge
+        and experiment == "search"
+        and payload.max_metric_calls is not None
+        and payload.max_metric_calls < 6
+    ):
+        raise HTTPException(422, "Fleet Challenge search requires at least 6 metric calls")
+    if experiment in {"baseline", "compare"} and (
+        payload.auto is not None or payload.max_metric_calls is not None or payload.force
+    ):
+        raise HTTPException(422, "Evaluation-only phases do not accept a GEPA budget or force")
+
+
 @router.post(
     "/optimizations/jobs",
     status_code=201,
@@ -754,6 +788,7 @@ async def create_optimization_job(
     ):
         raise HTTPException(422, "Specify at most one of 'auto' and 'max_metric_calls'")
 
+    _validate_rlm_experiment(payload)
     effective = await _effective_settings(runtime)
     role_credentials, decision_provider_id = await _resolve_role_credentials(
         runtime, effective, payload
@@ -762,6 +797,9 @@ async def create_optimization_job(
     spec = opt_runner.JobRunSpec(
         target=payload.target,
         program_kind=payload.program_kind,
+        rlm_experiment=payload.rlm_experiment,
+        gepa_component_selector=payload.gepa_component_selector,
+        comparison_job_id=payload.comparison_job_id,
         train_ratio=payload.train_ratio,
         val_ratio=payload.val_ratio,
         seed=payload.seed,
