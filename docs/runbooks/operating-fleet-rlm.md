@@ -59,15 +59,27 @@ integer budgets with `FLEET_ARTIFACT_SCAN_MAX_ENTRIES` and
 The same discovery settings apply to chat and Daytona-based offline
 evaluation. A failed scan does not publish a partial batch.
 
-Separate publication limits default to off: scan budgets constrain discovery,
-not how many of the discovered files a deployment wants to publish.
-To bound what a turn publishes, set any of `FLEET_ARTIFACT_MAX_FILES`,
-`FLEET_ARTIFACT_MAX_FILE_BYTES`, or `FLEET_ARTIFACT_MAX_TOTAL_BYTES` on each backend
-worker. Use nonnegative integers; zero disables that individual limit.
+Chat and Daytona evaluation enforce these publication defaults per turn.
+
+| Worker setting | Default |
+| --- | ---: |
+| `FLEET_ARTIFACT_MAX_FILES` | 32 |
+| `FLEET_ARTIFACT_MAX_FILE_BYTES` | 67,108,864 (64 MiB) |
+| `FLEET_ARTIFACT_MAX_TOTAL_BYTES` | 134,217,728 (128 MiB) |
+
+Audit existing overrides on every worker before rollout. An explicit zero
+disables that limit. For larger exports, raise the affected limits together,
+check storage and concurrency headroom, and restart all workers.
 Only new or changed artifacts count. Fleet checks the publication batch before
 downloading it from Daytona. A limit violation fails publication instead of
 silently publishing a partial batch. Already published files stay accessible,
 even if they exceed the new limits.
+
+On rejection, check the reported limit and retry with fewer or smaller outputs.
+Generation and scanning can still consume resources before rejection.
+The offline verifier counts the entire eligible batch, then skips files over
+2 MiB for in-memory grading. Keep required verification artifacts below that
+cap. Increasing publication limits alone does not increase the verifier cap.
 
 ## Enable MLflow tracing
 

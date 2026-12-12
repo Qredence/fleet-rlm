@@ -61,6 +61,7 @@ from fleet_rlm.agent import (
 from fleet_rlm.config import Settings
 from fleet_rlm.dispatch import DISPATCH_ACTION, action_options, parse_dispatch_request
 from fleet_rlm.interpreter import (
+    ArtifactPublicationLimit,
     ArtifactScanLimit,
     ArtifactSizeMismatch,
     ClientTimeoutError,
@@ -3258,7 +3259,7 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(Path(source).read_bytes())
 
-        async def download_file(self, source, destination):
+        async def download_file(self, source, destination, **kwargs):
             Path(destination).write_bytes(Path(source).read_bytes())
 
         async def run(self, *, argv, timeout, execution_timeout):
@@ -3360,6 +3361,12 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
             known_files,
             settings=settings.model_copy(update={"artifact_scan_max_bytes": 6}),
         )
+    # Even artifacts omitted from verifier memory count against the publication budget.
+    for field in ("artifact_max_files", "artifact_max_file_bytes", "artifact_max_total_bytes"):
+        with pytest.raises(ArtifactPublicationLimit):
+            await collect_workspace_artifacts(
+                sandbox, known_files, settings=settings.model_copy(update={field: 1}), max_bytes=32
+            )
     collected = await collect_workspace_artifacts(
         sandbox, known_files, settings=settings, max_bytes=32
     )

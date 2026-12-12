@@ -1399,6 +1399,45 @@ async def list_new_artifacts(
     raise RuntimeError("Invalid Daytona artifact scan result")
 
 
+class ArtifactPublicationLimit(RuntimeError):
+    """New or changed artifacts exceeded the server's publication budget."""
+
+
+def _validate_artifact_budget(sizes: list[int], settings: Settings) -> None:
+    if settings.artifact_max_files and len(sizes) > settings.artifact_max_files:
+        raise ArtifactPublicationLimit(
+            f"New or changed artifacts exceed the count limit ({settings.artifact_max_files:,})."
+        )
+    if (
+        settings.artifact_max_file_bytes
+        and max(sizes, default=0) > settings.artifact_max_file_bytes
+    ):
+        raise ArtifactPublicationLimit(
+            f"An artifact exceeds the per-file limit ({settings.artifact_max_file_bytes:,} bytes)."
+        )
+    if settings.artifact_max_total_bytes and sum(sizes) > settings.artifact_max_total_bytes:
+        raise ArtifactPublicationLimit(
+            "Artifacts exceed the per-turn size limit "
+            f"({settings.artifact_max_total_bytes:,} bytes)."
+        )
+
+
+def publication_candidates(
+    discovered: list[dict], settings: Settings
+) -> list[tuple[str, str, int]]:
+    pending = []
+    for artifact in discovered:
+        path = artifact["path"].removeprefix(f"{WORKSPACE}/")
+        if ":" in path or "%" in path or not _is_valid_relative_path(path, root="artifacts"):
+            continue
+        size = artifact["size_bytes"]
+        if type(size) is not int or size < 0:
+            raise ValueError("Invalid artifact size")
+        pending.append((path, artifact["sha256"], size))
+    _validate_artifact_budget([size for _, _, size in pending], settings)
+    return pending
+
+
 async def collect_workspace_artifacts(
     sandbox: AsyncSandbox,
     known_files: Mapping[str, tuple[str, int]],
@@ -1411,31 +1450,27 @@ async def collect_workspace_artifacts(
         raise ValueError("max_bytes must be non-negative")
     discovered = await list_new_artifacts(sandbox, known_files, settings=settings)
     collected: dict[str, bytes] = {}
-    if not discovered:
+    pending = publication_candidates(discovered, settings)
+    if not pending:
         return collected
-    prefix = f"{WORKSPACE.rstrip('/')}/"
     with TemporaryDirectory(prefix="fleet-collect-") as temporary:
         local = Path(temporary) / "artifact"
-        for artifact in discovered:
-            raw_path = str(artifact.get("path", ""))
-            if raw_path.startswith(prefix):
-                relative_path = raw_path.removeprefix(prefix)
-            elif raw_path.startswith("artifacts/"):
-                relative_path = raw_path
-            else:
+        for path, digest, size in pending:
+            if size > max_bytes:
                 continue
-            if not _is_valid_relative_path(relative_path, root="artifacts"):
-                continue
-            size_bytes = artifact.get("size_bytes")
-            if isinstance(size_bytes, int) and size_bytes > max_bytes:
-                continue
-            local.unlink(missing_ok=True)
             await download_workspace_file(
-                sandbox, relative_path, local, timeout=settings.daytona_exec_timeout_seconds
+                sandbox,
+                path,
+                local,
+                timeout=settings.daytona_exec_timeout_seconds,
+                expected_size=size,
             )
+            if local.stat().st_size != size:
+                raise ArtifactSizeMismatch
             data = local.read_bytes()
-            if len(data) <= max_bytes:
-                collected[relative_path] = data
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise RuntimeError("Artifact changed during collection")
+            collected[path] = data
     return collected
 
 
