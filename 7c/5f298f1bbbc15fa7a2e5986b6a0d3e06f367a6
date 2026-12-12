@@ -1,0 +1,26 @@
+backend/src/fleet_rlm/eval_qualification.py
+  h_f276322eb5eb9f 134-173
+backend/src/fleet_rlm/http/optimizations.py
+  h_f276322eb5eb9f 736-748,751-753,764
+backend/src/fleet_rlm/opt_runner.py
+  h_f276322eb5eb9f 216,729-731,733,741,748,755-770,785,1403,1407-1408,1410,1691-1693,1862-1867
+backend/src/fleet_rlm/optimize.py
+  h_f276322eb5eb9f 1684-1696,2477,2516,2533-2567,2572,2849-2907,2936-2947,3044-3045,3053-3065,3089-3096,3128-3141,3257-3258,3262-3264,3332-3346,3363,3382-3384,3402-3403,3452,4284-4291,4326-4328,4430-4431
+backend/tests/test_optimization_ui_api.py
+  h_f276322eb5eb9f 1566-1570,1578,1582,1587,1591-1592,1598-1601,1616-1617,1619-1623,1625-1633,1933
+backend/tests/test_phase5_optimize.py
+  h_f276322eb5eb9f 425-430,505-549
+docs/evaluation.md
+  h_f276322eb5eb9f 24-62,119-150,209-212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7c5f298f1bbbc15fa7a2e5986b6a0d3e06f367a6",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
