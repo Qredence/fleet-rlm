@@ -21,7 +21,7 @@ type SplitKind = Literal["train", "val", "holdout"]
 VALID_OPT_TARGETS: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm")
 VALID_SPLITS: frozenset[str] = frozenset({"train", "val", "holdout"})
 VALID_VERIFIER_TYPES: frozenset[str] = frozenset(
-    {"exact", "json", "fact_checklist", "artifact", "rubric"}
+    {"exact", "json", "fact_checklist", "artifact", "rubric", "label_count"}
 )
 CHALLENGE_DATASET_ID = "builtin:rlm:challenge-v1"
 CHALLENGE_DATASET_NAME = "Fleet Challenge v1"
@@ -473,6 +473,20 @@ def parse_rlm_fixtures(
     return files, dict(web) if web is not None else None, max_actions
 
 
+def valid_label_count(spec: Mapping[str, Any]) -> bool:
+    labels = spec.get("labels")
+    return (
+        isinstance(labels, dict)
+        and bool(labels)
+        and all(isinstance(v, str) and v.strip() for v in labels.values())
+        and all(isinstance(key, str) and key.strip() for key in labels)
+        and all(
+            isinstance(spec.get(key), str) and spec[key].strip()
+            for key in ("path", "label", "count_key")
+        )
+    )
+
+
 def parse_rlm_answer(
     row: Mapping[str, Any], *, location: str
 ) -> tuple[str, str, dict[str, Any] | None]:
@@ -487,6 +501,10 @@ def parse_rlm_answer(
             raise DatasetValidationError(
                 f"{location}: invalid verifier {verifier!r} "
                 f"(expected type in {sorted(VALID_VERIFIER_TYPES)})"
+            )
+        if kind == "label_count" and not valid_label_count(verifier):
+            raise DatasetValidationError(
+                f"{location}: label_count requires labels, path, label and count_key"
             )
         if answer is not None and not isinstance(answer, str):
             raise DatasetValidationError(f"{location}: 'answer' must be a string when provided")

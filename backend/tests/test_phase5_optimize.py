@@ -130,6 +130,34 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
     scripts = Path(__file__).resolve().parents[2] / "scripts/diagnostics"
     monkeypatch.syspath_prepend(str(scripts))
     control = run_path(str(scripts / "classification_control.py"))
+    spans = [
+        SimpleNamespace(name="daytona.python.execute", span_id="cell"),
+        SimpleNamespace(
+            name="LM.__call__",
+            span_id="root",
+            parent_id="predict",
+            inputs={
+                "prompt": {
+                    "messages": [
+                        {"role": "user", "parts": [{"text": "first item"}]},
+                        {"role": "assistant", "parts": [{"text": "invented item"}]},
+                    ]
+                }
+            },
+        ),
+        *[
+            SimpleNamespace(
+                name="LM.__call__",
+                span_id=key,
+                parent_id="cell",
+                inputs={"prompt": "second item"},
+            )
+            for key in ("sub1", "sub2")
+        ],
+    ]
+    assert control["record_exposure"](
+        spans, {"a": "first item", "b": "second item", "c": "invented item"}
+    ) == {"observed": 2, "queried": 1, "repeated_queries": 1, "counts": {"a": 0, "b": 2, "c": 0}}
     gold = dspy.Example(gold={"a": "open", "b": "closed"})
     many = {str(i): "open" for i in range(188)}
     for payload in (
@@ -152,6 +180,29 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
         )
         assert result.score == expected
         assert result.outcome["verified_count"] == (1 if expected else None)
+
+    gold.verifier = {
+        "type": "label_count",
+        "labels": gold.gold,
+        "label": "open",
+        "path": "artifacts/labels.json",
+        "count_key": "open_count",
+    }
+    for payload, answer, field, value in (
+        (None, "1", "missing", None),
+        (b'{"a":"open","a":"open"}', "1", "duplicate_keys", True),
+        (b'{"a":"open"}', "1", "missing", 1),
+        (b'{"a":"closed","b":"open"}', "1", "wrong_labels", 2),
+        (b'{"a":"open","b":"closed"}', "0", "count_matches_artifact", False),
+        (b'{"a":"open","b":"closed"}', "true", "schema_valid", False),
+        (b'{"a":"open","b":"closed"}', "1", "passed", True),
+    ):
+        pred = dspy.Prediction(
+            answer='{"open_count":' + answer + "}", artifacts={"artifacts/labels.json": payload}
+        )
+        result = eval_metrics.rlm_metric(gold, pred)
+        assert result.outcome.telemetry["classification"][field] == value
+        assert result.outcome.passed == (field == "passed")
 
 
 def test_oolong_workspace_audit_scores_without_exposing_gold(monkeypatch):
