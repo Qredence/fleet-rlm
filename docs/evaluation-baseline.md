@@ -724,3 +724,330 @@ Pytest reported 333 passed, 15 skipped and one upstream MLflow SQLAlchemy deprec
 Compared 279c81d9d with 9db4f066c using tracked physical lines. Frontend production fell by 1,410 lines and backend production by 31. Across every changed production file, including replacement helpers, Oxlint excess above 20 fell from 181 to 135. Slider maximum fell from 62 to 55 and banner maximum from 27 to 23. The highest frontend score stayed at 78 in Settings. Ruff excess above 10 fell from 247 to 244 and the highest backend score stayed at 38 in the supervisor. Compute excess by summing each diagnostic's reported score minus its threshold, using the tool invocations in frontend/check-lint.mjs and scripts/check_hygiene.py on both trees.
 
 Offline backend tests passed (334 passed, 15 skipped), and frontend tests passed (62 passed). Local Chromium exercised slider input and save, select focus and banner actions with synthetic data. Staged contention, recovery and real-model acceptance remain pending.
+
+## Runtime and transfer audit (2026-12-12)
+
+Starting point `d8405f17e`. Prioritize bounded publication and equivalent
+action handling, then test transfer, identify semantic failure modes and
+only then search. The earlier 15/18 to 18/18 result stands. Those fixes
+were confined to one chart lineage. No Challenge v1 rows were changed.
+
+### Isolated Daytona staging
+
+SDK 2.10.0, `us-east-ash-1`, image `img_XSbA7y61h3b7aSCqEHaknT`.
+Five paired trials, each with a fresh VM and a replacement. Values in seconds
+include host round trips. Warm reconciliation includes the lookup.
+
+| Operation | Median | Range |
+| --- | ---: | ---: |
+| Allocate and prepare | 1.912 | 0.636–2.157 |
+| Hydrate 13-byte CSV | 0.524 | 0.499–0.533 |
+| Run Python sum | 0.114 | 0.108–0.184 |
+| Discover, download and upload result to object storage | 0.845 | 0.785–1.103 |
+| Look up the same VM | 0.103 | 0.097–0.142 |
+| Warm lookup and reconcile both files | 0.320 | 0.308–0.378 |
+| Replace, restore and reconcile both files | 2.854 | 2.275–3.760 |
+
+All five rejected 33 new artifacts and recovered the previous result by
+digest after replacement. Temporary objects were removed. The paired
+workflows took 60.63 s including cleanup. The worker deadline and streamed
+failure recovery tests passed against live Daytona, including interruption
+during child work. Initial authentication failed with an inherited shell
+override. The successful run used the checkout's project configuration.
+
+Three additional scripted stops took 0.636, 0.625 and 0.623 s from task
+cancellation to the caller observing cancellation. Each trace showed two
+distinct cancelled workers. The timing excludes VM deletion and trace flush.
+Trace IDs were `tr-0fe441899b5b8bcb03b7561fe21db6fa`,
+`tr-e351efe7392f44a9e0f078fbe0470357` and
+`tr-27ac63913326d6bec3ef95edceebadeb`.
+
+In 673 locally retained catalog artifact files the largest file was 125,218
+bytes and the largest folder held 212,417 bytes. At most three files appeared
+in a folder. The 32-file, 64 MiB individual and 128 MiB aggregate defaults
+leave headroom for larger analytical exports. These are engineering limits,
+not production percentiles. Discovery remains bounded independently.
+
+The largest avoidable cost here is replacing a reusable VM. Preserve the
+native warm lookup and hash reconciliation. The latter catches stale files.
+The tiny fixture cannot establish bulk transfer performance. No matched
+historical full-turn comparison, browser deployment acceptance or production
+rollout is claimed. Follow the [rollout gates](daytona-v2-migration.md#release-gates).
+
+On the three transfer arms below, median MLflow Python cell times were
+0.432, 0.433 and 0.415 s across 22, 18 and 15 cells respectively. Exclude
+bootstrap and cells waiting for model tools. Earlier staging on `681600907`
+reported 0.468 s over 181 cells on different workflows. This is context
+only. The SDK process measurement above uses a different path.
+
+One additional live serving-core trial on the same VM exercised
+`run_workspace_task` with the original incumbent. The first turn returned
+`18` after one depth-one child in 46.95 s. The second returned `18; fresh`
+in 5.54 s using serialized history and a new interpreter. The code checked
+the sentinel, but the submission span omitted its printed value. These
+traces verify the answers and call tree, not the sentinel value in isolation.
+Traces `tr-2fdea8b09a5d12cc272a276b1181b688` and
+`tr-985b9a787b2e4164876dacbd3a999e3a`. This trial bypassed HTTP,
+automatic skill selection and the memory gate.
+
+### Transfer of the archived program
+
+Verified the original incumbent state
+`44200b4458939295d311d93b60099c379b186fc978b6eb12979645887db7f4af`
+against the previous comparison and checked the frozen candidate file
+`efa7542993d56972a223298d2ce2baa3e913ad51517f20885bf42d30269e0ed5`
+against its freeze record. File digests and canonical program-state digests
+are different identities. The manual arm appended one sentence to the original
+action instructions asking for an exact key, nesting and value-type check
+before serialization.
+
+Four new tasks required nested JSON for interval overlap, dependency closure,
+largest-remainder allocation and scoped email consent. We checked the answers
+independently by enumerating hours, following graph edges, recomputing integer
+shares and reviewing permissions. All arms ran in baseline mode on identical
+bytes, two uncached repeats per task, fixed arm order. No selection, search
+or training used these cases. Private transfer file SHA-256
+`58e786d510e2c2d667d8cb6c6656579b350cef4a66022c169e8514ec353297e1`.
+
+| Arm | Exact / scheduled | Root actions on measured cases | Mean measured seconds | Requests | Input / output tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original | 8/8 | 22 | 23.54 | 28 | 83,586 / 3,210 |
+| Manual | 7/8 | 18 | 17.38 | 23 | 68,236 / 2,693 |
+| Frozen | 8/8 | 15 | 19.81 | 17 | 44,852 / 6,609 |
+
+MLflow readback found 24 traces and 23 graded results. On the first manual
+graph attempt the provider emitted DSML instead of a parseable action.
+There was no gradeable answer. The arm is incomplete. Keep that failure in
+the denominator and exclude it from per-prediction means. All measured
+answers had both correct content and correct structure. The frozen program
+used fewer actions and requests but more output tokens. With only four
+families, correlated repeats, and a saturated original, there is no evidence
+of added correctness or a reliable advantage over the manual correction.
+
+### Classification and delegation
+
+Three reviewed status fixtures, each split into two independent queues of
+six records. Two repeats with the same model, iteration limit, shared
+delegation budget and scoring. The disabled arm omitted the child tool.
+Reconciliation added stable IDs, disjoint batches, targeted repair and
+computation from the final mapping to the action instruction. The directed
+arm added a request for one child per file. After observing no uptake,
+a separate fixed control required the two calls in the user task and kept
+the original instructions. That extra procedure changes the prompt.
+
+| Arm | Exact | Children / max depth | Subqueries | Mean seconds | Requests | Estimated USD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Disabled | 6/6 | 0 / 0 | 0 | 20.46 | 22 | 0.01449 |
+| Available | 6/6 | 0 / 0 | 0 | 14.94 | 15 | 0.01021 |
+| Reconcile | 6/6 | 0 / 0 | 0 | 15.27 | 17 | 0.01226 |
+| Directed | 6/6 | 0 / 0 | 2 | 50.46 | 24 | 0.01654 |
+| Required | 6/6 | 12 / 1 | 0 | 46.34 | 59 | 0.03968 |
+
+All 30 outputs covered the expected IDs and agreed on labels and counts.
+Zero terminal failures and zero recorded root Python errors. The required
+arm had three native RLM spans per trace. Merely requesting children in
+the action instructions yielded one span per trace. Default execution
+already solved these small tasks. Forcing children cost about 3.9 times
+as much and took 3.1 times as long as leaving them available. Differences
+between arms with zero child calls illustrate provider and sampling noise.
+There is no demonstrated gain on this workload or basis for a mandatory
+routing policy. Larger multi-step investigations remain open.
+
+### Development search
+
+Two disjoint five-window samples from pinned OOLONG-synth validation
+revision `81d2f8d9349f6ff329d695f9be494051e9f05cb9`. Each uses two training
+windows, one validation window and two reserved windows, 24 distinct texts
+per window. All 240 texts are unique after stripping and case folding.
+The generator rechecked source alignment and official counts. Independent
+regeneration reproduced both [diagnostic files](evaluation.md#what-fleet-measures)
+byte for byte. These are derived cases, with some source windows shared
+with previous public studies. They cannot establish independent benchmark
+improvement.
+
+| Cycle | SHA-256 of private source JSONL |
+| --- | --- |
+| 1 | `0b97415b7d4c532300a376458c934ae1460265414f347204c906f6a9297157e3` |
+| 2 | `22c2b2272a9f51dac81d33a6252d4dcb97ef396e11f36c7d88c5e4845da1bf62` |
+
+Require six measured development outcomes with actual misses before search.
+Before either search, reduce the original 36-call ceiling to 11 per cycle
+given disputed labels and 66.48 s mean development latency. Use native
+guided action proposals, a hybrid frontier, validation repeats and no
+resampling. Freeze only changed, general instructions with complete validation
+and no paired pass loss. Require full independent passes, strict composite
+gain, no paired loss, no fallback and no additional Python errors. Retain the
+same incumbent on rejection. No automatic promotion.
+
+**Cycle one.** Two of six exact. All 144 records appeared literally in
+traced model inputs and in submitted maps. All six counts matched those
+maps, with valid schema. Four labels disagreed with the references across
+two repeated items. A joke was classified as ham against spam and an
+expected university answer as entity against human being. Preserve the
+published labels and report 140/144 agreement. These disagreements are
+weak evidence of an actual reasoning error. For window `13000009` both
+repeats were correct, one using one batch and the other 31 requests with
+seven repeated source texts. See MLflow traces
+`tr-c5717bfa86d399640c82cea52731602d` and
+`tr-21af1d7340d84ccd44b8924f63c451e4`.
+
+GEPA made 10 metric calls. Both proposals had two usable action traces.
+The first tied at 1.0 on the training subsample. It prescribed a specific
+count key and included SMS and question taxonomies. The second advanced
+to validation and still included spam-specific guidance. Both validation
+objectives were zero for both programs. GEPA selected the seed. Fresh
+validation was 0/2 versus 0/2 with one additional root Python error in the
+second arm. Unchanged instructions stopped the cycle before holdout.
+The analysis export `f45566ca256ff00fdc03433eb8d6188a7e09e913da6d333936a4d95d0b596b08`
+is ineligible. A forced export is never an acceptance decision.
+
+**Manual control.** The same generic reconciliation instruction on cycle
+one development scored 1/6, with 139/144 reference labels, six complete
+maps and six internally consistent counts. One additional disagreement
+concerned the expected answer type for a physics symbol. Subqueries fell
+from 34 to 28 and mean latency from 66.48 to 44.23 s. Ten additional
+literal source exposures occurred across subqueries in one trace.
+Reconciliation made the failure observable but did not improve accuracy.
+Keep the serving prompt unchanged.
+
+**Cycle two, initial parallel attempt.** The incumbent reported 4/6 exact
+with 141/144 reference labels. Treat this run as invalid for selection.
+Two extra executions produced eight traces, seven grades and one error for
+six scheduled predictions. The progress counter reached 7/6. A burst also
+triggered 22 local reservation rejections within one validation trace.
+These requests never reached the provider. The error trace
+`tr-0dc53e8c81c30df2b1bf2a245dec4e1d` and recovered trace
+`tr-272cac5c199869e922fb4b2df21e795c` are distinct.
+
+The installed DSPy 3.5.0 parallel executor can resubmit slow items after
+120 s. Its evaluator returns the first completed result per slot, which
+hid the extra work. The workspace evaluator now shares a scheduled
+prediction and its grade across resubmissions within the same arm. A
+regression test submitted the same example twice on real DSPy threads
+and proved that other repeats and arms still ran independently. A separate
+scripted Daytona check shortened the straggler timeout to 0.25 s. Three
+submissions produced one model invocation, one trace and one assessment
+in run `3885a55c941243d6b5ccf351baf8ef49`. An initial scripted fixture
+used the wrong XML field and failed before the slow cell ran. Neither
+scripted test used a paid provider.
+
+For one complete replacement cohort, queue traffic at eight concurrent
+requests under the same spending guard and use one worker to bypass
+speculative scheduling. Preserve the prior attempt separately. No
+selection or pooling between cohorts. Only six graded traces, with no
+blocked requests and actionable development misses, can justify search.
+
+**Cycle two, replacement.** Exactly six MLflow traces, each with a native
+assessment and no failed model calls. All 144 source texts appeared in
+model inputs, all maps covered exactly the expected IDs and all counts
+were internally consistent. Agreement was 138/144 and exact passes 2/6.
+The two training repeats for `13000034` disagreed with different records.
+One classified a location question as numeric. Both validation repeats
+disagreed on the same two question types. The smaller serial score is
+retained. The serial baseline ran before the duplicate guard landed.
+The second search uses the guard and one worker. Neither change alters
+the scoring rule or the incumbent.
+
+**Cycle two, search.** Eight metric calls. Two action traces informed a
+proposal that raised the training subsample score from 1/2 to 2/2. It
+prescribed the source taxonomies and a file-based classification task.
+The second iteration skipped reflection on a perfect training pair.
+Validation correctness and verified efficiency remained zero. The seed
+won again. Fresh validation was 0/2 versus 0/2, with five and three
+reference disagreements respectively across 48 labels per arm. All four
+maps covered their inputs and produced internally consistent totals.
+Even with identical instructions the two arms averaged 43.32 and 287.08 s.
+This spread cautions against selecting on isolated latency differences.
+Both searches exported the same file digest. Neither met the freeze
+criteria. No holdout was scored and no promotion occurred.
+
+The strict scalar objective gave both 23/24 and worse classifications
+zero. Native reflection had descriptive feedback, but the hybrid frontier
+could not distinguish efficiency among failed predictions. Before further
+search, independently adjudicate disputed labels and test a development-only
+row-agreement objective under unchanged exact qualification gates. Use
+more than one validation window and retain independent source lineages.
+
+### Qualification and local verification
+
+The original archived artifact matched its report but lacked the new search
+binding. It failed the frozen verifier as expected. Deterministic replay
+tests rejected changed bytes, seed, repeats and source data, reused search
+checkpoints, unverified settings, validation regression, added Python errors
+and fallback completions. A scripted success saved the same candidate bytes
+without compiling again. Use the [qualification procedure](evaluation.md#replay-a-frozen-search)
+on a new search. The CLI trusts the source report. Production activation
+still requires explicit confirmation, verified storage and a fresh incumbent.
+
+The repository check passed with 492 backend tests, five opt-in skips,
+98 frontend tests and a successful build. The separate live worker checks
+used `FLEET_RUN_PHASE2_LIVE=1`. Existing SQLAlchemy deprecation and frontend
+lint warnings remain. The isolated Neon branch was schema-only. File-backed
+evaluation used the branch guard without exercising database promotion or
+rollback in a live deployment.
+
+The runtime and evaluation diff added 625 lines and removed 246 under
+`backend/src`. Shared publication checks replaced the chat-only validator
+and filter. Sharing the corrective action adapter and delegation budget
+removed the offline retry implementation and a second counter. Child
+execution now copies the rollout state with a new depth instead of rebuilding
+every field. Repository complexity scores moved from 46 to 45 for
+`run_workspace_task` and stayed at 28 for `optimize_rlm`. The latter delegates
+validation and binding to new functions. The overall code footprint grew,
+chiefly through qualification checks, provenance and classification evidence.
+
+### Run ledger
+
+Local MLflow experiment 74, DSPy 3.5.0, GEPA 0.1.4 and MLflow 3.18.0.
+All paid requests used DeepSeek V4.1 Flash through Command Code. Native
+evaluation used seed 7, 20 iterations, depth four,
+79 shared calls, 160 s execution timeout and DSPy caching disabled.
+The pool used two workers except for the serial replacement and its
+subsequent search, which used one.
+The metered host reserved $0.80 per pending request with a $9 stop under
+the authorized $10 ceiling. Cost uses returned token counts and
+[DeepSeek weekend rates](https://api-docs.deepseek.com/quick_start/pricing/)
+of $0.15 and $0.60 per million input and output tokens. Treat all input
+as uncached. The gateway did not supply an invoice. VM minutes sum
+measured allocation-through-cleanup intervals, including idle pool time.
+The separate SDK and scripted worker checks are outside that meter.
+
+A pilot verifier referenced the wrong artifact path. Inspecting its
+trace established a harness issue. Both the original pilot and corrected
+pilot are included in usage, excluded from capability comparisons.
+
+| Stage | MLflow run | Requests | Input / output tokens | USD | VM min |
+| --- | --- | ---: | ---: | ---: | ---: |
+| pilot2 | 095771af39a5427fb189e1e46592be8c | 9 | 24,966 / 639 | 0.00413 | 1.33 |
+| pilot3 | ebbc340e293a4feca1df03424cf722bc | 8 | 21,201 / 584 | 0.00353 | 1.75 |
+| transfer-original | 3ebb1f5afcbe45fba218f6f16539c4aa | 28 | 83,586 / 3,210 | 0.01446 | 3.59 |
+| transfer-manual | dfd06dc1b51a49e692de4c60cf9036cb | 23 | 68,236 / 2,693 | 0.01185 | 2.77 |
+| transfer-frozen | b01baa91f16644ea958fc34b47da8bbb | 17 | 44,852 / 6,609 | 0.01069 | 2.90 |
+| dev-base | 0919a38b3d03471fbe58d59d5de00d6d | 15 | 51,679 / 4,094 | 0.01021 | 1.73 |
+| dev-no-child | 6c5327afbdda448bbe0f11e7cb956a39 | 22 | 75,068 / 5,387 | 0.01449 | 2.59 |
+| dev-reconcile | 62cb76253c7a442ca9fff7fecda2764c | 17 | 62,190 / 4,888 | 0.01226 | 1.97 |
+| cycle1-base | 65f157d9eae04474b70501ef4046a493 | 59 | 104,677 / 35,713 | 0.03713 | 7.44 |
+| dev-directed | fd52fac9c81c4cf8b21aa0d508135e09 | 24 | 80,154 / 7,523 | 0.01654 | 5.51 |
+| cycle1-search | 8797efc8f5794905b1ad4f72438e71c4 | 124 | 287,891 / 71,156 | 0.08588 | 25.23 |
+| dev-fixed | 62c92a6491224a79adadc226e9b0c17a | 59 | 224,983 / 9,890 | 0.03968 | 4.97 |
+| serving | See CSV traces | 8 | 23,317 / 491 | 0.00379 | 0.97 |
+| cycle1-reconcile | 6dcd55380106446681039ac35ebddd46 | 52 | 118,804 / 20,857 | 0.03033 | 5.22 |
+| cycle2-base | 4d5a2b2a031a4cdfb7f99f1025635c3a | 78 | 219,572 / 84,772 | 0.08380 | 12.35 |
+| cycle2-serial | 8df7efc21aed49cf83b95b4b94a203d9 | 30 | 108,371 / 36,248 | 0.03800 | 6.68 |
+| cycle2-search | 429d634dc3524ab2b5efb5c9f81c1d06 | 147 | 380,717 / 155,329 | 0.15030 | 29.61 |
+
+The ledger records 721 provider attempts, 720 successful responses,
+1,980,264 prompt tokens including 1,252,096 cached, and 450,083 completion
+tokens. One read timed out during cycle two training. Subsequent requests
+succeeded and the evaluation completed. MLflow readback of that search
+showed 13 successful traces including one ungraded reflection and 12 grades.
+The table counts successful responses. The missing usage retains its entire
+$0.80 reservation in addition to the estimated $0.5671 measured cost,
+for $1.3671 accounted against the $10 ceiling. The 22 local rejections
+in the discarded attempt never reached the provider.
+
+Across 31 metered VM lifetimes the sum was 116.60 minutes. After cleanup
+the complete project inventory contained only a pre-existing, unrelated
+sandbox. The isolated Neon branch was deleted and its absence verified.
+Private reports, ledgers and traces stay outside Git under
+`.fleet-evidence/m234-dec12` and the local MLflow tracking server.
