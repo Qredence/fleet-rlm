@@ -1,0 +1,19 @@
+docs/daytona-v2-migration.md
+  s_1f6fb2bc4d0fd9::t_756955d2f3f402 63-71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae57aafb2bc3657702c7d57543476c6fe5ab167a",
+  "prompts": {},
+  "sessions": {
+    "s_1f6fb2bc4d0fd9": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "c390a7aa-1b07-4381-8044-f2c573f947be",
+        "model": "custom:Deepseek-V4.1-Flash-1017---Command-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
