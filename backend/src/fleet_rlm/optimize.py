@@ -2664,7 +2664,7 @@ class _GepaProgress:
         )
 
 
-def _bind_gepa_log_dir(log_dir: Path, selector: str) -> None:
+def _bind_gepa_log_dir(log_dir: Path, selector: str, search_only: bool) -> None:
     marker = log_dir / "gepa-component-selector.txt"
     log_dir.mkdir(parents=True, exist_ok=True)
     if not marker.exists() and (log_dir / "gepa_state.bin").exists() and selector != "default":
@@ -2679,6 +2679,9 @@ def _bind_gepa_log_dir(log_dir: Path, selector: str) -> None:
             raise ValueError(
                 "GEPA component selector differs from --log-dir. Use a fresh directory."
             ) from None
+    # Native GEPA resumes any checkpoint here, even one from a different dataset.
+    if search_only and (log_dir / "gepa_state.bin").exists():
+        raise ValueError("Frozen search needs a fresh --log-dir without a GEPA checkpoint")
 
 
 def _compile_rlm_candidate(
@@ -2902,7 +2905,9 @@ def _bind_frozen_search(
         )
         provenance["search_run_id"] = search.get("mlflow_run_id")
         if experiment.mode == "qualify":
-            eval_qualification.verify_independence(splits, provenance, verified_ground_truth)
+            eval_qualification.verify_independence(
+                splits, provenance, verified_ground_truth, search
+            )
 
 
 def optimize_rlm(
@@ -2945,7 +2950,7 @@ def optimize_rlm(
     )
     frozen = experiment.candidate is not None
     if log_dir is not None and not frozen and experiment.mode in {"search", "qualify"}:
-        _bind_gepa_log_dir(log_dir, experiment.component_selector)
+        _bind_gepa_log_dir(log_dir, experiment.component_selector, experiment.mode == "search")
 
     extra_secrets = _collect_settings_secrets(
         settings, database_url=database_url, role_models=role_models
@@ -4332,6 +4337,7 @@ def _parse_optimization_args(argv: Sequence[str] | None) -> argparse.Namespace:
         or args.program != "rlm"
         or args.baseline_only
         or args.compare_candidate
+        or args.qualify_candidate
     ):
         parser.error("--gepa-component-selector action requires native RLM compilation")
     if args.search_only and args.max_metric_calls is None:

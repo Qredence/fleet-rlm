@@ -155,6 +155,7 @@ def verify_independence(
     splits: Mapping[str, Sequence[dspy.Example]],
     provenance: Mapping[str, Any],
     verified_ground_truth: bool,
+    search: Mapping[str, Any],
 ) -> None:
     """The splitter already rejects shared lineages. Also check actual fixture bytes."""
     if "fleet-challenge-v1" in provenance["benchmarks"]:
@@ -163,6 +164,14 @@ def verify_independence(
         not example_lineage(ex) for cases in splits.values() for ex in cases
     ):
         raise ValueError("Frozen qualification requires verified, lineage-separated examples")
+    if (
+        search.get("instructions_changed") is not True
+        or search.get("paired_regressions") != []
+        or search.get("verified_ground_truth") is not True
+    ):
+        raise ValueError(
+            "Frozen qualification requires a changed, non-regressing validation candidate"
+        )
     fixtures = provenance["fixtures_sha256"]
     development = {
         fixtures.get(ex.case_id) for split in ("train", "val") for ex in splits[split]

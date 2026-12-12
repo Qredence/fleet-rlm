@@ -125,6 +125,10 @@ paired losses, and the instruction diff. Freeze the exact candidate and keep
 the original report in a trusted, read-only location. With the same dataset,
 incumbent, roles, repeats, seed, workers and execution settings, replace the
 search arguments with the following options and choose fresh output paths.
+Development search rejects an existing `gepa_state.bin` because native GEPA
+would resume it even on a different dataset. Frozen qualification rejects
+an unchanged program or a loss in any paired validation pass rate before
+spending calls on the holdout.
 
 ```bash
 --qualify-candidate /private/search/candidate.json \

@@ -527,6 +527,14 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
             for split in ("train", "val", "holdout")
         ],
     )
+    with pytest.raises(ValueError, match="fresh --log-dir"):
+        optimize.optimize_rlm(
+            settings,
+            **options,
+            log_dir=search_logs,
+            experiment=optimize.RlmExperiment(mode="search"),
+        )
+    search_logs = tmp_path / "independent-logs"
     optimize.optimize_rlm(
         settings,
         **options,
@@ -534,6 +542,17 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         log_dir=search_logs,
         experiment=optimize.RlmExperiment(mode="search"),
     )
+    replay = optimize.RlmExperiment(
+        mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
+    )
+    search_report = replay.search_report
+    assert search_report is not None
+    saved_report = search_report.read_bytes()
+    for change in ({"instructions_changed": False}, {"paired_regressions": [{"case_id": "val"}]}):
+        search_report.write_text(json.dumps(json.loads(saved_report) | change))
+        with pytest.raises(ValueError, match="non-regressing"):
+            optimize.optimize_rlm(settings, **options, experiment=replay)
+    search_report.write_bytes(saved_report)
     assert len(compile_splits) == 2
     for change in ({"seed": 4}, {"holdout_repeats": 2}):
         with pytest.raises(ValueError, match="mismatch"):
