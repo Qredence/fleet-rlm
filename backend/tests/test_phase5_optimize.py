@@ -2868,6 +2868,11 @@ def get_case_fixtures(fixture_id: str):
         include_web_tools=any_web,
         case_specs=by_id,
     )
+    disabled = optimize._OfflineWorkspaceProgram(
+        settings, sub_lm=sub_lm, case_specs={"case-plain": by_id["case-plain"]}
+    )
+    assert "spawn_agent" not in disabled.rlm.tools
+    assert "spawn_agent" in program.rlm.tools
     # deepcopy succeeds cleanly without lock/thread errors
     copied = program.deepcopy()
     assert copied.rlm is not program.rlm

@@ -36,6 +36,7 @@ from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import (
     _ACTION_FORMAT_GUIDANCE,
     _ACTION_GUIDANCE,
+    _CORRECTIVE_XML_INSTRUCTIONS,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
     ChildCallbacks,
@@ -51,6 +52,7 @@ from fleet_rlm.agent import (
     SubagentCompletedEvent,
     SubagentStartedEvent,
     TurnTelemetry,
+    WorkspaceAdapter,
     apply_submission_guidance,
     bound_history,
     build_program,
@@ -87,7 +89,6 @@ from fleet_rlm.interpreter import (
     upload_workspace_file,
 )
 from fleet_rlm.model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
-from fleet_rlm.optimize import _CORRECTIVE_XML_INSTRUCTIONS, _CorrectiveActionXMLAdapter
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
     SkillRegistry,
@@ -907,7 +908,7 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
         ("visible_output", 1),
     ],
 )
-def test_optimizer_corrective_xml_retry(scenario, call_count):
+def test_workspace_corrective_xml_retry(scenario, call_count):
     dsml = (
         '<｜DSML｜function_calls><｜DSML｜invoke name="SUBMIT">'
         "</｜DSML｜invoke></｜DSML｜function_calls>"
@@ -950,7 +951,7 @@ def test_optimizer_corrective_xml_retry(scenario, call_count):
             "variables_info": "task: str",
             "iteration": "1",
         }
-    with dspy.context(lm=lm, adapter=_CorrectiveActionXMLAdapter()):
+    with dspy.context(lm=lm, adapter=WorkspaceAdapter()):
         if scenario in {"corrected", "ordinary_fallback"}:
             assert predict(**inputs).code == code
         elif scenario == "provider_error":

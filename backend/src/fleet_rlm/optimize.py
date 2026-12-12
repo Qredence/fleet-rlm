@@ -35,7 +35,6 @@ import dspy
 import httpx
 import mlflow
 import mlflow.dspy
-from dspy.clients.call_context import adapter_fallback_scope
 from dspy.experimental import ReAnchor
 from dspy.primitives.code_interpreter import CodeExecutionError
 from dspy.primitives.sandbox_guest import CALL_TOOL, LM_TOOL, TAG, WIRE
@@ -502,6 +501,7 @@ class _RolloutTelemetry:
 
     root_actions: int = 0
     child_rlms: int = 0
+    max_child_depth: int = 0
     sub_lm_queries: int = 0
     python_errors: int = 0
     web_calls: int = 0
@@ -1844,27 +1844,13 @@ class _OfflineWebResearch:
         }
 
 
-class _SharedCallBudget:
-    """Thread-safe shared sub-LM / child-agent call budget across a rollout tree."""
-
-    def __init__(self, remaining: int) -> None:
-        self._remaining = remaining
-        self._lock = threading.Lock()
-
-    def reserve(self, count: int) -> None:
-        with self._lock:
-            if count > self._remaining:
-                raise CodeExecutionError("Shared sub-LM call limit reached")
-            self._remaining -= count
-
-
 @dataclass
 class _RolloutState:
     rlm: dspy.RLM
     settings: Settings
     sub_lm: dspy.BaseLM
     telemetry: _RolloutTelemetry
-    budget: _SharedCallBudget
+    budget: agent.DelegationBudget
     depth: int
     max_depth: int
     files_manifest: list[dict[str, Any]]
@@ -1874,9 +1860,6 @@ class _RolloutState:
     web_session: _OfflineWebResearch | None
     enable_web_tools: bool
     enable_spawn_agent: bool
-
-    def reserve(self, count: int) -> None:
-        self.budget.reserve(count)
 
 
 _ROLLOUT_STATE: ContextVar[_RolloutState | None] = ContextVar(
@@ -1910,7 +1893,7 @@ def _build_scoped_factory(state: _RolloutState) -> Callable[..., Any] | None:
                 if operation != "request":
                     options = args[2] if len(args) > 2 else kwargs.get("options")
                     calls = max(1, int((options or {}).get("n") or 1))
-                    state.reserve(calls)
+                    state.budget.reserve(calls)
                     state.telemetry.sub_lm_queries += calls
             elif name in {"llm_query", "llm_query_batched"}:
                 batched = name == "llm_query_batched"
@@ -1918,7 +1901,7 @@ def _build_scoped_factory(state: _RolloutState) -> Callable[..., Any] | None:
                 if isinstance(argument, dict) and argument.get(TAG) == WIRE:
                     argument = argument.get("value")
                 query_count = len(argument) if batched and isinstance(argument, list) else 1
-                state.reserve(query_count)
+                state.budget.reserve(query_count)
                 state.telemetry.sub_lm_queries += query_count
             return await invoke()
         finally:
@@ -1949,25 +1932,11 @@ def _offline_spawn_agent(task: str) -> dict[str, Any]:
         raise CodeExecutionError("spawn_agent is disabled for this task")
     if state.depth >= state.max_depth:
         raise CodeExecutionError("Maximum spawn_agent depth reached")
-    state.reserve(1)
+    state.budget.reserve(1)
     state.telemetry.child_rlms += 1
 
-    child_state = _RolloutState(
-        rlm=state.rlm,
-        settings=state.settings,
-        sub_lm=state.sub_lm,
-        telemetry=state.telemetry,
-        budget=state.budget,
-        depth=state.depth + 1,
-        max_depth=state.max_depth,
-        files_manifest=state.files_manifest,
-        memories=state.memories,
-        active_skills=state.active_skills,
-        slot=state.slot,
-        web_session=state.web_session,
-        enable_web_tools=state.enable_web_tools,
-        enable_spawn_agent=state.enable_spawn_agent,
-    )
+    child_state = replace(state, depth=state.depth + 1)
+    state.telemetry.max_child_depth = max(state.telemetry.max_child_depth, child_state.depth)
     child_factory = _build_scoped_factory(child_state)
     token = _ROLLOUT_STATE.set(child_state)
     try:
@@ -2021,8 +1990,12 @@ def _offline_web_open(url: str) -> dict[str, Any]:
     return state.web_session.web_open(url)
 
 
-def _build_offline_tools(*, include_web_tools: bool) -> list[Callable | dspy.Tool]:
-    tools: list[Callable | dspy.Tool] = [dspy.Tool(_offline_spawn_agent, name="spawn_agent")]
+def _build_offline_tools(
+    *, include_web_tools: bool, include_spawn: bool = True
+) -> list[Callable | dspy.Tool]:
+    tools: list[Callable | dspy.Tool] = []
+    if include_spawn:
+        tools.append(dspy.Tool(_offline_spawn_agent, name="spawn_agent"))
     if include_web_tools:
         tools.extend(
             [
@@ -2054,7 +2027,11 @@ class _OfflineWorkspaceProgram(dspy.Module):
         self._pool = pool
         self._include_web_tools = include_web_tools
         self._case_specs: dict[str, _CaseSpec] = dict(case_specs or {})
-        offline_tools = _build_offline_tools(include_web_tools=include_web_tools)
+        offline_tools = _build_offline_tools(
+            include_web_tools=include_web_tools,
+            include_spawn=not self._case_specs
+            or any(spec.enable_spawn_agent for spec in self._case_specs.values()),
+        )
         self.rlm = agent.build_program(
             settings.model_copy(update={"optimized_program_path": None}),
             offline_tools,
@@ -2148,7 +2125,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 settings=self._settings,
                 sub_lm=self._sub_lm,
                 telemetry=telemetry,
-                budget=_SharedCallBudget(self._settings.rlm_max_llm_calls),
+                budget=agent.DelegationBudget(self._settings.rlm_max_llm_calls),
                 depth=0,
                 max_depth=self._settings.rlm_max_depth if spawn_enabled else 0,
                 files_manifest=resolved_manifest,
@@ -2327,62 +2304,17 @@ def _ephemeral_daytona_interpreter(
         yield pool.interpreter_factory
 
 
-_CORRECTIVE_XML_INSTRUCTIONS = (
-    "The previous action could not be parsed. Regenerate the same action using the exact "
-    "XML output fields described below. Put Python, including any workspace tool or SUBMIT "
-    "call, inside <code> and </code>. Do not emit provider tool-call markup or an outer "
-    "Markdown fence."
-)
-
-
-class _CorrectiveActionXMLAdapter(dspy.XMLAdapter):
-    """Keep normal DSPy fallback and correct only terminal native action parse failures."""
-
-    def __init__(self) -> None:
-        super().__init__(use_native_function_calling=True)
-        self._correction = dspy.XMLAdapter(
-            use_native_function_calling=True, use_json_adapter_fallback=False
-        )
-
-    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
-        if signature.input_fields.keys() != {"history", "variables_info", "iteration"} or (
-            signature.output_fields.keys() != {"reasoning", "code"}
-        ):
-            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
-
-        with adapter_fallback_scope() as progress:
-            try:
-                return super().__call__(lm, lm_kwargs.copy(), signature, demos, inputs)
-            except AdapterParseError:
-                if progress.emitted:
-                    raise
-                span = mlflow.get_current_active_span()
-                if span is not None:
-                    span.set_attribute("fleet.rlm.corrective_xml_retry", "attempted")
-                try:
-                    result = self._correction(
-                        lm,
-                        lm_kwargs,
-                        signature.append_instructions(_CORRECTIVE_XML_INSTRUCTIONS),
-                        demos,
-                        inputs,
-                    )
-                except AdapterParseError as error:
-                    # DSPy matches terminal format failures to the declared predictor by
-                    # signature identity. The runtime and retry each derive a per-call signature.
-                    state = _ROLLOUT_STATE.get()
-                    if state is not None and state.depth == 0 and error.lm_response.strip():
-                        state.telemetry.completion = "action_format_error"
-                        state.telemetry.root_actions = len(inputs["history"].messages)
-                    declared_signature = (
-                        state.rlm.generate_action.signature if state is not None else signature
-                    )
-                    # AdapterParseError's annotation describes an instance, but DSPy stores a class.
-                    error.signature = cast(dspy.Signature, declared_signature)
-                    raise
-                if span is not None:
-                    span.set_attribute("fleet.rlm.corrective_xml_retry", "recovered")
-                return result
+class _CorrectiveActionXMLAdapter(agent.WorkspaceAdapter):
+    def on_action_error(self, error, signature, inputs) -> None:
+        # DSPy matches terminal format failures to the declared predictor by
+        # signature identity. The runtime and retry each derive a per-call signature.
+        state = _ROLLOUT_STATE.get()
+        if state is not None and state.depth == 0 and error.lm_response.strip():
+            state.telemetry.completion = "action_format_error"
+            state.telemetry.root_actions = len(inputs["history"].messages)
+        declared_signature = state.rlm.generate_action.signature if state is not None else signature
+        # AdapterParseError's annotation describes an instance, but DSPy stores a class.
+        error.signature = cast(dspy.Signature, declared_signature)
 
 
 @contextmanager

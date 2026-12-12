@@ -22,12 +22,14 @@ from uuid import UUID, uuid4
 
 import dspy
 import mlflow
+from dspy.clients.call_context import adapter_fallback_scope
 from dspy.experimental import Choice, Noul
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
 from dspy.primitives.python_interpreter import PythonInterpreter
 from dspy.primitives.repl_types import REPL_ENTRY_KEY, ExtractFallbackMarker, REPLEntry
 from dspy.primitives.sandbox_guest import CALL_TOOL, LM_TOOL, TAG, WIRE
 from dspy.utils.callback import BaseCallback
+from dspy.utils.exceptions import AdapterParseError
 from mlflow.entities import LiveSpan
 from pydantic import BaseModel, Field
 
@@ -69,6 +71,71 @@ _ACTION_FORMAT_GUIDANCE = (
     "A task's output format, including a request for JSON only, applies to the answer string "
     "passed to SUBMIT. Keep the action in the adapter's format while preparing and submitting it."
 )
+
+
+_CORRECTIVE_XML_INSTRUCTIONS = (
+    "The previous action could not be parsed. Regenerate the same action using the exact "
+    "XML output fields described below. Put Python, including any workspace tool or SUBMIT "
+    "call, inside <code> and </code>. Do not emit provider tool-call markup or an outer "
+    "Markdown fence."
+)
+
+
+class WorkspaceAdapter(dspy.XMLAdapter):
+    """Keep normal DSPy fallback and correct only terminal native action parse failures."""
+
+    def __init__(self) -> None:
+        super().__init__(use_native_function_calling=True)
+        self._correction = dspy.XMLAdapter(
+            use_native_function_calling=True, use_json_adapter_fallback=False
+        )
+
+    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
+        if signature.input_fields.keys() != {"history", "variables_info", "iteration"} or (
+            signature.output_fields.keys() != {"reasoning", "code"}
+        ):
+            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+
+        with adapter_fallback_scope() as progress:
+            try:
+                return super().__call__(lm, lm_kwargs.copy(), signature, demos, inputs)
+            except AdapterParseError:
+                if progress.emitted:
+                    raise
+                span = mlflow.get_current_active_span()
+                if span is not None:
+                    span.set_attribute("fleet.rlm.corrective_xml_retry", "attempted")
+                try:
+                    result = self._correction(
+                        lm,
+                        lm_kwargs,
+                        signature.append_instructions(_CORRECTIVE_XML_INSTRUCTIONS),
+                        demos,
+                        inputs,
+                    )
+                except AdapterParseError as error:
+                    self.on_action_error(error, signature, inputs)
+                    raise
+                if span is not None:
+                    span.set_attribute("fleet.rlm.corrective_xml_retry", "recovered")
+                return result
+
+    def on_action_error(self, error, signature, inputs) -> None:
+        """Attach terminal action evidence in offline evaluation."""
+
+
+class DelegationBudget:
+    """Thread-safe shared sub-LM / child-agent call budget across a rollout tree."""
+
+    def __init__(self, remaining: int) -> None:
+        self._remaining = remaining
+        self._lock = Lock()
+
+    def reserve(self, count: int) -> None:
+        with self._lock:
+            if count > self._remaining:
+                raise CodeExecutionError("Shared sub-LM call limit reached")
+            self._remaining -= count
 
 
 def _require_answer(answer: str) -> None:
@@ -743,15 +810,11 @@ async def run_workspace_task(
         else _model(settings, model_override or settings.llm_model)
     )
     root_lm = budgeted_model(resolved_root_lm, budget, "action")
-    remaining_calls = settings.rlm_max_llm_calls
+    delegation = DelegationBudget(settings.rlm_max_llm_calls)
     adapter = adapter if adapter is not None else dspy.settings.adapter
+    if adapter is None:
+        adapter = WorkspaceAdapter()
     web_progress = _WebProgress()
-
-    def reserve(count: int) -> None:
-        nonlocal remaining_calls
-        if count > remaining_calls:
-            raise CodeExecutionError("Shared sub-LM call limit reached")
-        remaining_calls -= count
 
     def trace_run(name: str, span_type: str, child_id: str, parent_id: str | None, depth: int):
         return trace_span(
@@ -833,7 +896,7 @@ async def run_workspace_task(
             """
             if depth >= settings.rlm_max_depth:
                 raise CodeExecutionError("Maximum spawn_agent depth reached")
-            reserve(1)
+            delegation.reserve(1)
 
             async def work(child_id: str) -> tuple[dict, str]:
                 result = await run(task, child_id, depth + 1, parent_run_id=current_run_id)
@@ -871,7 +934,7 @@ async def run_workspace_task(
                 if operation != "request":
                     options = args[2] if len(args) > 2 else kwargs.get("options")
                     calls = max(1, int((options or {}).get("n") or 1))
-                    reserve(calls)
+                    delegation.reserve(calls)
                     telemetry.sub_lm_queries += calls
             if name not in {"llm_query", "llm_query_batched"}:
                 return await invoke()
@@ -880,7 +943,7 @@ async def run_workspace_task(
             if isinstance(argument, dict) and argument.get(TAG) == WIRE:
                 argument = argument.get("value")
             query_count = len(argument) if batched and isinstance(argument, list) else 1
-            reserve(query_count)
+            delegation.reserve(query_count)
             query = argument if isinstance(argument, str) else json.dumps(argument)
 
             async def work(child_id: str) -> tuple[Any, str]:
