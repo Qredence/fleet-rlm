@@ -87,13 +87,13 @@ For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_
 
 ## Run offline optimization
 
-Use an isolated Neon branch. The optimizer refuses configured primary URLs unless `--allow-direct` is passed.
+Use an isolated Neon branch for historical RLM runs and procedure-memory evaluations. File datasets need no database URL. If supplied, database arguments still undergo primary endpoint checks.
 
 ```bash
 cd backend
 uv run python -m fleet_rlm.optimize --target rlm --database-url "$NEON_BRANCH_URL"
-uv run python -m fleet_rlm.optimize --target skills --database-url "$NEON_BRANCH_URL" --dataset skills.jsonl
-uv run python -m fleet_rlm.optimize --target memory --database-url "$NEON_BRANCH_URL" --dataset memory.jsonl
+uv run python -m fleet_rlm.optimize --target skills --dataset skills.jsonl
+uv run python -m fleet_rlm.optimize --target memory --dataset memory.jsonl
 ```
 
 When deploying a ReAnchor-calibrated skill selector or memory gate from a local artifact, pin its exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. Promoting a Skill Selector job in Optimization pins the evaluated snapshot for skill routing. [Evaluation baseline](../evaluation-baseline.md)

@@ -1,10 +1,11 @@
 """Postgres models and short, session-scoped repository operations."""
 
+import asyncio
 from collections.abc import Iterable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, Unpack
 from uuid import UUID
 
 from alembic.config import Config
@@ -48,7 +49,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
 from fleet_rlm.config import Settings
-from fleet_rlm.rlm_incumbent import IncumbentIdentity
+from fleet_rlm.opt_spec import IncumbentIdentity, OptimizationTarget
 
 _ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
@@ -215,7 +216,6 @@ class WorkspaceSettings(Base):
     )
 
 
-type OptimizationTarget = Literal["rlm", "skills", "memory"]
 type OptimizationJobTarget = Literal[
     "rlm", "skills", "memory", "procedure_memory", "skill_revision"
 ]
@@ -463,12 +463,16 @@ def create_db(settings: Settings) -> tuple[AsyncEngine, SessionFactory]:
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
-async def check_schema_revision(engine: AsyncEngine) -> None:
+def _schema_heads() -> tuple[Path, set[str]]:
     config_path = Path(__file__).with_name("alembic.ini")
     if not config_path.is_file():
         config_path = Path(__file__).resolve().parents[2] / "alembic.ini"
     scripts = ScriptDirectory.from_config(Config(str(config_path)))
-    expected = set(scripts.get_heads())
+    return config_path, set(scripts.get_heads())
+
+
+async def check_schema_revision(engine: AsyncEngine) -> None:
+    config_path, expected = await asyncio.to_thread(_schema_heads)
     async with engine.connect() as connection:
         current = set(
             await connection.run_sync(
@@ -1881,20 +1885,6 @@ async def create_optimization_job(
         raise
 
 
-async def touch_optimization_job_heartbeat(db: SessionFactory, job_id: UUID) -> bool:
-    """Refresh heartbeat_at for an active optimization job."""
-    async with db.begin() as connection:
-        result = await connection.execute(
-            update(OptimizationJob)
-            .where(
-                OptimizationJob.id == job_id,
-                OptimizationJob.status.in_(("queued", "running")),
-            )
-            .values(heartbeat_at=func.now())
-        )
-        return max(getattr(result, "rowcount", 0) or 0, 0) > 0
-
-
 async def update_optimization_job_progress(
     db: SessionFactory,
     job_id: UUID,
@@ -1904,18 +1894,16 @@ async def update_optimization_job_progress(
     progress_json: JsonObject | None = None,
     log_tail: str | None = None,
     started_at: datetime | None = None,
-) -> OptimizationJob | None:
-    values: dict[str, Any] = {"heartbeat_at": func.now()}
-    if status is not None:
-        values["status"] = status
-    if stage is not None:
-        values["stage"] = stage
-    if progress_json is not None:
-        values["progress_json"] = progress_json
-    if log_tail is not None:
-        values["log_tail"] = log_tail
-    if started_at is not None:
-        values["started_at"] = started_at
+) -> bool | None:
+    """Heartbeat and read cancellation atomically. None means ownership was lost."""
+    fields = dict(
+        status=status,
+        stage=stage,
+        progress_json=progress_json,
+        log_tail=log_tail,
+        started_at=started_at,
+    )
+    values = {key: value for key, value in fields.items() if value is not None}
     async with db.begin() as connection:
         return await connection.scalar(
             update(OptimizationJob)
@@ -1923,9 +1911,29 @@ async def update_optimization_job_progress(
                 OptimizationJob.id == job_id,
                 OptimizationJob.status.in_(("queued", "running")),
             )
-            .values(**values)
-            .returning(OptimizationJob)
+            .values(heartbeat_at=func.now(), **values)
+            .returning(OptimizationJob.cancel_requested)
         )
+
+
+class _JobOutcome(TypedDict, total=False):
+    saved: bool | None
+    baseline_score: float | None
+    optimized_score: float | None
+    train_size: int | None
+    val_size: int | None
+    holdout_size: int | None
+    progress_json: JsonObject | None
+    report_json: JsonObject | None
+    log_tail: str | None
+    artifact_object_key: str | None
+    artifact_sha256: str | None
+    artifact_size_bytes: int | None
+    resolved_decision_model: str | None
+    decision_provider_id: UUID | None
+    mlflow_run_id: str | None
+    mlflow_experiment: str | None
+    error: str | None
 
 
 async def finish_optimization_job(
@@ -1934,23 +1942,7 @@ async def finish_optimization_job(
     *,
     status: TerminalStatus,
     stage: str,
-    saved: bool | None = None,
-    baseline_score: float | None = None,
-    optimized_score: float | None = None,
-    train_size: int | None = None,
-    val_size: int | None = None,
-    holdout_size: int | None = None,
-    progress_json: JsonObject | None = None,
-    report_json: JsonObject | None = None,
-    log_tail: str | None = None,
-    artifact_object_key: str | None = None,
-    artifact_sha256: str | None = None,
-    artifact_size_bytes: int | None = None,
-    resolved_decision_model: str | None = None,
-    decision_provider_id: UUID | None = None,
-    mlflow_run_id: str | None = None,
-    mlflow_experiment: str | None = None,
-    error: str | None = None,
+    **outcome: Unpack[_JobOutcome],
 ) -> OptimizationJob | None:
     values: dict[str, Any] = {
         "status": status,
@@ -1958,40 +1950,7 @@ async def finish_optimization_job(
         "heartbeat_at": func.now(),
         "finished_at": func.now(),
     }
-    if saved is not None:
-        values["saved"] = saved
-    if baseline_score is not None:
-        values["baseline_score"] = baseline_score
-    if optimized_score is not None:
-        values["optimized_score"] = optimized_score
-    if train_size is not None:
-        values["train_size"] = train_size
-    if val_size is not None:
-        values["val_size"] = val_size
-    if holdout_size is not None:
-        values["holdout_size"] = holdout_size
-    if progress_json is not None:
-        values["progress_json"] = progress_json
-    if report_json is not None:
-        values["report_json"] = report_json
-    if log_tail is not None:
-        values["log_tail"] = log_tail
-    if artifact_object_key is not None:
-        values["artifact_object_key"] = artifact_object_key
-    if artifact_sha256 is not None:
-        values["artifact_sha256"] = artifact_sha256
-    if artifact_size_bytes is not None:
-        values["artifact_size_bytes"] = artifact_size_bytes
-    if resolved_decision_model is not None:
-        values["resolved_decision_model"] = resolved_decision_model
-    if decision_provider_id is not None:
-        values["decision_provider_id"] = decision_provider_id
-    if mlflow_run_id is not None:
-        values["mlflow_run_id"] = mlflow_run_id
-    if mlflow_experiment is not None:
-        values["mlflow_experiment"] = mlflow_experiment
-    if error is not None:
-        values["error"] = error
+    values.update({key: value for key, value in outcome.items() if value is not None})
     async with db.begin() as connection:
         return await connection.scalar(
             update(OptimizationJob)
@@ -2016,14 +1975,6 @@ async def request_optimization_job_cancel(
             if job.status == "queued":
                 job.stage = "cancelling"
         return job
-
-
-async def is_optimization_job_cancel_requested(db: SessionFactory, job_id: UUID) -> bool:
-    async with db() as connection:
-        flag = await connection.scalar(
-            select(OptimizationJob.cancel_requested).where(OptimizationJob.id == job_id)
-        )
-        return bool(flag)
 
 
 async def reap_stale_optimization_jobs(db: SessionFactory, timeout_seconds: int) -> int:

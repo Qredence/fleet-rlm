@@ -19,18 +19,16 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Generator, Mapping, Sequence
-from concurrent.futures import Future
-from contextlib import AbstractContextManager, AsyncExitStack, contextmanager, suppress
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import AsyncExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from importlib.metadata import version
-from ipaddress import ip_address
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Any, Literal, Protocol, cast
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from typing import Any, Literal, cast, get_args
 
 import dspy
 import httpx
@@ -38,7 +36,7 @@ import mlflow
 import mlflow.dspy
 from dspy.experimental import ReAnchor
 from dspy.primitives.code_interpreter import CodeExecutionError
-from dspy.primitives.sandbox_guest import CALL_TOOL, LM_TOOL, TAG, WIRE
+from dspy.primitives.sandbox_guest import CALL_TOOL
 from dspy.teleprompt.gepa import InstructionProposer
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from dspy.utils.exceptions import AdapterParseError
@@ -53,10 +51,11 @@ from gepa.core.callbacks import (
 )
 from gepa.strategies.component_selector import RoundRobinReflectionComponentSelector
 from gepa.utils.stop_condition import MaxMetricCallsStopper
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from . import agent, db, eval_metrics, eval_qualification, interpreter, llm_registry, skills
-from .config import Settings
+from .config import Settings, optimizer_settings_secrets, scrub_secrets
 from .eval_metrics import (
     decision_probability,
     decision_value,
@@ -77,8 +76,9 @@ from .eval_qualification import (
 from .opt_datasets import (
     decode_inline_files,
     example_lineage,
-    optimizer_settings_secrets,
+    normalize_pg_url,
     parse_lineage,
+    parse_memory_row,
     parse_prior_turns,
     parse_rlm_answer,
     parse_rlm_fixtures,
@@ -86,17 +86,22 @@ from .opt_datasets import (
     parse_skill_workspace,
     parse_split,
     read_jsonl,
-    scrub_secrets,
+    same_db_endpoint,
 )
-from .rlm_incumbent import RlmIncumbent, canonical_json_sha256, snapshot
+from .opt_spec import (
+    OptimizationTarget,
+    ProgramKind,
+    RlmIncumbent,
+    RoleName,
+    WorkerSpec,
+    canonical_json_sha256,
+    snapshot,
+)
 
 _LOG = logging.getLogger(__name__)
 
-TargetKind = Literal["rlm", "skills", "memory"]
-ProgramKind = Literal["rlm", "flex"]
-RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"]
 
-DEFAULT_OUTPUTS: dict[TargetKind, Path] = {
+DEFAULT_OUTPUTS: dict[OptimizationTarget, Path] = {
     "rlm": Path("artifacts/rlm_program.json"),
     "skills": Path("artifacts/skill_selector.json"),
     "memory": Path("artifacts/memory_gate.json"),
@@ -108,10 +113,7 @@ _AUTO_APPROVE_THRESHOLD = 0.90
 _MAX_CASE_DELTAS = 50
 _MAX_CANDIDATE_HISTORY = 100
 
-_VALID_ROLE_NAMES: frozenset[str] = frozenset(
-    {"root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"}
-)
-_TERMINAL_STAGES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
+_VALID_ROLE_NAMES = get_args(RoleName.__value__)
 
 
 def _collect_settings_secrets(
@@ -121,60 +123,10 @@ def _collect_settings_secrets(
     role_models: Mapping[RoleName, "RoleModelConfig"] | None = None,
 ) -> list[str]:
     secrets = optimizer_settings_secrets(settings, database_url)
-    if role_models:
-        for spec in role_models.values():
-            if spec.api_key:
-                secrets.append(spec.api_key)
-            if spec.base_url:
-                try:
-                    parsed = urlsplit(spec.base_url)
-                    if parsed.password or parsed.username:
-                        secrets.append(spec.base_url)
-                        if parsed.password:
-                            secrets.append(parsed.password)
-                except ValueError:
-                    continue
-    for env_key in (
-        "TYPESAFE_API_KEY",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "XAI_API_KEY",
-        "GROQ_API_KEY",
-        "DEEPSEEK_API_KEY",
-    ):
-        env_val = os.environ.get(env_key)
-        if env_val:
-            secrets.append(env_val)
-    return list(dict.fromkeys(s for s in secrets if len(s) >= 4))
+    return llm_registry.role_secrets(secrets, (role_models or {}).values())
 
 
-@dataclass(frozen=True)
-class RoleModelConfig:
-    """Resolved non-default model & credential binding for a single optimizer role."""
-
-    model: str
-    dialect: str | None = None
-    api_mode: llm_registry.ProviderApiMode = "auto"
-    api_key: str | None = field(default=None, repr=False)
-    base_url: str | None = field(default=None, repr=False)
-    provider_name: str | None = None
-    timeout: float | None = None
-    reasoning_effort: str | None = None
-
-
-def _infer_dialect(model: str) -> str | None:
-    cleaned = model.strip()
-    if not cleaned:
-        return None
-    colon_idx = cleaned.find(":")
-    slash_idx = cleaned.find("/")
-    if colon_idx > 0 and (slash_idx == -1 or colon_idx < slash_idx):
-        return cleaned[:colon_idx].lower()
-    if slash_idx > 0:
-        return cleaned[:slash_idx].lower()
-    return None
+RoleModelConfig = llm_registry.RoleModelConfig
 
 
 def _build_role_lm(spec: RoleModelConfig) -> dspy.LM:
@@ -190,25 +142,19 @@ def _build_role_lm(spec: RoleModelConfig) -> dspy.LM:
 
 
 def _role_provenance(
-    *,
-    model: str,
-    dialect: str | None = None,
-    provider_name: str | None = None,
-    extra_secrets: Sequence[str] = (),
+    model: str, spec: RoleModelConfig | None, extra_secrets: Sequence[str]
 ) -> dict[str, Any]:
-    """Return non-secret model/provider provenance safe for report_json."""
-    resolved_dialect = (dialect or "").strip().lower() or _infer_dialect(model)
-    safe_model = scrub_secrets(model.strip(), extra_secrets)
-    safe_provider = (
-        scrub_secrets(provider_name.strip(), extra_secrets)
-        if isinstance(provider_name, str) and provider_name.strip()
-        else None
+    """Only public routing metadata belongs in a report."""
+    prefix = re.match(r"^([^:/]+)[:/]", model.strip())
+    dialect = spec.dialect if spec else None
+    return scrub_secrets(
+        {
+            "dialect": dialect or (prefix[1].lower() if prefix else None),
+            "model": model.strip(),
+            "provider_name": spec.provider_name if spec else None,
+        },
+        extra_secrets,
     )
-    return {
-        "dialect": resolved_dialect,
-        "model": safe_model,
-        "provider_name": safe_provider,
-    }
 
 
 def _warn_if_permissive(path: Path, label: str) -> None:
@@ -242,96 +188,8 @@ def load_role_credentials(path: Path) -> dict[RoleName, RoleModelConfig]:
             )
         if entry is None:
             continue
-        if not isinstance(entry, Mapping):
-            raise ValueError(f"Credentials entry for {role_key!r} must be an object")
-        raw_model = entry.get("model")
-        if not isinstance(raw_model, str) or not raw_model.strip():
-            raise ValueError(f"Credentials entry for {role_key!r} requires a nonempty 'model'")
-        raw_dialect = entry.get("dialect")
-        if raw_dialect is not None and not isinstance(raw_dialect, str):
-            raise ValueError(f"Credentials entry for {role_key!r}: 'dialect' must be a string")
-        dialect = raw_dialect.strip().lower() if isinstance(raw_dialect, str) else None
-        if dialect == "":
-            dialect = None
-
-        raw_mode = entry.get("api_mode")
-        if raw_mode is None or raw_mode == "":
-            api_mode: llm_registry.ProviderApiMode = "auto"
-        elif (
-            isinstance(raw_mode, str)
-            and raw_mode.strip().lower() in llm_registry.PROVIDER_API_MODES
-        ):
-            api_mode = cast(llm_registry.ProviderApiMode, raw_mode.strip().lower())
-        else:
-            raise ValueError(
-                f"Credentials entry for {role_key!r}: invalid api_mode {raw_mode!r} "
-                f"(expected 'auto', 'chat', or 'responses')"
-            )
-
-        raw_key = entry.get("api_key")
-        if raw_key is not None and not isinstance(raw_key, str):
-            raise ValueError(f"Credentials entry for {role_key!r}: 'api_key' must be a string")
-        api_key = raw_key.strip() if isinstance(raw_key, str) and raw_key.strip() else None
-
-        raw_base = entry.get("base_url", entry.get("api_base"))
-        if raw_base is not None and not isinstance(raw_base, str):
-            raise ValueError(f"Credentials entry for {role_key!r}: 'base_url' must be a string")
-        base_url = raw_base.strip() if isinstance(raw_base, str) and raw_base.strip() else None
-
-        raw_provider = entry.get("provider_name", entry.get("name"))
-        provider_name = (
-            raw_provider.strip() if isinstance(raw_provider, str) and raw_provider.strip() else None
-        )
-
-        raw_timeout = entry.get("timeout")
-        timeout: float | None = None
-        if raw_timeout is not None:
-            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
-                raise ValueError(f"Credentials entry for {role_key!r}: 'timeout' must be numeric")
-            if float(raw_timeout) <= 0 or not math.isfinite(float(raw_timeout)):
-                raise ValueError(f"Credentials entry for {role_key!r}: 'timeout' must be positive")
-            timeout = float(raw_timeout)
-
-        effort = entry.get("reasoning_effort")
-        if effort is not None and effort not in ("low", "medium", "high", "xhigh"):
-            raise ValueError(f"Credentials entry for {role_key!r}: invalid reasoning effort")
-        configs[cast(RoleName, role_key)] = RoleModelConfig(
-            model=raw_model.strip(),
-            reasoning_effort=effort,
-            dialect=dialect,
-            api_mode=api_mode,
-            api_key=api_key,
-            base_url=base_url,
-            provider_name=provider_name,
-            timeout=timeout,
-        )
+        configs[cast(RoleName, role_key)] = RoleModelConfig.model_validate(entry)
     return configs
-
-
-class _MlflowTracking(Protocol):
-    def set_tracking_uri(self, uri: str) -> None:
-        raise NotImplementedError
-
-    def set_experiment(self, experiment_name: str) -> Any:
-        raise NotImplementedError
-
-    def start_run(self, *, run_name: str | None = None) -> AbstractContextManager[Any]:
-        raise NotImplementedError
-
-    def log_params(self, params: dict[str, Any]) -> None:
-        raise NotImplementedError
-
-    def log_metrics(self, metrics: dict[str, float]) -> None:
-        raise NotImplementedError
-
-    def log_artifact(self, local_path: str) -> None:
-        raise NotImplementedError
-
-
-def _mlflow_api() -> _MlflowTracking:
-    # MLflow exports tracking helpers conditionally for its tracing-only SDK, so access
-    # the module through a typed protocol while preserving monkeypatchable module lookups.
-    return cast(_MlflowTracking, mlflow)
 
 
 _DATABASE_SAFETY_MESSAGE = (
@@ -344,9 +202,9 @@ class DatabaseSafetyError(ValueError):
     """Raised when an optimization run targets the configured primary database."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OptimizationResult:
-    target: TargetKind
+    target: OptimizationTarget
     output_path: Path
     saved: bool
     baseline_score: float | None
@@ -373,7 +231,7 @@ class _ProgressEmitter:
         self._lock = threading.Lock()
         self._extra_secrets: list[str] = [s for s in extra_secrets if s]
         self._timeline: list[dict[str, Any]] = []
-        self._timeline_started_mono: list[float] = []
+        self._stage_start = 0.0
         self._last_baseline_score: float | None = None
         self._last_best_score: float | None = None
         if path is not None:
@@ -381,15 +239,9 @@ class _ProgressEmitter:
 
     def add_secrets(self, secrets: Sequence[str]) -> None:
         with self._lock:
-            existing = set(self._extra_secrets)
-            for secret in secrets:
-                if secret and secret not in existing:
-                    self._extra_secrets.append(secret)
-                    existing.add(secret)
-
-    def timeline(self) -> list[dict[str, Any]]:
-        with self._lock:
-            return [dict(item) for item in self._timeline]
+            self._extra_secrets.extend(
+                secret for secret in secrets if secret and secret not in self._extra_secrets
+            )
 
     def _update_timeline_locked(
         self,
@@ -399,59 +251,30 @@ class _ProgressEmitter:
         now_iso: str,
         now_mono: float,
     ) -> list[dict[str, Any]]:
-        is_terminal = status in _TERMINAL_STAGES or stage in _TERMINAL_STAGES
-        if is_terminal:
-            terminal_status: Literal["completed", "failed", "cancelled"] = (
-                "cancelled"
-                if status == "cancelled" or stage == "cancelled"
-                else "failed"
-                if status == "failed" or stage == "failed"
-                else "completed"
-            )
-            if self._timeline and self._timeline[-1]["status"] == "running":
-                start_mono = self._timeline_started_mono[-1]
-                self._timeline[-1]["status"] = terminal_status
-                self._timeline[-1]["finished_at"] = now_iso
-                self._timeline[-1]["duration_seconds"] = round(max(0.0, now_mono - start_mono), 3)
-            elif not self._timeline:
-                self._timeline.append(
-                    {
-                        "stage": stage,
-                        "label": label,
-                        "status": terminal_status,
-                        "started_at": now_iso,
-                        "finished_at": now_iso,
-                        "duration_seconds": 0.0,
-                    }
-                )
-                self._timeline_started_mono.append(now_mono)
-        else:
-            if self._timeline and self._timeline[-1]["stage"] == stage:
-                start_mono = self._timeline_started_mono[-1]
-                self._timeline[-1]["label"] = label
-                self._timeline[-1]["status"] = "running"
-                self._timeline[-1]["finished_at"] = None
-                self._timeline[-1]["duration_seconds"] = round(max(0.0, now_mono - start_mono), 3)
+        terminal = next(
+            (name for name in ("cancelled", "failed", "completed") if name in (stage, status)), None
+        )
+        current = self._timeline[-1] if self._timeline else None
+        if current and current["status"] == "running":
+            current["duration_seconds"] = round(max(0.0, now_mono - self._stage_start), 3)
+            if terminal or current["stage"] != stage:
+                current.update(status=terminal or "completed", finished_at=now_iso)
             else:
-                if self._timeline and self._timeline[-1]["status"] == "running":
-                    prev_start = self._timeline_started_mono[-1]
-                    self._timeline[-1]["status"] = "completed"
-                    self._timeline[-1]["finished_at"] = now_iso
-                    self._timeline[-1]["duration_seconds"] = round(
-                        max(0.0, now_mono - prev_start), 3
-                    )
-                self._timeline.append(
-                    {
-                        "stage": stage,
-                        "label": label,
-                        "status": "running",
-                        "started_at": now_iso,
-                        "finished_at": None,
-                        "duration_seconds": 0.0,
-                    }
-                )
-                self._timeline_started_mono.append(now_mono)
-        return [dict(item) for item in self._timeline]
+                current["label"] = label
+
+        if not current or (not terminal and current["stage"] != stage):
+            self._stage_start = now_mono
+            self._timeline.append(
+                {
+                    "stage": stage,
+                    "label": label,
+                    "status": terminal or "running",
+                    "started_at": now_iso,
+                    "finished_at": now_iso if terminal else None,
+                    "duration_seconds": 0.0,
+                }
+            )
+        return self._timeline
 
     def emit(
         self,
@@ -465,7 +288,7 @@ class _ProgressEmitter:
         best_score: float | None = None,
         message: str | None = None,
     ) -> None:
-        if self._path is None or not self.enabled:
+        if self._path is None:
             return
         with self._lock:
             now_iso = datetime.now(UTC).isoformat()
@@ -493,27 +316,16 @@ class _ProgressEmitter:
             line = json.dumps(payload, default=str) + "\n"
             with self._path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
-                handle.flush()
 
 
 @dataclass
-class _RolloutTelemetry:
-    """TurnTelemetry-compatible execution metrics captured during an offline RLM rollout."""
-
-    root_actions: int = 0
-    child_rlms: int = 0
-    max_child_depth: int = 0
-    sub_lm_queries: int = 0
-    python_errors: int = 0
+class _RolloutTelemetry(agent.TurnTelemetry):
     web_calls: int = 0
     repeated_web_opens: int = 0
     web_exhausted: bool = False
-    completion: Literal["submit", "iteration_limit", "action_format_error", "unknown"] = "unknown"
-    error_samples: list[str] = field(default_factory=list)
-    elapsed_ms: float | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _CaseSpec:
     case_id: str
     fixture_id: str | None = None
@@ -533,40 +345,15 @@ class _SandboxSlot:
 
 
 class _PoolInterpreterFactory:
-    """Pool-backed interpreter factory matching DaytonaCodeInterpreter.execution_instructions."""
+    """DSPy reads instructions at construction. Each invocation owns a checked-out slot."""
 
-    execution_instructions: str = interpreter.DaytonaCodeInterpreter.execution_instructions
+    execution_instructions = interpreter.DaytonaCodeInterpreter.execution_instructions
 
-    def __init__(self, pool: "_DaytonaSandboxPool") -> None:
-        self._pool = pool
-
-    def __call__(self, **kwargs: Any) -> Any:
-        slot = self._pool._queue.get()
-        try:
-            interp = slot.factory(**kwargs)
-        except BaseException:
-            self._pool._queue.put(slot)
-            raise
-        original_shutdown = interp.shutdown
-        released = False
-        release_lock = threading.Lock()
-
-        def release() -> None:
-            nonlocal released
-            with release_lock:
-                if released:
-                    return
-                released = True
-            self._pool._queue.put(slot)
-
-        def shutdown_and_release() -> None:
-            try:
-                original_shutdown()
-            finally:
-                release()
-
-        interp.shutdown = shutdown_and_release
-        return interp
+    def __call__(self) -> Any:
+        state = _ROLLOUT_STATE.get()
+        if state is None or state.slot is None:
+            raise RuntimeError("Daytona execution requires an active rollout")
+        return state()
 
 
 class _DaytonaSandboxPool:
@@ -582,7 +369,7 @@ class _DaytonaSandboxPool:
         for slot in self.slots:
             self._queue.put(slot)
         self.interpreter_factory: Callable[..., Any] = (
-            self.slots[0].factory if self.pool_size == 1 else _PoolInterpreterFactory(self)
+            self.slots[0].factory if self.pool_size == 1 else _PoolInterpreterFactory()
         )
 
     @contextmanager
@@ -597,74 +384,33 @@ class _DaytonaSandboxPool:
         return cast(T, asyncio.run_coroutine_threadsafe(coro, self.loop).result())
 
 
-def _normalize_database_url(url: str) -> str:
-    raw = url.strip()
-    if raw.startswith("postgresql://"):
-        raw = raw.replace("postgresql://", "postgresql+psycopg://", 1)
-    if not raw.startswith("postgresql+psycopg://"):
-        raise ValueError("Expected a PostgreSQL URL using psycopg")
-    parts = urlsplit(raw)
-    query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
-    netloc = parts.netloc
-    if "@" in netloc:
-        userinfo, hostport = netloc.rsplit("@", 1)
-        netloc = f"{userinfo}@{hostport.lower()}"
-    else:
-        netloc = netloc.lower()
-    return urlunsplit((parts.scheme.lower(), netloc, parts.path, query, ""))
-
-
-def _endpoint_key(normalized_url: str) -> tuple[str | None, int, str]:
-    parts = urlsplit(normalized_url)
-    host = parts.hostname.rstrip(".").lower() if parts.hostname else None
-    port = parts.port if parts.port is not None else 5432
-    path = parts.path or "/"
-    return (host, port, path)
-
-
 def guard_database_url(
-    database_url: str,
+    database_url: str | None,
     settings: Settings,
     *,
     allow_direct: bool = False,
-) -> str:
-    """Refuse to run against configured primary Neon URLs unless explicitly allowed."""
-    normalized = _normalize_database_url(database_url)
-    if allow_direct:
-        return normalized
-
-    configured = (
-        _normalize_database_url(settings.database_url),
-        _normalize_database_url(settings.database_direct_url),
-    )
-    endpoint = _endpoint_key(normalized)
-    configured_endpoints = {_endpoint_key(item) for item in configured}
-    if normalized in configured or endpoint in configured_endpoints:
+) -> str | None:
+    """Guard supplied credentials even when fixture workers do not need them."""
+    if database_url is None:
+        return None
+    normalized = normalize_pg_url(database_url)
+    if not allow_direct and same_db_endpoint(normalized, settings):
         raise DatabaseSafetyError(_DATABASE_SAFETY_MESSAGE)
     return normalized
 
 
 def _active_mlflow_run_id() -> str | None:
-    active_run = getattr(mlflow, "active_run", None)
-    if not callable(active_run):
-        return None
-    run = active_run()
-    info = getattr(run, "info", None)
-    run_id = getattr(info, "run_id", None)
-    return str(run_id) if isinstance(run_id, str) and run_id else None
+    run = mlflow.active_run()
+    return run.info.run_id if run else None
 
 
 def _extract_predictor_instructions(module: Any) -> dict[str, str]:
     base = module.rlm if isinstance(module, _OfflineWorkspaceProgram) else module
-    instructions: dict[str, str] = {}
-    if hasattr(base, "named_predictors"):
-        for name, pred in base.named_predictors():
-            sig = getattr(pred, "signature", None)
-            if sig is not None:
-                instructions[str(name)] = agent.strip_dynamic_tool_docs(
-                    str(getattr(sig, "instructions", "") or "")
-                )
-    return instructions
+    return {
+        name: agent.strip_dynamic_tool_docs(predictor.signature.instructions or "")
+        for name, predictor in base.named_predictors()
+        if predictor.signature is not None
+    }
 
 
 def _extract_reanchor_parameters(predictor: Any) -> dict[str, Any]:
@@ -701,48 +447,31 @@ def _build_reanchor_parameter_diffs(
     baseline_params: Mapping[str, Any],
     fitted_params: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
-    """Build before->after parameter diff entries against baseline defaults (0.50 / 1.0)."""
-    diffs: list[dict[str, Any]] = []
-    gates = sorted(set(baseline_params) | set(fitted_params))
-    for gate in gates:
-        raw_base_cfg = baseline_params.get(gate)
-        base_cfg: Mapping[str, Any] = raw_base_cfg if isinstance(raw_base_cfg, Mapping) else {}
-        raw_fit_cfg = fitted_params.get(gate)
-        fit_cfg: Mapping[str, Any] = raw_fit_cfg if isinstance(raw_fit_cfg, Mapping) else {}
+    """Compare normalized gate parameters against the native defaults."""
+    diffs = []
 
-        if "threshold" in base_cfg or "threshold" in fit_cfg:
-            base_val = float(base_cfg.get("threshold", 0.50))
-            fit_val = float(fit_cfg.get("threshold", base_val))
-            diffs.append(
-                {
-                    "gate": gate,
-                    "parameter": "threshold",
-                    "baseline": round(base_val, 6),
-                    "fitted": round(fit_val, 6),
-                    "delta": round(fit_val - base_val, 6),
-                }
-            )
+    def record(gate: str, parameter: str, before: float, after: float) -> None:
+        diffs.append(
+            {
+                "gate": gate,
+                "parameter": parameter,
+                "baseline": round(before, 6),
+                "fitted": round(after, 6),
+                "delta": round(after - before, 6),
+            }
+        )
 
-        raw_base_weights = base_cfg.get("weights")
-        base_weights: Mapping[str, Any] = (
-            raw_base_weights if isinstance(raw_base_weights, Mapping) else {}
-        )
-        raw_fit_weights = fit_cfg.get("weights")
-        fit_weights: Mapping[str, Any] = (
-            raw_fit_weights if isinstance(raw_fit_weights, Mapping) else {}
-        )
-        for option in sorted(set(base_weights) | set(fit_weights)):
-            base_w = float(base_weights.get(option, 1.0))
-            fit_w = float(fit_weights.get(option, base_w))
-            diffs.append(
-                {
-                    "gate": gate,
-                    "parameter": f"weight:{option}",
-                    "baseline": round(base_w, 6),
-                    "fitted": round(fit_w, 6),
-                    "delta": round(fit_w - base_w, 6),
-                }
-            )
+    for gate in sorted(baseline_params.keys() | fitted_params.keys()):
+        base = baseline_params.get(gate, {})
+        fitted = fitted_params.get(gate, {})
+        if "threshold" in base or "threshold" in fitted:
+            threshold = base.get("threshold", 0.5)
+            record(gate, "threshold", threshold, fitted.get("threshold", threshold))
+        defaults = base.get("weights", {})
+        weights = fitted.get("weights", {})
+        for option in sorted(defaults.keys() | weights.keys()):
+            weight = defaults.get(option, 1.0)
+            record(gate, f"weight:{option}", weight, weights.get(option, weight))
     return diffs
 
 
@@ -935,21 +664,20 @@ def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
 
 @contextmanager
 def _mlflow_tracking(
-    settings: Settings, target: TargetKind | Literal["skill_revision"]
+    settings: Settings, target: OptimizationTarget | Literal["skill_revision"]
 ) -> Generator[bool]:
     if not settings.mlflow_tracking_uri:
         yield False
         return
-    tracking = _mlflow_api()
-    tracking.set_tracking_uri(settings.mlflow_tracking_uri)
-    tracking.set_experiment(settings.mlflow_experiment)
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+    mlflow.set_experiment(settings.mlflow_experiment)
     mlflow.dspy.autolog(
         log_compiles=True,
         log_evals=True,
         log_traces_from_compile=True,
     )
     try:
-        with tracking.start_run(run_name=f"optimize-{target}"):
+        with mlflow.start_run(run_name=f"optimize-{target}"):
             yield True
     finally:
         mlflow.dspy.autolog(disable=True)
@@ -1377,9 +1105,7 @@ def load_rlm_dataset(
         nonlocal resolved_registry
         if resolved_registry is None:
             skills_dir = settings.skills_dir if settings is not None else Path("skills")
-            resolved_registry = skills.SkillRegistry.load(
-                skills_dir, fallback_to_bundled=True
-            ).with_installed(skills_dir)
+            resolved_registry = skills.SkillRegistry.discover(skills_dir)
         return resolved_registry
 
     examples: list[dspy.Example] = []
@@ -1478,7 +1204,7 @@ def _extract_files_manifest(ui_parts: Sequence[dict[str, Any]] | None) -> list[d
 
 
 async def load_rlm_examples_from_db(
-    database_url: str,
+    database_url: str | None,
     settings: Settings,
     *,
     limit: int = 200,
@@ -1486,6 +1212,8 @@ async def load_rlm_examples_from_db(
     """Load completed root runs from an isolated Neon branch database."""
     if limit <= 0:
         raise ValueError("limit must be positive")
+    if not database_url:
+        raise DatabaseSafetyError("Historical runs require an isolated database URL")
     branch_settings = settings.model_copy(
         update={"database_url": database_url, "database_direct_url": database_url}
     )
@@ -1582,91 +1310,31 @@ def load_skills_dataset(
     return examples
 
 
-def _normalize_existing_memories(raw: Any, *, path: Path, index: int) -> list[dict[str, str]]:
-    if not raw:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError(f"{path}:{index}: 'existing_memories' must be a list")
-    normalized: list[dict[str, str]] = []
-    for mem_idx, memory in enumerate(raw[:3], 1):
-        if not isinstance(memory, Mapping):
-            raise ValueError(f"{path}:{index}: existing_memories[{mem_idx}] must be an object")
-        mem_id = str(memory.get("id") or f"mem-{mem_idx}")
-        content = agent.memory_fact(str(memory.get("content") or ""))[:1000]
-        scope = str(memory.get("scope") or "session").strip()
-        if scope not in {"global", "session"}:
-            raise ValueError(f"{path}:{index}: invalid existing memory scope {scope!r}")
-        if "status" in memory and memory["status"] is not None:
-            status = str(memory["status"]).strip()
-            if status not in {"approved", "pending"}:
-                raise ValueError(f"{path}:{index}: invalid existing memory status {status!r}")
-        else:
-            status = "approved" if memory.get("approved", True) else "pending"
-        normalized.append({"id": mem_id, "content": content, "scope": scope, "status": status})
-    return normalized
-
-
 def load_memory_dataset(path: Path) -> list[dspy.Example]:
-    """Load labeled (turn_exchange, should_save, action, scope) rows from JSONL."""
-    examples: list[dspy.Example] = []
+    examples = []
     for index, row in read_jsonl(path):
-        exchange = row.get("turn_exchange")
-        if "task" in row or "answer" in row:
-            task = str(row.get("task") or "").strip()
-            answer = str(row.get("answer") or "").strip()
-        elif isinstance(exchange, dict):
-            task = str(exchange.get("task") or "").strip()
-            answer = str(exchange.get("answer") or "").strip()
-        elif isinstance(exchange, str):
-            task = exchange.strip()
-            answer = ""
-        else:
-            task, answer = "", ""
-        if not task:
-            raise ValueError(f"{path}:{index}: Memory rows require 'task' or 'turn_exchange'")
-
-        if "worth_saving" in row:
-            worth_saving = bool(row["worth_saving"])
-        elif "should_save" in row:
-            worth_saving = bool(row["should_save"])
-        else:
-            raise ValueError(f"{path}:{index}: Memory rows require 'worth_saving' or 'should_save'")
-
-        action = str(row.get("action") or ("insert" if worth_saving else "skip")).strip()
-        if action not in {"insert", "update", "skip"}:
-            raise ValueError(f"{path}:{index}: invalid action {action!r}")
-        scope = str(row.get("scope") or "session").strip()
-        if scope not in {"global", "session"}:
-            raise ValueError(f"{path}:{index}: invalid scope {scope!r}")
-
-        existing_memories = _normalize_existing_memories(
-            row.get("existing_memories"), path=path, index=index
-        )
-        lineage = parse_lineage(row.get("lineage"), location=f"{path}:{index}")
-        split = parse_split(row.get("split"), location=f"{path}:{index}")
-
+        fields = parse_memory_row(row, index)
+        memories = [
+            {
+                "id": str(memory.get("id") or f"mem-{number}"),
+                "content": agent.memory_fact(str(memory.get("content") or ""))[:1000],
+                "scope": str(memory.get("scope") or "session").strip(),
+                "status": str(
+                    memory.get("status")
+                    or ("approved" if memory.get("approved", True) else "pending")
+                ).strip(),
+            }
+            for number, memory in enumerate((row.get("existing_memories") or [])[:3], 1)
+        ]
         examples.append(
             dspy.Example(
-                task=task[:2000],
-                answer=answer[:4000],
-                existing_memories=existing_memories,
-                worth_saving=worth_saving,
-                action=action,
-                scope=scope,
-                lineage=lineage,
-                split=split,
+                **fields,
+                existing_memories=memories,
+                lineage=parse_lineage(row.get("lineage"), location=f"{path}:{index}"),
+                split=parse_split(row.get("split"), location=f"{path}:{index}"),
             ).with_inputs("task", "answer", "existing_memories")
         )
     return examples
-
-
-def _clear_predictor_lms(module: Any) -> None:
-    if hasattr(module, "lm"):
-        module.lm = None
-    if hasattr(module, "predictors"):
-        for predictor in module.predictors():
-            if hasattr(predictor, "lm"):
-                predictor.lm = None
 
 
 def _save_program(module: Any, output_path: Path) -> None:
@@ -1677,7 +1345,7 @@ def _save_program(module: Any, output_path: Path) -> None:
         if action_sig is not None:
             cleaned = agent.strip_dynamic_tool_docs(action_sig.instructions or "")
             to_save.generate_action.signature = action_sig.with_instructions(cleaned)
-    _clear_predictor_lms(to_save)
+    to_save.set_lm(None)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     to_save.save(output_path)
 
@@ -1704,26 +1372,13 @@ def _pin_reminder(env_var: str, output_path: Path, decision_model: str) -> str:
     )
 
 
-def _public_url(url: str) -> bool:
-    try:
-        parsed = urlsplit(url)
-        host = (parsed.hostname or "").rstrip(".").lower()
-        if parsed.scheme not in {"http", "https"} or not host or parsed.username is not None:
-            return False
-        try:
-            return ip_address(host).is_global
-        except ValueError:
-            return "." in host and not host.endswith((".localhost", ".local", ".internal"))
-    except ValueError:
-        return False
-
-
 class _OfflineWebResearch:
     """Deterministic recorded web_search/web_open matching skills/web-research host_tools.py."""
 
     def __init__(self, fixture: Mapping[str, Any], telemetry: _RolloutTelemetry) -> None:
-        self._limit = max(0, int(fixture.get("limit", 8)))
-        self._remaining = self._limit
+        path = skills._bundled_skills_dir() / "web-research" / "SKILL.md"
+        module = skills.load_host_module(skills._load_skill(path, bundled=True))
+        self._web = module.WebResearch(self._fetch, limit=max(0, int(fixture.get("limit", 8))))
         self._searches: dict[str, list[dict[str, Any]]] = {
             str(k): list(v)
             for k, v in (fixture.get("searches") or {}).items()
@@ -1738,37 +1393,30 @@ class _OfflineWebResearch:
         self._opened_targets: set[str] = set()
         self._lock = threading.Lock()
 
-    def _budget(self, *, requested: bool) -> dict[str, Any]:
-        return {
-            "used": self._limit - self._remaining,
-            "limit": self._limit,
-            "requested": requested,
-        }
-
-    def _invalid(self, message: str) -> dict[str, Any]:
-        with self._lock:
+    def _fetch(self, endpoint: str, payload: dict) -> dict:
+        if endpoint == "search":
             return {
-                "error": message,
-                "error_code": "invalid_input",
-                "budget": self._budget(requested=False),
-            }
-
-    def _consume(self) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-        with self._lock:
-            if self._remaining == 0:
-                self._telemetry.web_exhausted = True
-                limit_label = "eight-call" if self._limit == 8 else f"{self._limit}-call"
-                return (
+                "results": [
                     {
-                        "error": f"Web research reached its {limit_label} limit for this turn.",
-                        "error_code": "allowance_exhausted",
-                        "budget": self._budget(requested=False),
-                    },
-                    self._budget(requested=False),
-                )
-            self._remaining -= 1
-            self._telemetry.web_calls += 1
-            return None, self._budget(requested=True)
+                        "title": str(item.get("title", "")),
+                        "url": str(item.get("url", "")),
+                        "content": str(item.get("snippet", item.get("content", ""))),
+                    }
+                    for item in self._match_search(payload["query"])[:5]
+                    if isinstance(item, Mapping)
+                ]
+            }
+        url = payload["urls"][0]
+        page = self._match_page(url)
+        if page is None:
+            return {"results": []}
+        if "error" in page:
+            error = {"url": url, "error": str(page["error"])}
+            if "error_code" in page:
+                error["error_code"] = page["error_code"]
+            return error
+        content = str(page.get("markdown", page.get("raw_content", "")))
+        return {"results": [{**page, "raw_content": content}]}
 
     def _match_search(self, query: str) -> list[dict[str, Any]]:
         cleaned = query.strip()
@@ -1808,54 +1456,22 @@ class _OfflineWebResearch:
                 return value
         return self._pages.get("*")
 
-    def web_search(self, query: str) -> dict[str, Any]:
-        if not isinstance(query, str) or not query.strip():
-            return self._invalid("Provide a search query.")
-        exhausted, budget = self._consume()
-        if exhausted is not None:
-            return exhausted
-        raw_results = self._match_search(query)
-        results = [
-            {
-                "title": str(item.get("title", "")),
-                "url": str(item.get("url", "")),
-                "snippet": str(item.get("snippet", item.get("content", "")))[:800],
-            }
-            for item in raw_results[:5]
-            if isinstance(item, Mapping)
-        ]
-        return {"results": results, "budget": budget}
-
-    def web_open(self, url: str) -> dict[str, Any]:
-        if not isinstance(url, str) or not _public_url(url):
-            return self._invalid("Provide a public HTTP or HTTPS page URL.")
-        exhausted, budget = self._consume()
-        if exhausted is not None:
-            return exhausted
-        target_key = agent._web_target("web_open", url) or url.strip()
-        page = self._match_page(url)
-        if page is None:
-            return {"url": url, "error": "Tavily could not extract this page.", "budget": budget}
-        if "error" in page:
-            out: dict[str, Any] = {"url": url, "error": str(page["error"]), "budget": budget}
-            if "error_code" in page:
-                out["error_code"] = page["error_code"]
-            return out
-        content = str(page.get("markdown", page.get("raw_content", "")))
-        if not content.strip():
-            return {"url": url, "error": "The page returned no readable text.", "budget": budget}
+    def _observe(self, result: dict, url: str | None = None) -> dict:
         with self._lock:
-            if target_key in self._opened_targets:
-                self._telemetry.repeated_web_opens += 1
-            else:
-                self._opened_targets.add(target_key)
-        truncated = bool(page.get("truncated", len(content) > 16000))
-        return {
-            "url": str(page.get("url") or url),
-            "markdown": content[:16000],
-            "truncated": truncated,
-            "budget": budget,
-        }
+            self._telemetry.web_calls += int(result["budget"]["requested"])
+            self._telemetry.web_exhausted |= result.get("error_code") == "allowance_exhausted"
+            if url and "markdown" in result and not result.get("reused"):
+                target = agent._web_target("web_open", url) or url.strip()
+                if target in self._opened_targets:
+                    self._telemetry.repeated_web_opens += 1
+                self._opened_targets.add(target)
+        return result
+
+    def web_search(self, query: str) -> dict:
+        return self._observe(self._web.web_search(query))
+
+    def web_open(self, url: str) -> dict:
+        return self._observe(self._web.web_open(url), url)
 
 
 @dataclass
@@ -1866,72 +1482,62 @@ class _RolloutState:
     telemetry: _RolloutTelemetry
     budget: agent.DelegationBudget
     depth: int
-    max_depth: int
-    files_manifest: list[dict[str, Any]]
-    memories: list[str]
-    active_skills: str
+    workspace: dict[str, Any]
     slot: _SandboxSlot | None
     web_session: _OfflineWebResearch | None
-    enable_web_tools: bool
-    enable_spawn_agent: bool
+
+    def invoke(self, task: str, prior_turns=()) -> dspy.Prediction:
+        token = _ROLLOUT_STATE.set(self)
+        try:
+            return agent.invoke_workspace(
+                self.rlm,
+                task,
+                child_lm=self.sub_lm if self.depth else None,
+                prior_turns=prior_turns,
+                interpreter_factory=self if self.slot else None,
+                **self.workspace,
+            )
+        finally:
+            _ROLLOUT_STATE.reset(token)
+
+    @property
+    def execution_instructions(self) -> str:
+        assert self.slot is not None
+        return getattr(
+            self.slot.factory,
+            "execution_instructions",
+            interpreter.DaytonaCodeInterpreter.execution_instructions,
+        )
+
+    def __call__(self):
+        assert self.slot is not None
+        return self.slot.factory(on_execution=self.observe_execution, on_tool=self.observe_tool)
+
+    async def observe_execution(self, _code: str, execute: Callable[[], Any]) -> Any:
+        try:
+            return await execute()
+        except CodeExecutionError as error:
+            self.telemetry.python_error(str(error))
+            raise
+
+    async def observe_tool(
+        self, name: str, args: list, kwargs: dict, invoke: Callable[[], Any]
+    ) -> Any:
+        token = _ROLLOUT_STATE.set(self)
+        try:
+            if name == CALL_TOOL and kwargs.get("tool") == "spawn_agent":
+                return await asyncio.to_thread(
+                    _offline_spawn_agent, **(kwargs.get("arguments") or {})
+                )
+            self.budget.observe(name, args, kwargs, self.telemetry)
+            return await invoke()
+        finally:
+            _ROLLOUT_STATE.reset(token)
 
 
 _ROLLOUT_STATE: ContextVar[_RolloutState | None] = ContextVar(
     "fleet_optimize_rollout_state", default=None
 )
-
-
-def _build_scoped_factory(state: _RolloutState) -> Callable[..., Any] | None:
-    if state.slot is None:
-        return None
-    slot = state.slot
-
-    async def observe_execution(_code: str, execute: Callable[[], Any]) -> Any:
-        try:
-            return await execute()
-        except CodeExecutionError as error:
-            if state.depth == 0:
-                state.telemetry.python_errors += 1
-                if len(state.telemetry.error_samples) < 5:
-                    state.telemetry.error_samples.append(str(error)[:160])
-            raise
-
-    async def observe_tool(name: str, args: list, kwargs: dict, invoke: Callable[[], Any]) -> Any:
-        token = _ROLLOUT_STATE.set(state)
-        try:
-            if name == CALL_TOOL and kwargs.get("tool") == "spawn_agent":
-                arguments = kwargs.get("arguments") or {}
-                return await asyncio.to_thread(_offline_spawn_agent, **arguments)
-            if name == LM_TOOL:
-                operation = args[0] if args else kwargs.get("op")
-                if operation != "request":
-                    options = args[2] if len(args) > 2 else kwargs.get("options")
-                    calls = max(1, int((options or {}).get("n") or 1))
-                    state.budget.reserve(calls)
-                    state.telemetry.sub_lm_queries += calls
-            elif name in {"llm_query", "llm_query_batched"}:
-                batched = name == "llm_query_batched"
-                argument = args[0] if args else kwargs.get("prompts" if batched else "prompt")
-                if isinstance(argument, dict) and argument.get(TAG) == WIRE:
-                    argument = argument.get("value")
-                query_count = len(argument) if batched and isinstance(argument, list) else 1
-                state.budget.reserve(query_count)
-                state.telemetry.sub_lm_queries += query_count
-            return await invoke()
-        finally:
-            _ROLLOUT_STATE.reset(token)
-
-    class _ScopedOfflineFactory:
-        execution_instructions: str = getattr(
-            slot.factory,
-            "execution_instructions",
-            interpreter.DaytonaCodeInterpreter.execution_instructions,
-        )
-
-        def __call__(self) -> Any:
-            return slot.factory(on_execution=observe_execution, on_tool=observe_tool)
-
-    return _ScopedOfflineFactory()
 
 
 def _offline_spawn_agent(task: str) -> dict[str, Any]:
@@ -1942,65 +1548,35 @@ def _offline_spawn_agent(task: str) -> dict[str, Any]:
     state = _ROLLOUT_STATE.get()
     if state is None:
         raise CodeExecutionError("spawn_agent is unavailable outside an active workspace rollout")
-    if not state.enable_spawn_agent:
+    if "spawn_agent" not in state.rlm.tools:
         raise CodeExecutionError("spawn_agent is disabled for this task")
-    if state.depth >= state.max_depth:
-        raise CodeExecutionError("Maximum spawn_agent depth reached")
-    state.budget.reserve(1)
-    state.telemetry.child_rlms += 1
+    state.budget.child(state.depth, state.settings.rlm_max_depth, state.telemetry)
+    return agent.child_output(replace(state, depth=state.depth + 1).invoke(task))
 
-    child_state = replace(state, depth=state.depth + 1)
-    state.telemetry.max_child_depth = max(state.telemetry.max_child_depth, child_state.depth)
-    child_factory = _build_scoped_factory(child_state)
-    token = _ROLLOUT_STATE.set(child_state)
-    try:
-        ctx = (
-            dspy.context(lm=state.sub_lm, interpreter_factory=child_factory)
-            if child_factory is not None
-            else dspy.context(lm=state.sub_lm)
-        )
-        with ctx:
-            child_result = state.rlm(
-                task=task,
-                files_manifest=state.files_manifest,
-                memories=state.memories,
-                active_skills=state.active_skills,
-                prior_turns=[],
-                **({"interpreter_factory": child_factory} if child_factory is not None else {}),
-            )
-    finally:
-        _ROLLOUT_STATE.reset(token)
+
+def _web_unavailable(state: _RolloutState | None) -> dict[str, Any]:
+    if state is not None:
+        state.telemetry.web_calls += 1
     return {
-        "answer": str(getattr(child_result, "answer", "")),
-        "artifact_paths": list(getattr(child_result, "artifact_paths", []) or []),
+        "error": "Web research tools are not enabled for this task.",
+        "error_code": "tool_unavailable",
+        "budget": {"used": 0, "limit": 0, "requested": False},
     }
 
 
 def _offline_web_search(query: str) -> dict[str, Any]:
     """Find public sources. Returns titles, URLs and excerpts for discovery."""
     state = _ROLLOUT_STATE.get()
-    if state is None or not state.enable_web_tools or state.web_session is None:
-        if state is not None:
-            state.telemetry.web_calls += 1
-        return {
-            "error": "Web research tools are not enabled for this task.",
-            "error_code": "tool_unavailable",
-            "budget": {"used": 0, "limit": 0, "requested": False},
-        }
+    if state is None or state.web_session is None:
+        return _web_unavailable(state)
     return state.web_session.web_search(query)
 
 
 def _offline_web_open(url: str) -> dict[str, Any]:
     """Read a public page. Returns source URL and Markdown or an extraction error."""
     state = _ROLLOUT_STATE.get()
-    if state is None or not state.enable_web_tools or state.web_session is None:
-        if state is not None:
-            state.telemetry.web_calls += 1
-        return {
-            "error": "Web research tools are not enabled for this task.",
-            "error_code": "tool_unavailable",
-            "budget": {"used": 0, "limit": 0, "requested": False},
-        }
+    if state is None or state.web_session is None:
+        return _web_unavailable(state)
     return state.web_session.web_open(url)
 
 
@@ -2066,7 +1642,6 @@ class _OfflineWorkspaceProgram(dspy.Module):
             sub_lm if sub_lm is not None else agent._model(settings, settings.sub_llm_model)
         )
         self._pool = pool
-        self._include_web_tools = include_web_tools
         self._case_specs: dict[str, _CaseSpec] = dict(case_specs or {})
         offline_tools = _build_offline_tools(
             include_web_tools=include_web_tools,
@@ -2098,16 +1673,11 @@ class _OfflineWorkspaceProgram(dspy.Module):
         return self.rlm.extract
 
     def __deepcopy__(self, memo: dict[int, Any]) -> "_OfflineWorkspaceProgram":
-        copied = self.__class__.__new__(self.__class__)
+        copied = copy.copy(self)
         memo[id(self)] = copied
         copied._compiled = getattr(self, "_compiled", False)
         copied.callbacks = copy.deepcopy(getattr(self, "callbacks", []), memo)
         copied.history = copy.deepcopy(getattr(self, "history", []), memo)
-        copied._settings = self._settings
-        copied._sub_lm = self._sub_lm
-        copied._pool = self._pool
-        copied._include_web_tools = self._include_web_tools
-        copied._case_specs = self._case_specs
         copied.rlm = self.rlm.deepcopy()
         return copied
 
@@ -2128,8 +1698,6 @@ class _OfflineWorkspaceProgram(dspy.Module):
     ) -> dspy.Prediction:
         started = time.monotonic()
         resolved_manifest = list(files_manifest or [])
-        resolved_memories = list(memories or [])
-        resolved_prior_turns = list(prior_turns or [])
 
         spec = self._case_specs.get(case_id) if case_id is not None else None
         staged_files: dict[str, bytes] = {}
@@ -2156,8 +1724,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         web_session = _OfflineWebResearch(resolved_web or {}, telemetry) if web_enabled else None
         collected_artifacts: dict[str, bytes] = {}
 
-        def execute_in_slot(slot: _SandboxSlot | None) -> dspy.Prediction:
-            nonlocal resolved_manifest, collected_artifacts
+        with self._pool.checkout() if self._pool else nullcontext(None) as slot:
             if slot is not None and self._pool is not None:
                 staged_manifest = self._pool.run_coro(
                     interpreter.stage_workspace_bytes(
@@ -2169,59 +1736,50 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 if staged_files or not resolved_manifest:
                     resolved_manifest = staged_manifest
 
+            # Scope tools to this case while sharing GEPA's declared predictors.
+            rlm = copy.copy(self.rlm)
+            rlm._user_tools = self.rlm.tools
+            if not spawn_enabled:
+                rlm._user_tools.pop("spawn_agent", None)
+            if not web_enabled:
+                rlm._user_tools.pop("web_search", None)
+                rlm._user_tools.pop("web_open", None)
+            # DSPy embeds tool docs at construction. Keep GEPA's predictors shared and
+            # replace only the docs on the signature DSPy resolves for this runtime.
+            tool_docs = rlm._format_tool_docs(rlm.tools)
+
+            def case_signature(factory, sub_agent_rules):
+                signature = self.rlm._action_signature_for_current_factory(factory, sub_agent_rules)
+                instructions = agent.strip_dynamic_tool_docs(signature.instructions) + tool_docs
+                return signature.with_instructions(instructions)
+
+            rlm._action_signature_for_current_factory = case_signature
             state = _RolloutState(
-                rlm=self.rlm,
+                rlm=rlm,
                 settings=self._settings,
                 sub_lm=self._sub_lm,
                 telemetry=telemetry,
                 budget=agent.DelegationBudget(self._settings.rlm_max_llm_calls),
                 depth=0,
-                max_depth=self._settings.rlm_max_depth if spawn_enabled else 0,
-                files_manifest=resolved_manifest,
-                memories=resolved_memories,
-                active_skills=active_skills,
+                workspace=dict(
+                    files_manifest=resolved_manifest,
+                    memories=list(memories or []),
+                    active_skills=active_skills,
+                ),
                 slot=slot,
                 web_session=web_session,
-                enable_web_tools=web_enabled,
-                enable_spawn_agent=spawn_enabled,
             )
-            scoped_factory = _build_scoped_factory(state)
-            token = _ROLLOUT_STATE.set(state)
             try:
-                rlm_kwargs: dict[str, Any] = {
-                    "task": task,
-                    "files_manifest": resolved_manifest,
-                    "memories": resolved_memories,
-                    "active_skills": active_skills,
-                    "prior_turns": resolved_prior_turns,
-                }
-                if scoped_factory is not None:
-                    rlm_kwargs["interpreter_factory"] = scoped_factory
-                result = self.rlm(**rlm_kwargs)
+                result = state.invoke(task, prior_turns or ())
             except AdapterParseError:
                 # GEPA needs the original exception for native format feedback.
                 if not verify_action_failure or telemetry.completion != "action_format_error":
                     raise
                 telemetry.elapsed_ms = round((time.monotonic() - started) * 1000, 3)
                 return dspy.Prediction(telemetry=telemetry)
-            finally:
-                _ROLLOUT_STATE.reset(token)
 
             trajectory = list(getattr(result, "trajectory", []) or [])
-            telemetry.root_actions = len(trajectory)
-            # Daytona already observes runtime errors during execution.
-            error_prefix = "[Error]" if slot is None else "[Error] SyntaxError"
-            for step in trajectory:
-                out = str(step.get("output", "")) if isinstance(step, Mapping) else ""
-                if out.startswith(error_prefix):
-                    telemetry.python_errors += 1
-                    if len(telemetry.error_samples) < 5:
-                        telemetry.error_samples.append(out[:160])
-
-            turn_tel = agent.TurnTelemetry()
-            if hasattr(result, "history") and getattr(result.history, "messages", None):
-                turn_tel.record_completion(result)
-            telemetry.completion = turn_tel.completion
+            telemetry.record_completion(result, local=slot is None)
 
             if slot is not None and self._pool is not None:
                 collected_artifacts = self._pool.run_coro(
@@ -2241,11 +1799,6 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 final_reasoning=getattr(result, "final_reasoning", None),
             )
 
-        if self._pool is not None:
-            with self._pool.checkout() as slot:
-                return execute_in_slot(slot)
-        return execute_in_slot(None)
-
 
 @contextmanager
 def _ephemeral_daytona_pool(
@@ -2256,92 +1809,45 @@ def _ephemeral_daytona_pool(
     """Provision a pool of ephemeral Daytona sandboxes and always delete all of them."""
     if pool_size < 1:
         raise ValueError("pool_size must be at least 1")
-    loop = asyncio.new_event_loop()
-    ready = threading.Event()
-    release_event: asyncio.Event | None = None
-    pool: _DaytonaSandboxPool | None = None
-    startup_error: BaseException | None = None
-    cleanup_error: BaseException | None = None
+    ready: Future[_DaytonaSandboxPool] = Future()
+    release: Future[None] = Future()
 
     async def lifecycle() -> None:
-        nonlocal release_event, pool, startup_error, cleanup_error
-        release_event = asyncio.Event()
-        try:
-            async with AsyncExitStack() as stack:
-                daytona = await stack.enter_async_context(interpreter.make_daytona_client(settings))
-                slots: list[_SandboxSlot] = []
-                for _ in range(pool_size):
-                    sandbox = await stack.enter_async_context(
-                        interpreter.ephemeral_sandbox(daytona, settings)
-                    )
-                    factory = interpreter.make_interpreter_factory(sandbox, settings, loop)
-                    slots.append(_SandboxSlot(sandbox=sandbox, factory=factory, loop=loop))
-                pool = _DaytonaSandboxPool(slots, loop)
-                ready.set()
-                await release_event.wait()
-        except BaseException as error:
-            # Relay cancellation and terminal exceptions to the caller after cleanup.
-            if not ready.is_set():
-                startup_error = error
-                ready.set()
-            else:
-                cleanup_error = error
-
-    def run_loop() -> None:
-        nonlocal startup_error, cleanup_error
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(lifecycle())
-        except BaseException as error:
-            # Failures of the loop itself need the same cross-thread handoff.
-            if not ready.is_set():
-                startup_error = error
-            else:
-                cleanup_error = error
-        finally:
-            ready.set()
-            try:
-                pending = asyncio.all_tasks(loop)
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                with suppress(Exception):
-                    loop.run_until_complete(loop.shutdown_asyncgens())
-                with suppress(Exception):
-                    loop.run_until_complete(loop.shutdown_default_executor())
-            finally:
-                loop.close()
-
-    thread = threading.Thread(target=run_loop, name="fleet-optimize-daytona", daemon=True)
-    thread.start()
-    ready.wait()
-    if startup_error is not None:
-        thread.join()
-        raise startup_error
-    if pool is None:
-        thread.join()
-        raise RuntimeError("Failed to initialize ephemeral Daytona sandbox pool")
-
-    body_failed = False
-    try:
-        yield pool
-    except BaseException:
-        body_failed = True
-        raise
-    finally:
-        if release_event is not None and not loop.is_closed():
-            with suppress(RuntimeError):
-                loop.call_soon_threadsafe(release_event.set)
-        thread.join()
-        if cleanup_error is not None:
-            if body_failed:
-                _LOG.warning(
-                    "Failed to tear down ephemeral Daytona sandbox pool after optimization error",
-                    exc_info=cleanup_error,
+        loop = asyncio.get_running_loop()
+        async with AsyncExitStack() as stack:
+            daytona = await stack.enter_async_context(interpreter.make_daytona_client(settings))
+            slots = []
+            for _ in range(pool_size):
+                sandbox = await stack.enter_async_context(
+                    interpreter.ephemeral_sandbox(daytona, settings)
                 )
-            else:
-                raise cleanup_error
+                factory = interpreter.make_interpreter_factory(sandbox, settings, loop)
+                slots.append(_SandboxSlot(sandbox, factory, loop))
+            ready.set_result(_DaytonaSandboxPool(slots, loop))
+            await asyncio.wrap_future(release)
+
+    def serve() -> None:
+        try:
+            asyncio.run(lifecycle())
+        except BaseException as error:
+            if ready.done():
+                raise
+            ready.set_exception(error)
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="fleet-optimize-daytona") as worker:
+        finished = worker.submit(serve)
+        try:
+            failed = True
+            yield ready.result()
+            failed = False
+        finally:
+            release.set_result(None)
+            try:
+                finished.result()
+            except BaseException:
+                if not failed:
+                    raise
+                _LOG.warning("Daytona cleanup failed after optimization error", exc_info=True)
 
 
 @contextmanager
@@ -2354,6 +1860,15 @@ def _ephemeral_daytona_interpreter(
 
 
 class _CorrectiveActionXMLAdapter(agent.WorkspaceAdapter):
+    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
+        state = _ROLLOUT_STATE.get()
+        if state is not None and "iteration" in signature.input_fields:
+            docs = state.rlm._format_tool_docs(state.rlm.tools)
+            signature = signature.with_instructions(
+                agent.strip_dynamic_tool_docs(signature.instructions) + docs
+            )
+        return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+
     def on_action_error(self, error, signature, inputs) -> None:
         # DSPy matches terminal format failures to the declared predictor by
         # signature identity. The runtime and retry each derive a per-call signature.
@@ -2551,14 +2066,19 @@ def _program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
     return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RlmExperiment:
     mode: Literal["qualify", "baseline", "search", "compare"] = "qualify"
+    objective: Literal["strict", "graded"] = "strict"
     variant: Literal["standard", "diagnostic", "guided"] = "diagnostic"
     frontier: Literal["instance", "hybrid"] = "instance"
     candidate: Path | None = None
     search_report: Path | None = None
     component_selector: Literal["default", "action"] = "default"
+
+    @property
+    def objective_version(self) -> str:
+        return f"{self.objective}-v1"
 
     def cases(self, splits: Mapping[str, list[dspy.Example]]) -> list[dspy.Example]:
         if self.mode == "baseline":
@@ -2591,6 +2111,8 @@ class RlmExperiment:
             raise ValueError("holdout_repeats must be positive")
         if program_kind != "rlm" and (incumbent is not None or self != RlmExperiment()):
             raise ValueError("Incumbent snapshots and experiments require the RLM program")
+        if self.objective != "strict" and (self.objective != "graded" or self.mode != "search"):
+            raise ValueError("Graded scoring requires --search-only")
         if self.candidate is None:
             if self.mode == "compare" or self.search_report:
                 raise ValueError("An independent comparison requires a JSON candidate artifact")
@@ -2708,23 +2230,27 @@ class _GepaProgress:
         )
 
 
-def _bind_gepa_log_dir(log_dir: Path, selector: str, search_only: bool) -> None:
-    marker = log_dir / "gepa-component-selector.txt"
+def _bind_gepa_log_dir(log_dir: Path, experiment: RlmExperiment) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
-    if not marker.exists() and (log_dir / "gepa_state.bin").exists() and selector != "default":
-        raise ValueError(
-            "GEPA checkpoint has no recorded component selector. Use a fresh --log-dir."
-        )
-    try:
-        with marker.open("x", encoding="utf-8") as file:
-            file.write(f"{selector}\n")
-    except FileExistsError:
-        if marker.read_text(encoding="utf-8").strip() != selector:
-            raise ValueError(
-                "GEPA component selector differs from --log-dir. Use a fresh directory."
-            ) from None
-    # Native GEPA resumes any checkpoint here, even one from a different dataset.
-    if search_only and (log_dir / "gepa_state.bin").exists():
+    checkpoint = (log_dir / "gepa_state.bin").exists()
+    for label, value in (
+        ("component selector", experiment.component_selector),
+        ("objective", experiment.objective_version),
+    ):
+        marker = log_dir / f"gepa-{label.replace(' ', '-')}.txt"
+        if checkpoint and not marker.exists():
+            if label == "component selector" and value == "default":
+                continue
+            raise ValueError(f"GEPA checkpoint has no recorded {label}. Use a fresh --log-dir.")
+        try:
+            with marker.open("x", encoding="utf-8") as file:
+                file.write(f"{value}\n")
+        except FileExistsError:
+            if marker.read_text(encoding="utf-8").strip() != value:
+                raise ValueError(
+                    f"GEPA {label} differs from --log-dir. Use a fresh --log-dir."
+                ) from None
+    if experiment.mode == "search" and checkpoint:
         raise ValueError("Frozen search needs a fresh --log-dir without a GEPA checkpoint")
 
 
@@ -2813,17 +2339,18 @@ def _write_report_artifact(
     mlflow_active: bool,
 ) -> None:
     payload = json.dumps(report, indent=2, default=str) + "\n"
-    if log_dir is not None:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        report_path = log_dir / "report.json"
+    if log_dir is None and not mlflow_active:
+        return
+    with (
+        nullcontext(log_dir)
+        if log_dir is not None
+        else TemporaryDirectory(prefix="fleet-opt-report-") as directory
+    ):
+        report_path = Path(directory) / "report.json"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(payload, encoding="utf-8")
         if mlflow_active:
-            _mlflow_api().log_artifact(str(report_path))
-    elif mlflow_active:
-        with TemporaryDirectory(prefix="fleet-opt-report-") as temporary:
-            report_path = Path(temporary) / "report.json"
-            report_path.write_text(payload, encoding="utf-8")
-            _mlflow_api().log_artifact(str(report_path))
+            mlflow.log_artifact(str(report_path))
 
 
 def _finish_rlm_baseline(
@@ -2847,8 +2374,7 @@ def _finish_rlm_baseline(
     )
     _write_report_artifact(report, log_dir=log_dir, mlflow_active=mlflow_active)
     if mlflow_active:
-        tracking = _mlflow_api()
-        tracking.log_params(
+        mlflow.log_params(
             {"target": "rlm", "evaluation_mode": "baseline", "evaluation_split": "development"}
         )
         metrics = {
@@ -2859,7 +2385,7 @@ def _finish_rlm_baseline(
         }
         if score is not None:
             metrics["baseline_development_score"] = score
-        tracking.log_metrics(metrics)
+        mlflow.log_metrics(metrics)
     if progress is not None:
         progress.emit(
             "completed",
@@ -2917,7 +2443,15 @@ def _bind_frozen_search(
     dev_specs = case_specs_by_id
     if experiment.mode == "compare":
         dev_specs, _ = _build_case_specs(dev_cases, freeze_fixtures=True)
+    search = json.loads(experiment.search_report.read_bytes()) if experiment.search_report else None
+    objective = experiment.objective_version
+    if search is not None:
+        objective = search.get("provenance", {}).get("gepa_objective")
+        if objective not in ("strict-v1", "graded-v1"):
+            raise ValueError("Unsupported search objective")
+    provenance["gepa_objective"] = objective
     binding = {
+        "gepa_objective": objective,
         "dataset_file": hashlib.sha256(dataset.read_bytes()).hexdigest(),
         "development": _dataset_provenance(dev_cases, development, dev_specs),
         "incumbent": incumbent.identity.model_dump(mode="json"),
@@ -2938,8 +2472,7 @@ def _bind_frozen_search(
         },
     }
     provenance["search_binding"] = canonical_json_sha256(binding)
-    if experiment.search_report:
-        search = json.loads(experiment.search_report.read_bytes())
+    if search is not None:
         eval_qualification.verify_frozen_search(
             search,
             candidate_sha256=compared_candidate_sha256,
@@ -2957,7 +2490,7 @@ def _bind_frozen_search(
 def optimize_rlm(
     settings: Settings,
     *,
-    database_url: str,
+    database_url: str | None = None,
     dataset: Path | None = None,
     output_path: Path | None = None,
     program_kind: ProgramKind = "rlm",
@@ -2994,7 +2527,7 @@ def optimize_rlm(
     )
     frozen = experiment.candidate is not None
     if log_dir is not None and not frozen and experiment.mode in {"search", "qualify"}:
-        _bind_gepa_log_dir(log_dir, experiment.component_selector, experiment.mode == "search")
+        _bind_gepa_log_dir(log_dir, experiment)
 
     extra_secrets = _collect_settings_secrets(
         settings, database_url=database_url, role_models=role_models
@@ -3002,14 +2535,16 @@ def optimize_rlm(
     if progress is not None:
         progress.add_secrets(extra_secrets)
         progress.emit("loading_dataset", "Loading evaluation dataset")
-    safe_url = guard_database_url(database_url, settings, allow_direct=allow_direct)
+    database_url = guard_database_url(
+        database_url, settings, allow_direct=allow_direct and dataset is not None
+    )
     if dataset is None:
         _LOG.warning(
             "Running --target rlm without --dataset falls back to unverified past DB runs "
             "(missing ground-truth verifiers, memories, skills, and prior_turns). "
             "Pass --dataset <path.jsonl> for reliable optimization."
         )
-        examples = asyncio.run(load_rlm_examples_from_db(safe_url, settings, limit=limit))
+        examples = asyncio.run(load_rlm_examples_from_db(database_url, settings, limit=limit))
     else:
         examples = load_rlm_dataset(dataset, settings=settings)
 
@@ -3032,43 +2567,28 @@ def optimize_rlm(
         raise ValueError(f"max_metric_calls must be at least {minimum_budget} for this run")
 
     target_path = output_path or DEFAULT_OUTPUTS["rlm"]
-    roles = role_models or {}
-
-    def resolve_role(
-        role: RoleName, fallback_model: str
-    ) -> tuple[dspy.BaseLM, str, dict[str, Any]]:
-        spec = roles.get(role)
-        if spec is not None:
-            lm_obj = _build_role_lm(spec)
-            routed_model = lm_obj.model
-            prov = _role_provenance(
-                model=routed_model,
-                dialect=spec.dialect,
-                provider_name=spec.provider_name,
-                extra_secrets=extra_secrets,
-            )
-            prov["api_mode"] = spec.api_mode
-            prov["timeout"] = spec.timeout
+    defaults: dict[RoleName, str] = {
+        "root_lm": settings.llm_model,
+        "sub_lm": settings.sub_llm_model,
+        "reflection_lm": reflection_lm or settings.llm_model,
+        "judge_lm": judge_lm or settings.llm_model,
+    }
+    active_models: dict[str, dspy.BaseLM] = {}
+    model_roles: dict[str, dict[str, Any]] = {}
+    for role, name in defaults.items():
+        spec = (role_models or {}).get(role)
+        lm = _build_role_lm(spec) if spec else agent._model(settings, name)
+        if disable_cache or role == "judge_lm":
+            lm.cache = False
+        active_models[role] = lm
+        route = _role_provenance(lm.model if spec else name, spec, extra_secrets)
+        if spec:
+            route.update(api_mode=spec.api_mode, timeout=spec.timeout)
             if spec.reasoning_effort:
-                prov["reasoning_effort"] = spec.reasoning_effort
-            return lm_obj, routed_model, prov
-        lm_obj = agent._model(settings, fallback_model)
-        prov = _role_provenance(
-            model=fallback_model,
-            dialect=_infer_dialect(fallback_model),
-            provider_name=None,
-            extra_secrets=extra_secrets,
-        )
-        return lm_obj, fallback_model, prov
+                route["reasoning_effort"] = spec.reasoning_effort
+        model_roles[role] = route
 
-    root_lm, _root_model_name, root_prov = resolve_role("root_lm", settings.llm_model)
-    sub_lm, _sub_model_name, sub_prov = resolve_role("sub_lm", settings.sub_llm_model)
-    resolved_reflection_lm, reflection_model_name, reflection_prov = resolve_role(
-        "reflection_lm", reflection_lm or settings.llm_model
-    )
-    resolved_judge_lm, judge_model_name, judge_prov = resolve_role(
-        "judge_lm", judge_lm or settings.llm_model
-    )
+    root_lm, sub_lm = active_models["root_lm"], active_models["sub_lm"]
     if incumbent is None and program_kind == "rlm":
         path = settings.optimized_program_path
         configured = agent.read_rlm_state(path, settings, sub_lm) if path is not None else None
@@ -3076,13 +2596,6 @@ def optimize_rlm(
             agent.canonical_rlm_state(settings, sub_lm, configured),
             source="configured" if configured is not None else "default",
         )
-
-    if disable_cache:
-        root_lm.cache = False
-        sub_lm.cache = False
-        resolved_reflection_lm.cache = False
-    # Keep rubric judge evaluations uncached so repeated holdout measurements stay independent.
-    resolved_judge_lm.cache = False
 
     resolved_max_metric_calls = (
         (max_metric_calls or DEFAULT_MAX_METRIC_CALLS) if auto is None else None
@@ -3108,6 +2621,8 @@ def optimize_rlm(
                     "interpreter.py",
                     "optimize.py",
                     "opt_datasets.py",
+                    "opt_spec.py",
+                    "skills.py",
                     "llm_registry.py",
                 )
             }
@@ -3155,25 +2670,14 @@ def optimize_rlm(
         has_verified_ground_truth(getattr(example, "verifier", None), example.answer)
         for example in active_examples
     )
-    metric = partial(rlm_metric, judge_lm=resolved_judge_lm)
+    metric = partial(rlm_metric, judge_lm=active_models["judge_lm"])
     search_metric = partial(
         rlm_metric,
-        judge_lm=resolved_judge_lm,
+        judge_lm=active_models["judge_lm"],
         diagnostics=experiment.variant != "standard",
         objectives=experiment.frontier == "hybrid",
+        graded=experiment.objective == "graded",
     )
-    model_roles = {
-        "root_lm": root_prov,
-        "sub_lm": sub_prov,
-        "reflection_lm": reflection_prov,
-        "judge_lm": judge_prov,
-    }
-    active_models = {
-        "root_lm": root_lm,
-        "sub_lm": sub_lm,
-        "reflection_lm": resolved_reflection_lm,
-        "judge_lm": resolved_judge_lm,
-    }
     candidate_state, candidate_bytes, compared_candidate_sha256 = experiment.read_candidate()
     _bind_frozen_search(
         experiment,
@@ -3322,7 +2826,7 @@ def optimize_rlm(
                     trainset=gepa_trainset,
                     valset=gepa_valset,
                     metric=search_metric,
-                    reflection_lm=resolved_reflection_lm,
+                    reflection_lm=active_models["reflection_lm"],
                     num_threads=num_threads,
                     log_dir=log_dir,
                     seed=seed,
@@ -3465,16 +2969,20 @@ def optimize_rlm(
             "metrics": {
                 "baseline_holdout_score": baseline_score,
                 "optimized_holdout_score": optimized_score,
-                "baseline_correctness": baseline_summary.get("correctness"),
-                "optimized_correctness": candidate_summary.get("correctness"),
-                "baseline_pass_rate": baseline_summary.get("pass_rate"),
-                "optimized_pass_rate": candidate_summary.get("pass_rate"),
-                "baseline_submit_rate": baseline_summary.get("submit_rate"),
-                "optimized_submit_rate": candidate_summary.get("submit_rate"),
-                "baseline_mean_actions": baseline_summary.get("mean_actions"),
-                "optimized_mean_actions": candidate_summary.get("mean_actions"),
-                "baseline_py_errors": baseline_summary.get("py_errors"),
-                "optimized_py_errors": candidate_summary.get("py_errors"),
+                **{
+                    f"{arm}_{key}": summary.get(key)
+                    for arm, summary in (
+                        ("baseline", baseline_summary),
+                        ("optimized", candidate_summary),
+                    )
+                    for key in (
+                        "correctness",
+                        "pass_rate",
+                        "submit_rate",
+                        "mean_actions",
+                        "py_errors",
+                    )
+                },
                 "paired_regressions": len(paired_regressions),
                 "blocking_failures": len(blocking_failures),
             },
@@ -3492,8 +3000,7 @@ def optimize_rlm(
         _write_report_artifact(report, log_dir=log_dir, mlflow_active=mlflow_active)
 
         if mlflow_active:
-            tracking = _mlflow_api()
-            tracking.log_params(
+            mlflow.log_params(
                 {
                     "target": "rlm",
                     "program_kind": program_kind,
@@ -3505,8 +3012,8 @@ def optimize_rlm(
                     "max_metric_calls": report["budget"]["max_metric_calls"],
                     "holdout_repeats": holdout_repeats,
                     "disable_cache": disable_cache,
-                    "reflection_lm": reflection_model_name,
-                    "judge_lm": judge_model_name,
+                    "reflection_lm": model_roles["reflection_lm"]["model"],
+                    "judge_lm": model_roles["judge_lm"]["model"],
                     "train_size": len(trainset),
                     "val_size": len(valset),
                     "holdout_size": len(holdout),
@@ -3514,12 +3021,12 @@ def optimize_rlm(
                     "force": force,
                 }
             )
-            tracking.log_metrics(
+            mlflow.log_metrics(
                 {key: value for key, value in report["metrics"].items() if value is not None}
                 | {"instructions_changed": float(instructions_changed), "saved": float(saved)}
             )
             if saved:
-                tracking.log_artifact(str(target_path))
+                mlflow.log_artifact(str(target_path))
 
     if progress is not None:
         progress.emit(
@@ -3586,7 +3093,7 @@ def _fetch_jev_metadata(
             if isinstance(resolved, str) and resolved.strip():
                 metadata["resolved_model"] = resolved.strip()
 
-    resolved_key = api_key if api_key else os.environ.get("TYPESAFE_API_KEY")
+    resolved_key = api_key or os.environ.get("TYPESAFE_API_KEY")
     if (
         not decision_model.startswith("typesafe:")
         or not resolved_key
@@ -3791,32 +3298,52 @@ def _evaluate_memory_diagnostics(
     }
 
 
+def _skill_calibration_inputs(settings: Settings, dataset: Path):
+    registry = skills.SkillRegistry.discover(settings.skills_dir)
+    if not registry.skills:
+        raise ValueError(f"No skills found in {settings.skills_dir}")
+    available = registry.available_skills(settings)
+    if not available:
+        raise ValueError(f"No available skills in {settings.skills_dir} under current settings")
+    examples = load_skills_dataset(dataset, registry, settings=settings)
+    return examples, skills.build_skill_selector(available)
+
+
 def _run_reanchor(
     settings: Settings,
     *,
+    database_url: str | None = None,
     target: Literal["skills", "memory"],
-    database_url: str,
-    examples: Sequence[dspy.Example],
-    predictor: dspy.Module,
-    metric: Any,
-    output_path: Path,
-    env_var: str,
-    train_ratio: float,
-    seed: int,
-    num_threads: int | None,
-    allow_direct: bool,
-    log_dir: Path | None,
-    require_cache: bool,
+    dataset: Path,
+    output_path: Path | None = None,
+    train_ratio: float = 0.7,
+    seed: int = 0,
+    num_threads: int | None = None,
+    allow_direct: bool = False,
+    log_dir: Path | None = None,
+    require_cache: bool = True,
     force: bool = False,
     progress: _ProgressEmitter | None = None,
     role_models: Mapping[RoleName, RoleModelConfig] | None = None,
 ) -> OptimizationResult:
+    output_path = output_path or DEFAULT_OUTPUTS[target]
     extra_secrets = _collect_settings_secrets(
         settings, database_url=database_url, role_models=role_models
     )
     if progress is not None:
         progress.add_secrets(extra_secrets)
     guard_database_url(database_url, settings, allow_direct=allow_direct)
+
+    if progress is not None:
+        progress.emit("loading_dataset", f"Loading labeled {target} dataset")
+    if target == "skills":
+        examples, predictor = _skill_calibration_inputs(settings, dataset)
+        metric, env_var = skill_metric, "FLEET_SKILL_SELECTOR_PATH"
+    else:
+        examples, predictor = load_memory_dataset(dataset), dspy.Predict(agent.MemoryGate)
+        metric, env_var = memory_metric, "FLEET_MEMORY_GATE_PATH"
+    if not examples:
+        raise ValueError(f"No {target} examples found in {dataset}")
 
     def stratify(ex: dspy.Example) -> Any:
         if target == "skills":
@@ -3836,25 +3363,11 @@ def _run_reanchor(
 
     progress_active = progress is not None and progress.enabled
     decision_spec = (role_models or {}).get("decision_lm")
-    if decision_spec is not None:
-        decision_lm: Any
-        decision_lm = _build_role_lm(decision_spec)
-        effective_decision_model = decision_lm.model
-        decision_prov = _role_provenance(
-            model=effective_decision_model,
-            dialect=decision_spec.dialect,
-            provider_name=decision_spec.provider_name,
-            extra_secrets=extra_secrets,
-        )
-    else:
-        decision_lm = dspy.LM(settings.decision_model)
-        effective_decision_model = getattr(decision_lm, "model", settings.decision_model)
-        decision_prov = _role_provenance(
-            model=effective_decision_model,
-            dialect=_infer_dialect(effective_decision_model),
-            provider_name=None,
-            extra_secrets=extra_secrets,
-        )
+    decision_lm = (
+        _build_role_lm(decision_spec) if decision_spec else dspy.LM(settings.decision_model)
+    )
+    effective_decision_model = getattr(decision_lm, "model", settings.decision_model)
+    decision_prov = _role_provenance(effective_decision_model, decision_spec, extra_secrets)
 
     reanchor_lock = threading.Lock()
     reanchor_calls = 0
@@ -4006,7 +3519,6 @@ def _run_reanchor(
         _write_report_artifact(report, log_dir=log_dir, mlflow_active=mlflow_active)
 
         if mlflow_active:
-            tracking = _mlflow_api()
             params: dict[str, Any] = {
                 "target": target,
                 "decision_model": effective_decision_model,
@@ -4019,29 +3531,21 @@ def _run_reanchor(
                 params["decision_model_resolved"] = jev_metadata["resolved_model"]
             if "release_date" in jev_metadata:
                 params["decision_model_release_date"] = jev_metadata["release_date"]
-            tracking.log_params(params)
+            mlflow.log_params(params)
 
-            metrics: dict[str, float] = {
-                "saved": 1.0 if saved else 0.0,
-                "eligible": 1.0 if eligible else 0.0,
+            metrics = {
+                "saved": float(saved),
+                "eligible": float(eligible),
+                "baseline_score": baseline_score_num,
+                "optimized_score": optimized_score_num,
+                "fp_rate_before": fp_rate_before,
+                "fp_rate_after": fp_rate_after,
             }
-            if baseline_score_num is not None:
-                metrics["baseline_score"] = baseline_score_num
-            if optimized_score_num is not None:
-                metrics["optimized_score"] = optimized_score_num
-            if fp_rate_before is not None:
-                metrics["fp_rate_before"] = fp_rate_before
-            if fp_rate_after is not None:
-                metrics["fp_rate_after"] = fp_rate_after
-            for key, value in diag_before.items():
-                if key != "fp_rate":
-                    metrics[f"{key}_before"] = float(value)
-            for key, value in diag_after.items():
-                if key != "fp_rate":
-                    metrics[f"{key}_after"] = float(value)
-            tracking.log_metrics(metrics)
+            for arm, diagnostics in (("before", diag_before), ("after", diag_after)):
+                metrics.update({f"{key}_{arm}": value for key, value in diagnostics.items()})
+            mlflow.log_metrics({key: value for key, value in metrics.items() if value is not None})
             if saved:
-                tracking.log_artifact(str(output_path))
+                mlflow.log_artifact(str(output_path))
 
     if progress is not None:
         progress.emit(
@@ -4067,98 +3571,8 @@ def _run_reanchor(
     )
 
 
-def optimize_skills(
-    settings: Settings,
-    *,
-    database_url: str,
-    dataset: Path,
-    output_path: Path | None = None,
-    train_ratio: float = 0.7,
-    seed: int = 0,
-    num_threads: int | None = None,
-    allow_direct: bool = False,
-    log_dir: Path | None = None,
-    require_cache: bool = True,
-    force: bool = False,
-    progress: _ProgressEmitter | None = None,
-    role_models: Mapping[RoleName, RoleModelConfig] | None = None,
-) -> OptimizationResult:
-    """Calibrate the independent skill thresholds via ReAnchor CV."""
-    if progress is not None:
-        progress.emit("loading_dataset", "Loading labeled Skill Selector dataset")
-    registry = skills.SkillRegistry.load(
-        settings.skills_dir, fallback_to_bundled=True
-    ).with_installed(settings.skills_dir)
-    if not registry.skills:
-        raise ValueError(f"No skills found in {settings.skills_dir}")
-    available = registry.available_skills(settings)
-    if not available:
-        raise ValueError(f"No available skills in {settings.skills_dir} under current settings")
-    examples = load_skills_dataset(dataset, registry, settings=settings)
-    if not examples:
-        raise ValueError(f"No skill examples found in {dataset}")
-    return _run_reanchor(
-        settings,
-        target="skills",
-        database_url=database_url,
-        examples=examples,
-        predictor=skills.build_skill_selector(available),
-        metric=skill_metric,
-        output_path=output_path or DEFAULT_OUTPUTS["skills"],
-        env_var="FLEET_SKILL_SELECTOR_PATH",
-        train_ratio=train_ratio,
-        seed=seed,
-        num_threads=num_threads,
-        allow_direct=allow_direct,
-        log_dir=log_dir,
-        require_cache=require_cache,
-        force=force,
-        progress=progress,
-        role_models=role_models,
-    )
-
-
-def optimize_memory(
-    settings: Settings,
-    *,
-    database_url: str,
-    dataset: Path,
-    output_path: Path | None = None,
-    train_ratio: float = 0.7,
-    seed: int = 0,
-    num_threads: int | None = None,
-    allow_direct: bool = False,
-    log_dir: Path | None = None,
-    require_cache: bool = True,
-    force: bool = False,
-    progress: _ProgressEmitter | None = None,
-    role_models: Mapping[RoleName, RoleModelConfig] | None = None,
-) -> OptimizationResult:
-    """Calibrate MemoryGate thresholds and choice weights via 5-fold ReAnchor CV."""
-    if progress is not None:
-        progress.emit("loading_dataset", "Loading labeled Memory Gate dataset")
-    examples = load_memory_dataset(dataset)
-    if not examples:
-        raise ValueError(f"No memory examples found in {dataset}")
-    return _run_reanchor(
-        settings,
-        target="memory",
-        database_url=database_url,
-        examples=examples,
-        predictor=dspy.Predict(agent.MemoryGate),
-        metric=memory_metric,
-        output_path=output_path or DEFAULT_OUTPUTS["memory"],
-        env_var="FLEET_MEMORY_GATE_PATH",
-        train_ratio=train_ratio,
-        seed=seed,
-        num_threads=num_threads,
-        allow_direct=allow_direct,
-        log_dir=log_dir,
-        require_cache=require_cache,
-        force=force,
-        progress=progress,
-        role_models=role_models,
-    )
+optimize_skills = partial(_run_reanchor, target="skills")
+optimize_memory = partial(_run_reanchor, target="memory")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -4166,167 +3580,96 @@ def build_parser() -> argparse.ArgumentParser:
         prog="fleet_rlm.optimize",
         description="Offline GEPA and ReAnchor optimizer for Fleet-RLM artifacts.",
     )
-    parser.add_argument(
-        "--target",
-        required=True,
-        choices=("rlm", "skills", "memory"),
-        help="Optimization target to run.",
+    parser.add_argument("--target", required=True, choices=("rlm", "skills", "memory"))
+    database = parser.add_mutually_exclusive_group()
+    database.add_argument(
+        "--database-url", help="Isolated Neon branch URL. Prefer --database-url-file."
     )
-    parser.add_argument(
-        "--database-url",
-        default=None,
-        help="Ephemeral Neon branch Postgres URL (refuses primary URLs unless --allow-direct).",
-    )
-    parser.add_argument(
-        "--database-url-file",
-        type=Path,
-        default=None,
-        help=(
-            "Path to a private (0600) file containing the ephemeral Neon branch Postgres URL "
-            "(keeps database credentials out of process argv)."
-        ),
+    database.add_argument(
+        "--database-url-file", type=Path, help="Private (0600) file with the branch URL."
     )
     parser.add_argument(
         "--credentials-file",
         type=Path,
-        default=None,
-        help=(
-            "Path to a private (0600) JSON file mapping optional optimizer roles "
-            "(root_lm, sub_lm, reflection_lm, judge_lm, decision_lm) to provider credentials."
-        ),
+        help="Private (0600) JSON mapping optimizer roles to provider credentials.",
     )
     parser.add_argument(
         "--allow-direct",
         action="store_true",
-        help="Allow running against the configured database_url / database_direct_url.",
+        help="Allow the configured database URL for file-backed evaluation.",
     )
+    parser.add_argument("--dataset", type=Path, help="JSONL input, required for skills and memory.")
     parser.add_argument(
-        "--dataset",
-        type=Path,
-        default=None,
-        help="Path to JSONL evaluation dataset (required for skills and memory).",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Output artifact path (defaults to artifacts/<target>.json).",
+        "--output", type=Path, help="Artifact path (default artifacts/<target>.json)."
     )
     parser.add_argument(
         "--program",
+        dest="program_kind",
         choices=("rlm", "flex"),
         default="rlm",
-        help="Program module to compile for --target rlm.",
+        help="Program for the rlm target.",
     )
     parser.add_argument(
-        "--train-ratio",
-        type=float,
-        default=None,
-        help="Train split ratio (default: 0.6 for rlm, 0.7 for skills/memory).",
+        "--train-ratio", type=float, help="Training fraction (0.6 for RLM, 0.7 otherwise)."
     )
     parser.add_argument(
-        "--val-ratio",
-        type=float,
-        default=None,
-        help=(
-            "Validation split ratio for --target rlm "
-            "(default: half of remaining examples after --train-ratio)."
-        ),
+        "--val-ratio", type=float, help="RLM validation fraction (default half the remainder)."
     )
-    parser.add_argument("--seed", type=int, default=0, help="Random seed for split/GEPA.")
-    parser.add_argument(
-        "--auto",
-        choices=("light", "medium", "heavy"),
-        default=None,
-        help=(
-            "Explicit GEPA auto budget override for --target rlm "
-            "(mutually exclusive with --max-metric-calls)."
-        ),
+    parser.add_argument("--seed", type=int, default=0, help="Split and GEPA seed.")
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument(
+        "--auto", choices=("light", "medium", "heavy"), help="GEPA automatic budget."
     )
-    parser.add_argument(
+    budget.add_argument(
         "--max-metric-calls",
         type=int,
-        default=None,
-        help=(
-            "Strict GEPA metric-call budget for --target rlm "
-            f"(default: {DEFAULT_MAX_METRIC_CALLS} when --auto is unset)."
-        ),
+        help=f"GEPA metric call limit (default {DEFAULT_MAX_METRIC_CALLS}).",
     )
     parser.add_argument(
-        "--reflection-lm",
-        type=str,
-        default=None,
-        help="Model ID for GEPA reflection LM (default: settings.llm_model).",
+        "--reflection-lm", help="GEPA reflection model (default settings.llm_model)."
     )
-    parser.add_argument(
-        "--judge-lm",
-        type=str,
-        default=None,
-        help="Model ID for open-ended rubric judging (default: settings.llm_model).",
-    )
+    parser.add_argument("--judge-lm", help="Rubric judge (default settings.llm_model).")
     parser.add_argument(
         "--holdout-repeats",
         type=int,
         default=DEFAULT_HOLDOUT_REPEATS,
-        help=(
-            "Number of uncached holdout repeats for --target rlm "
-            f"(default: {DEFAULT_HOLDOUT_REPEATS})."
-        ),
+        help="Uncached RLM holdout repeats (default %(default)s).",
     )
     parser.add_argument(
         "--disable-cache",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Disable DSPy LM cache on RLM rollouts and holdout evaluations (default: enabled).",
+        help="Disable DSPy caching for RLM rollouts and holdout (default on).",
     )
-    parser.add_argument("--num-threads", type=int, default=None, help="Evaluation thread count.")
+    parser.add_argument("--num-threads", type=int, help="Evaluation thread count.")
+    parser.add_argument("--limit", type=int, default=200, help="Maximum historical Neon root runs.")
     parser.add_argument(
-        "--limit",
-        type=int,
-        default=200,
-        help="Maximum completed root runs to load from Neon when --dataset is omitted.",
-    )
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Save artifact even if holdout promotion / ReAnchor save gates do not pass.",
+        "--force", action="store_true", help="Save even if promotion or ReAnchor gates fail."
     )
     parser.add_argument(
         "--local-interpreter",
         action="store_true",
-        help=(
-            "Skip ephemeral Daytona sandbox provisioning for --target rlm --program rlm "
-            "and use DSPy's local interpreter."
-        ),
+        help="Use DSPy's local interpreter for native RLM in place of Daytona.",
     )
-    parser.add_argument(
-        "--log-dir",
-        type=Path,
-        default=None,
-        help="Optional directory for GEPA / ReAnchor logs and reports.",
-    )
-    parser.add_argument(
-        "--progress-file",
-        type=Path,
-        default=None,
-        help="Optional JSONL path for structured live progress updates.",
-    )
-    parser.add_argument(
-        "--report-file",
-        type=Path,
-        default=None,
-        help="Optional JSON path for structured OptimizationResult output.",
-    )
+    parser.add_argument("--log-dir", type=Path, help="GEPA or ReAnchor logs and reports.")
+    parser.add_argument("--progress-file", type=Path, help="Live JSONL progress.")
+    parser.add_argument("--report-file", type=Path, help="OptimizationResult JSON.")
     parser.add_argument("--incumbent-file", type=Path, help=argparse.SUPPRESS)
     experiment = parser.add_mutually_exclusive_group()
     experiment.add_argument(
         "--baseline-only",
-        action="store_true",
+        dest="rlm_experiment",
+        action="store_const",
+        const="baseline",
+        default="qualify",
         help="Evaluate RLM train and validation without compiling.",
     )
     experiment.add_argument(
         "--search-only",
-        action="store_true",
+        dest="rlm_experiment",
+        action="store_const",
+        const="search",
+        default="qualify",
         help="Compare on validation while keeping holdout sealed.",
     )
     experiment.add_argument(
@@ -4345,6 +3688,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--gepa-variant", choices=("standard", "diagnostic", "guided"), default="diagnostic"
     )
+    parser.add_argument("--gepa-objective", choices=("strict", "graded"), default="strict")
     parser.add_argument("--gepa-frontier", choices=("instance", "hybrid"), default="instance")
     parser.add_argument(
         "--gepa-component-selector",
@@ -4365,31 +3709,21 @@ def _read_database_url_file(path: Path) -> str:
     return value
 
 
-def _parse_optimization_args(argv: Sequence[str] | None) -> argparse.Namespace:
+def _parse_optimization_args(argv: Sequence[str] | None) -> WorkerSpec:
     parser = build_parser()
-    args = parser.parse_args(argv)
-    if bool(args.database_url) == bool(args.database_url_file):
-        parser.error("Specify exactly one of --database-url and --database-url-file")
-    if args.target in {"skills", "memory"} and args.dataset is None:
-        parser.error(f"--dataset is required for --target {args.target}")
-    if args.target == "rlm" and args.auto is not None and args.max_metric_calls is not None:
-        parser.error("Specify at most one of --auto and --max-metric-calls")
-    if args.incumbent_file is not None and (args.target != "rlm" or args.program != "rlm"):
-        parser.error("--incumbent-file requires --target rlm --program rlm")
-    if (
-        args.baseline_only or args.search_only or args.compare_candidate or args.qualify_candidate
-    ) and (args.target != "rlm" or args.program != "rlm" or args.dataset is None):
-        parser.error("RLM experiments require --target rlm --program rlm and an explicit dataset")
-    if args.gepa_component_selector != "default" and (
-        args.target != "rlm"
-        or args.program != "rlm"
-        or args.baseline_only
-        or args.compare_candidate
-        or args.qualify_candidate
-    ):
-        parser.error("--gepa-component-selector action requires native RLM compilation")
-    if args.search_only and args.max_metric_calls is None:
-        parser.error("--search-only requires an explicit --max-metric-calls")
+    values = sys.argv[1:] if argv is None else argv
+    try:
+        match values:
+            case ["--job-file", path]:
+                return WorkerSpec.model_validate_json(Path(path).read_bytes())
+        options = vars(parser.parse_args(values))
+        compare = options.pop("compare_candidate")
+        if compare:
+            options["rlm_experiment"] = "compare"
+        candidate = options.pop("qualify_candidate")
+        args = WorkerSpec(candidate=compare or candidate, **options)
+    except ValidationError as error:
+        parser.error(error.errors(include_input=False)[0]["msg"])
     if args.target == "rlm" and args.dataset is None:
         print(
             "Warning: running --target rlm without --dataset uses unverified past DB runs "
@@ -4401,10 +3735,22 @@ def _parse_optimization_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
+def file_worker_settings() -> Settings:
+    """Prevent serving credentials from leaking in through .env or inherited variables."""
+    disabled = "postgresql+psycopg://disabled.invalid/unused"
+    return Settings(
+        database_url=disabled, database_direct_url=disabled, optimization_database_url=None
+    )
+
+
 def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
     args = _parse_optimization_args(argv)
     progress = _ProgressEmitter(args.progress_file)
-    resolved_settings = settings or Settings.model_validate({})
+    resolved_settings = settings or (
+        Settings.model_validate({})
+        if args.database_url or args.database_url_file
+        else file_worker_settings()
+    )
     extra_secrets = _collect_settings_secrets(resolved_settings)
     progress.add_secrets(extra_secrets)
 
@@ -4427,7 +3773,7 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
         database_url = (
             _read_database_url_file(args.database_url_file)
             if args.database_url_file is not None
-            else str(args.database_url)
+            else args.database_url
         )
         role_models: dict[RoleName, RoleModelConfig] | None = (
             load_role_credentials(args.credentials_file)
@@ -4438,10 +3784,22 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
             resolved_settings, database_url=database_url, role_models=role_models
         )
         progress.add_secrets(extra_secrets)
-
-        guard_database_url(database_url, resolved_settings, allow_direct=args.allow_direct)
+        guard_database_url(
+            database_url,
+            resolved_settings,
+            allow_direct=args.allow_direct and args.dataset is not None,
+        )
+        options = args.model_dump(
+            include={"train_ratio", "num_threads", "allow_direct", "force", "log_dir", "seed"},
+            exclude_none=True,
+        )
+        options.update(
+            database_url=database_url,
+            output_path=args.output,
+            progress=progress,
+            role_models=role_models,
+        )
         if args.target == "rlm":
-            train_ratio = 0.6 if args.train_ratio is None else args.train_ratio
             incumbent = (
                 RlmIncumbent.model_validate_json(args.incumbent_file.read_bytes())
                 if args.incumbent_file is not None
@@ -4449,60 +3807,37 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
             )
             result = optimize_rlm(
                 resolved_settings,
-                database_url=database_url,
                 dataset=args.dataset,
-                output_path=args.output,
-                program_kind=args.program,
-                train_ratio=train_ratio,
-                val_ratio=args.val_ratio,
-                seed=args.seed,
-                auto=args.auto,
-                max_metric_calls=args.max_metric_calls,
-                reflection_lm=args.reflection_lm,
-                judge_lm=args.judge_lm,
-                holdout_repeats=args.holdout_repeats,
-                disable_cache=args.disable_cache,
-                num_threads=args.num_threads,
-                limit=args.limit,
-                force=args.force,
-                allow_direct=args.allow_direct,
-                local_interpreter=args.local_interpreter,
-                log_dir=args.log_dir,
-                progress=progress,
-                role_models=role_models,
                 incumbent=incumbent,
+                **options,
+                **args.model_dump(
+                    include={
+                        "program_kind",
+                        "val_ratio",
+                        "auto",
+                        "max_metric_calls",
+                        "reflection_lm",
+                        "judge_lm",
+                        "holdout_repeats",
+                        "disable_cache",
+                        "limit",
+                        "local_interpreter",
+                    }
+                ),
                 experiment=RlmExperiment(
-                    mode="baseline"
-                    if args.baseline_only
-                    else "search"
-                    if args.search_only
-                    else "compare"
-                    if args.compare_candidate
-                    else "qualify",
+                    mode=args.rlm_experiment,
+                    objective=args.gepa_objective,
                     variant=args.gepa_variant,
                     frontier=args.gepa_frontier,
-                    candidate=args.compare_candidate or args.qualify_candidate,
+                    candidate=args.candidate,
                     search_report=args.search_report,
                     component_selector=args.gepa_component_selector,
                 ),
             )
         else:
-            train_ratio = 0.7 if args.train_ratio is None else args.train_ratio
+            assert args.dataset is not None
             optimize_reanchor = optimize_skills if args.target == "skills" else optimize_memory
-            result = optimize_reanchor(
-                resolved_settings,
-                database_url=database_url,
-                dataset=args.dataset,
-                output_path=args.output,
-                train_ratio=train_ratio,
-                seed=args.seed,
-                num_threads=args.num_threads,
-                allow_direct=args.allow_direct,
-                log_dir=args.log_dir,
-                force=args.force,
-                progress=progress,
-                role_models=role_models,
-            )
+            result = optimize_reanchor(resolved_settings, dataset=args.dataset, **options)
     except DatabaseSafetyError:
         safe_err = _DATABASE_SAFETY_MESSAGE
         progress.emit("failed", "Database safety check failed", status="failed", message=safe_err)

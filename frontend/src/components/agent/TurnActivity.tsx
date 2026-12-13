@@ -33,6 +33,12 @@ const completionLabels: Record<TurnDetails['completion'], string> = {
   cancelled: 'Cancelled',
 }
 
+function turnTitle(completion?: TurnDetails['completion']) {
+  return completion === 'failed' || completion === 'timeout' || completion === 'cancelled'
+    ? `Turn details · ${completionLabels[completion]}`
+    : 'Turn details'
+}
+
 function elapsed(ms: number) {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`
 }
@@ -185,7 +191,7 @@ export function TurnDetailsActivity({ details, submissions = [], refine, resolve
       <TraceCollapsibleTrigger>
         <TraceLine>
           <TraceIcon><SquareTerminal /></TraceIcon>
-          <TraceTitle>Turn details</TraceTitle>
+          <TraceTitle>{turnTitle(details?.completion)}</TraceTitle>
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>

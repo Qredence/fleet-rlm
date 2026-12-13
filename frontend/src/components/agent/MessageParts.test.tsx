@@ -68,6 +68,17 @@ it('summarizes a recovered Python error while showing the submitted answer once'
   expect(html.match(/The digit is 5\./g)).toHaveLength(1)
 })
 
+it.each([
+  ['failed', 'Failed'],
+  ['timeout', 'Timed out'],
+  ['cancelled', 'Cancelled'],
+] as const)('shows a %s turn after reload without expanding the trace', (completion, label) => {
+  expect(render([{ type: 'data-turn-details', data: {
+    runtime: null, root_actions: 0, child_rlms: 0, sub_lm_queries: 0,
+    elapsed_ms: null, completion, trace_url: null,
+  } }])).toContain(`Turn details · ${label}`)
+})
+
 it('preserves unmarked Python results as actions and distinguishes a running call', () => {
   expect(render(parts.filter((part) => part.type !== 'data-python-submission')))
     .toContain('Activity · 3 Python actions · 1 recovered error')
@@ -169,6 +180,8 @@ it('counts nested model calls once and retains a recovered XML error in the turn
   const parse: RunActivity = { id: '3', parent_id: '1', kind: 'output_parse', status: 'recovered', elapsed_ms: 2, error: 'xml_output' }
   const timeline: FleetPart[] = [prediction, model, parse].map(data => ({ type: 'data-run-activity', id: `run:activity:${data.id}`, data }))
   expect(render(timeline)).toContain('Activity · 1 model call · 1 recovered error')
+  expect(render([...timeline, { type: 'data-run-activity', data: { ...model, id: '4', status: 'failed' } }]))
+    .toContain('Activity · 1 model call · 1 failed model call · 1 recovered error')
   expect(render(timeline, true)).toContain('DSPy Predict')
   expect(runActivityTitle(parse)).toBe('Recovered from XML parse error')
 })

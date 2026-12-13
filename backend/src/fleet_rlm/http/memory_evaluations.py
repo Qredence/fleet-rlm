@@ -14,7 +14,7 @@ from .. import agent, opt_runner
 from .. import db as store
 from ..skills import _host_tools_path
 from .dependencies import Runtime
-from .settings import _chat_model, _effective_settings, _workspace_sub_lm
+from .models import _chat_model, _effective_settings, _workspace_sub_lm
 
 BENCHMARK = "web-truncation-v1"
 

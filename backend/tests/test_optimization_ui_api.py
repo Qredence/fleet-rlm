@@ -18,15 +18,14 @@ import dspy
 import httpx
 import mlflow
 import pytest
-import pytest_asyncio
 import uvicorn
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
-from fleet_rlm import agent, api, db, interpreter, llm_registry, opt_datasets, opt_runner
+from fleet_rlm import agent, api, db, interpreter, llm_registry, opt_datasets, opt_runner, optimize
 from fleet_rlm.config import Settings
+from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
-from fleet_rlm.http import settings as settings_routes
 from fleet_rlm.http.dependencies import Runtime
 from fleet_rlm.optimize import load_rlm_dataset, load_skills_dataset
 from fleet_rlm.skills import SkillRegistry, build_skill_selector
@@ -67,7 +66,6 @@ class MemoryOptStore:
         self.promotions: list[db.OptimizationPromotion] = []
         self.providers: dict[UUID, db.LLMProvider] = {}
         self.overrides: dict[str, object] = {}
-        self.heartbeat_touches: list[UUID] = []
         self._promo_seq = 0
 
     async def get_overrides(self, _sessionmaker) -> dict[str, object]:
@@ -239,17 +237,7 @@ class MemoryOptStore:
         self.jobs[job.id] = job
         return job
 
-    async def touch_heartbeat(self, _sessionmaker, job_id: UUID) -> bool:
-        job = self.jobs.get(job_id)
-        if job is None or job.status not in {"queued", "running"}:
-            return False
-        job.heartbeat_at = datetime.now(UTC)
-        self.heartbeat_touches.append(job_id)
-        return True
-
-    async def update_progress(
-        self, _sessionmaker, job_id: UUID, **kwargs
-    ) -> db.OptimizationJob | None:
+    async def update_progress(self, _sessionmaker, job_id: UUID, **kwargs) -> bool | None:
         job = self.jobs.get(job_id)
         if job is None or job.status not in {"queued", "running"}:
             return None
@@ -257,7 +245,7 @@ class MemoryOptStore:
             if v is not None:
                 setattr(job, k, v)
         job.heartbeat_at = datetime.now(UTC)
-        return job
+        return job.cancel_requested
 
     async def finish_job(self, _sessionmaker, job_id: UUID, **kwargs) -> db.OptimizationJob | None:
         job = self.jobs.get(job_id)
@@ -280,10 +268,6 @@ class MemoryOptStore:
             if job.status == "queued":
                 job.stage = "cancelling"
         return job
-
-    async def is_cancel_requested(self, _sessionmaker, job_id: UUID) -> bool:
-        job = self.jobs.get(job_id)
-        return bool(job and job.cancel_requested)
 
     async def reap_stale(self, _sessionmaker, timeout_seconds: int) -> int:
         cutoff = datetime.now(UTC) - timedelta(seconds=timeout_seconds)
@@ -481,7 +465,7 @@ def _fake_dns_public(host: str, port: int, **_kwargs):
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def opt_app(monkeypatch, tmp_path):
     eval_dir = tmp_path / "eval_datasets"
     eval_dir.mkdir()
@@ -606,11 +590,9 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "finish_optimization_dataset_deletion", mem_store.finish_delete_dataset)
     monkeypatch.setattr(db, "begin_optimization_dataset_deletion", mem_store.delete_dataset)
     monkeypatch.setattr(db, "create_optimization_job", mem_store.create_job)
-    monkeypatch.setattr(db, "touch_optimization_job_heartbeat", mem_store.touch_heartbeat)
     monkeypatch.setattr(db, "update_optimization_job_progress", mem_store.update_progress)
     monkeypatch.setattr(db, "finish_optimization_job", mem_store.finish_job)
     monkeypatch.setattr(db, "request_optimization_job_cancel", mem_store.request_cancel)
-    monkeypatch.setattr(db, "is_optimization_job_cancel_requested", mem_store.is_cancel_requested)
     monkeypatch.setattr(db, "reap_stale_optimization_jobs", mem_store.reap_stale)
     monkeypatch.setattr(db, "list_optimization_jobs", mem_store.list_jobs)
     monkeypatch.setattr(db, "get_optimization_job", mem_store.get_job)
@@ -618,7 +600,7 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "rollback_optimization_target", mem_store.rollback)
     monkeypatch.setattr(db, "list_active_optimization_promotions", mem_store.list_active_promotions)
     monkeypatch.setattr(mlflow, "set_tracking_uri", lambda _u: None)
-    monkeypatch.setattr("fleet_rlm.telemetry._experiment_id", lambda *_: "7")
+    monkeypatch.setattr("fleet_rlm.tracing._experiment_id", lambda *_: "7")
     monkeypatch.setattr(mlflow.tracing, "set_destination", lambda *_: None)
     monkeypatch.setattr(mlflow.dspy, "autolog", lambda *_a, **_k: None)
 
@@ -627,7 +609,9 @@ async def opt_app(monkeypatch, tmp_path):
             while api.app.state.runtime.mlflow_optimization_experiment_id is None:
                 await asyncio.sleep(0.001)
         transport = httpx.ASGITransport(app=api.app)
-        async with httpx.AsyncClient(transport=transport, base_url="https://test") as client:
+        async with httpx.AsyncClient(
+            transport=transport, base_url="https://test", headers=_AUTH
+        ) as client:
             yield SimpleNamespace(
                 client=client,
                 store=mem_store,
@@ -637,28 +621,9 @@ async def opt_app(monkeypatch, tmp_path):
             )
 
 
-def _swap_runtime_settings(new_settings: Settings, **extra: object) -> Runtime:
+def _swap_runtime_settings(new_settings: Settings, **extra: str | None) -> Runtime:
     current: Runtime = api.app.state.runtime
-    replacement = Runtime(
-        settings=new_settings,
-        sessionmaker=current.sessionmaker,
-        daytona=current.daytona,
-        volume_daytona=current.volume_daytona,
-        storage=current.storage,
-        skills=current.skills,
-        lm=current.lm,
-        sub_lm=current.sub_lm,
-        decision_lm=current.decision_lm,
-        turn_semaphore=current.turn_semaphore,
-        optimized_program_state=current.optimized_program_state,
-        mlflow_experiment_id=extra.get("mlflow_experiment_id", current.mlflow_experiment_id),  # type: ignore[arg-type]
-        artifact_cache_dir=current.artifact_cache_dir,
-        rlm_state_cache=current.rlm_state_cache,
-        optimization_tasks=current.optimization_tasks,
-        optimization_procs=current.optimization_procs,
-        optimization_cancel_events=current.optimization_cancel_events,
-        shutdown_event=current.shutdown_event,
-    )
+    replacement = replace(current, settings=new_settings, **extra)
     api.app.state.runtime = replacement
     return replacement
 
@@ -679,7 +644,6 @@ def test_alembic_0008_migration_structure() -> None:
     assert m.down_revision == "0007_turn_lessons"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("override", "message"),
     [
@@ -707,7 +671,6 @@ async def test_rlm_dataset_upload_and_cli_reject_the_same_row(
 
     result = await opt_app.client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "rlm"},
         files={"file": (path.name, payload, "application/x-ndjson")},
     )
@@ -721,7 +684,6 @@ async def test_rlm_dataset_upload_and_cli_reject_the_same_row(
         load_rlm_dataset(path)
 
 
-@pytest.mark.asyncio
 async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
     opt_app, tmp_path: Path
 ) -> None:
@@ -747,7 +709,6 @@ async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
     path.write_bytes(payload)
     result = await opt_app.client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "rlm"},
         files={"file": (path.name, payload, "application/x-ndjson")},
     )
@@ -775,7 +736,6 @@ def test_skill_dataset_primary_type_and_unavailable_exclusions():
         opt_datasets.parse_skill_labels(row, task="Read", location="Line 1", skill_names=catalog)
 
 
-@pytest.mark.asyncio
 async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_path: Path):
     runtime = api.app.state.runtime
     bundled = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
@@ -790,7 +750,6 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
         path.write_bytes(payload)
         return await opt_app.client.post(
             "/api/optimizations/datasets",
-            headers=_AUTH,
             data={"target": "skills"},
             files={"file": (path.name, payload, "application/x-ndjson")},
         )
@@ -807,9 +766,7 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
     metadata = accepted.json()
     assert metadata["summary_json"]["positive_count"] == 1
     assert metadata["summary_json"]["negative_count"] == 1
-    preview = await opt_app.client.get(
-        f"/api/optimizations/datasets/{metadata['id']}/preview", headers=_AUTH
-    )
+    preview = await opt_app.client.get(f"/api/optimizations/datasets/{metadata['id']}/preview")
     assert preview.status_code == 200 and preview.json()["rows"] == [row, unpinned]
     examples = load_skills_dataset(path, registry, settings=opt_app.settings)
     assert [example.expected_skills for example in examples] == [["xlsx"], []]
@@ -823,7 +780,6 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
         assert summary is not None and summary.summary_json["positive_count"] == count
 
 
-@pytest.mark.asyncio
 async def test_verifier_only_rlm_answers_match_upload_and_cli(opt_app, tmp_path: Path) -> None:
     common = {"task": " Return OK ", "verifier": {"type": "exact", "expected": "OK"}}
     rows = [
@@ -836,7 +792,6 @@ async def test_verifier_only_rlm_answers_match_upload_and_cli(opt_app, tmp_path:
     path.write_bytes(payload)
     result = await opt_app.client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "rlm"},
         files={"file": (path.name, payload, "application/x-ndjson")},
     )
@@ -847,7 +802,6 @@ async def test_verifier_only_rlm_answers_match_upload_and_cli(opt_app, tmp_path:
     assert examples[-1].prior_turns == rows[-1]["prior_turns"]
 
 
-@pytest.mark.asyncio
 async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     opt_app, monkeypatch
 ) -> None:
@@ -856,10 +810,22 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     volume = opt_app.volume
 
     # Built-in discovery includes storage_backend='builtin' and caches by mtime+size
-    listed = (await client.get("/api/optimizations/datasets", headers=_AUTH)).json()
+    listed = (await client.get("/api/optimizations/datasets")).json()
     assert [item["id"] for item in listed] == ["builtin:skills", "builtin:memory", "builtin:rlm"]
     assert all(item["storage_backend"] == "builtin" for item in listed)
     assert all(item["storage_volume"] is None for item in listed)
+
+    with monkeypatch.context() as unavailable:
+        summarize = opt_runner.summarize_builtin_dataset
+
+        def without_web(target, *args):
+            if target == "skills":
+                raise opt_datasets.DatasetValidationError("Web skill is unavailable")
+            return summarize(target, *args)
+
+        unavailable.setattr(opt_runner, "summarize_builtin_dataset", without_web)
+        remaining = await client.get("/api/optimizations/datasets")
+        assert [item["target"] for item in remaining.json()] == ["memory", "rlm"]
 
     with monkeypatch.context() as cache_patch:
         cache_patch.setattr(
@@ -867,16 +833,14 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
             "validate_and_summarize_jsonl",
             lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should hit mtime+size cache")),
         )
-        cached_list = (await client.get("/api/optimizations/datasets", headers=_AUTH)).json()
+        cached_list = (await client.get("/api/optimizations/datasets")).json()
         assert [item["id"] for item in cached_list] == [
             "builtin:skills",
             "builtin:memory",
             "builtin:rlm",
         ]
 
-    preview = await client.get(
-        "/api/optimizations/datasets/builtin:skills/preview?limit=1", headers=_AUTH
-    )
+    preview = await client.get("/api/optimizations/datasets/builtin:skills/preview?limit=1")
     assert preview.status_code == 200
     assert preview.json()["dataset"]["storage_backend"] == "builtin"
     assert len(preview.json()["rows"]) == 1
@@ -884,7 +848,6 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     # Secret pattern rejection
     bad_secret = await client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "skills"},
         files={
             "file": (
@@ -899,7 +862,6 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
 
     conflicting_labels = await client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "skills"},
         files={
             "file": (
@@ -916,7 +878,6 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     # Control characters in name rejected
     bad_name = await client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "memory", "name": "bad\x00name"},
         files={"file": ("mem.jsonl", _valid_memory_jsonl(), "application/x-ndjson")},
     )
@@ -925,7 +886,6 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     # Unknown skill rejection
     bad_skill = await client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "skills"},
         files={
             "file": (
@@ -941,7 +901,6 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     # Valid Neon S3 upload + duplicate-before-write check + SHA cache hit + delete
     neon_resp = await client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "memory", "name": "custom-mem.jsonl", "storage_backend": "neon"},
         files={"file": ("custom-mem.jsonl", _valid_memory_jsonl(), "application/x-ndjson")},
     )
@@ -955,7 +914,6 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     # Duplicate name fails with 409 BEFORE touching S3 or Daytona Volume!
     dup_resp = await client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={"target": "memory", "name": "custom-mem.jsonl", "storage_backend": "neon"},
         files={"file": ("custom-mem.jsonl", _valid_memory_jsonl(), "application/x-ndjson")},
     )
@@ -963,22 +921,19 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     assert storage.put_calls == 1
 
     # Preview hits host SHA-256 cache warmed on upload (0 S3 downloads)
-    ds_preview = await client.get(
-        f"/api/optimizations/datasets/{neon_body['id']}/preview", headers=_AUTH
-    )
+    ds_preview = await client.get(f"/api/optimizations/datasets/{neon_body['id']}/preview")
     assert ds_preview.status_code == 200
     assert ds_preview.json()["rows"][0]["task"] == "Remember timezone UTC"
     assert storage.download_calls == 0
 
     # Delete custom Neon dataset cleans S3
-    deleted = await client.delete(f"/api/optimizations/datasets/{neon_body['id']}", headers=_AUTH)
+    deleted = await client.delete(f"/api/optimizations/datasets/{neon_body['id']}")
     assert deleted.status_code == 204
     assert len(storage.objects) == 0
 
     # Daytona Volume upload + cache-miss read + cache-hit read + volume delete
     vol_resp = await client.post(
         "/api/optimizations/datasets",
-        headers=_AUTH,
         data={
             "target": "memory",
             "name": "vol-mem.jsonl",
@@ -986,20 +941,27 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
         },
         files={"file": ("vol-mem.jsonl", _valid_memory_jsonl(), "application/x-ndjson")},
     )
-    assert vol_resp.status_code == 201, vol_resp.text
-    vol_body = vol_resp.json()
-    assert vol_body["storage_backend"] == "daytona_volume"
-    assert vol_body["storage_volume"] == "fleet-eval-datasets"
-    assert volume.write_calls == 1
-    assert len(volume.files) == 1
-    assert len(storage.objects) == 0
-
-    # Clear host SHA cache to force a Daytona Volume read on preview
-    cached_file = opt_app.settings.artifact_cache_dir / f"{vol_body['sha256']}.jsonl"
-    cached_file.unlink()
-    vol_preview1 = await client.get(
-        f"/api/optimizations/datasets/{vol_body['id']}/preview", headers=_AUTH
+    assert vol_resp.status_code == 422
+    assert volume.write_calls == 0
+    # A legacy record must remain readable and deletable after uploads switch to Neon.
+    raw = _valid_memory_jsonl()
+    volume.files["legacy.jsonl"] = raw
+    legacy = await opt_app.store.create_dataset(
+        None,
+        name="legacy",
+        target="memory",
+        storage_backend="daytona_volume",
+        storage_volume="fleet-eval-datasets",
+        object_key="legacy.jsonl",
+        sha256=hashlib.sha256(raw).hexdigest(),
+        size_bytes=len(raw),
+        row_count=1,
+        summary_json={},
     )
+    vol_body = {"id": str(legacy.id)}
+    cached_file = opt_app.settings.artifact_cache_dir / f"{legacy.sha256}.jsonl"
+    cached_file.unlink(missing_ok=True)
+    vol_preview1 = await client.get(f"/api/optimizations/datasets/{vol_body['id']}/preview")
     assert vol_preview1.status_code == 200
     assert vol_preview1.json()["dataset"]["storage_backend"] == "daytona_volume"
     assert volume.read_calls == 1
@@ -1007,9 +969,7 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     assert (opt_app.settings.artifact_cache_dir.stat().st_mode & 0o777) == 0o700
 
     # Second preview hits host SHA cache (still 1 volume read)
-    vol_preview2 = await client.get(
-        f"/api/optimizations/datasets/{vol_body['id']}/preview", headers=_AUTH
-    )
+    vol_preview2 = await client.get(f"/api/optimizations/datasets/{vol_body['id']}/preview")
     assert vol_preview2.status_code == 200
     assert volume.read_calls == 1
 
@@ -1018,34 +978,30 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
 
     with monkeypatch.context() as offline:
         offline.setattr(interpreter, "delete_volume_dataset", unavailable_delete)
-        failed = await client.delete(f"/api/optimizations/datasets/{vol_body['id']}", headers=_AUTH)
+        failed = await client.delete(f"/api/optimizations/datasets/{vol_body['id']}")
         assert failed.status_code == 503
         assert opt_app.store.datasets[UUID(vol_body["id"])].summary_json["deletion_pending"]
-        preview = await client.get(
-            f"/api/optimizations/datasets/{vol_body['id']}/preview", headers=_AUTH
-        )
+        preview = await client.get(f"/api/optimizations/datasets/{vol_body['id']}/preview")
         assert preview.status_code == 409
 
     # Retrying the same delete cleans the remote object and its index.
 
-    vol_del = await client.delete(f"/api/optimizations/datasets/{vol_body['id']}", headers=_AUTH)
+    vol_del = await client.delete(f"/api/optimizations/datasets/{vol_body['id']}")
     assert vol_del.status_code == 204
     assert not cached_file.exists()
     assert volume.delete_calls == 1
     assert len(volume.files) == 0
 
     # Cannot delete builtin
-    del_builtin = await client.delete("/api/optimizations/datasets/builtin:skills", headers=_AUTH)
+    del_builtin = await client.delete("/api/optimizations/datasets/builtin:skills")
     assert del_builtin.status_code == 400
 
 
-@pytest.mark.asyncio
 async def test_registered_typesafe_workspace_decision_model(opt_app):
     client = opt_app.client
     model = "jev-preview"
     created = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={
             "name": "Registered TypeSafe",
             "dialect": "typesafe",
@@ -1057,17 +1013,17 @@ async def test_registered_typesafe_workspace_decision_model(opt_app):
     provider_id = created.json()["id"]
     qualified = f"provider/{provider_id}/{model}"
     invalid = await client.patch(
-        "/api/settings", headers=_AUTH, json={"decision_model": f"provider/{provider_id}/other"}
+        "/api/settings", json={"decision_model": f"provider/{provider_id}/other"}
     )
     assert invalid.status_code == 422
-    saved = await client.patch("/api/settings", headers=_AUTH, json={"decision_model": qualified})
+    saved = await client.patch("/api/settings", json={"decision_model": qualified})
     assert saved.status_code == 200
-    loaded = await client.get("/api/settings", headers=_AUTH)
+    loaded = await client.get("/api/settings")
     assert loaded.json()["effective"]["decision_model"] == qualified
 
     runtime = api.app.state.runtime
-    effective = await settings_routes._effective_settings(runtime)
-    lm = await settings_routes._request_decision_lm(runtime, effective)
+    effective = await http_models._effective_settings(runtime)
+    lm = await http_models._request_decision_lm(runtime, effective)
     assert lm.model == "typesafe:jev-preview"
     assert lm.kwargs["api_key"] == "test-typesafe-key"
     roles, decision_provider_id = await optimization_routes._resolve_role_credentials(
@@ -1078,20 +1034,17 @@ async def test_registered_typesafe_workspace_decision_model(opt_app):
     assert roles["decision_lm"].api_key == "test-typesafe-key"
 
     route = f"/api/optimizations/providers/{provider_id}"
-    blocked = await client.delete(route, headers=_AUTH)
+    blocked = await client.delete(route)
     assert blocked.status_code == 409
     assert "Decision Model" in blocked.json()["detail"]
-    reassigned = await client.patch("/api/settings", headers=_AUTH, json={"decision_model": None})
+    reassigned = await client.patch("/api/settings", json={"decision_model": None})
     assert reassigned.status_code == 200
-    deleted = await client.delete(route, headers=_AUTH)
+    deleted = await client.delete(route)
     assert deleted.status_code == 204
-    deleted_assignment = await client.patch(
-        "/api/settings", headers=_AUTH, json={"llm_model": qualified}
-    )
+    deleted_assignment = await client.patch("/api/settings", json={"llm_model": qualified})
     assert deleted_assignment.status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("path", "body", "secret"),
     [
@@ -1100,14 +1053,13 @@ async def test_registered_typesafe_workspace_decision_model(opt_app):
     ],
 )
 async def test_invalid_requests_exclude_credentials(opt_app, path, body, secret):
-    response = await opt_app.client.post(f"/api/optimizations/{path}", headers=_AUTH, json=body)
+    response = await opt_app.client.post(f"/api/optimizations/{path}", json=body)
     assert response.status_code == 422
     assert secret not in response.text
     assert response.json()["detail"]
     assert all(set(error) == {"loc", "type", "msg"} for error in response.json()["detail"])
 
 
-@pytest.mark.asyncio
 async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     opt_app, monkeypatch
 ) -> None:
@@ -1119,16 +1071,16 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     )
     _swap_runtime_settings(shared_settings)
     denied = await client.post(
-        "/api/optimizations/providers", headers=_AUTH, json={"name": "Denied", "dialect": "openai"}
+        "/api/optimizations/providers", json={"name": "Denied", "dialect": "openai"}
     )
     assert denied.status_code == 403
     _swap_runtime_settings(opt_app.settings)
 
     # 1. Overview capabilities reflect encryption & storage flags
-    ov = (await client.get("/api/optimizations/overview", headers=_AUTH)).json()
+    ov = (await client.get("/api/optimizations/overview")).json()
     caps = ov["capabilities"]
     assert caps["neon_storage_enabled"] is True
-    assert caps["daytona_volume_enabled"] is True
+    assert caps["daytona_volume_enabled"] is False
     assert caps["daytona_dataset_volume"] == "fleet-eval-datasets"
     assert caps["credentials_encryption_enabled"] is True
     assert caps["allow_private_llm_endpoints"] is False
@@ -1148,7 +1100,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
                 }
             ),
         )
-        overview = await client.get("/api/optimizations/overview", headers=_AUTH)
+        overview = await client.get("/api/optimizations/overview")
         overview.raise_for_status()
         assert overview.json()["capabilities"]["mlflow_tracking_uri"] == (
             "https://mlflow.test:5001/tracking"
@@ -1167,7 +1119,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
                 }
             ),
         )
-        overview = await client.get("/api/optimizations/overview", headers=_AUTH)
+        overview = await client.get("/api/optimizations/overview")
         overview.raise_for_status()
         assert overview.json()["capabilities"]["mlflow_tracking_uri"] == (
             "postgresql://db.example/tracking"
@@ -1177,7 +1129,6 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     # 2. SSRF URL blocked on create (metadata + private IP when allow_private=False)
     ssrf_resp = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={
             "name": "Bad IMDS",
             "dialect": "openai_compatible",
@@ -1188,7 +1139,6 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     private_resp = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={
             "name": "Local Ollama Blocked",
             "dialect": "ollama",
@@ -1205,7 +1155,6 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     keyed_no_enc = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={
             "name": "OpenAI No Key",
             "dialect": "openai",
@@ -1217,7 +1166,6 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     keyless_local = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={
             "name": "Local Ollama",
             "dialect": "ollama",
@@ -1234,7 +1182,6 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     # 4. Create API-keyed provider -> encrypted at rest, masked hint returned, never plaintext!
     created_resp = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={
             "name": "Primary Gateway",
             "dialect": "openai_compatible",
@@ -1259,24 +1206,20 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     )
 
     qualified = f"provider/{provider_id}/gpt-4.1"
-    lm, label = await settings_routes._chat_model(
-        api.app.state.runtime, opt_app.settings, qualified
-    )
+    lm, label = await http_models._chat_model(api.app.state.runtime, opt_app.settings, qualified)
     assert label == "Primary Gateway · gpt-4.1"
     assert lm.kwargs["api_base"] == "https://gateway.example.com/v1"
     assert lm.kwargs["api_key"] == "sk-proj-supersecretkey9a4f"
     defaults = opt_app.settings.model_copy(
         update={"llm_model": qualified, "sub_llm_model": qualified}
     )
-    primary, inherited_label = await settings_routes._chat_model(
-        api.app.state.runtime, defaults, None
-    )
-    sub = await settings_routes._workspace_sub_lm(api.app.state.runtime, defaults)
+    primary, inherited_label = await http_models._chat_model(api.app.state.runtime, defaults, None)
+    sub = await http_models._workspace_sub_lm(api.app.state.runtime, defaults)
     assert inherited_label == label
     assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == lm.kwargs["api_base"]
 
     # List returns encryption_configured & allow_private_endpoints
-    listed = (await client.get("/api/optimizations/providers", headers=_AUTH)).json()
+    listed = (await client.get("/api/optimizations/providers")).json()
     dialects = {item["dialect"]: item for item in listed["dialects"]}
     assert dialects.keys() == llm_registry.PROVIDER_DIALECTS.keys()
     assert all(
@@ -1300,21 +1243,17 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     monkeypatch.setattr(llm_registry, "fetch_provider_models", fake_fetch)
     changed_endpoint = {"base_url": "https://new.example.com/v1"}
     assert (
-        await client.patch(
-            f"/api/optimizations/providers/{provider_id}", headers=_AUTH, json=changed_endpoint
-        )
+        await client.patch(f"/api/optimizations/providers/{provider_id}", json=changed_endpoint)
     ).status_code == 422
     assert (
         await client.post(
             "/api/optimizations/providers/probe",
-            headers=_AUTH,
             json={"provider_id": provider_id, **changed_endpoint},
         )
     ).status_code == 422
     assert not observed_probe
     probe_resp = await client.post(
         "/api/optimizations/providers/probe",
-        headers=_AUTH,
         json={"provider_id": provider_id},
     )
     assert probe_resp.status_code == 200
@@ -1323,9 +1262,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert observed_probe["api_key"] == "sk-proj-supersecretkey9a4f"
 
     # 6. Refresh /models caches models & updates last_tested_at
-    refresh_resp = await client.post(
-        f"/api/optimizations/providers/{provider_id}/models", headers=_AUTH
-    )
+    refresh_resp = await client.post(f"/api/optimizations/providers/{provider_id}/models")
     assert refresh_resp.status_code == 200
     refreshed = refresh_resp.json()
     assert refreshed["count"] == 2
@@ -1338,15 +1275,12 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     with monkeypatch.context() as racing:
         racing.setattr(llm_registry, "fetch_provider_models", rotate_during_fetch)
-        stale = await client.post(
-            f"/api/optimizations/providers/{provider_id}/models", headers=_AUTH
-        )
+        stale = await client.post(f"/api/optimizations/providers/{provider_id}/models")
         assert stale.status_code == 409
 
     # 7. PATCH updates default_model & clear_api_key
     patch_resp = await client.patch(
         f"/api/optimizations/providers/{provider_id}",
-        headers=_AUTH,
         json={"default_model": "gpt-4.1-mini", "api_mode": "responses"},
     )
     assert patch_resp.status_code == 200
@@ -1354,7 +1288,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert patch_resp.json()["api_mode"] == "responses"
     assert patch_resp.json()["has_api_key"] is True
     rotated = await client.patch(
-        f"/api/optimizations/providers/{provider_id}", headers=_AUTH, json={"clear_api_key": True}
+        f"/api/optimizations/providers/{provider_id}", json={"clear_api_key": True}
     )
     assert rotated.json()["cached_models"] == []
     assert rotated.json()["last_tested_at"] is None
@@ -1371,9 +1305,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
         config_json={"models": {"root_lm": {"provider_id": provider_id, "model": "gpt-4.1"}}},
         created_at=datetime.now(UTC),
     )
-    blocked_job_del = await client.delete(
-        f"/api/optimizations/providers/{provider_id}", headers=_AUTH
-    )
+    blocked_job_del = await client.delete(f"/api/optimizations/providers/{provider_id}")
     assert blocked_job_del.status_code == 409
     mem_store.jobs[active_job_id].status = "completed"
 
@@ -1390,17 +1322,14 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
             promoted_at=datetime.now(UTC),
         )
     )
-    blocked_promo_del = await client.delete(
-        f"/api/optimizations/providers/{provider_id}", headers=_AUTH
-    )
+    blocked_promo_del = await client.delete(f"/api/optimizations/providers/{provider_id}")
     assert blocked_promo_del.status_code == 409
 
     mem_store.promotions.clear()
-    deleted_resp = await client.delete(f"/api/optimizations/providers/{provider_id}", headers=_AUTH)
+    deleted_resp = await client.delete(f"/api/optimizations/providers/{provider_id}")
     assert deleted_resp.status_code == 204
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("target", "dataset_id", "mode", "missing_builtin", "status", "source"),
     [
@@ -1426,7 +1355,6 @@ async def test_job_admission_selects_dataset_before_scheduling(
 
     result = await opt_app.client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={
             "target": target,
             "dataset_id": dataset_id,
@@ -1450,7 +1378,7 @@ async def test_job_admission_selects_dataset_before_scheduling(
     assert body["dataset_source"] == source
     assert body["program_kind"] == "flex"
     assert body["config_json"]["max_metric_calls"] == 13
-    assert body["config_json"]["branch_mode"] == "configured_branch"
+    assert body["config_json"]["branch_mode"] == ("configured_branch" if source == "db" else None)
     assert job_id in runtime.optimization_cancel_events
     assert supervise.call_args.args == (runtime, job_id)
     launch = supervise.call_args.kwargs
@@ -1460,17 +1388,16 @@ async def test_job_admission_selects_dataset_before_scheduling(
     assert launch["branch_mode"] == body["config_json"]["branch_mode"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("phase", "selector", "flag"),
+    ("phase", "selector"),
     [
-        ("baseline", "default", "--baseline-only"),
-        ("search", "default", "--search-only"),
-        ("search", "action", "--search-only"),
+        ("baseline", "default"),
+        ("search", "default"),
+        ("search", "action"),
     ],
 )
 async def test_challenge_development_jobs_preserve_holdout(
-    opt_app, monkeypatch, tmp_path, phase, selector, flag
+    opt_app, monkeypatch, tmp_path, phase, selector
 ) -> None:
     runtime = api.app.state.runtime
     dataset_id = "builtin:rlm:challenge-v1"
@@ -1483,9 +1410,7 @@ async def test_challenge_development_jobs_preserve_holdout(
     supervise = AsyncMock()
     monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
 
-    preview = await opt_app.client.get(
-        f"/api/optimizations/datasets/{dataset_id}/preview", headers=_AUTH
-    )
+    preview = await opt_app.client.get(f"/api/optimizations/datasets/{dataset_id}/preview")
     assert preview.status_code == 200
     assert preview.json()["dataset"]["row_count"] == 18
     assert len(preview.json()["rows"]) == 12
@@ -1500,7 +1425,7 @@ async def test_challenge_development_jobs_preserve_holdout(
     }
     if phase == "search":
         payload["max_metric_calls"] = 6
-    result = await opt_app.client.post("/api/optimizations/jobs", headers=_AUTH, json=payload)
+    result = await opt_app.client.post("/api/optimizations/jobs", json=payload)
     assert result.status_code == 201, result.text
     job = result.json()
     await runtime.optimization_tasks[UUID(job["id"])]
@@ -1512,20 +1437,15 @@ async def test_challenge_development_jobs_preserve_holdout(
         == runtime.settings.daytona_exec_timeout_seconds
     )
     launch = supervise.call_args.kwargs
-    cmd = await opt_runner._worker_command(
-        launch["spec"], launch["branch_mode"], tmp_path, launch["builtin_dataset_path"]
-    )
-    assert flag in cmd
-    assert "--compare-candidate" not in cmd
-    if phase == "baseline":
-        assert "--search-only" not in cmd
-        assert "--max-metric-calls" not in cmd
-        assert "--gepa-component-selector" not in cmd
-    else:
-        assert cmd[cmd.index("--gepa-component-selector") + 1] == selector
+    cmd = opt_runner._worker_command(launch["spec"], tmp_path, launch["builtin_dataset_path"])
+    worker = optimize._parse_optimization_args(cmd[3:])
+    assert worker.rlm_experiment == phase
+    assert worker.candidate is None
+    assert worker.gepa_component_selector == selector
+    assert worker.max_metric_calls == payload.get("max_metric_calls")
+    assert worker.num_threads == 8
 
 
-@pytest.mark.asyncio
 async def test_challenge_search_rejects_metric_budget_below_validation_size(
     opt_app, monkeypatch
 ) -> None:
@@ -1535,7 +1455,6 @@ async def test_challenge_search_rejects_metric_budget_below_validation_size(
 
     response = await opt_app.client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={
             "target": "rlm",
             "dataset_id": opt_datasets.CHALLENGE_DATASET_ID,
@@ -1551,7 +1470,6 @@ async def test_challenge_search_rejects_metric_budget_below_validation_size(
     supervise.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_comparison_worker_can_read_candidate_from_relative_cache(
     opt_app, monkeypatch, tmp_path: Path
 ) -> None:
@@ -1593,19 +1511,20 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
     )
     work_dir = tmp_path / "worker"
     work_dir.mkdir()
-    cmd = await opt_runner._worker_command(
+    cmd = opt_runner._worker_command(
         opt_runner.JobRunSpec(
             target="rlm",
             rlm_experiment="compare",
             comparison_candidate=comparison_candidate,
             search_report=report,
         ),
-        "configured_branch",
         work_dir,
-        dataset_arg=None,
+        dataset_arg=tmp_path / "cases.jsonl",
     )
 
-    worker_candidate = work_dir / cmd[cmd.index("--compare-candidate") + 1]
+    worker = optimize._parse_optimization_args(cmd[3:])
+    assert worker.rlm_experiment == "compare"
+    worker_candidate = work_dir / worker.candidate
     assert worker_candidate.read_text(encoding="utf-8") == "{}"
     monkeypatch.setattr(opt_runner, "materialize_artifact", AsyncMock(side_effect=StorageError))
     with pytest.raises(opt_runner.JobAdmissionError, match="could not be retrieved or verified"):
@@ -1630,17 +1549,15 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
                 config={**config, field: changed},
                 dataset_name=search.dataset_name,
             )
-    assert json.loads(Path(cmd[cmd.index("--search-report") + 1]).read_text()) == report
+    assert json.loads(worker.search_report.read_text()) == report
 
 
-@pytest.mark.asyncio
 async def test_launch_security_guards_local_interpreter_primary_db_port_and_ssrf(opt_app) -> None:
     client = opt_app.client
 
     # local_interpreter=True rejected with 403 by default
     local_blocked = await client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={
             "target": "rlm",
             "branch_mode": "configured_branch",
@@ -1657,7 +1574,6 @@ async def test_launch_security_guards_local_interpreter_primary_db_port_and_ssrf
     ):
         resp = await client.post(
             "/api/optimizations/jobs",
-            headers=_AUTH,
             json={
                 "target": "skills",
                 "branch_mode": "custom_branch",
@@ -1673,7 +1589,6 @@ async def test_launch_security_guards_local_interpreter_primary_db_port_and_ssrf
     ):
         resp = await client.post(
             "/api/optimizations/jobs",
-            headers=_AUTH,
             json={
                 "target": "skills",
                 "branch_mode": "custom_branch",
@@ -1685,13 +1600,11 @@ async def test_launch_security_guards_local_interpreter_primary_db_port_and_ssrf
     # Direct mode without opt-in fails
     resp2 = await client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={"target": "skills", "branch_mode": "direct_readonly", "allow_direct_opt_in": False},
     )
     assert resp2.status_code == 422
 
 
-@pytest.mark.asyncio
 async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_409(
     opt_app, monkeypatch, tmp_path
 ) -> None:
@@ -1721,14 +1634,12 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     # Configure workspace tuning overrides to verify propagation into subprocess env
     await client.patch(
         "/api/settings",
-        headers=_AUTH,
         json={"rlm_max_iters": 11, "history_max_turns": 4, "daytona_exec_timeout_seconds": 77},
     )
 
     # Create a custom LLM provider for reflection_lm
     prov_resp = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={
             "name": "Reflection OpenAI",
             "dialect": "openai_compatible",
@@ -1741,7 +1652,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     prov_id = prov_resp.json()["id"]
     workspace_models = await client.patch(
         "/api/settings",
-        headers=_AUTH,
         json={
             "llm_model": f"provider/{prov_id}/gpt-4.1-mini",
             "sub_llm_model": f"provider/{prov_id}/gpt-4.1-nano",
@@ -1767,23 +1677,21 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     captured: dict[str, object] = {}
 
     async def fake_exec(*cmd, **kwargs):
-        cmd_list = list(cmd)
-        assert "--database-url" not in cmd_list
-        db_file = Path(cmd_list[cmd_list.index("--database-url-file") + 1])
-        cred_file = Path(cmd_list[cmd_list.index("--credentials-file") + 1])
-        out_path = Path(cmd_list[cmd_list.index("--output") + 1])
-        prog_path = Path(cmd_list[cmd_list.index("--progress-file") + 1])
-        rep_path = Path(cmd_list[cmd_list.index("--report-file") + 1])
-        incumbent_path = Path(cmd_list[cmd_list.index("--incumbent-file") + 1])
+        assert cmd[3] == "--job-file" and len(cmd) == 5
+        job_file = Path(cmd[4])
+        assert job_file.stat().st_mode & 0o777 == 0o600
+        assert "test-provider-key" not in job_file.read_text()
+        worker = optimize._parse_optimization_args(cmd[3:])
+        assert worker.database_url is None and worker.database_url_file is None
+        assert not (Path(kwargs["cwd"]) / "database.url").exists()
+        cred_file, incumbent_path = worker.credentials_file, worker.incumbent_file
+        out_path, prog_path, rep_path = worker.output, worker.progress_file, worker.report_file
 
-        captured["db_file"] = db_file
         captured["cred_file"] = cred_file
-        captured["db_file_mode"] = db_file.stat().st_mode & 0o777
         captured["cred_file_mode"] = cred_file.stat().st_mode & 0o777
         captured["incumbent_file_mode"] = incumbent_path.stat().st_mode & 0o777
         incumbent = json.loads(incumbent_path.read_text(encoding="utf-8"))
         captured["incumbent_identity"] = incumbent["identity"]
-        captured["db_file_text"] = db_file.read_text(encoding="utf-8")
         captured["cred_file_json"] = json.loads(cred_file.read_text(encoding="utf-8"))
         captured["env"] = dict(kwargs["env"])
 
@@ -1853,7 +1761,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
 
     started = await client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={
             "target": "rlm",
             "dataset_id": "builtin:rlm",
@@ -1881,7 +1788,7 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert "reflectkey" not in json.dumps(cfg)
 
     # Consume SSE until completion
-    sse = await client.get(f"/api/optimizations/jobs/{job_id}/events", headers=_AUTH)
+    sse = await client.get(f"/api/optimizations/jobs/{job_id}/events")
     assert sse.status_code == 200
     events = [
         line.removeprefix("event: ") for line in sse.text.splitlines() if line.startswith("event: ")
@@ -1891,12 +1798,10 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert "[DONE]" not in sse.text
 
     # Verify 0600 private files & deletion in finally:
-    assert captured["db_file_mode"] == 0o600
     assert captured["cred_file_mode"] == 0o600
     assert captured["incumbent_file_mode"] == 0o600
     assert captured["incumbent_identity"] == cfg["rlm_incumbent"]
     assert cfg["rlm_incumbent"]["source"] == "default"
-    assert "opt-branch-host" in str(captured["db_file_text"])
     creds = captured["cred_file_json"]
     assert isinstance(creds, dict)
     assert {role: entry["model"] for role, entry in creds.items()} == expected_roles
@@ -1906,7 +1811,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert creds["reflection_lm"]["base_url"] == "https://reflect.example.com/v1"
     assert creds["reflection_lm"]["dialect"] == "openai_compatible"
     assert creds["reflection_lm"]["api_mode"] == "chat"
-    assert not Path(captured["db_file"]).exists()  # type: ignore[arg-type]
     assert not Path(captured["cred_file"]).exists()  # type: ignore[arg-type]
 
     # Verify allowlisted subprocess env
@@ -1923,8 +1827,8 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
         "DAYTONA_API_KEY",
     ):
         assert forbidden not in env
-    assert "primarysecret" not in env["FLEET_DATABASE_URL"]
-    assert "primarysecret" not in env["FLEET_DATABASE_DIRECT_URL"]
+    assert "FLEET_DATABASE_URL" not in env
+    assert "FLEET_DATABASE_DIRECT_URL" not in env
     # RLM non-local run receives real FLEET_DAYTONA_API_KEY + workspace tuning overrides
     assert env["FLEET_DAYTONA_API_KEY"] == "dtn_host_secret_key_1234"
     assert env["FLEET_RLM_MAX_ITERS"] == "11"
@@ -1935,7 +1839,7 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert env["FLEET_ARTIFACT_SCAN_MAX_BYTES"] == "456"
 
     # Verify recursive scrubbing of progress_json, report_json, and log_tail
-    detail = (await client.get(f"/api/optimizations/jobs/{job_id}", headers=_AUTH)).json()
+    detail = (await client.get(f"/api/optimizations/jobs/{job_id}")).json()
     dumped = json.dumps(detail)
     assert "reflectkey" not in dumped
     assert "optsecret" not in dumped
@@ -1953,7 +1857,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert skills_env["FLEET_DAYTONA_API_KEY"] != "dtn_host_secret_key_1234"
 
 
-@pytest.mark.asyncio
 async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) -> None:
     client = opt_app.client
     mem_store = opt_app.store
@@ -1965,13 +1868,13 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
     heartbeat_after_term = asyncio.Event()
     wait_for_graceful_exit = True
 
-    async def touch_heartbeat(sessionmaker, job_id):
-        active = await mem_store.touch_heartbeat(sessionmaker, job_id)
-        if active and wait_for_graceful_exit and term_sent.is_set():
+    async def heartbeat(sessionmaker, job_id, **kwargs):
+        cancelled = await mem_store.update_progress(sessionmaker, job_id, **kwargs)
+        if cancelled is not None and wait_for_graceful_exit and term_sent.is_set():
             heartbeat_after_term.set()
-        return active
+        return cancelled
 
-    monkeypatch.setattr(db, "touch_optimization_job_heartbeat", touch_heartbeat)
+    monkeypatch.setattr(db, "update_optimization_job_progress", heartbeat)
 
     async def fake_long_exec(*_cmd, **_kwargs):
         class SlowProc:
@@ -2009,7 +1912,6 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
 
     launched = await client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={"target": "skills", "branch_mode": "configured_branch"},
     )
     assert launched.status_code == 201
@@ -2017,8 +1919,8 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
     await asyncio.wait_for(proc_started.wait(), timeout=2.0)
 
     # Call cancel twice rapidly -> still single SIGTERM!
-    cancel1 = await client.post(f"/api/optimizations/jobs/{job_id}/cancel", headers=_AUTH)
-    cancel2 = await client.post(f"/api/optimizations/jobs/{job_id}/cancel", headers=_AUTH)
+    cancel1 = await client.post(f"/api/optimizations/jobs/{job_id}/cancel")
+    cancel2 = await client.post(f"/api/optimizations/jobs/{job_id}/cancel")
     assert cancel1.status_code == 200
     assert cancel2.status_code == 200
     assert cancel1.json()["cancel_requested"] is True
@@ -2037,7 +1939,6 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
     proc_started.clear()
     reaped = await client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={"target": "skills", "branch_mode": "configured_branch"},
     )
     reaped.raise_for_status()
@@ -2056,7 +1957,6 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
     proc_started.clear()
     shutdown_job = await client.post(
         "/api/optimizations/jobs",
-        headers=_AUTH,
         json={"target": "skills", "branch_mode": "configured_branch"},
     )
     shutdown_job.raise_for_status()
@@ -2088,17 +1988,19 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
             async with asyncio.timeout(4):
                 while not server.started:
                     await asyncio.sleep(0.01)
-                async with httpx.AsyncClient(base_url=origin, trust_env=False) as network:
-                    async with network.stream(
-                        "GET", f"/api/optimizations/jobs/{shutdown_id}/events", headers=_AUTH
-                    ) as stream:
-                        stream.raise_for_status()
-                        async for line in stream.aiter_lines():
-                            if line == "event: snapshot":
-                                break
-                        assert not runtime.shutdown_event.is_set()
-                        server.should_exit = True
-                        await asyncio.shield(serving)
+                async with (
+                    httpx.AsyncClient(base_url=origin, trust_env=False, headers=_AUTH) as network,
+                    network.stream(
+                        "GET", f"/api/optimizations/jobs/{shutdown_id}/events"
+                    ) as stream,
+                ):
+                    stream.raise_for_status()
+                    async for line in stream.aiter_lines():
+                        if line == "event: snapshot":
+                            break
+                    assert not runtime.shutdown_event.is_set()
+                    server.should_exit = True
+                    await asyncio.shield(serving)
         finally:
             server.should_exit = True
             await asyncio.wait_for(serving, timeout=4)
@@ -2140,7 +2042,6 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
     assert mem_store.jobs[pre_job_id].status == "cancelled"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("reap_at", ["provision", "spawn", "upload", "commit", "already_committed"])
 async def test_optimization_ownership_checks_around_artifact_publication(
     opt_app, monkeypatch, reap_at
@@ -2171,7 +2072,7 @@ async def test_optimization_ownership_checks_around_artifact_publication(
             return self.returncode
 
     async def spawn(*cmd, **_kwargs):
-        output = Path(cmd[cmd.index("--output") + 1])
+        output = optimize._parse_optimization_args(cmd[3:]).output
         output.write_bytes(b'{"saved": true}')
         if reap_at == "upload":
             await reap(next(iter(mem_store.jobs.values())))
@@ -2220,7 +2121,6 @@ async def test_optimization_ownership_checks_around_artifact_publication(
     else:
         launched = await opt_app.client.post(
             "/api/optimizations/jobs",
-            headers=_AUTH,
             json={"target": "memory", "branch_mode": "configured_branch"},
         )
         launched.raise_for_status()
@@ -2243,7 +2143,6 @@ async def test_optimization_ownership_checks_around_artifact_publication(
         assert not storage.objects
 
 
-@pytest.mark.asyncio
 async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     opt_app, monkeypatch, tmp_path
 ) -> None:
@@ -2259,7 +2158,6 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     async def complete(instruction: str, *, eligible: bool = True):
         response = await opt_app.client.post(
             "/api/optimizations/jobs",
-            headers=_AUTH,
             json={"target": "rlm", "branch_mode": "configured_branch", "force": not eligible},
         )
         assert response.status_code == 201, response.text
@@ -2298,7 +2196,6 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     async def promote(job, *, confirm=False):
         return await opt_app.client.post(
             f"/api/optimizations/jobs/{job.id}/promote",
-            headers=_AUTH,
             json={"confirm_non_qualifying": confirm},
         )
 
@@ -2347,7 +2244,6 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     assert experimental.json()["activation_mode"] == "experimental"
 
 
-@pytest.mark.asyncio
 async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_rollback(
     opt_app, monkeypatch, tmp_path
 ) -> None:
@@ -2391,9 +2287,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         report_json={"eligible": True, "saved": True},
         created_at=datetime.now(UTC),
     )
-    flex_promo = await client.post(
-        f"/api/optimizations/jobs/{flex_job_id}/promote", headers=_AUTH, json={}
-    )
+    flex_promo = await client.post(f"/api/optimizations/jobs/{flex_job_id}/promote", json={})
     assert flex_promo.status_code == 400
     assert (
         flex_promo.json()["detail"]
@@ -2425,13 +2319,11 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     )
     blocked = await client.post(
         f"/api/optimizations/jobs/{forced_id}/promote",
-        headers=_AUTH,
         json={"confirm_non_qualifying": False},
     )
     assert blocked.status_code == 409
     allowed = await client.post(
         f"/api/optimizations/jobs/{forced_id}/promote",
-        headers=_AUTH,
         json={"confirm_non_qualifying": True, "pin_decision_model": False},
     )
     assert allowed.status_code == 200
@@ -2441,7 +2333,6 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     prov_a = (
         await client.post(
             "/api/optimizations/providers",
-            headers=_AUTH,
             json={
                 "name": "Skills Provider A",
                 "dialect": "typesafe",
@@ -2454,7 +2345,6 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     prov_b = (
         await client.post(
             "/api/optimizations/providers",
-            headers=_AUTH,
             json={
                 "name": "Memory Provider B",
                 "dialect": "typesafe",
@@ -2517,9 +2407,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
 
     skills_promotion_url = f"/api/optimizations/jobs/{skills_job_id}/promote"
     downloads = storage.download_calls
-    unpinned = await client.post(
-        skills_promotion_url, headers=_AUTH, json={"pin_decision_model": False}
-    )
+    unpinned = await client.post(skills_promotion_url, json={"pin_decision_model": False})
     assert unpinned.status_code == 422
     assert "pinned decision model" in unpinned.json()["detail"]
     assert storage.download_calls == downloads
@@ -2530,13 +2418,13 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         ("typesafe:jev-1.15.0", "does not match the evaluated model"),
     ):
         skills_job.resolved_decision_model = model
-        incompatible = await client.post(skills_promotion_url, headers=_AUTH, json={})
+        incompatible = await client.post(skills_promotion_url, json={})
         assert incompatible.status_code == 422
         assert error in incompatible.json()["detail"]
     assert all(promotion.target != "skills" for promotion in mem_store.promotions)
     skills_job.resolved_decision_model = skills_model
 
-    p_skills = await client.post(skills_promotion_url, headers=_AUTH, json={})
+    p_skills = await client.post(skills_promotion_url, json={})
     assert p_skills.status_code == 200, p_skills.text
     assert p_skills.json()["resolved_decision_model"] == skills_model
     assert p_skills.json()["decision_provider_id"] == prov_a["id"]
@@ -2544,9 +2432,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     assert p_skills.json()["optimized_score"] == 0.91
     assert p_skills.json()["baseline_score"] == 0.72
 
-    p_mem = await client.post(
-        f"/api/optimizations/jobs/{mem_job_id}/promote", headers=_AUTH, json={}
-    )
+    p_mem = await client.post(f"/api/optimizations/jobs/{mem_job_id}/promote", json={})
     assert p_mem.status_code == 200, p_mem.text
     assert p_mem.json()["decision_provider_id"] == prov_b["id"]
     assert p_mem.json()["decision_provider_name"] == "Memory Provider B"
@@ -2612,14 +2498,14 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         report_json={"eligible": True, "saved": True},
         created_at=datetime.now(UTC),
     )
-    p3 = await client.post(f"/api/optimizations/jobs/{mem_job_3}/promote", headers=_AUTH, json={})
+    p3 = await client.post(f"/api/optimizations/jobs/{mem_job_3}/promote", json={})
     assert p3.status_code == 200
     p3_id = p3.json()["id"]
     p2_id = p_mem.json()["id"]
     p1_id = allowed.json()["id"]
 
     # Overview exposes previous_promotion = P2 while active = P3
-    ov_before = (await client.get("/api/optimizations/overview", headers=_AUTH)).json()
+    ov_before = (await client.get("/api/optimizations/overview")).json()
     mem_target = next(t for t in ov_before["targets"] if t["target"] == "memory")
     assert mem_target["active_promotion"]["id"] == p3_id
     assert mem_target["previous_promotion"]["id"] == p2_id
@@ -2627,18 +2513,14 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
 
     # Rollback 1: P3 -> P2
     rb1 = (
-        await client.post(
-            "/api/optimizations/targets/memory/rollback", headers=_AUTH, json={"mode": "previous"}
-        )
+        await client.post("/api/optimizations/targets/memory/rollback", json={"mode": "previous"})
     ).json()
     assert rb1["active_promotion"]["id"] == p2_id
     assert rb1["previous_promotion"]["id"] == p1_id
 
     # Rollback 2: P2 -> P1 (does NOT toggle back to P3!)
     rb2 = (
-        await client.post(
-            "/api/optimizations/targets/memory/rollback", headers=_AUTH, json={"mode": "previous"}
-        )
+        await client.post("/api/optimizations/targets/memory/rollback", json={"mode": "previous"})
     ).json()
     assert rb2["active_promotion"]["id"] == p1_id
     assert rb2["previous_promotion"] is None
@@ -2646,16 +2528,13 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
 
     # Rollback 3: P1 -> default
     rb3 = (
-        await client.post(
-            "/api/optimizations/targets/memory/rollback", headers=_AUTH, json={"mode": "previous"}
-        )
+        await client.post("/api/optimizations/targets/memory/rollback", json={"mode": "previous"})
     ).json()
     assert rb3["source"] == "default"
     assert rb3["active_promotion"] is None
     assert "decision_model" not in mem_store.overrides
 
 
-@pytest.mark.asyncio
 async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fallback(
     opt_app, monkeypatch, tmp_path, caplog
 ) -> None:
@@ -2713,13 +2592,15 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
         "AsyncClient",
         lambda **kw: client_class(transport=transport, **kw),
     )
-    with caplog.at_level(logging.ERROR, logger="fleet_rlm.opt_runner"):
-        with pytest.raises(httpx.HTTPStatusError):
-            await opt_runner.create_ephemeral_neon_branch(neon_settings, "skills", uuid4())
+    with (
+        caplog.at_level(logging.ERROR, logger="fleet_rlm.opt_runner"),
+        pytest.raises(httpx.HTTPStatusError),
+    ):
+        await opt_runner.create_ephemeral_neon_branch(neon_settings, "skills", uuid4())
 
     assert requests_seen[0][0] == "POST"
     created = json.loads(bodies[0])
-    expires_at = datetime.fromisoformat(created["branch"]["expires_at"].replace("Z", "+00:00"))
+    expires_at = datetime.fromisoformat(created["branch"]["expires_at"])
     assert timedelta(hours=47) < expires_at - datetime.now(UTC) < timedelta(hours=49)
     assert requests_seen[1][0] == "GET"
     assert requests_seen[1][2]["database_name"] == "custom_db"
@@ -2748,13 +2629,14 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
     assert any("falling back to env/default" in rec.message for rec in caplog.records)
 
 
-@pytest.mark.asyncio
 async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app, monkeypatch):
     root_key = "evaluation-root-key-sentinel"
     sub_key = "evaluation-sub-key-sentinel"
     branch_key = "evaluation-branch-password-sentinel"
     diagnostic = f"Worker diagnostic: {root_key} {sub_key} {branch_key}"
-    job = db.OptimizationJob(id=uuid4(), target="procedure_memory", status="queued")
+    job = db.OptimizationJob(
+        id=uuid4(), target="procedure_memory", status="queued", cancel_requested=False
+    )
     opt_app.store.jobs[job.id] = job
     provision = AsyncMock(
         return_value=("br-evaluation", f"postgresql://role:{branch_key}@branch.invalid/db")
@@ -2804,9 +2686,10 @@ async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app
     delete_branch.assert_awaited_once_with(runtime.settings, "br-evaluation")
 
 
-@pytest.mark.asyncio
 async def test_memory_evaluation_timeout_allows_pool_cleanup(opt_app, monkeypatch):
-    job = db.OptimizationJob(id=uuid4(), target="procedure_memory", status="queued")
+    job = db.OptimizationJob(
+        id=uuid4(), target="procedure_memory", status="queued", cancel_requested=False
+    )
     opt_app.store.jobs[job.id] = job
     proc = SimpleNamespace(stdout=None, wait=asyncio.Event().wait)
     monkeypatch.setattr(opt_runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
@@ -2832,7 +2715,6 @@ async def test_memory_evaluation_timeout_allows_pool_cleanup(opt_app, monkeypatc
     assert opt_app.store.jobs[job.id].error == "Evaluation timed out"
 
 
-@pytest.mark.asyncio
 async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app, monkeypatch):
     job = await opt_app.store.create_job(
         None,
@@ -2855,7 +2737,7 @@ async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app
             job.status = "completed"
 
     monkeypatch.setattr(api.app.state.runtime.shutdown_event, "wait", tick)
-    response = await opt_app.client.get(f"/api/optimizations/jobs/{job.id}/events", headers=_AUTH)
+    response = await opt_app.client.get(f"/api/optimizations/jobs/{job.id}/events")
     response.raise_for_status()
     lines = response.text.splitlines()
     assert [line for line in lines if line.startswith("event: ")] == [
@@ -2869,7 +2751,6 @@ async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app
     ]
 
 
-@pytest.mark.asyncio
 async def test_skill_revision_is_report_only_and_runs_without_a_branch(
     opt_app, monkeypatch, tmp_path
 ) -> None:
@@ -2877,7 +2758,6 @@ async def test_skill_revision_is_report_only_and_runs_without_a_branch(
     client = opt_app.client
     provider = await client.post(
         "/api/optimizations/providers",
-        headers=_AUTH,
         json={"name": "Eval provider", "dialect": "openai", "api_key": "test-provider-key"},
     )
     assert provider.status_code == 201
@@ -2887,13 +2767,9 @@ async def test_skill_revision_is_report_only_and_runs_without_a_branch(
     monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
     monkeypatch.setattr(opt_runner, "_resolve_job_branch", AsyncMock(side_effect=AssertionError))
 
-    assert (
-        await client.post(route, headers=_AUTH, json={"target": "skill_revision"})
-    ).status_code == 422
-    assert (
-        await client.post(route, headers=_AUTH, json={**payload, "force": True})
-    ).status_code == 422
-    response = await client.post(route, headers=_AUTH, json=payload)
+    assert (await client.post(route, json={"target": "skill_revision"})).status_code == 422
+    assert (await client.post(route, json={**payload, "force": True})).status_code == 422
+    response = await client.post(route, json=payload)
     assert response.status_code == 201, response.text
     job = response.json()
     job_id = UUID(job["id"])
@@ -2904,14 +2780,14 @@ async def test_skill_revision_is_report_only_and_runs_without_a_branch(
     assert "test-provider-key" not in response.text
     launch = supervise.call_args.kwargs
     assert launch["db_url"] is None and launch["branch_mode"] is None
-    cmd = await opt_runner._worker_command(launch["spec"], None, tmp_path, None)
+    cmd = opt_runner._worker_command(launch["spec"], tmp_path, None)
     assert "fleet_rlm.skill_revision_eval" in cmd
     assert "test-provider-key" not in " ".join(cmd)
     assert not (tmp_path / "database.url").exists()
     assert (tmp_path / "credentials.json").stat().st_mode & 0o777 == 0o600
 
-    history = await client.get(route, headers=_AUTH, params={"target": "skill_revision"})
+    history = await client.get(route, params={"target": "skill_revision"})
     assert [entry["id"] for entry in history.json()] == [job["id"]]
-    result = await client.post(f"{route}/{job_id}/promote", headers=_AUTH, json={})
+    result = await client.post(f"{route}/{job_id}/promote", json={})
     assert result.status_code == 400
     assert "cannot be promoted" in result.json()["detail"]

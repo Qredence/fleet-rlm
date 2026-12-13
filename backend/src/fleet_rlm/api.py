@@ -17,10 +17,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import agent, chatgpt_plan, opt_runner
 from . import db as store
 from .config import Settings
-from .http import access, chat, optimizations, providers, settings, workspace
-from .http.access import require_auth
-from .http.dependencies import DbDep, Runtime, RuntimeDep
-from .http.workspace import _WORKSPACE_STARTUP_HELP
+from .http import chat, dependencies, optimizations, providers, settings, workspace
+from .http.dependencies import _WORKSPACE_STARTUP_HELP, DbDep, Runtime, RuntimeDep, require_auth
 from .interpreter import (
     DatasetVolumeError,
     DatasetVolumeObjectMissing,
@@ -31,7 +29,7 @@ from .interpreter import (
 )
 from .skills import SkillRegistry
 from .storage import ObjectStorage, StorageError, StorageObjectMissing
-from .telemetry import tracking_client
+from .tracing import tracking_client
 
 _LOG = logging.getLogger(__name__)
 
@@ -197,8 +195,8 @@ async def readiness(runtime: RuntimeDep, db: DbDep) -> dict[str, str]:
     return {"status": "ok"}
 
 
-app.add_middleware(access._WorkspaceAccess)
-app.add_middleware(access._SettingsCORS)
+app.add_middleware(dependencies._WorkspaceAccess)
+app.add_middleware(dependencies._SettingsCORS)
 
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (

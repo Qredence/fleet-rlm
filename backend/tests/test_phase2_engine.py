@@ -61,7 +61,14 @@ from fleet_rlm.agent import (
     strip_dynamic_tool_docs,
 )
 from fleet_rlm.config import Settings
-from fleet_rlm.dispatch import DISPATCH_ACTION, action_options, parse_dispatch_request
+from fleet_rlm.dispatch import (
+    DISPATCH_ACTION,
+    ModelBudgetExceeded,
+    ModelCallBudget,
+    action_options,
+    budgeted_model,
+    parse_dispatch_request,
+)
 from fleet_rlm.interpreter import (
     ArtifactPublicationLimit,
     ArtifactScanLimit,
@@ -88,7 +95,6 @@ from fleet_rlm.interpreter import (
     stage_workspace_bytes,
     upload_workspace_file,
 )
-from fleet_rlm.model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
     SkillRegistry,
@@ -238,7 +244,6 @@ def test_single_router_rejects_missing_probability_and_ignores_legacy_state(
     assert not unavailable.active_skills and not unavailable.automatic_available
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("value", "action", "probability", "scope", "saved_action", "approved"),
     [
@@ -298,7 +303,6 @@ async def test_memory_gate(
         assert candidate.supersedes_id == ("current" if saved_action == "update" else None)
 
 
-@pytest.mark.asyncio
 async def test_memory_gate_updates_pending_in_place_without_touching_approved(
     settings, monkeypatch
 ):
@@ -453,7 +457,6 @@ class _LocalSandbox:
         return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode())
 
 
-@pytest.mark.asyncio
 async def test_provisioning_and_reuse(settings, tmp_path):
     sandbox = _LocalSandbox(tmp_path)
     sandbox.process = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=0)))
@@ -493,7 +496,6 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
 
-@pytest.mark.asyncio
 async def test_pending_daytona_error_releases_name_before_retry(settings):
     indexed = SimpleNamespace(id="old-id", state="started")
     broken = SimpleNamespace(id=indexed.id, state="error")
@@ -517,7 +519,6 @@ async def test_pending_daytona_error_releases_name_before_retry(settings):
     assert recovered is replacement
 
 
-@pytest.mark.asyncio
 async def test_pending_daytona_search_uses_authoritative_sandbox_state(settings):
     indexed = SimpleNamespace(id="same-id", state="error")
     running = SimpleNamespace(id=indexed.id, state="started")
@@ -535,7 +536,6 @@ async def test_pending_daytona_search_uses_authoritative_sandbox_state(settings)
     daytona.v2.create.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_pending_daytona_search_stale_id_replays_named_create(settings):
     stale = SimpleNamespace(id="old-id", state="started")
     replacement = SimpleNamespace(id="new-id", state="starting")
@@ -565,7 +565,6 @@ def daytona_http_fallback(monkeypatch):
         monkeypatch.delenv(proxy.lower(), raising=False)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "create_status,detail_statuses",
     [
@@ -648,7 +647,6 @@ async def test_daytona_prepares_sparse_create_handle(
     assert calls == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("batch_outcome", ["complete", "partial", "missing_route"])
 async def test_pending_daytona_cleanup_retries_regional_search_page(
     settings, monkeypatch, daytona_http_fallback, batch_outcome
@@ -729,7 +727,6 @@ async def test_pending_daytona_cleanup_retries_regional_search_page(
     assert confirmed == (["newer", "newer"] if batch_outcome == "partial" else deleted)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("during_create", [True, False])
 async def test_failed_workspace_startup_deletes_new_sandbox(settings, tmp_path, during_create):
     sandbox = _LocalSandbox(tmp_path)
@@ -755,7 +752,6 @@ async def test_failed_workspace_startup_deletes_new_sandbox(settings, tmp_path, 
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
 
-@pytest.mark.asyncio
 async def test_daytona_cell_spans_are_nested_and_preserve_execution_results(
     settings, tmp_path, monkeypatch
 ):
@@ -811,7 +807,6 @@ async def test_daytona_cell_spans_are_nested_and_preserve_execution_results(
     assert cancelled.attributes["daytona.execution.status"] == "cancelled"
 
 
-@pytest.mark.asyncio
 async def test_activity_reports_recovered_xml_and_usage_without_mlflow():
     class Engine:
         def complete(self, _request):
@@ -865,7 +860,6 @@ async def test_activity_reports_recovered_xml_and_usage_without_mlflow():
     assert "private" not in json.dumps(rows)
 
 
-@pytest.mark.asyncio
 async def test_activity_redacts_model_and_call_credentials_before_a_parse_failure(monkeypatch):
     model_key = "fixture-internal-model-passphrase"
     call_key = "fixture-internal-call-passphrase"
@@ -885,11 +879,15 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
     lm = dspy.LM("openai/gpt-4.1", api_key=model_key, cache=False)
     monkeypatch.setattr("dspy.clients.execution._engine", lambda *_: (Engine(), "openai"))
     activity = RunActivity()
-    with tracing.without_tracing(), dspy.context(adapter=XMLAdapter()), activity.models("primary"):
-        with pytest.raises(AdapterParseError):
-            dspy.Predict("question -> result")(
-                question="Check the response", lm=lm, config={"api_key": call_key}
-            )
+    with (
+        tracing.without_tracing(),
+        dspy.context(adapter=XMLAdapter()),
+        activity.models("primary"),
+        pytest.raises(AdapterParseError),
+    ):
+        dspy.Predict("question -> result")(
+            question="Check the response", lm=lm, config={"api_key": call_key}
+        )
 
     rows = activity.close(timed_out=False)
     model_output = next(row["evidence"]["outputs"] for row in rows if row["kind"] == "model")
@@ -968,7 +966,6 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
         assert fenced not in repr(request)
 
 
-@pytest.mark.asyncio
 async def test_activity_retains_lifecycle_milestones_after_diagnostic_limit():
     activity = RunActivity()
     for _ in range(103):
@@ -979,7 +976,6 @@ async def test_activity_retains_lifecycle_milestones_after_diagnostic_limit():
     assert rows[-1]["omitted"] == 3
 
 
-@pytest.mark.asyncio
 async def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
     settings, monkeypatch, tmp_path, request
 ):
@@ -1137,7 +1133,6 @@ async def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
     )
 
 
-@pytest.mark.asyncio
 async def test_interpreter_outputs_artifacts_and_cancelled_replies(settings, tmp_path, monkeypatch):
     sandbox = _LocalSandbox(tmp_path)
     factory = make_interpreter_factory(
@@ -1200,7 +1195,6 @@ async def test_interpreter_outputs_artifacts_and_cancelled_replies(settings, tmp
     ]
 
 
-@pytest.mark.asyncio
 async def test_cancelled_abort_waits_for_pending_worker_start(settings, tmp_path, monkeypatch):
     sandbox = _LocalSandbox(tmp_path)
     entered = asyncio.Event()
@@ -1232,7 +1226,6 @@ async def test_cancelled_abort_waits_for_pending_worker_start(settings, tmp_path
     assert sandbox.contexts[0].process.returncode is not None
 
 
-@pytest.mark.asyncio
 async def test_should_raise_recoverable_execution_error_and_reset_context_when_cell_times_out(
     settings, tmp_path, monkeypatch
 ):
@@ -1291,7 +1284,6 @@ async def test_should_raise_recoverable_execution_error_and_reset_context_when_c
             await asyncio.to_thread(broken.shutdown)
 
 
-@pytest.mark.asyncio
 async def test_expired_turn_does_not_start_a_worker(settings, tmp_path):
     sandbox = _LocalSandbox(tmp_path)
     loop = asyncio.get_running_loop()
@@ -1343,7 +1335,81 @@ def test_benchmark_reads_only_the_rlm_subtree(monkeypatch, wrapped):
     assert workspace_trace_usage(trace, rlm) == (usage, 1)
 
 
-@pytest.mark.asyncio
+async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    from fleet_rlm import interpreter, optimize
+
+    loop = asyncio.get_running_loop()
+    sandbox = _LocalSandbox(tmp_path)
+    factory = make_interpreter_factory(sandbox, settings, loop, turn_deadline=loop.time() + 60)
+    slot = SimpleNamespace(sandbox=sandbox, factory=factory)
+    pool = SimpleNamespace(checkout=lambda: nullcontext(slot), run_coro=asyncio.run)
+    monkeypatch.setattr(interpreter, "stage_workspace_bytes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(interpreter, "collect_workspace_artifacts", AsyncMock(return_value={}))
+
+    def models():
+        root = DummyLM(
+            [
+                {"plan": "Check recovery", "code": "raise ValueError('fixture')"},
+                {
+                    "plan": "Delegate",
+                    "code": (
+                        "assert prior_turns[0]['user']=='a'\n"
+                        "r=spawn_agent('sum')\n"
+                        "SUBMIT(r['answer'], r['artifact_paths'])"
+                    ),
+                },
+            ]
+        )
+        sub = DummyLM(
+            [
+                {
+                    "plan": "Sum",
+                    "code": "assert prior_turns == []\nSUBMIT(str(2+5), ['artifacts/sum.txt'])",
+                }
+            ]
+        )
+        return root, sub
+
+    root, sub = models()
+    tel = TurnTelemetry()
+    inputs = dict(
+        task="Sum", files_manifest=[], memories=[], prior_turns=[{"user": "a", "assistant": "b"}]
+    )
+    live = await run_workspace_task(
+        settings,
+        **inputs,
+        run_id="root",
+        interpreter_factory=factory,
+        emit=AsyncMock(),
+        model_override=root,
+        sub_lm=sub,
+        telemetry=tel,
+    )
+    root2, sub2 = models()
+    program = optimize._OfflineWorkspaceProgram(settings, sub_lm=sub2, pool=pool)
+    with dspy.context(lm=root2, adapter=WorkspaceAdapter()):
+        offline = await asyncio.to_thread(program, **inputs)
+    assert live.answer == offline.answer == "7"
+    assert live.artifact_paths == offline.artifact_paths == ["artifacts/sum.txt"]
+    assert len(live.history.messages) == len(offline.history.messages) == 2
+    assert tel.max_child_depth == tel.child_rlms == tel.python_errors == 1
+    assert tel.root_actions == 2
+    for lm in (root, root2):
+        assert "spawn_agent" in json.dumps(lm.get_convo(0))
+    for key in (
+        "root_actions",
+        "child_rlms",
+        "sub_lm_queries",
+        "completion",
+        "max_child_depth",
+        "python_errors",
+    ):
+        assert getattr(tel, key) == getattr(offline.telemetry, key)
+    assert len(sandbox.contexts) == 4 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
 async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     settings = settings.model_copy(update={"rlm_max_depth": 1})
     sandbox = _LocalSandbox(tmp_path)
@@ -1473,7 +1539,6 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     assert events[-1] == ("followup", RunResultEvent("Still 7"))
 
 
-@pytest.mark.asyncio
 async def test_should_publish_stdout_while_python_is_running(settings, tmp_path):
     sandbox = _LocalSandbox(tmp_path)
     factory = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())
@@ -1525,7 +1590,6 @@ async def test_should_publish_stdout_while_python_is_running(settings, tmp_path)
     assert [reply["value"] for reply in sandbox.replies] == [None, None]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("abort", [False, True])
 async def test_blocked_stdout_publisher_stops_with_cell(settings, tmp_path, abort):
     sandbox = _LocalSandbox(tmp_path)
@@ -1571,7 +1635,6 @@ async def test_blocked_stdout_publisher_stops_with_cell(settings, tmp_path, abor
         await interpreter.abort()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("interruption", [DaytonaConnectionError, ClientTimeoutError])
 async def test_stream_resumes_at_cursor_without_repeating_host_calls(
     settings, tmp_path, monkeypatch, interruption
@@ -1608,7 +1671,6 @@ async def test_stream_resumes_at_cursor_without_repeating_host_calls(
         await asyncio.to_thread(interpreter.shutdown)
 
 
-@pytest.mark.asyncio
 async def test_unknown_worker_cleanup_fails_closed(settings, tmp_path, monkeypatch):
     sandbox = _LocalSandbox(tmp_path)
     interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
@@ -1626,7 +1688,6 @@ async def test_unknown_worker_cleanup_fails_closed(settings, tmp_path, monkeypat
     assert sandbox.contexts == sandbox.deleted
 
 
-@pytest.mark.asyncio
 async def test_cell_timer_pauses_during_slow_host_rpc_and_times_out_pure_python(settings, tmp_path):
     sandbox = _LocalSandbox(tmp_path)
     short_settings = settings.model_copy(update={"daytona_exec_timeout_seconds": 1})
@@ -1701,7 +1762,6 @@ async def test_cell_timer_pauses_during_slow_host_rpc_and_times_out_pure_python(
     assert set(sandbox.contexts) == set(sandbox.deleted)
 
 
-@pytest.mark.asyncio
 async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(settings, tmp_path):
     sandbox = _LocalSandbox(tmp_path)
     factory = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())
@@ -1744,7 +1804,6 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
         await asyncio.to_thread(interpreter.shutdown)
 
 
-@pytest.mark.asyncio
 async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries(
     tmp_path, monkeypatch, settings
 ):
@@ -1779,7 +1838,6 @@ async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries
         )
 
 
-@pytest.mark.asyncio
 async def test_artifact_scan_bounds_directory_depth(tmp_path, monkeypatch, settings):
     sandbox = _LocalSandbox(tmp_path)
     root = tmp_path / "artifacts"
@@ -1792,7 +1850,6 @@ async def test_artifact_scan_bounds_directory_depth(tmp_path, monkeypatch, setti
         await list_new_artifacts(sandbox, {}, settings=settings)
 
 
-@pytest.mark.asyncio
 async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch, settings):
     sandbox = _LocalSandbox(tmp_path)
     root = tmp_path / "artifacts"
@@ -1849,7 +1906,6 @@ async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch, sett
     ]
 
 
-@pytest.mark.asyncio
 async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(settings, tmp_path):
     sandbox = _LocalSandbox(tmp_path)
     sandbox.process = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=0)))
@@ -1891,7 +1947,6 @@ async def test_ephemeral_sandbox_creates_without_volumes_and_always_deletes(sett
         daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
 
-@pytest.mark.asyncio
 async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeypatch):
     monkeypatch.setenv("DAYTONA_V2_API_URL", "https://daytona.invalid")
     with pytest.raises(ValueError, match="Unset DAYTONA_V2_API_URL"):
@@ -1929,7 +1984,6 @@ async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeyp
     sandbox.fs.download_file.assert_awaited_once_with("/workspace/artifacts/out.txt", destination)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("expected_size", [0, 2, 8])
 async def test_artifact_download_cancels_growth_using_pinned_sdk(tmp_path, expected_size):
     seen = []
@@ -1961,7 +2015,6 @@ async def test_artifact_download_cancels_growth_using_pinned_sdk(tmp_path, expec
     assert stream.close.await_count >= 1
 
 
-@pytest.mark.asyncio
 async def test_decision_lm_reuse_for_independent_skills_and_memory(settings, tmp_path, monkeypatch):
     _skill(tmp_path, "rare-skill", "Handle specialized actuarial tables")
     _skill(tmp_path, "general-csv", "Analyze tabular CSV files")
@@ -2011,7 +2064,6 @@ async def test_decision_lm_reuse_for_independent_skills_and_memory(settings, tmp
     assert memory_lms[-1] is provided
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("max_iters", [1, 3])
 async def test_preloaded_optimized_state_skips_disk_reads_and_clears_predictor_lms(
     settings, tmp_path, max_iters
@@ -2074,7 +2126,6 @@ async def test_preloaded_optimized_state_skips_disk_reads_and_clears_predictor_l
 @pytest.mark.skipif(
     os.environ.get("FLEET_RUN_PHASE2_LIVE") != "1", reason="Requires authorized live services"
 )
-@pytest.mark.asyncio
 async def test_live_daytona_enforces_worker_deadline():
     settings = Settings()
     async with make_daytona_client(settings) as daytona, ephemeral_sandbox(daytona, settings) as vm:
@@ -2114,7 +2165,6 @@ async def test_live_daytona_enforces_worker_deadline():
 @pytest.mark.skipif(
     os.environ.get("FLEET_RUN_PHASE2_LIVE") != "1", reason="Requires authorized live services"
 )
-@pytest.mark.asyncio
 async def test_live_streamed_worker_failure_recovery(monkeypatch):
     class LiveSettings(Settings):
         database_url: str = "postgresql://localhost/unused"
@@ -2242,7 +2292,6 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
 @pytest.mark.skipif(
     os.environ.get("FLEET_RUN_PHASE2_LIVE") != "1", reason="Requires authorized live services"
 )
-@pytest.mark.asyncio
 async def test_live_two_turn_csv(tmp_path):
     """Run on an isolated Daytona v2 sandbox and inspect a local MLflow trace."""
     import mlflow
@@ -2375,7 +2424,6 @@ def test_model_can_select_an_arbitrary_skill_set(settings, monkeypatch, expected
     assert [skill.name for skill in selection.active_skills] == expected
 
 
-@pytest.mark.asyncio
 async def test_production_skills_catalog_and_independent_selection(settings, tmp_path, monkeypatch):
     skills_root = Path(__file__).resolve().parents[1] / "skills"
     registry = SkillRegistry.load(skills_root)
@@ -2527,7 +2575,6 @@ async def test_production_skills_catalog_and_independent_selection(settings, tmp
     assert [s.name for s in generated_registry.skills] == ["eur-revenue"]
 
 
-@pytest.mark.asyncio
 async def test_recursive_synthesis_can_recover_a_failed_batch_item(settings, tmp_path):
     class PartiallyFailingLM(DummyLM):
         def __call__(self, prompt=None, **kwargs):
@@ -2575,7 +2622,6 @@ async def test_recursive_synthesis_can_recover_a_failed_batch_item(settings, tmp
     assert telemetry.sub_lm_queries == 3
 
 
-@pytest.mark.asyncio
 async def test_two_pinned_skills_have_complete_instructions_in_first_prompt(settings, tmp_path):
     registry = SkillRegistry.load(tmp_path)
     middle_rule = "Check the synthetic label CEDAR-47 / café."
@@ -2631,7 +2677,6 @@ async def test_two_pinned_skills_have_complete_instructions_in_first_prompt(sett
     assert json.loads(result.history.model_dump_json())["messages"][0]["active_skills"] == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("pins", [None, ["short-review", "long-review"]])
 async def test_long_installed_skill_is_readable_past_preview(settings, tmp_path, monkeypatch, pins):
     registry = SkillRegistry.load(tmp_path)
@@ -2704,7 +2749,6 @@ async def test_long_installed_skill_is_readable_past_preview(settings, tmp_path,
 @pytest.mark.skipif(
     os.environ.get("FLEET_RUN_PHASE2_LIVE") != "1", reason="Requires authorized live services"
 )
-@pytest.mark.asyncio
 async def test_live_skill_selection_and_ab_results():
     """Verify live Jev routing and compare correct results from both arms in Daytona."""
 
@@ -3007,7 +3051,6 @@ def test_skill_selector_reassesses_with_history_files_and_local_installs(
     )
 
 
-@pytest.mark.asyncio
 async def test_turn_telemetry_detects_real_iteration_limit(settings, tmp_path):
     telemetry = TurnTelemetry()
     model = DummyLM(
@@ -3130,7 +3173,6 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings,
     assert _TOOL_DOCS_HEADER not in disk_stripped.generate_action.signature.instructions
 
 
-@pytest.mark.asyncio
 async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     def spawn_agent(task: str) -> dict:
         """Delegate a workspace subtask."""
@@ -3252,7 +3294,6 @@ def test_format_selector_task_bounds_context_and_prioritizes_the_current_request
     assert bounded["previous_exchanges"]
 
 
-@pytest.mark.asyncio
 async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
     tmp_path, monkeypatch, settings
 ):
@@ -3392,7 +3433,6 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
     assert list((tmp_path / "artifacts").iterdir()) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["single_cell", "disagreement", "xml_fallback", "file_backed"])
 async def test_validated_calculation_submission(settings, tmp_path, monkeypatch, case):
     tmp_path.joinpath("prices.csv").write_text("2,8,3\n")
@@ -3508,7 +3548,6 @@ def dispatch_prompt():
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("case", "model_name"),
     [
@@ -3611,7 +3650,7 @@ async def test_bounded_dispatch_uses_native_rlm(
 
 
 def test_activity_projects_declared_output_without_native_thinking():
-    from fleet_rlm.activity_evidence import redact_evidence, response_values
+    from fleet_rlm.activity import redact_evidence, response_values
 
     response = Response(
         id=None,
@@ -3650,7 +3689,6 @@ def test_dispatch_solver_checks_changed_schedules_and_disagreement(tmp_path, mon
     assert not output.exists()
 
 
-@pytest.mark.asyncio
 async def test_dispatch_memory_has_no_distillation_without_a_slot(settings, monkeypatch):
     budget = ModelCallBudget()
     budget.claim("skill")

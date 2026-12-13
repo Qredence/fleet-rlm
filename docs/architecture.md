@@ -4,6 +4,8 @@
 
 The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers, starts the runtime, and serves health probes. The [HTTP package](../backend/src/fleet_rlm/http/) owns request access and the chat, workspace, settings, provider, and optimization routes. The workspace bearer check runs before request bodies are read. Provider administration uses the separate administrator bearer.
 
+[HTTP dependencies](../backend/src/fleet_rlm/http/dependencies.py) own runtime access and workspace validation. [Model resolution](../backend/src/fleet_rlm/http/models.py) belongs to the request layer. Routers remain independent.
+
 ## Chat and workspace
 
 The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one running root per session, hydrates durable files and calls the [agent](../backend/src/fleet_rlm/agent.py). Each RLM invocation receives scoped tools, model selection and an interpreter factory. Children run with their own interpreter. The [stream mapper](../backend/src/fleet_rlm/ui_stream.py) produces AI SDK frames, and FastAPI sends JSON events followed by raw `[DONE]`. MLflow correlates the turn and children using Fleet run identifiers.
@@ -24,27 +26,44 @@ Fleet uses Sign in with ChatGPT’s open-source plan authorization for those mod
 
 ### Execution evidence and publication
 
-The serving and offline workspace programs share the native action XML
-adapter and a thread-safe delegation counter. The adapter retries one
-terminal action parse failure only when no output has streamed. An explicit
-adapter still takes precedence. Offline evaluation additionally preserves
-the failed predictor identity for GEPA. Each child inherits the same call
-budget and workspace, with its own interpreter and depth.
+[The agent](../backend/src/fleet_rlm/agent.py) invokes native DSPy for chat
+and offline evaluation. Both share action and Python error accounting,
+completion detection, depth limits and a thread-safe delegation allowance.
+Children inherit the workspace and submodel with empty history and a fresh
+interpreter. Provider requests, delegations and GEPA metric calls have
+separate limits. Evaluation scopes tools per example and preserves predictor
+identity. Serving owns session history, cancellation and publication.
+
+The shared XML adapter retries one terminal action parse failure before any
+output streams. Explicit adapters take precedence. Offline evaluation retains
+the failed predictor identity for GEPA. Keep the interpreter bridge because
+[DSPy 3.5.0](https://github.com/stanfordnlp/dspy/blob/3.5.0/dspy/predict/rlm.py)
+still executes synchronous interpreter calls in the async loop. Calling
+`aforward()` directly would block the event loop.
 
 The interpreter filters eligible artifact paths and checks the whole changed
 batch before either chat or evaluation starts downloads. Both paths verify
 the scanned size and digest. The evaluator keeps a separate per-file memory
 cap. Only the serving path publishes objects and commits the manifest.
 
-The [activity recorder](../backend/src/fleet_rlm/activity.py) produces structured evidence for the live stream. The [evidence policy](../backend/src/fleet_rlm/activity_evidence.py) redacts sensitive values, limits evidence to 16 KiB per row and 128 KiB per turn, and filters legacy transcript parts for public replay. The trace endpoint checks session and run ownership before reading historical evidence.
+The [activity recorder](../backend/src/fleet_rlm/activity.py) produces structured evidence for the live stream. Its evidence policy redacts sensitive values, limits evidence to 16 KiB per row and 128 KiB per turn, and filters legacy transcript parts for public replay. The trace endpoint checks session and run ownership before reading historical evidence.
 
 The chat router buffers definitive artifact and answer frames until root finalization confirms the database write. A rejected write can persist a failed transcript. A worker that loses ownership withholds the buffered frames and leaves the winner's workspace binding intact. The HTTP suite covers disconnect, replay and rejected publication.
 
 ## Optimization
 
-The optimization API parses requests, resolves roles, and maps errors to HTTP. The runner resolves the dataset and branch for job admission, persists a credential-free job snapshot, then starts the supervisor. Postgres owns provider records, dataset metadata, jobs and promotions. A partial unique index fences active jobs by target. The [supervisor](../backend/src/fleet_rlm/opt_runner.py) holds process-local task handles, checks durable cancellation requests, prepares the dataset, and starts the [offline CLI](../backend/src/fleet_rlm/optimize.py). Built-in datasets ship with the application; custom datasets use host-side object storage or a configured Daytona Volume. The supervisor persists progress and terminal results. The browser reads named snapshot, update and done events and can poll for job state.
+The API and supervisor enforce admission limits with `JobOptions`. The
+[worker specification](../backend/src/fleet_rlm/opt_spec.py) validates both
+local CLI arguments and private job files for RLM, Skill Selector and
+MemoryGate. The supervisor passes the job file path to the subprocess.
+[Provider credentials](../backend/src/fleet_rlm/llm_registry.py) and database
+URLs stay in separate private files. Only selected public fields enter the
+admission snapshot. Skill revision and procedure evaluation retain their own
+entry points.
 
-RLM optimization snapshots the serving incumbent at admission. Native DSPy compares the incumbent and candidate on the same holdout, and PostgreSQL checks incumbent freshness during promotion. Serving restores instructions with request-local tools and model selection. See the [evaluation guide](evaluation.md) for scores, evidence, and reproduction.
+The runner resolves the dataset and branch before starting the supervisor. Postgres owns provider records, dataset metadata, jobs and promotions. A partial unique index fences active jobs by target. The [supervisor](../backend/src/fleet_rlm/opt_runner.py) holds process-local task handles, checks durable cancellation requests, prepares the dataset, and starts the [offline CLI](../backend/src/fleet_rlm/optimize.py). New uploads go to Neon Object Storage. The host still reads existing Daytona Volume datasets and verifies the size and digest before use. File workers receive fixtures without database credentials. Historical RLM examples and procedure memory fixtures require isolated Postgres branches. A single Postgres update records progress and returns the cancellation flag while the worker still owns the job. The browser reads named snapshot, update and done events and can poll for job state.
+
+RLM optimization snapshots the serving incumbent at admission. Native DSPy compares the incumbent and candidate on the same holdout, and PostgreSQL checks incumbent freshness during promotion. DSPy’s `set_lm(None)` clears predictor model bindings before saving and after loading. Serving restores instructions with request-local tools and model selection. See the [evaluation guide](evaluation.md) for scores, evidence, and reproduction.
 
 Skill Selector jobs fit per-skill thresholds with ReAnchor using the same DSPy routing program as chat. Version 2 artifacts bind each threshold to its criteria and the resolved decision model. Promotion requires that exact model snapshot and pins it for skill routing. Fleet uses `0.70` for skills without a compatible threshold. Legacy Choice artifacts remain in promotion storage for releases that support them. [DSPy ReAnchor](https://dspy.ai/current/api/experimental/ReAnchor/) · [TypeSafe Noul](https://docs.typesafe.ai/primitives/noul)
 

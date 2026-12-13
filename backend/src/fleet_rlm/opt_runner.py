@@ -11,7 +11,7 @@ import sys
 import weakref
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -21,25 +21,30 @@ from uuid import UUID
 
 import dspy
 import httpx
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from sqlalchemy import or_, select, tuple_
 
 from . import agent, interpreter, llm_registry, opt_datasets
 from . import db as store
-from .config import Settings
-from .rlm_incumbent import RlmIncumbent, snapshot
-from .skill_names import SkillLabelNames
-from .skills import SkillRegistry, _bundled_skills_dir, read_skill_calibration
+from .config import Settings, optimizer_settings_secrets, scrub_secrets
+from .opt_spec import (
+    JobOptions,
+    OptimizationTarget,
+    ProgramKind,
+    RlmIncumbent,
+    RoleName,
+    WorkerSpec,
+    snapshot,
+)
+from .skills import SkillLabelNames, SkillRegistry, _bundled_skills_dir, read_skill_calibration
 from .storage import ObjectStorage, StorageError, StorageIntegrityError
 
 _LOG = logging.getLogger(__name__)
 
-type OptimizationTarget = opt_datasets.OptimizationTarget
 type OptimizationBranchMode = Literal[
     "auto_neon", "configured_branch", "custom_branch", "direct_readonly"
 ]
 type DatasetStorageBackend = Literal["builtin", "neon", "daytona_volume"]
-type RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"]
 
 OPT_LOG_MAX_BYTES = 32 * 1024
 NEON_API_BASE = "https://console.neon.tech/api/v2"
@@ -88,108 +93,30 @@ _SUBPROCESS_ENV_PASSTHROUGH: tuple[str, ...] = (
 
 
 class OptimizationRuntimeLike(Protocol):
-    @property
-    def settings(self) -> Settings:
-        raise NotImplementedError
-
-    @property
-    def sessionmaker(self) -> store.SessionFactory:
-        raise NotImplementedError
-
-    @property
-    def daytona(self) -> Any:
-        raise NotImplementedError
-
-    @property
-    def volume_daytona(self) -> Any:
-        raise NotImplementedError
-
-    @property
-    def storage(self) -> ObjectStorage:
-        raise NotImplementedError
-
-    @property
-    def skills(self) -> SkillRegistry:
-        raise NotImplementedError
-
-    @property
-    def sub_lm(self) -> dspy.BaseLM:
-        raise NotImplementedError
-
-    @property
-    def decision_lm(self) -> dspy.BaseLM:
-        raise NotImplementedError
-
-    @property
-    def optimized_program_state(self) -> dict[str, Any] | None:
-        raise NotImplementedError
-
-    @property
-    def mlflow_experiment_id(self) -> str | None:
-        raise NotImplementedError
-
-    @property
-    def mlflow_optimization_experiment_id(self) -> str | None:
-        raise NotImplementedError
-
-    @property
-    def artifact_cache_dir(self) -> Path:
-        raise NotImplementedError
-
-    @property
-    def rlm_state_cache(self) -> dict[str, dict[str, Any]]:
-        raise NotImplementedError
-
-    @property
-    def optimization_tasks(self) -> dict[UUID, asyncio.Task[None]]:
-        raise NotImplementedError
-
-    @property
-    def optimization_procs(self) -> dict[UUID, Any]:
-        raise NotImplementedError
-
-    @property
-    def optimization_cancel_events(self) -> dict[UUID, asyncio.Event]:
-        raise NotImplementedError
-
-    @property
-    def shutdown_event(self) -> asyncio.Event:
-        raise NotImplementedError
+    settings: Settings
+    sessionmaker: store.SessionFactory
+    daytona: Any
+    volume_daytona: Any
+    storage: ObjectStorage
+    skills: SkillRegistry
+    sub_lm: dspy.BaseLM
+    decision_lm: dspy.BaseLM
+    optimized_program_state: dict[str, Any] | None
+    mlflow_experiment_id: str | None
+    mlflow_optimization_experiment_id: str | None
+    artifact_cache_dir: Path
+    rlm_state_cache: dict[str, dict[str, Any]]
+    optimization_tasks: dict[UUID, asyncio.Task[None]]
+    optimization_procs: dict[UUID, Any]
+    optimization_cancel_events: dict[UUID, asyncio.Event]
+    shutdown_event: asyncio.Event
 
 
-@dataclass(frozen=True)
-class ResolvedRoleCredential:
-    """Resolved per-role LM credential for an optimization run (never persisted)."""
-
-    role: RoleName
-    model: str
-    dialect: llm_registry.ProviderDialect | None = None
-    api_mode: llm_registry.ProviderApiMode = "auto"
-    api_key: str | None = field(default=None, repr=False)
-    base_url: str | None = field(default=None, repr=False)
+class ResolvedRoleCredential(llm_registry.RoleModelConfig):
     provider_id: UUID | None = None
-    provider_name: str | None = None
-    timeout: float | None = None
-    reasoning_effort: str | None = None
 
     def to_credentials_payload(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "api_mode": self.api_mode,
-        }
-        if self.reasoning_effort:
-            payload["reasoning_effort"] = self.reasoning_effort
-        if self.dialect is not None:
-            payload["dialect"] = self.dialect
-        if self.api_key is not None:
-            payload["api_key"] = self.api_key
-        if self.base_url is not None:
-            payload["base_url"] = self.base_url
-        if self.provider_name is not None:
-            payload["provider_name"] = self.provider_name
-        if self.timeout is not None:
-            payload["timeout"] = self.timeout
-        return payload
+        return self.model_dump(exclude={"provider_id"}, exclude_none=True)
 
     def to_provenance(self) -> dict[str, Any]:
         """Non-secret metadata safe to persist in config_json."""
@@ -203,41 +130,21 @@ class ResolvedRoleCredential:
         }
 
 
-@dataclass(frozen=True)
-class JobRunSpec:
-    """Normalized launch parameters shared by job admission and the subprocess supervisor."""
-
+class JobRunSpec(JobOptions, frozen=True):
     target: store.OptimizationJobTarget
-    program_kind: Literal["rlm", "flex"] = "rlm"
-    rlm_experiment: Literal["qualify", "baseline", "search", "compare"] = "qualify"
-    gepa_component_selector: Literal["default", "action"] = "default"
-    comparison_job_id: UUID | None = None
     comparison_candidate: Path | None = None
-    search_report: Mapping[str, Any] | None = field(default=None, repr=False)
-    train_ratio: float | None = None
-    val_ratio: float | None = None
-    seed: int = 0
-    auto: Literal["light", "medium", "heavy"] | None = None
-    max_metric_calls: int | None = None
-    holdout_repeats: int = 3
-    disable_cache: bool = True
-    local_interpreter: bool = False
-    num_threads: int | None = None
-    limit: int = 200
-    force: bool = False
-    reflection_lm: str | None = None
-    judge_lm: str | None = None
-    role_credentials: Mapping[RoleName, ResolvedRoleCredential] = field(default_factory=dict)
+    search_report: Mapping[str, Any] | None = Field(default=None, repr=False)
+    role_credentials: Mapping[RoleName, ResolvedRoleCredential] = Field(default_factory=dict)
     decision_provider_id: UUID | None = None
     memory_id: UUID | None = None
-    evaluation: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    evaluation: Mapping[str, Any] = Field(default_factory=dict, repr=False)
 
 
 def memory_workflow() -> Path:
     return _bundled_skills_dir() / "workflows" / "evaluate-memory"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ActiveArtifacts:
     """Resolved per-turn settings, RLM state, and per-target ReAnchor decision LMs."""
 
@@ -247,7 +154,7 @@ class ActiveArtifacts:
     memory_decision_lm: dspy.BaseLM | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BuiltinDatasetSummaryData:
     id: str
     name: str
@@ -258,7 +165,7 @@ class BuiltinDatasetSummaryData:
     summary_json: dict[str, Any]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OverviewTargetData:
     target: OptimizationTarget
     active_promotion: store.OptimizationPromotion | None
@@ -268,7 +175,7 @@ class OverviewTargetData:
     active_job: store.OptimizationJob | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OverviewData:
     workspace_overrides: dict[str, Any]
     targets: dict[OptimizationTarget, OverviewTargetData]
@@ -341,14 +248,6 @@ def env_path_for_target(settings: Settings, target: OptimizationTarget) -> str |
     return str(settings.memory_gate_path) if settings.memory_gate_path else None
 
 
-def daytona_volume_enabled(settings: Settings, *, daytona: object) -> bool:
-    return bool(
-        daytona is not None
-        and (settings.daytona_service_key or settings.daytona_api_key).get_secret_value().strip()
-        and settings.daytona_dataset_volume.strip()
-    )
-
-
 def optimization_experiment(settings: Settings) -> str:
     return f"{settings.mlflow_experiment}-optimization"
 
@@ -409,46 +308,30 @@ def _verify_cached_file(path: Path, expected_sha256: str, expected_size: int | N
         return False
 
 
-def _create_temp_path_in_cache(cache_dir: Path, prefix: str) -> Path:
-    ensure_private_cache_dir(cache_dir)
-    with NamedTemporaryFile(dir=cache_dir, prefix=prefix, suffix=".tmp", delete=False) as tmp:
-        tmp_path = Path(tmp.name)
-    if os.name == "posix":
-        with suppress(OSError):
-            os.chmod(tmp_path, 0o600)
-    return tmp_path
+def _temporary_file(target: Path) -> Path:
+    with NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as handle:
+        return Path(handle.name)
 
 
-def _write_private_file_atomic(directory: Path, target: Path, data: bytes) -> Path:
-    ensure_private_cache_dir(directory)
-    tmp_path = _create_temp_path_in_cache(directory, f"{target.stem[:12]}-")
+def _write_private_file_atomic(target: Path, data: bytes) -> Path:
+    """Publish a complete file with owner-only permissions."""
+    temporary = _temporary_file(target)
     try:
-        tmp_path.write_bytes(data)
-        if os.name == "posix":
-            with suppress(OSError):
-                os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, target)
-    except BaseException:
-        with suppress(OSError):
-            tmp_path.unlink()
-        raise
-    return target
+        temporary.write_bytes(data)
+        return temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def _write_private_secret_file(path: Path, text_content: str) -> Path:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(path, flags, 0o600)
+async def _download_verified(
+    storage: ObjectStorage, target: Path, key: str, digest: str, size: int
+) -> None:
+    temporary = await asyncio.to_thread(_temporary_file, target)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text_content)
-    except BaseException:
-        with suppress(OSError):
-            path.unlink()
-        raise
-    if os.name == "posix":
-        with suppress(OSError):
-            os.chmod(path, 0o600)
-    return path
+        await storage.download(key, temporary, sha256=digest, size=size)
+        await asyncio.to_thread(temporary.replace, target)
+    finally:
+        await asyncio.to_thread(temporary.unlink, missing_ok=True)
 
 
 async def materialize_artifact(
@@ -464,26 +347,18 @@ async def materialize_artifact(
         cached = cache_dir / f"{sha256}.json"
         if await asyncio.to_thread(_verify_cached_file, cached, sha256, size_bytes):
             return cached
-        tmp_path = await asyncio.to_thread(_create_temp_path_in_cache, cache_dir, f"{sha256[:12]}-")
-        try:
-            await runtime.storage.download(object_key, tmp_path, sha256=sha256, size=size_bytes)
-            if os.name == "posix":
-                await asyncio.to_thread(os.chmod, tmp_path, 0o600)
-            await asyncio.to_thread(os.replace, tmp_path, cached)
-        except BaseException:
-            with suppress(OSError):
-                await asyncio.to_thread(tmp_path.unlink, True)
-            raise
+        await _download_verified(runtime.storage, cached, object_key, sha256, size_bytes)
         return cached
 
 
 async def cache_dataset_bytes(cache_dir: Path, sha256: str, raw_bytes: bytes) -> Path:
     """Store verified dataset bytes in the private 0700 host SHA-256 cache."""
     async with _sha_lock(f"dataset:{sha256}"):
+        await asyncio.to_thread(ensure_private_cache_dir, cache_dir)
         cached = cache_dir / f"{sha256}.jsonl"
         if await asyncio.to_thread(_verify_cached_file, cached, sha256, len(raw_bytes)):
             return cached
-        return await asyncio.to_thread(_write_private_file_atomic, cache_dir, cached, raw_bytes)
+        return await asyncio.to_thread(_write_private_file_atomic, cached, raw_bytes)
 
 
 async def evict_cached_dataset(cache_dir: Path, sha256: str) -> None:
@@ -516,28 +391,13 @@ async def materialize_dataset_bytes(
             digest = await asyncio.to_thread(lambda: hashlib.sha256(raw).hexdigest())
             if len(raw) != record.size_bytes or digest != record.sha256:
                 raise StorageIntegrityError("Daytona volume dataset integrity check failed")
-            await asyncio.to_thread(_write_private_file_atomic, cache_dir, cached, raw)
+            await asyncio.to_thread(_write_private_file_atomic, cached, raw)
             return raw, cached
 
-        tmp_path = await asyncio.to_thread(
-            _create_temp_path_in_cache, cache_dir, f"ds-{record.sha256[:12]}-"
+        await _download_verified(
+            runtime.storage, cached, record.object_key, record.sha256, record.size_bytes
         )
-        try:
-            await runtime.storage.download(
-                record.object_key,
-                tmp_path,
-                sha256=record.sha256,
-                size=record.size_bytes,
-            )
-            if os.name == "posix":
-                await asyncio.to_thread(os.chmod, tmp_path, 0o600)
-            await asyncio.to_thread(os.replace, tmp_path, cached)
-            raw = await asyncio.to_thread(cached.read_bytes)
-        except BaseException:
-            with suppress(OSError):
-                await asyncio.to_thread(tmp_path.unlink, True)
-            raise
-        return raw, cached
+        return await asyncio.to_thread(cached.read_bytes), cached
 
 
 # ---------------------------------------------------------------------------
@@ -605,38 +465,16 @@ async def store_dataset_bytes(
     *,
     dataset_id: UUID,
     raw_bytes: bytes,
-    storage_backend: store.OptimizationStorageBackend,
-) -> tuple[str, str | None, str, int]:
-    """Write validated dataset bytes to Neon S3 or Daytona Volume and warm the host SHA cache.
-
-    Returns ``(object_key, storage_volume, sha256, size_bytes)``.
-    """
-    if storage_backend == "daytona_volume":
-        rel_path = f"datasets/{dataset_id}.jsonl"
-        storage_volume, object_key = await interpreter.write_volume_dataset(
-            runtime.settings,
-            rel_path,
-            raw_bytes,
-            daytona=runtime.volume_daytona or runtime.daytona,
-        )
-        digest = await asyncio.to_thread(lambda: hashlib.sha256(raw_bytes).hexdigest())
-        size_bytes = len(raw_bytes)
-    else:
-        object_key = runtime.storage.optimization_dataset_key(dataset_id)
-        storage_volume = None
-
-        def _stage_file(temp_dir: str) -> Path:
-            local = Path(temp_dir) / "dataset.jsonl"
-            local.write_bytes(raw_bytes)
-            return local
-
-        with TemporaryDirectory(prefix="fleet-opt-ds-") as temporary:
-            local_path = await asyncio.to_thread(_stage_file, temporary)
-            digest, size_bytes = await runtime.storage.put_object(object_key, local_path)
+) -> tuple[str, str, int]:
+    object_key = runtime.storage.optimization_dataset_key(dataset_id)
+    with TemporaryDirectory(prefix="fleet-opt-ds-") as temporary:
+        path = Path(temporary) / "dataset.jsonl"
+        await asyncio.to_thread(path.write_bytes, raw_bytes)
+        digest, size_bytes = await runtime.storage.put_object(object_key, path)
 
     with suppress(OSError):
         await cache_dataset_bytes(runtime.artifact_cache_dir, digest, raw_bytes)
-    return object_key, storage_volume, digest, size_bytes
+    return object_key, digest, size_bytes
 
 
 async def delete_dataset_from_backend(
@@ -885,73 +723,45 @@ async def resolve_active_artifacts(
 
     updated = effective
     rlm_state = runtime.optimized_program_state
-    skills_decision_lm: dspy.BaseLM | None = None
-    memory_decision_lm: dspy.BaseLM | None = None
-
-    if (skills_promo := promotions.get("skills")) is not None:
+    decisions: dict[str, dspy.BaseLM | None] = {}
+    for target in ("skills", "memory", "rlm"):
+        promo = promotions.get(target)
+        if promo is None:
+            continue
         try:
+            if target == "rlm":
+                if promo.program_kind == "flex":
+                    _LOG.warning("Skipping unsupported Flex promotion %s", promo.id)
+                else:
+                    rlm_state = await _promoted_rlm_state(runtime, updated, promo)
+                continue
+
             path = await materialize_artifact(
                 runtime,
-                object_key=skills_promo.artifact_object_key,
-                sha256=skills_promo.artifact_sha256,
-                size_bytes=skills_promo.artifact_size_bytes,
+                object_key=promo.artifact_object_key,
+                sha256=promo.artifact_sha256,
+                size_bytes=promo.artifact_size_bytes,
             )
-            calibration = await asyncio.to_thread(read_skill_calibration, path)
-            calibration.validate_decision_model(skills_promo.resolved_decision_model)
-            skills_decision_lm = await _resolve_promotion_decision_lm(
-                runtime, skills_promo, updated
-            )
-            updated = updated.model_copy(update={"skill_selector_path": path})
+            if target == "skills":
+                calibration = await asyncio.to_thread(read_skill_calibration, path)
+                calibration.validate_decision_model(promo.resolved_decision_model)
+            field = "skill_selector_path" if target == "skills" else "memory_gate_path"
+            decision = await _resolve_promotion_decision_lm(runtime, promo, updated)
+            updated = updated.model_copy(update={field: path})
+            decisions[target] = decision
         except Exception as error:
             _LOG.warning(
-                "Could not materialize promoted skills artifact %s (%s); "
-                "falling back to env/default",
-                skills_promo.artifact_sha256[:12],
+                "Could not materialize promoted %s artifact %s (%s); falling back to env/default",
+                target,
+                promo.artifact_sha256[:12],
                 type(error).__name__,
             )
-
-    if (memory_promo := promotions.get("memory")) is not None:
-        try:
-            path = await materialize_artifact(
-                runtime,
-                object_key=memory_promo.artifact_object_key,
-                sha256=memory_promo.artifact_sha256,
-                size_bytes=memory_promo.artifact_size_bytes,
-            )
-            memory_decision_lm = await _resolve_promotion_decision_lm(
-                runtime, memory_promo, updated
-            )
-            updated = updated.model_copy(update={"memory_gate_path": path})
-        except Exception as error:
-            _LOG.warning(
-                "Could not materialize promoted memory artifact %s (%s); "
-                "falling back to env/default",
-                memory_promo.artifact_sha256[:12],
-                type(error).__name__,
-            )
-
-    if (rlm_promo := promotions.get("rlm")) is not None:
-        if rlm_promo.program_kind == "flex":
-            _LOG.warning(
-                "Skipping active RLM promotion %s with unsupported program_kind='flex'",
-                rlm_promo.id,
-            )
-        else:
-            try:
-                rlm_state = await _promoted_rlm_state(runtime, updated, rlm_promo)
-            except Exception as error:
-                _LOG.warning(
-                    "Could not materialize promoted RLM artifact %s (%s); "
-                    "falling back to env/default",
-                    rlm_promo.artifact_sha256[:12],
-                    type(error).__name__,
-                )
 
     return ActiveArtifacts(
         settings=updated,
         rlm_state=rlm_state,
-        skills_decision_lm=skills_decision_lm,
-        memory_decision_lm=memory_decision_lm,
+        skills_decision_lm=decisions.get("skills"),
+        memory_decision_lm=decisions.get("memory"),
     )
 
 
@@ -1064,7 +874,7 @@ async def load_overview_data(sessionmaker: store.SessionFactory) -> OverviewData
                     )
                 )
             ).all()
-            provider_names = {pid: name for pid, name in rows}
+            provider_names = dict(rows)
 
     targets: dict[OptimizationTarget, OverviewTargetData] = {}
     for target in opt_datasets.VALID_OPT_TARGETS:
@@ -1205,7 +1015,7 @@ class JobAdmissionError(ValueError):
         self.not_found = not_found
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _JobDataset:
     source: store.OptimizationDatasetSource
     name: str
@@ -1275,10 +1085,16 @@ async def _resolve_job_branch(
     settings: Settings,
     mode: OptimizationBranchMode | None,
     custom_url: str,
-    dataset_source: store.OptimizationDatasetSource,
+    requires_database: bool,
     *,
     allow_direct_opt_in: bool,
-) -> tuple[OptimizationBranchMode, str]:
+) -> tuple[OptimizationBranchMode | None, str | None]:
+    if (
+        not requires_database
+        and not custom_url
+        and mode not in ("custom_branch", "direct_readonly")
+    ):
+        return None, None
     auto_ready = bool(
         settings.neon_api_key
         and settings.neon_api_key.get_secret_value()
@@ -1289,7 +1105,7 @@ async def _resolve_job_branch(
     mode = mode or _default_branch_mode(
         custom_url, auto_ready=auto_ready, configured_url=configured_url
     )
-    if mode == "auto_neon":
+    if mode == "auto_neon" and requires_database:
         if not auto_ready:
             raise JobAdmissionError(
                 "Auto ephemeral Neon branch requires FLEET_NEON_API_KEY and FLEET_NEON_PROJECT_ID"
@@ -1297,15 +1113,11 @@ async def _resolve_job_branch(
         return mode, settings.database_direct_url
 
     if mode == "direct_readonly":
-        if not allow_direct_opt_in:
+        if requires_database or not allow_direct_opt_in:
             raise JobAdmissionError(
-                "Explicit allow_direct_opt_in=true confirmation is required for direct DB mode"
+                "Direct DB mode requires allow_direct_opt_in=true and a read-only JSONL evaluation"
             )
-        if dataset_source == "db":
-            raise JobAdmissionError(
-                "Direct DB mode is only allowed for read-only JSONL dataset evaluations"
-            )
-        return mode, settings.database_direct_url
+        return None, None
 
     if mode == "configured_branch":
         if not configured_url:
@@ -1330,7 +1142,7 @@ async def _resolve_job_branch(
 
     if opt_datasets.same_db_endpoint(url, settings):
         raise JobAdmissionError(primary_message)
-    return mode, url
+    return (mode, url) if requires_database else (None, None)
 
 
 def _job_config_snapshot(
@@ -1377,10 +1189,9 @@ async def admit_optimization_job(
     allow_direct_opt_in: bool,
 ) -> store.OptimizationJob:
     """Admit one durable job before registering its local supervisor."""
-    mode: OptimizationBranchMode | None = None
-    url: str | None = None
     if spec.target == "skill_revision":
         dataset = _JobDataset("builtin", SKILL_REVISION_BENCHMARK)
+        mode = url = None
     else:
         dataset = (
             _JobDataset("builtin", str(spec.evaluation["benchmark"]))
@@ -1388,12 +1199,13 @@ async def admit_optimization_job(
             else await _resolve_job_dataset(runtime, spec.target, dataset_id)
         )
         custom_url = custom_database_url.get_secret_value().strip() if custom_database_url else ""
+        requires_database = dataset.source == "db" or spec.target == "procedure_memory"
         try:
             mode, url = await _resolve_job_branch(
                 runtime.settings,
                 branch_mode,
                 custom_url,
-                dataset.source,
+                requires_database,
                 allow_direct_opt_in=allow_direct_opt_in,
             )
         except llm_registry.EndpointValidationError as error:
@@ -1407,7 +1219,9 @@ async def admit_optimization_job(
         config=config_snapshot,
         dataset_name=dataset.name,
     )
-    spec = replace(spec, comparison_candidate=candidate, search_report=search_report)
+    spec = spec.model_copy(
+        update={"comparison_candidate": candidate, "search_report": search_report}
+    )
     if incumbent is not None:
         config_snapshot["rlm_incumbent"] = incumbent.identity.model_dump(mode="json")
     if spec.memory_id is not None:
@@ -1484,16 +1298,13 @@ def build_subprocess_env(
     effective: Settings,
     *,
     target: store.OptimizationJobTarget,
-    program_kind: Literal["rlm", "flex"],
+    program_kind: ProgramKind,
     local_interpreter: bool,
     decision_credential: ResolvedRoleCredential | None = None,
+    database_required: bool = False,
 ) -> dict[str, str]:
     """Build an explicit allowlisted environment for the optimizer subprocess."""
-    env: dict[str, str] = {}
-    for key in _SUBPROCESS_ENV_PASSTHROUGH:
-        value = os.environ.get(key)
-        if value is not None:
-            env[key] = value
+    env = {key: os.environ[key] for key in _SUBPROCESS_ENV_PASSTHROUGH if key in os.environ}
 
     src_dir = str(backend_root() / "src")
     existing_pythonpath = env.get("PYTHONPATH", "")
@@ -1504,10 +1315,10 @@ def build_subprocess_env(
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
 
-    # Credential-free primary endpoints so Settings loads and guard_database_url remains active
-    # without leaking primary Postgres credentials to the subprocess.
-    env["FLEET_DATABASE_URL"] = _credential_free_pg_url(effective.database_url)
-    env["FLEET_DATABASE_DIRECT_URL"] = _credential_free_pg_url(effective.database_direct_url)
+    if database_required:
+        # Keep endpoint checks active without sharing the serving credentials.
+        env["FLEET_DATABASE_URL"] = _credential_free_pg_url(effective.database_url)
+        env["FLEET_DATABASE_DIRECT_URL"] = _credential_free_pg_url(effective.database_direct_url)
 
     # Workspace LLM / Decision model config
     env["FLEET_LLM_MODEL"] = effective.llm_model
@@ -1581,18 +1392,8 @@ def collect_extra_secrets(
     role_credentials: Mapping[RoleName, ResolvedRoleCredential] | None = None,
 ) -> list[str]:
     """Collect host, DB, and per-role secrets so logs/reports/errors never leak them."""
-    secrets = opt_datasets.optimizer_settings_secrets(settings, *db_urls)
-    if typesafe_key := os.environ.get("TYPESAFE_API_KEY"):
-        secrets.append(typesafe_key)
-    for cred in (role_credentials or {}).values():
-        if cred.api_key:
-            secrets.append(cred.api_key)
-        if cred.base_url:
-            with suppress(ValueError):
-                parsed = urlsplit(cred.base_url)
-                if parsed.password:
-                    secrets.append(parsed.password)
-    return list(dict.fromkeys(secret for secret in secrets if len(secret) >= 4))
+    secrets = optimizer_settings_secrets(settings, *db_urls)
+    return llm_registry.role_secrets(secrets, (role_credentials or {}).values())
 
 
 def append_log_tail(current: str, chunk: str) -> str:
@@ -1661,76 +1462,6 @@ async def _terminate_and_reap_proc(
             await proc.wait()
 
 
-def _optimizer_arguments(
-    spec: JobRunSpec, dataset_arg: Path | None, branch_mode: OptimizationBranchMode
-) -> list[str]:
-    cmd: list[str] = []
-    if dataset_arg is not None:
-        cmd.extend(["--dataset", str(dataset_arg)])
-    if branch_mode == "direct_readonly":
-        cmd.append("--allow-direct")
-    if spec.train_ratio is not None:
-        cmd.extend(["--train-ratio", str(spec.train_ratio)])
-    if spec.force:
-        cmd.append("--force")
-    if spec.num_threads is not None:
-        cmd.extend(["--num-threads", str(spec.num_threads)])
-
-    if spec.target == "rlm":
-        cmd.extend(_rlm_arguments(spec, dataset_arg))
-    return cmd
-
-
-def _rlm_arguments(spec: JobRunSpec, dataset_arg: Path | None) -> list[str]:
-    cmd: list[str] = []
-    cmd.extend(["--program", spec.program_kind])
-    if spec.rlm_experiment == "compare" and spec.comparison_candidate is None:
-        raise ValueError("Frozen comparison requires a verified candidate")
-    cmd.extend(
-        {
-            "qualify": ["--qualify-candidate", str(spec.comparison_candidate)]
-            if spec.comparison_candidate
-            else [],
-            "baseline": ["--baseline-only"],
-            "search": ["--search-only", "--gepa-component-selector", spec.gepa_component_selector],
-            "compare": ["--compare-candidate", str(spec.comparison_candidate)],
-        }[spec.rlm_experiment]
-    )
-    if spec.val_ratio is not None:
-        cmd.extend(["--val-ratio", str(spec.val_ratio)])
-    if spec.auto is not None:
-        cmd.extend(["--auto", spec.auto])
-    elif spec.max_metric_calls is not None:
-        cmd.extend(["--max-metric-calls", str(spec.max_metric_calls)])
-    cmd.extend(["--holdout-repeats", str(spec.holdout_repeats)])
-    if not spec.disable_cache:
-        cmd.append("--no-disable-cache")
-    if spec.local_interpreter:
-        cmd.append("--local-interpreter")
-    if spec.reflection_lm and "reflection_lm" not in spec.role_credentials:
-        cmd.extend(["--reflection-lm", spec.reflection_lm])
-    if spec.judge_lm and "judge_lm" not in spec.role_credentials:
-        cmd.extend(["--judge-lm", spec.judge_lm])
-    if dataset_arg is None:
-        cmd.extend(["--limit", str(spec.limit)])
-    return cmd
-
-
-async def _poll_job_cancellation(
-    sessionmaker: store.SessionFactory, job_id: UUID, event: asyncio.Event
-) -> bool:
-    if event.is_set():
-        return True
-    try:
-        if await store.is_optimization_job_cancel_requested(sessionmaker, job_id):
-            event.set()
-    except Exception as error:
-        _LOG.warning(
-            "Transient DB error polling cancel flag for job %s (%s)", job_id, type(error).__name__
-        )
-    return event.is_set()
-
-
 def _unsuccessful_exit(
     cancelled: bool, returncode: int | None, log_tail: str
 ) -> tuple[Literal["cancelled", "failed"], str] | None:
@@ -1779,49 +1510,48 @@ class _ProcessStop:
                 proc.kill()
 
 
-async def _write_worker_credentials(path: Path, spec: JobRunSpec) -> None:
-    credentials = {
-        role: credential.to_credentials_payload()
-        for role, credential in spec.role_credentials.items()
-    }
-    await asyncio.to_thread(_write_private_secret_file, path, json.dumps(credentials))
-
-
 async def _read_worker_report(path: Path, secrets: Sequence[str]) -> dict[str, Any] | None:
     with suppress(json.JSONDecodeError, OSError):
         report = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
         if isinstance(report, dict):
-            return opt_datasets.scrub_secrets(report, secrets)
+            return scrub_secrets(report, secrets)
     return None
 
 
-async def _worker_command(
+def _worker_command(
     spec: JobRunSpec,
-    branch_mode: OptimizationBranchMode | None,
     work_dir: Path,
     dataset_arg: Path | None,
     incumbent: RlmIncumbent | None = None,
+    db_url: str | None = None,
 ) -> list[str]:
-    db_url_file = work_dir / "database.url"
+    def write(name: str, data: str) -> Path:
+        return _write_private_file_atomic(work_dir / name, data.encode())
+
+    db_url_file = write("database.url", db_url) if db_url is not None else None
     report_path = work_dir / "report.json"
     progress_path = work_dir / "progress.jsonl"
-    artifact_path = work_dir / f"{spec.target}.json"
-    log_dir = work_dir / "logs"
-    credentials_file = work_dir / "credentials.json"
     if spec.target == "procedure_memory":
-        await asyncio.to_thread(
-            _write_private_secret_file, credentials_file, json.dumps(dict(spec.evaluation))
-        )
+        if db_url_file is None:
+            raise ValueError("Procedure memory requires an isolated database")
+        credentials = write("credentials.json", json.dumps(dict(spec.evaluation)))
         return [
             sys.executable,
             str(memory_workflow() / "evaluate.py"),
-            str(credentials_file),
+            str(credentials),
             str(db_url_file),
             str(progress_path),
             str(report_path),
         ]
+
+    credentials_file = None
+    if spec.role_credentials or spec.target == "skill_revision":
+        roles = {
+            role: credential.to_credentials_payload()
+            for role, credential in spec.role_credentials.items()
+        }
+        credentials_file = write("credentials.json", json.dumps(roles))
     if spec.target == "skill_revision":
-        await _write_worker_credentials(credentials_file, spec)
         return [
             sys.executable,
             "-m",
@@ -1830,44 +1560,29 @@ async def _worker_command(
             str(progress_path),
             str(report_path),
         ]
-    assert branch_mode is not None
-    cmd: list[str] = [
-        sys.executable,
-        "-m",
-        "fleet_rlm.optimize",
-        "--target",
-        spec.target,
-        "--database-url-file",
-        str(db_url_file),
-        "--output",
-        str(artifact_path),
-        "--log-dir",
-        str(log_dir),
-        "--progress-file",
-        str(progress_path),
-        "--report-file",
-        str(report_path),
-        "--seed",
-        str(spec.seed),
-    ]
-    if spec.role_credentials:
-        await _write_worker_credentials(credentials_file, spec)
-        cmd.extend(["--credentials-file", str(credentials_file)])
-    if incumbent is not None:
-        incumbent_path = work_dir / "incumbent.json"
-        await asyncio.to_thread(
-            _write_private_secret_file, incumbent_path, incumbent.model_dump_json()
-        )
-        cmd.extend(["--incumbent-file", str(incumbent_path)])
-    if spec.search_report is not None:
-        search_path = work_dir / "search.json"
-        await asyncio.to_thread(
-            _write_private_secret_file, search_path, json.dumps(spec.search_report)
-        )
-        cmd.extend(["--search-report", str(search_path)])
-    cmd.extend(_optimizer_arguments(spec, dataset_arg, branch_mode))
 
-    return cmd
+    options = spec.model_dump(include=set(JobOptions.model_fields))
+    for role in ("reflection_lm", "judge_lm"):
+        if role in spec.role_credentials:
+            options.pop(role)
+    job = WorkerSpec(
+        **options,
+        target=spec.target,
+        dataset=dataset_arg,
+        output=work_dir / f"{spec.target}.json",
+        log_dir=work_dir / "logs",
+        report_file=report_path,
+        progress_file=progress_path,
+        credentials_file=credentials_file,
+        database_url_file=db_url_file if dataset_arg is None else None,
+        incumbent_file=write("incumbent.json", incumbent.model_dump_json()) if incumbent else None,
+        candidate=spec.comparison_candidate,
+        search_report=write("search.json", json.dumps(spec.search_report))
+        if spec.search_report is not None
+        else None,
+    )
+    path = write("job.json", job.model_dump_json(exclude_none=True))
+    return [sys.executable, "-m", "fleet_rlm.optimize", "--job-file", str(path)]
 
 
 async def _publish_worker_artifact(
@@ -1880,7 +1595,7 @@ async def _publish_worker_artifact(
     incumbent: RlmIncumbent | None,
 ) -> tuple[str | None, str | None, int | None] | None:
     """Verify the worker output and publish it while the job still owns its slot."""
-    has_artifact = path.is_file()
+    has_artifact = await asyncio.to_thread(path.is_file)
     candidate_digest = report_fields.get("candidate_sha256")
     if incumbent is not None:
         if report_fields.get("rlm_incumbent") != incumbent.identity.model_dump(mode="json"):
@@ -1899,7 +1614,7 @@ async def _publish_worker_artifact(
             raise RuntimeError("RLM artifact digest does not match qualification")
     if not has_artifact:
         return None, None, None
-    if not await store.touch_optimization_job_heartbeat(runtime.sessionmaker, job_id):
+    if await store.update_optimization_job_progress(runtime.sessionmaker, job_id) is None:
         return None
     key = runtime.storage.optimization_artifact_key(job_id, target)
     digest, size = await runtime.storage.put_object(key, path)
@@ -1956,31 +1671,36 @@ async def supervise_optimization_job(
     )
     proc: Any = None
 
-    async def stop_before_work(progress: dict[str, Any] | None = None) -> bool:
-        if progress is None:
-            job = await store.update_optimization_job_progress(runtime.sessionmaker, job_id)
-        else:
-            job = await store.update_optimization_job_progress(
-                runtime.sessionmaker,
-                job_id,
-                status="running",
-                stage=progress["stage"],
-                progress_json=progress,
-                started_at=datetime.now(UTC),
-            )
-        if job is None:
-            return True
-        if not (cancel_event.is_set() or job.cancel_requested):
-            return False
+    async def finish_error(
+        status: Literal["cancelled", "failed"],
+        message: str,
+        report: dict[str, Any] | None = None,
+    ) -> None:
         await store.finish_optimization_job(
             runtime.sessionmaker,
             job_id,
-            status="cancelled",
-            stage="cancelled",
-            progress_json={**progress_state, "stage": "cancelled", "label": "Cancelled"},
-            log_tail=log_tail,
-            error="Cancelled by user",
+            status=status,
+            stage=status,
+            progress_json={**progress_state, "stage": status, "label": status.capitalize()},
+            report_json=report,
+            log_tail=scrub_secrets(log_tail, extra_secrets),
+            error=scrub_secrets(message, extra_secrets)[:500],
         )
+
+    async def stop_before_work(progress: dict[str, Any] | None = None) -> bool:
+        cancelled = await store.update_optimization_job_progress(
+            runtime.sessionmaker,
+            job_id,
+            status="running" if progress else None,
+            stage=progress["stage"] if progress else None,
+            progress_json=progress,
+            started_at=datetime.now(UTC) if progress else None,
+        )
+        if cancelled is None:
+            return True
+        if not (cancel_event.is_set() or cancelled):
+            return False
+        await finish_error("cancelled", "Cancelled by user")
         return True
 
     try:
@@ -2015,18 +1735,18 @@ async def supervise_optimization_job(
 
             dataset_arg: Path | None = None
             if builtin_dataset_path is not None:
-                dataset_arg = builtin_dataset_path.resolve()
+                dataset_arg = await asyncio.to_thread(builtin_dataset_path.resolve)
             elif custom_dataset is not None:
                 raw_ds, _cached = await materialize_dataset_bytes(runtime, custom_dataset)
                 dataset_arg = work_dir / "dataset.jsonl"
                 await asyncio.to_thread(dataset_arg.write_bytes, raw_ds)
 
             db_url_file = work_dir / "database.url"
-            if db_url is not None:
-                await asyncio.to_thread(_write_private_secret_file, db_url_file, db_url)
 
             credentials_file = work_dir / "credentials.json"
-            cmd = await _worker_command(spec, branch_mode, work_dir, dataset_arg, incumbent)
+            cmd = await asyncio.to_thread(
+                _worker_command, spec, work_dir, dataset_arg, incumbent, db_url
+            )
 
             env = build_subprocess_env(
                 effective,
@@ -2034,6 +1754,7 @@ async def supervise_optimization_job(
                 program_kind=spec.program_kind,
                 local_interpreter=spec.local_interpreter,
                 decision_credential=spec.role_credentials.get("decision_lm"),
+                database_required=db_url is not None,
             )
 
             if await stop_before_work():
@@ -2055,9 +1776,7 @@ async def supervise_optimization_job(
                     line = await _read_log_line(proc.stdout)
                     if not line:
                         break
-                    decoded = opt_datasets.scrub_secrets(
-                        line.decode("utf-8", errors="replace"), extra_secrets
-                    )
+                    decoded = scrub_secrets(line.decode("utf-8", errors="replace"), extra_secrets)
                     log_tail = append_log_tail(log_tail, decoded)
 
             async def monitor_loop() -> None:
@@ -2071,24 +1790,23 @@ async def supervise_optimization_job(
                     tail_snapshot = log_tail
                     changed = tail_snapshot != last_flushed_tail
                     if latest is not None:
-                        progress_state = opt_datasets.scrub_secrets(latest, extra_secrets)
+                        progress_state = scrub_secrets(latest, extra_secrets)
                         changed = True
                     try:
-                        if changed:
-                            updated = await store.update_optimization_job_progress(
-                                runtime.sessionmaker,
-                                job_id,
-                                status="running",
-                                stage=str(progress_state.get("stage") or "running"),
-                                progress_json=progress_state,
-                                log_tail=tail_snapshot,
-                            )
-                            stop.ownership_lost |= updated is None
-                            last_flushed_tail = tail_snapshot
-                        else:
-                            stop.ownership_lost |= not await store.touch_optimization_job_heartbeat(
-                                runtime.sessionmaker, job_id
-                            )
+                        cancelled = await store.update_optimization_job_progress(
+                            runtime.sessionmaker,
+                            job_id,
+                            status="running" if changed else None,
+                            stage=str(progress_state.get("stage") or "running")
+                            if changed
+                            else None,
+                            progress_json=progress_state if changed else None,
+                            log_tail=tail_snapshot if changed else None,
+                        )
+                        stop.ownership_lost |= cancelled is None
+                        if cancelled:
+                            cancel_event.set()
+                        last_flushed_tail = tail_snapshot
                     except Exception as db_error:
                         _LOG.warning(
                             "Transient DB error updating optimization job %s progress (%s)",
@@ -2096,10 +1814,7 @@ async def supervise_optimization_job(
                             type(db_error).__name__,
                         )
 
-                    should_stop = stop.ownership_lost or await _poll_job_cancellation(
-                        runtime.sessionmaker, job_id, cancel_event
-                    )
-                    stop.poll(proc, should_stop)
+                    stop.poll(proc, stop.ownership_lost or cancel_event.is_set())
 
                     if stop.terminate_sent:
                         # Keep heartbeating while a cancelled process exits.
@@ -2131,8 +1846,8 @@ async def supervise_optimization_job(
 
             _, final_progress = await asyncio.to_thread(read_latest_progress, progress_path, 0)
             if final_progress is not None:
-                progress_state = opt_datasets.scrub_secrets(final_progress, extra_secrets)
-            scrubbed_log_tail = opt_datasets.scrub_secrets(log_tail, extra_secrets)
+                progress_state = scrub_secrets(final_progress, extra_secrets)
+            scrubbed_log_tail = scrub_secrets(log_tail, extra_secrets)
 
             report_payload = await _read_worker_report(report_path, extra_secrets)
 
@@ -2140,17 +1855,7 @@ async def supervise_optimization_job(
                 stop.terminate_sent, proc.returncode, scrubbed_log_tail
             )
             if unsuccessful is not None:
-                status, message = unsuccessful
-                await store.finish_optimization_job(
-                    runtime.sessionmaker,
-                    job_id,
-                    status=status,
-                    stage=status,
-                    progress_json={**progress_state, "stage": status, "label": status.capitalize()},
-                    report_json=report_payload,
-                    log_tail=scrubbed_log_tail,
-                    error=opt_datasets.scrub_secrets(message, extra_secrets),
-                )
+                await finish_error(*unsuccessful, report_payload)
                 return
 
             if spec.target == "skill_revision" and report_payload is None:
@@ -2207,39 +1912,17 @@ async def supervise_optimization_job(
             with suppress(OSError):
                 raw_artifact = await asyncio.to_thread(artifact_path.read_bytes)
                 cached_art = runtime.artifact_cache_dir / f"{artifact_sha256}.json"
-                await asyncio.to_thread(
-                    _write_private_file_atomic, runtime.artifact_cache_dir, cached_art, raw_artifact
-                )
+                await asyncio.to_thread(_write_private_file_atomic, cached_art, raw_artifact)
     except asyncio.CancelledError:
         await _terminate_and_reap_proc(proc, grace_seconds=5.0, terminate_sent=stop.terminate_sent)
         with suppress(Exception):
-            await store.finish_optimization_job(
-                runtime.sessionmaker,
-                job_id,
-                status="cancelled",
-                stage="cancelled",
-                progress_json={**progress_state, "stage": "cancelled", "label": "Cancelled"},
-                log_tail=opt_datasets.scrub_secrets(log_tail, extra_secrets),
-                error="Cancelled by server shutdown",
-            )
+            await finish_error("cancelled", "Cancelled by server shutdown")
     except Exception as error:
-        scrubbed_error = opt_datasets.scrub_secrets(
-            str(error)
-            or (
-                "Evaluation timed out" if isinstance(error, TimeoutError) else type(error).__name__
-            ),
-            extra_secrets,
-        )[:500]
+        fallback = (
+            "Evaluation timed out" if isinstance(error, TimeoutError) else type(error).__name__
+        )
         with suppress(Exception):
-            await store.finish_optimization_job(
-                runtime.sessionmaker,
-                job_id,
-                status="failed",
-                stage="failed",
-                progress_json={**progress_state, "stage": "failed", "label": "Failed"},
-                log_tail=opt_datasets.scrub_secrets(log_tail, extra_secrets),
-                error=scrubbed_error,
-            )
+            await finish_error("failed", str(error) or fallback)
     finally:
         runtime.optimization_procs.pop(job_id, None)
         runtime.optimization_tasks.pop(job_id, None)

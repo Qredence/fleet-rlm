@@ -357,7 +357,7 @@ print(json.dumps(matched))
     return set(json.loads(result.stdout))
 
 
-def _safe_workspace_component(name: str) -> bool:
+def safe_workspace_component(name: str) -> bool:
     return (
         bool(name)
         and name == name.strip()
@@ -370,21 +370,13 @@ def _safe_workspace_component(name: str) -> bool:
 
 
 def _is_valid_relative_path(path: str, *, root: str) -> bool:
-    if not path or path.startswith("/") or "\\" in path:
-        return False
-    parts = path.split("/")
-    return (
-        len(parts) >= 2
-        and parts[0] == root
-        and all(_safe_workspace_component(part) for part in parts)
-    )
+    directory, *parts = path.split("/")
+    return directory == root and bool(parts) and all(map(safe_workspace_component, parts))
 
 
 def _normalize_input_path(raw_path: str) -> str:
-    if not raw_path or raw_path.startswith("/") or "\\" in raw_path:
-        raise ValueError(f"Invalid workspace input path: {raw_path!r}")
     parts = raw_path.split("/")
-    if not all(_safe_workspace_component(part) for part in parts):
+    if not all(safe_workspace_component(part) for part in parts):
         raise ValueError(f"Invalid workspace input path: {raw_path!r}")
     normalized_parts = parts if parts[0] == "files" and len(parts) >= 2 else ["files", *parts]
     return "/".join(normalized_parts)
@@ -1299,47 +1291,6 @@ class DaytonaCodeInterpreter:
         return output.finish()
 
 
-class _DaytonaInterpreterFactory:
-    execution_instructions: str = DaytonaCodeInterpreter.execution_instructions
-
-    def __init__(
-        self,
-        sandbox: AsyncSandbox,
-        settings: Settings,
-        loop: asyncio.AbstractEventLoop,
-        *,
-        turn_deadline: float | None,
-        observe_startup: Callable[[], AbstractContextManager[None]],
-        dispatch: DispatchRequest | None,
-    ) -> None:
-        self._sandbox = sandbox
-        self._settings = settings
-        self._loop = loop
-        self._turn_deadline = turn_deadline
-        self._observe_startup = observe_startup
-        self._worker_arguments = (dispatch.bootstrap(),) if dispatch is not None else ()
-        if dispatch is not None:
-            self.execution_instructions = DISPATCH_INSTRUCTIONS
-
-    def __call__(
-        self,
-        *,
-        on_execution: ExecutionObserver | None = None,
-        on_tool: ToolObserver | None = None,
-    ) -> DaytonaCodeInterpreter:
-        return DaytonaCodeInterpreter(
-            self._sandbox,
-            self._loop,
-            timeout=self._settings.daytona_exec_timeout_seconds,
-            max_output_chars=self._settings.rlm_max_output_chars,
-            turn_deadline=self._turn_deadline,
-            on_execution=on_execution,
-            on_tool=on_tool,
-            observe_startup=self._observe_startup,
-            worker_arguments=self._worker_arguments,
-        )
-
-
 def make_interpreter_factory(
     sandbox: AsyncSandbox,
     settings: Settings,
@@ -1349,14 +1300,32 @@ def make_interpreter_factory(
     observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
     dispatch: DispatchRequest | None = None,
 ) -> Callable[..., DaytonaCodeInterpreter]:
-    return _DaytonaInterpreterFactory(
-        sandbox,
-        settings,
-        loop,
-        turn_deadline=turn_deadline,
-        observe_startup=observe_startup,
-        dispatch=dispatch,
-    )
+    worker_arguments = (dispatch.bootstrap(),) if dispatch else ()
+
+    class Factory:
+        execution_instructions = (
+            DISPATCH_INSTRUCTIONS if dispatch else DaytonaCodeInterpreter.execution_instructions
+        )
+
+        def __call__(
+            self,
+            *,
+            on_execution: ExecutionObserver | None = None,
+            on_tool: ToolObserver | None = None,
+        ):
+            return DaytonaCodeInterpreter(
+                sandbox,
+                loop,
+                timeout=settings.daytona_exec_timeout_seconds,
+                max_output_chars=settings.rlm_max_output_chars,
+                turn_deadline=turn_deadline,
+                observe_startup=observe_startup,
+                worker_arguments=worker_arguments,
+                on_execution=on_execution,
+                on_tool=on_tool,
+            )
+
+    return Factory()
 
 
 class ArtifactScanLimit(RuntimeError):
@@ -1600,7 +1569,7 @@ def _validate_dataset_rel_path(rel_path: str) -> str:
     if not cleaned or cleaned.startswith("/") or "\\" in cleaned:
         raise ValueError(f"Invalid dataset volume path: {rel_path!r}")
     parts = cleaned.split("/")
-    if not all(_safe_workspace_component(part) for part in parts):
+    if not all(safe_workspace_component(part) for part in parts):
         raise ValueError(f"Invalid dataset volume path: {rel_path!r}")
     return cleaned
 

@@ -1,21 +1,18 @@
-"""Shared optimization dataset validation, secret scanning/scrubbing, and DB endpoint guards."""
+"""Optimization dataset validation and database endpoint guards."""
 
 from __future__ import annotations
 
 import base64
 import json
-import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any, Literal, cast, overload
-from urllib.parse import unquote, unquote_plus, urlsplit
+from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 
-from pydantic import SecretStr
+from .config import Settings, contains_secret
+from .opt_spec import OptimizationTarget
+from .skills import SkillLabelNames, leading_skill_pins
 
-from .config import Settings
-from .skill_names import SkillLabelNames, leading_skill_pins
-
-type OptimizationTarget = Literal["rlm", "skills", "memory"]
 type SplitKind = Literal["train", "val", "holdout"]
 
 VALID_OPT_TARGETS: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm")
@@ -34,125 +31,9 @@ BUILTIN_DATASETS: dict[str, tuple[OptimizationTarget, str]] = {
 MAX_DATASET_BYTES = 10 * 1024 * 1024
 MAX_DATASET_ROWS = 2000
 
-_SECRET_SCAN_RE = re.compile(
-    r"(?:"
-    r"sk-[A-Za-z0-9_-]{16,}"
-    r"|dtn_[A-Za-z0-9_-]{12,}"
-    r"|tvly-[A-Za-z0-9_-]{12,}"
-    r"|napi_[A-Za-z0-9_-]{12,}"
-    r"|xai-[A-Za-z0-9_-]{12,}"
-    r"|gsk_[A-Za-z0-9_-]{16,}"
-    r"|AIza[0-9A-Za-z_-]{20,}"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}"
-    r"|github_pat_[A-Za-z0-9_]{20,}"
-    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
-    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
-    r"|postgres(?:ql)?(?:\+psycopg)?://[^\s\"'<>]+"
-    r"|https?://[^/\s\"'@:]+:[^/\s\"'@]+@[^\s\"'<>]+"
-    r"|Bearer\s+[A-Za-z0-9._~+/-]{16,}=*"
-    r"|[?&](?:api_?key|access_?token|auth_?token|token|secret|password|key)=[^\s&\"'#<>]+"
-    r")",
-    re.IGNORECASE,
-)
-SECRET_SCAN_RE = _SECRET_SCAN_RE
-# Logs also contain CLI-style assignments that are valid text inside a dataset.
-_LOG_SECRET_RE = re.compile(
-    _SECRET_SCAN_RE.pattern + r"|gsk_[A-Za-z0-9_-]{12,}"
-    r"|(?:api[_-]?key|token|secret|password)=[^\s&\"']{6,}",
-    re.IGNORECASE,
-)
-
 
 class DatasetValidationError(ValueError):
     """Raised when an optimization JSONL dataset fails schema, split, size, or secret validation."""
-
-
-def contains_secret(text: str) -> bool:
-    """Return True if *text* matches any raw credential or secret pattern."""
-    return bool(_SECRET_SCAN_RE.search(text))
-
-
-def database_url_secrets(settings: Settings, *urls: str | None) -> list[str]:
-    """Collect PostgreSQL DSNs and password values for exact-match redaction."""
-    secrets = []
-    optimization_url = settings.optimization_database_url
-    for url in (
-        settings.database_url,
-        settings.database_direct_url,
-        optimization_url.get_secret_value() if optimization_url is not None else None,
-        *urls,
-    ):
-        if not url:
-            continue
-        secrets.append(url)
-        try:
-            parts = urlsplit(url)
-            if password := parts.password:
-                secrets.extend((password, unquote(password)))
-            for pair in parts.query.split("&"):
-                key, _, value = pair.partition("=")
-                if value and unquote_plus(key) == "password":
-                    secrets.extend((value, unquote_plus(value)))
-        except ValueError:
-            continue
-    return secrets
-
-
-def optimizer_settings_secrets(settings: Settings, *urls: str | None) -> list[str]:
-    """Collect typed host credentials and database URL fragments for optimizer sinks."""
-    values = database_url_secrets(settings, *urls)
-    values.extend(value.get_secret_value() for _, value in settings if isinstance(value, SecretStr))
-    return values
-
-
-@overload
-def scrub_secrets(value: str, extra_secrets: Sequence[str] = ()) -> str:
-    pass
-
-
-@overload
-def scrub_secrets(value: dict[str, Any], extra_secrets: Sequence[str] = ()) -> dict[str, Any]:
-    pass
-
-
-@overload
-def scrub_secrets(value: list[Any], extra_secrets: Sequence[str] = ()) -> list[Any]:
-    pass
-
-
-@overload
-def scrub_secrets(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
-    pass
-
-
-def scrub_secrets(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
-    """Recursively redact secrets in strings, dicts, lists, and tuples."""
-    ordered_extras = sorted({s for s in extra_secrets if s}, key=len, reverse=True)
-    return _scrub_recursive(value, ordered_extras)
-
-
-def _scrub_string(text: str, ordered_extras: Sequence[str]) -> str:
-    cleaned = _LOG_SECRET_RE.sub("[REDACTED]", text)
-    for secret in ordered_extras:
-        cleaned = cleaned.replace(secret, "[REDACTED]")
-    return cleaned
-
-
-def _scrub_recursive(value: Any, ordered_extras: Sequence[str]) -> Any:
-    if isinstance(value, str):
-        return _scrub_string(value, ordered_extras)
-    if isinstance(value, dict):
-        return {
-            (_scrub_string(k, ordered_extras) if isinstance(k, str) else k): _scrub_recursive(
-                v, ordered_extras
-            )
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_scrub_recursive(item, ordered_extras) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_scrub_recursive(item, ordered_extras) for item in value)
-    return value
 
 
 def normalize_pg_url(url: str) -> str:
@@ -219,17 +100,14 @@ def _validate_existing_memories(raw: Any, *, line_no: int) -> None:
             raise DatasetValidationError(
                 f"Line {line_no}: existing_memories[{idx}] must be an object"
             )
-        scope = mem.get("scope")
-        if scope is not None:
-            if not isinstance(scope, str) or scope.strip() not in {"global", "session"}:
+        for field, allowed in (
+            ("scope", ("global", "session")),
+            ("status", ("approved", "pending")),
+        ):
+            value = mem.get(field)
+            if value is not None and (not isinstance(value, str) or value.strip() not in allowed):
                 raise DatasetValidationError(
-                    f"Line {line_no}: existing_memories[{idx}] has invalid scope {scope!r}"
-                )
-        status = mem.get("status")
-        if status is not None:
-            if not isinstance(status, str) or status.strip() not in {"approved", "pending"}:
-                raise DatasetValidationError(
-                    f"Line {line_no}: existing_memories[{idx}] has invalid status {status!r}"
+                    f"Line {line_no}: existing_memories[{idx}] has invalid {field} {value!r}"
                 )
 
 
@@ -391,31 +269,38 @@ def _validate_skill_row(row, line_no, skill_names: SkillLabelNames | None):
     return bool(primary or pins)
 
 
-def _validate_memory_row(row, line_no):
+def parse_memory_row(row: Mapping[str, Any], line_no: int) -> dict[str, Any]:
+    """Read legacy exchanges and current labels identically at admission and evaluation."""
+    location = f"Line {line_no}"
     exchange = row.get("turn_exchange")
-    has_task = isinstance(row.get("task"), str) and bool(row["task"].strip())
-    has_exchange = (isinstance(exchange, str) and bool(exchange.strip())) or (
-        isinstance(exchange, dict)
-        and isinstance(exchange.get("task"), str)
-        and bool(exchange["task"].strip())
-    )
-    if not (has_task or has_exchange):
-        raise DatasetValidationError(
-            f"Line {line_no}: memory rows require 'task' or 'turn_exchange'"
-        )
+    if "task" in row or "answer" in row:
+        exchange = row
+    if isinstance(exchange, str):
+        exchange = {"task": exchange}
+    if not isinstance(exchange, Mapping):
+        exchange = {}
+    task = exchange.get("task")
+    if not isinstance(task, str) or not task.strip():
+        raise DatasetValidationError(f"{location}: memory rows require 'task' or 'turn_exchange'")
     if "worth_saving" not in row and "should_save" not in row:
         raise DatasetValidationError(
-            f"Line {line_no}: memory rows require 'worth_saving' or 'should_save'"
+            f"{location}: memory rows require 'worth_saving' or 'should_save'"
         )
     worth = bool(row.get("worth_saving", row.get("should_save")))
     action = row.get("action")
-    if action is not None and action not in {"insert", "update", "skip"}:
-        raise DatasetValidationError(f"Line {line_no}: invalid action {action!r}")
+    if action is not None and action not in ("insert", "update", "skip"):
+        raise DatasetValidationError(f"{location}: invalid action {action!r}")
     scope = row.get("scope")
-    if scope is not None and scope not in {"global", "session"}:
-        raise DatasetValidationError(f"Line {line_no}: invalid scope {scope!r}")
+    if scope is not None and scope not in ("global", "session"):
+        raise DatasetValidationError(f"{location}: invalid scope {scope!r}")
     _validate_existing_memories(row.get("existing_memories"), line_no=line_no)
-    return worth
+    return {
+        "task": task.strip()[:2000],
+        "answer": str(exchange.get("answer") or "").strip()[:4000],
+        "worth_saving": worth,
+        "action": action or ("insert" if worth else "skip"),
+        "scope": scope or "session",
+    }
 
 
 def decode_inline_files(raw: object, *, location: str) -> dict[str, bytes]:
@@ -595,7 +480,7 @@ def validate_and_summarize_jsonl(
             positive = (
                 _validate_skill_row(row, line_no, skill_names)
                 if target == "skills"
-                else _validate_memory_row(row, line_no)
+                else parse_memory_row(row, line_no)["worth_saving"]
             )
             positive_count += positive
             negative_count += not positive

@@ -286,7 +286,6 @@ def test_provider_dialects_registry_complete() -> None:
     assert PROVIDER_DIALECTS["typesafe"].dspy_separator == ":"
 
 
-@pytest.mark.asyncio
 async def test_fetch_provider_models_all_auth_dialects(monkeypatch: pytest.MonkeyPatch) -> None:
     _mock_dns(monkeypatch, ["93.184.216.34"])
     seen_requests: list[httpx.Request] = []
@@ -372,7 +371,6 @@ async def test_fetch_provider_models_all_auth_dialects(monkeypatch: pytest.Monke
     assert gw_models == [{"id": "gpt-4o-mini", "label": "gpt-4o-mini"}]
 
 
-@pytest.mark.asyncio
 async def test_fetch_provider_models_blocks_redirects_and_oversized_responses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

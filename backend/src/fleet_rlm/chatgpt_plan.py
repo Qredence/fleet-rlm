@@ -650,20 +650,22 @@ class PlanEngine(_PlanConnection):
     def complete(self, request: Request) -> Response:
         body = _request_body(request, self.model, self.effort)
         token = self.service.access(self.reference)
-        with suppress(httpx.HTTPError):
-            with httpx.stream(
+        with (
+            suppress(httpx.HTTPError),
+            httpx.stream(
                 "POST",
                 f"{RESOURCE}/responses",
                 json=body,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=120,
-            ) as response:
-                if response.is_error:
-                    response.read()
-                    raise _response_error(response.status_code, _error_code(response))
-                for line in response.iter_lines():
-                    if result := _read_event(line, self.model):
-                        return result
+            ) as response,
+        ):
+            if response.is_error:
+                response.read()
+                raise _response_error(response.status_code, _error_code(response))
+            for line in response.iter_lines():
+                if result := _read_event(line, self.model):
+                    return result
         raise PlanError("The ChatGPT response stream was interrupted. Try again.")
 
 
@@ -672,19 +674,21 @@ class AsyncPlanEngine(_PlanConnection):
         body = _request_body(request, self.model, self.effort)
         token = await asyncio.to_thread(self.service.access, self.reference)
         with suppress(httpx.HTTPError):
-            async with httpx.AsyncClient(timeout=120) as client:
-                async with client.stream(
+            async with (
+                httpx.AsyncClient(timeout=120) as client,
+                client.stream(
                     "POST",
                     f"{RESOURCE}/responses",
                     json=body,
                     headers={"Authorization": f"Bearer {token}"},
-                ) as response:
-                    if response.is_error:
-                        await response.aread()
-                        raise _response_error(response.status_code, _error_code(response))
-                    async for line in response.aiter_lines():
-                        if result := _read_event(line, self.model):
-                            return result
+                ) as response,
+            ):
+                if response.is_error:
+                    await response.aread()
+                    raise _response_error(response.status_code, _error_code(response))
+                async for line in response.aiter_lines():
+                    if result := _read_event(line, self.model):
+                        return result
         raise PlanError("The ChatGPT response stream was interrupted. Try again.")
 
 

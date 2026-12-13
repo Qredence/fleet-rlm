@@ -131,7 +131,7 @@ def error_frame(error: str) -> dict:
     return {"type": "error", "errorText": error}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _ChildStream:
     parent_id: str
     call_id: str

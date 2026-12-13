@@ -124,13 +124,15 @@ export function MessageParts({ parts, live = false, openInline, preview, downloa
   const webCalls = actions.filter((part) => part.type === 'data-web-call')
   // `used` is the turn-wide allowance shared with child agents, so count this scope's own requests.
   const providerRequests = webCalls.filter(({ data }) => data.requested ?? spendingOutcomes.includes(data.outcome)).length
+  const models = [...runtime.values()].filter(({ data }) => data.kind === 'model')
   const counts = [
     [actions.filter((part) => part.type === 'tool-python_exec').length + Math.min(recordedSubmissions, submissions.size), 'Python action'],
     [providerRequests, 'web request'],
     [webCalls.filter(({ data }) => data.outcome === 'reused').length, 'web reuse'],
     [webCalls.filter(({ data }) => data.outcome === 'suppressed').length, 'suppressed web open'],
     [actions.filter((part) => part.type === 'tool-subagent').length, 'delegated action'],
-    [[...runtime.values()].filter(({ data }) => data.kind === 'model').length, 'model call'],
+    [models.filter(({ data }) => data.status === 'completed').length, 'model call'],
+    [models.filter(({ data }) => data.status === 'failed').length, 'failed model call'],
   ] as const
   const answered = parts.some((part) => part.type === 'text' && part.text.trim())
     && (!details || !['failed', 'timeout', 'cancelled'].includes(details.data.completion))

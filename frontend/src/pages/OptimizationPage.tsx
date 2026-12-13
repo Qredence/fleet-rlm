@@ -464,7 +464,6 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
               <DatasetsSection
                 api={api}
                 datasets={datasets}
-                capabilities={overview?.capabilities ?? null}
                 loading={loading}
                 onUploaded={(created) => {
                   setAnnouncement(`Uploaded dataset ${created.name}.`)
