@@ -870,6 +870,11 @@ class TurnExecution:
                         for name in selected_skill_names
                         if name not in self.selection.pins
                     },
+                    "Installed skill revisions": {
+                        skill.name: skill.revision
+                        for skill in self.selection.active_skills
+                        if skill.revision is not None
+                    },
                 },
             )
             _record_skill_route(routing, self.selection)

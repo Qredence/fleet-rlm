@@ -443,7 +443,7 @@ def _diagnose(target, predictor, holdout):
 
 
 def _skill_calibration_inputs(settings: Settings, dataset: Path):
-    registry = skills.SkillRegistry.discover(settings.skills_dir)
+    registry = skills.SkillRegistry.discover(settings)
     if not registry.skills:
         raise ValueError(f"No skills found in {settings.skills_dir}")
     available = registry.available_skills(settings)

@@ -27,8 +27,6 @@ from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
-    delete_pending_sandbox,
-    delete_sandbox_by_id,
     get_running_sandbox,
 )
 from ..skills import MAX_SKILL_BYTES
@@ -44,12 +42,12 @@ from .dependencies import (
     Runtime,
     RuntimeDep,
     _local_chatgpt,
-    _reclaim_discarded_objects,
     _safe_component,
     _session,
     _skill_registry,
     _try_object_cleanup,
     _valid_file_path,
+    release_deleting_session,
 )
 from .models import (
     ChatModel,
@@ -303,18 +301,9 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep) -> None:
         sandbox_id = session.daytona_sandbox_id
         pending_name = session.pending_sandbox_name
     try:
-        if sandbox_id:
-            await delete_sandbox_by_id(runtime.daytona, sandbox_id)
-        if pending_name:
-            await delete_pending_sandbox(runtime.daytona, runtime.settings, pending_name)
-        await _reclaim_discarded_objects(runtime, session_id)
-        await runtime.storage.delete_session(session_id)
+        await release_deleting_session(runtime, session_id, sandbox_id, pending_name)
     except (DaytonaError, SandboxStartupError, StorageError) as error:
         raise HTTPException(503, "Workspace deletion can be retried") from error
-    async with runtime.sessionmaker() as db, db.begin():
-        session = await db.get(store.Session, session_id, with_for_update=True)
-        if session is not None:
-            await db.delete(session)
 
 
 @router.get("/sessions/{session_id}/messages")
@@ -834,14 +823,13 @@ async def install_skill(session_id: UUID, payload: SkillInstall, runtime: Runtim
             409, "The artifact changed. Reopen its preview and try again."
         ) from error
     try:
-        skill = await asyncio.to_thread(
-            runtime.skills.install, runtime.settings.skills_dir, content
-        )
+        skill = runtime.skills.validate_install(content)
     except FileExistsError as error:
         raise HTTPException(409, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    except OSError as error:
-        _LOG.exception("Could not store installed Skill")
-        raise HTTPException(503, "Could not store the skill") from error
+    try:
+        await store.install_skill(runtime.sessionmaker, skill.name, content)
+    except store.InstalledSkillConflictError as error:
+        raise HTTPException(409, str(error)) from error
     return SkillView.model_validate(skill)

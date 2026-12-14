@@ -580,6 +580,7 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "update_workspace_settings_overrides", mem_store.update_overrides)
     monkeypatch.setattr(db, "reset_workspace_settings_overrides", mem_store.reset_overrides)
     monkeypatch.setattr(db, "list_llm_providers", mem_store.list_providers)
+    monkeypatch.setattr(db, "list_installed_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "get_llm_provider", mem_store.get_provider)
     monkeypatch.setattr(db, "create_llm_provider", mem_store.create_provider)
     monkeypatch.setattr(db, "update_llm_provider", mem_store.update_provider)

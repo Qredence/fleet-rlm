@@ -132,7 +132,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
     }
 
     progress.emit(stage="revision_routing", label="Checking automatic skill selection")
-    registry = SkillRegistry.discover(settings.skills_dir)
+    registry = SkillRegistry.discover(settings)
     draft_files = {"files/chart-check.md": _ORIGINAL}
     selection = await asyncio.to_thread(
         select_skills,

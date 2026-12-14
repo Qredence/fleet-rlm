@@ -191,6 +191,23 @@ class WorkspaceSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
+class InstalledSkill(Base):
+    """Installed SKILL.md text shared by every worker. Rows are written once per name."""
+
+    __tablename__ = "installed_skills"
+    __table_args__ = (
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="ck_installed_skills_sha256"),
+        CheckConstraint(
+            "octet_length(markdown) BETWEEN 1 AND 65536", name="ck_installed_skills_size"
+        ),
+    )
+
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    markdown: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 type OptimizationJobTarget = Literal[
     "rlm", "skills", "memory", "procedure_memory", "skill_revision"
 ]
@@ -386,6 +403,10 @@ class TurnConflictError(RuntimeError):
 
 
 class UploadConflictError(TurnConflictError):
+    pass
+
+
+class InstalledSkillConflictError(RuntimeError):
     pass
 
 
