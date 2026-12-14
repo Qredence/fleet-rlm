@@ -1,0 +1,19 @@
+scripts/diagnostics/README.md
+  s_ec47469d1f1228::t_567cadfc32fb84 8-108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a9b47417a8d8fec218ffaa1120f531a5df395e0f",
+  "prompts": {},
+  "sessions": {
+    "s_ec47469d1f1228": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2721c-07a3-7951-9c55-a664d177dd4a",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
