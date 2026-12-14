@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import agent, chatgpt_plan, opt_runner
+from . import chatgpt_plan, llm_registry, opt_runner, rlm
 from . import db as store
 from .config import Settings
 from .http import chat, dependencies, optimizations, providers, settings, workspace
@@ -49,11 +49,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             sessionmaker, settings.optimization_heartbeat_stale_seconds
         )
         skills = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-        lm = agent._model(settings, settings.llm_model)
-        sub_lm = agent._model(settings, settings.sub_llm_model)
+        lm = llm_registry.settings_lm(settings, settings.llm_model)
+        sub_lm = llm_registry.settings_lm(settings, settings.sub_llm_model)
         decision_lm = dspy.LM(settings.decision_model)
         optimized_program_state = (
-            agent.read_rlm_state(path, settings, sub_lm)
+            rlm.read_rlm_state(path, settings, sub_lm)
             if (path := settings.optimized_program_path) is not None
             else None
         )

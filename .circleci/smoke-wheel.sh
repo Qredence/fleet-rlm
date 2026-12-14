@@ -21,6 +21,7 @@ from fleet_rlm import optimize
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
 from fleet_rlm.eval_metrics import rlm_metric
+from fleet_rlm.opt_datasets import resolve_case_fixtures
 from fleet_rlm.opt_runner import resolve_eval_datasets_dir
 from fleet_rlm.optimize import load_memory_dataset, load_rlm_dataset, load_skills_dataset
 from fleet_rlm.skills import SkillRegistry
@@ -46,7 +47,7 @@ assert len(challenge_specs) == 18 and all(spec.input_files for spec in challenge
 examples = load_rlm_dataset(datasets / "rlm.jsonl", settings=settings, registry=registry)
 specs, _ = optimize._build_case_specs(examples)
 fixture = next(spec for spec in specs.values() if spec.fixture_id)
-files, web = optimize._resolve_case_fixtures(fixture)
+files, web = resolve_case_fixtures(fixture)
 assert files or web
 with BytesIO() as buffer:
     image = Image.new("RGB", (100, 100))

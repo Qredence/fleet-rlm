@@ -31,35 +31,9 @@ from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError, LMUn
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr, ValidationError
 
-from fleet_rlm import dispatch_solver, skills, tracing
+from fleet_rlm import dispatch_solver, llm_registry, skills, tracing, workspace_files
 from fleet_rlm.activity import RunActivity
-from fleet_rlm.agent import (
-    _ACTION_FORMAT_GUIDANCE,
-    _ACTION_GUIDANCE,
-    _CORRECTIVE_XML_INSTRUCTIONS,
-    _SUBMISSION_GUIDANCE,
-    _TOOL_DOCS_HEADER,
-    ChildCallbacks,
-    DistillMemory,
-    MemoryGate,
-    PythonExecCompletedEvent,
-    PythonExecFailedEvent,
-    PythonExecProgressEvent,
-    PythonExecStartedEvent,
-    ReasoningEvent,
-    RunResultEvent,
-    RunStartedEvent,
-    SubagentCompletedEvent,
-    SubagentStartedEvent,
-    TurnTelemetry,
-    WorkspaceAdapter,
-    apply_submission_guidance,
-    bound_history,
-    build_program,
-    consolidate_memory,
-    run_workspace_task,
-    strip_dynamic_tool_docs,
-)
+from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.dispatch import (
     DISPATCH_ACTION,
@@ -70,9 +44,6 @@ from fleet_rlm.dispatch import (
     parse_dispatch_request,
 )
 from fleet_rlm.interpreter import (
-    ArtifactPublicationLimit,
-    ArtifactScanLimit,
-    ArtifactSizeMismatch,
     ClientTimeoutError,
     DaytonaConnectionError,
     DaytonaError,
@@ -81,19 +52,27 @@ from fleet_rlm.interpreter import (
     SandboxCleanupError,
     SandboxStartupError,
     allocate_session_sandbox,
-    collect_workspace_artifacts,
     delete_pending_sandbox,
     delete_sandbox_by_id,
-    download_workspace_file,
     ephemeral_sandbox,
-    list_new_artifacts,
     make_daytona_client,
     make_interpreter_factory,
     prepare_sandbox,
-    reconcile_managed_workspace,
     reusable_session_sandbox,
-    stage_workspace_bytes,
-    upload_workspace_file,
+)
+from fleet_rlm.memory import DistillMemory, MemoryGate, consolidate_memory
+from fleet_rlm.rlm import (
+    _ACTION_FORMAT_GUIDANCE,
+    _ACTION_GUIDANCE,
+    _CORRECTIVE_XML_INSTRUCTIONS,
+    _SUBMISSION_GUIDANCE,
+    _TOOL_DOCS_HEADER,
+    TurnTelemetry,
+    WorkspaceAdapter,
+    apply_submission_guidance,
+    bound_history,
+    build_program,
+    strip_dynamic_tool_docs,
 )
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
@@ -101,6 +80,29 @@ from fleet_rlm.skills import (
     build_skill_selector,
     format_selector_task,
     select_skills,
+)
+from fleet_rlm.tools import (
+    ChildCallbacks,
+    PythonExecCompletedEvent,
+    PythonExecFailedEvent,
+    PythonExecProgressEvent,
+    PythonExecStartedEvent,
+    ReasoningEvent,
+    RunResultEvent,
+    RunStartedEvent,
+    SubagentCompletedEvent,
+    SubagentStartedEvent,
+)
+from fleet_rlm.workspace_files import (
+    ArtifactPublicationLimit,
+    ArtifactScanLimit,
+    ArtifactSizeMismatch,
+    collect_workspace_artifacts,
+    download_workspace_file,
+    list_new_artifacts,
+    reconcile_managed_workspace,
+    stage_workspace_bytes,
+    upload_workspace_file,
 )
 
 
@@ -366,7 +368,10 @@ def test_bounded_history_and_optimized_state(settings, tmp_path):
     path = tmp_path / "optimized.json"
     program.save(path)
     restored = build_program(settings.model_copy(update={"optimized_program_path": path}), [])
-    assert restored.generate_action.signature.instructions == "Optimized workspace prompt"
+    expected = "Optimized workspace prompt\n\n" + "\n".join(
+        (_SUBMISSION_GUIDANCE, _ACTION_GUIDANCE, _ACTION_FORMAT_GUIDANCE)
+    )
+    assert restored.generate_action.signature.instructions == expected
 
 
 class _LocalWorker:
@@ -1338,15 +1343,15 @@ def test_benchmark_reads_only_the_rlm_subtree(monkeypatch, wrapped):
 async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch):
     from contextlib import nullcontext
 
-    from fleet_rlm import interpreter, optimize
+    from fleet_rlm import optimize
 
     loop = asyncio.get_running_loop()
     sandbox = _LocalSandbox(tmp_path)
     factory = make_interpreter_factory(sandbox, settings, loop, turn_deadline=loop.time() + 60)
     slot = SimpleNamespace(sandbox=sandbox, factory=factory)
     pool = SimpleNamespace(checkout=lambda: nullcontext(slot), run_coro=asyncio.run)
-    monkeypatch.setattr(interpreter, "stage_workspace_bytes", AsyncMock(return_value=[]))
-    monkeypatch.setattr(interpreter, "collect_workspace_artifacts", AsyncMock(return_value={}))
+    monkeypatch.setattr(workspace_files, "stage_workspace_bytes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", AsyncMock(return_value={}))
 
     def models():
         root = DummyLM(
@@ -1378,14 +1383,16 @@ async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch)
         task="Sum", files_manifest=[], memories=[], prior_turns=[{"user": "a", "assistant": "b"}]
     )
     live = await run_workspace_task(
-        settings,
-        **inputs,
-        run_id="root",
-        interpreter_factory=factory,
-        emit=AsyncMock(),
-        model_override=root,
-        sub_lm=sub,
-        telemetry=tel,
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(**inputs),
+            run_id="root",
+            interpreter_factory=factory,
+            emit=AsyncMock(),
+            root_lm=root,
+            sub_lm=sub,
+            telemetry=tel,
+        )
     )
     root2, sub2 = models()
     program = optimize._OfflineWorkspaceProgram(settings, sub_lm=sub2, pool=pool)
@@ -1475,27 +1482,40 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     persisted_id = uuid4()
     callbacks = ChildCallbacks(AsyncMock(side_effect=[persisted_id, None]), AsyncMock())
     common = dict(
-        files_manifest=[{"path": "/workspace/files/sales.csv"}],
-        memories=[],
         interpreter_factory=factory,
         emit=emit,
-        model_override=root_lm,
+        root_lm=root_lm,
         sub_lm=sub_lm,
         callbacks=callbacks,
         selection=selection,
         host_tools={"inspect_csv": inspect_csv, "unrelated": unrelated},
     )
     first = await run_workspace_task(
-        settings, task="Delegate CSV arithmetic", run_id="root", **common
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(
+                task="Delegate CSV arithmetic",
+                files_manifest=[{"path": "/workspace/files/sales.csv"}],
+                memories=[],
+            ),
+            run_id="root",
+            **common,
+        )
     )
     history = dspy.History.model_validate_json(first.history.model_dump_json())
     second = await run_workspace_task(
-        settings,
-        task="Recall the result",
-        run_id="followup",
-        history=history,
-        prior_turns=[{"user": "Delegate CSV arithmetic", "assistant": "7"}],
-        **common,
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(
+                task="Recall the result",
+                history=history,
+                prior_turns=[{"user": "Delegate CSV arithmetic", "assistant": "7"}],
+                files_manifest=[{"path": "/workspace/files/sales.csv"}],
+                memories=[],
+            ),
+            run_id="followup",
+            **common,
+        )
     )
     assert first.answer == "7" and second.answer == "Still 7"
     assert len(sandbox.contexts) == 3 and set(sandbox.contexts) == set(sandbox.deleted)
@@ -1573,16 +1593,17 @@ async def test_should_publish_stdout_while_python_is_running(settings, tmp_path)
         ]
     )
     result = await run_workspace_task(
-        settings,
-        task="Print progress",
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=factory,
-        emit=emit,
-        run_id="root",
-        selection=selection,
-        host_tools={"inspect_csv": checkpoint},
-        model_override=lm,
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Print progress", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            emit=emit,
+            run_id="root",
+            selection=selection,
+            host_tools={"inspect_csv": checkpoint},
+            root_lm=lm,
+            sub_lm=DummyLM([]),
+        )
     )
     assert result.answer == "done"
     assert observed == list(previews)
@@ -1748,15 +1769,15 @@ async def test_cell_timer_pauses_during_slow_host_rpc_and_times_out_pure_python(
         return None
 
     nested = await run_workspace_task(
-        short_settings.model_copy(update={"rlm_max_depth": 1}),
-        task="Delegate slow child",
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=factory,
-        run_id="root-pause",
-        emit=emit,
-        model_override=root_lm,
-        sub_lm=sub_lm,
+        Workspace(
+            short_settings.model_copy(update={"rlm_max_depth": 1}),
+            inputs=WorkspaceInputs(task="Delegate slow child", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="root-pause",
+            emit=emit,
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+        )
     )
     assert nested.answer == "nested-ok"
     assert set(sandbox.contexts) == set(sandbox.deleted)
@@ -2066,7 +2087,7 @@ async def test_decision_lm_reuse_for_independent_skills_and_memory(settings, tmp
 
 @pytest.mark.parametrize("max_iters", [1, 3])
 async def test_preloaded_optimized_state_skips_disk_reads_and_clears_predictor_lms(
-    settings, tmp_path, max_iters
+    settings, tmp_path, max_iters, caplog
 ):
     base_program = build_program(settings, [])
     base_program.generate_action.signature = (
@@ -2085,7 +2106,10 @@ async def test_preloaded_optimized_state_skips_disk_reads_and_clears_predictor_l
     )
 
     restored = build_program(configured, [], optimized_state=state)
-    assert restored.generate_action.signature.instructions == "Preloaded optimized workspace prompt"
+    assert restored.generate_action.signature.instructions.startswith(
+        "Preloaded optimized workspace prompt"
+    )
+    assert _SUBMISSION_GUIDANCE.strip() in restored.generate_action.signature.instructions
     assert all(predictor.lm is None for predictor in restored.predictors())
     assert json.dumps(state, sort_keys=True) == state_snapshot
 
@@ -2102,20 +2126,21 @@ async def test_preloaded_optimized_state_skips_disk_reads_and_clears_predictor_l
         return None
 
     prediction = await run_workspace_task(
-        configured,
-        task="Say ok",
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=factory,
-        run_id="root",
-        emit=emit,
-        model_override=root_lm,
-        sub_lm=sub_lm,
-        optimized_state=state,
-        telemetry=telemetry,
+        Workspace(
+            configured,
+            inputs=WorkspaceInputs(task="Say ok", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="root",
+            emit=emit,
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+            optimized_state=state,
+            telemetry=telemetry,
+        )
     )
     assert prediction.answer == "ok"
     prompt = json.dumps(root_lm.get_convo(0)[0])
+    assert "Failed to deep copy attribute '_user_tools'" not in caplog.text
     assert "Preloaded optimized workspace prompt" in prompt
     assert "On the penultimate" in prompt and "submit by the last action" in prompt
     assert f"1/{max_iters}" in prompt
@@ -2254,18 +2279,22 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
         with mlflow.start_span("fleet.acceptance.stop_recursive") as span:
             executing = asyncio.create_task(
                 run_workspace_task(
-                    settings,
-                    task="Stop while the child is active",
-                    files_manifest=[],
-                    memories=[],
-                    interpreter_factory=factory,
-                    run_id=str(uuid4()),
-                    emit=emit,
-                    callbacks=callbacks,
-                    model_override=root_lm,
-                    sub_lm=sub_lm,
-                    selection=SimpleNamespace(active_skills=(), allowed_tools=("wait_in_child",)),
-                    host_tools={"wait_in_child": wait_in_child},
+                    Workspace(
+                        settings,
+                        inputs=WorkspaceInputs(
+                            task="Stop while the child is active", files_manifest=[], memories=[]
+                        ),
+                        interpreter_factory=factory,
+                        run_id=str(uuid4()),
+                        emit=emit,
+                        callbacks=callbacks,
+                        root_lm=root_lm,
+                        sub_lm=sub_lm,
+                        selection=SimpleNamespace(
+                            active_skills=(), allowed_tools=("wait_in_child",)
+                        ),
+                        host_tools={"wait_in_child": wait_in_child},
+                    )
                 )
             )
             try:
@@ -2343,30 +2372,45 @@ async def test_live_two_turn_csv(tmp_path):
 
                 callbacks = ChildCallbacks(AsyncMock(return_value=None), AsyncMock())
                 common = dict(
-                    files_manifest=[{"path": path}],
-                    memories=[],
                     interpreter_factory=factory,
                     emit=emit,
                     selection=selection,
                     callbacks=callbacks,
                 )
                 first = await run_workspace_task(
-                    settings,
-                    run_id="first",
-                    **common,
-                    task="Use spawn_agent exactly once to compute the CSV sum. Tell the child to "
-                    "read the file itself. Set a Python global phase2_sentinel = 'first' "
-                    "in the root context. Answer with only the integer sum.",
+                    Workspace(
+                        settings,
+                        run_id="first",
+                        inputs=WorkspaceInputs(
+                            files_manifest=[{"path": path}],
+                            memories=[],
+                            task="Use spawn_agent exactly once to compute the CSV sum. "
+                            "Tell the child to "
+                            "read the file itself. Set a Python global phase2_sentinel = 'first' "
+                            "in the root context. Answer with only the integer sum.",
+                        ),
+                        **common,
+                        sub_lm=llm_registry.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm_registry.settings_lm(settings, settings.llm_model),
+                    )
                 )
                 history = dspy.History.model_validate_json(first.history.model_dump_json())
                 second = await run_workspace_task(
-                    settings,
-                    run_id="second",
-                    history=history,
-                    **common,
-                    task="Use Python to verify phase2_sentinel is absent from globals(). "
-                    "Then use the prior turn's answer and reply '<sum>; fresh'. "
-                    "Do not spawn another child.",
+                    Workspace(
+                        settings,
+                        run_id="second",
+                        inputs=WorkspaceInputs(
+                            history=history,
+                            files_manifest=[{"path": path}],
+                            memories=[],
+                            task="Use Python to verify phase2_sentinel is absent from globals(). "
+                            "Then use the prior turn's answer and reply '<sum>; fresh'. "
+                            "Do not spawn another child.",
+                        ),
+                        **common,
+                        sub_lm=llm_registry.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm_registry.settings_lm(settings, settings.llm_model),
+                    )
                 )
                 assert first.answer.strip() == "18" and second.answer.strip() == "18; fresh"
                 calls = [
@@ -2511,16 +2555,20 @@ async def test_production_skills_catalog_and_independent_selection(settings, tmp
         events.append((run_id, event))
 
     prediction = await run_workspace_task(
-        prod_settings,
-        task="Summarize completed sales in EUR and save a summary artifact",
-        files_manifest=[{"path": "files/sales.csv", "kind": "input"}],
-        memories=[],
-        interpreter_factory=factory,
-        run_id="skill-verify",
-        emit=emit,
-        selection=selection,
-        model_override=root_lm,
-        sub_lm=sub_lm,
+        Workspace(
+            prod_settings,
+            inputs=WorkspaceInputs(
+                task="Summarize completed sales in EUR and save a summary artifact",
+                files_manifest=[{"path": "files/sales.csv", "kind": "input"}],
+                memories=[],
+            ),
+            interpreter_factory=factory,
+            run_id="skill-verify",
+            emit=emit,
+            selection=selection,
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+        )
     )
     assert "200 EUR" in prediction.answer
     assert "excluded 1 cancelled" in prediction.answer
@@ -2559,16 +2607,20 @@ async def test_production_skills_catalog_and_independent_selection(settings, tmp
         ]
     )
     created = await run_workspace_task(
-        prod_settings,
-        task="Create a reusable skill from our session memories",
-        files_manifest=[],
-        memories=["Always report revenue in EUR and exclude cancelled orders."],
-        interpreter_factory=factory,
-        run_id="skill-creator-verify",
-        emit=emit,
-        selection=creator_sel,
-        model_override=creator_lm,
-        sub_lm=sub_lm,
+        Workspace(
+            prod_settings,
+            inputs=WorkspaceInputs(
+                task="Create a reusable skill from our session memories",
+                files_manifest=[],
+                memories=["Always report revenue in EUR and exclude cancelled orders."],
+            ),
+            interpreter_factory=factory,
+            run_id="skill-creator-verify",
+            emit=emit,
+            selection=creator_sel,
+            root_lm=creator_lm,
+            sub_lm=sub_lm,
+        )
     )
     assert created.artifact_paths == ["artifacts/eur-revenue/SKILL.md"]
     generated_registry = SkillRegistry.load(tmp_path / "artifacts")
@@ -2604,19 +2656,19 @@ async def test_recursive_synthesis_can_recover_a_failed_batch_item(settings, tmp
 
     telemetry = TurnTelemetry()
     result = await run_workspace_task(
-        settings,
-        task="Synthesize chunks",
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=make_interpreter_factory(
-            _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
-        ),
-        run_id="partial-batch",
-        emit=emit,
-        selection=selection,
-        telemetry=telemetry,
-        model_override=root_lm,
-        sub_lm=PartiallyFailingLM([]),
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Synthesize chunks", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="partial-batch",
+            emit=emit,
+            selection=selection,
+            telemetry=telemetry,
+            root_lm=root_lm,
+            sub_lm=PartiallyFailingLM([]),
+        )
     )
     assert result.answer == "29"
     assert telemetry.sub_lm_queries == 3
@@ -2658,18 +2710,18 @@ async def test_two_pinned_skills_have_complete_instructions_in_first_prompt(sett
         pass
 
     result = await run_workspace_task(
-        settings,
-        task="Review output",
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=make_interpreter_factory(
-            _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
-        ),
-        run_id="two-pinned-skills",
-        emit=emit,
-        selection=selection,
-        model_override=root_lm,
-        sub_lm=DummyLM([]),
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Review output", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="two-pinned-skills",
+            emit=emit,
+            selection=selection,
+            root_lm=root_lm,
+            sub_lm=DummyLM([]),
+        )
     )
     prompt = json.dumps(root_lm.get_convo(0)[0], ensure_ascii=False)
     assert middle_rule in prompt and second_rule in prompt
@@ -2723,16 +2775,16 @@ async def test_long_installed_skill_is_readable_past_preview(settings, tmp_path,
         pass
 
     result = await run_workspace_task(
-        settings,
-        task="Review output",
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=factory,
-        run_id="long-installed-skill",
-        emit=emit,
-        selection=selection,
-        model_override=root_lm,
-        sub_lm=DummyLM([]),
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Review output", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="long-installed-skill",
+            emit=emit,
+            selection=selection,
+            root_lm=root_lm,
+            sub_lm=DummyLM([]),
+        )
     )
     first_prompt = json.dumps(root_lm.get_convo(0)[0])
     assert (
@@ -2857,16 +2909,22 @@ async def test_live_skill_selection_and_ab_results():
             input_path = f"/workspace/files/{filename}"
             await sandbox.fs.write_bytes(input_path, data, atomic=True)
             prediction = await run_workspace_task(
-                live_settings,
-                task=prompt,
-                files_manifest=[{"path": input_path, "kind": "input"}],
-                memories=[],
-                interpreter_factory=make_interpreter_factory(
-                    sandbox, live_settings, asyncio.get_running_loop()
-                ),
-                run_id=f"ab-{uuid4().hex[:8]}",
-                emit=noop_emit,
-                selection=selection,
+                Workspace(
+                    live_settings,
+                    inputs=WorkspaceInputs(
+                        task=prompt,
+                        files_manifest=[{"path": input_path, "kind": "input"}],
+                        memories=[],
+                    ),
+                    interpreter_factory=make_interpreter_factory(
+                        sandbox, live_settings, asyncio.get_running_loop()
+                    ),
+                    run_id=f"ab-{uuid4().hex[:8]}",
+                    emit=noop_emit,
+                    selection=selection,
+                    sub_lm=llm_registry.settings_lm(live_settings, live_settings.sub_llm_model),
+                    root_lm=llm_registry.settings_lm(live_settings, live_settings.llm_model),
+                )
             )
             answer = json.loads(prediction.answer)
             if artifact_path is None:
@@ -3064,18 +3122,18 @@ async def test_turn_telemetry_detects_real_iteration_limit(settings, tmp_path):
         pass
 
     result = await run_workspace_task(
-        settings.model_copy(update={"rlm_max_iters": 1, "history_max_chars": 0}),
-        task="Inspect evidence",
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=make_interpreter_factory(
-            _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
-        ),
-        run_id="extract",
-        emit=emit,
-        model_override=model,
-        sub_lm=model,
-        telemetry=telemetry,
+        Workspace(
+            settings.model_copy(update={"rlm_max_iters": 1, "history_max_chars": 0}),
+            inputs=WorkspaceInputs(task="Inspect evidence", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="extract",
+            emit=emit,
+            root_lm=model,
+            sub_lm=model,
+            telemetry=telemetry,
+        )
     )
     assert result.answer == "Partial" and result.history.messages == []
     assert telemetry.completion == "iteration_limit"
@@ -3109,7 +3167,7 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings,
     assert _TOOL_DOCS_HEADER not in stripped_with_trailing
     assert "stale_tool" not in stripped_with_trailing
 
-    # Artifact compiled with tools=[] preserves exact instructions when loaded with tools=[]
+    # An unguided artifact receives guidance once when loaded with tools=[]
     # and appends current-turn tool docs when loaded with active tools.
     no_tools_program = build_program(settings, [])
     no_tools_program.generate_action.signature = (
@@ -3118,14 +3176,18 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings,
     no_tools_state = no_tools_program.dump_state()
 
     restored_no_tools = build_program(settings, [], optimized_state=no_tools_state)
-    assert restored_no_tools.generate_action.signature.instructions == "Compiled base prompt"
+    expected = "Compiled base prompt\n\n" + "\n".join(
+        (_SUBMISSION_GUIDANCE, _ACTION_GUIDANCE, _ACTION_FORMAT_GUIDANCE)
+    )
+    assert restored_no_tools.generate_action.signature.instructions == expected
     assert all(predictor.lm is None for predictor in restored_no_tools.predictors())
 
     restored_with_tools = build_program(
         settings, [spawn_agent, web_search], optimized_state=no_tools_state
     )
     with_tools_instructions = restored_with_tools.generate_action.signature.instructions
-    assert with_tools_instructions.startswith("Compiled base prompt" + _TOOL_DOCS_HEADER)
+    assert strip_dynamic_tool_docs(with_tools_instructions) == expected
+    assert with_tools_instructions.count(_TOOL_DOCS_HEADER) == 1
     assert "spawn_agent(task: string)" in with_tools_instructions
     assert "web_search(query: string)" in with_tools_instructions
     assert all(predictor.lm is None for predictor in restored_with_tools.predictors())
@@ -3228,18 +3290,22 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
         pass
 
     prediction = await run_workspace_task(
-        settings,
-        task='Return only a JSON object with "done" set to true.',
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=make_interpreter_factory(
-            _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
-        ),
-        run_id="idempotent-guidance",
-        emit=emit,
-        model_override=root_lm,
-        sub_lm=sub_lm,
-        optimized_state=state,
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(
+                task='Return only a JSON object with "done" set to true.',
+                files_manifest=[],
+                memories=[],
+            ),
+            interpreter_factory=make_interpreter_factory(
+                _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="idempotent-guidance",
+            emit=emit,
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+            optimized_state=state,
+        )
     )
     assert json.loads(prediction.answer) == {"done": True}
     prompt = json.dumps(root_lm.get_convo(0)[0])
@@ -3495,18 +3561,18 @@ SUBMIT(str(dp), ["artifacts/dispatch.csv", "artifacts/summary.md"])
     selection = select_skills(settings, registry, task, ["scientific-computing"])
     with dspy.context(adapter=dspy.XMLAdapter()):
         prediction = await run_workspace_task(
-            settings,
-            task=task,
-            files_manifest=[],
-            memories=[],
-            interpreter_factory=make_interpreter_factory(
-                _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
-            ),
-            run_id="validated-calculation",
-            emit=emit,
-            selection=selection,
-            model_override=lm,
-            sub_lm=DummyLM([]),
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task=task, files_manifest=[], memories=[]),
+                interpreter_factory=make_interpreter_factory(
+                    _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+                ),
+                run_id="validated-calculation",
+                emit=emit,
+                selection=selection,
+                root_lm=lm,
+                sub_lm=DummyLM([]),
+            )
         )
 
     assert len(lm.history) == len(responses)
@@ -3584,7 +3650,7 @@ async def test_bounded_dispatch_uses_native_rlm(
             assert resolved_settings is settings and name == model_name
             return lm
 
-        monkeypatch.setattr("fleet_rlm.agent._model", resolve_model)
+        monkeypatch.setattr("fleet_rlm.llm_registry.settings_lm", resolve_model)
     budget = ModelCallBudget()
     budget.claim("skill")
     telemetry = TurnTelemetry()
@@ -3595,24 +3661,24 @@ async def test_bounded_dispatch_uses_native_rlm(
         events.append(event)
 
     work = run_workspace_task(
-        settings,
-        task=dispatch_prompt,
-        files_manifest=[],
-        memories=[],
-        interpreter_factory=make_interpreter_factory(
-            _LocalSandbox(tmp_path),
+        Workspace(
             settings,
-            asyncio.get_running_loop(),
-            dispatch=dispatch,
-        ),
-        run_id="bounded-dispatch",
-        **action_options(dispatch),
-        emit=emit,
-        telemetry=telemetry,
-        activity=activity,
-        model_override=model_name or lm,
-        sub_lm=DummyLM([]),
-        budget=budget,
+            inputs=WorkspaceInputs(task=dispatch_prompt, files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                _LocalSandbox(tmp_path),
+                settings,
+                asyncio.get_running_loop(),
+                dispatch=dispatch,
+            ),
+            run_id="bounded-dispatch",
+            **action_options(dispatch),
+            emit=emit,
+            telemetry=telemetry,
+            activity=activity,
+            root_lm=llm_registry.settings_lm(settings, model_name) if model_name else lm,
+            sub_lm=DummyLM([]),
+            budget=budget,
+        )
     )
     with tracing.without_tracing():
         if case == "exhausted":

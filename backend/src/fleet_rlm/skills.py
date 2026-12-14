@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from time import monotonic
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, Self
 
 import dspy
 import yaml
@@ -574,3 +574,59 @@ def select_skills(
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
         return _selection(pins, pins=pins, model=model, automatic_available=False)
+
+
+_SKILL_PREVIEW_CHARS = 4000
+
+
+class _ActiveSkills(str, dspy.SandboxSerializable):
+    """Give DSPy whole sections to preview while the sandbox receives the full string."""
+
+    _preview: str
+
+    def __new__(cls, value: str, preview: str | None = None) -> Self:
+        instance = super().__new__(cls, value)
+        instance._preview = value if preview is None else preview
+        return instance
+
+    def sandbox_setup(self) -> str:
+        return ""
+
+    def to_sandbox(self) -> bytes:
+        return self.encode("utf-8")
+
+    def sandbox_assignment(self, var_name: str, data_expr: str) -> str:
+        # DSPy reconstructs UTF-8 wire payloads as text before running the assignment.
+        return f"{var_name} = {data_expr}"
+
+    def rlm_preview(self, max_chars: int = _SKILL_PREVIEW_CHARS) -> str:
+        return self._preview
+
+
+def render_active_skills(skills: Sequence[SkillDefinition]) -> str:
+    if not skills:
+        return ""
+    sections = [f"## {skill.name}\n{skill.body}" for skill in skills]
+    full_text = "\n\n".join(sections)
+    if len(full_text) <= _SKILL_PREVIEW_CHARS:
+        return _ActiveSkills(full_text)
+
+    notice = "Read omitted skill bodies from the full active_skills string in bounded slices."
+    preview = [notice]
+    offset = 0
+    for skill, section in zip(skills, sections, strict=True):
+        end = offset + len(section)
+        preview.append(
+            f"## {skill.name}\nOmitted. Read active_skills[{offset}:{end}] in bounded slices."
+        )
+        offset = end + 2
+
+    size = len("\n\n".join(preview))
+    if size > _SKILL_PREVIEW_CHARS:
+        return _ActiveSkills(full_text, f"{notice}\nFull length: {len(full_text)} characters.")
+    for index, section in enumerate(sections, start=1):
+        updated_size = size + len(section) - len(preview[index])
+        if updated_size <= _SKILL_PREVIEW_CHARS:
+            preview[index] = section
+            size = updated_size
+    return _ActiveSkills(full_text, "\n\n".join(preview))

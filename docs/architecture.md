@@ -8,7 +8,11 @@ The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers
 
 ## Chat and workspace
 
-The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one running root per session, hydrates durable files and calls the [agent](../backend/src/fleet_rlm/agent.py). Each RLM invocation receives scoped tools, model selection and an interpreter factory. Children run with their own interpreter. The [stream mapper](../backend/src/fleet_rlm/ui_stream.py) produces AI SDK frames, and FastAPI sends JSON events followed by raw `[DONE]`. MLflow correlates the turn and children using Fleet run identifiers.
+The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one root per session, watches for disconnects and sends AI SDK frames followed by raw `[DONE]`.
+
+1. [TurnExecution](../backend/src/fleet_rlm/http/turn.py) prepares workspace files and history, selects skills and retrieves memories. [Model selection](../backend/src/fleet_rlm/http/models.py) resolves the primary model and submodel through the [LM registry](../backend/src/fleet_rlm/llm_registry.py) or the local ChatGPT plan.
+2. The [agent](../backend/src/fleet_rlm/agent.py) runs the [native DSPy program](../backend/src/fleet_rlm/rlm.py) on a dedicated worker. Each delegated run gets a fresh interpreter. [Tool bindings](../backend/src/fleet_rlm/tools.py) enforce skill selection and track web progress. Only the root can read prior messages and saved results.
+3. The [stream mapper](../backend/src/fleet_rlm/ui_stream.py) maintains replayable snapshots. The turn stages artifacts and buffers terminal frames until Postgres confirms publication. A rejected publication discards the uncommitted answer. A successful turn schedules [memory consolidation](../backend/src/fleet_rlm/memory.py).
 
 Session history_json holds bounded DSPy history. The agent retains whole replayable events. The database reads bounded prior prompt and answer pairs from completed roots. Browser replay reads run ui_parts. Paging older UI messages does not extend model history. Root finalization commits history and artifact references before the client receives a successful completion.
 
@@ -16,7 +20,7 @@ The [skill router](../backend/src/fleet_rlm/skills.py) evaluates eligible bundle
 
 The session messages endpoint returns a chronological array. Supply `limit` to request the newest 1 to 50 root turns and follow the `Link` header to older turns. Supplying an exclusive `before` root ID alone requests up to 25 turns. An unpaged call returns the full transcript.
 
-The [database](../backend/src/fleet_rlm/db.py) owns sessions, root and child runs, file manifests, outstanding object cleanup, memories and workspace settings. Transactions fence publication, deletion and recovery. The [Daytona interpreter](../backend/src/fleet_rlm/interpreter.py) owns the VM and its scratch files. The [host storage adapter](../backend/src/fleet_rlm/storage.py) retains inputs and published artifacts across VM replacement. The manifest identifies the verified bytes belonging to each session. See the [locking](../backend/tests/test_phase1_locking.py), [engine](../backend/tests/test_phase2_engine.py) and [HTTP tests](../backend/tests/test_phase3_api.py).
+The [database](../backend/src/fleet_rlm/db.py) owns sessions, root and child runs, file manifests, outstanding object cleanup, memories and workspace settings. Transactions fence publication, deletion and recovery. The [Daytona interpreter](../backend/src/fleet_rlm/interpreter.py) owns the VM, cell deadlines and host tool transport. [Workspace file operations](../backend/src/fleet_rlm/workspace_files.py) stage inputs, reconcile scratch files and scan generated artifacts. The [host storage adapter](../backend/src/fleet_rlm/storage.py) retains inputs and published artifacts across VM replacement. The manifest identifies the verified bytes belonging to each session. See the [locking](../backend/tests/test_phase1_locking.py), [engine](../backend/tests/test_phase2_engine.py) and [HTTP tests](../backend/tests/test_phase3_api.py).
 
 Refine saves one pending procedure memory per source run. A standalone DSPy gate recommends a recall scope, and the reviewer chooses whether to approve it for the source session or globally. Fleet selects approved session procedures first and fills remaining slots with global procedures that match the task and any required active skill. Procedure memories keep their source session and run for provenance and deletion, and Activity records which memory IDs Fleet supplied to the RLM.
 
@@ -26,8 +30,11 @@ Fleet uses Sign in with ChatGPT’s open-source plan authorization for those mod
 
 ### Execution evidence and publication
 
-[The agent](../backend/src/fleet_rlm/agent.py) invokes native DSPy for chat
-and offline evaluation. Both share action and Python error accounting,
+[The program builder](../backend/src/fleet_rlm/rlm.py) constructs one `dspy.RLM`
+from `WorkspaceTask` for serving and evaluation. It restores optimized instructions,
+refreshes the interpreter rules and tool descriptions, and applies missing submission
+guidance once. The saved program contains the `generate_action` and `extract`
+predictors without per-request tools or bound LMs. Both paths share action and Python error accounting,
 completion detection, depth limits and a thread-safe delegation allowance.
 Children inherit the workspace and submodel with empty history and a fresh
 interpreter. Provider requests, delegations and GEPA metric calls have
@@ -41,14 +48,14 @@ the failed predictor identity for GEPA. Keep the interpreter bridge because
 still executes synchronous interpreter calls in the async loop. Calling
 `aforward()` directly would block the event loop.
 
-The interpreter filters eligible artifact paths and checks the whole changed
+The workspace file scanner filters eligible artifact paths and checks the whole changed
 batch before either chat or evaluation starts downloads. Both paths verify
 the scanned size and digest. The evaluator keeps a separate per-file memory
 cap. Only the serving path publishes objects and commits the manifest.
 
 The [activity recorder](../backend/src/fleet_rlm/activity.py) produces structured evidence for the live stream. Its evidence policy redacts sensitive values, limits evidence to 16 KiB per row and 128 KiB per turn, and filters legacy transcript parts for public replay. The trace endpoint checks session and run ownership before reading historical evidence.
 
-The chat router buffers definitive artifact and answer frames until root finalization confirms the database write. A rejected write can persist a failed transcript. A worker that loses ownership withholds the buffered frames and leaves the winner's workspace binding intact. The HTTP suite covers disconnect, replay and rejected publication.
+The turn coordinator buffers definitive artifact and answer frames until root finalization confirms the database write. A rejected write can persist a failed transcript. A worker that loses ownership withholds the buffered frames and leaves the winner's workspace binding intact. The HTTP suite covers disconnect, replay and rejected publication.
 
 ## Optimization
 
@@ -61,7 +68,7 @@ URLs stay in separate private files. Only selected public fields enter the
 admission snapshot. Skill revision and procedure evaluation retain their own
 entry points.
 
-The runner resolves the dataset and branch before starting the supervisor. Postgres owns provider records, dataset metadata, jobs and promotions. A partial unique index fences active jobs by target. The [supervisor](../backend/src/fleet_rlm/opt_runner.py) holds process-local task handles, checks durable cancellation requests, prepares the dataset, and starts the [offline CLI](../backend/src/fleet_rlm/optimize.py). New uploads go to Neon Object Storage. The host still reads existing Daytona Volume datasets and verifies the size and digest before use. File workers receive fixtures without database credentials. Historical RLM examples and procedure memory fixtures require isolated Postgres branches. A single Postgres update records progress and returns the cancellation flag while the worker still owns the job. The browser reads named snapshot, update and done events and can poll for job state.
+The [dataset module](../backend/src/fleet_rlm/opt_datasets.py) validates rows, partitions lineages and resolves fixtures. The runner resolves the dataset and branch before starting the supervisor. Postgres owns provider records, dataset metadata, jobs and promotions. A partial unique index fences active jobs by target. The [supervisor](../backend/src/fleet_rlm/opt_runner.py) holds process-local task handles, checks durable cancellation requests, prepares the dataset, and starts the [offline CLI](../backend/src/fleet_rlm/optimize.py). New uploads go to Neon Object Storage. The host still reads existing Daytona Volume datasets and verifies the size and digest before use. File workers receive fixtures without database credentials. Historical RLM examples and procedure memory fixtures require isolated Postgres branches. A single Postgres update records progress and returns the cancellation flag while the worker still owns the job. The browser reads named snapshot, update and done events and can poll for job state.
 
 RLM optimization snapshots the serving incumbent at admission. Native DSPy compares the incumbent and candidate on the same holdout, and PostgreSQL checks incumbent freshness during promotion. DSPy’s `set_lm(None)` clears predictor model bindings before saving and after loading. Serving restores instructions with request-local tools and model selection. See the [evaluation guide](evaluation.md) for scores, evidence, and reproduction.
 

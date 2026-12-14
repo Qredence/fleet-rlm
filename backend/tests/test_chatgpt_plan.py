@@ -17,13 +17,14 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from dspy.lm15 import Config, Message, Request
 from dspy.utils.exceptions import LMUnexpectedError
 from fastapi import HTTPException
+from pydantic import SecretStr
 from starlette.requests import Request as HttpRequest
 
 from fleet_rlm import api
 from fleet_rlm import chatgpt_plan as plan
-from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
+from fleet_rlm.http import turn as turns
 
 MODEL = "gpt-6-luna"
 CATALOG = [{"slug": MODEL, "display_name": "GPT-6 Luna"}]
@@ -175,20 +176,21 @@ async def test_api_key_primary_can_run_when_plan_credentials_are_unreadable(serv
         }
     )
     settings = SimpleNamespace(
-        llm_model="openai/primary", sub_llm_model="openai/sub", llm_base_url=None
+        llm_model="openai/primary",
+        sub_llm_model="openai/sub",
+        llm_base_url=None,
+        llm_api_key=SecretStr("offline"),
     )
     runtime = SimpleNamespace(chatgpt=service, settings=settings, sub_lm=dspy.LM("openai/sub"))
 
     (root_model, _), sub_lm = await http_models._interactive_models(
         request, runtime, settings, "openai/api-key-model"
     )
-    assert root_model == "openai/api-key-model"
+    assert root_model.model == "openai/api-key-model"
     assert sub_lm.model == f"chatgpt/{MODEL}"
     with pytest.raises(LMUnexpectedError) as failure:
         await sub_lm.acall(Request(sub_lm.model, (Message.user("Delegate"),)))
-    assert "credential storage is unavailable" in chat_routes._turn_failure_message(
-        failure.value, None
-    )
+    assert "credential storage is unavailable" in turns._turn_failure_message(failure.value, None)
 
     assert service.defaults() == {"primary": reference, "sub": reference}
     service.set_defaults({"sub": None})
@@ -347,7 +349,7 @@ def test_inference_requires_terminal_success_and_redacts_errors(
         with pytest.raises(plan.PlanError, match=message) as failure:
             engine.complete(Request(MODEL, (Message.user("hi"),)))
     assert "secret" not in str(failure.value)
-    assert chat_routes._turn_failure_message(failure.value, None) == str(failure.value)
+    assert turns._turn_failure_message(failure.value, None) == str(failure.value)
 
 
 @pytest.mark.parametrize("effort", [None, "high"])

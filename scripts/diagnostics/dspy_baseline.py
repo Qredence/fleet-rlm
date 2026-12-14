@@ -10,7 +10,7 @@ from pathlib import Path
 import dspy
 import mlflow
 import mlflow.dspy
-from fleet_rlm import agent
+from fleet_rlm import llm_registry, rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize import _ephemeral_daytona_interpreter
 from mlflow import MlflowClient
@@ -112,10 +112,10 @@ def replay(
         for repeat in range(1, repeats + 1)
     ]
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    root = agent._model(settings, settings.llm_model)
+    root = llm_registry.settings_lm(settings, settings.llm_model)
     # The comparison measures real independent executions, not DSPy cache hits.
     root.cache = False
-    sub = agent._model(settings, settings.sub_llm_model)
+    sub = llm_registry.settings_lm(settings, settings.sub_llm_model)
     sub.cache = False
     output.mkdir(parents=True, exist_ok=True)
     programs = ("rlm", "flex") if program == "both" else (program,)
@@ -145,13 +145,13 @@ def replay(
                 }
             )
             student = (
-                agent.build_program(
+                rlm.build_program(
                     settings.model_copy(update={"optimized_program_path": None}),
                     [],
                     sub_lm=sub,
                 )
                 if variant == "rlm"
-                else dspy.Flex(agent.WorkspaceTask)
+                else dspy.Flex(rlm.WorkspaceTask)
             )
 
             def predict(case_id, repeat, _student=student, _variant=variant, **inputs):

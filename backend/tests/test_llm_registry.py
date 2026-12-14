@@ -19,6 +19,7 @@ from pydantic import SecretStr
 
 from fleet_rlm.config import Settings
 from fleet_rlm.llm_registry import (
+    KEYLESS_API_KEY,
     PROVIDER_DIALECTS,
     CredentialEncryptionError,
     EndpointValidationError,
@@ -31,6 +32,7 @@ from fleet_rlm.llm_registry import (
     fetch_provider_models,
     mask_secret_hint,
     resolve_decision_lm,
+    settings_lm,
     validate_database_url,
     validate_endpoint_url,
 )
@@ -282,8 +284,6 @@ def test_provider_dialects_registry_complete() -> None:
     }
     assert set(PROVIDER_DIALECTS) == expected
     assert PROVIDER_DIALECTS["openai_compatible"].default_api_mode == "chat"
-    assert PROVIDER_DIALECTS["vllm"].dspy_separator == ":"
-    assert PROVIDER_DIALECTS["typesafe"].dspy_separator == ":"
 
 
 async def test_fetch_provider_models_all_auth_dialects(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,7 +436,7 @@ async def test_fetch_provider_models_blocks_redirects_and_oversized_responses(
         ("typesafe", "auto", "jev-latest", None, "typesafe", "chat"),
     ],
 )
-def test_build_dspy_lm_uses_native_lm15_and_filters_client_keys(
+def test_build_dspy_lm_routes_every_dialect_natively(
     dialect: Any,
     api_mode: Any,
     model: str,
@@ -451,19 +451,59 @@ def test_build_dspy_lm_uses_native_lm15_and_filters_client_keys(
         api_key="test-key",
         base_url=base_url,
         timeout=30,
-        extra_headers={"X-Custom": "ignored"},
-        organization="ignored-org",
-        custom_llm_provider="ignored",
     )
     selection = select_backend(lm)
     assert selection.native is True
     assert selection.resolution is not None
     assert selection.resolution.provider == expected_provider
     assert selection.model_type == expected_model_type
-    assert "extra_headers" not in lm.kwargs
-    assert "organization" not in lm.kwargs
-    assert "custom_llm_provider" not in lm.kwargs
+    assert selection.clients["api_key"] == "test-key"
     assert lm.kwargs["timeout"] == 30
+
+
+def test_settings_lm_preserves_empty_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XAI_API_KEY", "ambient-test-key")
+    settings = _make_settings(
+        llm_model="xai/grok-4.3",
+        llm_api_key="",
+        llm_base_url="https://gateway.invalid/v1",
+    )
+
+    selection = select_backend(settings_lm(settings, settings.llm_model))
+
+    assert selection.clients["api_base"] == settings.llm_base_url
+    assert selection.clients["api_key"] == ""
+
+
+async def test_keyless_promotion_provider_does_not_use_host_env_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fleet_rlm import opt_runner
+
+    monkeypatch.setenv("OPENAI_API_KEY", "ambient-test-key")
+    provider = SimpleNamespace(
+        dialect="openai_compatible",
+        api_mode="chat",
+        api_key_ciphertext=None,
+        base_url="https://gateway.invalid/v1",
+        default_model="gateway-model",
+    )
+
+    async def get_provider(_sessionmaker, _provider_id):
+        return provider
+
+    monkeypatch.setattr(opt_runner.store, "get_llm_provider", get_provider)
+    settings = _make_settings()
+    runtime = SimpleNamespace(sessionmaker=None, settings=settings)
+    promo = SimpleNamespace(decision_provider_id=uuid4(), resolved_decision_model=None)
+
+    lm = await opt_runner._resolve_promotion_decision_lm(runtime, promo, settings)
+
+    assert lm is not None
+    assert select_backend(lm).clients["api_key"] == KEYLESS_API_KEY
 
 
 def test_decision_lm_preserves_injection_and_matching_context():

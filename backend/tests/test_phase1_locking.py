@@ -34,7 +34,7 @@ from fleet_rlm.db import (
     get_session_or_raise,
     get_session_prior_prompt,
     get_session_prior_turns,
-    get_session_ui_messages,
+    get_session_ui_message_page,
     get_turn_for_refinement,
     get_workspace_settings_overrides,
     list_approved_session_memories,
@@ -246,7 +246,7 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             db, root.id, status="completed", answer="Done", ui_parts=parts, history_json=history
         )
         assert (await get_session_or_raise(db, session.id)).history_json == history
-        assert await get_session_ui_messages(db, session.id) == [
+        assert (await get_session_ui_message_page(db, session.id))[0] == [
             {
                 "id": f"{root.id}:user",
                 "role": "user",
@@ -283,7 +283,7 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
         assert (await get_session_or_raise(db, session.id)).history_json == {
             "messages": [{"answer": visible}]
         }
-        assert (await get_session_ui_messages(db, session.id))[-1]["parts"] == [
+        assert (await get_session_ui_message_page(db, session.id))[0][-1]["parts"] == [
             {"type": "text", "text": visible}
         ]
         await acquire_root_run(db, session.id, "After binary output")

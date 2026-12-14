@@ -19,22 +19,25 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
-from .. import agent, chatgpt_plan
+from .. import chatgpt_plan
 from .. import db as store
+from .. import memory as memories_api
 from ..activity import public_transcript
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
-    WorkspaceBrowseLimit,
     delete_pending_sandbox,
     delete_sandbox_by_id,
     get_running_sandbox,
-    list_workspace_files,
-    read_browsable_workspace_file,
 )
 from ..skills import MAX_SKILL_BYTES
 from ..storage import ObjectStorage, StorageError, StorageIntegrityError, StorageObjectMissing
+from ..workspace_files import (
+    WorkspaceBrowseLimit,
+    list_workspace_files,
+    read_browsable_workspace_file,
+)
 from . import memory_evaluations
 from .dependencies import (
     DbDep,
@@ -141,7 +144,7 @@ class MemoryView(BaseModel):
     @field_validator("content")
     @classmethod
     def display_fact(cls, content: str) -> str:
-        return agent.memory_fact(content)
+        return memories_api.memory_fact(content)
 
 
 class MemoryEdit(BaseModel):
@@ -324,11 +327,7 @@ async def session_messages(
     before: UUID | None = None,
 ) -> list[dict]:
     await store.get_session_or_raise(runtime.sessionmaker, session_id)
-    if limit is None and before is None:
-        return public_transcript(
-            await store.get_session_ui_messages(runtime.sessionmaker, session_id)
-        )
-    page_size = limit if limit is not None else 25
+    page_size = 25 if before is not None and limit is None else limit
     messages, next_before = await store.get_session_ui_message_page(
         runtime.sessionmaker, session_id, limit=page_size, before=before
     )
@@ -720,7 +719,7 @@ async def edit_memory(
     db: DbDep,
     runtime: RuntimeDep,
 ) -> MemoryView:
-    content = agent.memory_fact(payload.content) if payload.content is not None else None
+    content = memories_api.memory_fact(payload.content) if payload.content is not None else None
     if content == "":
         raise HTTPException(422, "Memory content is required")
     if payload.procedure_scope is not None and payload.approved is not True:
@@ -758,16 +757,16 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
         raise HTTPException(409, "Only completed turns can be refined")
     if existing is not None:
         return RefineTurnView(memory=MemoryView.model_validate(existing))
-    skills, observations = agent.refinement_evidence(run.ui_parts)
+    skills, observations = memories_api.refinement_evidence(run.ui_parts)
     if not observations:
         raise HTTPException(409, "This turn has no saved RLM telemetry")
     effective = await _effective_settings(runtime)
     try:
         async with asyncio.timeout(30):
-            draft = await agent.refine_turn(
+            draft = await memories_api.refine_turn(
                 run.prompt, skills, observations, lm=await _workspace_sub_lm(runtime, effective)
             )
-    except agent.UngroundedMemoryError as error:
+    except memories_api.UngroundedMemoryError as error:
         _LOG.warning("Refinement rejected for %s (%s)", run.id, error)
         draft = None
     except TimeoutError as error:
@@ -780,7 +779,7 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
     suggested_scope: store.MemoryScope = "session"
     try:
         async with asyncio.timeout(5):
-            suggested_scope = await agent.recommend_procedure_scope(
+            suggested_scope = await memories_api.recommend_procedure_scope(
                 draft, lm=await _request_decision_lm(runtime, effective)
             )
     except Exception as error:

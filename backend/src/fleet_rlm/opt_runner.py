@@ -14,9 +14,9 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from typing import Any, Literal, Protocol, cast
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 import dspy
@@ -24,9 +24,9 @@ import httpx
 from pydantic import Field, SecretStr
 from sqlalchemy import or_, select, tuple_
 
-from . import agent, interpreter, llm_registry, opt_datasets
 from . import db as store
-from .config import Settings, optimizer_settings_secrets, scrub_secrets
+from . import interpreter, llm_registry, memory, opt_datasets, rlm
+from .config import ARTIFACT_LIMITS, RLM_LIMITS, Settings, database_url_secrets, scrub_secrets
 from .opt_spec import (
     JobOptions,
     OptimizationTarget,
@@ -36,8 +36,15 @@ from .opt_spec import (
     WorkerSpec,
     snapshot,
 )
-from .skills import SkillLabelNames, SkillRegistry, _bundled_skills_dir, read_skill_calibration
-from .storage import ObjectStorage, StorageError, StorageIntegrityError
+from .skills import SkillRegistry, _bundled_skills_dir, read_skill_calibration
+from .storage import (
+    ObjectStorage,
+    StorageError,
+    StorageIntegrityError,
+    private_temp_path,
+    write_private_file,
+)
+from .tracing import experiment_link
 
 _LOG = logging.getLogger(__name__)
 
@@ -155,17 +162,6 @@ class ActiveArtifacts:
 
 
 @dataclass(frozen=True, slots=True)
-class BuiltinDatasetSummaryData:
-    id: str
-    name: str
-    target: OptimizationTarget
-    row_count: int
-    size_bytes: int
-    sha256: str
-    summary_json: dict[str, Any]
-
-
-@dataclass(frozen=True, slots=True)
 class OverviewTargetData:
     target: OptimizationTarget
     active_promotion: store.OptimizationPromotion | None
@@ -186,34 +182,19 @@ class OverviewData:
 _LOOP_SHA_LOCKS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, asyncio.Lock]
 ] = weakref.WeakKeyDictionary()
-_BUILTIN_SUMMARY_CACHE: dict[
-    tuple[str, str, int, int, tuple[tuple[str, tuple[str, str | None]], ...]],
-    BuiltinDatasetSummaryData,
-] = {}
 
 
 def _sha_lock(key: str) -> asyncio.Lock:
     loop = asyncio.get_running_loop()
-    locks = _LOOP_SHA_LOCKS.get(loop)
-    if locks is None:
-        locks = weakref.WeakValueDictionary()
-        _LOOP_SHA_LOCKS[loop] = locks
-    lock = locks.get(key)
-    if lock is None:
-        lock = asyncio.Lock()
-        locks[key] = lock
-    return lock
-
-
-def backend_root() -> Path:
-    return Path(__file__).resolve().parents[2]
+    locks = _LOOP_SHA_LOCKS.setdefault(loop, weakref.WeakValueDictionary())
+    return locks.setdefault(key, asyncio.Lock())
 
 
 def resolve_eval_datasets_dir(settings: Settings) -> Path:
     configured = settings.eval_datasets_dir
     if configured.is_absolute() or configured.is_dir():
         return configured.resolve()
-    candidate = backend_root() / configured
+    candidate = opt_datasets.BACKEND_ROOT / configured
     if candidate.is_dir():
         return candidate.resolve()
     packaged = Path(__file__).with_name("eval_datasets")
@@ -226,26 +207,23 @@ def resolve_skills_dir(settings: Settings) -> Path:
     configured = settings.skills_dir
     if configured.is_absolute() or configured.is_dir():
         return configured.resolve()
-    candidate = backend_root() / configured
+    candidate = opt_datasets.BACKEND_ROOT / configured
     return candidate.resolve() if candidate.is_dir() else configured
 
 
 def coerce_target(value: str) -> OptimizationTarget:
-    if value == "rlm":
-        return "rlm"
-    if value == "skills":
-        return "skills"
-    if value == "memory":
-        return "memory"
+    if value in opt_datasets.VALID_OPT_TARGETS:
+        return value
     raise ValueError(f"Unsupported optimization target: {value!r}")
 
 
 def env_path_for_target(settings: Settings, target: OptimizationTarget) -> str | None:
-    if target == "rlm":
-        return str(settings.optimized_program_path) if settings.optimized_program_path else None
-    if target == "skills":
-        return str(settings.skill_selector_path) if settings.skill_selector_path else None
-    return str(settings.memory_gate_path) if settings.memory_gate_path else None
+    path = {
+        "rlm": settings.optimized_program_path,
+        "skills": settings.skill_selector_path,
+        "memory": settings.memory_gate_path,
+    }[target]
+    return str(path) if path else None
 
 
 def optimization_experiment(settings: Settings) -> str:
@@ -264,28 +242,10 @@ def mlflow_run_url(
         optimization_experiment(runtime.settings): runtime.mlflow_optimization_experiment_id,
     }
     exp_id = experiments.get(experiment_name or runtime.settings.mlflow_experiment)
-    if not tracking_uri or not run_id or not exp_id:
-        return None
-    try:
-        uri = urlsplit(tracking_uri)
-        if uri.scheme not in {"http", "https"} or not uri.hostname or uri.username is not None:
-            return None
-    except ValueError:
-        return None
-    return urlunsplit(
-        (
-            uri.scheme,
-            uri.netloc,
-            uri.path.rstrip("/") + "/",
-            "",
-            f"/experiments/{quote(exp_id, safe='')}/runs/{quote(run_id, safe='')}",
-        )
-    )
+    return experiment_link(tracking_uri, exp_id, "runs/", run_id or None)
 
 
-# ---------------------------------------------------------------------------
 # Private 0700 host SHA-256 cache (artifacts & datasets)
-# ---------------------------------------------------------------------------
 
 
 def ensure_private_cache_dir(cache_dir: Path) -> Path:
@@ -308,25 +268,10 @@ def _verify_cached_file(path: Path, expected_sha256: str, expected_size: int | N
         return False
 
 
-def _temporary_file(target: Path) -> Path:
-    with NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as handle:
-        return Path(handle.name)
-
-
-def _write_private_file_atomic(target: Path, data: bytes) -> Path:
-    """Publish a complete file with owner-only permissions."""
-    temporary = _temporary_file(target)
-    try:
-        temporary.write_bytes(data)
-        return temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 async def _download_verified(
     storage: ObjectStorage, target: Path, key: str, digest: str, size: int
 ) -> None:
-    temporary = await asyncio.to_thread(_temporary_file, target)
+    temporary = await asyncio.to_thread(private_temp_path, target)
     try:
         await storage.download(key, temporary, sha256=digest, size=size)
         await asyncio.to_thread(temporary.replace, target)
@@ -351,32 +296,28 @@ async def materialize_artifact(
         return cached
 
 
-async def cache_dataset_bytes(cache_dir: Path, sha256: str, raw_bytes: bytes) -> Path:
-    """Store verified dataset bytes in the private 0700 host SHA-256 cache."""
-    async with _sha_lock(f"dataset:{sha256}"):
-        await asyncio.to_thread(ensure_private_cache_dir, cache_dir)
-        cached = cache_dir / f"{sha256}.jsonl"
-        if await asyncio.to_thread(_verify_cached_file, cached, sha256, len(raw_bytes)):
-            return cached
-        return await asyncio.to_thread(_write_private_file_atomic, cached, raw_bytes)
-
-
 async def evict_cached_dataset(cache_dir: Path, sha256: str) -> None:
     async with _sha_lock(f"dataset:{sha256}"):
         await asyncio.to_thread((cache_dir / f"{sha256}.jsonl").unlink, missing_ok=True)
 
 
+def _matches_dataset(raw: bytes, record: store.OptimizationDataset) -> bool:
+    return len(raw) == record.size_bytes and hashlib.sha256(raw).hexdigest() == record.sha256
+
+
 async def materialize_dataset_bytes(
     runtime: OptimizationRuntimeLike,
     record: store.OptimizationDataset,
-) -> tuple[bytes, Path]:
+) -> bytes:
     """Read dataset bytes from host SHA cache, falling back to Neon S3 or Daytona Volume."""
     async with _sha_lock(f"dataset:{record.sha256}"):
         cache_dir = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
         cached = cache_dir / f"{record.sha256}.jsonl"
-        if await asyncio.to_thread(_verify_cached_file, cached, record.sha256, record.size_bytes):
-            raw = await asyncio.to_thread(cached.read_bytes)
-            return raw, cached
+        with suppress(OSError):
+            if (await asyncio.to_thread(cached.stat)).st_size == record.size_bytes:
+                raw = await asyncio.to_thread(cached.read_bytes)
+                if await asyncio.to_thread(_matches_dataset, raw, record):
+                    return raw
 
         if record.storage_backend == "daytona_volume":
             raw = await interpreter.read_volume_dataset(
@@ -388,21 +329,18 @@ async def materialize_dataset_bytes(
                 record.object_key,
                 daytona=runtime.volume_daytona or runtime.daytona,
             )
-            digest = await asyncio.to_thread(lambda: hashlib.sha256(raw).hexdigest())
-            if len(raw) != record.size_bytes or digest != record.sha256:
+            if not await asyncio.to_thread(_matches_dataset, raw, record):
                 raise StorageIntegrityError("Daytona volume dataset integrity check failed")
-            await asyncio.to_thread(_write_private_file_atomic, cached, raw)
-            return raw, cached
+            await asyncio.to_thread(write_private_file, cached, raw)
+            return raw
 
         await _download_verified(
             runtime.storage, cached, record.object_key, record.sha256, record.size_bytes
         )
-        return await asyncio.to_thread(cached.read_bytes), cached
+        return await asyncio.to_thread(cached.read_bytes)
 
 
-# ---------------------------------------------------------------------------
 # Dataset storage dispatch & built-in summary cache
-# ---------------------------------------------------------------------------
 
 
 def builtin_dataset_path(
@@ -413,51 +351,6 @@ def builtin_dataset_path(
         return None
     target, filename = builtin
     return target, resolve_eval_datasets_dir(settings) / filename
-
-
-def summarize_builtin_dataset(
-    target: OptimizationTarget,
-    dataset_id: str,
-    path: Path,
-    skill_names: SkillLabelNames,
-) -> BuiltinDatasetSummaryData | None:
-    """Summarize a built-in dataset file, caching by (path, target, mtime_ns, size, skills)."""
-    if not path.is_file():
-        return None
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    skills_key = tuple(sorted(skill_names.items()))
-    cache_key = (str(path.resolve()), target, stat.st_mtime_ns, stat.st_size, skills_key)
-    cached = _BUILTIN_SUMMARY_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    raw = path.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    rows, summary = opt_datasets.validate_and_summarize_jsonl(
-        raw,
-        target,
-        skill_names,
-        strict_secrets=False,
-        enforce_min_rows=False,
-    )
-    result = BuiltinDatasetSummaryData(
-        id=dataset_id,
-        name=opt_datasets.CHALLENGE_DATASET_NAME
-        if dataset_id == opt_datasets.CHALLENGE_DATASET_ID
-        else path.name,
-        target=target,
-        row_count=len(rows),
-        size_bytes=len(raw),
-        sha256=digest,
-        summary_json=summary,
-    )
-    if len(_BUILTIN_SUMMARY_CACHE) >= 32:
-        _BUILTIN_SUMMARY_CACHE.clear()
-    _BUILTIN_SUMMARY_CACHE[cache_key] = result
-    return result
 
 
 async def store_dataset_bytes(
@@ -473,7 +366,9 @@ async def store_dataset_bytes(
         digest, size_bytes = await runtime.storage.put_object(object_key, path)
 
     with suppress(OSError):
-        await cache_dataset_bytes(runtime.artifact_cache_dir, digest, raw_bytes)
+        async with _sha_lock(f"dataset:{digest}"):
+            cache = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
+            await asyncio.to_thread(write_private_file, cache / f"{digest}.jsonl", raw_bytes)
     return object_key, digest, size_bytes
 
 
@@ -496,9 +391,7 @@ async def delete_dataset_from_backend(
         await runtime.storage.delete_object(object_key)
 
 
-# ---------------------------------------------------------------------------
 # Per-turn active artifact & per-target ReAnchor decision LM resolution
-# ---------------------------------------------------------------------------
 
 
 async def _promoted_rlm_state(
@@ -516,7 +409,7 @@ async def _promoted_rlm_state(
         sha256=digest,
         size_bytes=promotion.artifact_size_bytes,
     )
-    state = await asyncio.to_thread(agent.read_rlm_state, path, settings, runtime.sub_lm)
+    state = await asyncio.to_thread(rlm.read_rlm_state, path, settings, runtime.sub_lm)
     if len(runtime.rlm_state_cache) >= 8:
         runtime.rlm_state_cache.pop(next(iter(runtime.rlm_state_cache)))
     runtime.rlm_state_cache[digest] = state
@@ -526,7 +419,7 @@ async def _promoted_rlm_state(
 async def fallback_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbent:
     state = runtime.optimized_program_state
     canonical = await asyncio.to_thread(
-        agent.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
+        rlm.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
     )
     return snapshot(canonical, source="configured" if state is not None else "default")
 
@@ -537,7 +430,7 @@ async def _resolve_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbe
         return await fallback_rlm_incumbent(runtime)
     state = await _promoted_rlm_state(runtime, runtime.settings, promotion)
     canonical = await asyncio.to_thread(
-        agent.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
+        rlm.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
     )
     return snapshot(
         canonical,
@@ -634,11 +527,11 @@ def _validate_artifact_sync(
         read_skill_calibration(path).validate_decision_model(decision_model)
         return
     if target == "rlm":
-        agent.read_rlm_state(path, settings, sub_lm)
+        rlm.read_rlm_state(path, settings, sub_lm)
     else:
         if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
             raise ValueError("Artifact file must contain a JSON object")
-        dspy.Predict(agent.MemoryGate).load(path)
+        dspy.Predict(memory.MemoryGate).load(path)
 
 
 async def validate_artifact_before_promote(
@@ -677,9 +570,11 @@ async def _resolve_promotion_decision_lm(
     if promo.decision_provider_id is not None:
         provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
         if provider is not None:
-            api_key: str | None = None
-            if provider.api_key_ciphertext:
-                api_key = llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+            api_key = (
+                llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+                if provider.api_key_ciphertext
+                else llm_registry.KEYLESS_API_KEY
+            )
             model_id = (
                 (promo.resolved_decision_model or "").strip()
                 or (provider.default_model or "").strip()
@@ -765,59 +660,33 @@ async def resolve_active_artifacts(
     )
 
 
-# ---------------------------------------------------------------------------
 # Single-session overview query (no N+1, no 100-row cutoff)
-# ---------------------------------------------------------------------------
 
 
 async def load_overview_data(sessionmaker: store.SessionFactory) -> OverviewData:
     """Fetch workspace overrides, active/previous promotions, latest & active jobs in 1 session."""
     async with sessionmaker() as db:
         settings_row = await db.get(store.WorkspaceSettings, 1)
-        overrides = (
-            dict(settings_row.overrides_json or {})
-            if settings_row is not None and settings_row.overrides_json
-            else {}
-        )
+        overrides = dict(settings_row.overrides_json or {}) if settings_row else {}
 
-        active_promos = list(
-            await db.scalars(
-                select(store.OptimizationPromotion).where(
-                    store.OptimizationPromotion.active.is_(True)
-                )
-            )
-        )
-        active_by_target: dict[str, store.OptimizationPromotion] = {
-            row.target: row for row in active_promos
-        }
+        async def by_target(query):
+            return {row.target: row for row in await db.scalars(query)}
 
-        previous_by_target: dict[str, store.OptimizationPromotion] = {}
+        promo = store.OptimizationPromotion
+        active_by_target = await by_target(select(promo).where(promo.active.is_(True)))
+        previous_by_target = {}
         if active_by_target:
-            prev_conditions = [
-                (store.OptimizationPromotion.target == target)
-                & store.OptimizationPromotion.active.is_(False)
-                & (
-                    tuple_(
-                        store.OptimizationPromotion.promoted_at,
-                        store.OptimizationPromotion.id,
-                    )
-                    < tuple_(promo.promoted_at, promo.id)
-                )
-                for target, promo in active_by_target.items()
+            earlier = [
+                (promo.target == target)
+                & (tuple_(promo.promoted_at, promo.id) < tuple_(active.promoted_at, active.id))
+                for target, active in active_by_target.items()
             ]
-            prev_rows = list(
-                await db.scalars(
-                    select(store.OptimizationPromotion)
-                    .distinct(store.OptimizationPromotion.target)
-                    .where(or_(*prev_conditions))
-                    .order_by(
-                        store.OptimizationPromotion.target,
-                        store.OptimizationPromotion.promoted_at.desc(),
-                        store.OptimizationPromotion.id.desc(),
-                    )
-                )
+            previous_by_target = await by_target(
+                select(promo)
+                .distinct(promo.target)
+                .where(promo.active.is_(False), or_(*earlier))
+                .order_by(promo.target, promo.promoted_at.desc(), promo.id.desc())
             )
-            previous_by_target = {row.target: row for row in prev_rows}
 
         job = store.OptimizationJob
         latest_query = (
@@ -825,56 +694,28 @@ async def load_overview_data(sessionmaker: store.SessionFactory) -> OverviewData
             .distinct(job.target)
             .order_by(job.target, job.created_at.desc(), job.id.desc())
         )
-        latest_rows = list(await db.scalars(latest_query))
-        latest_by_target = {row.target: row for row in latest_rows}
-        scored_rows = await db.scalars(
+        latest_by_target = await by_target(latest_query)
+        scored_by_target = await by_target(
             latest_query.where(job.status == "completed", job.optimized_score.is_not(None))
         )
-        scored_by_target = {row.target: row for row in scored_rows}
+        active_job_by_target = await by_target(select(job).where(store.ACTIVE_JOBS))
+        jobs_by_id = {
+            row.id: row for row in (*latest_by_target.values(), *active_job_by_target.values())
+        }
+        promotions = (*active_by_target.values(), *previous_by_target.values())
+        missing = {row.job_id for row in promotions} - jobs_by_id.keys()
+        if missing:
+            for row in await db.scalars(select(job).where(job.id.in_(missing))):
+                jobs_by_id[row.id] = row
 
-        active_job_rows = list(
-            await db.scalars(
-                select(store.OptimizationJob).where(
-                    store.OptimizationJob.status.in_(("queued", "running"))
-                )
-            )
-        )
-        active_job_by_target: dict[str, store.OptimizationJob] = {
-            row.target: row for row in active_job_rows
-        }
-
-        jobs_by_id: dict[UUID, store.OptimizationJob] = {
-            job.id: job for job in (*latest_rows, *active_job_rows)
-        }
-        promo_job_ids = {
-            promo.job_id
-            for promo in (*active_by_target.values(), *previous_by_target.values())
-            if promo.job_id not in jobs_by_id
-        }
-        if promo_job_ids:
-            extra_jobs = list(
-                await db.scalars(
-                    select(store.OptimizationJob).where(store.OptimizationJob.id.in_(promo_job_ids))
-                )
-            )
-            for job in extra_jobs:
-                jobs_by_id[job.id] = job
-
-        provider_ids = {
-            promo.decision_provider_id
-            for promo in (*active_by_target.values(), *previous_by_target.values())
-            if promo.decision_provider_id is not None
-        }
-        provider_names: dict[UUID, str] = {}
+        provider = store.LLMProvider
+        provider_ids = {row.decision_provider_id for row in promotions} - {None}
+        provider_names = {}
         if provider_ids:
-            rows = (
-                await db.execute(
-                    select(store.LLMProvider.id, store.LLMProvider.name).where(
-                        store.LLMProvider.id.in_(provider_ids)
-                    )
-                )
-            ).all()
-            provider_names = dict(rows)
+            rows = await db.execute(
+                select(provider.id, provider.name).where(provider.id.in_(provider_ids))
+            )
+            provider_names = dict(rows.all())
 
     targets: dict[OptimizationTarget, OverviewTargetData] = {}
     for target in opt_datasets.VALID_OPT_TARGETS:
@@ -894,9 +735,7 @@ async def load_overview_data(sessionmaker: store.SessionFactory) -> OverviewData
     )
 
 
-# ---------------------------------------------------------------------------
 # Ephemeral Neon branch lifecycle
-# ---------------------------------------------------------------------------
 
 
 def _neon_db_and_role(settings: Settings) -> tuple[str, str]:
@@ -1002,9 +841,7 @@ async def delete_ephemeral_neon_branch(settings: Settings, branch_id: str) -> No
         )
 
 
-# ---------------------------------------------------------------------------
 # Job admission
-# ---------------------------------------------------------------------------
 
 
 class JobAdmissionError(ValueError):
@@ -1275,9 +1112,7 @@ async def admit_optimization_job(
     return job
 
 
-# ---------------------------------------------------------------------------
 # Subprocess environment, secret collection, logs, progress, supervision
-# ---------------------------------------------------------------------------
 
 
 def _credential_free_pg_url(raw_url: str) -> str:
@@ -1306,7 +1141,7 @@ def build_subprocess_env(
     """Build an explicit allowlisted environment for the optimizer subprocess."""
     env = {key: os.environ[key] for key in _SUBPROCESS_ENV_PASSTHROUGH if key in os.environ}
 
-    src_dir = str(backend_root() / "src")
+    src_dir = str(opt_datasets.BACKEND_ROOT / "src")
     existing_pythonpath = env.get("PYTHONPATH", "")
     pythonpath_parts = [part for part in existing_pythonpath.split(os.pathsep) if part]
     if src_dir not in pythonpath_parts:
@@ -1329,26 +1164,14 @@ def build_subprocess_env(
     if effective.llm_base_url:
         env["FLEET_LLM_BASE_URL"] = effective.llm_base_url
     env["FLEET_DECISION_MODEL"] = effective.decision_model
-    if typesafe_key := os.environ.get("TYPESAFE_API_KEY"):
-        if (
-            target == "rlm"
-            or decision_credential is None
-            or decision_credential.provider_id is None
-        ):
-            env["TYPESAFE_API_KEY"] = typesafe_key
+    if (typesafe_key := os.environ.get("TYPESAFE_API_KEY")) and (
+        target == "rlm" or not decision_credential or decision_credential.provider_id is None
+    ):
+        env["TYPESAFE_API_KEY"] = typesafe_key
+    # Offline tools replay fixtures. Only skill availability depends on this key.
     if target in {"rlm", "skills", "skill_revision"} and effective.tavily_api_key:
-        # Offline web tools replay fixtures. Only skill availability depends on this setting.
-        if effective.tavily_api_key.get_secret_value():
-            env["TAVILY_API_KEY"] = "available"
+        env["TAVILY_API_KEY"] = "available"
 
-    # Workspace RLM / history / timeout tuning overrides & local paths
-    env["FLEET_RLM_MAX_ITERS"] = str(effective.rlm_max_iters)
-    env["FLEET_RLM_MAX_LLM_CALLS"] = str(effective.rlm_max_llm_calls)
-    env["FLEET_RLM_MAX_OUTPUT_CHARS"] = str(effective.rlm_max_output_chars)
-    env["FLEET_RLM_MAX_DEPTH"] = str(effective.rlm_max_depth)
-    env["FLEET_HISTORY_MAX_TURNS"] = str(effective.history_max_turns)
-    env["FLEET_HISTORY_MAX_CHARS"] = str(effective.history_max_chars)
-    env["FLEET_DAYTONA_EXEC_TIMEOUT_SECONDS"] = str(effective.daytona_exec_timeout_seconds)
     env["FLEET_SKILLS_DIR"] = str(resolve_skills_dir(effective))
     env["FLEET_EVAL_DATASETS_DIR"] = str(resolve_eval_datasets_dir(effective))
 
@@ -1361,12 +1184,10 @@ def build_subprocess_env(
     needs_daytona = target in {"procedure_memory", "skill_revision"} or (
         target == "rlm" and program_kind == "rlm" and not local_interpreter
     )
+    limits = RLM_LIMITS | ARTIFACT_LIMITS if needs_daytona else RLM_LIMITS
+    for key, value in effective.model_dump(include=limits).items():
+        env[f"FLEET_{key.upper()}"] = str(value)
     if needs_daytona:
-        env["FLEET_ARTIFACT_MAX_FILES"] = str(effective.artifact_max_files)
-        env["FLEET_ARTIFACT_MAX_FILE_BYTES"] = str(effective.artifact_max_file_bytes)
-        env["FLEET_ARTIFACT_MAX_TOTAL_BYTES"] = str(effective.artifact_max_total_bytes)
-        env["FLEET_ARTIFACT_SCAN_MAX_ENTRIES"] = str(effective.artifact_scan_max_entries)
-        env["FLEET_ARTIFACT_SCAN_MAX_BYTES"] = str(effective.artifact_scan_max_bytes)
         env["FLEET_DAYTONA_API_KEY"] = effective.daytona_api_key.get_secret_value()
         env["FLEET_DAYTONA_IMAGE"] = effective.daytona_image
         if effective.daytona_region:
@@ -1376,24 +1197,13 @@ def build_subprocess_env(
         env["FLEET_DAYTONA_NETWORK_ALLOW_DOMAINS"] = json.dumps(
             effective.daytona_network_allow_domains
         )
-        env["FLEET_DAYTONA_OPTIMIZE_SPOT"] = "true" if effective.daytona_optimize_spot else "false"
-        env["FLEET_DAYTONA_OTEL_ENABLED"] = "true" if effective.daytona_otel_enabled else "false"
+        env["FLEET_DAYTONA_OPTIMIZE_SPOT"] = json.dumps(effective.daytona_optimize_spot)
+        env["FLEET_DAYTONA_OTEL_ENABLED"] = json.dumps(effective.daytona_otel_enabled)
     else:
         # Satisfy required Settings field without exposing the host Daytona key.
         env["FLEET_DAYTONA_API_KEY"] = "disabled"
 
     return env
-
-
-def collect_extra_secrets(
-    settings: Settings,
-    *,
-    db_urls: Sequence[str | None] = (),
-    role_credentials: Mapping[RoleName, ResolvedRoleCredential] | None = None,
-) -> list[str]:
-    """Collect host, DB, and per-role secrets so logs/reports/errors never leak them."""
-    secrets = optimizer_settings_secrets(settings, *db_urls)
-    return llm_registry.role_secrets(secrets, (role_credentials or {}).values())
 
 
 def append_log_tail(current: str, chunk: str) -> str:
@@ -1446,7 +1256,11 @@ def read_latest_progress(progress_path: Path, offset: int) -> tuple[int, dict[st
 
 
 async def _terminate_and_reap_proc(
-    proc: Any, *, grace_seconds: float, terminate_sent: bool = False
+    proc: Any,
+    *,
+    grace_seconds: float,
+    terminate_sent: bool = False,
+    kill_timeout: float | None = None,
 ) -> None:
     if proc is None or proc.returncode is not None:
         return
@@ -1459,7 +1273,7 @@ async def _terminate_and_reap_proc(
         with suppress(ProcessLookupError, OSError):
             proc.kill()
         with suppress(Exception):
-            await proc.wait()
+            await asyncio.wait_for(proc.wait(), timeout=kill_timeout)
 
 
 def _unsuccessful_exit(
@@ -1489,11 +1303,75 @@ async def _stop_monitor_task(task: asyncio.Task[None]) -> None:
         await task
 
 
-@dataclass
-class _ProcessStop:
-    ownership_lost: bool = False
-    terminate_at: float | None = None
-    grace_seconds: float = CANCEL_SIGKILL_GRACE_SECONDS
+class _WorkerMonitor:
+    """Track one job's ownership, worker activity and terminal publication."""
+
+    def __init__(
+        self, runtime: OptimizationRuntimeLike, job_id: UUID, spec: JobRunSpec, db_url: str | None
+    ):
+        self.runtime = runtime
+        self.job_id = job_id
+        self.cancel = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
+        self.secrets = llm_registry.optimizer_secrets(
+            runtime.settings, db_url, spec.role_credentials
+        )
+        for role in ("root", "sub"):
+            model = spec.evaluation.get(role)
+            if isinstance(model, dict) and model.get("api_key"):
+                self.secrets.append(model["api_key"])
+        self.deadline = None
+        self.grace_seconds = CANCEL_SIGKILL_GRACE_SECONDS
+        if spec.target in {"procedure_memory", "skill_revision"}:
+            self.deadline = asyncio.get_running_loop().time() + _MEMORY_EVALUATION_TIMEOUT_SECONDS
+            self.grace_seconds = _MEMORY_EVALUATION_CLEANUP_GRACE_SECONDS
+        self.log_tail = ""
+        self.progress_offset = 0
+        self.ownership_lost = False
+        self.terminate_at: float | None = None
+        self.progress_state: dict[str, Any] = {
+            "stage": "queued",
+            "label": "Preparing optimization runner",
+            "completed": None,
+            "total": None,
+        }
+
+    async def finish(self, status: store.TerminalStatus, message=None, report=None, **outcome):
+        return await store.finish_optimization_job(
+            self.runtime.sessionmaker,
+            self.job_id,
+            status=status,
+            stage=status,
+            progress_json={**self.progress_state, "stage": status, "label": status.capitalize()},
+            report_json=report,
+            log_tail=scrub_secrets(self.log_tail, self.secrets),
+            error=scrub_secrets(message, self.secrets)[:500] if message is not None else None,
+            **outcome,
+        )
+
+    async def heartbeat(self, **fields) -> bool:
+        cancelled = await store.update_optimization_job_progress(
+            self.runtime.sessionmaker, self.job_id, **fields
+        )
+        self.ownership_lost |= cancelled is None
+        if cancelled:
+            self.cancel.set()
+        return self.ownership_lost or self.cancel.is_set()
+
+    async def stop_before_work(self, stage=None, label=None) -> bool:
+        fields = {}
+        if stage:
+            self.progress_state = {"stage": stage, "label": label}
+            fields = dict(
+                status="running",
+                stage=stage,
+                progress_json=self.progress_state,
+                started_at=datetime.now(UTC),
+            )
+        if not await self.heartbeat(**fields):
+            return False
+        if not self.ownership_lost:
+            await self.finish("cancelled", "Cancelled by user")
+        return True
 
     @property
     def terminate_sent(self) -> bool:
@@ -1508,6 +1386,57 @@ class _ProcessStop:
                     proc.terminate()
             elif now - self.terminate_at >= self.grace_seconds:
                 proc.kill()
+
+    async def drain(self, proc):
+        if proc.stdout is None:
+            return
+        while True:
+            line = await _read_log_line(proc.stdout)
+            if not line:
+                break
+            decoded = scrub_secrets(line.decode("utf-8", errors="replace"), self.secrets)
+            self.log_tail = append_log_tail(self.log_tail, decoded)
+
+    async def read_progress(self, path: Path) -> None:
+        self.progress_offset, latest = await asyncio.to_thread(
+            read_latest_progress, path, self.progress_offset
+        )
+        if latest is not None:
+            self.progress_state = scrub_secrets(latest, self.secrets)
+
+    async def poll_progress(self, proc, progress_path):
+        flushed = (0, "")
+        while proc.returncode is None:
+            await self.read_progress(progress_path)
+            current = (self.progress_offset, self.log_tail)
+            try:
+                if current == flushed:
+                    await self.heartbeat()
+                else:
+                    await self.heartbeat(
+                        status="running",
+                        stage=str(self.progress_state.get("stage") or "running"),
+                        progress_json=self.progress_state,
+                        log_tail=current[1],
+                    )
+                    flushed = current
+            except Exception as db_error:
+                _LOG.warning(
+                    "Transient DB error updating optimization job %s progress (%s)",
+                    self.job_id,
+                    type(db_error).__name__,
+                )
+
+            self.poll(proc, self.ownership_lost or self.cancel.is_set())
+
+            if self.terminate_sent:
+                # Keep heartbeating while a cancelled process exits.
+                await asyncio.sleep(_MONITOR_POLL_INTERVAL_SECONDS)
+            else:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        self.cancel.wait(), timeout=_MONITOR_POLL_INTERVAL_SECONDS
+                    )
 
 
 async def _read_worker_report(path: Path, secrets: Sequence[str]) -> dict[str, Any] | None:
@@ -1526,7 +1455,7 @@ def _worker_command(
     db_url: str | None = None,
 ) -> list[str]:
     def write(name: str, data: str) -> Path:
-        return _write_private_file_atomic(work_dir / name, data.encode())
+        return write_private_file(work_dir / name, data.encode())
 
     db_url_file = write("database.url", db_url) if db_url is not None else None
     report_path = work_dir / "report.json"
@@ -1624,6 +1553,69 @@ async def _publish_worker_artifact(
     return key, digest, size
 
 
+async def _complete_worker(
+    monitor: _WorkerMonitor, spec, effective, incumbent, report_payload, artifact_path
+):
+    runtime, job_id = monitor.runtime, monitor.job_id
+    if spec.target == "skill_revision" and report_payload is None:
+        raise RuntimeError("Skill revision worker did not produce an evaluation report")
+    report = report_payload or {}
+    report_inner = report.get("report")
+    if not isinstance(report_inner, dict):
+        report_inner = report_payload
+    report_fields = report_inner or {}
+    published = await _publish_worker_artifact(
+        runtime, job_id, spec.target, artifact_path, report, report_fields, incumbent
+    )
+    if published is None:
+        return
+    artifact_key, artifact_sha256, artifact_size = published
+
+    mlflow_run_id = str(report.get("mlflow_run_id") or report_fields.get("mlflow_run_id") or "")
+    mlflow_run_id = mlflow_run_id or None
+    resolved_decision_model = str(report_fields.get("resolved_decision_model") or "") or None
+
+    completed = await monitor.finish(
+        "completed",
+        report=report_inner,
+        saved=bool(report["saved"]) if "saved" in report else None,
+        baseline_score=report.get("baseline_score"),
+        optimized_score=report.get("optimized_score"),
+        train_size=report.get("train_size"),
+        val_size=report.get("val_size"),
+        holdout_size=report.get("holdout_size"),
+        artifact_object_key=artifact_key,
+        artifact_sha256=artifact_sha256,
+        artifact_size_bytes=artifact_size,
+        resolved_decision_model=resolved_decision_model,
+        decision_provider_id=spec.decision_provider_id,
+        mlflow_run_id=mlflow_run_id,
+        mlflow_experiment=optimization_experiment(effective),
+    )
+    if artifact_key is None:
+        return
+    if completed is None:
+        current_job = await store.get_optimization_job(runtime.sessionmaker, job_id)
+        if current_job is None or current_job.artifact_object_key != artifact_key:
+            await runtime.storage.delete_object(artifact_key)
+        return
+    with suppress(OSError):
+        raw_artifact = await asyncio.to_thread(artifact_path.read_bytes)
+        cached_art = runtime.artifact_cache_dir / f"{artifact_sha256}.json"
+        await asyncio.to_thread(write_private_file, cached_art, raw_artifact)
+
+
+async def _worker_dataset(runtime, work_dir, builtin, custom) -> Path | None:
+    if builtin is not None:
+        return await asyncio.to_thread(builtin.resolve)
+    if custom is None:
+        return None
+    data = await materialize_dataset_bytes(runtime, custom)
+    path = work_dir / "dataset.jsonl"
+    await asyncio.to_thread(path.write_bytes, data)
+    return path
+
+
 async def supervise_optimization_job(
     runtime: OptimizationRuntimeLike,
     job_id: UUID,
@@ -1637,94 +1629,21 @@ async def supervise_optimization_job(
     incumbent: RlmIncumbent | None = None,
 ) -> None:
     """Supervise an isolated optimization subprocess with hardened env, files, and cleanup."""
-    cancel_event = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
-    deadline = (
-        asyncio.get_running_loop().time() + _MEMORY_EVALUATION_TIMEOUT_SECONDS
-        if spec.target in {"procedure_memory", "skill_revision"}
-        else None
-    )
-    ephemeral_branch_id: str | None = None
-    log_tail = ""
-    extra_secrets = collect_extra_secrets(
-        runtime.settings,
-        db_urls=(db_url,),
-        role_credentials=spec.role_credentials,
-    )
-    evaluation_secrets = tuple(
-        model["api_key"]
-        for role in ("root", "sub")
-        if isinstance(model := spec.evaluation.get(role), dict) and model.get("api_key")
-    )
-    extra_secrets = (*extra_secrets, *evaluation_secrets)
-    progress_state: dict[str, Any] = {
-        "stage": "queued",
-        "label": "Preparing optimization runner",
-        "completed": None,
-        "total": None,
-    }
-    stop = _ProcessStop(
-        grace_seconds=(
-            _MEMORY_EVALUATION_CLEANUP_GRACE_SECONDS
-            if deadline is not None
-            else CANCEL_SIGKILL_GRACE_SECONDS
-        )
-    )
-    proc: Any = None
-
-    async def finish_error(
-        status: Literal["cancelled", "failed"],
-        message: str,
-        report: dict[str, Any] | None = None,
-    ) -> None:
-        await store.finish_optimization_job(
-            runtime.sessionmaker,
-            job_id,
-            status=status,
-            stage=status,
-            progress_json={**progress_state, "stage": status, "label": status.capitalize()},
-            report_json=report,
-            log_tail=scrub_secrets(log_tail, extra_secrets),
-            error=scrub_secrets(message, extra_secrets)[:500],
-        )
-
-    async def stop_before_work(progress: dict[str, Any] | None = None) -> bool:
-        cancelled = await store.update_optimization_job_progress(
-            runtime.sessionmaker,
-            job_id,
-            status="running" if progress else None,
-            stage=progress["stage"] if progress else None,
-            progress_json=progress,
-            started_at=datetime.now(UTC) if progress else None,
-        )
-        if cancelled is None:
-            return True
-        if not (cancel_event.is_set() or cancelled):
-            return False
-        await finish_error("cancelled", "Cancelled by user")
-        return True
-
+    monitor = _WorkerMonitor(runtime, job_id, spec, db_url)
+    ephemeral_branch_id = None
+    proc = None
     try:
         if branch_mode == "auto_neon":
-            provisioning = {
-                "stage": "provisioning_branch",
-                "label": "Provisioning ephemeral Neon branch",
-            }
-            if await stop_before_work(provisioning):
+            if await monitor.stop_before_work(
+                "provisioning_branch", "Provisioning ephemeral Neon branch"
+            ):
                 return
-            progress_state = provisioning
             ephemeral_branch_id, db_url = await create_ephemeral_neon_branch(
                 runtime.settings, spec.target, job_id
             )
-            extra_secrets = (
-                *collect_extra_secrets(
-                    runtime.settings,
-                    db_urls=(db_url,),
-                    role_credentials=spec.role_credentials,
-                ),
-                *evaluation_secrets,
-            )
+            monitor.secrets.extend(database_url_secrets(runtime.settings, db_url))
 
-        if await stop_before_work({"stage": "starting", "label": "Launching isolated optimizer"}):
+        if await monitor.stop_before_work("starting", "Launching isolated optimizer"):
             return
 
         with TemporaryDirectory(prefix=f"fleet-opt-job-{job_id.hex[:8]}-") as temporary:
@@ -1733,14 +1652,9 @@ async def supervise_optimization_job(
             report_path = work_dir / "report.json"
             artifact_path = work_dir / f"{spec.target}.json"
 
-            dataset_arg: Path | None = None
-            if builtin_dataset_path is not None:
-                dataset_arg = await asyncio.to_thread(builtin_dataset_path.resolve)
-            elif custom_dataset is not None:
-                raw_ds, _cached = await materialize_dataset_bytes(runtime, custom_dataset)
-                dataset_arg = work_dir / "dataset.jsonl"
-                await asyncio.to_thread(dataset_arg.write_bytes, raw_ds)
-
+            dataset_arg = await _worker_dataset(
+                runtime, work_dir, builtin_dataset_path, custom_dataset
+            )
             db_url_file = work_dir / "database.url"
 
             credentials_file = work_dir / "credentials.json"
@@ -1757,7 +1671,7 @@ async def supervise_optimization_job(
                 database_required=db_url is not None,
             )
 
-            if await stop_before_work():
+            if await monitor.stop_before_work():
                 return
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -1768,161 +1682,52 @@ async def supervise_optimization_job(
             )
             runtime.optimization_procs[job_id] = proc
 
-            async def drain_stdout() -> None:
-                nonlocal log_tail
-                if proc.stdout is None:
-                    return
-                while True:
-                    line = await _read_log_line(proc.stdout)
-                    if not line:
-                        break
-                    decoded = scrub_secrets(line.decode("utf-8", errors="replace"), extra_secrets)
-                    log_tail = append_log_tail(log_tail, decoded)
-
-            async def monitor_loop() -> None:
-                nonlocal progress_state
-                offset = 0
-                last_flushed_tail = ""
-                while proc.returncode is None:
-                    offset, latest = await asyncio.to_thread(
-                        read_latest_progress, progress_path, offset
-                    )
-                    tail_snapshot = log_tail
-                    changed = tail_snapshot != last_flushed_tail
-                    if latest is not None:
-                        progress_state = scrub_secrets(latest, extra_secrets)
-                        changed = True
-                    try:
-                        cancelled = await store.update_optimization_job_progress(
-                            runtime.sessionmaker,
-                            job_id,
-                            status="running" if changed else None,
-                            stage=str(progress_state.get("stage") or "running")
-                            if changed
-                            else None,
-                            progress_json=progress_state if changed else None,
-                            log_tail=tail_snapshot if changed else None,
-                        )
-                        stop.ownership_lost |= cancelled is None
-                        if cancelled:
-                            cancel_event.set()
-                        last_flushed_tail = tail_snapshot
-                    except Exception as db_error:
-                        _LOG.warning(
-                            "Transient DB error updating optimization job %s progress (%s)",
-                            job_id,
-                            type(db_error).__name__,
-                        )
-
-                    stop.poll(proc, stop.ownership_lost or cancel_event.is_set())
-
-                    if stop.terminate_sent:
-                        # Keep heartbeating while a cancelled process exits.
-                        await asyncio.sleep(_MONITOR_POLL_INTERVAL_SECONDS)
-                    else:
-                        with suppress(TimeoutError):
-                            await asyncio.wait_for(
-                                cancel_event.wait(), timeout=_MONITOR_POLL_INTERVAL_SECONDS
-                            )
-
-            drain_task = asyncio.create_task(drain_stdout())
-            monitor_task = asyncio.create_task(monitor_loop())
+            drain_task = asyncio.create_task(monitor.drain(proc))
+            monitor_task = asyncio.create_task(monitor.poll_progress(proc, progress_path))
             try:
-                async with asyncio.timeout_at(deadline):
+                async with asyncio.timeout_at(monitor.deadline):
                     await proc.wait()
                     await drain_task
             finally:
                 await _stop_monitor_task(monitor_task)
                 await _terminate_and_reap_proc(
                     proc,
-                    grace_seconds=stop.grace_seconds if deadline is not None else 5.0,
-                    terminate_sent=stop.terminate_sent,
+                    grace_seconds=monitor.grace_seconds if monitor.deadline is not None else 5.0,
+                    terminate_sent=monitor.terminate_sent,
                 )
                 await _stop_monitor_task(drain_task)
                 _remove_secret_files(db_url_file, credentials_file)
 
-            if stop.ownership_lost:
+            if monitor.ownership_lost:
                 return
 
-            _, final_progress = await asyncio.to_thread(read_latest_progress, progress_path, 0)
-            if final_progress is not None:
-                progress_state = scrub_secrets(final_progress, extra_secrets)
-            scrubbed_log_tail = scrub_secrets(log_tail, extra_secrets)
-
-            report_payload = await _read_worker_report(report_path, extra_secrets)
+            await monitor.read_progress(progress_path)
+            report_payload = await _read_worker_report(report_path, monitor.secrets)
 
             unsuccessful = _unsuccessful_exit(
-                stop.terminate_sent, proc.returncode, scrubbed_log_tail
+                monitor.terminate_sent,
+                proc.returncode,
+                scrub_secrets(monitor.log_tail, monitor.secrets),
             )
             if unsuccessful is not None:
-                await finish_error(*unsuccessful, report_payload)
+                await monitor.finish(*unsuccessful, report_payload)
                 return
 
-            if spec.target == "skill_revision" and report_payload is None:
-                raise RuntimeError("Skill revision worker did not produce an evaluation report")
-            report = report_payload or {}
-            report_inner = report.get("report")
-            if not isinstance(report_inner, dict):
-                report_inner = report_payload
-            report_fields = report_inner or {}
-            published = await _publish_worker_artifact(
-                runtime, job_id, spec.target, artifact_path, report, report_fields, incumbent
+            await _complete_worker(
+                monitor, spec, effective, incumbent, report_payload, artifact_path
             )
-            if published is None:
-                return
-            artifact_key, artifact_sha256, artifact_size = published
-
-            mlflow_run_id = str(
-                report.get("mlflow_run_id") or report_fields.get("mlflow_run_id") or ""
-            )
-            mlflow_run_id = mlflow_run_id or None
-            resolved_decision_model = (
-                str(report_fields.get("resolved_decision_model") or "") or None
-            )
-
-            completed = await store.finish_optimization_job(
-                runtime.sessionmaker,
-                job_id,
-                status="completed",
-                stage="completed",
-                saved=bool(report["saved"]) if "saved" in report else None,
-                baseline_score=report.get("baseline_score"),
-                optimized_score=report.get("optimized_score"),
-                train_size=report.get("train_size"),
-                val_size=report.get("val_size"),
-                holdout_size=report.get("holdout_size"),
-                progress_json={**progress_state, "stage": "completed", "label": "Completed"},
-                report_json=report_inner,
-                log_tail=scrubbed_log_tail,
-                artifact_object_key=artifact_key,
-                artifact_sha256=artifact_sha256,
-                artifact_size_bytes=artifact_size,
-                resolved_decision_model=resolved_decision_model,
-                decision_provider_id=spec.decision_provider_id,
-                mlflow_run_id=mlflow_run_id,
-                mlflow_experiment=optimization_experiment(effective),
-            )
-            if artifact_key is None:
-                return
-            if completed is None:
-                current_job = await store.get_optimization_job(runtime.sessionmaker, job_id)
-                if current_job is None or current_job.artifact_object_key != artifact_key:
-                    await runtime.storage.delete_object(artifact_key)
-                return
-            with suppress(OSError):
-                raw_artifact = await asyncio.to_thread(artifact_path.read_bytes)
-                cached_art = runtime.artifact_cache_dir / f"{artifact_sha256}.json"
-                await asyncio.to_thread(_write_private_file_atomic, cached_art, raw_artifact)
     except asyncio.CancelledError:
-        await _terminate_and_reap_proc(proc, grace_seconds=5.0, terminate_sent=stop.terminate_sent)
+        await _terminate_and_reap_proc(
+            proc, grace_seconds=5.0, terminate_sent=monitor.terminate_sent
+        )
         with suppress(Exception):
-            await finish_error("cancelled", "Cancelled by server shutdown")
+            await monitor.finish("cancelled", "Cancelled by server shutdown")
     except Exception as error:
         fallback = (
             "Evaluation timed out" if isinstance(error, TimeoutError) else type(error).__name__
         )
         with suppress(Exception):
-            await finish_error("failed", str(error) or fallback)
+            await monitor.finish("failed", str(error) or fallback)
     finally:
         runtime.optimization_procs.pop(job_id, None)
         runtime.optimization_tasks.pop(job_id, None)
@@ -1941,15 +1746,6 @@ async def shutdown_optimization_runtime(runtime: OptimizationRuntimeLike) -> Non
         with suppress(Exception):
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=6.0)
     for proc in list(runtime.optimization_procs.values()):
-        if proc is not None and proc.returncode is None:
-            with suppress(ProcessLookupError, OSError):
-                proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=2.0)
-            except TimeoutError:
-                with suppress(ProcessLookupError, OSError):
-                    proc.kill()
-                with suppress(Exception):
-                    await asyncio.wait_for(proc.wait(), timeout=2.0)
+        await _terminate_and_reap_proc(proc, grace_seconds=2.0, kill_timeout=2.0)
     with suppress(Exception):
         await interpreter.close_dataset_volume_helpers()
