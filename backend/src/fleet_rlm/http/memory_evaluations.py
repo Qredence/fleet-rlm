@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import agent, interpreter, opt_runner, rlm, tools, workspace_files
+from .. import agent, interpreter, opt_runner, rlm, skills, tools, workspace_files
 from .. import db as store
 from .. import memory as memories_api
 from ..config import RLM_LIMITS
@@ -121,6 +121,7 @@ async def snapshot(runtime: Runtime):
         tools_path,
         skill.path,
         Path(agent.__file__),
+        Path(skills.__file__),
         Path(interpreter.__file__),
         Path(workspace_files.__file__),
         Path(memories_api.__file__),

@@ -8,6 +8,7 @@ from contextlib import suppress
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from stat import S_ISREG
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -363,6 +364,9 @@ def _summarize_builtin(
     target: OptimizationTarget, dataset_id: str, path: Path, labels: SkillLabelNames
 ):
     stat = path.stat()
+    if not S_ISREG(stat.st_mode):
+        # A FIFO or device would block the read; skip anything but a regular file.
+        raise FileNotFoundError(path)
     return _cached_summary(
         target,
         dataset_id,

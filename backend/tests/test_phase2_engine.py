@@ -2922,8 +2922,8 @@ async def test_live_skill_selection_and_ab_results():
                     run_id=f"ab-{uuid4().hex[:8]}",
                     emit=noop_emit,
                     selection=selection,
-                    sub_lm=llm_registry.settings_lm(settings, settings.sub_llm_model),
-                    root_lm=llm_registry.settings_lm(settings, settings.llm_model),
+                    sub_lm=llm_registry.settings_lm(live_settings, live_settings.sub_llm_model),
+                    root_lm=llm_registry.settings_lm(live_settings, live_settings.llm_model),
                 )
             )
             answer = json.loads(prediction.answer)

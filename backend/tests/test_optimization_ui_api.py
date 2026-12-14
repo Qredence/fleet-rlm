@@ -5,6 +5,7 @@ import hashlib
 import importlib
 import json
 import logging
+import os
 import socket
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
@@ -778,6 +779,14 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
     for labels, count in ((without_alias, 0), (updated_labels, 1)):
         summary = optimization_routes._summarize_builtin("skills", "builtin:skills", path, labels)
         assert summary is not None and summary.summary_json["positive_count"] == count
+
+
+def test_builtin_dataset_summary_skips_non_regular_files(tmp_path: Path) -> None:
+    fifo = tmp_path / "skills.jsonl"
+    os.mkfifo(fifo)
+    # Reading a FIFO would block the dataset list, so it is treated as missing.
+    with pytest.raises(FileNotFoundError):
+        optimization_routes._summarize_builtin("skills", "builtin:skills", fifo, {})
 
 
 async def test_verifier_only_rlm_answers_match_upload_and_cli(opt_app, tmp_path: Path) -> None:
