@@ -73,7 +73,7 @@ from .common import (
     _write_report_artifact,
     guard_database_url,
 )
-from .datasets import load_rlm_dataset, load_rlm_examples_from_db
+from .datasets import HISTORICAL_SKIP_REASONS, load_rlm_dataset, load_rlm_examples_from_db
 from .offline import (
     _evaluate_arm,
     _OfflineWorkspaceProgram,
@@ -751,9 +751,29 @@ def _experiment_examples(settings, dataset, database_url, allow_direct, limit):
             "(missing ground-truth verifiers, memories, skills, and prior_turns). "
             "Pass --dataset <path.jsonl> for reliable optimization."
         )
-        examples = asyncio.run(load_rlm_examples_from_db(database_url, settings, limit=limit))
+        examples, skipped = asyncio.run(
+            load_rlm_examples_from_db(database_url, settings, limit=limit)
+        )
+        if skipped:
+            _LOG.warning(
+                "Skipped %d historical runs that cannot be replayed exactly: %s",
+                sum(skipped.values()),
+                _describe_skipped(skipped),
+            )
+        if not examples:
+            detail = (
+                f" All {sum(skipped.values())} candidate runs were skipped: "
+                f"{_describe_skipped(skipped)}."
+                if skipped
+                else ""
+            )
+            raise ValueError(
+                f"No replayable historical RLM runs found.{detail} "
+                "Pass --dataset <path.jsonl> with explicit fixtures instead."
+            )
     else:
         examples = load_rlm_dataset(dataset, settings=settings)
+        skipped = {}
 
     if not examples:
         raise ValueError("No labeled RLM examples found")
@@ -762,7 +782,14 @@ def _experiment_examples(settings, dataset, database_url, allow_direct, limit):
         for index, example in enumerate(examples, 1)
     ]
 
-    return examples
+    return examples, skipped
+
+
+def _describe_skipped(skipped: Mapping[str, int]) -> str:
+    return "; ".join(
+        f"{count} because {HISTORICAL_SKIP_REASONS.get(reason, reason)}"
+        for reason, count in skipped.items()
+    )
 
 
 def _arm_evaluator(cases, metric, progress, split_label, num_threads, mode):
@@ -867,7 +894,9 @@ def optimize_rlm(
     progress = progress or _ProgressEmitter(None)
     progress.add_secrets(extra_secrets)
     progress.emit("loading_dataset", "Loading evaluation dataset")
-    examples = _experiment_examples(settings, dataset, database_url, allow_direct, limit)
+    examples, skipped_cases = _experiment_examples(
+        settings, dataset, database_url, allow_direct, limit
+    )
 
     resolved_val_ratio = val_ratio if val_ratio is not None else (1.0 - train_ratio) / 2.0
     trainset, valset, holdout = opt_datasets.split_train_val_holdout(
@@ -930,6 +959,7 @@ def optimize_rlm(
             Path(eval_qualification.__file__).read_bytes()
         ).hexdigest(),
         dataset_source="jsonl" if dataset is not None else "db_runs",
+        **({"skipped_cases": skipped_cases} if dataset is None else {}),
         benchmarks=sorted(
             {ex.benchmark for ex in active_examples if getattr(ex, "benchmark", None)}
         ),

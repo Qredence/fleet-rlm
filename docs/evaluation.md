@@ -274,6 +274,13 @@ Legacy token overlap and answers recovered from historical DB runs are
 experimental evidence. Serving activation requires the verified qualification
 path. Search and independent comparison reports remain experimental.
 
+Historical replay never restores file bytes, and a run records only its final
+workspace tree. The loader therefore keeps only runs whose recorded tree is
+empty. It skips runs with workspace files, a missing tree or a malformed tree
+before any model call or sandbox allocation. The report lists skipped counts by
+reason under `provenance.skipped_cases`, separately from evaluation failures.
+If nothing is eligible, the run stops with that breakdown before rollout.
+
 ## GPT-6 Luna development ablation
 
 The [development runner](../scripts/diagnostics/rlm_development_ablation.py) uses the frozen

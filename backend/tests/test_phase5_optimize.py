@@ -1785,24 +1785,8 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
     assert "[rlm] train=6 val=2 holdout=2" in stdout
 
 
-async def test_load_rlm_examples_from_db_reads_completed_roots(
-    settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    runs = [
-        SimpleNamespace(
-            prompt="Summarize sales.csv",
-            answer="Total is 42",
-            ui_parts=[
-                {
-                    "type": "data-file-tree",
-                    "id": "r1:file-tree",
-                    "data": {"files": [{"path": "files/sales.csv", "kind": "input"}]},
-                }
-            ],
-        ),
-        SimpleNamespace(prompt="Quick math", answer="4", ui_parts=[]),
-    ]
-    disposed = False
+def _fake_branch_db(monkeypatch: pytest.MonkeyPatch, runs: list) -> list[bool]:
+    disposed: list[bool] = []
 
     class FakeSession:
         async def scalars(self, _query):
@@ -1814,17 +1798,76 @@ async def test_load_rlm_examples_from_db_reads_completed_roots(
 
     class FakeEngine:
         async def dispose(self):
-            nonlocal disposed
-            disposed = True
+            disposed.append(True)
 
     monkeypatch.setattr(db, "create_db", lambda _s: (FakeEngine(), fake_sessionmaker))
-    examples = await optimize.datasets.load_rlm_examples_from_db(_BRANCH_URL, settings, limit=10)
-    assert disposed is True
-    assert len(examples) == 2
-    assert examples[0].task == "Summarize sales.csv"
-    assert examples[0].answer == "Total is 42"
-    assert examples[0].files_manifest == [{"path": "files/sales.csv", "kind": "input"}]
-    assert examples[1].files_manifest == []
+    return disposed
+
+
+def _file_tree(files) -> dict:
+    return {"type": "data-file-tree", "id": "r:file-tree", "data": {"files": files}}
+
+
+async def test_load_rlm_examples_from_db_skips_runs_without_replayable_inputs(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = [
+        SimpleNamespace(id="text", prompt="Quick math", answer="4", ui_parts=[_file_tree([])]),
+        # Input A was uploaded, B overwrote it during the turn and C was generated. The
+        # final tree describes B/C, never A, so the run cannot be replayed honestly.
+        SimpleNamespace(
+            id="files",
+            prompt="Summarize sales.csv",
+            answer="Total is 42",
+            ui_parts=[
+                _file_tree(
+                    [
+                        {"path": "files/sales.csv", "kind": "artifact", "sha256": "b" * 64},
+                        {"path": "files/chart.png", "kind": "artifact", "sha256": "c" * 64},
+                    ]
+                )
+            ],
+        ),
+        SimpleNamespace(id="legacy", prompt="Old turn", answer="ok", ui_parts=[]),
+        SimpleNamespace(
+            id="broken",
+            prompt="Broken tree",
+            answer="ok",
+            ui_parts=[{"type": "data-file-tree", "id": "r:file-tree", "data": {"files": None}}],
+        ),
+    ]
+    disposed = _fake_branch_db(monkeypatch, runs)
+    examples, skipped = await optimize.datasets.load_rlm_examples_from_db(
+        _BRANCH_URL, settings, limit=10
+    )
+    assert disposed == [True]
+    assert [example.case_id for example in examples] == ["db-run-text"]
+    assert examples[0].task == "Quick math"
+    assert examples[0].answer == "4"
+    assert examples[0].files_manifest == []
+    assert skipped == {
+        "malformed_file_provenance": 1,
+        "missing_file_provenance": 1,
+        "workspace_files": 1,
+    }
+
+
+def test_historical_rlm_runs_without_replayable_cases_fail_before_rollout(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = [
+        SimpleNamespace(
+            id="files", prompt="Read a.txt", answer="A", ui_parts=[_file_tree([{"path": "a"}])]
+        ),
+        SimpleNamespace(id="legacy", prompt="Old turn", answer="ok", ui_parts=[]),
+    ]
+    _fake_branch_db(monkeypatch, runs)
+    with pytest.raises(ValueError, match="No replayable historical RLM runs") as raised:
+        optimize.rlm_search._experiment_examples(settings, None, _BRANCH_URL, False, 10)
+    message = str(raised.value)
+    assert "All 2 candidate runs were skipped" in message
+    assert "workspace files whose original bytes are not recorded" in message
+    assert "--dataset" in message
 
 
 class _FakeSkillLM(BaseLM):
@@ -3238,7 +3281,11 @@ def test_daytona_sandbox_pool_concurrency_staging_and_partial_startup_cleanup(
 
 
 def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
-    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     from gepa.utils.stop_condition import MaxMetricCallsStopper
 
@@ -3381,17 +3428,22 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
         "load_rlm_examples_from_db",
         lambda *_args, **_kwargs: asyncio.sleep(
             0,
-            result=[
-                dspy.Example(
-                    task=f"DB {i}",
-                    answer=f"Ans {i}",
-                    files_manifest=[],
-                    memories=[],
-                    active_skills="",
-                    prior_turns=[],
-                ).with_inputs("task", "files_manifest", "memories", "active_skills", "prior_turns")
-                for i in range(4)
-            ],
+            result=(
+                [
+                    dspy.Example(
+                        task=f"DB {i}",
+                        answer=f"Ans {i}",
+                        files_manifest=[],
+                        memories=[],
+                        active_skills="",
+                        prior_turns=[],
+                    ).with_inputs(
+                        "task", "files_manifest", "memories", "active_skills", "prior_turns"
+                    )
+                    for i in range(4)
+                ],
+                {"workspace_files": 2},
+            ),
         ),
     )
     monkeypatch.setattr(
@@ -3413,6 +3465,7 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
     )
     assert exit_code == 0
     assert "unverified past DB runs" in capsys.readouterr().err
+    assert "Skipped 2 historical runs that cannot be replayed exactly" in caplog.text
 
 
 def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
