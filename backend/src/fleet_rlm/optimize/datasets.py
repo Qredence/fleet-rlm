@@ -64,8 +64,12 @@ def load_rlm_dataset(
             active_skills: str = raw_active_skills
         elif skill_names:
             if by_name is None:
-                folder = settings.skills_dir if settings else Path("skills")
-                by_name = skills.SkillRegistry.discover(folder).pin_names()
+                catalog = (
+                    skills.SkillRegistry.discover(settings)
+                    if settings
+                    else skills.SkillRegistry.load(Path("skills"), fallback_to_bundled=True)
+                )
+                by_name = catalog.pin_names()
             unknown = [name for name in skill_names if name not in by_name]
             if unknown:
                 raise ValueError(f"{path}:{index}: unknown skill_names {unknown!r}")

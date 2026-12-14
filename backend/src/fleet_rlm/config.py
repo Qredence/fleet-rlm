@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     history_max_chars: int = Field(default=16_000, ge=1_000, le=200_000)
 
     skills_dir: Path = Path("skills")
+    # Set only for offline optimization workers: a snapshot of the installed skills in Postgres.
+    installed_skills_file: Path | None = None
     optimized_program_path: Path | None = None
     skill_selector_path: Path | None = None
     memory_gate_path: Path | None = None

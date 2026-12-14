@@ -133,4 +133,22 @@ A run migrates and tests a disposable branch, then deletes it in teardown. A one
 
 ## Share installed skills across workers
 
-Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores installs under `FLEET_SKILLS_DIR/.installed`. Give workers that share installs the same persistent skills directory.
+Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores the exact `SKILL.md` text and its SHA-256 in the `installed_skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name, or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Offline optimization workers receive a snapshot of the installed skills, and completed jobs record each skill's revision under `installed_skill_revisions`.
+
+Releases before migration `0015_installed_skills` wrote installs to `FLEET_SKILLS_DIR/.installed`, which workers no longer read. After `uv run alembic upgrade head`, import those files from `backend/` on the host that holds them:
+
+```sh
+uv run python -m fleet_rlm.maintenance import-installed-skills
+```
+
+The command reads the files in name order and never changes them. It reports each file as `imported`, `unchanged` (already stored with the same bytes), `conflicts` (a bundled name or alias, or a stored skill with different content), or `invalid`, and exits with status 1 when any file needs attention. Rerun it safely after fixing a file. Remove the directory once the report shows nothing left to import.
+
+## Resume interrupted session deletion
+
+`DELETE /api/sessions/{id}` marks the session deleting before it removes the Daytona sandbox and the session's objects. If a provider fails, the session stays marked and the request returns 503. To finish marked sessions without waiting for a client retry, run from `backend/`:
+
+```sh
+uv run python -m fleet_rlm.maintenance resume-session-deletes --limit 20
+```
+
+Each pass attempts at most `--limit` marked sessions, oldest first, in the same order as the API: sandbox, discarded uploads, session objects, then the row. It holds no transaction during provider calls. The JSON report lists `completed` and `failed` sessions and the number `deferred` to a later pass, and the command exits with status 1 when any session failed. A failed session keeps its row and files and is retried on the next pass. Overlapping passes and API retries are safe because each step is idempotent and only touches that session's resources.

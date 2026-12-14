@@ -4,15 +4,13 @@ import hashlib
 import importlib.util
 import json
 import logging
-import os
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 from math import ceil
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
 from time import monotonic
 from types import MappingProxyType
 from typing import Literal, Self
@@ -30,7 +28,7 @@ DEFAULT_SELECTION_THRESHOLD = 0.70
 # Leave room for DSPy's wire schema and Jev's request and per-question token limits.
 _ROUTING_STATE_BYTES = 16 * 1024
 _ROUTING_QUESTIONS_BYTES = 32 * 1024
-_INSTALL_DIR = ".installed"
+_LEGACY_INSTALL_DIR = ".installed"
 _LOG = logging.getLogger(__name__)
 
 
@@ -58,6 +56,8 @@ class SkillDefinition:
     path: Path
     allowed_tools: tuple[str, ...] = ()
     mcp_servers: tuple[str, ...] = ()
+    # SHA-256 of an installed skill's exact SKILL.md bytes. Bundled skills ship with the code.
+    revision: str | None = None
 
     def unavailable_reason(self, settings: Settings) -> str | None:
         if self.name != "web-research" or not {"web_search", "web_open"}.intersection(
@@ -89,8 +89,10 @@ class SkillRegistry:
         return cls(tuple(sorted(skills, key=lambda skill: skill.name)))
 
     @classmethod
-    def discover(cls, skills_dir: Path) -> "SkillRegistry":
-        return cls.load(skills_dir, fallback_to_bundled=True).with_installed(skills_dir)
+    def discover(cls, settings: Settings) -> "SkillRegistry":
+        """Bundled skills plus the installed-skill snapshot handed to an offline worker."""
+        registry = cls.load(settings.skills_dir, fallback_to_bundled=True)
+        return registry.with_installed(read_installed_snapshot(settings.installed_skills_file))
 
     def pin_names(self) -> dict[str, SkillDefinition]:
         by_name = {skill.name: skill for skill in self.skills}
@@ -108,35 +110,55 @@ class SkillRegistry:
     def available_skills(self, settings: Settings) -> tuple[SkillDefinition, ...]:
         return tuple(skill for skill in self.skills if skill.unavailable_reason(settings) is None)
 
-    def with_installed(self, skills_dir: Path) -> "SkillRegistry":
-        # Installs are published as complete files on disk so every worker sees them.
+    def with_installed(self, installed: Iterable[bytes]) -> "SkillRegistry":
+        """Overlay installed SKILL.md documents. Invalid or colliding records are skipped."""
+        reserved = self.pin_names()
         skills = {skill.name: skill for skill in self.skills}
-        for path in (skills_dir / _INSTALL_DIR).glob("*.md"):
+        for content in installed:
             try:
-                skill = _load_skill(path)
-            except (OSError, ValueError) as error:
-                _LOG.warning("Skipping installed skill %s (%s)", path.name, type(error).__name__)
+                skill = parse_installed_skill(content)
+            except ValueError as error:
+                _LOG.warning("Skipping an installed skill (%s)", type(error).__name__)
                 continue
-            skills.setdefault(skill.name, skill)
+            if skill.name in reserved or skill.name in skills:
+                _LOG.warning("Skipping installed skill %s (name already in use)", skill.name)
+                continue
+            skills[skill.name] = skill
         return SkillRegistry(tuple(sorted(skills.values(), key=lambda skill: skill.name)))
 
-    def install(self, skills_dir: Path, content: bytes) -> SkillDefinition:
-        skill = _parse_skill(content, Path("SKILL.md"), strict=True)
+    def validate_install(self, content: bytes) -> SkillDefinition:
+        """Parse a candidate install. Bundled names and their aliases stay reserved."""
+        skill = parse_installed_skill(content)
         if skill.name in self.pin_names():
             raise FileExistsError(f"Skill '{skill.name}' already exists")
+        return skill
 
-        directory = skills_dir / _INSTALL_DIR
-        directory.mkdir(parents=True, exist_ok=True)
-        destination = directory / f"{skill.name}.md"
-        with NamedTemporaryFile(dir=directory) as staged:
-            staged.write(content)
-            staged.flush()
-            try:
-                os.link(staged.name, destination)
-            except FileExistsError as error:
-                if destination.read_bytes() != content:
-                    raise FileExistsError(f"Skill '{skill.name}' already exists") from error
-        return _load_skill(destination)
+
+def parse_installed_skill(content: bytes) -> SkillDefinition:
+    """Installed skills are data only, so their path never names a shipped skill directory."""
+    if b"\x00" in content:
+        raise ValueError("SKILL.md must not contain NUL characters")
+    skill = _parse_skill(content, Path("SKILL.md"), strict=True)
+    return replace(
+        skill,
+        path=Path("installed") / skill.name / "SKILL.md",
+        revision=hashlib.sha256(content).hexdigest(),
+    )
+
+
+def read_installed_snapshot(path: Path | None) -> list[bytes]:
+    """Read the JSON list of SKILL.md documents written by the optimization supervisor."""
+    if path is None:
+        return []
+    documents = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(documents, list) or not all(isinstance(item, str) for item in documents):
+        raise ValueError(f"{path}: expected a JSON list of SKILL.md documents")
+    return [item.encode() for item in documents]
+
+
+def legacy_installed_files(skills_dir: Path) -> list[Path]:
+    """Files written by releases that stored installs under FLEET_SKILLS_DIR/.installed."""
+    return sorted((skills_dir / _LEGACY_INSTALL_DIR).glob("*.md"))
 
 
 @dataclass(frozen=True, slots=True)

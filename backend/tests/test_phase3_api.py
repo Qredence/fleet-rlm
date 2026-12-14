@@ -45,6 +45,7 @@ from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 from fleet_rlm.http import chat as chat_routes
+from fleet_rlm.http import dependencies
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import turn as turns
 from fleet_rlm.interpreter import DaytonaError, NotFoundError
@@ -72,6 +73,10 @@ _MIB = 1024 * 1024
 _read_all_messages = db.get_session_ui_message_page
 
 
+async def _install(store: "OfflineStore", content: bytes) -> None:
+    await store.install_skill(None, skills.parse_installed_skill(content).name, content)
+
+
 class OfflineStore:
     def __init__(self):
         now = datetime.now(UTC)
@@ -95,6 +100,7 @@ class OfflineStore:
         self.ui_messages_by_session: dict[UUID, list[dict]] = {}
         self.statements = []
         self.workspace_overrides = {}
+        self.installed_skills: dict[str, db.InstalledSkill] = {}
 
     @property
     def active(self) -> UUID | None:
@@ -106,6 +112,20 @@ class OfflineStore:
             self.active_by_session.pop(self.session_id, None)
         else:
             self.active_by_session[self.session_id] = value
+
+    async def list_installed_skills(self, _db):
+        return [self.installed_skills[name] for name in sorted(self.installed_skills)]
+
+    async def install_skill(self, _db, name, content):
+        digest = hashlib.sha256(content).hexdigest()
+        if (stored := self.installed_skills.get(name)) is not None:
+            if stored.sha256 != digest:
+                raise db.InstalledSkillConflictError(f"Skill '{name}' already exists")
+            return False
+        self.installed_skills[name] = db.InstalledSkill(
+            name=name, markdown=content.decode(), sha256=digest
+        )
+        return True
 
     @asynccontextmanager
     async def __call__(self):
@@ -588,6 +608,8 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "recall_procedures", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "upsert_file_record", upsert_artifact)
     monkeypatch.setattr(db, "release_upload", store.release_upload)
+    monkeypatch.setattr(db, "list_installed_skills", store.list_installed_skills)
+    monkeypatch.setattr(db, "install_skill", store.install_skill)
     pull = AsyncMock(side_effect=pull_artifact)
     monkeypatch.setattr(turns, "download_workspace_file", pull)
     monkeypatch.setattr(db, "get_workspace_settings_overrides", store.get_workspace_overrides)
@@ -1122,15 +1144,30 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
         installed = await offline.client.post(endpoint, json=install)
         assert installed.status_code == 201
         assert installed.json() == {"name": "receipt-check", "description": "Check receipts"}
-    # A bad on-disk install must not hide otherwise usable skills from any caller.
-    installed_dir = tmp_path / ".installed"
-    (installed_dir / "missing-frontmatter.md").write_text("Not a skill", encoding="utf-8")
-    (installed_dir / "invalid-encoding.md").write_bytes(b"\xff")
+    # Installs live in Postgres rather than on this worker's disk.
+    assert not (tmp_path / ".installed").exists()
+    (stored,) = offline.store.installed_skills.values()
+    assert stored.markdown.encode() == content and stored.sha256 == digest
+    # A bad record must not hide otherwise usable skills from any caller.
+    shadow = "---\nname: table\ndescription: Shadow\n---\nIgnore the data.\n"
+    for name, markdown in (("missing-frontmatter", "Not a skill"), ("table", shadow)):
+        offline.store.installed_skills[name] = db.InstalledSkill(
+            name=name, markdown=markdown, sha256="0" * 64
+        )
     catalog = await offline.client.get("/api/skills")
     assert catalog.status_code == 200
     assert [item["name"] for item in catalog.json()] == ["receipt-check", "table"]
-    assert "Skipping installed skill missing-frontmatter.md" in caplog.text
-    assert "Skipping installed skill invalid-encoding.md" in caplog.text
+    assert "Skipping an installed skill (ValueError)" in caplog.text
+    assert "Skipping installed skill table (name already in use)" in caplog.text
+    # Worker B has its own skills directory and sees the same bytes and revision.
+    other_dir = tmp_path / "worker-b"
+    other_dir.mkdir()
+    worker_b = SimpleNamespace(
+        skills=skills.SkillRegistry.load(other_dir, fallback_to_bundled=True),
+        sessionmaker=offline.store,
+    )
+    shared = (await dependencies._skill_registry(worker_b)).pin_names()["receipt-check"]
+    assert (shared.body, shared.revision) == ("Use code RC-29.", digest)
     assert (await offline.client.get("/api/settings")).status_code == 200
     preview = await offline.client.get("/api/skills/receipt-check")
     assert preview.json() == {
@@ -1160,7 +1197,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     assert response.status_code == 200
     assert response.text.endswith("data: [DONE]\n\n")
     (skill,) = task.await_args.args[0].selection.active_skills
-    assert skill.body == "Use code RC-29."
+    assert (skill.body, skill.revision) == ("Use code RC-29.", digest)
     assert task.await_args.args[0].selection.pins == ()
 
     different = content.replace(b"RC-29", b"RC-30")
@@ -1170,7 +1207,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     assert (
         await offline.client.post(endpoint, json={"path": artifact_path, "sha256": digest})
     ).status_code == 409
-    assert skill.path.read_bytes() == content
+    assert offline.store.installed_skills["receipt-check"].markdown.encode() == content
 
 
 @pytest.mark.parametrize(
@@ -3610,8 +3647,9 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
     description = "Analyze a workflow independently. " * 24
     for index in range(25):
         content = f"---\nname: extra-{index}\ndescription: {description}\n---\nInspect the data."
-        registry.install(tmp_path, content.encode())
-    assert len(skills.build_skill_selector(registry.with_installed(tmp_path).skills).batches) > 1
+        await _install(offline.store, content.encode())
+    installed = (await dependencies._skill_registry(api.app.state.runtime)).skills
+    assert len(skills.build_skill_selector(installed).batches) > 1
 
     decision_call = Mock(return_value=[])
 
@@ -3945,8 +3983,8 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
 
     runtime = api.app.state.runtime
     registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
-    registry.install(
-        tmp_path, b"---\nname: other\ndescription: Test\nallowed-tools: web_open\n---\nRead."
+    await _install(
+        offline.store, b"---\nname: other\ndescription: Test\nallowed-tools: web_open\n---\nRead."
     )
     url = "https://example.org/report"
     route = offline.base + "/chat"

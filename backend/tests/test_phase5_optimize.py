@@ -2037,10 +2037,6 @@ def test_optimize_production_skill_catalog_with_reanchor(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(optimize.reanchor, "_fetch_jev_metadata", lambda *args, **kwargs: {})
-    # The fake choice probabilities cover the bundled catalog, independent of local installs.
-    monkeypatch.setattr(
-        skills.SkillRegistry, "with_installed", lambda registry, _directory: registry
-    )
     prod_skills_dir = Path(__file__).resolve().parents[1] / "skills"
     registry = skills.SkillRegistry.load(prod_skills_dir)
     skill_names = tuple(skill.name for skill in registry.skills)
@@ -2266,9 +2262,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
             require_cache=False,
         )
 
-    registry = skills.SkillRegistry.load(prod_skills_dir, fallback_to_bundled=True).with_installed(
-        prod_skills_dir
-    )
+    registry = skills.SkillRegistry.load(prod_skills_dir, fallback_to_bundled=True)
     loaded = optimize.datasets.load_skills_dataset(dataset, registry, settings=with_tavily_settings)
     expected_wire = skills.format_selector_task(
         "who won in Georgia?",
@@ -2287,12 +2281,19 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
     assert json.loads(loaded[1].task)["current_request"] == "hello there"
     assert loaded[1].is_multi_turn is False
 
-    # Installed skills under .installed/ are included by optimize_skills.
-    installed_dir = settings.skills_dir / ".installed"
-    installed_dir.mkdir(parents=True, exist_ok=True)
-    (installed_dir / "custom-audit.md").write_text(
-        "---\nname: custom-audit\ndescription: Custom installed audit rules\n---\nAudit cleanly.\n",
+    # The supervisor's installed-skill snapshot is included by optimize_skills.
+    snapshot = tmp_path / "installed_skills.json"
+    snapshot.write_text(
+        json.dumps(
+            ["---\nname: custom-audit\ndescription: Custom installed audit rules\n---\nAudit.\n"]
+        ),
         encoding="utf-8",
+    )
+    # A stale legacy directory is ignored by workers.
+    legacy = settings.skills_dir / ".installed"
+    legacy.mkdir(parents=True, exist_ok=True)
+    (legacy / "legacy.md").write_text(
+        "---\nname: legacy\ndescription: Old local install\n---\nIgnore.\n", encoding="utf-8"
     )
     installed_dataset = _write_jsonl(
         tmp_path / "installed_skills.jsonl",
@@ -2321,7 +2322,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeReAnchor)
     monkeypatch.setattr(dspy, "LM", MagicMock(return_value="dummy-jev"))
     result = optimize.reanchor.optimize_skills(
-        settings,
+        settings.model_copy(update={"installed_skills_file": snapshot}),
         database_url=_BRANCH_URL,
         dataset=installed_dataset,
         output_path=tmp_path / "installed_out.json",

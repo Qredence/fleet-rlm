@@ -122,7 +122,7 @@ modules = [
 name = "Backend dependency layers"
 type = "layers"
 layers = [
-    "fleet_rlm.api",
+    "fleet_rlm.api | fleet_rlm.maintenance",
     "fleet_rlm.http | fleet_rlm.optimize",
     "fleet_rlm.ui_stream | (fleet_rlm.opt_runner)",
     "fleet_rlm.opt_datasets",
@@ -159,6 +159,7 @@ name = "Only interpreter imports daytona"
 type = "forbidden"
 source_modules = [
     "fleet_rlm.api",
+    "fleet_rlm.maintenance",
     "fleet_rlm.http",
     "fleet_rlm.optimize",
     "fleet_rlm.ui_stream",
@@ -206,6 +207,7 @@ name = "Only storage imports the S3 SDK"
 type = "forbidden"
 source_modules = [
     "fleet_rlm.api",
+    "fleet_rlm.maintenance",
     "fleet_rlm.http",
     "fleet_rlm.optimize",
     "fleet_rlm.ui_stream",

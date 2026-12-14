@@ -2676,18 +2676,19 @@ async def test_recursive_synthesis_can_recover_a_failed_batch_item(settings, tmp
 
 async def test_two_pinned_skills_have_complete_instructions_in_first_prompt(settings, tmp_path):
     registry = SkillRegistry.load(tmp_path)
+    installed = []
     middle_rule = "Check the synthetic label CEDAR-47 / café."
     second_rule = "Verify the row labeled ALDER-29."
     for name, body in (
         ("first-review", "Inspect the schema.\n" * 30 + middle_rule + "\nCheck edge cases." * 12),
         ("second-review", "Corroborate the totals.\n" * 24 + second_rule),
     ):
-        registry.install(
-            tmp_path, f"---\nname: {name}\ndescription: Review the output.\n---\n{body}\n".encode()
+        installed.append(
+            f"---\nname: {name}\ndescription: Review the output.\n---\n{body}\n".encode()
         )
     selection = select_skills(
         settings,
-        registry.with_installed(tmp_path),
+        registry.with_installed(installed),
         "Review output",
         ["first-review", "second-review"],
     )
@@ -2734,18 +2735,16 @@ async def test_long_installed_skill_is_readable_past_preview(settings, tmp_path,
     registry = SkillRegistry.load(tmp_path)
     rule = "Return the synthetic code GROVE-27."
     padding = "Verify each output against the fixture. " * 55
-    registry.install(
-        tmp_path,
+    installed = [
         (
             "---\nname: long-review\ndescription: Review synthetic output\n---\n"
             f"{padding}\n{rule}\n{padding.strip()}\n"
-        ).encode(),
-    )
+        ).encode()
+    ]
     if pins:
-        registry.install(
-            tmp_path,
+        installed.append(
             b"---\nname: short-review\ndescription: Format the audit.\n---\n"
-            b"Use the audit code only.\n",
+            b"Use the audit code only.\n"
         )
     with monkeypatch.context() as scoped:
         scoped.setattr(
@@ -2754,7 +2753,7 @@ async def test_long_installed_skill_is_readable_past_preview(settings, tmp_path,
             lambda self, **_: _skill_decisions(self, {"long-review": 1.0}),
         )
         selection = select_skills(
-            settings, registry.with_installed(tmp_path), "Review output", pins
+            settings, registry.with_installed(installed), "Review output", pins
         )
     expected = "\n\n".join(f"## {skill.name}\n{skill.body}" for skill in selection.active_skills)
     rule_offset = expected.index(rule)
@@ -2996,7 +2995,7 @@ def test_skill_validation_on_load_and_install(tmp_path, monkeypatch, content, re
     with pytest.raises(ValueError, match=reason):
         SkillRegistry.load(tmp_path)
     with pytest.raises(ValueError, match=reason):
-        registry.install(tmp_path, content.encode())
+        registry.validate_install(content.encode())
 
 
 def test_skill_directory_and_legacy_description(tmp_path, monkeypatch):
@@ -3016,29 +3015,30 @@ def test_skill_directory_and_legacy_description(tmp_path, monkeypatch):
         .replace("name: old-folder", "name: old_skill")
         .replace("Analyze CSV data", "L" * 1025)
     )
-    installed = configured / ".installed" / "another.md"
-    installed.parent.mkdir()
-    installed.write_text(path.read_text().replace("Analyze CSV data", "L" * 1025))
-    catalog = SkillRegistry.load(configured, fallback_to_bundled=True).with_installed(configured)
-    assert [skill.name for skill in catalog.skills] == ["another", "old_skill"]
+    catalog = SkillRegistry.load(configured, fallback_to_bundled=True)
+    assert [skill.name for skill in catalog.skills] == ["old_skill"]
     for skill in catalog.skills:
         assert len(skill.description) == 1025
         assert skill.allowed_tools == ("inspect_csv", "retrieve")
 
 
-def test_persistent_install_directory_retains_bundled_skills(tmp_path, monkeypatch):
+def test_installed_skills_are_data_that_never_shadow_bundled_names(tmp_path, monkeypatch):
     bundled = tmp_path / "bundled_skills"
     bundled.mkdir()
     _skill(bundled, "web-research")
     monkeypatch.setattr(skills, "_bundled_skills_dir", lambda: bundled)
-    configured = tmp_path / "persistent"
-    registry = SkillRegistry.load(configured, fallback_to_bundled=True)
-    registry.install(configured, b"---\nname: custom\ndescription: Custom skill\n---\nRead it.")
-    reloaded = SkillRegistry.load(configured, fallback_to_bundled=True)
-    assert [skill.name for skill in reloaded.with_installed(configured).skills] == [
-        "custom",
-        "web-research",
-    ]
+    registry = SkillRegistry.load(tmp_path / "unused", fallback_to_bundled=True)
+    custom = b"---\nname: custom\ndescription: Custom skill\n---\nRead it."
+    shadow = custom.replace(b"name: custom", b"name: web-research")
+    with pytest.raises(FileExistsError):
+        registry.validate_install(shadow)
+    catalog = registry.with_installed([custom, shadow, custom.replace(b"Read", b"Skim")])
+    assert [skill.name for skill in catalog.skills] == ["custom", "web-research"]
+    installed = catalog.pin_names()["custom"]
+    assert installed.revision == hashlib.sha256(custom).hexdigest()
+    assert installed.body == "Read it."
+    assert skills._host_tools_path(installed) is None
+    assert catalog.pin_names()["web-research"] in registry.skills
 
 
 def test_model_decides_direct_urls_and_preserves_web_tool_availability(settings, monkeypatch):
@@ -3078,10 +3078,9 @@ def test_skill_selector_reassesses_with_history_files_and_local_installs(
     settings, monkeypatch, tmp_path
 ):
     registry = SkillRegistry.load(tmp_path)
-    registry.install(
-        tmp_path, b"---\nname: custom-chart\ndescription: Plot CSVs\n---\nRender visibly."
+    installed = registry.with_installed(
+        [b"---\nname: custom-chart\ndescription: Plot CSVs\n---\nRender visibly."]
     )
-    installed = registry.with_installed(tmp_path)
     earlier = [{"user": "Read the quarterly numbers.", "assistant": "There are two regions."}]
     files = [{"path": "artifacts/summary.csv", "kind": "artifact"}]
 

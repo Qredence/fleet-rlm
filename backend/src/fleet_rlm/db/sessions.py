@@ -313,6 +313,22 @@ async def reap_stale_runs(
         return len(roots) + reaped_children
 
 
+async def list_deleting_sessions(db: SessionFactory, limit: int) -> tuple[list[Session], int]:
+    """Oldest sessions already marked deleting, and how many are marked in total."""
+    async with db() as connection:
+        rows = await connection.scalars(
+            select(Session)
+            .where(Session.deleting.is_(True))
+            .order_by(Session.updated_at, Session.id)
+            .limit(limit)
+        )
+        sessions = list(rows)
+        total = await connection.scalar(
+            select(func.count()).select_from(Session).where(Session.deleting.is_(True))
+        )
+    return sessions, int(total or 0)
+
+
 async def get_session_ui_message_page(
     db: SessionFactory, session_id: UUID, *, limit: int | None = None, before: UUID | None = None
 ) -> tuple[list[JsonObject], UUID | None]:
