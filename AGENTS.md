@@ -1,31 +1,45 @@
 # Working on Fleet-RLM
 
-## Where should I start?
+## Start with the outcome
 
-Check `git status --short` and preserve unrelated work, including untracked files. Follow one request from its entry point to its callers and nearest tests. Start HTTP requests in the relevant router under `backend/src/fleet_rlm/http/`, app startup in `api.py`, a DSPy turn in `agent.py`, optimization subprocesses in `opt_runner.py`, and the offline CLI in `optimize.py`. For browser behavior start in the affected page or hook under `frontend/src`. The [architecture guide](docs/architecture.md) maps ownership.
+Identify who needs the change and how to verify it. Check `git status --short` and preserve unrelated tracked and untracked work.
 
-Use `uv` in `backend/` and `pnpm` in `frontend/`. For dependency-specific changes check the lock, resolve the library in Context7, and query the relevant API. Consult the tagged upstream source when the index omits the installed release.
+Ground architectural claims in the implementation, callers, and tests. Challenge assumptions with evidence and revise conclusions when facts change. Work through reversible obstacles independently. Flag material decisions and blockers while completing unaffected work.
 
-## Which contracts does the change touch?
+## Keep changes focused
 
-- FastAPI belongs in `api.py` and the `http` package. Chat uses native EventSourceResponse and the AI SDK frames from `ui_stream.py`. Optimization streams named job events. Release DB connections before yielding.
-- Postgres owns session state, root locks, and job admission. Use the pooled runtime URL with `prepare_threshold=None` and the direct migration URL with `NullPool`. Keep transactions short and allocate a separate async session for each concurrent task.
-- Keep Daytona SDK calls in `interpreter.py` and S3 SDK calls in `storage.py`. Keep model, database and storage credentials on the host. Start the backend with `make dev-backend`.
-- Keep Noul, Choice and Score outputs in standalone DSPy Predict gates. Reserve `history`, `repl_entry`, `variables_info` and `iteration` for DSPy. Use an isolated Neon branch for offline optimization and pin `FLEET_DECISION_MODEL` when deploying ReAnchor artifacts.
+- Reuse existing capabilities for the simplest complete change. Add abstractions, dependencies, configuration, or compatibility layers only for demonstrated needs.
+- Remove superseded code. Judge simplicity across the whole path, including replacement helpers. Preserve independent validation at trust boundaries.
+- Keep public contracts stable unless the task changes them. Update documentation when behavior or ownership changes.
 
-## How do I verify it?
+## Respect Fleet’s boundaries
 
-Extend the nearest existing test. Run it first, then use the root check for the diff.
+Use `uv` in `backend/` and `pnpm` in `frontend/`. Start services with `make dev-backend` and `make dev-frontend` from the root. Verify API behavior for locked versions using official docs, installed code, or tagged source. Prefer Context7 when useful.
 
-| Change | Check |
+Consult the [architecture guide](docs/architecture.md) for ownership and execution paths.
+
+- Chat streams AI SDK frames ending in raw `[DONE]`. Optimization streams named events. Preserve disconnect handling. Release database connections before yielding and commit final results before signaling success.
+- Postgres owns durable state, root locks, and job admission. Keep transactions short. Give concurrent tasks separate sessions. Use pooled runtime connections and direct migration connections.
+- Enforce authorization and sandbox isolation. Keep model, database, and storage credentials on the host.
+- Use standalone DSPy Predict gates for Noul, Choice, and Score. Reserve `history`, `repl_entry`, `variables_info`, and `iteration` for DSPy.
+- Use an isolated Neon branch for historical RLM and procedure-memory [evaluations](docs/evaluation.md). File-backed RLM, Skill Selector, and MemoryGate workers need no database. Bind [ReAnchor artifacts](docs/runbooks/operating-fleet-rlm.md#run-offline-optimization) to the exact model used for calibration.
+- Reuse [local UI primitives and semantic tokens](frontend/README.md#design-policy-in-lint).
+
+## Verify the outcome
+
+Reproduce bugs where feasible and rerun the failing case. Extend nearby tests where practical. Run focused tests and the applicable root checks.
+
+| Change | Checks |
 | --- | --- |
-| Documentation | Check relative links and run `git diff --check` |
+| Documentation | `make check-hygiene` and `git diff --check` |
 | Backend | `make check-backend` |
 | Frontend | `make check-frontend` |
 | Both or shared contracts | `make check` |
 
-Use CircleCI for CI changes. Pull requests and main run both package jobs. Keep local checks reproducible and record commands, results and outstanding live acceptance separately.
+Exercise changed UI behavior, appearance, and focus in a browser. Check relevant viewports and keyboard interactions. Verify requested live integrations when authorized.
 
-## Where does lasting knowledge belong?
+Report commands, results, material assumptions, and gaps. Distinguish local evidence, CircleCI results, and live verification. Never weaken checks to pass.
 
-Keep runtime ownership in the architecture guide, setup in the README, terminology in the glossary, operator procedures in runbooks and dated measurements in the evaluation baseline. Retire completed plans in Git history after transferring outstanding checks.
+## Maintain this guide
+
+Add guidance for recurring failures. Automate deterministic checks. Keep procedures in runbooks. Transfer outstanding checks before retiring completed plans to Git history.
