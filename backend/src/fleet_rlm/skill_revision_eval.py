@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
+import mlflow
+
 from . import agent, interpreter
 from .config import Settings
 from .eval_metrics import load_strict_json
@@ -15,10 +17,10 @@ from .opt_runner import SKILL_REVISION_BENCHMARK
 from .optimize import (
     _active_mlflow_run_id,
     _build_role_lm,
-    _mlflow_api,
     _mlflow_tracking,
     _ProgressEmitter,
     _write_json_atomic,
+    file_worker_settings,
     load_role_credentials,
 )
 from .skills import MAX_SKILL_BYTES, SkillRegistry, _parse_skill, select_skills
@@ -131,9 +133,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
     }
 
     progress.emit(stage="revision_routing", label="Checking automatic skill selection")
-    registry = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True).with_installed(
-        settings.skills_dir
-    )
+    registry = SkillRegistry.discover(settings.skills_dir)
     draft_files = {"files/chart-check.md": _ORIGINAL}
     selection = await asyncio.to_thread(
         select_skills,
@@ -217,7 +217,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
 
 def main() -> None:
     credentials_path, progress_path, report_path = map(Path, sys.argv[1:])
-    settings = Settings()
+    settings = file_worker_settings()
     credentials = load_role_credentials(credentials_path)
     progress = _ProgressEmitter(progress_path)
     try:
@@ -227,7 +227,7 @@ def main() -> None:
                 report["mlflow_run_id"] = _active_mlflow_run_id()
             _write_json_atomic(report_path, {"report": report})
             if tracked:
-                _mlflow_api().log_artifact(str(report_path))
+                mlflow.log_artifact(str(report_path))
     except asyncio.CancelledError:
         raise SystemExit(1) from None
 

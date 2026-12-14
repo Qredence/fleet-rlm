@@ -1051,3 +1051,177 @@ the complete project inventory contained only a pre-existing, unrelated
 sandbox. The isolated Neon branch was deleted and its absence verified.
 Private reports, ledgers and traces stay outside Git under
 `.fleet-evidence/m234-dec12` and the local MLflow tracking server.
+
+## Simplification and development checkpoint (2026-12-13)
+
+**Keep the incumbent and optional delegation.** The manual edit lost two
+validation passes. Five windows need review or another run. Neither reserved
+cohort was evaluated. No study GEPA, reflection, promotion or production
+cutover ran.
+
+### Runtime and storage
+
+On December 12, compare `7eaf47b6f` with the simplified working tree on two
+local FastAPI processes each, separate Neon branches and storage prefixes,
+Daytona image `img_XSbA7y61h3b7aSCqEHaknT` in `us-east-ash-1`, MLflow,
+DeepSeek V4.1 Flash via Command Code and no DSPy cache. Both used DSPy 3.5.0,
+GEPA 0.1.4 and Daytona 2.10.0. Publication limits were 32 files, 64 MiB each,
+128 MiB total. The live snapshots preceded the final shared invocation and
+CLI cleanup. Repeat on the exact release build before rollout.
+
+The first five successful observations per workflow gave these client times
+in seconds. Both builds ran six paired repetitions. The reference completed
+12/12 workflows and the candidate 11/12. Candidate recursive attempt five
+ended in an action parse failure. Both builds recorded 24/24 turn traces
+including the failed attempt.
+
+| Turn | Reference median (range) | Candidate median (range) |
+| --- | ---: | ---: |
+| Cold | 27.827 (24.201–41.188) | 27.769 (25.396–29.083) |
+| Warm, same VM | 10.965 (5.823–16.209) | 8.663 (7.143–9.658) |
+| Replacement, hashes preserved | 9.920 (8.517–13.643) | 12.409 (8.658–13.716) |
+| Recursive reconciliation | 48.999 (43.945–79.032) | 52.996 (41.209–83.742) |
+
+Warm median fell 21%. Replacement rose 25.1%. Investigate inference variance
+on the hosted build. Cold acquisition, hydration and worker startup combined
+took at most 4.24 and 4.91 seconds respectively. All observed cold turns fit
+the 120-second limit. Stage medians below are reference / candidate seconds.
+Nested model and Python spans overlap. The leading interval includes admission
+and the tail includes stream delivery and history retrieval. Independent
+admission and streaming timings remain outstanding for the full series.
+
+| Turn | Before trace | Acquire | Hydrate | Worker | Inference | Python | Publish | Tail |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Cold | .15 / .23 | 2.31 / 1.67 | .58 / .63 | .47 / .40 | 13.05 / 11.56 | 12.45 / 11.78 | 1.17 / 1.01 | .24 / .30 |
+| Warm | .17 / .24 | .31 / .37 | .48 / .23 | .19 / .19 | 6.65 / 4.63 | .86 / 1.01 | .22 / .22 | .27 / .26 |
+| Replacement | .25 / .25 | 2.30 / 1.94 | .87 / .89 | .10 / .11 | 3.68 / 6.12 | .83 / 1.06 | .22 / .23 | .27 / .26 |
+| Recursive | .23 / .24 | 1.55 / 2.33 | 1.00 / .82 | .87 / .96 | 28.03 / 31.06 | 34.64 / 36.01 | 1.68 / 1.64 | .27 / .28 |
+
+The candidate browser session showed child activity, total 18 and a
+downloadable 720×480 PNG after CSV upload. Reload retained the result and
+another worker returned the same bytes. An uploaded file-only benchmark
+finished all 12 attempts without provisioning a worker database. Seven passed.
+The decision-model memory check remains pending under the provider restriction.
+
+Scripted two-worker drills returned 200/409 for competing roots while an
+independent session completed. Cancellation stopped both workers and a fresh
+retry completed. A 33-output batch and an injected second-object failure each
+left the previous artifact intact without a successful finish. Retry committed
+both files. Live deadline and failure recovery tests passed with SDK events
+enabled and disabled.
+
+Two isolated Volume copies (3 and 34 rows) preserved dataset identities, byte
+lengths, SHA-256 and row counts across interruption, retry and rollback.
+Evaluation samples passed 4/4 and 2/4 respectively. The second sample had a
+parse failure and an incorrect memory answer. Keep legacy reads and both
+original objects until an approved switch and rollback review. Cleanup found
+zero study VMs and zero objects across 49 test prefixes. Both temporary Neon
+branches were removed after reporting 1,378 and 2,258 compute seconds.
+
+### Backend reduction and verification (2026-12-13)
+
+Against `7eaf47b6f`, production Python fell from 24,453 to 23,359 lines
+and from 36 to 31 files. Tests fell from 19,138 to 18,932 lines.
+Across changed Python files, summed Ruff McCabe scores above the per-function
+base fell from 2,607 to 2,428 in production, rose from 904 to 914 in tests
+and from 300 to 320 in scripts, and stayed at 56 in bundled skills.
+All 42 OpenAPI paths matched. Only the dataset upload schema changed,
+restricting new writes to Neon. The subsequent worker consolidation preserved
+that schema and all 509 existing test IDs. A new case checks CLI budget
+compatibility, error redaction and missing replay inputs.
+
+Before worker consolidation, scripted Daytona recovery checks passed twice, once with
+default events and once with `DAYTONA_SANDBOX_EVENTS=0`. Recursive stop
+took 0.595 and 0.616 seconds. The credential-matched inventory contained
+only a pre-existing stopped sandbox. These runs used no paid model calls.
+The earlier two-worker timings predate this refactor.
+
+### Development evidence
+
+The [expanded study](evaluation.md#what-fleet-measures) used one worker,
+seed 7, two uncached repeats, 20 iterations, depth four, 79 calls and a
+160-second execution timeout. Regeneration matched both frozen file digests.
+
+| Identity | SHA-256 |
+| --- | --- |
+| Default incumbent state | `44200b4458939295d311d93b60099c379b186fc978b6eb12979645887db7f4af` |
+| Cycle 1 file | `848f047d493da4be10c6ac5f1c7c1b31ea70a0bbab2a7d4472b1c5158142238d` |
+| Cycle 2 file | `bcac18bfdaba1abacdd216aec30ec3f11d9d949d664ae1f6d68feaf2039f9895` |
+| Development runtime | `a40f94e8c9c8a5e1d190c54259b3e7f0814c65f2de878ed4a7215957b244fd7a` |
+
+Incumbent run `7b0280b2ac5147508ab1dea358675519` and manual run
+`095c081bf872417bbc463338151b14ff` each recorded 40 distinct predictions,
+40 traces and one assessment per prediction. Trace token totals reconciled
+with role histories. Batched subqueries lacked individual provider IDs.
+The only manual change appended the following to the action instructions.
+
+> Use disjoint batches keyed by stable record IDs. Recheck only ambiguous or
+> missing records. Validate the complete ID set, then aggregate in Python.
+
+These diagnostic results include quarantined attempts and use unchanged
+source labels. Graded means include execution penalties.
+
+| Cases | Incumbent exact | Graded | Manual exact | Graded |
+| --- | ---: | ---: | ---: | ---: |
+| TREC | 1/8 | .92604 | 0/8 | .93385 |
+| Spam | 4/8 | .98073 | 5/8 | .98958 |
+| Aggregation | 8/8 | 1 | 8/8 | 1 |
+| Reconciliation | 8/8 | 1 | 8/8 | 1 |
+| Structured output | 8/8 | 1 | 8/8 | 1 |
+| Training | 13/20 | .97771 | 15/20 | .98646 |
+| Validation | 16/20 | .98500 | 14/20 | .98292 |
+| Overall | 29/40 | .98135 | 29/40 | .98469 |
+
+Both classified 768/768 exposed records and passed 5/16 complete semantic
+tasks. All misses involved labels. Counts, IDs and schemas reconciled.
+The manual edit increased matching labels from 737 to 741 and repeated
+subquery records from 160 to 239. No explicit recheck marker established
+intent. Python errors fell from two to one. Successful calls fell from 395
+to 350 while tokens rose from 1,103,999 to 1,309,558 and VM minutes from
+32.41 to 40.62.
+
+Two blind reviewers agreed on all six historical disputes and on 30/33 new
+records, including ten controls. They jointly challenged two historical and
+two new references. Three new cases split the reviewers. Withhold windows
+`15000214`, `15000238` and `16000242` pending adjudication. Also withhold
+`117010206` and `16000219` for operational faults. The budget guard rejected
+136 subrequests across three attempts, including one in `16000242`.
+Four upstream timeouts overlapped `16000219`. These counts do not establish
+the cause of label errors.
+
+Excluding both repeats in both arms leaves **27/30 versus 29/30**, with
+no clean TREC window and no remaining validation failure. Throttle parallel
+subqueries, re-freeze after review and recover the affected cases before
+considering search. Preserve the excluded evidence separately.
+
+### Larger recursive investigations
+
+Each family used two independent shuffled 96-ID inputs with seven target
+IDs, plus a shared eight-ID single-source control with two targets. Run each
+case twice. Require the exact sorted supporting IDs and integer sum. Compare
+invoice deltas, split-file pending approvals and the highest revision per ID
+in conflicting reports. The direct arm received identical CSVs inline. Fixed
+decomposition requested one child per file and Python reconciliation.
+The three RLM arms used runtime `53b8013bfb87`.
+
+| Arm | Deltas | Approvals | Conflicts | Control | Calls | Tokens | Python errors | Median s | VM min | Est. USD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 4/4 | 4/4 | 0/4 | 2/2 | 14 | 48,442 | — | 14.36 | 0 | .02181 |
+| Native | 4/4 | 4/4 | 4/4 | 2/2 | 47 | 203,984 | 1 | 10.1 | 2.46 | .03342 |
+| Optional | 4/4 | 4/4 | 4/4 | 2/2 | 54 | 213,562 | 0 | 10.6 | 2.69 | .03477 |
+| Fixed | 4/4 | 3/4 | 3/4 | 2/2 | 180 | 832,024 | 7 | 34.2 | 8.12 | .13594 |
+
+Supporting-ID passes matched exact passes. Optional used zero children.
+Fixed produced 30 depth-one child executions for 26 requested assignments.
+Parent code explicitly consumed returned evidence in nine attempts and
+reread sources in 13. Reuse in the other five was unverified. For these sizes
+keep delegation optional across all families. Prefer Python reconciliation
+for conflicting reports. The experiment measures instruction-following with
+duplication, without guaranteeing one child per file.
+
+Across all study stages, 1,565 of 1,570 forwarded requests reported 5,360,488
+input and 666,141 output tokens. At [Command Code's uncached rates](https://commandcode.ai/blog/deepseek-v4-1-flash-60-usage-is-now-permanent)
+of $0.15 and $0.60 per million respectively, estimated cost was $1.20376.
+Reserve $4 for five unpriced timeouts. The $10 ceiling leaves $4.79624,
+including $1 held back by the $9 dispatch limit. Forty incompatible requests
+failed locally before chat mode was selected. No fallback provider ran.

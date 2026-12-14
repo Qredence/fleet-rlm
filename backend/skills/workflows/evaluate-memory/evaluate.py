@@ -15,10 +15,8 @@ from time import monotonic
 from uuid import uuid4
 
 import dspy
-import httpx
 from dspy.teleprompt.gepa import InstructionProposer
 from gepa.utils.stop_condition import MaxMetricCallsStopper
-from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -135,18 +133,17 @@ class ReplayWeb:
         self.opened = set()
         self.first_request = None
         self.lock = Lock()
-        self.web = web_module.WebResearch(SecretStr("fixture"), post=self.post)
+        self.web = web_module.WebResearch(self.fetch)
 
-    def post(self, url, *, json, **_):
-        endpoint = url.rsplit("/", 1)[-1]
-        response = self.case.response(endpoint, json)
+    def fetch(self, endpoint, payload):
+        response = self.case.response(endpoint, payload)
         with self.lock:
             if self.first_request is None:
-                self.first_request = (endpoint, json.get("urls", [None])[0])
+                self.first_request = (endpoint, payload.get("urls", [None])[0])
             for result in response["results"]:
                 if self.case.value in result.get("raw_content", "")[:16000]:
                     self.opened.add(result["url"])
-        return httpx.Response(200, request=httpx.Request("POST", url), json=response)
+        return response
 
     @property
     def tools(self):

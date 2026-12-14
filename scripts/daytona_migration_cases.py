@@ -32,7 +32,7 @@ _FIRST = (
 )
 _SECOND = (
     "@data-analysis. Use Python to assert that phase2_sentinel is absent from globals(). "
-    "Read the staged CSV and verify its sum matches the value from the previous completed "
+    "Read the staged CSV and verify its sum matches the value from the first completed "
     "turn in prior_turns. Complete the turn directly by calling "
     "SUBMIT(answer='<sum>; fresh', artifact_paths=[]), substituting the computed sum."
 )
@@ -253,6 +253,8 @@ def _attach_traces(
             turn["spans"] = [
                 {
                     "id": span.span_id,
+                    "start_ns": span.start_time_ns,
+                    "end_ns": span.end_time_ns,
                     "parent_id": span.parent_id,
                     "name": span.name,
                     "status": str(span.status.status_code),
@@ -283,7 +285,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
         headers["Authorization"] = (
             f"Bearer {settings.api_bearer_token.get_secret_value()}"
         )
-    output.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(output.mkdir, parents=True, exist_ok=True)
     rows = []
 
     async with (
@@ -334,23 +336,21 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                 )
                 started = time.monotonic()
                 timestamp = time.time_ns() // 1_000_000
-                response = await call(
-                    "POST",
-                    route + "/chat",
-                    json={
-                        "messages": [
-                            {
-                                "role": "user",
-                                "parts": [{"type": "text", "text": prompt}],
-                            }
-                        ],
-                    },
-                )
-                frames = [
-                    json.loads(line[6:])
-                    for line in response.text.splitlines()
-                    if line.startswith("data: {")
-                ]
+                user = {"role": "user", "parts": [{"type": "text", "text": prompt}]}
+                frames = []
+                done = False
+                async with http.stream(
+                    "POST", route + "/chat", json={"messages": [user]}
+                ) as response:
+                    response.raise_for_status()
+                    # FastAPI resolves admission before sending response headers.
+                    headers_at = time.monotonic()
+                    async for line in response.aiter_lines():
+                        if line.startswith("data: {"):
+                            frames.append(json.loads(line[6:]))
+                        elif line == "data: [DONE]":
+                            done = True
+                    stream_seconds = time.monotonic() - headers_at
                 history = (await call("GET", route + "/messages")).json()
                 message = history[-1]
                 parts = message["parts"]
@@ -362,6 +362,8 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                         "run_id": message["id"],
                         "task": prompt,
                         "started_ms": timestamp,
+                        "request_to_headers_seconds": round(headers_at - started, 3),
+                        "stream_seconds": round(stream_seconds, 3),
                         "seconds": round(time.monotonic() - started, 3),
                         "answer": actual,
                         "parts": parts,
@@ -376,6 +378,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                     any(frame["type"] == "finish" for frame in frames),
                     "Missing finish frame",
                 )
+                _require(done, "Missing end of stream")
                 _require(
                     not any(frame["type"] in {"abort", "error"} for frame in frames),
                     "Failed turn",
@@ -421,6 +424,12 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                     chart = await artifact(_CHART)
                     _require(verify_chart(_CHART, chart), "Chart did not parse")
                     row["chart_sha256"] = hashlib.sha256(chart).hexdigest()
+                    await chat(_SECOND, "18; fresh", cells=1, depth=0)
+                    row["warm_vm"] = await vm_id()
+                    _require(row["warm_vm"] == original, "Warm turn replaced the VM")
+                    _require(
+                        await artifact(_CHART) == chart, "Warm chart bytes changed"
+                    )
                     await delete_sandbox_by_id(daytona, original)
                     _require(
                         await get_running_sandbox(daytona, original) is None,
@@ -436,8 +445,12 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                         "Wrong replacement behavior",
                     )
                     _require(
+                        await artifact("files/sales.csv") == _CSV,
+                        "Input bytes changed after replacement",
+                    )
+                    _require(
                         await artifact(_CHART) == chart,
-                        "Chart bytes changed on second turn",
+                        "Chart bytes changed after replacement",
                     )
                 else:
                     await upload("north.csv", b"value\n2\n5\n")

@@ -8,6 +8,19 @@ Skill Selector and MemoryGate use DSPy ReAnchor to fit decision thresholds.
 Flex, skill revision, and procedure-memory runs have their own evaluation
 contracts and do not produce serving RLM artifacts.
 
+File-backed RLM, Skill Selector and MemoryGate jobs need no database argument.
+The host still uses Postgres for admission, progress and promotions. Historical
+RLM runs and procedure-memory fixtures require an isolated database branch.
+Use `--database-url-file` for those CLI runs. The API applies its own budget
+limits before launch. Local CLI runs keep their existing numeric ranges.
+Frozen replay requires a candidate and the original runtime digest. Changes
+to the worker specification or skill routing invalidate earlier search evidence.
+
+Recorded web cases and procedure-memory replay use the [bundled web tool](../backend/skills/web-research/scripts/host_tools.py)
+with fixture responses. A truncated page permits one cached reopen. Further
+opens are suppressed. Neither consumes another request. A fresh request for
+a previously read, complete page counts toward the repeated-open penalty.
+
 ## What Fleet measures
 
 [The metrics](../backend/src/fleet_rlm/eval_metrics.py) score a DSPy prediction
@@ -52,6 +65,25 @@ counts, samples 24 distinct texts per window, and separates IDs from gold
 labels. It preserves disputed source labels. Use `--baseline-only` before
 search and keep the held-out windows closed unless validation warrants a
 frozen comparison.
+
+For the expanded study, substitute `freeze_development` for `freeze_classification`
+and use a fresh destination. The two files share ten training and ten validation
+cases. Each split has four 48-record semantic windows and two cases each for
+aggregation, reconciliation and structured output. Each file reserves nine
+independent qualification cases. The generator excludes earlier sampled
+windows and case-folded record texts. Freeze both file hashes before evaluation.
+Run `--baseline-only --holdout-repeats 2 --num-threads 1 --seed 7` uncached.
+Require a unique prediction, trace, assessment and reconciled usage for every
+case and repeat. Exclude unresolved labels and review failures on both splits
+before considering search. Never revise official OOLONG references.
+
+Only `--search-only` accepts `--gepa-objective graded`. The default is `strict`.
+A complete string map with unique, exact IDs and a matching integer count
+earns the fraction of correct labels before ordinary execution penalties.
+Malformed maps and inconsistent totals earn zero. Missing evaluations leave
+the cohort incomplete. The search frontier uses graded correctness. The
+binding includes the objective version. Validation reports, qualification and
+promotion retain exact checks. Keep each search in a fresh directory.
 
 For these fixtures, pass the MLflow trace's `data.spans` and an ID-to-source
 text dictionary to [record_exposure](../scripts/diagnostics/classification_control.py).
@@ -126,7 +158,7 @@ route RLM admission, promotion, and rollback to upgraded workers together.
 
 ### Replay a frozen search
 
-Use an isolated branch and a versioned dataset with verified answers and
+Use a versioned dataset with verified answers and
 disjoint lineages. Run `--search-only` with an explicit metric budget and
 cache disabled. Before evaluating the holdout, review validation coverage,
 paired losses, and the instruction diff. Freeze the exact candidate and keep
@@ -162,8 +194,7 @@ Fleet Challenge v1 remain experimental.
 
 ## Reproduce a comparison
 
-Set `FLEET_EVAL_BRANCH_URL` to an isolated database branch and
-`FLEET_EVAL_OUTPUT` to a fresh output directory. For a standalone replay,
+Set `FLEET_EVAL_OUTPUT` to a fresh output directory. For a standalone replay,
 set `FLEET_OPTIMIZED_PROGRAM_PATH` to the exact incumbent JSON or leave it
 unset to use the native default. The API resolves database-backed promotions
 when it admits a job.
@@ -171,7 +202,7 @@ when it admits a job.
 ```sh
 cd backend
 uv run --locked --env-file .env python -m fleet_rlm.optimize \
-  --target rlm --program rlm --database-url "$FLEET_EVAL_BRANCH_URL" \
+  --target rlm --program rlm \
   --dataset eval_datasets/rlm.jsonl --seed 0 --max-metric-calls 80 \
   --holdout-repeats 3 --num-threads 1 --log-dir "$FLEET_EVAL_OUTPUT/logs" \
   --output "$FLEET_EVAL_OUTPUT/candidate.json" \

@@ -150,7 +150,6 @@ def test_skill_revision_scores_plotted_values_and_the_label_only_control():
         assert rejected["observed"] is None and rejected["answer"] == unsafe
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("automatic_available", [True, False])
 async def test_skill_revision_distinguishes_unavailable_routing_from_no_selection(
     monkeypatch, tmp_path, automatic_available

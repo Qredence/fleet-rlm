@@ -26,10 +26,17 @@ from sqlalchemy.exc import DataError, DBAPIError, IntegrityError, StatementError
 
 from .. import agent, chatgpt_plan, opt_runner, ui_stream
 from .. import db as store
-from ..activity import RunActivity
-from ..activity_evidence import evidence_secrets, historical_evidence
+from ..activity import RunActivity, evidence_secrets, historical_evidence
 from ..config import Settings
-from ..dispatch import DISPATCH_SKILL, DispatchRequest, action_options, parse_dispatch_request
+from ..dispatch import (
+    DISPATCH_SKILL,
+    DispatchRequest,
+    ModelBudgetExceeded,
+    ModelCallBudget,
+    action_options,
+    budgeted_model,
+    parse_dispatch_request,
+)
 from ..interpreter import (
     ArtifactPublicationLimit,
     ArtifactScanLimit,
@@ -51,26 +58,29 @@ from ..interpreter import (
     stage_prior_prompt,
     upload_workspace_file,
 )
-from ..model_budget import ModelBudgetExceeded, ModelCallBudget, budgeted_model
 from ..skills import (
     SkillRegistry,
     SkillSelection,
     explicit_skill_pins,
     load_host_tools,
+    pinned_skills_for_request,
     select_skills,
     unavailable_skill_selection,
 )
 from ..storage import ObjectStorage, StorageError
 from ..tracing import active_span, capture, preview, record, without_tracing
 from ..tracing import span as workspace_span
-from .dependencies import _STREAM_HEADER, Runtime, RuntimeDep, _skill_registry
-from .settings import _effective_settings, _interactive_models, _request_decision_lm
-from .workspace import (
+from .dependencies import (
+    _STREAM_HEADER,
     _WORKSPACE_STARTUP_HELP,
+    Runtime,
+    RuntimeDep,
     _session,
+    _skill_registry,
     _try_object_cleanup,
     _valid_file_path,
 )
+from .models import _effective_settings, _interactive_models, _request_decision_lm
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -886,8 +896,7 @@ async def _route_turn_skills(
         registry = SkillRegistry(
             tuple(skill for skill in registry.skills if skill.name == DISPATCH_SKILL)
         )
-    known = registry.pin_names()
-    pinned = {known[name] for name in turn.pinned_skills}
+    pinned = pinned_skills_for_request(registry, turn.pinned_skills)
     if all(skill in pinned for skill in registry.available_skills(effective)):
         return select_skills(effective, registry, turn.prompt, turn.pinned_skills)
     remaining = turn.deadline - asyncio.get_running_loop().time()

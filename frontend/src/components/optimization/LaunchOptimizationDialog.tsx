@@ -303,7 +303,7 @@ export function LaunchOptimizationFormBody({
   )
   const [customDbUrl, setCustomDbUrl] = useState('')
   const [showCustomUrl, setShowCustomUrl] = useState(false)
-  const [allowDirectOptIn, setAllowDirectOptIn] = useState(false)
+  const needsBranch = datasetId === 'db'
 
   const [localProviders, setLocalProviders] = useState<LLMProviderView[]>(initialProviders)
   const [refreshingProviderId, setRefreshingProviderId] = useState<string | null>(null)
@@ -372,10 +372,6 @@ export function LaunchOptimizationFormBody({
       setSeed('7')
       setBenchmarkPhase('baseline')
     }
-    if ((nextDatasetId === 'db' || nextDatasetId === FLEET_CHALLENGE_DATASET) && branchMode === 'direct_readonly') {
-      setBranchMode(defaultBranchForCapabilities(capabilities))
-      setAllowDirectOptIn(false)
-    }
     setError('')
   }
 
@@ -435,25 +431,21 @@ export function LaunchOptimizationFormBody({
       setInvalidField('seed')
       return
     }
-    if (branchMode === 'custom_branch' && !customDbUrl.trim()) {
+    if (needsBranch && branchMode === 'custom_branch' && !customDbUrl.trim()) {
       setError('Enter an isolated Neon branch PostgreSQL URL.')
       setInvalidField('custom_db_url')
       return
     }
-    if (branchMode === 'direct_readonly' && !allowDirectOptIn) {
-      setError('Confirm read-only JSONL opt-in before targeting the primary DB.')
-      return
-    }
-
     const payload: OptimizationJobCreate = {
       target,
       dataset_id: datasetId || null,
-      branch_mode: branchMode,
       seed: parsedSeed,
       force: usesGepa && force,
     }
-    if (branchMode === 'custom_branch') payload.custom_database_url = customDbUrl.trim()
-    if (branchMode === 'direct_readonly') payload.allow_direct_opt_in = true
+    if (needsBranch) {
+      payload.branch_mode = branchMode
+      if (branchMode === 'custom_branch') payload.custom_database_url = customDbUrl.trim()
+    }
     if (trainRatio.trim()) {
       const ratio = Number.parseFloat(trainRatio)
       if (Number.isNaN(ratio) || ratio <= 0 || ratio >= 1) {
@@ -627,48 +619,47 @@ export function LaunchOptimizationFormBody({
             </Field>
           )}
 
-          <Field>
-            <FieldLabel htmlFor={`${formId}-branch-mode`}>Neon database isolation</FieldLabel>
-            <Select
-              value={branchMode}
-              onValueChange={(value) => {
-                setBranchMode((value || 'configured_branch') as OptimizationBranchMode)
-                setError('')
-                setInvalidField(null)
-              }}
-            >
-              <SelectTrigger
-                id={`${formId}-branch-mode`}
-                aria-label="Neon database isolation"
-                placeholder="Select branch mode"
-              />
-              <SelectContent>
-                <SelectItem index={0} value="auto_neon" disabled={!capabilities?.auto_neon_enabled}>
-                  Auto ephemeral Neon branch
-                </SelectItem>
-                <SelectItem
-                  index={1}
-                  value="configured_branch"
-                  disabled={!capabilities?.configured_branch_enabled}
-                >
-                  {capabilities?.configured_branch_label
-                    ? `Configured branch (${capabilities.configured_branch_label})`
-                    : 'Configured optimization branch'}
-                </SelectItem>
-                <SelectItem index={2} value="custom_branch">
-                  Custom Neon branch URL
-                </SelectItem>
-                <SelectItem index={3} value="direct_readonly" disabled={datasetId === 'db' || isChallenge}>
-                  Primary DB (read-only JSONL only)
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            <FieldDescription>
-              Offline optimization runs stay isolated from your primary serving database.
-            </FieldDescription>
-          </Field>
+          {needsBranch && (
+            <Field>
+              <FieldLabel htmlFor={`${formId}-branch-mode`}>Neon database isolation</FieldLabel>
+              <Select
+                value={branchMode}
+                onValueChange={(value) => {
+                  setBranchMode((value || 'configured_branch') as OptimizationBranchMode)
+                  setError('')
+                  setInvalidField(null)
+                }}
+              >
+                <SelectTrigger
+                  id={`${formId}-branch-mode`}
+                  aria-label="Neon database isolation"
+                  placeholder="Select branch mode"
+                />
+                <SelectContent>
+                  <SelectItem index={0} value="auto_neon" disabled={!capabilities?.auto_neon_enabled}>
+                    Auto ephemeral Neon branch
+                  </SelectItem>
+                  <SelectItem
+                    index={1}
+                    value="configured_branch"
+                    disabled={!capabilities?.configured_branch_enabled}
+                  >
+                    {capabilities?.configured_branch_label
+                      ? `Configured branch (${capabilities.configured_branch_label})`
+                      : 'Configured optimization branch'}
+                  </SelectItem>
+                  <SelectItem index={2} value="custom_branch">
+                    Custom Neon branch URL
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <FieldDescription>
+                Offline optimization runs stay isolated from your primary serving database.
+              </FieldDescription>
+            </Field>
+          )}
 
-          {branchMode === 'custom_branch' && (
+          {needsBranch && branchMode === 'custom_branch' && (
             <Field data-invalid={invalidField === 'custom_db_url' || undefined}>
               <FieldLabel htmlFor={`${formId}-custom-branch-url`}>
                 Isolated Neon branch URL
@@ -714,16 +705,6 @@ export function LaunchOptimizationFormBody({
                 logs.
               </FieldDescription>
             </Field>
-          )}
-
-          {branchMode === 'direct_readonly' && (
-            <div className="rounded-lg border p-3">
-              <Switch
-                label="Confirm read-only JSONL run against configured primary DB"
-                checked={allowDirectOptIn}
-                onToggle={() => setAllowDirectOptIn((prev) => !prev)}
-              />
-            </div>
           )}
 
           {/* Per-role Model Selection */}

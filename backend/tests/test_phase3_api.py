@@ -21,7 +21,6 @@ import dspy
 import httpx
 import mlflow
 import pytest
-import pytest_asyncio
 from botocore.response import StreamingBody
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr, ValidationError
@@ -32,7 +31,7 @@ from test_phase2_engine import dispatch_prompt as dispatch_prompt
 from fleet_rlm import agent, api, db, interpreter, opt_runner, skills, ui_stream
 from fleet_rlm.config import Settings
 from fleet_rlm.http import chat as chat_routes
-from fleet_rlm.http import settings as settings_routes
+from fleet_rlm.http import models as http_models
 from fleet_rlm.interpreter import DaytonaError, NotFoundError
 from fleet_rlm.skills import SkillDefinition, SkillRegistry
 from fleet_rlm.storage import (
@@ -456,7 +455,7 @@ class OfflineStorage:
                 del self.objects[key]
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def tracking_endpoint(request):
     mode = getattr(request, "param", None)
     if mode is None:
@@ -487,7 +486,7 @@ async def tracking_endpoint(request):
         await server.wait_closed()
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def offline(monkeypatch, tmp_path, tracking_endpoint):
     skill = tmp_path / "table"
     skill.mkdir()
@@ -615,7 +614,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     engine.dispose.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_auth_and_cors(offline):
     for authorization in ("", "Bearer", "Basic offline-token", "Bearer wrong"):
         response = await offline.client.get("/api/skills", headers={"Authorization": authorization})
@@ -662,7 +660,6 @@ async def test_auth_and_cors(offline):
     assert "security" not in schema["paths"]["/healthz"]["get"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("admin", [None, "   ", "offline-token"])
 async def test_shared_startup_checks_credentials_before_database(offline, monkeypatch, admin):
     values = offline.settings.model_dump()
@@ -676,7 +673,6 @@ async def test_shared_startup_checks_credentials_before_database(offline, monkey
     create_db.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_unauthorized_upload_is_rejected_before_reading_body(offline):
     async def upload_body():
         pytest.fail("The upload body was read before authorization")
@@ -697,7 +693,6 @@ async def test_unauthorized_upload_is_rejected_before_reading_body(offline):
     offline.storage.put.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_models_reads_the_configured_gateway(offline, monkeypatch):
     offline.settings.llm_base_url = "https://gateway.example/openai/v1/"
     offline.store.workspace_overrides = {"llm_model": "openai/default"}
@@ -746,7 +741,6 @@ async def test_models_reads_the_configured_gateway(offline, monkeypatch):
     assert len(requests) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["unconfigured", "redirect", "bad-shape", "timeout"])
 async def test_models_falls_back_to_default(offline, monkeypatch, failure):
     offline.settings.llm_base_url = (
@@ -775,7 +769,6 @@ async def test_models_falls_back_to_default(offline, monkeypatch, failure):
     assert len(requests) == (0 if unconfigured else 1)
 
 
-@pytest.mark.asyncio
 async def test_health_and_readiness(offline):
     for path in ("/healthz", "/readyz"):
         response = await offline.client.get(path, headers={"Authorization": ""})
@@ -784,7 +777,6 @@ async def test_health_and_readiness(offline):
     assert offline.store.checkouts == 0
 
 
-@pytest.mark.asyncio
 async def test_active_root_is_http_409(offline):
     offline.store.active = uuid4()
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
@@ -794,7 +786,6 @@ async def test_active_root_is_http_409(offline):
     offline.finish.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_body_size_limits(offline, monkeypatch):
     monkeypatch.delenv("FLEET_CHAT_MAX_BODY_BYTES", raising=False)
     assert chat_routes._chat_body_limit() is None
@@ -849,7 +840,6 @@ async def test_body_size_limits(offline, monkeypatch):
     offline.storage.put.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_form_limits(offline):
     response = await offline.client.post(
         f"{offline.base}/files", files=[("file", ("a", b"x")), ("file", ("b", b"y"))]
@@ -865,7 +855,6 @@ async def test_form_limits(offline):
 
 
 @pytest.mark.parametrize("name", ["../outside.csv", r"..\outside.csv", "/absolute.csv", "C:one"])
-@pytest.mark.asyncio
 async def test_upload_rejects_unsafe_names(offline, name):
     response = await offline.client.post(f"{offline.base}/files", files={"file": (name, b"x")})
     assert response.status_code == 400
@@ -873,7 +862,6 @@ async def test_upload_rejects_unsafe_names(offline, name):
     offline.storage.put.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_download_requires_a_safe_registered_path(offline):
     path = f"{offline.base}/files"
     response = await offline.client.get(f"{path}/artifacts/%2e%2e/secret")
@@ -896,7 +884,6 @@ async def test_download_requires_a_safe_registered_path(offline):
     offline.daytona.v2.get.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_session_cleanup_filters_each_provider_page(offline, monkeypatch):
     session = uuid4()
     owned = ObjectStorage.new_key(session)
@@ -939,7 +926,6 @@ async def test_session_cleanup_filters_each_provider_page(offline, monkeypatch):
     )
 
 
-@pytest.mark.asyncio
 async def test_storage_checks_persisted_bytes_with_botocore_streaming_body(monkeypatch, tmp_path):
     content = b"verified workspace file"
     digest = hashlib.sha256(content).hexdigest()
@@ -989,6 +975,17 @@ async def test_storage_checks_persisted_bytes_with_botocore_streaming_body(monke
         await storage.put("object", source, register=register)
     assert changed.closed
 
+    sdk.delete_object.assert_not_called()  # The registered session owns reclamation.
+    sdk.upload_part.reset_mock()
+    sdk.abort_multipart_upload.side_effect = RuntimeError("abort failed")
+    with pytest.raises(RuntimeError, match="lease lost"):
+        await storage.put(
+            "object", source, register=AsyncMock(side_effect=RuntimeError("lease lost"))
+        )
+    sdk.upload_part.assert_not_called()
+    sdk.abort_multipart_upload.assert_called_once()
+    sdk.abort_multipart_upload.reset_mock(side_effect=True)
+
     entered = asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
@@ -1024,7 +1021,6 @@ async def test_storage_checks_persisted_bytes_with_botocore_streaming_body(monke
         (StorageError("unavailable"), 503, "Workspace storage unavailable"),
     ],
 )
-@pytest.mark.asyncio
 async def test_download_handles_object_storage_errors(offline, error, expected, detail):
     offline.storage.seed(offline.store, "artifacts/report.txt", b"report")
     offline.storage.download.side_effect = error
@@ -1033,7 +1029,6 @@ async def test_download_handles_object_storage_errors(offline, error, expected, 
     offline.daytona.v2.get.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_download_reloads_metadata_if_replacement_reclaims_selected_object(offline):
     path = "artifacts/report.txt"
     old = offline.storage.seed(offline.store, path, b"old")
@@ -1051,7 +1046,6 @@ async def test_download_reloads_metadata_if_replacement_reclaims_selected_object
     assert offline.storage.download.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatch, tmp_path):
     workspace = tmp_path / "workspace"
     checkout = workspace / "repo"
@@ -1087,7 +1081,6 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
     assert (await offline.client.get(f"{route}/repo/%2e%2e/outside")).status_code == 400
 
 
-@pytest.mark.asyncio
 async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     offline, monkeypatch, tmp_path, caplog
 ):
@@ -1164,7 +1157,6 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     assert skill.path.read_bytes() == content
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("path", "kind", "name", "changed", "status"),
     [
@@ -1190,7 +1182,6 @@ async def test_install_skill_rejects_invalid_or_changed_artifacts(
     assert [item["name"] for item in (await offline.client.get("/api/skills")).json()] == ["table"]
 
 
-@pytest.mark.asyncio
 async def test_ui_stream_marks_only_terminal_python_output_as_submission():
     frames = []
     snapshots_at_marker = []
@@ -1303,7 +1294,6 @@ def test_ui_frames_and_lossless_nested_snapshots():
     assert root.snapshot() == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("skill_name", ["table", "skill-creator"])
 async def test_chat_supplies_session_only_memories_to_skill_creator(
     offline, monkeypatch, skill_name
@@ -1393,7 +1383,6 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
         ]
 
 
-@pytest.mark.asyncio
 async def test_chat_recovers_inline_documents_with_empty_recent_history(offline, monkeypatch):
     original_id = uuid4()
     prompt = "ledger\n" + "x" * 20_000 + "\nlast row"
@@ -1437,7 +1426,6 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     offline.sandbox.fs.remove.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 async def test_chat_stages_full_prior_user_message_on_demand(offline, monkeypatch, cleanup_fails):
     prior_id = uuid4()
@@ -1483,7 +1471,6 @@ async def test_chat_stages_full_prior_user_message_on_demand(offline, monkeypatc
     sandbox.fs.remove.assert_awaited_once_with(sandbox.fs.upload_file.await_args.args[1])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("decision_available", [True, False])
 async def test_refine_saved_turn_creates_one_reviewable_memory(
     offline, monkeypatch, caplog, decision_available
@@ -1505,7 +1492,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
             {"memory": draft},
         ]
     )
-    monkeypatch.setattr(settings_routes, "_request_sub_lm", lambda *_: model)
+    monkeypatch.setattr(http_models, "_request_sub_lm", lambda *_: model)
     scope_model = DummyLM(
         [{"scope": {"probabilities": {"global": 0.9, "session": 0.1}, "confidence": 0.9}}]
     )
@@ -1632,7 +1619,6 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     assert revoked.json() == memory
 
 
-@pytest.mark.asyncio
 async def test_approving_legacy_memory_displays_only_the_fact(offline):
     record = db.Memory(
         id=uuid4(),
@@ -1651,7 +1637,6 @@ async def test_approving_legacy_memory_displays_only_the_fact(offline):
     assert response.json()["content"] == "Use code FIR-42 for the handoff."
 
 
-@pytest.mark.asyncio
 async def test_consolidate_searches_prompt_and_answer_including_unapproved_memories(
     offline, monkeypatch
 ):
@@ -1730,7 +1715,6 @@ def trace_uri(tmp_path):
         mlflow.set_tracking_uri(previous)
 
 
-@pytest.mark.asyncio
 async def test_workspace_startup_failure_returns_actionable_stream_error(
     offline, monkeypatch, caplog, trace_uri
 ):
@@ -1796,7 +1780,6 @@ async def test_workspace_startup_failure_returns_actionable_stream_error(
     assert "private provider diagnostics" not in trace.to_json()
 
 
-@pytest.mark.asyncio
 async def test_hydration_failure_preserves_cause_in_mlflow(offline, monkeypatch, caplog, trace_uri):
     runtime = api.app.state.runtime
     monkeypatch.setattr(
@@ -1841,7 +1824,6 @@ async def test_hydration_failure_preserves_cause_in_mlflow(offline, monkeypatch,
     assert "private storage diagnostics" not in trace.to_json()
 
 
-@pytest.mark.asyncio
 async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
     offline,
     monkeypatch,
@@ -1923,7 +1905,6 @@ async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
         )
 
 
-@pytest.mark.asyncio
 async def test_turn_timeout_is_searchable_in_mlflow(offline, monkeypatch, trace_uri):
     uri = trace_uri
     runtime = api.app.state.runtime
@@ -1948,7 +1929,6 @@ async def test_turn_timeout_is_searchable_in_mlflow(offline, monkeypatch, trace_
     assert "Private provider timeout" not in trace.to_json()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["primary", "decision"])
 async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, role):
     runtime = api.app.state.runtime
@@ -1994,7 +1974,6 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
         run.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     child_id, nested_id = uuid4(), uuid4()
     offline.create_child.side_effect = [SimpleNamespace(id=child_id), SimpleNamespace(id=nested_id)]
@@ -2156,7 +2135,6 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     offline.memory.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("limit", "expected"),
     [
@@ -2200,7 +2178,6 @@ async def test_publication_limits_reject_entire_batch_before_transfer(
     offline.storage.put.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_artifact_scan_limit_prevents_publication_but_keeps_committed_bytes(
     offline, monkeypatch
 ):
@@ -2233,7 +2210,6 @@ async def test_artifact_scan_limit_prevents_publication_but_keeps_committed_byte
     assert download.status_code == 200 and download.content == original
 
 
-@pytest.mark.asyncio
 async def test_artifact_size_change_does_not_reach_object_storage(offline, monkeypatch):
     monkeypatch.setattr(
         agent,
@@ -2253,7 +2229,6 @@ async def test_artifact_size_change_does_not_reach_object_storage(offline, monke
     offline.storage.put.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("commit_before_error", [False, True], ids=["rejected", "lost_ack"])
 async def test_artifact_activity_follows_the_commit_outcome(
     offline, monkeypatch, commit_before_error
@@ -2314,7 +2289,6 @@ async def test_artifact_activity_follows_the_commit_outcome(
     assert "artifacts" not in rows["publish"]
 
 
-@pytest.mark.asyncio
 async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypatch):
     async def reject_once(*args, **kwargs):
         offline.finish.side_effect = offline.store.finish
@@ -2343,7 +2317,6 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
 @pytest.mark.parametrize(
     ("status", "retry"), [("failed", False), ("failed", True), ("cancelled", False)]
 )
-@pytest.mark.asyncio
 async def test_incomplete_child_snapshot_survives_root_teardown(
     offline, monkeypatch, status, retry
 ):
@@ -2404,7 +2377,6 @@ async def test_incomplete_child_snapshot_survives_root_teardown(
 
 
 @pytest.mark.parametrize("asgi_version", ["2.3", "2.4"])
-@pytest.mark.asyncio
 async def test_disconnect_aborts_context_and_cancels_run(
     offline,
     asgi_version,
@@ -2523,7 +2495,6 @@ async def test_disconnect_aborts_context_and_cancels_run(
     assert traces[0].info.response_preview == "cancelled during rlm"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("model_id", ["openai/gpt-6-luna", "gpt-6-luna"])
 async def test_chat_model_reports_and_persists_model_bound_effort(offline, model_id, monkeypatch):
     monkeypatch.setattr(
@@ -2563,7 +2534,6 @@ async def test_chat_model_reports_and_persists_model_bound_effort(offline, model
     assert (await offline.client.get(url)).json()["effort"] is None
 
 
-@pytest.mark.asyncio
 async def test_patch_session_edits_title_and_model_override(offline):
     unauth = await offline.client.patch(
         offline.base, json={"title": "Blocked"}, headers={"Authorization": ""}
@@ -2620,7 +2590,6 @@ async def test_patch_session_edits_title_and_model_override(offline):
     assert cleared_empty.json()["model_override"] is None
 
 
-@pytest.mark.asyncio
 async def test_workspace_settings_crud_validation_and_secret_safety(offline, monkeypatch):
     for method in ("GET", "PATCH", "DELETE"):
         kwargs = {"json": {"rlm_max_iters": 12}} if method == "PATCH" else {}
@@ -2832,7 +2801,6 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
     assert "secret" not in rendered
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("session_model", [None, "openai/provider/catalog-model"])
 async def test_run_turn_and_files_apply_neon_settings_overrides(
     offline, monkeypatch, session_model
@@ -2920,7 +2888,6 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
     assert offline.pull.await_args.kwargs["timeout"] == 33
 
 
-@pytest.mark.asyncio
 async def test_transcript_pages_exclude_running_roots_and_keep_turns_together(offline, monkeypatch):
     # Exercise the projected query and exclusive cursor against an in-memory run table.
     engine = create_engine("sqlite://")
@@ -2986,7 +2953,6 @@ async def test_transcript_pages_exclude_running_roots_and_keep_turns_together(of
     engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_sessions_crud_messages_files_and_limit(offline):
     assert (
         await offline.client.post("/api/sessions", headers={"Authorization": ""})
@@ -3107,7 +3073,6 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     )
 
 
-@pytest.mark.asyncio
 async def test_memories_crud_filters_and_limit(offline):
     assert (
         await offline.client.get("/api/memories", headers={"Authorization": ""})
@@ -3203,7 +3168,6 @@ async def test_memories_crud_filters_and_limit(offline):
     assert m1.id not in offline.store.memories
 
 
-@pytest.mark.asyncio
 async def test_memories_bounds_ranked_search_without_affecting_browse(offline, monkeypatch):
     query = AsyncMock(return_value=[])
     monkeypatch.setattr(db, "list_memories", query)
@@ -3220,7 +3184,6 @@ async def test_memories_bounds_ranked_search_without_affecting_browse(offline, m
         assert query.await_args.kwargs["limit"] == limit
 
 
-@pytest.mark.asyncio
 async def test_chat_retries_workspace_preparation_before_binding(offline, monkeypatch):
     session = offline.store.session
     session.daytona_sandbox_id = None
@@ -3273,7 +3236,6 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
     assert not offline.store.active_by_session and offline.store.checkouts == 0
 
 
-@pytest.mark.asyncio
 async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monkeypatch):
     session = offline.store.session
     session.daytona_sandbox_id = None
@@ -3292,7 +3254,6 @@ async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monk
     offline.bind_sandbox.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, monkeypatch):
     session = (await offline.client.post("/api/sessions", json={"title": "Race"})).json()
     sid = UUID(session["id"])
@@ -3366,7 +3327,6 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
     assert not any(key.startswith(offline.storage.prefix(sid)) for key in offline.storage.objects)
 
 
-@pytest.mark.asyncio
 async def test_lazy_stale_run_reaping_on_turn_conflict(offline, monkeypatch):
     # Case A: active non-stale turn -> reap returns 0 -> HTTP 409.
     offline.store.active = uuid4()
@@ -3414,7 +3374,6 @@ async def test_lazy_stale_run_reaping_on_turn_conflict(offline, monkeypatch):
     assert still_blocked.status_code == 409
 
 
-@pytest.mark.asyncio
 async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offline, monkeypatch):
     # Verify lifespan sizes turn_semaphore to settings.max_concurrent_turns_per_worker.
     runtime = api.app.state.runtime
@@ -3470,7 +3429,6 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
     assert events_order == ["turn1:start", "turn1:end", "turn2:start"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("slot_available_at_disconnect", [False, True])
 async def test_queued_client_disconnect_never_admits_root(
     offline, monkeypatch, slot_available_at_disconnect
@@ -3532,7 +3490,6 @@ async def test_queued_client_disconnect_never_admits_root(
     offline.finish.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_chat_admission_timeout_leaves_root_uncreated(offline, monkeypatch):
     semaphore = asyncio.Semaphore(0)
     api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
@@ -3548,7 +3505,6 @@ async def test_chat_admission_timeout_leaves_root_uncreated(offline, monkeypatch
     offline.finish.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monkeypatch):
     runtime = replace(api.app.state.runtime, turn_semaphore=asyncio.Semaphore(1))
     api.app.state.runtime = runtime
@@ -3591,7 +3547,6 @@ async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monk
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [False, True])
 async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
     offline, monkeypatch, tmp_path, dispatch_prompt, pinned
@@ -3653,7 +3608,6 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
     assert decision_call.call_count == (0 if pinned else 1)
 
 
-@pytest.mark.asyncio
 async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     offline, monkeypatch, tmp_path
 ):
@@ -3781,7 +3735,6 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     assert download.content == oversized
 
 
-@pytest.mark.asyncio
 async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_path):
     skill = tmp_path / "table"
     skill.mkdir()
@@ -3874,7 +3827,6 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
         assert seen_states == [cached]
 
 
-@pytest.mark.asyncio
 async def test_configured_web_research_catalog_and_pins(offline, monkeypatch):
     runtime = api.app.state.runtime
     skill = runtime.settings.skills_dir / "web-research" / "SKILL.md"
@@ -3914,7 +3866,6 @@ async def test_configured_web_research_catalog_and_pins(offline, monkeypatch):
     run_mock.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "scenario", ["search", "open", "reuse", "failure", "cap", "installed", "ordinary"]
 )
@@ -4136,7 +4087,6 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     assert answer in response.text and "mock-host-key" not in response.text
 
 
-@pytest.mark.asyncio
 async def test_overlapping_truncated_opens_share_one_request(offline, monkeypatch):
     registry = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
     skill = registry.pin_names()["web-research"]
@@ -4218,7 +4168,6 @@ async def _assert_chat_commits_once(offline, monkeypatch):
     assert offline.finish.await_args.kwargs["status"] == "completed"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tracking_endpoint", ["stalled", "refused"], indirect=True)
 async def test_mlflow_unreachable_during_lifespan(offline, monkeypatch, tracking_endpoint, caplog):
     if tracking_endpoint.mode == "stalled":
@@ -4230,7 +4179,6 @@ async def test_mlflow_unreachable_during_lifespan(offline, monkeypatch, tracking
     assert api.app.state.runtime.tracking_pending
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["trace_update", "span_entry", "span_exit", "callback_init"])
 async def test_mlflow_failure_after_admission(offline, monkeypatch, trace_uri, failure):
     runtime = replace(
@@ -4259,9 +4207,8 @@ async def test_mlflow_failure_after_admission(offline, monkeypatch, trace_uri, f
     await _assert_chat_commits_once(offline, monkeypatch)
 
 
-@pytest.mark.asyncio
 async def test_mlflow_setup_discards_late_result_and_recovers(offline, monkeypatch, trace_uri):
-    from fleet_rlm import telemetry
+    from fleet_rlm import tracing as telemetry
 
     runtime = replace(
         api.app.state.runtime,
@@ -4326,9 +4273,8 @@ def test_mlflow_context_preserves_turn_cancellation(monkeypatch, failure):
     assert raised.value is cancellation
 
 
-@pytest.mark.asyncio
 async def test_mlflow_worker_relays_cancellation():
-    from fleet_rlm import telemetry
+    from fleet_rlm import tracing as telemetry
 
     cancellation = asyncio.CancelledError()
 
@@ -4342,7 +4288,7 @@ async def test_mlflow_worker_relays_cancellation():
 
 @pytest.mark.parametrize("blocked", ["setup", "flush"])
 def test_mlflow_shutdown_releases_event_loop_with_blocked_sdk(monkeypatch, blocked):
-    from fleet_rlm import telemetry
+    from fleet_rlm import tracing as telemetry
 
     entered = threading.Event()
     release = threading.Event()
@@ -4387,9 +4333,8 @@ def test_mlflow_shutdown_releases_event_loop_with_blocked_sdk(monkeypatch, block
         worker.join(3)
 
 
-@pytest.mark.asyncio
 async def test_optimizer_lookup_retries_after_chat_is_ready(offline, monkeypatch, trace_uri):
-    from fleet_rlm import telemetry
+    from fleet_rlm import tracing as telemetry
 
     runtime = replace(
         api.app.state.runtime,
@@ -4417,7 +4362,6 @@ async def test_optimizer_lookup_retries_after_chat_is_ready(offline, monkeypatch
     assert runtime.mlflow_optimization_experiment_id == "1"
 
 
-@pytest.mark.asyncio
 async def test_trace_link_requires_a_stored_trace(offline, monkeypatch):
     from mlflow.exceptions import MlflowException
 
@@ -4444,7 +4388,6 @@ async def test_trace_link_requires_a_stored_trace(offline, monkeypatch):
     lookup.assert_called_with(trace_id, display=False)
 
 
-@pytest.mark.asyncio
 async def test_recorded_trace_evidence_requires_run_and_session_ownership(offline, monkeypatch):
     runtime = api.app.state.runtime
     settings = runtime.settings.model_copy(update={"mlflow_tracking_uri": "http://127.0.0.1:5001"})
@@ -4494,7 +4437,6 @@ async def test_recorded_trace_evidence_requires_run_and_session_ownership(offlin
     context.assert_awaited_with(runtime.sessionmaker, session_id, run_id)
 
 
-@pytest.mark.asyncio
 async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
     active = set()
     restored = set()
@@ -4526,7 +4468,6 @@ async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
     assert restored == {file.path for file in files}
 
 
-@pytest.mark.asyncio
 async def test_memory_evaluation_approval_and_proposal_follow_exact_text(offline, monkeypatch):
     from fleet_rlm.http import memory_evaluations
 
@@ -4598,7 +4539,6 @@ async def test_memory_evaluation_approval_and_proposal_follow_exact_text(offline
     assert session_approval.status_code == 200 and session_approval.json()["approved"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("change", "status"),
     [({"content": "Edited procedure."}, 409), ({"approved": True}, 409), (None, 404)],
@@ -4657,7 +4597,6 @@ async def test_memory_evaluation_rechecks_pending_text_at_admission(
     reap.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_memory_evaluation_returns_job_after_concurrent_admission(offline, monkeypatch):
     from fleet_rlm.http import memory_evaluations
 
@@ -4697,7 +4636,6 @@ async def test_memory_evaluation_returns_job_after_concurrent_admission(offline,
     assert response.json() == {"job_id": str(job.id)}
 
 
-@pytest.mark.asyncio
 async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monkeypatch, tmp_path):
     from fleet_rlm.http import memory_evaluations
 
@@ -4740,7 +4678,6 @@ async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monke
     )
 
 
-@pytest.mark.asyncio
 async def test_web_procedure_without_benchmark_keeps_session_approval(offline, monkeypatch):
     from fleet_rlm.http import memory_evaluations
 

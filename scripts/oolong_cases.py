@@ -26,6 +26,10 @@ ROW_IDS = {
     14000012,
     14000055,
 }
+CLASSIFICATION_CYCLES = (
+    (13000009, 113010009, 12000044, 114010037, 14000037),
+    (13000034, 112010052, 14000012, 116010200, 12000008),
+)
 FILE = "context.txt"
 
 
@@ -135,7 +139,7 @@ def freeze():
     return sorted(rows, key=lambda row: row["id"])
 
 
-def _classification_case(row, split, used):
+def _classification_case(row, split, used, *, size=24):
     verify_gold(row)
     records = [
         line.rsplit(" || Label: ", 1)
@@ -155,9 +159,9 @@ def _classification_case(row, split, used):
             raise ValueError("Record ID collision")
         labels[key] = truth.strip()
         files["first.txt" if len(labels) % 2 else "second.txt"] += f"{key} {item}\n"
-        if len(labels) == 24:
+        if len(labels) == size:
             break
-    if len(labels) != 24:
+    if len(labels) != size:
         raise ValueError("Insufficient independent records")
     if row["dataset"] == "spam":
         rule = "Classify each text message as spam or ham (not spam)."
@@ -196,20 +200,104 @@ def _classification_case(row, split, used):
 
 def freeze_classification(output: Path):
     """Write derived diagnostics privately, keeping public benchmark scoring separate."""
-    cycles = (
-        (13000009, 113010009, 12000044, 114010037, 14000037),
-        (13000034, 112010052, 14000012, 116010200, 12000008),
-    )
-    ids = set().union(*cycles)
+    ids = set().union(*CLASSIFICATION_CYCLES)
     rows = {r["id"]: r for r in _validation_rows(range(1, 5), ids)}
     if len({r["context_window_id"] for r in rows.values()}) != len(ids):
         raise ValueError("Missing or repeated source window")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     used = set()
     splits = ("train", "train", "val", "holdout", "holdout")
-    for cycle, keys in enumerate(cycles, 1):
+    for cycle, keys in enumerate(CLASSIFICATION_CYCLES, 1):
         with (output / f"cycle{cycle}.jsonl").open("x", encoding="utf-8") as file:
             for key, split in zip(keys, splits, strict=True):
                 print(
                     json.dumps(_classification_case(rows[key], split, used)), file=file
                 )
+
+
+def _ledger_cases(index, split):
+    """Three independent, reproducible sources per split replicate."""
+    for family in ("aggregation", "reconciliation", "structured"):
+        key = f"{family}-{index}"
+        rng = Random(key)
+        values = {f"{index}-{n}": rng.randint(-1000, 1000) for n in range(120)}
+        files = {
+            "book.csv": "id,cents\n" + "".join(f"{k},{v}\n" for k, v in values.items())
+        }
+        match family:
+            case "aggregation":
+                task = (
+                    "Sum strictly positive entries and separately sum strictly negative entries "
+                    "(keep the sign). Return integer keys positive and negative."
+                )
+                expected = {
+                    "positive": sum(max(0, v) for v in values.values()),
+                    "negative": sum(min(0, v) for v in values.values()),
+                }
+            case "reconciliation":
+                task = (
+                    "Compare with files/posted.csv by id. Return the lexicographically sorted "
+                    "list of differing IDs as changed and the signed net difference (posted "
+                    "minus book) as delta."
+                )
+                changes = {k: rng.choice([-3, 5]) for k in rng.sample(list(values), 13)}
+                files["posted.csv"] = "id,cents\n" + "".join(
+                    f"{k},{v + changes.get(k, 0)}\n"
+                    for k, v in reversed(values.items())
+                )
+                expected = {"changed": sorted(changes), "delta": sum(changes.values())}
+            case "structured":
+                task = (
+                    "Return the five highest cents entries under key top as objects with string "
+                    "id and integer cents, descending by cents then ascending by id as text."
+                )
+                top = sorted(values, key=lambda k: (-values[k], k))[:5]
+                expected = {"top": [{"id": k, "cents": values[k]} for k in top]}
+        yield {
+            "id": key,
+            "family": family,
+            "lineage": key,
+            "split": split,
+            "input_files": files,
+            "task": f"Read files/book.csv. {task} Return only JSON with exactly these keys.",
+            "verifier": {"type": "json", "strict_json": True, "expected": expected},
+            "blocking": True,
+        }
+
+
+def freeze_development(output: Path):
+    """Derive two cohorts with common development data and disjoint qualification."""
+    previous = ROW_IDS.union(*CLASSIFICATION_CYCLES)
+    groups = (
+        (15000214, 115010019, 15000238, 115010044),
+        (16000219, 116010228, 16000242, 117010206),
+        (20000228, 117010231, 21000231),
+        (20000256, 118010211, 21000257),
+    )
+    ids = previous.union(*groups)
+    rows = {r["id"]: r for r in _validation_rows((1, 2, 3, 4, 6, 8), ids)}
+    used = {
+        line.split(" || Instance: ", 1)[1].strip().casefold()
+        for key in previous
+        for line in rows[key]["context_window_text"].splitlines()
+        if line.startswith("Date: ")
+    }
+    windows = {rows[key]["context_window_id"] for key in previous}
+    cohorts = []
+    for i, keys in enumerate(groups):
+        split = ("train", "val", "holdout", "holdout")[i]
+        cases = []
+        for key in keys:
+            window = rows[key]["context_window_id"]
+            if window in windows:
+                raise ValueError(f"Reused window {window}")
+            windows.add(window)
+            cases.append(_classification_case(rows[key], split, used, size=48))
+        for index in (2 * i, 2 * i + 1):
+            cases.extend(_ledger_cases(index, split))
+        cohorts.append(cases)
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for cycle, holdout in enumerate(cohorts[2:], 1):
+        with (output / f"cycle{cycle}.jsonl").open("x", encoding="utf-8") as file:
+            for case in cohorts[0] + cohorts[1] + holdout:
+                print(json.dumps(case, sort_keys=True), file=file)

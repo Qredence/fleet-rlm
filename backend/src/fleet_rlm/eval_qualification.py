@@ -12,7 +12,7 @@ from .eval_metrics import RlmCaseOutcome
 from .opt_datasets import example_lineage
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HoldoutEvidence:
     score: float | None
     rows: list[dict[str, Any]]

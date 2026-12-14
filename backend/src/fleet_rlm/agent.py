@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import count
 from pathlib import Path
@@ -35,8 +35,8 @@ from pydantic import BaseModel, Field
 
 from .activity import RunActivity
 from .config import Settings
+from .dispatch import ModelCallBudget, budgeted_model
 from .llm_registry import resolve_decision_lm
-from .model_budget import ModelCallBudget, budgeted_model
 from .tracing import bounded_capture, record, trace_context
 from .tracing import span as trace_span
 
@@ -124,18 +124,24 @@ class WorkspaceAdapter(dspy.XMLAdapter):
         """Attach terminal action evidence in offline evaluation."""
 
 
-class DelegationBudget:
-    """Thread-safe shared sub-LM / child-agent call budget across a rollout tree."""
+def invoke_workspace(
+    program: dspy.RLM,
+    task: str,
+    *,
+    child_lm: dspy.BaseLM | None = None,
+    prior_turns: Sequence[dict[str, str]] = (),
+    **inputs: Any,
+) -> dspy.Prediction:
+    """A child inherits the workspace but starts its own conversation on the submodel."""
+    with dspy.context(lm=child_lm) if child_lm is not None else nullcontext():
+        return program(
+            task=task, prior_turns=[] if child_lm is not None else list(prior_turns), **inputs
+        )
 
-    def __init__(self, remaining: int) -> None:
-        self._remaining = remaining
-        self._lock = Lock()
 
-    def reserve(self, count: int) -> None:
-        with self._lock:
-            if count > self._remaining:
-                raise CodeExecutionError("Shared sub-LM call limit reached")
-            self._remaining -= count
+def child_output(result: dspy.Prediction) -> dict:
+    _require_answer(result.answer)
+    return {"answer": result.answer, "artifact_paths": result.artifact_paths}
 
 
 def _require_answer(answer: str) -> None:
@@ -323,8 +329,7 @@ def build_program(
         loaded = True
     if loaded:
         # Keep optimized prompt state, with request-local serving model and endpoint selection.
-        for predictor in program.predictors():
-            predictor.lm = None
+        program.set_lm(None)
         action_signature = program.generate_action.signature
         assert action_signature is not None
         current_instructions = action_signature.instructions or ""
@@ -450,7 +455,7 @@ class _AbortableInterpreter(Protocol):
         raise NotImplementedError
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChildRun:
     id: str
     parent_id: str
@@ -459,58 +464,58 @@ class ChildRun:
     prompt: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunStartedEvent:
     kind: Literal["workspace", "llm_query"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReasoningEvent:
     text: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PythonExecStartedEvent:
     execution_id: int
     code: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PythonExecProgressEvent:
     execution_id: int
     stdout: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PythonExecCompletedEvent:
     execution_id: int
     output: Any
     submission: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PythonExecFailedEvent:
     execution_id: int
     error: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SubagentStartedEvent:
     child: ChildRun
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SubagentCompletedEvent:
     child_id: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SubagentFailedEvent:
     child_id: str
     error: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WebCallEvent:
     id: str
     tool: Literal["web_search", "web_open"]
@@ -538,11 +543,26 @@ class TurnTelemetry:
     child_rlms: int = 0
     sub_lm_queries: int = 0
     started_at: float | None = None
-    elapsed_ms: int | None = None
-    completion: Literal["submit", "iteration_limit", "unknown"] = "unknown"
+    elapsed_ms: float | None = None
+    completion: Literal["submit", "iteration_limit", "action_format_error", "unknown"] = "unknown"
+    max_child_depth: int = 0
+    python_errors: int = 0
+    error_samples: list[str] = field(default_factory=list)
 
-    def record_completion(self, result: dspy.Prediction) -> None:
-        if not result.history.messages:
+    def python_error(self, message: str) -> None:
+        self.python_errors += 1
+        if len(self.error_samples) < 5:
+            self.error_samples.append(message[:160])
+
+    def record_completion(self, result: dspy.Prediction, *, local: bool = False) -> None:
+        trajectory = getattr(result, "trajectory", []) or []
+        self.root_actions = len(trajectory)
+        # Syntax errors occur before the interpreter callback. Local runs have no callback.
+        for step in trajectory:
+            output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
+            if output.startswith("[Error]" if local else "[Error] SyntaxError"):
+                self.python_error(output)
+        if not getattr(getattr(result, "history", None), "messages", None):
             return
         final = result.history.messages[-1]
         entry = final.get(REPL_ENTRY_KEY)
@@ -550,6 +570,46 @@ class TurnTelemetry:
             self.completion = "iteration_limit"
         elif isinstance(entry, REPLEntry) and "answer" in final and "artifact_paths" in final:
             self.completion = "submit"
+
+
+class DelegationBudget:
+    """Thread-safe shared sub-LM / child-agent call budget across a rollout tree."""
+
+    def __init__(self, remaining: int) -> None:
+        self._remaining = remaining
+        self._lock = Lock()
+
+    def reserve(self, count: int) -> None:
+        with self._lock:
+            if count > self._remaining:
+                raise CodeExecutionError("Shared sub-LM call limit reached")
+            self._remaining -= count
+
+    def child(self, depth: int, limit: int, telemetry: TurnTelemetry) -> None:
+        if depth >= limit:
+            raise CodeExecutionError("Maximum spawn_agent depth reached")
+        self.reserve(1)
+        telemetry.child_rlms += 1
+        telemetry.max_child_depth = max(telemetry.max_child_depth, depth + 1)
+
+    def observe(
+        self, name: str, args: list, kwargs: dict, telemetry: TurnTelemetry
+    ) -> tuple[int, Any]:
+        argument = None
+        if name == LM_TOOL and (args[0] if args else kwargs.get("op")) != "request":
+            options = args[2] if len(args) > 2 else kwargs.get("options")
+            calls = max(1, int((options or {}).get("n") or 1))
+        elif name in {"llm_query", "llm_query_batched"}:
+            batched = name == "llm_query_batched"
+            argument = args[0] if args else kwargs.get("prompts" if batched else "prompt")
+            if isinstance(argument, dict) and argument.get(TAG) == WIRE:
+                argument = argument.get("value")
+            calls = len(argument) if batched and isinstance(argument, list) else 1
+        else:
+            return 0, None
+        self.reserve(calls)
+        telemetry.sub_lm_queries += calls
+        return calls, argument
 
 
 def _web_target(tool: str, value: Any) -> str:
@@ -657,7 +717,7 @@ class _WebProgress:
         program.history_processor = refresh
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RunResultEvent:
     answer: str
 
@@ -678,7 +738,7 @@ type RunEvent = (
 type EventSink = Callable[[str, RunEvent], Awaitable[None]]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ChildCallbacks:
     """A start hook can return the ID assigned by the caller's persistence layer."""
 
@@ -836,8 +896,6 @@ async def run_workspace_task(
         previous: dspy.History | None = None,
         parent_run_id: str | None = None,
     ) -> dspy.Prediction:
-        if depth:
-            telemetry.child_rlms += 1
         action = _ActionCapture(activity)
         interpreters: list[_AbortableInterpreter] = []
         registration = Lock()
@@ -894,14 +952,11 @@ async def run_workspace_task(
 
             Reuse its returned answer and artifact paths in later steps.
             """
-            if depth >= settings.rlm_max_depth:
-                raise CodeExecutionError("Maximum spawn_agent depth reached")
-            delegation.reserve(1)
+            delegation.child(depth, settings.rlm_max_depth, telemetry)
 
             async def work(child_id: str) -> tuple[dict, str]:
                 result = await run(task, child_id, depth + 1, parent_run_id=current_run_id)
-                output = {"answer": result.answer, "artifact_paths": result.artifact_paths}
-                return output, result.answer
+                return child_output(result), result.answer
 
             return await child(task, "subagent", work)
 
@@ -929,21 +984,10 @@ async def run_workspace_task(
                 web_progress.record(target, completed)
                 await emit(current_run_id, completed)
                 return value
-            if name == LM_TOOL:
-                operation = args[0] if args else kwargs.get("op")
-                if operation != "request":
-                    options = args[2] if len(args) > 2 else kwargs.get("options")
-                    calls = max(1, int((options or {}).get("n") or 1))
-                    delegation.reserve(calls)
-                    telemetry.sub_lm_queries += calls
+            query_count, argument = delegation.observe(name, args, kwargs, telemetry)
             if name not in {"llm_query", "llm_query_batched"}:
                 return await invoke()
             batched = name == "llm_query_batched"
-            argument = args[0] if args else kwargs.get("prompts" if batched else "prompt")
-            if isinstance(argument, dict) and argument.get(TAG) == WIRE:
-                argument = argument.get("value")
-            query_count = len(argument) if batched and isinstance(argument, list) else 1
-            delegation.reserve(query_count)
             query = argument if isinstance(argument, str) else json.dumps(argument)
 
             async def work(child_id: str) -> tuple[Any, str]:
@@ -956,7 +1000,6 @@ async def run_workspace_task(
                             span.set_attributes,
                             {"fleet.tool": name, "fleet.query_count": query_count},
                         )
-                    telemetry.sub_lm_queries += query_count
                     value = await invoke()
                 if batched:
                     # DSPy reports batch item failures as provider text. Keep those
@@ -988,6 +1031,7 @@ async def run_workspace_task(
                     )
                 )
             except CodeExecutionError as error:
+                telemetry.python_error(str(error))
                 action.evidence(action=execution_id, code=current.code, error=str(error))
                 await emit(current_run_id, PythonExecFailedEvent(execution_id, str(error)))
                 raise
@@ -1032,7 +1076,7 @@ async def run_workspace_task(
                 trace_context(tags={"fleet.run_id": run_id}),
                 trace_run("fleet.rlm.run", "AGENT", current_run_id, parent_run_id, depth) as span,
                 dspy.context(
-                    lm=root_lm if depth == 0 else sub_lm,
+                    lm=root_lm,
                     interpreter_factory=factory,
                     adapter=adapter,
                 ),
@@ -1052,12 +1096,14 @@ async def run_workspace_task(
                 web_progress.attach(program, tools)
                 program.generate_action.callbacks.append(action)
                 with _observe_workspace(activity, depth, sub_lm, selection):
-                    prediction = program(
-                        task=prompt,
+                    prediction = invoke_workspace(
+                        program,
+                        prompt,
+                        child_lm=sub_lm if depth else None,
                         files_manifest=files_manifest,
                         memories=memories,
                         active_skills=active_skills,
-                        prior_turns=list(prior_turns) if depth == 0 else [],
+                        prior_turns=prior_turns,
                         history=previous,
                     )
                 if span is not None and not bounded_capture():
@@ -1148,7 +1194,7 @@ class DistillMemory(dspy.Signature):
     supersedes_id: str | None = dspy.OutputField(desc="Existing ID to update, when justified.")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MemoryCandidate:
     action: Literal["insert", "update", "skip"]
     scope: Literal["global", "session"]

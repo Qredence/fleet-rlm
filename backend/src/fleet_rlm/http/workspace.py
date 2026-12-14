@@ -21,7 +21,7 @@ from starlette.types import Receive, Scope, Send
 
 from .. import agent, chatgpt_plan
 from .. import db as store
-from ..activity_evidence import public_transcript
+from ..activity import public_transcript
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
@@ -36,9 +36,19 @@ from ..interpreter import (
 from ..skills import MAX_SKILL_BYTES
 from ..storage import ObjectStorage, StorageError, StorageIntegrityError, StorageObjectMissing
 from . import memory_evaluations
-from .dependencies import DbDep, Runtime, RuntimeDep, _skill_registry
-from .providers import _local_chatgpt
-from .settings import (
+from .dependencies import (
+    DbDep,
+    Runtime,
+    RuntimeDep,
+    _local_chatgpt,
+    _reclaim_discarded_objects,
+    _safe_component,
+    _session,
+    _skill_registry,
+    _try_object_cleanup,
+    _valid_file_path,
+)
+from .models import (
     ChatModel,
     ReasoningEffort,
     _applied_effort,
@@ -51,12 +61,6 @@ from .settings import (
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
-
-
-_WORKSPACE_STARTUP_HELP = (
-    "Fleet could not start the workspace. Try again. If the problem persists, "
-    "ask your administrator to check the Daytona image and region."
-)
 
 
 class SessionCreate(BaseModel):
@@ -149,17 +153,6 @@ class MemoryEdit(BaseModel):
 
 class RefineTurnView(BaseModel):
     memory: MemoryView | None
-
-
-async def _session(
-    db: AsyncSession, session_id: UUID, *, for_update: bool = False
-) -> store.Session:
-    session = await db.get(
-        store.Session, session_id, with_for_update=store.SESSION_WRITE_LOCK if for_update else None
-    )
-    if session is None or session.deleting:
-        raise store.SessionNotFoundError(session_id)
-    return session
 
 
 async def _editable_session(db: AsyncSession, session_id: UUID) -> store.Session:
@@ -344,40 +337,6 @@ async def session_messages(
         params = urlencode({"limit": page_size, "before": str(next_before)})
         response.headers["Link"] = f'<{path}?{params}>; rel="prev"'
     return public_transcript(messages)
-
-
-def _safe_component(name: str) -> bool:
-    return (
-        bool(name)
-        and name == name.strip()
-        and name not in {".", ".."}
-        and not any(char in name for char in "/\\:%")
-        and name.isprintable()
-        and len(name.encode()) <= 255
-    )
-
-
-def _valid_file_path(path: str) -> bool:
-    root, *parts = path.split("/")
-    return root in {"files", "artifacts"} and bool(parts) and all(map(_safe_component, parts))
-
-
-async def _reclaim_discarded_objects(runtime: Runtime, session_id: UUID) -> None:
-    reclaimed = []
-    try:
-        for entry in await store.list_discarded_objects(runtime.sessionmaker, session_id):
-            await runtime.storage.reclaim(entry.object_key, entry.upload_id)
-            reclaimed.append(entry.object_key)
-    finally:
-        if reclaimed:
-            await store.forget_discarded_objects(runtime.sessionmaker, reclaimed)
-
-
-async def _try_object_cleanup(runtime: Runtime, session_id: UUID) -> None:
-    try:
-        await _reclaim_discarded_objects(runtime, session_id)
-    except (StorageError, SQLAlchemyError) as error:
-        _LOG.warning("Workspace object cleanup will retry (%s)", type(error).__name__)
 
 
 @router.post(
@@ -601,7 +560,7 @@ async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -
     try:
         await _copy_committed_file(runtime, record, path)
     except (Exception, asyncio.CancelledError):
-        path.unlink(missing_ok=True)
+        await asyncio.to_thread(path.unlink, missing_ok=True)
         raise
     return _TemporaryFileResponse(
         path,
@@ -615,7 +574,7 @@ class _TemporaryFileResponse(FileResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            Path(self.path).unlink(missing_ok=True)
+            await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
 
 
 @router.get("/memories")

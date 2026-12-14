@@ -29,8 +29,8 @@ from fleet_rlm import (
     optimize,
     skills,
 )
-from fleet_rlm.config import Settings
-from fleet_rlm.rlm_incumbent import RlmIncumbent, snapshot
+from fleet_rlm.config import Settings, scrub_secrets
+from fleet_rlm.opt_spec import RlmIncumbent, snapshot
 
 _BRANCH_URL = (
     "postgresql+psycopg://user:password@ep-branch-123-pooler.region.aws.neon.tech/fleet"
@@ -76,6 +76,28 @@ def _write_jsonl(path: Path, rows: list[dict]) -> Path:
     return path
 
 
+def _revised_candidate(student, instruction):
+    compiled = student.deepcopy()
+    signature = compiled.generate_action.signature
+    assert signature is not None
+    compiled.generate_action.signature = signature.with_instructions(
+        f"{signature.instructions or ''}\n{instruction}"
+    )
+    return compiled
+
+
+def _exact_holdout(case_id, lineage, task, answer, *, blocking=False):
+    return {
+        "id": case_id,
+        "lineage": lineage,
+        "split": "holdout",
+        "task": task,
+        "answer": answer,
+        "blocking": blocking,
+        "verifier": {"type": "exact", "expected": answer},
+    }
+
+
 def _holdout_at_score(devset, score: float) -> EvaluationResult:
     outcome = eval_metrics.RlmCaseOutcome(score / 100, 1.0, True, "Checked", False, {})
     return EvaluationResult(
@@ -105,7 +127,7 @@ def test_guard_database_url_rejects_configured_urls_unless_allowed(settings: Set
     assert optimize.guard_database_url(_BRANCH_URL, settings) == _BRANCH_URL
     assert optimize.guard_database_url(
         settings.database_url, settings, allow_direct=True
-    ) == optimize._normalize_database_url(settings.database_url)
+    ) == opt_datasets.normalize_pg_url(settings.database_url)
 
 
 def test_oolong_meter_allows_reservations_over_nine_dollars(monkeypatch, tmp_path):
@@ -157,7 +179,14 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
     ]
     assert control["record_exposure"](
         spans, {"a": "first item", "b": "second item", "c": "invented item"}
-    ) == {"observed": 2, "queried": 1, "repeated_queries": 1, "counts": {"a": 0, "b": 2, "c": 0}}
+    ) == {
+        "observed": 2,
+        "unseen_ids": ["c"],
+        "explicit_recheck_ids": [],
+        "queried": 1,
+        "repeated_queries": 1,
+        "counts": {"a": 0, "b": 2, "c": 0},
+    }
     gold = dspy.Example(gold={"a": "open", "b": "closed"})
     many = {str(i): "open" for i in range(188)}
     for payload in (
@@ -192,6 +221,8 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
         (None, "1", "missing", None),
         (b'{"a":"open","a":"open"}', "1", "duplicate_keys", True),
         (b'{"a":"open"}', "1", "missing", 1),
+        (b'{"a":"open","b":"closed","c":"open"}', "2", "extra", 1),
+        (b'{"a":"open","b":false}', "1", "invalid_artifact", True),
         (b'{"a":"closed","b":"open"}', "1", "wrong_labels", 2),
         (b'{"a":"open","b":"closed"}', "0", "count_matches_artifact", False),
         (b'{"a":"open","b":"closed"}', "true", "schema_valid", False),
@@ -203,6 +234,39 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
         result = eval_metrics.rlm_metric(gold, pred)
         assert result.outcome.telemetry["classification"][field] == value
         assert result.outcome.passed == (field == "passed")
+        assert eval_metrics.rlm_metric(gold, pred, graded=True).score == result.score
+
+
+@pytest.mark.parametrize("wrong", [0, 1, 2, 4])
+def test_graded_search_preserves_exact_gate(wrong):
+    labels = {str(i): "open" if i % 2 else "closed" for i in range(24)}
+    gold = dspy.Example(
+        verifier=dict(
+            type="label_count",
+            labels=labels,
+            label="open",
+            count_key="total",
+            path="artifacts/labels.json",
+        )
+    )
+    observed = labels.copy()
+    for i in range(wrong):
+        observed[str(i)] = labels[str(i ^ 1)]
+    pred = dspy.Prediction(
+        answer=json.dumps({"total": list(observed.values()).count("open")}),
+        artifacts={"artifacts/labels.json": json.dumps(observed)},
+    )
+    graded = eval_metrics.rlm_metric(gold, pred, graded=True, objectives=True)
+    assert graded.score == pytest.approx((24 - wrong) / 24)
+    assert graded.objective_scores["correctness"] == graded.score
+    assert graded.outcome.passed == (wrong == 0)
+    assert eval_metrics.rlm_metric(gold, pred).score == float(wrong == 0)
+    penalized = dspy.Prediction(
+        answer=pred.answer, artifacts=pred.artifacts, telemetry={"python_errors": 1}
+    )
+    assert eval_metrics.rlm_metric(gold, penalized, graded=True).score == pytest.approx(
+        graded.score - 0.05
+    )
 
 
 def test_oolong_workspace_audit_scores_without_exposing_gold(monkeypatch):
@@ -295,9 +359,9 @@ def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, mon
 
     directory = Path(__file__).resolve().parents[1] / "eval_datasets" / "challenge-v1"
     generator = run_path(str(directory / "fixtures.py"))
-    assert list(generator["rows"]()) == list(
+    assert list(generator["rows"]()) == [
         json.loads(line) for line in (directory / "cases.jsonl").read_text().splitlines()
-    )
+    ]
     assert len((directory.parent / "rlm.jsonl").read_text().splitlines()) == 34
     expected_cases = set()
 
@@ -435,6 +499,18 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
     assert "verify_action_failure" not in optimize._with_case_id_inputs([case])[0].inputs()
 
 
+def test_strict_checkpoint_resume_requires_known_objective(tmp_path):
+    experiment = optimize.RlmExperiment()
+    optimize._bind_gepa_log_dir(tmp_path, experiment)
+    (tmp_path / "gepa_state.bin").write_bytes(b"strict checkpoint")
+    optimize._bind_gepa_log_dir(tmp_path, experiment)
+    marker = tmp_path / "gepa-objective.txt"
+    marker.unlink()
+    with pytest.raises(ValueError, match="objective.*fresh --log-dir"):
+        optimize._bind_gepa_log_dir(tmp_path, experiment)
+    assert not marker.exists()
+
+
 def test_challenge_search_and_independent_comparison_use_separate_splits(
     settings, tmp_path, monkeypatch
 ):
@@ -496,12 +572,14 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         experiment=optimize.RlmExperiment(mode="search", variant="guided"),
     )
     assert search.saved and not search.report["eligible"]
+    assert search.report["provenance"]["gepa_objective"] == "strict-v1"
     assert set(search.report["lineages"]) == {"train", "val"}
     assert search.report["gate_checks"][1]["label"] == "Validation score improved over baseline"
     assert set(search.report["provenance"]["split_sha256"]) == {"train", "val"}
     assert evaluation_splits == [{"val"}, {"val"}]
     assert compile_splits == [({"train"}, {"val"})]
     assert (search_logs / "gepa-component-selector.txt").read_text().strip() == "default"
+    assert (search_logs / "gepa-objective.txt").read_text().strip() == "strict-v1"
     (search_logs / "gepa_state.bin").write_bytes(b"previous search")
     with pytest.raises(ValueError, match="GEPA component selector differs"):
         optimize.optimize_rlm(
@@ -568,14 +646,35 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         **options,
         output_path=candidate,
         log_dir=search_logs,
-        experiment=optimize.RlmExperiment(mode="search"),
+        experiment=optimize.RlmExperiment(mode="search", objective="graded"),
     )
+    checkpoint = search_logs / "gepa_state.bin"
+    checkpoint.write_bytes(b"graded checkpoint")
+    marker = search_logs / "gepa-objective.txt"
+    assert marker.read_text().strip() == "graded-v1"
+    before = len(evaluation_splits), len(compile_splits)
+    with pytest.raises(ValueError, match="objective.*fresh --log-dir"):
+        optimize.optimize_rlm(
+            settings,
+            dataset=tmp_path / "independent.jsonl",
+            local_interpreter=True,
+            log_dir=search_logs,
+        )
+    assert (len(evaluation_splits), len(compile_splits)) == before
+    assert marker.read_text().strip() == "graded-v1"
+    assert checkpoint.read_bytes() == b"graded checkpoint"
     replay = optimize.RlmExperiment(
         mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
     )
     search_report = replay.search_report
     assert search_report is not None
     saved_report = search_report.read_bytes()
+    modified = json.loads(saved_report)
+    assert modified["provenance"]["gepa_objective"] == "graded-v1"
+    modified["provenance"]["gepa_objective"] = "strict-v1"
+    search_report.write_text(json.dumps(modified))
+    with pytest.raises(ValueError, match="mismatch"):
+        optimize.optimize_rlm(settings, **options, experiment=replay)
     for change in ({"instructions_changed": False}, {"paired_regressions": [{"case_id": "val"}]}):
         search_report.write_text(json.dumps(json.loads(saved_report) | change))
         with pytest.raises(ValueError, match="non-regressing"):
@@ -996,73 +1095,30 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
     assert eval_metrics.skill_metric(empty, dspy.Prediction(selected_skills=[])) == 1.0
     assert eval_metrics.skill_metric(empty, dspy.Prediction(selected_skills=["charts"])) == 0.0
 
-    gold_mem = dspy.Example(worth_saving=True, action="insert", scope="global")
-    assert (
-        eval_metrics.memory_metric(
-            gold_mem,
-            SimpleNamespace(
-                worth_saving=SimpleNamespace(value=True),
-                action=SimpleNamespace(value="insert"),
-                scope=SimpleNamespace(value="global"),
-            ),
-        )
-        == 1.0
+
+@pytest.mark.parametrize(
+    "expected_save, predicted_save, action, scope, score",
+    [
+        (True, True, "insert", "global", 1.0),
+        (True, True, "update", "session", 0.4),
+        (True, True, "insert", "session", 0.7),
+        (True, True, "skip", "global", 0.0),
+        (False, True, "insert", "session", 0.0),
+        (False, False, "insert", "session", 1.0),
+    ],
+)
+def test_memory_decision_score(expected_save, predicted_save, action, scope, score):
+    gold = dspy.Example(
+        worth_saving=expected_save,
+        action="insert" if expected_save else "skip",
+        scope="global" if expected_save else "session",
     )
-    assert (
-        eval_metrics.memory_metric(
-            gold_mem,
-            SimpleNamespace(
-                worth_saving=SimpleNamespace(value=True),
-                action=SimpleNamespace(value="update"),
-                scope=SimpleNamespace(value="session"),
-            ),
-        )
-        == 0.4
+    pred = SimpleNamespace(
+        worth_saving=SimpleNamespace(value=predicted_save),
+        action=SimpleNamespace(value=action),
+        scope=SimpleNamespace(value=scope),
     )
-    assert (
-        eval_metrics.memory_metric(
-            gold_mem,
-            SimpleNamespace(
-                worth_saving=SimpleNamespace(value=True),
-                action=SimpleNamespace(value="insert"),
-                scope=SimpleNamespace(value="session"),
-            ),
-        )
-        == 0.7
-    )
-    assert (
-        eval_metrics.memory_metric(
-            gold_mem,
-            SimpleNamespace(
-                worth_saving=SimpleNamespace(value=True),
-                action=SimpleNamespace(value="skip"),
-                scope=SimpleNamespace(value="global"),
-            ),
-        )
-        == 0.0
-    )
-    assert (
-        eval_metrics.memory_metric(
-            dspy.Example(worth_saving=False, action="skip", scope="session"),
-            SimpleNamespace(
-                worth_saving=SimpleNamespace(value=True),
-                action=SimpleNamespace(value="insert"),
-                scope=SimpleNamespace(value="session"),
-            ),
-        )
-        == 0.0
-    )
-    assert (
-        eval_metrics.memory_metric(
-            dspy.Example(worth_saving=False, action="skip", scope="session"),
-            SimpleNamespace(
-                worth_saving=SimpleNamespace(value=False),
-                action=SimpleNamespace(value="insert"),
-                scope=SimpleNamespace(value="session"),
-            ),
-        )
-        == 1.0
-    )
+    assert eval_metrics.memory_metric(gold, pred) == score
 
 
 def test_split_train_val_holdout_properties_and_validation() -> None:
@@ -1416,13 +1472,7 @@ def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
         def compile(self, student, *, trainset, valset):
             recorded[-1]["train"] = {ex.task for ex in trainset}
             recorded[-1]["val"] = {ex.task for ex in valset}
-            compiled = student.deepcopy()
-            sig = compiled.generate_action.signature
-            assert sig is not None
-            compiled.generate_action.signature = sig.with_instructions(
-                f"{sig.instructions or ''}\nRefined."
-            )
-            return compiled
+            return _revised_candidate(student, "Refined.")
 
     class FakeEvaluate:
         def __init__(self, **kwargs):
@@ -1438,51 +1488,25 @@ def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
     monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
 
-    # Default 0.6 / 0.2 / 0.2 split
-    default_result = optimize.optimize_rlm(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=tmp_path / "default.json",
-        local_interpreter=True,
-    )
-    assert (default_result.train_size, default_result.val_size, default_result.holdout_size) == (
-        6,
-        2,
-        2,
-    )
-
-    # Caller overriding only train_ratio=0.7 splits remaining evenly into non-empty val & holdout
-    override_result = optimize.optimize_rlm(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=tmp_path / "override.json",
-        train_ratio=0.7,
-        local_interpreter=True,
-    )
-    assert override_result.train_size == 7
-    assert override_result.val_size >= 1
-    assert override_result.holdout_size >= 1
-    assert (
-        override_result.train_size + override_result.val_size + override_result.holdout_size == 10
-    )
-
-    # Caller overriding both train_ratio and val_ratio
-    custom_result = optimize.optimize_rlm(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=tmp_path / "custom.json",
-        train_ratio=0.5,
-        val_ratio=0.3,
-        local_interpreter=True,
-    )
-    assert (custom_result.train_size, custom_result.val_size, custom_result.holdout_size) == (
-        5,
-        3,
-        2,
-    )
+    for name, ratios, expected in (
+        ("default", {}, (6, 2, 2)),
+        ("override", {"train_ratio": 0.7}, None),
+        ("custom", {"train_ratio": 0.5, "val_ratio": 0.3}, (5, 3, 2)),
+    ):
+        result = optimize.optimize_rlm(
+            settings,
+            database_url=_BRANCH_URL,
+            dataset=dataset,
+            output_path=tmp_path / f"{name}.json",
+            local_interpreter=True,
+            **ratios,
+        )
+        sizes = result.train_size, result.val_size, result.holdout_size
+        assert sum(sizes) == 10 and min(sizes) >= 1
+        if expected is None:
+            assert result.train_size == 7
+        else:
+            assert sizes == expected
 
     assert len(recorded) == 3
     for split in recorded:
@@ -1596,13 +1620,7 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
             assert state["sandboxes_deleted"] == 0
             if fail_mode["where"] == "compile":
                 raise RuntimeError("compile exploded")
-            compiled = student.deepcopy()
-            sig = compiled.generate_action.signature
-            assert sig is not None
-            compiled.generate_action.signature = sig.with_instructions(
-                f"{sig.instructions or ''}\nOptimized for Daytona."
-            )
-            return compiled
+            return _revised_candidate(student, "Optimized for Daytona.")
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
@@ -1635,39 +1653,21 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
     assert events[0]["loop"].is_closed() is True
     assert dspy.settings.interpreter_factory is None
 
-    # 2. Exception during Evaluate still deletes all ephemeral sandboxes and closes background loop
-    fail_mode["where"] = "evaluate"
-    with pytest.raises(RuntimeError, match="evaluate exploded"):
-        optimize.optimize_rlm(
-            settings,
-            database_url=_BRANCH_URL,
-            dataset=dataset,
-            output_path=tmp_path / "ephemeral_eval_fail.json",
-            holdout_repeats=1,
-        )
-    assert events[1]["client_entered"] is True
-    assert events[1]["client_exited"] is True
-    assert events[1]["sandboxes_created"] == 2
-    assert events[1]["sandboxes_deleted"] == 2
-    assert events[1]["loop"].is_closed() is True
-    assert dspy.settings.interpreter_factory is None
-
-    # 3. Exception during GEPA.compile still deletes all sandboxes and closes the loop
-    fail_mode["where"] = "compile"
-    with pytest.raises(RuntimeError, match="compile exploded"):
-        optimize.optimize_rlm(
-            settings,
-            database_url=_BRANCH_URL,
-            dataset=dataset,
-            output_path=tmp_path / "ephemeral_compile_fail.json",
-            holdout_repeats=1,
-        )
-    assert events[2]["client_entered"] is True
-    assert events[2]["client_exited"] is True
-    assert events[2]["sandboxes_created"] == 2
-    assert events[2]["sandboxes_deleted"] == 2
-    assert events[2]["loop"].is_closed() is True
-    assert dspy.settings.interpreter_factory is None
+    for index, stage in enumerate(("evaluate", "compile"), start=1):
+        fail_mode["where"] = stage
+        with pytest.raises(RuntimeError, match=f"{stage} exploded"):
+            optimize.optimize_rlm(
+                settings,
+                database_url=_BRANCH_URL,
+                dataset=dataset,
+                output_path=tmp_path / f"ephemeral_{stage}_fail.json",
+                holdout_repeats=1,
+            )
+        event = events[index]
+        assert event["client_entered"] and event["client_exited"]
+        assert event["sandboxes_created"] == event["sandboxes_deleted"] == 2
+        assert event["loop"].is_closed()
+        assert dspy.settings.interpreter_factory is None
 
     # 4. CLI default (--target rlm --program rlm) uses ephemeral Daytona pool
     fail_mode["where"] = None
@@ -1726,13 +1726,7 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
 
         def compile(self, student, *, trainset, valset):
             seen_factories.append(dspy.settings.interpreter_factory)
-            compiled = student.deepcopy()
-            sig = compiled.generate_action.signature
-            assert sig is not None
-            compiled.generate_action.signature = sig.with_instructions(
-                f"{sig.instructions or ''}\nLocal CLI variant."
-            )
-            return compiled
+            return _revised_candidate(student, "Local CLI variant.")
 
     def forbid_daytona(*_args, **_kwargs):
         raise AssertionError("--local-interpreter must skip Daytona client and sandbox creation")
@@ -1767,7 +1761,6 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
     assert "[rlm] train=6 val=2 holdout=2" in stdout
 
 
-@pytest.mark.asyncio
 async def test_load_rlm_examples_from_db_reads_completed_roots(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2951,6 +2944,17 @@ def test_offline_web_research_and_workspace_program_contextvar_isolation(
     assert exhausted["error_code"] == "allowance_exhausted"
     assert tel.web_exhausted is True
 
+    url = "https://docs.example.org/long"
+    telemetry = optimize._RolloutTelemetry()
+    replay = optimize._OfflineWebResearch(
+        {"limit": 1, "pages": {url: {"markdown": "Excerpt", "truncated": True}}}, telemetry
+    )
+    assert replay.web_open(url)["budget"]["requested"]
+    assert replay.web_open(url)["reused"]
+    assert replay.web_open(url)["error_code"] == "repeat_open_suppressed"
+    assert telemetry.web_calls == 1 and telemetry.repeated_web_opens == 0
+    assert not telemetry.web_exhausted
+
     # 2. load_rlm_dataset with fixtures.py, skill_names, and signature invariance
     (tmp_path / "fixtures.py").write_text(
         """
@@ -3055,9 +3059,24 @@ def get_case_fixtures(fixture_id: str):
         "rlm.extract",
     ]
 
-    sig_before = program.rlm.generate_action.signature
+    action = program.rlm.generate_action
+    action.signature = action.signature.append_instructions("Check row counts before submitting.")
+    sig_before = action.signature
+    observed_tools = []
 
     def fake_rlm_call(**kwargs):
+        current = optimize._ROLLOUT_STATE.get().rlm
+        exposed = current.tools
+        observed_tools.append(set(exposed))
+        assert current.generate_action is action
+        assert current.extract is program.rlm.extract
+        signature = current._action_signature_for_current_factory(
+            kwargs["interpreter_factory"], "Case runtime guidance"
+        )
+        assert "Check row counts before submitting." in signature.instructions
+        assert "Case runtime guidance" in signature.instructions
+        for name in program.rlm.tools:
+            assert signature.instructions.count(f"- `{name}(") == int(name in exposed)
         search_res = optimize._offline_web_search("fact")
         if "results" in search_res:
             open_res = optimize._offline_web_open(search_res["results"][0]["url"])
@@ -3065,8 +3084,9 @@ def get_case_fixtures(fixture_id: str):
             answer = "99"
         else:
             assert search_res["error_code"] == "tool_unavailable"
-            with pytest.raises(CodeExecutionError, match="disabled"):
-                optimize._offline_spawn_agent("disallowed child")
+            if not exposed:
+                with pytest.raises(CodeExecutionError, match="disabled"):
+                    optimize._offline_spawn_agent("disallowed child")
             answer = "1"
         return dspy.Prediction(
             answer=answer,
@@ -3094,6 +3114,10 @@ def get_case_fixtures(fixture_id: str):
     assert pred_web.telemetry.web_calls == 2
     assert pred_plain.answer == "1"
     assert pred_plain.telemetry.completion == "submit"
+    program(task="Spawn only", case_id=loaded[1].case_id, enable_spawn_agent=True)
+    program(**loaded[0].inputs(), case_id=loaded[0].case_id)
+    all_tools = {"web_search", "web_open", "spawn_agent"}
+    assert observed_tools == [all_tools, set(), {"spawn_agent"}, all_tools]
     # GEPA DspyAdapter signature.equals invariant must hold across heterogeneous examples.
     assert program.rlm.generate_action.signature.equals(sig_before)
 
@@ -3165,9 +3189,11 @@ def test_daytona_sandbox_pool_concurrency_staging_and_partial_startup_cleanup(
     created_ids.clear()
     deleted_ids.clear()
     fail_on_second["enabled"] = True
-    with pytest.raises(RuntimeError, match="sandbox 2 failed"):
-        with optimize._ephemeral_daytona_pool(settings, pool_size=2):
-            pass
+    with (
+        pytest.raises(RuntimeError, match="sandbox 2 failed"),
+        optimize._ephemeral_daytona_pool(settings, pool_size=2),
+    ):
+        pass
     assert created_ids == ["sb-pool-1"]
     assert deleted_ids == ["sb-pool-1"]
 
@@ -3195,23 +3221,8 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
             {"id": "tr1", "lineage": "l1", "split": "train", "task": "T1", "answer": "A1"},
             {"id": "tr2", "lineage": "l2", "split": "train", "task": "T2", "answer": "A2"},
             {"id": "va1", "lineage": "l3", "split": "val", "task": "V1", "answer": "VA1"},
-            {
-                "id": "ho-block",
-                "lineage": "l4",
-                "split": "holdout",
-                "task": "Blocking case",
-                "answer": "EXACT",
-                "blocking": True,
-                "verifier": {"type": "exact", "expected": "EXACT"},
-            },
-            {
-                "id": "ho-normal",
-                "lineage": "l5",
-                "split": "holdout",
-                "task": "Normal case",
-                "answer": "OK",
-                "verifier": {"type": "exact", "expected": "OK"},
-            },
+            _exact_holdout("ho-block", "l4", "Blocking case", "EXACT", blocking=True),
+            _exact_holdout("ho-normal", "l5", "Normal case", "OK"),
         ],
     )
 
@@ -3240,14 +3251,11 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
                 gepa_inits.append(kwargs)
 
             def compile(self, student, *, trainset, valset):
-                compiled = student.deepcopy()
-                if mutate:
-                    sig = compiled.generate_action.signature
-                    assert sig is not None
-                    compiled.generate_action.signature = sig.with_instructions(
-                        f"{sig.instructions or ''}\nMutated candidate."
-                    )
-                return compiled
+                return (
+                    _revised_candidate(student, "Mutated candidate.")
+                    if mutate
+                    else student.deepcopy()
+                )
 
         class FakeEvaluate:
             def __init__(self, **kwargs):
@@ -3452,23 +3460,8 @@ def test_optimize_rlm_holdout_repeats_preserve_per_repeat_outcomes(
         [
             {"id": "tr1", "lineage": "l1", "split": "train", "task": "Train 1", "answer": "A"},
             {"id": "va1", "lineage": "l2", "split": "val", "task": "Val 1", "answer": "B"},
-            {
-                "id": "ho-block",
-                "lineage": "l3",
-                "split": "holdout",
-                "task": "Blocking case",
-                "answer": "EXACT",
-                "blocking": True,
-                "verifier": {"type": "exact", "expected": "EXACT"},
-            },
-            {
-                "id": "ho-normal",
-                "lineage": "l4",
-                "split": "holdout",
-                "task": "Normal case",
-                "answer": "OK",
-                "verifier": {"type": "exact", "expected": "OK"},
-            },
+            _exact_holdout("ho-block", "l3", "Blocking case", "EXACT", blocking=True),
+            _exact_holdout("ho-normal", "l4", "Normal case", "OK"),
         ],
     )
 
@@ -3477,13 +3470,7 @@ def test_optimize_rlm_holdout_repeats_preserve_per_repeat_outcomes(
             pass
 
         def compile(self, student, *, trainset, valset):
-            compiled = student.deepcopy()
-            sig = compiled.generate_action.signature
-            assert sig is not None
-            compiled.generate_action.signature = sig.with_instructions(
-                f"{sig.instructions or ''}\nMutated candidate."
-            )
-            return compiled
+            return _revised_candidate(student, "Mutated candidate.")
 
     class FakeEvaluate:
         def __init__(self, **kwargs):
@@ -3646,7 +3633,7 @@ def test_optimize_cli_progress_and_report_files_and_sigterm(
 
 
 def test_endpoint_key_normalizes_default_port_and_trailing_dot(settings: Settings) -> None:
-    base_key = optimize._endpoint_key(optimize._normalize_database_url(settings.database_url))
+    base_key = opt_datasets.db_endpoint_key(opt_datasets.normalize_pg_url(settings.database_url))
     assert base_key == ("ep-prod-pooler.region.aws.neon.tech", 5432, "/fleet")
 
     # Explicit :5432, uppercase hostname, and trailing FQDN dot must all be rejected as primary DB.
@@ -3661,8 +3648,32 @@ def test_endpoint_key_normalizes_default_port_and_trailing_dot(settings: Setting
 
     # Distinct non-default port on the same host is a distinct endpoint.
     alt_port = "postgresql+psycopg://user:password@ep-prod-pooler.region.aws.neon.tech:5433/fleet"
-    assert optimize._endpoint_key(optimize._normalize_database_url(alt_port))[1] == 5433
+    assert opt_datasets.db_endpoint_key(opt_datasets.normalize_pg_url(alt_port))[1] == 5433
     assert optimize.guard_database_url(alt_port, settings).startswith("postgresql+psycopg://")
+
+
+def test_worker_inputs_preserve_cli_budget_and_reject_missing_candidate(
+    tmp_path: Path, capsys
+) -> None:
+    parse = optimize._parse_optimization_args
+    args = parse(["--target", "rlm", "--dataset", "cases.jsonl", "--seed", "100001"])
+    path = tmp_path / "job.json"
+    path.write_text(args.model_dump_json())
+    assert parse(["--job-file", str(path)]) == args
+    path.write_text(
+        json.dumps(
+            {
+                **args.model_dump(mode="json"),
+                "comparison_job_id": "00000000-0000-0000-0000-000000000001",
+            }
+        )
+    )
+    with pytest.raises(SystemExit):
+        parse(["--job-file", str(path)])
+    assert "verified candidate" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        parse(["--target", "skills", "--database-url", _BRANCH_URL])
+    assert _BRANCH_URL not in capsys.readouterr().err
 
 
 def test_cli_database_url_file_and_mutual_exclusion(
@@ -3679,9 +3690,13 @@ def test_cli_database_url_file_and_mutual_exclusion(
     db_file.write_text(_BRANCH_URL + "\n", encoding="utf-8")
     db_file.chmod(0o600)
 
-    seen_urls: list[str] = []
+    seen_urls: list[str | None] = []
 
-    def fake_optimize_memory(_settings, *, database_url: str, **_kwargs):
+    def fake_optimize_memory(_settings, *, database_url: str | None, **_kwargs):
+        if database_url is None:
+            assert _settings.database_url == _settings.database_direct_url
+            assert "disabled.invalid" in _settings.database_url
+            assert _settings.optimization_database_url is None
         seen_urls.append(database_url)
         return optimize.OptimizationResult(
             target="memory",
@@ -3735,10 +3750,21 @@ def test_cli_database_url_file_and_mutual_exclusion(
     assert "supersecretpw" not in progress_file.read_text(encoding="utf-8")
     assert "supersecretpw" not in capsys.readouterr().err
 
-    # Passing both or neither --database-url / --database-url-file raises argparse SystemExit(2).
-    with pytest.raises(SystemExit) as exc_neither:
-        optimize.main(["--target", "memory", "--dataset", str(dataset)], settings=settings)
-    assert exc_neither.value.code == 2
+    monkeypatch.setenv("FLEET_DATABASE_URL", "invalid")
+    monkeypatch.setenv("FLEET_DATABASE_DIRECT_URL", "invalid")
+    monkeypatch.chdir(tmp_path)
+    for key in (
+        "DAYTONA_API_KEY",
+        "LLM_MODEL",
+        "LLM_API_KEY",
+        "SUB_LLM_MODEL",
+        "OPTIMIZATION_DATABASE_URL",
+    ):
+        monkeypatch.setenv("FLEET_" + key, "invalid")
+    assert optimize.main(["--target", "memory", "--dataset", str(dataset)]) == 0
+    assert seen_urls[-1] is None
+    with pytest.raises(SystemExit):
+        optimize.main(["--target", "rlm"], settings=settings)
 
     with pytest.raises(SystemExit) as exc_both:
         optimize.main(
@@ -3764,7 +3790,7 @@ def test_host_credentials_redacted_by_both_optimizer_collectors(settings: Settin
     for collect in (optimize._collect_settings_secrets, opt_runner.collect_extra_secrets):
         values = collect(settings)
         payload = {"progress": ["service-sentinel"], "report": "encryption-sentinel admin-sentinel"}
-        assert "sentinel" not in json.dumps(opt_datasets.scrub_secrets(payload, values))
+        assert "sentinel" not in json.dumps(scrub_secrets(payload, values))
 
 
 @pytest.mark.parametrize(
@@ -3819,6 +3845,23 @@ def test_registry_and_optimizer_credentials_use_the_same_native_route(
             wire_model,
             wire_mode,
         )
+
+
+def test_worker_credentials_validate_aliases_without_exposing_secrets():
+    private = {"api_key": "private-key", "api_base": "https://private-url.test"}
+    spec = optimize.RoleModelConfig.model_validate(
+        {"model": " model ", "name": "provider", "api_mode": " CHAT ", **private}
+    )
+    assert (spec.model, spec.provider_name, spec.api_mode) == ("model", "provider", "chat")
+    assert spec.base_url == private["api_base"]
+    for timeout in (True, 0, "5", float("inf"), float("nan")):
+        with pytest.raises(ValidationError) as error:
+            optimize.RoleModelConfig.model_validate(
+                {"model": "model", "timeout": timeout, **private}
+            )
+        for secret in private.values():
+            assert secret not in repr(spec)
+            assert secret not in str(error.value)
 
 
 def test_credentials_file_per_role_lm15_and_no_secret_leaks(
@@ -3927,13 +3970,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
         def compile(self, student, *, trainset, valset):
             assert self.reflection_lm.model == "openai/gpt-4.1"
             assert self.reflection_lm.model_type == "responses"
-            compiled = student.deepcopy()
-            sig = compiled.generate_action.signature
-            assert sig is not None
-            compiled.generate_action.signature = sig.with_instructions(
-                f"{sig.instructions or ''}\nRefined with role creds."
-            )
-            return compiled
+            return _revised_candidate(student, "Refined with role creds.")
 
     scores = iter([50.0, 90.0])
     monkeypatch.setattr(optimize.agent, "_model", track_fallback)
@@ -4223,23 +4260,8 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
         [
             {"id": "tr1", "lineage": "l1", "split": "train", "task": "T1", "answer": "A1"},
             {"id": "va1", "lineage": "l2", "split": "val", "task": "V1", "answer": "VA1"},
-            {
-                "id": "ho-block",
-                "lineage": "l3",
-                "split": "holdout",
-                "task": "Blocking task",
-                "answer": "EXACT",
-                "blocking": True,
-                "verifier": {"type": "exact", "expected": "EXACT"},
-            },
-            {
-                "id": "ho-fix",
-                "lineage": "l4",
-                "split": "holdout",
-                "task": "Fixable task",
-                "answer": "FIXED",
-                "verifier": {"type": "exact", "expected": "FIXED"},
-            },
+            _exact_holdout("ho-block", "l3", "Blocking task", "EXACT", blocking=True),
+            _exact_holdout("ho-fix", "l4", "Fixable task", "FIXED"),
         ],
     )
 

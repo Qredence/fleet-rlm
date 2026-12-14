@@ -24,7 +24,7 @@ from daytona.v2.errors import (
 from daytona.v2.types import VolumeMount
 
 from fleet_rlm import interpreter
-from fleet_rlm.config import Settings
+from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.interpreter import (
     DATASET_VOLUME_MOUNT,
     DatasetVolumeError,
@@ -38,7 +38,6 @@ from fleet_rlm.interpreter import (
 from fleet_rlm.opt_datasets import (
     DatasetValidationError,
     same_db_endpoint,
-    scrub_secrets,
     validate_and_summarize_jsonl,
 )
 from fleet_rlm.storage import ObjectStorage, StorageError, StorageIntegrityError
@@ -63,7 +62,6 @@ def _make_settings(**overrides: Any) -> Settings:
     return Settings(**base)
 
 
-@pytest.mark.asyncio
 async def test_storage_put_object_aborts_failed_multipart_and_cleans_corrupt_object(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -171,7 +169,6 @@ class _FakeVolumeSandbox:
         del self.store[path]
 
 
-@pytest.mark.asyncio
 async def test_daytona_volume_rejects_reserved_search_name(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -190,7 +187,6 @@ async def test_daytona_volume_rejects_reserved_search_name(
     volumes.create.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
     await close_dataset_volume_helpers()
     settings = _make_settings()
@@ -275,7 +271,6 @@ async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
         await close_dataset_volume_helpers()
 
 
-@pytest.mark.asyncio
 async def test_daytona_bucket_fallbacks_atomic_and_readonly() -> None:
     await close_dataset_volume_helpers()
     settings = _make_settings(daytona_dataset_volume="bucket-fallback-vol")
@@ -324,7 +319,6 @@ async def test_daytona_bucket_fallbacks_atomic_and_readonly() -> None:
         await close_dataset_volume_helpers()
 
 
-@pytest.mark.asyncio
 async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -413,7 +407,6 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
     assert daytona.v2.delete.await_count == 3
 
 
-@pytest.mark.asyncio
 async def test_daytona_disk_fallback_on_forbidden() -> None:
     await close_dataset_volume_helpers()
     settings = _make_settings(daytona_dataset_volume="forbidden-bucket-vol")

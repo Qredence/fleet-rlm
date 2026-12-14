@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import re
 from pathlib import Path
 from random import Random
 
@@ -15,7 +16,7 @@ from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from fleet_rlm import optimize
 from fleet_rlm.config import Settings
 from fleet_rlm.eval_metrics import _telemetry_dict, label_count_evidence
-from fleet_rlm.rlm_incumbent import RlmIncumbent
+from fleet_rlm.opt_spec import RlmIncumbent
 
 ARTIFACT = "artifacts/labels.json"
 PHRASES = {
@@ -276,6 +277,9 @@ def fixtures(reviewed=False, *, extended=False):
     return examples, specs
 
 
+_RECHECK = re.compile(r"\b(?:re-?check|revisit|second pass)\b", re.IGNORECASE)
+
+
 def record_exposure(spans, records: dict[str, str]):
     """Count literal source text in distinct LM prompts, excluding generated answers."""
     if (
@@ -287,6 +291,7 @@ def record_exposure(spans, records: dict[str, str]):
     parents = {s.span_id: s.name for s in spans}
     seen = dict.fromkeys(records, 0)
     queries = dict.fromkeys(records, 0)
+    rechecks = set()
     for span in spans:
         if span.name != "LM.__call__":
             continue
@@ -300,12 +305,18 @@ def record_exposure(spans, records: dict[str, str]):
         else:
             texts = [prompt]
         for key, source in records.items():
-            if any(isinstance(text, str) and source in text for text in texts):
-                seen[key] += 1
-                if parents.get(span.parent_id) == "daytona.python.execute":
-                    queries[key] += 1
+            matching = [t for t in texts if isinstance(t, str) and source in t]
+            if not matching:
+                continue
+            seen[key] += 1
+            if parents.get(span.parent_id) == "daytona.python.execute":
+                if queries[key] and any(_RECHECK.search(t) for t in matching):
+                    rechecks.add(key)
+                queries[key] += 1
     return {
         "observed": sum(n > 0 for n in seen.values()),
+        "unseen_ids": [key for key, n in seen.items() if not n],
+        "explicit_recheck_ids": sorted(rechecks),
         "queried": sum(n > 0 for n in queries.values()),
         "repeated_queries": sum(max(0, n - 1) for n in queries.values()),
         "counts": queries,

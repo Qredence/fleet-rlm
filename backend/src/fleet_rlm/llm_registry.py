@@ -7,9 +7,10 @@ import base64
 import hashlib
 import ipaddress
 import json
+import os
 import secrets
 import socket
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
@@ -17,7 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 import dspy
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from pydantic import SecretStr
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from .config import Settings
 
@@ -35,6 +36,70 @@ type ProviderDialect = Literal[
     "typesafe",
 ]
 type ProviderApiMode = Literal["auto", "chat", "responses"]
+
+
+class RoleModelConfig(BaseModel):
+    """Host-only credentials shared by the worker and job supervisor."""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True, str_strip_whitespace=True)
+
+    model: str = Field(min_length=1)
+    dialect: str | None = None
+    api_mode: ProviderApiMode = "auto"
+    api_key: str | None = Field(default=None, repr=False)
+    base_url: str | None = Field(
+        default=None, repr=False, validation_alias=AliasChoices("base_url", "api_base")
+    )
+    provider_name: str | None = Field(
+        default=None, validation_alias=AliasChoices("provider_name", "name")
+    )
+    timeout: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+
+    @field_validator("dialect", "api_mode", mode="before")
+    @classmethod
+    def normalize_provider(cls, value, info):
+        if isinstance(value, str):
+            value = value.strip().lower()
+        if value is None or value == "":
+            return "auto" if info.field_name == "api_mode" else None
+        return value
+
+    @field_validator("api_key", "base_url", "provider_name")
+    @classmethod
+    def empty_as_none(cls, value):
+        return value or None
+
+
+def role_secrets(secrets: list[str], roles: Iterable[RoleModelConfig]) -> list[str]:
+    """Collect provider secrets for redaction in both supervisor and worker outputs."""
+    for spec in roles:
+        if spec.api_key:
+            secrets.append(spec.api_key)
+        if spec.base_url:
+            try:
+                parsed = urlsplit(spec.base_url)
+                if parsed.password or parsed.username:
+                    secrets.append(spec.base_url)
+                    if parsed.password:
+                        secrets.append(parsed.password)
+            except ValueError:
+                continue
+    for env_key in (
+        "TYPESAFE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+        "GROQ_API_KEY",
+        "DEEPSEEK_API_KEY",
+    ):
+        env_val = os.environ.get(env_key)
+        if env_val:
+            secrets.append(env_val)
+    return list(dict.fromkeys(s for s in secrets if len(s) >= 4))
+
 
 NATIVE_CLIENT_KEYS: frozenset[str] = frozenset({"api_key", "api_base", "timeout"})
 _DISALLOWED_LM_KWARGS: frozenset[str] = frozenset(
@@ -108,156 +173,75 @@ class ProviderProbeError(RuntimeError):
     """Raised when probing a provider /models endpoint fails."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProviderDialectSpec:
     dialect: ProviderDialect
     label: str
     default_base_url: str | None
-    default_api_mode: ProviderApiMode
-    auth_scheme: Literal["bearer", "x-api-key", "x-goog-api-key"]
-    requires_api_key: bool
-    requires_base_url: bool
-    models_path: str
-    dspy_prefix: str
-    dspy_separator: Literal["/", ":"]
+    default_api_mode: ProviderApiMode = "auto"
+    auth_scheme: Literal["bearer", "x-api-key", "x-goog-api-key"] = "bearer"
+    requires_api_key: bool = True
+    requires_base_url: bool = False
+    models_path: str = "/models"
+    dspy_separator: Literal["/", ":"] = "/"
     supports_api_mode: bool = False
+
+    @property
+    def dspy_prefix(self) -> str:
+        return "openai" if self.dialect == "openai_compatible" else self.dialect
 
 
 PROVIDER_DIALECTS: dict[ProviderDialect, ProviderDialectSpec] = {
-    "openai": ProviderDialectSpec(
-        dialect="openai",
-        label="OpenAI",
-        default_base_url="https://api.openai.com/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="openai",
-        dspy_separator="/",
-        supports_api_mode=True,
-    ),
-    "openai_compatible": ProviderDialectSpec(
-        dialect="openai_compatible",
-        label="OpenAI-Compatible Gateway",
-        default_base_url=None,
-        default_api_mode="chat",
-        auth_scheme="bearer",
-        requires_api_key=False,
-        requires_base_url=True,
-        models_path="/models",
-        dspy_prefix="openai",
-        dspy_separator="/",
-        supports_api_mode=True,
-    ),
-    "anthropic": ProviderDialectSpec(
-        dialect="anthropic",
-        label="Anthropic",
-        default_base_url="https://api.anthropic.com/v1",
-        default_api_mode="auto",
-        auth_scheme="x-api-key",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="anthropic",
-        dspy_separator="/",
-    ),
-    "gemini": ProviderDialectSpec(
-        dialect="gemini",
-        label="Google Gemini",
-        default_base_url="https://generativelanguage.googleapis.com/v1beta",
-        default_api_mode="auto",
-        auth_scheme="x-goog-api-key",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="gemini",
-        dspy_separator="/",
-    ),
-    "openrouter": ProviderDialectSpec(
-        dialect="openrouter",
-        label="OpenRouter",
-        default_base_url="https://openrouter.ai/api/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="openrouter",
-        dspy_separator="/",
-    ),
-    "xai": ProviderDialectSpec(
-        dialect="xai",
-        label="xAI",
-        default_base_url="https://api.x.ai/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="xai",
-        dspy_separator="/",
-    ),
-    "groq": ProviderDialectSpec(
-        dialect="groq",
-        label="Groq",
-        default_base_url="https://api.groq.com/openai/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="groq",
-        dspy_separator="/",
-    ),
-    "deepseek": ProviderDialectSpec(
-        dialect="deepseek",
-        label="DeepSeek",
-        default_base_url="https://api.deepseek.com",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="deepseek",
-        dspy_separator="/",
-    ),
-    "ollama": ProviderDialectSpec(
-        dialect="ollama",
-        label="Ollama",
-        default_base_url="http://localhost:11434/v1",
-        default_api_mode="chat",
-        auth_scheme="bearer",
-        requires_api_key=False,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="ollama",
-        dspy_separator="/",
-    ),
-    "vllm": ProviderDialectSpec(
-        dialect="vllm",
-        label="vLLM",
-        default_base_url="http://localhost:8000/v1",
-        default_api_mode="chat",
-        auth_scheme="bearer",
-        requires_api_key=False,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="vllm",
-        dspy_separator=":",
-    ),
-    "typesafe": ProviderDialectSpec(
-        dialect="typesafe",
-        label="TypeSafe (Jev)",
-        default_base_url="https://api.typesafe.ai",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/v1/models",
-        dspy_prefix="typesafe",
-        dspy_separator=":",
-    ),
+    spec.dialect: spec
+    for spec in (
+        ProviderDialectSpec(
+            "openai", "OpenAI", "https://api.openai.com/v1", supports_api_mode=True
+        ),
+        ProviderDialectSpec(
+            "openai_compatible",
+            "OpenAI-Compatible Gateway",
+            None,
+            default_api_mode="chat",
+            requires_api_key=False,
+            requires_base_url=True,
+            supports_api_mode=True,
+        ),
+        ProviderDialectSpec(
+            "anthropic", "Anthropic", "https://api.anthropic.com/v1", auth_scheme="x-api-key"
+        ),
+        ProviderDialectSpec(
+            "gemini",
+            "Google Gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            auth_scheme="x-goog-api-key",
+        ),
+        ProviderDialectSpec("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+        ProviderDialectSpec("xai", "xAI", "https://api.x.ai/v1"),
+        ProviderDialectSpec("groq", "Groq", "https://api.groq.com/openai/v1"),
+        ProviderDialectSpec("deepseek", "DeepSeek", "https://api.deepseek.com"),
+        ProviderDialectSpec(
+            "ollama",
+            "Ollama",
+            "http://localhost:11434/v1",
+            default_api_mode="chat",
+            requires_api_key=False,
+        ),
+        ProviderDialectSpec(
+            "vllm",
+            "vLLM",
+            "http://localhost:8000/v1",
+            default_api_mode="chat",
+            requires_api_key=False,
+            dspy_separator=":",
+        ),
+        ProviderDialectSpec(
+            "typesafe",
+            "TypeSafe (Jev)",
+            "https://api.typesafe.ai",
+            models_path="/v1/models",
+            dspy_separator=":",
+        ),
+    )
 }
 
 

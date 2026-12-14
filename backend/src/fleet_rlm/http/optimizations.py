@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
@@ -18,18 +18,17 @@ from sqlalchemy.exc import IntegrityError
 from .. import chatgpt_plan, llm_registry, opt_datasets, opt_runner
 from .. import db as store
 from ..config import Settings
-from ..interpreter import DatasetVolumeError
-from ..rlm_incumbent import IncumbentIdentity
+from ..opt_spec import IncumbentIdentity
 from ..storage import StorageError
 from .dependencies import (
     Runtime,
     RuntimeDep,
     _clean_display_name,
     _display_endpoint_url,
+    _safe_component,
     _skill_registry,
 )
-from .settings import _effective_settings, _merge_settings, _registered_model_reference
-from .workspace import _safe_component
+from .models import _effective_settings, _merge_settings, _registered_model_reference
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -164,31 +163,14 @@ class LMRoleSelection(BaseModel):
     model: str | None = None
 
 
-class OptimizationJobCreate(BaseModel):
+class OptimizationJobCreate(opt_runner.JobOptions):
     model_config = ConfigDict(extra="forbid")
 
     target: OptimizationTarget | Literal["skill_revision"]
     dataset_id: str | None = None
-    program_kind: Literal["rlm", "flex"] = "rlm"
-    rlm_experiment: Literal["qualify", "baseline", "search", "compare"] = "qualify"
-    gepa_component_selector: Literal["default", "action"] = "default"
-    comparison_job_id: UUID | None = None
     branch_mode: OptimizationBranchMode | None = None
     custom_database_url: SecretStr | None = Field(default=None, repr=False)
     allow_direct_opt_in: bool = False
-    train_ratio: float | None = Field(default=None, gt=0.0, lt=1.0)
-    val_ratio: float | None = Field(default=None, gt=0.0, lt=1.0)
-    seed: int = Field(default=0, ge=0, le=100_000)
-    auto: Literal["light", "medium", "heavy"] | None = None
-    max_metric_calls: int | None = Field(default=None, ge=1, le=2000)
-    holdout_repeats: int = Field(default=3, ge=1, le=20)
-    disable_cache: bool = True
-    local_interpreter: bool = False
-    num_threads: int | None = Field(default=None, ge=1, le=32)
-    limit: int = Field(default=200, ge=3, le=2000)
-    force: bool = False
-    reflection_lm: str | None = None
-    judge_lm: str | None = None
     root_lm: LMRoleSelection | None = None
     sub_lm: LMRoleSelection | None = None
     reflection_lm_config: LMRoleSelection | None = None
@@ -273,6 +255,17 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
     data = await opt_runner.load_overview_data(runtime.sessionmaker)
     effective = _merge_settings(runtime.settings, data.workspace_overrides)
 
+    def promotion_view(promo: store.OptimizationPromotion | None):
+        if promo is None:
+            return None
+        return _promotion_view(
+            promo,
+            job=data.jobs_by_id.get(promo.job_id),
+            provider_name=data.provider_names.get(promo.decision_provider_id)
+            if promo.decision_provider_id is not None
+            else None,
+        )
+
     targets: list[TargetStatusSummary] = []
     for target in opt_datasets.VALID_OPT_TARGETS:
         t_data = data.targets[target]
@@ -291,32 +284,8 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
                 target=target,
                 source=source,
                 env_path=env_path,
-                active_promotion=(
-                    _promotion_view(
-                        active_promo,
-                        job=data.jobs_by_id.get(active_promo.job_id),
-                        provider_name=(
-                            data.provider_names.get(active_promo.decision_provider_id)
-                            if active_promo.decision_provider_id is not None
-                            else None
-                        ),
-                    )
-                    if active_promo is not None
-                    else None
-                ),
-                previous_promotion=(
-                    _promotion_view(
-                        prev_promo,
-                        job=data.jobs_by_id.get(prev_promo.job_id),
-                        provider_name=(
-                            data.provider_names.get(prev_promo.decision_provider_id)
-                            if prev_promo.decision_provider_id is not None
-                            else None
-                        ),
-                    )
-                    if prev_promo is not None
-                    else None
-                ),
+                active_promotion=promotion_view(active_promo),
+                previous_promotion=promotion_view(prev_promo),
                 can_rollback_previous=prev_promo is not None,
                 can_rollback_env=active_promo is not None,
                 latest_scored_job=_job_summary(runtime, t_data.latest_scored_job)
@@ -347,9 +316,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
         llm_model=effective.llm_model,
         sub_llm_model=effective.sub_llm_model,
         neon_storage_enabled=runtime.storage is not None,
-        daytona_volume_enabled=opt_runner.daytona_volume_enabled(
-            runtime.settings, daytona=runtime.volume_daytona or runtime.daytona
-        ),
+        daytona_volume_enabled=False,
         daytona_dataset_volume=runtime.settings.daytona_dataset_volume,
         credentials_encryption_enabled=llm_registry.encryption_configured(runtime.settings),
         allow_private_llm_endpoints=runtime.settings.allow_private_llm_endpoints,
@@ -366,27 +333,21 @@ async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDa
 
     items: list[OptimizationDatasetSummary] = []
     for builtin_id, (target, filename) in opt_datasets.BUILTIN_DATASETS.items():
-        summary = await asyncio.to_thread(
-            opt_runner.summarize_builtin_dataset,
-            target,
-            builtin_id,
-            eval_dir / filename,
-            skill_names,
-        )
+        try:
+            summary = await asyncio.to_thread(
+                opt_runner.summarize_builtin_dataset,
+                target,
+                builtin_id,
+                eval_dir / filename,
+                skill_names,
+            )
+        except opt_datasets.DatasetValidationError as error:
+            _LOG.warning("Skipping unavailable dataset %s: %s", builtin_id, error)
+            continue
         if summary is not None:
             items.append(
                 OptimizationDatasetSummary(
-                    id=summary.id,
-                    name=summary.name,
-                    target=summary.target,
-                    source="builtin",
-                    storage_backend="builtin",
-                    storage_volume=None,
-                    row_count=summary.row_count,
-                    size_bytes=summary.size_bytes,
-                    sha256=summary.sha256,
-                    summary_json=summary.summary_json,
-                    created_at=None,
+                    **asdict(summary), source="builtin", storage_backend="builtin"
                 )
             )
 
@@ -430,16 +391,7 @@ async def preview_optimization_dataset(
         )
         assert cached is not None
         dataset_summary = OptimizationDatasetSummary(
-            id=cached.id,
-            name=cached.name,
-            target=cached.target,
-            source="builtin",
-            storage_backend="builtin",
-            storage_volume=None,
-            row_count=cached.row_count,
-            size_bytes=cached.size_bytes,
-            sha256=cached.sha256,
-            summary_json=cached.summary_json,
+            **asdict(cached), source="builtin", storage_backend="builtin"
         )
         if dataset_id == opt_datasets.CHALLENGE_DATASET_ID:
             rows = [row for row in rows if row.get("split") != "holdout"]
@@ -483,7 +435,7 @@ async def upload_optimization_dataset(
     runtime: RuntimeDep,
     target: Annotated[OptimizationTarget, Form()],
     name: Annotated[str | None, Form()] = None,
-    storage_backend: Annotated[store.OptimizationStorageBackend, Form()] = "neon",
+    storage_backend: Annotated[Literal["neon"], Form()] = "neon",
 ) -> OptimizationDatasetSummary:
     filename = file.filename or "dataset.jsonl"
     if not _safe_component(filename) or not filename.endswith(".jsonl"):
@@ -495,14 +447,6 @@ async def upload_optimization_dataset(
     )
     if "/" in resolved_name or "\\" in resolved_name:
         raise HTTPException(422, "Dataset name must not contain path separators")
-
-    if storage_backend == "daytona_volume" and not opt_runner.daytona_volume_enabled(
-        runtime.settings, daytona=runtime.volume_daytona or runtime.daytona
-    ):
-        raise HTTPException(
-            422,
-            "Daytona Volume storage requires a configured Daytona API key and dataset volume",
-        )
 
     raw_bytes = await file.read()
     if len(raw_bytes) > opt_datasets.MAX_DATASET_BYTES:
@@ -527,11 +471,8 @@ async def upload_optimization_dataset(
         raise HTTPException(409, f"A dataset named '{resolved_name}' already exists")
 
     dataset_id = uuid4()
-    object_key, storage_volume, digest, size_bytes = await opt_runner.store_dataset_bytes(
-        runtime,
-        dataset_id=dataset_id,
-        raw_bytes=raw_bytes,
-        storage_backend=storage_backend,
+    object_key, digest, size_bytes = await opt_runner.store_dataset_bytes(
+        runtime, dataset_id=dataset_id, raw_bytes=raw_bytes
     )
 
     try:
@@ -540,8 +481,6 @@ async def upload_optimization_dataset(
             dataset_id=dataset_id,
             name=resolved_name,
             target=target,
-            storage_backend=storage_backend,
-            storage_volume=storage_volume,
             object_key=object_key,
             sha256=digest,
             size_bytes=size_bytes,
@@ -550,13 +489,8 @@ async def upload_optimization_dataset(
         )
     except BaseException as error:
         try:
-            await opt_runner.delete_dataset_from_backend(
-                runtime,
-                storage_backend=storage_backend,
-                storage_volume=storage_volume,
-                object_key=object_key,
-            )
-        except (DatasetVolumeError, StorageError):
+            await runtime.storage.delete_object(object_key)
+        except StorageError:
             _LOG.exception("Could not clean up failed dataset upload %s", dataset_id)
         if isinstance(error, IntegrityError):
             raise HTTPException(409, f"A dataset named '{resolved_name}' already exists") from error
@@ -687,7 +621,6 @@ async def _resolve_role_credentials(
                 raise HTTPException(422, "Reasoning effort requires an OpenAI provider")
             resolved[role] = opt_runner.ResolvedRoleCredential(
                 reasoning_effort=selection.reasoning_effort,
-                role=role,
                 model=effective_model,
                 dialect=cast(llm_registry.ProviderDialect, provider.dialect),
                 api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
@@ -701,19 +634,17 @@ async def _resolve_role_credentials(
         elif cleaned_model is not None:
             if role == "decision_lm":
                 resolved[role] = opt_runner.ResolvedRoleCredential(
-                    role=role,
                     model=cleaned_model,
                 )
             else:
                 resolved[role] = opt_runner.ResolvedRoleCredential(
-                    role=role,
                     model=cleaned_model,
                     api_key=effective.llm_api_key.get_secret_value(),
                     base_url=effective.llm_base_url,
                 )
 
     if payload.target == "skill_revision":
-        resolved["sub_lm"] = replace(resolved["root_lm"], role="sub_lm")
+        resolved["sub_lm"] = resolved["root_lm"]
     return resolved, decision_provider_id
 
 
@@ -741,7 +672,9 @@ def _validate_rlm_experiment(payload: OptimizationJobCreate) -> None:
             or payload.dataset_id in (None, "db")
             or payload.branch_mode == "direct_readonly"
         ):
-            raise HTTPException(422, "RLM experiments require a dataset and an isolated branch")
+            raise HTTPException(
+                422, "RLM experiments require a file dataset without direct database access"
+            )
     if challenge and experiment == "qualify":
         raise HTTPException(422, "Fleet Challenge v1 is experimental only")
     if frozen and experiment == "qualify" and not payload.disable_cache:
@@ -803,23 +736,7 @@ async def create_optimization_job(
 
     spec = opt_runner.JobRunSpec(
         target=payload.target,
-        program_kind=payload.program_kind,
-        rlm_experiment=payload.rlm_experiment,
-        gepa_component_selector=payload.gepa_component_selector,
-        comparison_job_id=payload.comparison_job_id,
-        train_ratio=payload.train_ratio,
-        val_ratio=payload.val_ratio,
-        seed=payload.seed,
-        auto=payload.auto,
-        max_metric_calls=payload.max_metric_calls,
-        holdout_repeats=payload.holdout_repeats,
-        disable_cache=payload.disable_cache,
-        local_interpreter=payload.local_interpreter,
-        num_threads=payload.num_threads,
-        limit=payload.limit,
-        force=payload.force,
-        reflection_lm=payload.reflection_lm,
-        judge_lm=payload.judge_lm,
+        **payload.model_dump(include=set(opt_runner.JobOptions.model_fields)),
         role_credentials=role_credentials,
         decision_provider_id=decision_provider_id,
     )

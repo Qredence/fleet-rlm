@@ -41,7 +41,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import {
   errorMessage,
   type FleetApi,
-  type OptimizationCapabilities,
   type OptimizationDatasetPreview,
   type OptimizationDatasetSummary,
   type OptimizationStorageBackend,
@@ -80,7 +79,6 @@ function storageBadgeMeta(backend: OptimizationStorageBackend): {
 export function DatasetsSection({
   api,
   datasets,
-  capabilities = null,
   loading,
   onUploaded,
   onDeleted,
@@ -88,7 +86,6 @@ export function DatasetsSection({
 }: {
   api: FleetApi
   datasets: OptimizationDatasetSummary[] | null
-  capabilities?: OptimizationCapabilities | null
   loading: boolean
   onUploaded: (created: OptimizationDatasetSummary) => void
   onDeleted: (datasetId: string) => void
@@ -99,7 +96,6 @@ export function DatasetsSection({
   const previewControllerRef = useRef<AbortController | null>(null)
 
   const [uploadTarget, setUploadTarget] = useState<OptimizationTarget>('skills')
-  const [storageBackend, setStorageBackend] = useState<'neon' | 'daytona_volume'>('neon')
   const [datasetId, setDatasetId] = useState('')
   const [uploadName, setUploadName] = useState('')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
@@ -120,11 +116,6 @@ export function DatasetsSection({
     (dataset) => dataset.target === uploadTarget && !dataset.summary_json.deletion_pending,
   )
   const selectedDataset = targetDatasets.find((dataset) => dataset.id === datasetId)
-
-  const daytonaVolumeEnabled = capabilities?.daytona_volume_enabled === true
-  const daytonaVolumeName = capabilities?.daytona_dataset_volume || 'fleet-eval-datasets'
-  const effectiveStorageBackend: 'neon' | 'daytona_volume' =
-    storageBackend === 'daytona_volume' && !daytonaVolumeEnabled ? 'neon' : storageBackend
 
   useEffect(() => {
     return () => {
@@ -186,7 +177,6 @@ export function DatasetsSection({
     try {
       const body = new FormData()
       body.append('target', uploadTarget)
-      body.append('storage_backend', effectiveStorageBackend)
       if (uploadName.trim()) body.append('name', uploadName.trim())
       body.append('file', selectedFile)
       const created = await api.uploadOptimizationDataset(body)
@@ -286,43 +276,7 @@ export function DatasetsSection({
 
           {!selectedDataset && (
             <>
-              <Field>
-                <FieldLabel htmlFor={`${formId}-storage`}>Storage backend</FieldLabel>
-                <Select
-                  value={effectiveStorageBackend}
-                  onValueChange={(value) =>
-                    setStorageBackend((value === 'daytona_volume' ? 'daytona_volume' : 'neon'))
-                  }
-                >
-                  <SelectTrigger
-                    id={`${formId}-storage`}
-                    aria-label="Dataset storage backend"
-                    placeholder="Choose storage backend"
-                  />
-                  <SelectContent>
-                    <SelectItem index={0} value="neon">
-                      Neon backend (Object Storage + Postgres)
-                    </SelectItem>
-                    <SelectItem
-                      index={1}
-                      value="daytona_volume"
-                      disabled={!daytonaVolumeEnabled}
-                    >
-                      {daytonaVolumeEnabled
-                        ? `Daytona Volume (${daytonaVolumeName})`
-                        : `Daytona Volume (unavailable — configure Daytona)`}
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-                <FieldDescription>
-                  {effectiveStorageBackend === 'daytona_volume'
-                    ? `Stores JSONL on managed Daytona Volume "${daytonaVolumeName}" with host SHA-256 caching.`
-                    : daytonaVolumeEnabled
-                      ? 'Neon Object Storage keeps datasets alongside artifacts. Switch to Daytona Volume to keep datasets on Daytona storage.'
-                      : 'Stored in Neon Object Storage + Postgres. Configure DAYTONA_API_KEY on the backend to enable Daytona Volume storage.'}
-                </FieldDescription>
-              </Field>
-
+              <FieldDescription>New datasets are stored in Neon Object Storage.</FieldDescription>
               <Field>
                 <FieldLabel htmlFor={`${formId}-name`}>Display name (optional)</FieldLabel>
                 <Input

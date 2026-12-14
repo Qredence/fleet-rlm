@@ -26,7 +26,7 @@ _MAX_REPEATED_OPEN_PENALTY = 0.10
 _ACTION_BUDGET_PENALTY = 0.05
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RlmCaseOutcome:
     score: float
     correctness: float
@@ -418,7 +418,7 @@ def _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths):
 
 def _check_artifact_media(norm_path, payload, check_spec) -> list[str]:
     artifact_failures: list[str] = []
-    if "svg_labels" in check_spec and check_spec["svg_labels"]:
+    if check_spec.get("svg_labels"):
         ok, msg = _verify_svg_labels(payload, list(check_spec["svg_labels"]))
         if not ok:
             artifact_failures.append(f"{norm_path}: {msg}")
@@ -455,12 +455,12 @@ def _check_artifact_json(norm_path, payload, check_spec) -> list[str]:
 
 def _check_artifact_document(norm_path, payload, check_spec) -> list[str]:
     artifact_failures: list[str] = []
-    if "text_contains" in check_spec and check_spec["text_contains"]:
+    if check_spec.get("text_contains"):
         decoded = payload.decode("utf-8", errors="replace")
         for needle in check_spec["text_contains"]:
             if str(needle) not in decoded:
                 artifact_failures.append(f"{norm_path}: missing text {needle!r}")
-    if "text_excludes" in check_spec and check_spec["text_excludes"]:
+    if check_spec.get("text_excludes"):
         decoded = payload.decode("utf-8", errors="replace")
         for needle in check_spec["text_excludes"]:
             if str(needle) in decoded:
@@ -710,14 +710,16 @@ def label_count_evidence(
         result[count_key] if isinstance(result, dict) and set(result) == {count_key} else None
     )
     schema = type(submitted) is int
-    valid = isinstance(labels, dict)
+    valid = isinstance(labels, dict) and all(
+        isinstance(v, str) and v.strip() for v in labels.values()
+    )
     missing = extra = wrong = counted = accuracy = None
     if isinstance(labels, dict):
         missing = len(expected.keys() - labels.keys())
         extra = len(labels.keys() - expected.keys())
         wrong = sum(labels[k] != expected[k] for k in expected.keys() & labels.keys())
         accuracy = (len(expected) - missing - wrong) / len(expected)
-        if missing == extra == 0:
+        if valid and missing == extra == 0:
             counted = sum(v == label for v in labels.values())
     coverage = counted is not None
     matches = submitted == counted if coverage and schema else None
@@ -743,6 +745,7 @@ def _evaluate_rlm_case(
     pred: Any,
     *,
     judge_lm: dspy.BaseLM | None = None,
+    graded: bool = False,
 ) -> RlmCaseOutcome:
     verifier = getattr(gold, "verifier", None)
     blocking = bool(getattr(gold, "blocking", False))
@@ -759,7 +762,11 @@ def _evaluate_rlm_case(
         )
         telemetry["classification"] = evidence
         passed = evidence["passed"]
-        correctness = float(passed)
+        correctness = (
+            evidence["row_accuracy"]
+            if graded and evidence["count_matches_artifact"]
+            else float(passed)
+        )
         correctness_feedback = f"Label reconciliation: {json.dumps(evidence)}"
     else:
         correctness, passed, correctness_feedback = _evaluate_verifier(
@@ -840,16 +847,17 @@ def rlm_metric(
     judge_lm: dspy.BaseLM | None = None,
     diagnostics: bool = True,
     objectives: bool = False,
+    graded: bool = False,
 ) -> ScoreWithFeedback:
     """Verifier-first hybrid GEPA metric combining correctness with execution discipline."""
     cached = getattr(pred, "_fleet_rlm_outcome", None)
-    if cached is not None and cached[0] is gold and cached[1] is judge_lm:
+    if cached is not None and cached[0] is gold and cached[1] is judge_lm and cached[3] == graded:
         outcome = cached[2]
     else:
-        outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm)
+        outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm, graded=graded)
         if isinstance(pred, dspy.Prediction):
             # Native GEPA reuses this prediction when requesting component feedback.
-            pred._fleet_rlm_outcome = (gold, judge_lm, outcome)
+            pred._fleet_rlm_outcome = (gold, judge_lm, outcome, graded)
     feedback = (
         _predictor_feedback(pred_name, pred_trace, outcome) if diagnostics else outcome.feedback
     )

@@ -56,13 +56,13 @@ uv run --project backend --env-file "$FLEET_STAGING_ENV" python \
   --url "$FLEET_STAGING_URL" --repeats 5 --output-dir "$FLEET_EVIDENCE_DIR"
 ```
 
-The runner writes the submitted answers, SSE events, trace IDs, cleanup status, and verdict for each repetition.
+The runner records a cold turn, a warm turn on the same VM and a turn after replacement. It checks the input and chart bytes, stores SSE frames and trace IDs, and records the cleanup result. `request_to_headers_seconds` includes admission and HTTP overhead. `stream_seconds` measures delivery from headers to end of stream, including model and tool work. `seconds` also includes the history read. Use the span timestamps to separate execution stages.
 
 ## Release gates
 
-The [December staging measurements](evaluation-baseline.md#runtime-and-transfer-audit-2026-12-12)
-cover the SDK and serving components. Keep the release pending until the HTTP,
-browser, multi-worker and cleanup gates below pass on a matched deployment.
+The [local two-worker comparison](evaluation-baseline.md#runtime-and-storage)
+covered the SDK and serving components. Keep the release pending until the HTTP,
+browser, multi-worker and cleanup gates below pass on a matched hosted deployment.
 Check the [publication defaults](runbooks/operating-fleet-rlm.md#limit-artifact-publication)
 on every worker. Include a warm turn that rejects 33 new outputs, then reload
 and download the previous committed file by digest. Verify no partial batch

@@ -1,6 +1,10 @@
 """Environment configuration for the Fleet backend."""
 
+import re
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, unquote_plus, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -157,3 +161,99 @@ class Settings(BaseSettings):
         if not cleaned:
             raise ValueError("daytona_dataset_volume must not be empty")
         return cleaned
+
+
+_SECRET_SCAN_RE = re.compile(
+    r"(?:"
+    r"sk-[A-Za-z0-9_-]{16,}"
+    r"|dtn_[A-Za-z0-9_-]{12,}"
+    r"|tvly-[A-Za-z0-9_-]{12,}"
+    r"|napi_[A-Za-z0-9_-]{12,}"
+    r"|xai-[A-Za-z0-9_-]{12,}"
+    r"|gsk_[A-Za-z0-9_-]{16,}"
+    r"|AIza[0-9A-Za-z_-]{20,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
+    r"|postgres(?:ql)?(?:\+psycopg)?://[^\s\"'<>]+"
+    r"|https?://[^/\s\"'@:]+:[^/\s\"'@]+@[^\s\"'<>]+"
+    r"|Bearer\s+[A-Za-z0-9._~+/-]{16,}=*"
+    r"|[?&](?:api_?key|access_?token|auth_?token|token|secret|password|key)=[^\s&\"'#<>]+"
+    r")",
+    re.IGNORECASE,
+)
+# Logs also contain CLI-style assignments that are valid text inside a dataset.
+_LOG_SECRET_RE = re.compile(
+    _SECRET_SCAN_RE.pattern + r"|gsk_[A-Za-z0-9_-]{12,}"
+    r"|(?:api[_-]?key|token|secret|password)=[^\s&\"']{6,}",
+    re.IGNORECASE,
+)
+
+
+def contains_secret(text: str) -> bool:
+    """Return True if *text* matches any raw credential or secret pattern."""
+    return bool(_SECRET_SCAN_RE.search(text))
+
+
+def database_url_secrets(settings: Settings, *urls: str | None) -> list[str]:
+    """Collect PostgreSQL DSNs and password values for exact-match redaction."""
+    secrets = []
+    optimization_url = settings.optimization_database_url
+    for url in (
+        settings.database_url,
+        settings.database_direct_url,
+        optimization_url.get_secret_value() if optimization_url is not None else None,
+        *urls,
+    ):
+        if not url:
+            continue
+        secrets.append(url)
+        try:
+            parts = urlsplit(url)
+            if password := parts.password:
+                secrets.extend((password, unquote(password)))
+            for pair in parts.query.split("&"):
+                key, _, value = pair.partition("=")
+                if value and unquote_plus(key) == "password":
+                    secrets.extend((value, unquote_plus(value)))
+        except ValueError:
+            continue
+    return secrets
+
+
+def optimizer_settings_secrets(settings: Settings, *urls: str | None) -> list[str]:
+    """Collect typed host credentials and database URL fragments for optimizer sinks."""
+    values = database_url_secrets(settings, *urls)
+    values.extend(value.get_secret_value() for _, value in settings if isinstance(value, SecretStr))
+    return values
+
+
+def scrub_secrets[T](value: T, extra_secrets: Sequence[str] = ()) -> T:
+    """Recursively redact secrets in strings, dicts, lists, and tuples."""
+    ordered_extras = sorted({s for s in extra_secrets if s}, key=len, reverse=True)
+    return _scrub_recursive(value, ordered_extras)
+
+
+def _scrub_string(text: str, ordered_extras: Sequence[str]) -> str:
+    cleaned = _LOG_SECRET_RE.sub("[REDACTED]", text)
+    for secret in ordered_extras:
+        cleaned = cleaned.replace(secret, "[REDACTED]")
+    return cleaned
+
+
+def _scrub_recursive(value: Any, ordered_extras: Sequence[str]) -> Any:
+    if isinstance(value, str):
+        return _scrub_string(value, ordered_extras)
+    if isinstance(value, dict):
+        return {
+            (_scrub_string(k, ordered_extras) if isinstance(k, str) else k): _scrub_recursive(
+                v, ordered_extras
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_scrub_recursive(item, ordered_extras) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub_recursive(item, ordered_extras) for item in value)
+    return value
