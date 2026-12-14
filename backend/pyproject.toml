@@ -82,6 +82,10 @@ extend-select = [
 # Package initializers only re-export the public API of their submodules.
 "src/fleet_rlm/*/__init__.py" = ["F401"]
 
+[tool.ruff.lint.flake8-bugbear]
+# Frozen dataclass used as a default argument after the RLM search split.
+extend-immutable-calls = ["fleet_rlm.optimize.rlm_cases.RlmExperiment"]
+
 [tool.ruff.lint.isort]
 known-third-party = ["alembic"]
 
