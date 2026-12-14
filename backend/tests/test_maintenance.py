@@ -208,3 +208,17 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, monkeypatch):
             await connection.execute(
                 delete(store.Session).where(store.Session.id.in_([*marked, neighbor.id]))
             )
+
+
+def test_the_old_module_entry_point_fails_and_names_the_new_commands() -> None:
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "fleet_rlm.maintenance", "resume-session-deletes"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "fleet-rlm resume-session-deletes" in result.stderr

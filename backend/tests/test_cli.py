@@ -200,18 +200,24 @@ def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
     assert not list((root / "backend/skills").glob(".*"))
 
 
-def test_sandbox_reuses_a_ready_image_and_records_it(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("status", "built"),
+    [("ready", False), ("failed", True), ("error", True)],
+)
+def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, status: str, built: bool
 ) -> None:
     calls: list[str] = []
 
     class Images:
         async def get(self, name: str, **kwargs: object) -> SimpleNamespace:
             calls.append(f"get {name}")
-            return SimpleNamespace(id="img_1", status="ready", error=None)
+            first = len(calls) == 1
+            return SimpleNamespace(id="img_1", status=status if first else "ready", error=None)
 
-        async def build_from_context(self, *args: object, **kwargs: object) -> None:
-            raise AssertionError("A ready image must be reused")
+        async def build_from_context(self, *args: object, **kwargs: object) -> SimpleNamespace:
+            calls.append(f"build {kwargs['name']}")
+            return SimpleNamespace(id="img_1")
 
     @asynccontextmanager
     async def client(settings: Settings):
@@ -239,6 +245,7 @@ def test_sandbox_reuses_a_ready_image_and_records_it(
     assert result.exit_code == 0, result.output
     assert calls == [
         "get fleet-rlm-0.16.0",
+        *(["build fleet-rlm-0.16.0"] if built else []),
         "get img_1",
         "volume with fleet-rlm-0.16.0",
         "python -c import dspy",

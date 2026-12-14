@@ -128,7 +128,7 @@ async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None
             image = await images.get(name)
         except NotFoundError:
             image = None
-        if image is None or image.status == "failed":
+        if image is None or image.status in {"failed", "error"}:
             log(f"Building image {name}. This takes several minutes the first time…")
             with tempfile.TemporaryDirectory() as tmp:
                 image = await images.build_from_context(
