@@ -91,20 +91,9 @@ def optimizer_secrets[K: str](
     return list(dict.fromkeys(s for s in secrets if len(s) >= 4))
 
 
-NATIVE_CLIENT_KEYS: frozenset[str] = frozenset({"api_key", "api_base", "timeout"})
-_DISALLOWED_LM_KWARGS: frozenset[str] = frozenset(
-    {
-        "base_url",
-        "headers",
-        "extra_headers",
-        "api_version",
-        "azure_ad_token_provider",
-        "organization",
-        "project",
-        "extra_query",
-        "custom_llm_provider",
-    }
-)
+# Registered providers without a stored key send this placeholder so DSPy never falls
+# back to a host provider environment key.
+KEYLESS_API_KEY = "fleet-keyless"
 _MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024
 _ANTHROPIC_VERSION = "2023-06-01"
 _METADATA_HOSTNAMES: frozenset[str] = frozenset(
@@ -173,7 +162,6 @@ class ProviderDialectSpec:
     requires_api_key: bool = True
     requires_base_url: bool = False
     models_path: str = "/models"
-    dspy_separator: Literal["/", ":"] = "/"
     supports_api_mode: bool = False
 
     @property
@@ -222,14 +210,12 @@ PROVIDER_DIALECTS: dict[ProviderDialect, ProviderDialectSpec] = {
             "http://localhost:8000/v1",
             default_api_mode="chat",
             requires_api_key=False,
-            dspy_separator=":",
         ),
         ProviderDialectSpec(
             "typesafe",
             "TypeSafe (Jev)",
             "https://api.typesafe.ai",
             models_path="/v1/models",
-            dspy_separator=":",
         ),
     )
 }
@@ -652,7 +638,6 @@ async def fetch_provider_models(
 
 _OPENAI_COMPAT_DIALECTS = frozenset({"openai_compatible", "openai-compatible", "openai-chat"})
 _OPENAI_MODEL_PREFIXES = ("openai-chat:", "openai-chat/", "openai:", "openai/")
-PROVIDER_API_MODES = frozenset({"auto", "chat", "responses"})
 
 
 def _model_id_without_prefix(model: str, prefixes: Sequence[str]) -> str:
@@ -683,8 +668,6 @@ def _format_model_and_type(
     cleaned = model.strip()
     if not cleaned:
         raise ValueError("model must be a non-empty string")
-    if api_mode not in PROVIDER_API_MODES:
-        raise ValueError(f"Unsupported api_mode: {api_mode!r}")
 
     normalized = (dialect or "").strip().lower()
     if not normalized:
@@ -710,7 +693,9 @@ def _format_model_and_type(
     if normalized == "gemini":
         bare = _model_id_without_prefix(bare, ("models/",))
     mode = "auto" if api_mode == "responses" and not spec.supports_api_mode else api_mode
-    return f"{prefix}{spec.dspy_separator}{bare}", mode
+    # lm15 resolves `provider:model` for every built-in provider; vLLM, SGLang and
+    # TypeSafe do not resolve the slash form natively.
+    return f"{prefix}:{bare}", mode
 
 
 def build_dspy_lm(
@@ -721,16 +706,13 @@ def build_dspy_lm(
     base_url: str | None = None,
     **kwargs: Any,
 ) -> dspy.LM:
-    """Construct a DSPy 3.5 native lm15 LM respecting prefix separators and NATIVE_CLIENT_KEYS."""
-    full_model, resolved_model_type = _format_model_and_type(dialect, api_mode, model)
+    """Construct a native lm15 `dspy.LM` from a Fleet provider record or role credential.
 
-    lm_kwargs: dict[str, Any] = {}
-    for key, value in kwargs.items():
-        if key in _DISALLOWED_LM_KWARGS:
-            continue
-        if value is None and key in NATIVE_CLIENT_KEYS:
-            continue
-        lm_kwargs[key] = value
+    Fleet only normalizes stored model ids into DSPy's `provider:model` route; a missing
+    key is left to DSPy's provider credential chain, so registry callers pass a key.
+    """
+    full_model, resolved_model_type = _format_model_and_type(dialect, api_mode, model)
+    lm_kwargs = {key: value for key, value in kwargs.items() if value is not None}
 
     resolved_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
     if resolved_key is not None:
@@ -820,9 +802,11 @@ def resolve_decision_lm(
 
 
 def settings_lm(settings: Settings, name: str) -> dspy.LM:
-    return build_dspy_lm(
-        None, "auto", name, settings.llm_api_key.get_secret_value(), settings.llm_base_url
-    )
+    # An explicit empty key prevents DSPy from falling back to provider environment keys.
+    api_key = settings.llm_api_key.get_secret_value()
+    if settings.llm_base_url:
+        return dspy.LM(name, api_key=api_key, api_base=settings.llm_base_url)
+    return dspy.LM(name, api_key=api_key)
 
 
 def role_lm(spec: RoleModelConfig) -> dspy.LM:

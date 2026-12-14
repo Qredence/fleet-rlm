@@ -126,11 +126,10 @@ async def _registered_chat_model(
             base,
             allow_private=effective.allow_private_llm_endpoints,
         )
-    # Explicit keyless credentials prevent SDK fallback to a host environment key.
     key = (
         llm_registry.decrypt_secret(provider.api_key_ciphertext, effective)
         if provider.api_key_ciphertext
-        else "fleet-keyless"
+        else llm_registry.KEYLESS_API_KEY
     )
     lm = llm_registry.build_dspy_lm(
         cast(llm_registry.ProviderDialect, provider.dialect),

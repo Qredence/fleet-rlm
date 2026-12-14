@@ -570,9 +570,11 @@ async def _resolve_promotion_decision_lm(
     if promo.decision_provider_id is not None:
         provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
         if provider is not None:
-            api_key: str | None = None
-            if provider.api_key_ciphertext:
-                api_key = llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+            api_key = (
+                llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+                if provider.api_key_ciphertext
+                else llm_registry.KEYLESS_API_KEY
+            )
             model_id = (
                 (promo.resolved_decision_model or "").strip()
                 or (provider.default_model or "").strip()
