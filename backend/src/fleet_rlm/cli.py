@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from dotenv import load_dotenv
 from pydantic import ValidationError
 from rich_toolkit import RichToolkit
 
@@ -206,6 +207,16 @@ def _release(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split("."))
 
 
+def update_command(uv: str) -> list[str]:
+    """Upgrade through `uv tool` when this is a uv tool install, so its receipt stays current."""
+    tools = subprocess.run(
+        [uv, "tool", "dir"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if tools and Path(sys.prefix).resolve().is_relative_to(Path(tools).resolve()):
+        return [uv, "tool", "upgrade", "fleet-rlm"]
+    return [uv, "pip", "install", "--python", sys.executable, "-U", "fleet-rlm"]
+
+
 def offer_update(tk: RichToolkit) -> bool:
     """Ask to install a newer PyPI release. True means the caller should exit and rerun."""
     if os.environ.get("FLEET_NO_UPDATE_CHECK") or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -219,17 +230,22 @@ def offer_update(tk: RichToolkit) -> bool:
         newer = _release(latest) > _release(current)
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return False  # Offline, prerelease, or an unexpected answer never blocks startup.
-    if not newer or not tk.confirm(
+    if not newer:
+        return False
+    uv = shutil.which("uv")
+    if uv is None:
+        tk.print(
+            f"fleet-rlm [bold]{latest}[/] is available (installed {current}). "
+            "Install uv to update it.",
+            tag="update",
+        )
+        return False
+    if not tk.confirm(
         f"fleet-rlm [bold]{latest}[/] is available (installed {current}). Update now?",
         tag="update",
     ):
         return False
-    uv = shutil.which("uv")
-    command = (
-        [uv, "pip", "install", "--python", sys.executable, "-U", "fleet-rlm"]
-        if uv
-        else [sys.executable, "-m", "pip", "install", "-U", "fleet-rlm"]
-    )
+    command = update_command(uv)
     with tk.progress(f"Installing fleet-rlm {latest}…", tag="update") as progress:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0:
@@ -243,6 +259,9 @@ def offer_update(tk: RichToolkit) -> bool:
 def _serve(tk: RichToolkit, host: str, port: int, reload: bool) -> None:
     if offer_update(tk):
         return
+    # Settings reads only FLEET_ fields from ./.env; provider keys such as TYPESAFE_API_KEY
+    # are read from the process environment. Variables already set take precedence.
+    load_dotenv(ENV_FILE, override=False)
     configured, expected = _settings(tk).daytona_image, image_name()
     tk.print_title(f"Fleet RLM API · v{_version()}", tag="fleet-rlm")
     tk.print(f"Serving at [link=http://{host}:{port}]http://{host}:{port}[/]")

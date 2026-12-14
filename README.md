@@ -27,7 +27,7 @@ Fleet uses DSPy’s `dspy.RLM` for execution. Postgres stores sessions and memor
 
 The backend checks the database revision on startup. If the database is behind the installed Fleet-RLM version, run the migration command from step 2 with the same database configuration used by the backend, then restart it. If the database is newer than the installed version, deploy a Fleet-RLM version that supports the database revision.
 
-To run only the API from PyPI with `pip install fleet-rlm`, follow [Run the API from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-the-api-from-pypi).
+To run only the API from PyPI with `uv tool install fleet-rlm`, follow [Run the API from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-the-api-from-pypi).
 
 If you’re upgrading from Fleet 0.14.0, follow the [workspace backup instructions](./CHANGELOG.md#upgrade-from-0140) before applying migrations.
 

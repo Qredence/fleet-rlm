@@ -1,6 +1,7 @@
 """The fleet-rlm command without network, database, or Daytona access."""
 
 import os
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,12 +16,16 @@ from fleet_rlm.config import Settings
 
 
 @pytest.fixture
-def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
     for key in list(os.environ):
         if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_")):
             monkeypatch.delenv(key)
-    return tmp_path
+    # `serve` loads ./.env into os.environ, which monkeypatch does not track.
+    saved = dict(os.environ)
+    yield tmp_path
+    os.environ.clear()
+    os.environ.update(saved)
 
 
 runner = CliRunner()
@@ -69,12 +74,90 @@ def test_declined_update_installs_nothing(monkeypatch: pytest.MonkeyPatch) -> No
         200, json={"info": {"version": "0.17.0"}}, request=httpx.Request("GET", cli.PYPI_URL)
     )
     monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/uv")
     monkeypatch.setattr(cli.subprocess, "run", _unexpected)
     asked: list[str] = []
     tk = SimpleNamespace(confirm=lambda text, **kwargs: asked.append(text) or False)
 
     assert cli.offer_update(tk) is False  # type: ignore[arg-type]
     assert asked == ["fleet-rlm [bold]0.17.0[/] is available (installed 0.16.0). Update now?"]
+
+
+def _newer_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
+    response = httpx.Response(
+        200, json={"info": {"version": "0.17.0"}}, request=httpx.Request("GET", cli.PYPI_URL)
+    )
+    monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
+
+
+def test_update_without_uv_only_points_to_uv(monkeypatch: pytest.MonkeyPatch) -> None:
+    _newer_release(monkeypatch)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    monkeypatch.setattr(cli.subprocess, "run", _unexpected)
+    printed: list[str] = []
+    tk = SimpleNamespace(confirm=_unexpected, print=lambda text, **kwargs: printed.append(text))
+
+    assert cli.offer_update(tk) is False  # type: ignore[arg-type]
+    assert "Install uv" in printed[0]
+
+
+@pytest.mark.parametrize(
+    ("tool_dir", "expected"),
+    [
+        ("{prefix_parent}", ["/bin/uv", "tool", "upgrade", "fleet-rlm"]),
+        ("/elsewhere", ["/bin/uv", "pip", "install", "--python", "{python}", "-U", "fleet-rlm"]),
+        ("", ["/bin/uv", "pip", "install", "--python", "{python}", "-U", "fleet-rlm"]),
+    ],
+)
+def test_update_command_upgrades_uv_tool_installs_through_uv_tool(
+    monkeypatch: pytest.MonkeyPatch, tool_dir: str, expected: list[str]
+) -> None:
+    tool_dir = tool_dir.format(prefix_parent=Path(cli.sys.prefix).resolve().parent)
+    monkeypatch.setattr(
+        cli.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=tool_dir + "\n")
+    )
+    assert cli.update_command("/bin/uv") == [
+        part.format(python=cli.sys.executable) for part in expected
+    ]
+
+
+def test_accepted_update_runs_uv_and_asks_for_a_rerun(monkeypatch: pytest.MonkeyPatch) -> None:
+    _newer_release(monkeypatch)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/uv")
+    monkeypatch.setattr(cli, "update_command", lambda uv: [uv, "tool", "upgrade", "fleet-rlm"])
+    ran: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        ran.append(command)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    tk = onboarding.toolkit()
+    monkeypatch.setattr(tk, "confirm", lambda *args, **kwargs: True)
+
+    assert cli.offer_update(tk) is True
+    assert ran == [["/bin/uv", "tool", "upgrade", "fleet-rlm"]]
+
+
+def test_serve_exports_provider_keys_from_the_env_file(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.setenv("TAVILY_API_KEY", "from-shell")
+    _configure(TYPESAFE_API_KEY="from-env-file", TAVILY_API_KEY="from-env-file")
+    monkeypatch.setattr(cli, "offer_update", lambda tk: False)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
+
+    result = runner.invoke(cli.app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    assert os.environ["TYPESAFE_API_KEY"] == "from-env-file"
+    assert os.environ["TAVILY_API_KEY"] == "from-shell"
 
 
 def test_serve_starts_uvicorn_when_no_update_is_taken(
