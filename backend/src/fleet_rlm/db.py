@@ -701,13 +701,14 @@ async def finish_run(
                 )
                 .values(status=status, finished_at=func.now())
             )
-            for child_id, parts in (child_snapshots or {}).items():
-                await connection.execute(
-                    running_children.where(Run.id == child_id).values(
-                        ui_parts=transcript_value(parts)
-                    )
+            if child_snapshots:
+                snapshots = {
+                    child_id: literal(transcript_value(parts), type_=JSONB)
+                    for child_id, parts in child_snapshots.items()
+                }
+                running_children = running_children.values(
+                    ui_parts=case(snapshots, value=Run.id, else_=Run.ui_parts)
                 )
-            # Admission can commit before an interrupted callback records a snapshot.
             await connection.execute(running_children)
         if row.parent_run_id is None and history_json is not None:
             await connection.execute(
@@ -736,22 +737,17 @@ async def reap_stale_runs(
 ) -> int:
     """Fail expired runs and running descendants of expired roots in one transaction."""
     cutoff = func.now() - timedelta(seconds=timeout_seconds)
+    running = [Run.status == "running"]
+    if session_id is not None:
+        running.append(Run.session_id == session_id)
     expired = (
         update(Run)
-        .where(Run.status == "running")
+        .where(*running)
         .values(status="failed", error="Run expired", finished_at=func.now())
     )
-    if session_id is not None:
-        expired = expired.where(Run.session_id == session_id)
+    root_expired = (Run.parent_run_id.is_(None), Run.created_at < cutoff)
     async with db.begin() as connection:
-        root_is_stale = (
-            Run.parent_run_id.is_(None),
-            Run.status == "running",
-            Run.created_at < cutoff,
-        )
-        candidates = select(Run.session_id).where(*root_is_stale)
-        if session_id is not None:
-            candidates = candidates.where(Run.session_id == session_id)
+        candidates = select(Run.session_id).where(*running, *root_expired)
         sessions = (
             await connection.scalars(
                 select(Session)
@@ -763,7 +759,7 @@ async def reap_stale_runs(
         roots = (
             await connection.execute(
                 expired.where(
-                    *root_is_stale, Run.session_id.in_([session.id for session in sessions])
+                    *root_expired, Run.session_id.in_([session.id for session in sessions])
                 ).returning(Run.id, Run.session_id)
             )
         ).all()

@@ -225,17 +225,6 @@ async def _hydrate_workspace(
     return len(files)
 
 
-async def _restore_turn_files(
-    runtime: Runtime, sandbox: AsyncSandbox, files: list[store.File], timeout: int, *, reused: bool
-) -> None:
-    with workspace_span(
-        "fleet.workspace.hydrate", attributes={"fleet.file_count": len(files)}
-    ) as span:
-        restored = await _hydrate_workspace(runtime, sandbox, files, timeout, reused=reused)
-        if span is not None:
-            record(span.set_attribute, "fleet.restored_file_count", restored)
-
-
 async def _put_run_file(runtime: Runtime, turn: Turn, key: str, local: Path) -> tuple[str, int]:
     async def register(upload_id: str) -> None:
         await store.register_object_write(
@@ -645,15 +634,6 @@ async def _retrieve_turn_memories(
         return records, procedures, task_memories
 
 
-def _finalization_error(
-    status: store.TerminalStatus,
-    stage: str,
-    error_type: str | None,
-    error: Exception,
-) -> tuple[str, str | None]:
-    return ("turn.finalize", type(error).__name__) if status == "completed" else (stage, error_type)
-
-
 async def _stage_turn_artifacts(
     runtime: Runtime,
     turn: Turn,
@@ -705,8 +685,6 @@ async def _stage_turn_artifacts(
 class _TurnCommit:
     owns_outcome: bool
     committed: bool
-    frames: list[dict]
-    error: Exception | None
 
 
 class TurnExecution:
@@ -737,7 +715,6 @@ class TurnExecution:
         self.memories: list[dict] = []
         self.sandbox: AsyncSandbox | None = None
         self.hydrated = False
-        self.buffering_terminal = False
         self.failure_parts = None
         self.timed_out = False
         self.stage = "prepare"
@@ -753,7 +730,7 @@ class TurnExecution:
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
 
     async def send_frame(self, frame: dict) -> None:
-        if self.buffering_terminal:
+        if self.failure_parts is not None:
             # Publish newly discovered paths and completion after their Neon writes.
             self.terminal_frames.append(frame)
         else:
@@ -844,13 +821,18 @@ class TurnExecution:
         self.files = await store.list_session_files(self.sessionmaker, self.turn.session_id)
         self.dispatch = _select_dispatch(self.turn, self.files, self.prior_turns)
         self.budget = ModelCallBudget() if self.dispatch is not None else None
-        await _restore_turn_files(
-            self.runtime,
-            self.sandbox,
-            self.files,
-            self.effective.daytona_exec_timeout_seconds,
-            reused=self.sandbox.id == existing_sandbox_id,
-        )
+        with workspace_span(
+            "fleet.workspace.hydrate", attributes={"fleet.file_count": len(self.files)}
+        ) as span:
+            restored = await _hydrate_workspace(
+                self.runtime,
+                self.sandbox,
+                self.files,
+                self.effective.daytona_exec_timeout_seconds,
+                reused=self.sandbox.id == existing_sandbox_id,
+            )
+            if span is not None:
+                record(span.set_attribute, "fleet.restored_file_count", restored)
         self.hydrated = True
 
     async def route(self):
@@ -1008,7 +990,6 @@ class TurnExecution:
         if await self.request.is_disconnected():
             raise asyncio.CancelledError
         await self.activity_stream.stop()
-        self.buffering_terminal = True
         self.activity.evidence(
             self.publication_id, artifacts=[item["path"] for item in self.artifacts]
         )
@@ -1031,42 +1012,42 @@ class TurnExecution:
         await self.send_frame(self.stream.turn_details(self.details("completed")))
         await self.stream.publish(self.root_id, tools.RunResultEvent(self.result.answer))
 
-    async def persist(self) -> bool:
-        completed = self.status == "completed"
+    async def persist(self, *, failure: tuple[Exception, dict] | None = None) -> bool:
+        status = self.status
+        error_text = self.error_text
+        parts = self.stream.snapshot(self.root_id)
+        children = None
         payload = {}
-        if completed:
+        if failure is not None:
+            error, failed_details = failure
+            if self.sandbox is not None:
+                self.turn.sandbox_for_cleanup = self.sandbox.id
+            status = "cancelled" if status == "cancelled" else "failed"
+            error_text = "Could not persist turn"
+            # A rejected payload can contain a value the database cannot store.
+            rejected = isinstance(error, DataError) or (
+                isinstance(error, StatementError) and not isinstance(error, DBAPIError)
+            )
+            parts = [failed_details] if rejected else self.failure_parts or parts
+            if not rejected:
+                children = self.stream.pending_child_snapshots()
+        elif status == "completed":
             assert self.result is not None
             payload = {
                 "answer": self.result.answer,
                 "history_json": self.result.history.model_dump(mode="json"),
                 "files": self.artifacts,
             }
+        else:
+            children = self.stream.pending_child_snapshots()
         return await _finish_root(
             self.sessionmaker,
             self.turn,
-            self.status,
-            child_snapshots=None if completed else self.stream.pending_child_snapshots(),
-            ui_parts=self.stream.snapshot(self.root_id),
-            error=self.error_text,
+            status,
+            ui_parts=parts,
+            error=error_text,
+            child_snapshots=children,
             **payload,
-        )
-
-    async def retry_failure(self, error: Exception, failed_details: dict) -> bool:
-        if self.sandbox is not None:
-            self.turn.sandbox_for_cleanup = self.sandbox.id
-        # Use a minimal transcript when the database rejected the original payload.
-        rejected = isinstance(error, DataError) or (
-            isinstance(error, StatementError) and not isinstance(error, DBAPIError)
-        )
-        return await _finish_root(
-            self.sessionmaker,
-            self.turn,
-            "cancelled" if self.status == "cancelled" else "failed",
-            error="Could not persist turn",
-            ui_parts=[failed_details]
-            if rejected
-            else self.failure_parts or self.stream.snapshot(self.root_id),
-            child_snapshots=None if rejected else self.stream.pending_child_snapshots(),
         )
 
     async def commit(self, interruption_frames: list[dict]):
@@ -1093,7 +1074,7 @@ class TurnExecution:
                         self.failure_parts.append(failed_details)
                     self.terminal_frames[:] = [*interruption_frames, failed_details]
                     try:
-                        fence_committed = await self.retry_failure(error, failed_details)
+                        fence_committed = await self.persist(failure=(error, failed_details))
                     except Exception as retry_error:
                         _LOG.warning(
                             "Could not confirm turn %s after finalization retry (%s)",
@@ -1110,7 +1091,12 @@ class TurnExecution:
             self.terminal_frames.append(
                 ui_stream.error_frame(self.error_text or "Could not persist turn")
             )
-        return _TurnCommit(fence_committed, committed, self.terminal_frames, persistence_error)
+        if persistence_error is not None:
+            if self.status == "completed":
+                self.stage = "turn.finalize"
+                self.error_type = type(persistence_error).__name__
+            self.status = "failed"
+        return _TurnCommit(fence_committed, committed)
 
     async def finalize(self):
         interruption_frames = []
@@ -1193,11 +1179,6 @@ class TurnExecution:
         finally:
             self.turn.finalizing = True
             publication = await self.finalize()
-            if publication.error is not None:
-                self.stage, self.error_type = _finalization_error(
-                    self.status, self.stage, self.error_type, publication.error
-                )
-                self.status = "failed"
             with workspace_span("fleet.workspace.cleanup"):
                 if publication.owns_outcome and self.turn.sandbox_for_cleanup is not None:
                     await _retire_workspace(self.runtime, self.turn.sandbox_for_cleanup)
@@ -1216,4 +1197,4 @@ class TurnExecution:
                 _active_trace_id(),
                 self.budget,
             )
-        return publication.frames
+        return self.terminal_frames

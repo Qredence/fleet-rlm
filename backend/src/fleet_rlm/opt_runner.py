@@ -14,7 +14,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
@@ -37,7 +37,13 @@ from .opt_spec import (
     snapshot,
 )
 from .skills import SkillRegistry, _bundled_skills_dir, read_skill_calibration
-from .storage import ObjectStorage, StorageError, StorageIntegrityError
+from .storage import (
+    ObjectStorage,
+    StorageError,
+    StorageIntegrityError,
+    private_temp_path,
+    write_private_file,
+)
 from .tracing import experiment_link
 
 _LOG = logging.getLogger(__name__)
@@ -262,25 +268,10 @@ def _verify_cached_file(path: Path, expected_sha256: str, expected_size: int | N
         return False
 
 
-def _temporary_file(target: Path) -> Path:
-    with NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as handle:
-        return Path(handle.name)
-
-
-def _write_private_file_atomic(target: Path, data: bytes) -> Path:
-    """Publish a complete file with owner-only permissions."""
-    temporary = _temporary_file(target)
-    try:
-        temporary.write_bytes(data)
-        return temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 async def _download_verified(
     storage: ObjectStorage, target: Path, key: str, digest: str, size: int
 ) -> None:
-    temporary = await asyncio.to_thread(_temporary_file, target)
+    temporary = await asyncio.to_thread(private_temp_path, target)
     try:
         await storage.download(key, temporary, sha256=digest, size=size)
         await asyncio.to_thread(temporary.replace, target)
@@ -310,6 +301,10 @@ async def evict_cached_dataset(cache_dir: Path, sha256: str) -> None:
         await asyncio.to_thread((cache_dir / f"{sha256}.jsonl").unlink, missing_ok=True)
 
 
+def _matches_dataset(raw: bytes, record: store.OptimizationDataset) -> bool:
+    return len(raw) == record.size_bytes and hashlib.sha256(raw).hexdigest() == record.sha256
+
+
 async def materialize_dataset_bytes(
     runtime: OptimizationRuntimeLike,
     record: store.OptimizationDataset,
@@ -318,9 +313,11 @@ async def materialize_dataset_bytes(
     async with _sha_lock(f"dataset:{record.sha256}"):
         cache_dir = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
         cached = cache_dir / f"{record.sha256}.jsonl"
-        if await asyncio.to_thread(_verify_cached_file, cached, record.sha256, record.size_bytes):
-            raw = await asyncio.to_thread(cached.read_bytes)
-            return raw
+        with suppress(OSError):
+            if (await asyncio.to_thread(cached.stat)).st_size == record.size_bytes:
+                raw = await asyncio.to_thread(cached.read_bytes)
+                if await asyncio.to_thread(_matches_dataset, raw, record):
+                    return raw
 
         if record.storage_backend == "daytona_volume":
             raw = await interpreter.read_volume_dataset(
@@ -332,10 +329,9 @@ async def materialize_dataset_bytes(
                 record.object_key,
                 daytona=runtime.volume_daytona or runtime.daytona,
             )
-            digest = await asyncio.to_thread(lambda: hashlib.sha256(raw).hexdigest())
-            if len(raw) != record.size_bytes or digest != record.sha256:
+            if not await asyncio.to_thread(_matches_dataset, raw, record):
                 raise StorageIntegrityError("Daytona volume dataset integrity check failed")
-            await asyncio.to_thread(_write_private_file_atomic, cached, raw)
+            await asyncio.to_thread(write_private_file, cached, raw)
             return raw
 
         await _download_verified(
@@ -372,9 +368,7 @@ async def store_dataset_bytes(
     with suppress(OSError):
         async with _sha_lock(f"dataset:{digest}"):
             cache = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
-            await asyncio.to_thread(
-                _write_private_file_atomic, cache / f"{digest}.jsonl", raw_bytes
-            )
+            await asyncio.to_thread(write_private_file, cache / f"{digest}.jsonl", raw_bytes)
     return object_key, digest, size_bytes
 
 
@@ -1329,6 +1323,7 @@ class _WorkerMonitor:
             self.deadline = asyncio.get_running_loop().time() + _MEMORY_EVALUATION_TIMEOUT_SECONDS
             self.grace_seconds = _MEMORY_EVALUATION_CLEANUP_GRACE_SECONDS
         self.log_tail = ""
+        self.progress_offset = 0
         self.ownership_lost = False
         self.terminate_at: float | None = None
         self.progress_state: dict[str, Any] = {
@@ -1400,24 +1395,29 @@ class _WorkerMonitor:
             decoded = scrub_secrets(line.decode("utf-8", errors="replace"), self.secrets)
             self.log_tail = append_log_tail(self.log_tail, decoded)
 
+    async def read_progress(self, path: Path) -> None:
+        self.progress_offset, latest = await asyncio.to_thread(
+            read_latest_progress, path, self.progress_offset
+        )
+        if latest is not None:
+            self.progress_state = scrub_secrets(latest, self.secrets)
+
     async def poll_progress(self, proc, progress_path):
-        offset = 0
-        last_flushed_tail = ""
+        flushed = (0, "")
         while proc.returncode is None:
-            offset, latest = await asyncio.to_thread(read_latest_progress, progress_path, offset)
-            tail_snapshot = self.log_tail
-            changed = tail_snapshot != last_flushed_tail
-            if latest is not None:
-                self.progress_state = scrub_secrets(latest, self.secrets)
-                changed = True
+            await self.read_progress(progress_path)
+            current = (self.progress_offset, self.log_tail)
             try:
-                await self.heartbeat(
-                    status="running" if changed else None,
-                    stage=str(self.progress_state.get("stage") or "running") if changed else None,
-                    progress_json=self.progress_state if changed else None,
-                    log_tail=tail_snapshot if changed else None,
-                )
-                last_flushed_tail = tail_snapshot
+                if current == flushed:
+                    await self.heartbeat()
+                else:
+                    await self.heartbeat(
+                        status="running",
+                        stage=str(self.progress_state.get("stage") or "running"),
+                        progress_json=self.progress_state,
+                        log_tail=current[1],
+                    )
+                    flushed = current
             except Exception as db_error:
                 _LOG.warning(
                     "Transient DB error updating optimization job %s progress (%s)",
@@ -1453,7 +1453,7 @@ def _worker_command(
     db_url: str | None = None,
 ) -> list[str]:
     def write(name: str, data: str) -> Path:
-        return _write_private_file_atomic(work_dir / name, data.encode())
+        return write_private_file(work_dir / name, data.encode())
 
     db_url_file = write("database.url", db_url) if db_url is not None else None
     report_path = work_dir / "report.json"
@@ -1600,7 +1600,7 @@ async def _complete_worker(
     with suppress(OSError):
         raw_artifact = await asyncio.to_thread(artifact_path.read_bytes)
         cached_art = runtime.artifact_cache_dir / f"{artifact_sha256}.json"
-        await asyncio.to_thread(_write_private_file_atomic, cached_art, raw_artifact)
+        await asyncio.to_thread(write_private_file, cached_art, raw_artifact)
 
 
 async def _worker_dataset(runtime, work_dir, builtin, custom) -> Path | None:
@@ -1699,15 +1699,13 @@ async def supervise_optimization_job(
             if monitor.ownership_lost:
                 return
 
-            _, final_progress = await asyncio.to_thread(read_latest_progress, progress_path, 0)
-            if final_progress is not None:
-                monitor.progress_state = scrub_secrets(final_progress, monitor.secrets)
-            scrubbed_log_tail = scrub_secrets(monitor.log_tail, monitor.secrets)
-
+            await monitor.read_progress(progress_path)
             report_payload = await _read_worker_report(report_path, monitor.secrets)
 
             unsuccessful = _unsuccessful_exit(
-                monitor.terminate_sent, proc.returncode, scrubbed_log_tail
+                monitor.terminate_sent,
+                proc.returncode,
+                scrub_secrets(monitor.log_tail, monitor.secrets),
             )
             if unsuccessful is not None:
                 await monitor.finish(*unsuccessful, report_payload)

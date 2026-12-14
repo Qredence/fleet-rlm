@@ -45,16 +45,16 @@ The [December 13 checkpoint](evaluation-baseline.md#simplification-and-developme
 
 ### Backend checkpoint, December 14, 2026
 
-Compared with `a9b47417a`, production Python under `backend/src/fleet_rlm` went from **23,377 to 22,977 lines** across 31 and 36 modules respectively. The net reduction is 400 lines (1.71%). Reaching 15% would require another 3,107 lines. Counting branches across all helpers gives 2,687 before and 2,570 after. This count includes Python conditionals, loops, exception handlers and match cases.
+Compared with `a9b47417a`, production Python under `backend/src/fleet_rlm` went from **23,377 to 22,960 lines** across 31 and 36 modules respectively. The net reduction is 417 lines (1.78%). Reaching 15% would require another 3,090 lines. Counting branches across all helpers gives 2,687 before and 2,566 after. This count includes Python conditionals, loops, exception handlers and match cases.
 
 | Changed path | Lines before → after | Branches before → after |
 | --- | ---: | ---: |
 | Agent, RLM, tools, memory, skills and LM registry | 2,839 → 2,953 | 351 → 348 |
-| Chat and turn | 1,578 → 1,552 | 166 → 161 |
-| Optimizer, datasets and supervisor | 6,366 → 5,967 | 801 → 722 |
-| Interpreter, workspace files, providers and database | 4,581 → 4,440 | 426 → 395 |
+| Chat and turn | 1,578 → 1,533 | 166 → 161 |
+| Optimizer, datasets and supervisor | 6,366 → 5,957 | 801 → 719 |
+| Interpreter, workspace files, providers and database | 4,581 → 4,436 | 426 → 394 |
 
-The three largest targeted files fell from 7,981 to 7,064 lines. `optimize.py` now has 3,303 lines, `opt_runner.py` has 1,751 and `db.py` has 2,010. The whole-package count above includes code transferred to other modules. ReAnchor diagnostics now collect case evidence and totals in one pass per arm. The supervisor shares heartbeat, cancellation and terminal writes across worker types. Database operations reuse session locks, conflict mapping and ownership checks. Settings updates merge and remove overrides in a single upsert.
+The three largest targeted files fell from 7,981 to 7,050 lines. `optimize.py` now has 3,295 lines, `opt_runner.py` has 1,749 and `db.py` has 2,006. The whole-package count above includes code transferred to other modules. ReAnchor diagnostics now collect case evidence and totals in one pass per arm. The supervisor shares heartbeat, cancellation and terminal writes across worker types. Database operations reuse session locks, conflict mapping and ownership checks. Settings updates merge and remove overrides in a single upsert.
 
 The program split added explicit request and execution state. It removed repeated guidance injection, adapter tool rewrites and the agent's model-name branch. Chat now owns admission and transport in 333 lines. A single turn object handles publication and rejected outcomes. Evaluation reuses one evaluator per comparison and keeps holdout fixtures separate. New uploads use the existing object store. The legacy Volume writer was removed, with reads and deletion retained for 5.4.
 
@@ -68,3 +68,7 @@ The program split added explicit request and execution state. It removed repeate
 | Daytona cell execution | 32 → 15 |
 
 Local validation covers prompt parity for both predictors with stock and optimized instructions, scoped tool lists, XML correction, replay, cancellation, provider updates and promotion fencing on disposable PostgreSQL 18. The backend still uses the synchronous interpreter bridge and DSPy's private signature hook for offline tool scoping. Live providers, hosted rollout, legacy dataset migration, paid evaluations and candidate promotion remain separate work.
+
+The latest pass unifies root finalization, settles interrupted children and their snapshots in one SQL update, and reads only new worker progress records at exit. Optimizer reports and worker inputs share the private atomic file writer. The turn coordinator is 1,200 lines. The net reduction for this pass is 17 production lines.
+
+Browser verification covered the Optimization page and bundled RLM dataset preview. A live chat failed during Daytona authentication and replayed after reload. A second browser run used FastAPI, disposable PostgreSQL 18, a deterministic DSPy model, and simulated Daytona and object storage. The answer and stored artifact both showed `391` after reload.

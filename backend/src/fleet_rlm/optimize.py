@@ -18,14 +18,14 @@ import time
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AsyncExitStack, contextmanager, nullcontext
+from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast, get_args
 
 import dspy
@@ -107,6 +107,7 @@ from .opt_spec import (
     canonical_json_sha256,
     snapshot,
 )
+from .storage import write_private_file
 
 _LOG = logging.getLogger(__name__)
 
@@ -614,12 +615,7 @@ def _build_reanchor_case_deltas(
 
 def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(payload, indent=2, default=str) + "\n"
-    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
-        tmp.write(raw)
-        tmp.flush()
-        tmp_path = Path(tmp.name)
-    os.replace(tmp_path, path)
+    write_private_file(path, (json.dumps(payload, indent=2, default=str) + "\n").encode())
 
 
 @contextmanager
@@ -1384,22 +1380,18 @@ def _rlm_execution_context(
     local_interpreter: bool,
     num_threads: int | None = None,
 ) -> Generator[_DaytonaSandboxPool | None]:
-    adapter_options = {"adapter": _CorrectiveActionXMLAdapter()} if program_kind == "rlm" else {}
-    if program_kind == "rlm" and not local_interpreter:
-        pool_size = max(1, min(num_threads or 2, 4))
-        with (
-            _ephemeral_daytona_pool(settings, pool_size=pool_size) as pool,
-            dspy.context(
-                lm=root_lm,
-                interpreter_factory=pool.interpreter_factory,
-                track_usage=True,
-                **adapter_options,
-            ),
-        ):
+    with ExitStack() as stack:
+        options: dict[str, Any] = {}
+        pool = None
+        if program_kind == "rlm":
+            options["adapter"] = _CorrectiveActionXMLAdapter()
+            if not local_interpreter:
+                pool = stack.enter_context(
+                    _ephemeral_daytona_pool(settings, pool_size=max(1, min(num_threads or 2, 4)))
+                )
+                options["interpreter_factory"] = pool.interpreter_factory
+        with dspy.context(lm=root_lm, track_usage=True, **options):
             yield pool
-        return
-    with dspy.context(lm=root_lm, track_usage=True, **adapter_options):
-        yield None
 
 
 def _build_case_specs(
