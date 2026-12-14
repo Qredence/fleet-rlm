@@ -5,6 +5,7 @@ import hashlib
 from collections.abc import Awaitable, Callable
 from contextlib import closing, suppress
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
@@ -25,6 +26,21 @@ class StorageObjectMissing(StorageError):
 
 class StorageIntegrityError(StorageError):
     """The returned bytes differ from the committed file record."""
+
+
+def private_temp_path(target: Path) -> Path:
+    with NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as handle:
+        return Path(handle.name)
+
+
+def write_private_file(target: Path, data: bytes) -> Path:
+    """Publish a complete file with owner-only permissions."""
+    temporary = private_temp_path(target)
+    try:
+        temporary.write_bytes(data)
+        return temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 async def _transfer[T](
@@ -99,8 +115,17 @@ class ObjectStorage:
 
     async def put_object(self, key: str, path: Path) -> tuple[str, int]:
         """Upload and SHA-256 verify a non-session object, aborting any failed multipart upload."""
+        return await self._upload(key, path, None)
+
+    async def put(
+        self, key: str, path: Path, *, register: Callable[[str], Awaitable[None]]
+    ) -> tuple[str, int]:
+        return await self._upload(key, path, register)
+
+    async def _upload(
+        self, key: str, path: Path, register: Callable[[str], Awaitable[None]] | None
+    ) -> tuple[str, int]:
         completed = False
-        cleaned = False
 
         def begin_upload() -> tuple[str, str, int]:
             with path.open("rb") as body:
@@ -111,16 +136,13 @@ class ObjectStorage:
             )
             return upload["UploadId"], digest, size
 
-        async def _shielded_cleanup(fn: Callable[[], None]) -> None:
-            task = asyncio.create_task(asyncio.to_thread(fn))
-            while not task.done():
-                with suppress(asyncio.CancelledError):
-                    await asyncio.shield(task)
-            with suppress(Exception):
-                task.result()
+        async def cleanup(operation: Callable[[], None]) -> None:
+            # _transfer waits for the SDK even on cancellation. Preserve the original failure.
+            with suppress(Exception, asyncio.CancelledError):
+                await _transfer(operation)
 
         async def abort_initialization(result: tuple[str, str, int]) -> None:
-            await _shielded_cleanup(lambda: self._abort_upload(key, result[0]))
+            await cleanup(lambda: self._abort_upload(key, result[0]))
 
         upload_id, digest, size = await _transfer(begin_upload, on_cancel=abort_initialization)
 
@@ -144,73 +166,23 @@ class ObjectStorage:
             completed = True
             self._read_verified(key, sha256=digest, size=size)
 
-        async def cleanup_cancelled_write(_result: None) -> None:
-            nonlocal cleaned
-            cleaned = True
-            await _shielded_cleanup(lambda: self._client.delete_object(Bucket=self.bucket, Key=key))
-
         try:
-            await _transfer(write, on_cancel=cleanup_cancelled_write)
+            if register is not None:
+                # A session lease needs the abortable upload ID before writing any data.
+                await register(upload_id)
+            await _transfer(write)
         except (Exception, asyncio.CancelledError):
-            if not cleaned:
-                if not completed:
-                    await _shielded_cleanup(lambda: self._abort_upload(key, upload_id))
-                else:
-                    await _shielded_cleanup(
-                        lambda: self._client.delete_object(Bucket=self.bucket, Key=key)
-                    )
+            if not completed:
+                await cleanup(lambda: self._abort_upload(key, upload_id))
+            elif register is None:
+                # Session objects are reclaimed by the durable cleanup queue.
+                await cleanup(lambda: self._client.delete_object(Bucket=self.bucket, Key=key))
             raise
         return digest, size
 
     async def delete_object(self, key: str) -> None:
         """Delete a single object from the workspace bucket."""
         await _transfer(lambda: self._client.delete_object(Bucket=self.bucket, Key=key))
-
-    async def put(
-        self, key: str, path: Path, *, register: Callable[[str], Awaitable[None]]
-    ) -> tuple[str, int]:
-        def begin_upload() -> tuple[str, str, int]:
-            with path.open("rb") as body:
-                digest = hashlib.file_digest(body, "sha256").hexdigest()
-                size = body.tell()
-            upload = self._client.create_multipart_upload(
-                Bucket=self.bucket, Key=key, Metadata={"sha256": digest}
-            )
-            return upload["UploadId"], digest, size
-
-        async def abort_initialization(result: tuple[str, str, int]) -> None:
-            with suppress(StorageError):
-                await _transfer(lambda: self._abort_upload(key, result[0]))
-
-        upload_id, digest, size = await _transfer(begin_upload, on_cancel=abort_initialization)
-        try:
-            # A lease holder cannot write data until its abortable upload ID is durable.
-            await register(upload_id)
-        except (Exception, asyncio.CancelledError):
-            with suppress(StorageError):
-                await _transfer(lambda: self._abort_upload(key, upload_id))
-            raise
-
-        def write() -> None:
-            with path.open("rb") as body:
-                part = self._client.upload_part(
-                    Bucket=self.bucket,
-                    Key=key,
-                    UploadId=upload_id,
-                    PartNumber=1,
-                    Body=body,
-                    ContentLength=size,
-                )
-            self._client.complete_multipart_upload(
-                Bucket=self.bucket,
-                Key=key,
-                UploadId=upload_id,
-                MultipartUpload={"Parts": [{"ETag": part["ETag"], "PartNumber": 1}]},
-            )
-            self._read_verified(key, sha256=digest, size=size)
-
-        await _transfer(write)
-        return digest, size
 
     async def download(self, key: str, path: Path, *, sha256: str, size: int) -> None:
         def read() -> None:

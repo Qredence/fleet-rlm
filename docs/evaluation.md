@@ -8,6 +8,19 @@ Skill Selector and MemoryGate use DSPy ReAnchor to fit decision thresholds.
 Flex, skill revision, and procedure-memory runs have their own evaluation
 contracts and do not produce serving RLM artifacts.
 
+File-backed RLM, Skill Selector and MemoryGate jobs need no database argument.
+The host still uses Postgres for admission, progress and promotions. Historical
+RLM runs and procedure-memory fixtures require an isolated database branch.
+Use `--database-url-file` for those CLI runs. The API applies its own budget
+limits before launch. Local CLI runs keep their existing numeric ranges.
+Frozen replay requires a candidate and the original runtime digest. Changes
+to the worker specification or skill routing invalidate earlier search evidence.
+
+Recorded web cases and procedure-memory replay use the [bundled web tool](../backend/skills/web-research/scripts/host_tools.py)
+with fixture responses. A truncated page permits one cached reopen. Further
+opens are suppressed. Neither consumes another request. A fresh request for
+a previously read, complete page counts toward the repeated-open penalty.
+
 ## What Fleet measures
 
 [The metrics](../backend/src/fleet_rlm/eval_metrics.py) score a DSPy prediction
@@ -20,6 +33,64 @@ non-finite numbers. Cases can declare allowed citation URLs or verify exact
 source IDs. The rubric judge supplies feedback for qualitative judgments.
 Skill Selector uses set F1 and gives explicit exclusions a score of zero.
 MemoryGate scores the decision to save, the requested action, and scope.
+
+For record-level diagnostics, give the program unlabeled records with stable
+IDs. Request a JSON mapping artifact and a separate one-key integer answer.
+Keep this example verifier on the host in the dataset row.
+
+```json
+{"type":"label_count","path":"artifacts/labels.json","labels":{"r1":"open","r2":"closed"},"label":"open","count_key":"total"}
+```
+
+`telemetry.classification` compares the actual artifact with the reference.
+Inspect duplicate keys, missing and extra IDs, then wrong labels, answer
+schema and agreement with the count recomputed from the map. A correct total
+alone earns no pass. A missing map leaves coverage unproved. Missing native
+predictions leave an incomplete evaluation. Inspect MLflow execution spans
+for repeated work or earlier overwritten results. A unique final mapping
+cannot establish exactly-once processing. Keep these diagnostics separate
+from official scores on the original tasks.
+
+To reproduce the two exploratory splits from pinned validation shards, run
+from the repository root with a new private destination.
+
+```bash
+PYTHONPATH=scripts uv run --project backend python -c \
+  'from pathlib import Path; from oolong_cases import freeze_classification; freeze_classification(Path(".fleet-evidence/semantic-splits"))'
+```
+
+Each file contains two training windows, one validation window and two
+reserved windows. The generator verifies source alignment and official
+counts, samples 24 distinct texts per window, and separates IDs from gold
+labels. It preserves disputed source labels. Use `--baseline-only` before
+search and keep the held-out windows closed unless validation warrants a
+frozen comparison.
+
+For the expanded study, substitute `freeze_development` for `freeze_classification`
+and use a fresh destination. The two files share ten training and ten validation
+cases. Each split has four 48-record semantic windows and two cases each for
+aggregation, reconciliation and structured output. Each file reserves nine
+independent qualification cases. The generator excludes earlier sampled
+windows and case-folded record texts. Freeze both file hashes before evaluation.
+Run `--baseline-only --holdout-repeats 2 --num-threads 1 --seed 7` uncached.
+Require a unique prediction, trace, assessment and reconciled usage for every
+case and repeat. Exclude unresolved labels and review failures on both splits
+before considering search. Never revise official OOLONG references.
+
+Only `--search-only` accepts `--gepa-objective graded`. The default is `strict`.
+A complete string map with unique, exact IDs and a matching integer count
+earns the fraction of correct labels before ordinary execution penalties.
+Malformed maps and inconsistent totals earn zero. Missing evaluations leave
+the cohort incomplete. The search frontier uses graded correctness. The
+binding includes the objective version. Validation reports, qualification and
+promotion retain exact checks. Keep each search in a fresh directory.
+
+For these fixtures, pass the MLflow trace's `data.spans` and an ID-to-source
+text dictionary to [record_exposure](../scripts/diagnostics/classification_control.py).
+It counts literal text in user inputs and direct Python submodel prompts.
+Review repeated calls in context. A second request can be a deliberate
+recheck. Truncation, paraphrase or overlapping source strings can distort
+literal matching. Never use exposure alone as a correctness gate.
 
 The RLM report shows correctness, efficiency, and reliability separately.
 Efficiency includes action counts, elapsed time, and DSPy model usage when
@@ -53,6 +124,14 @@ example, prediction, score = result.results[0]
 
 ## How RLM candidates qualify
 
+DSPy 3.5.0 can resubmit a slow parallel evaluation item after 120 seconds.
+For workspace evaluation, workers share the first invocation and grade for
+the same case and repeat within one arm, including failures. The schedule
+is discarded between arms. This does not cache model calls across repeats
+or change native GEPA minibatches. Audit traces and provider requests as
+well as the final result count. Use `--num-threads 1` to avoid speculative
+submissions in DSPy's evaluator entirely.
+
 At admission the API snapshots the verified active promotion, the configured
 JSON state loaded at startup, or the native default. Admission requires a
 verifiable active artifact when a promotion exists. The worker evaluates that
@@ -77,10 +156,45 @@ snapshots require a rerun before their candidates can be activated. Existing
 promotions remain available for serving and rollback. During a rolling upgrade,
 route RLM admission, promotion, and rollback to upgraded workers together.
 
+### Replay a frozen search
+
+Use a versioned dataset with verified answers and
+disjoint lineages. Run `--search-only` with an explicit metric budget and
+cache disabled. Before evaluating the holdout, review validation coverage,
+paired losses, and the instruction diff. Freeze the exact candidate and keep
+the original report in a trusted, read-only location. With the same dataset,
+incumbent, roles, repeats, seed, workers and execution settings, replace the
+search arguments with the following options and choose fresh output paths.
+Development search rejects an existing `gepa_state.bin` because native GEPA
+would resume it even on a different dataset. Frozen qualification rejects
+an unchanged program or a loss in any paired validation pass rate before
+spending calls on the holdout.
+
+```bash
+--qualify-candidate /private/search/candidate.json \
+--search-report /private/search/report.json
+```
+
+In the jobs API set `rlm_experiment` to `qualify` and `comparison_job_id` to
+the completed search job ID. Omit GEPA budget, selector and force options.
+The API retrieves the verified artifact and stored report. The CLI trusts
+the supplied report, so its digest checks alone cannot authenticate its origin.
+
+The worker checks the candidate bytes, search evidence, incumbent, source
+dataset, resolved development files and skills, model roles, cache policy,
+execution limits, runtime and metric versions before evaluation. It records
+the independent holdout digests and rejects shared fixture sets. Only the
+holdout is scored, with fresh predictions for both arms and no GEPA call.
+All candidate repeats must pass by submission without increasing mean Python
+errors, in addition to the ordinary gates. A predeclared action target can
+reward efficiency at equal correctness. Faster wall time or fewer tokens
+alone cannot qualify a tie. A successful replay saves the same bytes and
+still requires explicit promotion. Historical searches without a binding and
+Fleet Challenge v1 remain experimental.
+
 ## Reproduce a comparison
 
-Set `FLEET_EVAL_BRANCH_URL` to an isolated database branch and
-`FLEET_EVAL_OUTPUT` to a fresh output directory. For a standalone replay,
+Set `FLEET_EVAL_OUTPUT` to a fresh output directory. For a standalone replay,
 set `FLEET_OPTIMIZED_PROGRAM_PATH` to the exact incumbent JSON or leave it
 unset to use the native default. The API resolves database-backed promotions
 when it admits a job.
@@ -88,7 +202,7 @@ when it admits a job.
 ```sh
 cd backend
 uv run --locked --env-file .env python -m fleet_rlm.optimize \
-  --target rlm --program rlm --database-url "$FLEET_EVAL_BRANCH_URL" \
+  --target rlm --program rlm \
   --dataset eval_datasets/rlm.jsonl --seed 0 --max-metric-calls 80 \
   --holdout-repeats 3 --num-threads 1 --log-dir "$FLEET_EVAL_OUTPUT/logs" \
   --output "$FLEET_EVAL_OUTPUT/candidate.json" \
@@ -135,9 +249,10 @@ so GEPA cannot resume a previous arm's search state.
    the original incumbent on the six holdout cases. Review pass-rate regressions,
    correctness, action counts, latency, usage, and the instruction diff together.
 
-Baseline and search resolve development fixtures only. Independent comparison
-resolves holdout fixtures only. The provenance digests cover the splits used
-in each run.
+Baseline and search resolve development fixtures only. An unbound CLI
+comparison resolves only holdout fixtures. With a search report, the worker
+also resolves development fixtures to verify the binding. Comparison results
+remain ineligible for promotion.
 
 Native GEPA reports validation lineage and proposal outcomes. Predictor
 feedback reuses the grade attached to the same prediction. For native RLM,

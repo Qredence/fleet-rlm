@@ -16,6 +16,7 @@ import dspy
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 
 from . import skills
+from .opt_datasets import valid_label_count
 
 _ITERATION_LIMIT_MULTIPLIER = 0.75
 _PYTHON_ERROR_PENALTY = 0.05
@@ -25,7 +26,7 @@ _MAX_REPEATED_OPEN_PENALTY = 0.10
 _ACTION_BUDGET_PENALTY = 0.05
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RlmCaseOutcome:
     score: float
     correctness: float
@@ -324,11 +325,15 @@ def _verify_json_answer(
     return 0.0, False, f"JSON verification failed: {summary}."
 
 
+class DuplicateKeyError(ValueError):
+    """An object contains repeated keys."""
+
+
 def load_strict_json(raw: str | bytes) -> Any:
     def unique_object(pairs):
         values = dict(pairs)
         if len(values) != len(pairs):
-            raise ValueError("duplicate object keys")
+            raise DuplicateKeyError("duplicate object keys")
         return values
 
     def reject_constant(value):
@@ -413,7 +418,7 @@ def _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths):
 
 def _check_artifact_media(norm_path, payload, check_spec) -> list[str]:
     artifact_failures: list[str] = []
-    if "svg_labels" in check_spec and check_spec["svg_labels"]:
+    if check_spec.get("svg_labels"):
         ok, msg = _verify_svg_labels(payload, list(check_spec["svg_labels"]))
         if not ok:
             artifact_failures.append(f"{norm_path}: {msg}")
@@ -450,12 +455,12 @@ def _check_artifact_json(norm_path, payload, check_spec) -> list[str]:
 
 def _check_artifact_document(norm_path, payload, check_spec) -> list[str]:
     artifact_failures: list[str] = []
-    if "text_contains" in check_spec and check_spec["text_contains"]:
+    if check_spec.get("text_contains"):
         decoded = payload.decode("utf-8", errors="replace")
         for needle in check_spec["text_contains"]:
             if str(needle) not in decoded:
                 artifact_failures.append(f"{norm_path}: missing text {needle!r}")
-    if "text_excludes" in check_spec and check_spec["text_excludes"]:
+    if check_spec.get("text_excludes"):
         decoded = payload.decode("utf-8", errors="replace")
         for needle in check_spec["text_excludes"]:
             if str(needle) in decoded:
@@ -682,18 +687,91 @@ def _telemetry_dict(pred: Any) -> dict[str, Any]:
     return telemetry
 
 
+def label_count_evidence(
+    expected: Mapping[str, str],
+    payload: bytes | str | None,
+    answer: str,
+    *,
+    label: str,
+    count_key: str,
+) -> dict[str, Any]:
+    """Reconcile the observed artifact with source IDs independently of the final answer."""
+    duplicate = False
+    try:
+        labels = load_strict_json(payload) if payload else None
+    except (ValueError, RecursionError) as error:
+        duplicate = isinstance(error, DuplicateKeyError)
+        labels = None
+    try:
+        result = load_strict_json(answer)
+    except (ValueError, RecursionError):
+        result = None
+    submitted = (
+        result[count_key] if isinstance(result, dict) and set(result) == {count_key} else None
+    )
+    schema = type(submitted) is int
+    valid = isinstance(labels, dict) and all(
+        isinstance(v, str) and v.strip() for v in labels.values()
+    )
+    missing = extra = wrong = counted = accuracy = None
+    if isinstance(labels, dict):
+        missing = len(expected.keys() - labels.keys())
+        extra = len(labels.keys() - expected.keys())
+        wrong = sum(labels[k] != expected[k] for k in expected.keys() & labels.keys())
+        accuracy = (len(expected) - missing - wrong) / len(expected)
+        if valid and missing == extra == 0:
+            counted = sum(v == label for v in labels.values())
+    coverage = counted is not None
+    matches = submitted == counted if coverage and schema else None
+    return {
+        "passed": coverage and wrong == 0 and matches is True,
+        "rows": len(expected),
+        "coverage": coverage,
+        "invalid_artifact": not valid,
+        "duplicate_keys": duplicate,
+        "missing": missing,
+        "extra": extra,
+        "wrong_labels": wrong,
+        "row_accuracy": accuracy,
+        "schema_valid": schema,
+        "count_matches_artifact": matches,
+        "verified_count": counted if wrong == 0 else None,
+        "submitted_count": submitted if schema else None,
+    }
+
+
 def _evaluate_rlm_case(
     gold: dspy.Example,
     pred: Any,
     *,
     judge_lm: dspy.BaseLM | None = None,
+    graded: bool = False,
 ) -> RlmCaseOutcome:
     verifier = getattr(gold, "verifier", None)
     blocking = bool(getattr(gold, "blocking", False))
-    correctness, passed, correctness_feedback = _evaluate_verifier(
-        gold, pred, verifier, judge_lm=judge_lm
-    )
     telemetry = _telemetry_dict(pred)
+    if verifier and verifier.get("type") == "label_count":
+        path = _normalize_artifact_key(verifier["path"])
+        artifacts = getattr(pred, "artifacts", {}) or {}
+        evidence = label_count_evidence(
+            verifier["labels"],
+            artifacts.get(path),
+            str(getattr(pred, "answer", "")),
+            label=verifier["label"],
+            count_key=verifier["count_key"],
+        )
+        telemetry["classification"] = evidence
+        passed = evidence["passed"]
+        correctness = (
+            evidence["row_accuracy"]
+            if graded and evidence["count_matches_artifact"]
+            else float(passed)
+        )
+        correctness_feedback = f"Label reconciliation: {json.dumps(evidence)}"
+    else:
+        correctness, passed, correctness_feedback = _evaluate_verifier(
+            gold, pred, verifier, judge_lm=judge_lm
+        )
 
     if correctness <= 0.0:
         return RlmCaseOutcome(
@@ -769,16 +847,17 @@ def rlm_metric(
     judge_lm: dspy.BaseLM | None = None,
     diagnostics: bool = True,
     objectives: bool = False,
+    graded: bool = False,
 ) -> ScoreWithFeedback:
     """Verifier-first hybrid GEPA metric combining correctness with execution discipline."""
     cached = getattr(pred, "_fleet_rlm_outcome", None)
-    if cached is not None and cached[0] is gold and cached[1] is judge_lm:
+    if cached is not None and cached[0] is gold and cached[1] is judge_lm and cached[3] == graded:
         outcome = cached[2]
     else:
-        outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm)
+        outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm, graded=graded)
         if isinstance(pred, dspy.Prediction):
             # Native GEPA reuses this prediction when requesting component feedback.
-            pred._fleet_rlm_outcome = (gold, judge_lm, outcome)
+            pred._fleet_rlm_outcome = (gold, judge_lm, outcome, graded)
     feedback = (
         _predictor_feedback(pred_name, pred_trace, outcome) if diagnostics else outcome.feedback
     )
@@ -854,6 +933,8 @@ def has_verified_ground_truth(verifier: Mapping[str, Any] | None, answer: str = 
     if not isinstance(verifier, Mapping):
         return False
     match verifier.get("type"):
+        case "label_count":
+            return valid_label_count(verifier)
         case "artifact":
             artifacts = verifier.get("artifacts")
             answer_verified = has_verified_ground_truth(verifier.get("answer_verifier"), answer)

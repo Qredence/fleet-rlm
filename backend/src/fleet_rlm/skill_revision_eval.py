@@ -8,17 +8,18 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
-from . import agent, interpreter
+import mlflow
+
+from . import agent, interpreter, llm_registry, rlm, workspace_files
 from .config import Settings
 from .eval_metrics import load_strict_json
 from .opt_runner import SKILL_REVISION_BENCHMARK
 from .optimize import (
     _active_mlflow_run_id,
-    _build_role_lm,
-    _mlflow_api,
     _mlflow_tracking,
     _ProgressEmitter,
     _write_json_atomic,
+    file_worker_settings,
     load_role_credentials,
 )
 from .skills import MAX_SKILL_BYTES, SkillRegistry, _parse_skill, select_skills
@@ -113,10 +114,10 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
     assert task is not None
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, task.cancel)
-    root = _build_role_lm(credentials["root_lm"]).copy(cache=False)
-    sub = _build_role_lm(credentials["sub_lm"]).copy(cache=False)
+    root = llm_registry.role_lm(credentials["root_lm"]).copy(cache=False)
+    sub = llm_registry.role_lm(credentials["sub_lm"]).copy(cache=False)
     decision_config = credentials.get("decision_lm")
-    decision = _build_role_lm(decision_config).copy(cache=False) if decision_config else None
+    decision = llm_registry.role_lm(decision_config).copy(cache=False) if decision_config else None
     report = {
         "benchmark": SKILL_REVISION_BENCHMARK,
         "verdict": "Failed",
@@ -131,9 +132,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
     }
 
     progress.emit(stage="revision_routing", label="Checking automatic skill selection")
-    registry = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True).with_installed(
-        settings.skills_dir
-    )
+    registry = SkillRegistry.discover(settings.skills_dir)
     draft_files = {"files/chart-check.md": _ORIGINAL}
     selection = await asyncio.to_thread(
         select_skills,
@@ -163,20 +162,20 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
             pass
 
         async def turn(prompt, files, active_selection):
-            manifest = await interpreter.stage_workspace_bytes(sandbox, files, timeout=timeout)
-            telemetry = agent.TurnTelemetry()
+            manifest = await workspace_files.stage_workspace_bytes(sandbox, files, timeout=timeout)
+            telemetry = rlm.TurnTelemetry()
             prediction = await agent.run_workspace_task(
-                settings,
-                task=prompt,
-                files_manifest=manifest,
-                memories=[],
-                interpreter_factory=factory,
-                run_id=str(uuid4()),
-                emit=emit,
-                selection=active_selection,
-                model_override=root,
-                sub_lm=sub,
-                telemetry=telemetry,
+                agent.Workspace(
+                    settings,
+                    inputs=agent.WorkspaceInputs(task=prompt, files_manifest=manifest, memories=[]),
+                    interpreter_factory=factory,
+                    run_id=str(uuid4()),
+                    emit=emit,
+                    selection=active_selection,
+                    root_lm=root,
+                    sub_lm=sub,
+                    telemetry=telemetry,
+                )
             )
             return prediction, telemetry.completion == "submit"
 
@@ -188,7 +187,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
         try:
             if not submitted or ARTIFACT_PATH not in paths:
                 raise ValueError(f"The turn did not submit {ARTIFACT_PATH}")
-            artifacts = await interpreter.collect_workspace_artifacts(
+            artifacts = await workspace_files.collect_workspace_artifacts(
                 sandbox, {}, settings=settings, max_bytes=MAX_SKILL_BYTES
             )
             candidate, evidence = revision_artifact(artifacts)
@@ -217,7 +216,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
 
 def main() -> None:
     credentials_path, progress_path, report_path = map(Path, sys.argv[1:])
-    settings = Settings()
+    settings = file_worker_settings()
     credentials = load_role_credentials(credentials_path)
     progress = _ProgressEmitter(progress_path)
     try:
@@ -227,7 +226,7 @@ def main() -> None:
                 report["mlflow_run_id"] = _active_mlflow_run_id()
             _write_json_atomic(report_path, {"report": report})
             if tracked:
-                _mlflow_api().log_artifact(str(report_path))
+                mlflow.log_artifact(str(report_path))
     except asyncio.CancelledError:
         raise SystemExit(1) from None
 

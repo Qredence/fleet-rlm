@@ -17,13 +17,14 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from dspy.lm15 import Config, Message, Request
 from dspy.utils.exceptions import LMUnexpectedError
 from fastapi import HTTPException
+from pydantic import SecretStr
 from starlette.requests import Request as HttpRequest
 
 from fleet_rlm import api
 from fleet_rlm import chatgpt_plan as plan
-from fleet_rlm.http import chat as chat_routes
+from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
-from fleet_rlm.http import settings as settings_routes
+from fleet_rlm.http import turn as turns
 
 MODEL = "gpt-6-luna"
 CATALOG = [{"slug": MODEL, "display_name": "GPT-6 Luna"}]
@@ -160,7 +161,6 @@ def test_imports_legacy_defaults_and_prunes_retained_id_tokens(service, monkeypa
     assert resumed.defaults() == {"sub": reference}
 
 
-@pytest.mark.asyncio
 async def test_api_key_primary_can_run_when_plan_credentials_are_unreadable(service, monkeypatch):
     profile_id = connect(service, monkeypatch)
     reference = f"chatgpt/{profile_id}/{MODEL}"
@@ -176,24 +176,25 @@ async def test_api_key_primary_can_run_when_plan_credentials_are_unreadable(serv
         }
     )
     settings = SimpleNamespace(
-        llm_model="openai/primary", sub_llm_model="openai/sub", llm_base_url=None
+        llm_model="openai/primary",
+        sub_llm_model="openai/sub",
+        llm_base_url=None,
+        llm_api_key=SecretStr("offline"),
     )
     runtime = SimpleNamespace(chatgpt=service, settings=settings, sub_lm=dspy.LM("openai/sub"))
 
-    (root_model, _), sub_lm = await settings_routes._interactive_models(
+    (root_model, _), sub_lm = await http_models._interactive_models(
         request, runtime, settings, "openai/api-key-model"
     )
-    assert root_model == "openai/api-key-model"
+    assert root_model.model == "openai/api-key-model"
     assert sub_lm.model == f"chatgpt/{MODEL}"
     with pytest.raises(LMUnexpectedError) as failure:
         await sub_lm.acall(Request(sub_lm.model, (Message.user("Delegate"),)))
-    assert "credential storage is unavailable" in chat_routes._turn_failure_message(
-        failure.value, None
-    )
+    assert "credential storage is unavailable" in turns._turn_failure_message(failure.value, None)
 
     assert service.defaults() == {"primary": reference, "sub": reference}
     service.set_defaults({"sub": None})
-    _, sub_lm = await settings_routes._interactive_models(
+    _, sub_lm = await http_models._interactive_models(
         request, runtime, settings, "openai/api-key-model"
     )
     assert sub_lm is runtime.sub_lm
@@ -348,10 +349,9 @@ def test_inference_requires_terminal_success_and_redacts_errors(
         with pytest.raises(plan.PlanError, match=message) as failure:
             engine.complete(Request(MODEL, (Message.user("hi"),)))
     assert "secret" not in str(failure.value)
-    assert chat_routes._turn_failure_message(failure.value, None) == str(failure.value)
+    assert turns._turn_failure_message(failure.value, None) == str(failure.value)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("effort", [None, "high"])
 async def test_dspy_sync_and_async_use_subscription_responses(service, monkeypatch, effort):
     profile = connect(service, monkeypatch)
@@ -406,7 +406,6 @@ async def test_dspy_sync_and_async_use_subscription_responses(service, monkeypat
     assert sent[0]["instructions"] == "Answer precisely."
 
 
-@pytest.mark.asyncio
 async def test_only_local_fleet_can_manage_profiles_or_expose_callback(service, monkeypatch):
     profile_id = connect(service, monkeypatch)
     legacy = json.loads(service.path.read_text())

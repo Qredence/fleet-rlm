@@ -24,7 +24,7 @@ from daytona.v2.errors import (
 from daytona.v2.types import VolumeMount
 
 from fleet_rlm import interpreter
-from fleet_rlm.config import Settings
+from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.interpreter import (
     DATASET_VOLUME_MOUNT,
     DatasetVolumeError,
@@ -33,12 +33,10 @@ from fleet_rlm.interpreter import (
     delete_volume_dataset,
     ensure_dataset_volume,
     read_volume_dataset,
-    write_volume_dataset,
 )
 from fleet_rlm.opt_datasets import (
     DatasetValidationError,
     same_db_endpoint,
-    scrub_secrets,
     validate_and_summarize_jsonl,
 )
 from fleet_rlm.storage import ObjectStorage, StorageError, StorageIntegrityError
@@ -63,7 +61,6 @@ def _make_settings(**overrides: Any) -> Settings:
     return Settings(**base)
 
 
-@pytest.mark.asyncio
 async def test_storage_put_object_aborts_failed_multipart_and_cleans_corrupt_object(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -144,18 +141,10 @@ class _FakeVolumeSandbox:
         self.wait = AsyncMock()
         self.refresh_data = AsyncMock()
         self.store = store
-        self.atomic_calls: list[bool] = []
         self.fs = SimpleNamespace(
-            mkdir=AsyncMock(),
-            write_bytes=self._write_bytes,
             read_bytes=self._read_bytes,
-            remove=self._remove,
+            remove=AsyncMock(side_effect=self._remove),
         )
-
-    async def _write_bytes(self, path: str, content: bytes, *, atomic: bool = False) -> None:
-        self.refresh_data.assert_awaited_once()
-        self.atomic_calls.append(atomic)
-        self.store[path] = bytes(content)
 
     async def _read_bytes(self, path: str, *, max_response_bytes: int | None = None) -> bytes:
         self.refresh_data.assert_awaited_once()
@@ -171,7 +160,6 @@ class _FakeVolumeSandbox:
         del self.store[path]
 
 
-@pytest.mark.asyncio
 async def test_daytona_volume_rejects_reserved_search_name(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -190,7 +178,6 @@ async def test_daytona_volume_rejects_reserved_search_name(
     volumes.create.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
     await close_dataset_volume_helpers()
     settings = _make_settings()
@@ -223,11 +210,9 @@ async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
         assert await ensure_dataset_volume(settings, daytona=daytona) == ("vol-bucket-1", "bucket")
         volumes_api.create.assert_awaited_once_with(name="fleet-eval-datasets", type="bucket")
 
-        # Write mounts bucket read-write with air-gapped network policy and zero secrets
-        vol_name, rel = await write_volume_dataset(
-            settings, "datasets/sample.jsonl", b'{"task":"a"}\n', daytona=daytona
-        )
-        assert (vol_name, rel) == ("fleet-eval-datasets", "datasets/sample.jsonl")
+        # Legacy deletion still needs a writable, isolated mount.
+        files[f"{DATASET_VOLUME_MOUNT}/datasets/sample.jsonl"] = b'{"task":"a"}\n'
+        await delete_volume_dataset(settings, "absent.jsonl", daytona=daytona)
         write_kw = create_kwargs_log[0]
         assert write_kw["network_policy"] == {"block_all": True}
         assert "env" not in write_kw and "secrets" not in write_kw
@@ -263,8 +248,8 @@ async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
         daytona.v2.create.side_effect = create_lost_helper
         deletes = daytona.v2.delete.await_count
         with pytest.raises(DatasetVolumeError, match="Could not start Daytona dataset helper"):
-            await write_volume_dataset(settings, "lost.jsonl", b"fixture", daytona=daytona)
-        assert not created_sandboxes[-1].atomic_calls
+            await delete_volume_dataset(settings, "lost.jsonl", daytona=daytona)
+        created_sandboxes[-1].fs.remove.assert_not_awaited()
         assert daytona.v2.delete.await_count == deletes + 1
         daytona.v2.delete.assert_awaited_with(created_sandboxes[-1].id, timeout=30)
 
@@ -275,8 +260,7 @@ async def test_daytona_bucket_volume_ephemeral_read_only_and_caching() -> None:
         await close_dataset_volume_helpers()
 
 
-@pytest.mark.asyncio
-async def test_daytona_bucket_fallbacks_atomic_and_readonly() -> None:
+async def test_daytona_bucket_readonly_fallback() -> None:
     await close_dataset_volume_helpers()
     settings = _make_settings(daytona_dataset_volume="bucket-fallback-vol")
     files: dict[str, bytes] = {}
@@ -289,14 +273,6 @@ async def test_daytona_bucket_fallbacks_atomic_and_readonly() -> None:
         if mount.read_only is True:
             raise ReadOnlyUnsupportedError("ro unsupported")
         sb = _FakeVolumeSandbox(f"sb-fb-{create_calls}", files)
-        original_write = sb._write_bytes
-
-        async def write_with_atomic_err(path: str, content: bytes, *, atomic: bool = False) -> None:
-            if atomic:
-                pytest.fail("Bucket mounts require a direct write to the dataset key")
-            await original_write(path, content, atomic=False)
-
-        sb.fs.write_bytes = write_with_atomic_err
         return sb
 
     daytona = SimpleNamespace(
@@ -309,9 +285,9 @@ async def test_daytona_bucket_fallbacks_atomic_and_readonly() -> None:
         )
     )
     try:
-        await write_volume_dataset(settings, "a.jsonl", b"hello", daytona=daytona)
+        files[f"{DATASET_VOLUME_MOUNT}/a.jsonl"] = b"hello"
         assert await read_volume_dataset(settings, "a.jsonl", daytona=daytona) == b"hello"
-        _, read_attempt, retry = daytona.v2.create.await_args_list
+        read_attempt, retry = daytona.v2.create.await_args_list
         read_mount = read_attempt.kwargs["volumes"][0]
         assert read_mount.read_only is True
         assert retry.args == read_attempt.args
@@ -324,7 +300,6 @@ async def test_daytona_bucket_fallbacks_atomic_and_readonly() -> None:
         await close_dataset_volume_helpers()
 
 
-@pytest.mark.asyncio
 async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -363,11 +338,11 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
 
     try:
         assert await ensure_dataset_volume(settings, daytona=daytona) == ("vol-disk-1", "disk")
-        await write_volume_dataset(settings, "ds.jsonl", b"row1\n", daytona=daytona)
+        files[f"{DATASET_VOLUME_MOUNT}/ds.jsonl"] = b"row1\n"
         assert await read_volume_dataset(settings, "ds.jsonl", daytona=daytona) == b"row1\n"
         with pytest.raises(DatasetVolumeObjectMissing):
             await read_volume_dataset(settings, "missing.jsonl", daytona=daytona)
-        # Same disk helper sandbox was reused across write and read
+        # Same disk helper sandbox was reused across reads
         assert len(created) == 1
         assert daytona.v2.delete.await_count == 0
 
@@ -399,7 +374,8 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
         assert daytona.v2.delete.await_count == 1
 
         # Next call allocates a fresh helper; if it dies with SandboxNotRunningError, retries once
-        await write_volume_dataset(settings, "ds2.jsonl", b"row2\n", daytona=daytona)
+        files[f"{DATASET_VOLUME_MOUNT}/ds2.jsonl"] = b"row2\n"
+        assert await read_volume_dataset(settings, "ds2.jsonl", daytona=daytona) == b"row2\n"
         assert len(created) == 2
 
         async def dead_read(*_a: Any, **_k: Any) -> bytes:
@@ -413,7 +389,6 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
     assert daytona.v2.delete.await_count == 3
 
 
-@pytest.mark.asyncio
 async def test_daytona_disk_fallback_on_forbidden() -> None:
     await close_dataset_volume_helpers()
     settings = _make_settings(daytona_dataset_volume="forbidden-bucket-vol")

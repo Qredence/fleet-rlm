@@ -54,7 +54,7 @@ async def evaluate(
         headers["Authorization"] = (
             f"Bearer {settings.api_bearer_token.get_secret_value()}"
         )
-    output.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(output.mkdir, parents=True, exist_ok=True)
     cases = {case.id: case for case in CASES}
     tasks = {}
     skill_cases = (
@@ -81,7 +81,7 @@ async def evaluate(
     rows = (
         [
             row
-            for row in json.loads(resume.read_text())["rows"]
+            for row in json.loads(await asyncio.to_thread(resume.read_text))["rows"]
             if row["passed"] is not None
         ]
         if resume

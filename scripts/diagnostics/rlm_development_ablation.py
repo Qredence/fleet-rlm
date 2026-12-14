@@ -20,7 +20,7 @@ from dspy.teleprompt.gepa import InstructionProposer
 from fleet_rlm import interpreter, optimize
 from fleet_rlm.config import Settings
 from fleet_rlm.eval_metrics import RlmCaseOutcome, load_strict_json, rlm_metric
-from fleet_rlm.rlm_incumbent import RlmIncumbent, canonical_json_sha256
+from fleet_rlm.opt_spec import RlmIncumbent, canonical_json_sha256
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 
 FIXTURES = (

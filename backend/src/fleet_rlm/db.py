@@ -1,10 +1,11 @@
 """Postgres models and short, session-scoped repository operations."""
 
+import asyncio
 from collections.abc import Iterable
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, TypedDict
+from typing import Any, ClassVar, Literal, TypedDict, Unpack
 from uuid import UUID
 
 from alembic.config import Config
@@ -20,7 +21,6 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
-    Integer,
     Select,
     SmallInteger,
     Text,
@@ -36,7 +36,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, TSQUERY, TSVECTOR, insert
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH, TSQUERY, TSVECTOR, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -47,8 +47,9 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
-from fleet_rlm.config import Settings
-from fleet_rlm.rlm_incumbent import IncumbentIdentity
+from fleet_rlm.opt_spec import IncumbentIdentity, OptimizationTarget
+
+from .config import ProviderApiMode, ProviderDialect, Settings
 
 _ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
@@ -62,7 +63,6 @@ _RLM_PROMOTION_LOCK = (0x464C4545, 1)
 _LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 _OPT_DATASET_NAME_CONSTRAINT = "uq_optimization_datasets_name"
 _UPLOAD_LEASE = timedelta(minutes=5)
-_UNSET: Any = object()
 
 
 # Mutations lock the Session before its root Run. Allow foreign-key checks by child inserts.
@@ -76,29 +76,31 @@ type MemoryKind = Literal["fact", "procedure"]
 
 
 class Base(DeclarativeBase):
-    pass
+    type_annotation_map: ClassVar[dict] = {
+        str: Text,
+        float: Float,
+        datetime: DateTime(timezone=True),
+    }
 
 
 class Session(Base):
     __tablename__ = "sessions"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    title: Mapped[str] = mapped_column(Text)
+    title: Mapped[str]
     daytona_sandbox_id: Mapped[str | None] = mapped_column(Text, unique=True)
-    pending_sandbox_name: Mapped[str | None] = mapped_column(Text)
+    pending_sandbox_name: Mapped[str | None]
     sandbox_needs_cleanup: Mapped[bool] = mapped_column(server_default=text("false"))
     deleting: Mapped[bool] = mapped_column(server_default=text("false"))
-    upload_key: Mapped[str | None] = mapped_column(Text)
-    upload_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    upload_key: Mapped[str | None]
+    upload_started_at: Mapped[datetime | None]
     history_json: Mapped[JsonObject] = mapped_column(
         JSONB, server_default=text("""'{"messages": []}'::jsonb""")
     )
-    model_override: Mapped[str | None] = mapped_column(Text)
+    model_override: Mapped[str | None]
     reasoning_override: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
 class Run(Base):
@@ -116,14 +118,14 @@ class Run(Base):
     parent_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
     root_run_id: Mapped[UUID]
     depth: Mapped[int] = mapped_column(SmallInteger)
-    kind: Mapped[str] = mapped_column(Text)
-    prompt: Mapped[str] = mapped_column(Text)
-    answer: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str]
+    prompt: Mapped[str]
+    answer: Mapped[str | None]
     ui_parts: Mapped[list[JsonObject]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     status: Mapped[str] = mapped_column(Text, server_default=text("'running'"))
-    error: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    finished_at: Mapped[datetime | None]
 
 
 Index(_ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)
@@ -151,12 +153,12 @@ class File(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     session_id: Mapped[UUID] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
-    path: Mapped[str] = mapped_column(Text)
-    object_key: Mapped[str] = mapped_column(Text)
+    path: Mapped[str]
+    object_key: Mapped[str]
     sha256: Mapped[str] = mapped_column(CHAR(64))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
-    kind: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    kind: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class StagedFile(TypedDict):
@@ -176,7 +178,7 @@ class ObjectCleanup(Base):
     session_id: Mapped[UUID] = mapped_column(
         ForeignKey("sessions.id", ondelete="CASCADE"), index=True
     )
-    upload_id: Mapped[str | None] = mapped_column(Text)
+    upload_id: Mapped[str | None]
     run_id: Mapped[UUID | None] = mapped_column()
 
 
@@ -189,15 +191,15 @@ class Memory(Base):
     source_run_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("runs.id", name="fk_memories_source_run_id", ondelete="CASCADE")
     )
-    skill_name: Mapped[str | None] = mapped_column(Text)
+    skill_name: Mapped[str | None]
     procedure_scope: Mapped[MemoryScope | None] = mapped_column(Text)
     suggested_scope: Mapped[MemoryScope | None] = mapped_column(Text)
-    content: Mapped[str] = mapped_column(Text)
+    content: Mapped[str]
     approved: Mapped[bool] = mapped_column(server_default=text("false"))
     search_tsv: Mapped[str] = mapped_column(
         TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 Index("idx_memories_search_tsv", Memory.search_tsv, postgresql_using="gin")
@@ -210,32 +212,15 @@ class WorkspaceSettings(Base):
 
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
     overrides_json: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
-type OptimizationTarget = Literal["rlm", "skills", "memory"]
 type OptimizationJobTarget = Literal[
     "rlm", "skills", "memory", "procedure_memory", "skill_revision"
 ]
 type OptimizationDatasetSource = Literal["builtin", "custom", "db"]
 type OptimizationStorageBackend = Literal["neon", "daytona_volume"]
 type OptimizationJobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
-type LLMProviderDialect = Literal[
-    "openai",
-    "openai_compatible",
-    "anthropic",
-    "gemini",
-    "openrouter",
-    "xai",
-    "groq",
-    "deepseek",
-    "ollama",
-    "vllm",
-    "typesafe",
-]
-type LLMProviderApiMode = Literal["auto", "chat", "responses"]
 
 
 class LLMProvider(Base):
@@ -255,19 +240,17 @@ class LLMProvider(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    name: Mapped[str] = mapped_column(Text)
-    dialect: Mapped[str] = mapped_column(Text)
+    name: Mapped[str]
+    dialect: Mapped[str]
     api_mode: Mapped[str] = mapped_column(Text, server_default=text("'auto'"))
-    base_url: Mapped[str | None] = mapped_column(Text)
-    api_key_ciphertext: Mapped[str | None] = mapped_column(Text)
-    api_key_hint: Mapped[str | None] = mapped_column(Text)
-    default_model: Mapped[str | None] = mapped_column(Text)
+    base_url: Mapped[str | None]
+    api_key_ciphertext: Mapped[str | None]
+    api_key_hint: Mapped[str | None]
+    default_model: Mapped[str | None]
     cached_models_json: Mapped[list[JsonObject] | None] = mapped_column(JSONB)
-    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    last_tested_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
 class OptimizationDataset(Base):
@@ -284,16 +267,16 @@ class OptimizationDataset(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    name: Mapped[str] = mapped_column(Text)
-    target: Mapped[str] = mapped_column(Text)
+    name: Mapped[str]
+    target: Mapped[str]
     storage_backend: Mapped[str] = mapped_column(Text, server_default=text("'neon'"))
-    storage_volume: Mapped[str | None] = mapped_column(Text)
-    object_key: Mapped[str] = mapped_column(Text)
+    storage_volume: Mapped[str | None]
+    object_key: Mapped[str]
     sha256: Mapped[str] = mapped_column(CHAR(64))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
-    row_count: Mapped[int] = mapped_column(Integer)
+    row_count: Mapped[int]
     summary_json: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class OptimizationJob(Base):
@@ -314,16 +297,16 @@ class OptimizationJob(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    target: Mapped[str] = mapped_column(Text)
+    target: Mapped[str]
     memory_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("memories.id", name="fk_optimization_jobs_memory_id", ondelete="CASCADE"),
         index=True,
     )
-    program_kind: Mapped[str | None] = mapped_column(Text)
+    program_kind: Mapped[str | None]
     status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
     stage: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
-    dataset_source: Mapped[str] = mapped_column(Text)
-    dataset_name: Mapped[str | None] = mapped_column(Text)
+    dataset_source: Mapped[str]
+    dataset_name: Mapped[str | None]
     dataset_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("optimization_datasets.id", ondelete="SET NULL")
     )
@@ -338,26 +321,27 @@ class OptimizationJob(Base):
     progress_json: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     report_json: Mapped[JsonObject | None] = mapped_column(JSONB)
     log_tail: Mapped[str] = mapped_column(Text, server_default=text("''"))
-    saved: Mapped[bool | None] = mapped_column(Boolean)
-    baseline_score: Mapped[float | None] = mapped_column(Float)
-    optimized_score: Mapped[float | None] = mapped_column(Float)
-    train_size: Mapped[int | None] = mapped_column(Integer)
-    val_size: Mapped[int | None] = mapped_column(Integer)
-    holdout_size: Mapped[int | None] = mapped_column(Integer)
-    artifact_object_key: Mapped[str | None] = mapped_column(Text)
+    saved: Mapped[bool | None]
+    baseline_score: Mapped[float | None]
+    optimized_score: Mapped[float | None]
+    train_size: Mapped[int | None]
+    val_size: Mapped[int | None]
+    holdout_size: Mapped[int | None]
+    artifact_object_key: Mapped[str | None]
     artifact_sha256: Mapped[str | None] = mapped_column(CHAR(64))
     artifact_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
-    resolved_decision_model: Mapped[str | None] = mapped_column(Text)
-    mlflow_run_id: Mapped[str | None] = mapped_column(Text)
-    mlflow_experiment: Mapped[str | None] = mapped_column(Text)
+    resolved_decision_model: Mapped[str | None]
+    mlflow_run_id: Mapped[str | None]
+    mlflow_experiment: Mapped[str | None]
     cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
-    error: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    started_at: Mapped[datetime | None]
+    heartbeat_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
 
 
+ACTIVE_JOBS = OptimizationJob.status.in_(("queued", "running"))
 Index(_OPT_JOB_LOCK_INDEX, OptimizationJob.target, unique=True, postgresql_where=_ACTIVE_OPT_JOB)
 Index("idx_optimization_jobs_created", OptimizationJob.created_at.desc(), OptimizationJob.id.desc())
 Index(
@@ -382,12 +366,12 @@ class OptimizationPromotion(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    target: Mapped[str] = mapped_column(Text)
+    target: Mapped[str]
     job_id: Mapped[UUID] = mapped_column(ForeignKey("optimization_jobs.id", ondelete="RESTRICT"))
-    artifact_object_key: Mapped[str] = mapped_column(Text)
+    artifact_object_key: Mapped[str]
     artifact_sha256: Mapped[str] = mapped_column(CHAR(64))
     artifact_size_bytes: Mapped[int] = mapped_column(BigInteger)
-    resolved_decision_model: Mapped[str | None] = mapped_column(Text)
+    resolved_decision_model: Mapped[str | None]
     decision_provider_id: Mapped[UUID | None] = mapped_column(
         ForeignKey(
             "llm_providers.id",
@@ -400,7 +384,7 @@ class OptimizationPromotion(Base):
     promoted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rolled_back_at: Mapped[datetime | None]
 
 
 Index(
@@ -463,12 +447,16 @@ def create_db(settings: Settings) -> tuple[AsyncEngine, SessionFactory]:
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
-async def check_schema_revision(engine: AsyncEngine) -> None:
+def _schema_heads() -> tuple[Path, set[str]]:
     config_path = Path(__file__).with_name("alembic.ini")
     if not config_path.is_file():
         config_path = Path(__file__).resolve().parents[2] / "alembic.ini"
     scripts = ScriptDirectory.from_config(Config(str(config_path)))
-    expected = set(scripts.get_heads())
+    return config_path, set(scripts.get_heads())
+
+
+async def check_schema_revision(engine: AsyncEngine) -> None:
+    config_path, expected = await asyncio.to_thread(_schema_heads)
     async with engine.connect() as connection:
         current = set(
             await connection.run_sync(
@@ -486,6 +474,17 @@ async def check_schema_revision(engine: AsyncEngine) -> None:
             f"Use the Alembic configuration at {config_path}. "
             "If the database is newer, run a Fleet-RLM version that supports its revision."
         )
+
+
+@contextmanager
+def _on_conflict(constraint: str, error: Exception):
+    """Translate only the named unique violation, including failures at commit."""
+    try:
+        yield
+    except IntegrityError as exc:
+        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == constraint:
+            raise error from exc
+        raise
 
 
 async def create_session(
@@ -506,6 +505,13 @@ async def get_session_or_raise(db: SessionFactory, session_id: UUID) -> Session:
         return session
 
 
+async def _lock_session(connection: AsyncSession, session_id: UUID) -> Session:
+    session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
+    if session is None or session.deleting:
+        raise SessionNotFoundError(session_id)
+    return session
+
+
 async def rebind_session_sandbox(
     db: SessionFactory,
     session_id: UUID,
@@ -517,9 +523,7 @@ async def rebind_session_sandbox(
 ) -> tuple[str | None, bool]:
     """Compare-and-swap the current allocation without holding a provider connection."""
     async with db.begin() as connection:
-        session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
-        if session is None or session.deleting:
-            raise SessionNotFoundError(f"Session {session_id} does not exist")
+        session = await _lock_session(connection, session_id)
         if owner_run_id is not None:
             await _require_active_root(connection, session_id, owner_run_id)
         if session.daytona_sandbox_id != expected:
@@ -549,9 +553,7 @@ async def reserve_session_sandbox(
 ) -> tuple[str, bool]:
     """Commit the create identity before sending the provider request."""
     async with db.begin() as connection:
-        session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
-        if session is None or session.deleting:
-            raise SessionNotFoundError(session_id)
+        session = await _lock_session(connection, session_id)
         await _require_active_root(connection, session_id, owner_run_id)
         if session.daytona_sandbox_id != expected:
             raise TurnConflictError("Workspace allocation changed while reserving a sandbox")
@@ -580,11 +582,11 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
         )
         .returning(Run)
     )
-    try:
+    with _on_conflict(
+        _ROOT_LOCK_INDEX, TurnConflictError(f"Session {session_id} already has a running root")
+    ):
         async with db.begin() as connection:
-            session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
-            if session is None or session.deleting:
-                raise SessionNotFoundError(session_id)
+            session = await _lock_session(connection, session_id)
             if upload_is_active(session):
                 raise UploadConflictError(f"Session {session_id} already has an upload in progress")
             if session.upload_key is not None:
@@ -598,10 +600,6 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
                     if title:
                         session.title = title if len(title) <= 80 else title[:79].rstrip() + "…"
             return (await connection.scalars(statement)).one()
-    except IntegrityError as exc:
-        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == _ROOT_LOCK_INDEX:
-            raise TurnConflictError(f"Session {session_id} already has a running root") from exc
-        raise
 
 
 async def create_child_run(
@@ -703,13 +701,14 @@ async def finish_run(
                 )
                 .values(status=status, finished_at=func.now())
             )
-            for child_id, parts in (child_snapshots or {}).items():
-                await connection.execute(
-                    running_children.where(Run.id == child_id).values(
-                        ui_parts=transcript_value(parts)
-                    )
+            if child_snapshots:
+                snapshots = {
+                    child_id: literal(transcript_value(parts), type_=JSONB)
+                    for child_id, parts in child_snapshots.items()
+                }
+                running_children = running_children.values(
+                    ui_parts=case(snapshots, value=Run.id, else_=Run.ui_parts)
                 )
-            # Admission can commit before an interrupted callback records a snapshot.
             await connection.execute(running_children)
         if row.parent_run_id is None and history_json is not None:
             await connection.execute(
@@ -738,22 +737,17 @@ async def reap_stale_runs(
 ) -> int:
     """Fail expired runs and running descendants of expired roots in one transaction."""
     cutoff = func.now() - timedelta(seconds=timeout_seconds)
+    running = [Run.status == "running"]
+    if session_id is not None:
+        running.append(Run.session_id == session_id)
     expired = (
         update(Run)
-        .where(Run.status == "running")
+        .where(*running)
         .values(status="failed", error="Run expired", finished_at=func.now())
     )
-    if session_id is not None:
-        expired = expired.where(Run.session_id == session_id)
+    root_expired = (Run.parent_run_id.is_(None), Run.created_at < cutoff)
     async with db.begin() as connection:
-        root_is_stale = (
-            Run.parent_run_id.is_(None),
-            Run.status == "running",
-            Run.created_at < cutoff,
-        )
-        candidates = select(Run.session_id).where(*root_is_stale)
-        if session_id is not None:
-            candidates = candidates.where(Run.session_id == session_id)
+        candidates = select(Run.session_id).where(*running, *root_expired)
         sessions = (
             await connection.scalars(
                 select(Session)
@@ -765,7 +759,7 @@ async def reap_stale_runs(
         roots = (
             await connection.execute(
                 expired.where(
-                    *root_is_stale, Run.session_id.in_([session.id for session in sessions])
+                    *root_expired, Run.session_id.in_([session.id for session in sessions])
                 ).returning(Run.id, Run.session_id)
             )
         ).all()
@@ -784,11 +778,6 @@ async def reap_stale_runs(
         )
         reaped_children = max(getattr(children, "rowcount", 0) or 0, 0)
         return len(roots) + reaped_children
-
-
-async def get_session_ui_messages(db: SessionFactory, session_id: UUID) -> list[JsonObject]:
-    messages, _ = await get_session_ui_message_page(db, session_id)
-    return messages
 
 
 async def get_session_ui_message_page(
@@ -828,43 +817,38 @@ async def get_session_ui_message_page(
     return messages, next_before
 
 
+def _session_root(session_id: UUID, run_id: UUID, *columns):
+    return (
+        select(*columns)
+        .join(Session, Session.id == Run.session_id)
+        .where(
+            Run.id == run_id,
+            Run.session_id == session_id,
+            Run.parent_run_id.is_(None),
+            Session.deleting.is_(False),
+        )
+    )
+
+
 async def get_turn_for_refinement(
     db: SessionFactory, session_id: UUID, run_id: UUID
 ) -> tuple[Run, Memory | None] | None:
+    query = _session_root(session_id, run_id, Run, Memory).outerjoin(
+        Memory, Memory.source_run_id == Run.id
+    )
     async with db() as connection:
-        row = (
-            await connection.execute(
-                select(Run, Memory)
-                .join(Session, Session.id == Run.session_id)
-                .outerjoin(Memory, Memory.source_run_id == Run.id)
-                .where(
-                    Run.id == run_id,
-                    Run.session_id == session_id,
-                    Run.parent_run_id.is_(None),
-                    Session.deleting.is_(False),
-                )
-            )
-        ).one_or_none()
+        row = (await connection.execute(query)).one_or_none()
         return (row[0], row[1]) if row is not None else None
 
 
 async def get_turn_trace_context(
     db: SessionFactory, session_id: UUID, run_id: UUID
 ) -> tuple[str, list[JsonObject]] | None:
+    query = _session_root(session_id, run_id, Run.prompt, Run.ui_parts).where(
+        Run.status != "running"
+    )
     async with db() as connection:
-        row = (
-            await connection.execute(
-                select(Run.prompt, Run.ui_parts)
-                .join(Session, Session.id == Run.session_id)
-                .where(
-                    Run.id == run_id,
-                    Run.session_id == session_id,
-                    Run.parent_run_id.is_(None),
-                    Run.status != "running",
-                    Session.deleting.is_(False),
-                )
-            )
-        ).one_or_none()
+        row = (await connection.execute(query)).one_or_none()
         return (row[0], row[1]) if row is not None else None
 
 
@@ -908,6 +892,15 @@ async def save_turn_memory(
     return memory
 
 
+def _completed_turns(session_id: UUID):
+    return (
+        Run.session_id == session_id,
+        Run.parent_run_id.is_(None),
+        Run.status == "completed",
+        Run.answer.is_not(None),
+    )
+
+
 async def get_session_prior_turns(
     db: SessionFactory, session_id: UUID, *, max_turns: int, max_chars: int
 ) -> list[dict[str, str]]:
@@ -926,12 +919,7 @@ async def get_session_prior_turns(
                         Run.ui_parts, cast('$[*] ? (@.type == "data-turn-details").data', JSONPATH)
                     ),
                 )
-                .where(
-                    Run.session_id == session_id,
-                    Run.parent_run_id.is_(None),
-                    Run.status == "completed",
-                    Run.answer.is_not(None),
-                )
+                .where(*_completed_turns(session_id))
                 .order_by(Run.id.desc())
                 .limit(max_turns)
             )
@@ -965,13 +953,7 @@ async def get_session_prior_turns(
 async def get_session_prior_prompt(db: SessionFactory, session_id: UUID, run_id: UUID) -> str:
     async with db() as connection:
         prompt = await connection.scalar(
-            select(Run.prompt).where(
-                Run.id == run_id,
-                Run.session_id == session_id,
-                Run.parent_run_id.is_(None),
-                Run.status == "completed",
-                Run.answer.is_not(None),
-            )
+            select(Run.prompt).where(Run.id == run_id, *_completed_turns(session_id))
         )
     if prompt is None:
         raise ValueError("Saved user message is unavailable")
@@ -991,10 +973,7 @@ async def list_unpublished_inline_documents(db: SessionFactory, session_id: UUID
         rows = await connection.scalars(
             select(Run.id)
             .where(
-                Run.session_id == session_id,
-                Run.parent_run_id.is_(None),
-                Run.status == "completed",
-                Run.answer.is_not(None),
+                *_completed_turns(session_id),
                 func.length(Run.prompt) > INLINE_DOCUMENT_MIN_CHARS,
                 ~registered.exists(),
             )
@@ -1007,9 +986,7 @@ async def publish_root_inputs(
     db: SessionFactory, session_id: UUID, run_id: UUID, files: list[StagedFile]
 ) -> list[File]:
     async with db.begin() as connection:
-        session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
-        if session is None or session.deleting:
-            raise SessionNotFoundError(session_id)
+        await _lock_session(connection, session_id)
         await _require_active_root(connection, session_id, run_id)
         return await _publish_files(connection, session_id, files)
 
@@ -1018,10 +995,7 @@ async def list_saved_results(
     db: SessionFactory, session_id: UUID, before: UUID | None = None
 ) -> list[dict[str, str]]:
     query = select(Run.id, func.left(Run.prompt, 160), func.left(Run.answer, 160)).where(
-        Run.session_id == session_id,
-        Run.parent_run_id.is_(None),
-        Run.status == "completed",
-        Run.answer.is_not(None),
+        *_completed_turns(session_id)
     )
     if before is not None:
         query = query.where(Run.id < before)
@@ -1036,12 +1010,7 @@ async def list_saved_results(
 async def get_saved_result(db: SessionFactory, session_id: UUID, run_id: UUID) -> str:
     async with db() as connection:
         answer = await connection.scalar(
-            select(Run.answer).where(
-                Run.id == run_id,
-                Run.session_id == session_id,
-                Run.parent_run_id.is_(None),
-                Run.status == "completed",
-            )
+            select(Run.answer).where(Run.id == run_id, *_completed_turns(session_id))
         )
     if answer is None:
         raise ValueError("Saved result is unavailable")
@@ -1052,34 +1021,16 @@ async def upsert_file_record(
     db: SessionFactory,
     session_id: UUID,
     *,
-    path: str,
-    sha256: str,
-    size_bytes: int,
-    kind: Literal["input", "artifact"],
-    object_key: str,
     expected_upload: str | None = None,
+    **file: Unpack[StagedFile],
 ) -> File:
     async with db.begin() as connection:
         if expected_upload is not None:
-            session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
-            if session is None or session.deleting or session.upload_key != expected_upload:
+            session = await _lock_session(connection, session_id)
+            if session.upload_key != expected_upload:
                 raise SessionNotFoundError(session_id)
             session.upload_key = session.upload_started_at = None
-        return (
-            await _publish_files(
-                connection,
-                session_id,
-                [
-                    dict(
-                        path=path,
-                        sha256=sha256,
-                        size_bytes=size_bytes,
-                        kind=kind,
-                        object_key=object_key,
-                    )
-                ],
-            )
-        )[0]
+        return (await _publish_files(connection, session_id, [file]))[0]
 
 
 def _file_upsert(session_id: UUID, *, path: str, **values: Any):
@@ -1115,6 +1066,8 @@ async def _publish_files(
             )
         ).all()
     )
+    if any(file.keys() != StagedFile.__annotations__.keys() for file in files):
+        raise ValueError("Invalid staged file fields")
     incoming = {file["path"]: file["object_key"] for file in files}
     shadowed = replaced_file_paths(existing, incoming)
     obsolete = {existing[path] for path in shadowed} | {
@@ -1152,8 +1105,8 @@ async def register_object_write(
     run_id: UUID | None = None,
 ) -> None:
     async with db.begin() as connection:
-        session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
-        if session is None or session.deleting or (run_id is None and session.upload_key != key):
+        session = await _lock_session(connection, session_id)
+        if run_id is None and session.upload_key != key:
             raise SessionNotFoundError(session_id)
         if run_id is not None:
             await _require_active_root(connection, session_id, run_id)
@@ -1342,33 +1295,20 @@ async def recall_procedures(
                     .limit(limit)
                 )
             )
-        if len(procedures) < limit:
+        global_filters = [
+            *filters,
+            Memory.procedure_scope == "global",
+            Memory.skill_name.is_(None) | Memory.skill_name.in_(selected_skills),
+            Memory.session_id.in_(select(Session.id).where(Session.deleting.is_(False))),
+        ]
+        for scope in ([*local, Memory.skill_name.is_(None)], global_filters):
+            if len(procedures) >= limit:
+                break
+            # A concurrent scope change between statements must not duplicate a procedure.
+            if procedures:
+                scope.append(Memory.id.not_in([row.id for row in procedures]))
             procedures.extend(
-                await _match_memories(
-                    connection,
-                    query,
-                    [*local, Memory.skill_name.is_(None)],
-                    limit - len(procedures),
-                )
-            )
-        if len(procedures) < limit:
-            procedures.extend(
-                await _match_memories(
-                    connection,
-                    query,
-                    [
-                        *filters,
-                        Memory.procedure_scope == "global",
-                        Memory.skill_name.is_(None) | Memory.skill_name.in_(selected_skills),
-                        Memory.session_id.in_(
-                            select(Session.id).where(Session.deleting.is_(False))
-                        ),
-                        # Each statement has its own snapshot, so a concurrent promotion
-                        # could otherwise return a local procedure again.
-                        Memory.id.not_in([procedure.id for procedure in procedures]),
-                    ],
-                    limit - len(procedures),
-                )
+                await _match_memories(connection, query, scope, limit - len(procedures))
             )
         return procedures
 
@@ -1459,26 +1399,20 @@ async def lock_model_providers(connection: AsyncSession, models: Iterable[object
 async def update_workspace_settings_overrides(
     db: SessionFactory, changes: dict[str, Any]
 ) -> dict[str, Any]:
+    # Merge under the singleton row lock. Null deletes only the named top-level fields.
+    fields = {key: value for key, value in changes.items() if value is not None}
+    removed = list(changes.keys() - fields.keys())
+    statement = insert(WorkspaceSettings).values(id=1, overrides_json=fields)
+    merged = WorkspaceSettings.overrides_json.concat(statement.excluded.overrides_json)
+    if removed:
+        merged = merged.self_group().op("-")(cast(removed, ARRAY(Text)))
+    statement = statement.on_conflict_do_update(
+        index_elements=[WorkspaceSettings.id],
+        set_={"overrides_json": merged, "updated_at": func.now()},
+    ).returning(WorkspaceSettings.overrides_json)
     async with db.begin() as connection:
-        await lock_model_providers(
-            connection, (value for key, value in changes.items() if key in _WORKSPACE_MODEL_ROLES)
-        )
-        await connection.execute(
-            insert(WorkspaceSettings)
-            .values(id=1, overrides_json={})
-            .on_conflict_do_nothing(index_elements=[WorkspaceSettings.id])
-        )
-        row = await connection.get(WorkspaceSettings, 1, with_for_update=True)
-        if row is None:
-            raise RuntimeError("Workspace settings singleton row could not be initialized")
-        merged = dict(row.overrides_json or {})
-        for key, value in changes.items():
-            if value is None:
-                merged.pop(key, None)
-            else:
-                merged[key] = value
-        row.overrides_json = merged
-    return dict(merged)
+        await lock_model_providers(connection, (fields.get(key) for key in _WORKSPACE_MODEL_ROLES))
+        return (await connection.execute(statement)).scalar_one()
 
 
 async def reset_workspace_settings_overrides(db: SessionFactory) -> dict[str, Any]:
@@ -1526,43 +1460,39 @@ async def get_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvider
         return await connection.get(LLMProvider, provider_id)
 
 
+class _ProviderFields(TypedDict, total=False):
+    base_url: str | None
+    api_key_ciphertext: str | None
+    api_key_hint: str | None
+    default_model: str | None
+    cached_models_json: list[JsonObject] | None
+    last_tested_at: datetime | None
+
+
+class _ProviderChanges(_ProviderFields, total=False):
+    name: str
+    dialect: ProviderDialect
+    api_mode: ProviderApiMode
+
+
 async def create_llm_provider(
     db: SessionFactory,
     *,
     name: str,
-    dialect: LLMProviderDialect,
-    api_mode: LLMProviderApiMode = "auto",
-    base_url: str | None = None,
-    api_key_ciphertext: str | None = None,
-    api_key_hint: str | None = None,
-    default_model: str | None = None,
-    cached_models_json: list[JsonObject] | None = None,
-    last_tested_at: datetime | None = None,
+    dialect: ProviderDialect,
+    api_mode: ProviderApiMode = "auto",
+    **fields: Unpack[_ProviderFields],
 ) -> LLMProvider:
-    try:
+    if fields.keys() - _ProviderFields.__annotations__.keys():
+        raise TypeError("Unknown provider field")
+    provider = LLMProvider(name=name, dialect=dialect, api_mode=api_mode, **fields)
+    with _on_conflict(
+        _LLM_PROVIDER_NAME_CONSTRAINT,
+        OptimizationConflictError(f"An LLM provider named '{name}' already exists"),
+    ):
         async with db.begin() as connection:
-            provider = LLMProvider(
-                name=name,
-                dialect=dialect,
-                api_mode=api_mode,
-                base_url=base_url,
-                api_key_ciphertext=api_key_ciphertext,
-                api_key_hint=api_key_hint,
-                default_model=default_model,
-                cached_models_json=cached_models_json,
-                last_tested_at=last_tested_at,
-            )
             connection.add(provider)
-        return provider
-    except IntegrityError as exc:
-        if (
-            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-            == _LLM_PROVIDER_NAME_CONSTRAINT
-        ):
-            raise OptimizationConflictError(
-                f"An LLM provider named '{name}' already exists"
-            ) from exc
-        raise
+    return provider
 
 
 async def update_llm_provider(
@@ -1570,56 +1500,26 @@ async def update_llm_provider(
     provider_id: UUID,
     *,
     expected_updated_at: datetime | None = None,
-    name: str = _UNSET,
-    dialect: LLMProviderDialect = _UNSET,
-    api_mode: LLMProviderApiMode = _UNSET,
-    base_url: str | None = _UNSET,
-    api_key_ciphertext: str | None = _UNSET,
-    api_key_hint: str | None = _UNSET,
-    default_model: str | None = _UNSET,
-    cached_models_json: list[JsonObject] | None = _UNSET,
-    last_tested_at: datetime | None = _UNSET,
+    **values: Unpack[_ProviderChanges],
 ) -> LLMProvider | None:
-    values: dict[str, Any] = {}
-    if name is not _UNSET:
-        values["name"] = name
-    if dialect is not _UNSET:
-        values["dialect"] = dialect
-    if api_mode is not _UNSET:
-        values["api_mode"] = api_mode
-    if base_url is not _UNSET:
-        values["base_url"] = base_url
-    if api_key_ciphertext is not _UNSET:
-        values["api_key_ciphertext"] = api_key_ciphertext
-    if api_key_hint is not _UNSET:
-        values["api_key_hint"] = api_key_hint
-    if default_model is not _UNSET:
-        values["default_model"] = default_model
-    if cached_models_json is not _UNSET:
-        values["cached_models_json"] = cached_models_json
-    if last_tested_at is not _UNSET:
-        values["last_tested_at"] = last_tested_at
+    if values.keys() - _ProviderChanges.__annotations__.keys():
+        raise TypeError("Unknown provider field")
     if not values:
         return await get_llm_provider(db, provider_id)
-    values["updated_at"] = func.now()
-    try:
+    with _on_conflict(
+        _LLM_PROVIDER_NAME_CONSTRAINT,
+        OptimizationConflictError(f"An LLM provider named '{values.get('name')}' already exists"),
+    ):
         async with db.begin() as connection:
             stmt = update(LLMProvider).where(LLMProvider.id == provider_id)
             if expected_updated_at is not None:
                 stmt = stmt.where(LLMProvider.updated_at == expected_updated_at)
-            row = await connection.scalar(stmt.values(**values).returning(LLMProvider))
+            row = await connection.scalar(
+                stmt.values(updated_at=func.now(), **values).returning(LLMProvider)
+            )
             if row is None and await connection.get(LLMProvider, provider_id) is not None:
                 raise OptimizationConflictError("Provider changed during the request; retry")
             return row
-    except IntegrityError as exc:
-        if (
-            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-            == _LLM_PROVIDER_NAME_CONSTRAINT
-        ):
-            raise OptimizationConflictError(
-                f"An LLM provider named '{name}' already exists"
-            ) from exc
-        raise
 
 
 def _guard_workspace_provider_removal(overrides: dict[str, Any], provider_id: UUID) -> None:
@@ -1672,11 +1572,7 @@ async def delete_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvi
                 "Provider is assigned to a session model override. "
                 "Choose a replacement in the session before deleting it."
             )
-        active_jobs = (
-            await connection.scalars(
-                select(OptimizationJob).where(OptimizationJob.status.in_(("queued", "running")))
-            )
-        ).all()
+        active_jobs = (await connection.scalars(select(OptimizationJob).where(ACTIVE_JOBS))).all()
         provider_id_str = str(provider_id)
         for job in active_jobs:
             if job.decision_provider_id == provider_id or _config_references_provider(
@@ -1756,7 +1652,7 @@ async def begin_optimization_dataset_deletion(
         active_ref = await connection.scalar(
             select(OptimizationJob.id).where(
                 OptimizationJob.dataset_id == dataset_id,
-                OptimizationJob.status.in_(("queued", "running")),
+                ACTIVE_JOBS,
             )
         )
         if active_ref is not None:
@@ -1817,6 +1713,14 @@ async def _check_rlm_admission(
     _check_rlm_promotion_identity(await _lock_active_promotion(connection, target), incumbent)
 
 
+async def _lock_decision_provider(connection: AsyncSession, provider_id: UUID | None):
+    if provider_id is None:
+        return
+    provider = await connection.get(LLMProvider, provider_id, with_for_update={"key_share": True})
+    if provider is None:
+        raise LookupError(f"LLM provider {provider_id} does not exist")
+
+
 async def create_optimization_job(
     db: SessionFactory,
     *,
@@ -1832,7 +1736,10 @@ async def create_optimization_job(
     expected_memory_content: str | None = None,
     rlm_incumbent: IncumbentIdentity | None = None,
 ) -> OptimizationJob:
-    try:
+    with _on_conflict(
+        _OPT_JOB_LOCK_INDEX,
+        OptimizationJobBusyError(f"Target '{target}' already has an active optimization job"),
+    ):
         async with db.begin() as connection:
             await _check_rlm_admission(connection, target, program_kind, rlm_incumbent)
             if dataset_id is not None:
@@ -1845,14 +1752,7 @@ async def create_optimization_job(
                     raise LookupError(f"Optimization dataset {dataset_id} does not exist")
                 if dataset.summary_json.get("deletion_pending"):
                     raise OptimizationConflictError("Dataset deletion is pending")
-            if decision_provider_id is not None:
-                provider = await connection.get(
-                    LLMProvider,
-                    decision_provider_id,
-                    with_for_update={"key_share": True},
-                )
-                if provider is None:
-                    raise LookupError(f"LLM provider {decision_provider_id} does not exist")
+            await _lock_decision_provider(connection, decision_provider_id)
             if memory_id is not None:
                 await _lock_pending_evaluation_memory(
                     connection, memory_id, expected_memory_content
@@ -1873,59 +1773,55 @@ async def create_optimization_job(
             )
             connection.add(job)
         return job
-    except IntegrityError as exc:
-        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) == _OPT_JOB_LOCK_INDEX:
-            raise OptimizationJobBusyError(
-                f"Target '{target}' already has an active optimization job"
-            ) from exc
-        raise
 
 
-async def touch_optimization_job_heartbeat(db: SessionFactory, job_id: UUID) -> bool:
-    """Refresh heartbeat_at for an active optimization job."""
+class _JobProgress(TypedDict, total=False):
+    status: Literal["queued", "running"] | None
+    stage: str | None
+    progress_json: JsonObject | None
+    log_tail: str | None
+    started_at: datetime | None
+
+
+async def _update_active_job(db: SessionFactory, job_id: UUID, returning, **fields):
+    values = {key: value for key, value in fields.items() if value is not None}
+    query = (
+        update(OptimizationJob)
+        .where(OptimizationJob.id == job_id, ACTIVE_JOBS)
+        .values(heartbeat_at=func.now(), **values)
+        .returning(returning)
+    )
     async with db.begin() as connection:
-        result = await connection.execute(
-            update(OptimizationJob)
-            .where(
-                OptimizationJob.id == job_id,
-                OptimizationJob.status.in_(("queued", "running")),
-            )
-            .values(heartbeat_at=func.now())
-        )
-        return max(getattr(result, "rowcount", 0) or 0, 0) > 0
+        return await connection.scalar(query)
 
 
 async def update_optimization_job_progress(
-    db: SessionFactory,
-    job_id: UUID,
-    *,
-    status: Literal["queued", "running"] | None = None,
-    stage: str | None = None,
-    progress_json: JsonObject | None = None,
-    log_tail: str | None = None,
-    started_at: datetime | None = None,
-) -> OptimizationJob | None:
-    values: dict[str, Any] = {"heartbeat_at": func.now()}
-    if status is not None:
-        values["status"] = status
-    if stage is not None:
-        values["stage"] = stage
-    if progress_json is not None:
-        values["progress_json"] = progress_json
-    if log_tail is not None:
-        values["log_tail"] = log_tail
-    if started_at is not None:
-        values["started_at"] = started_at
-    async with db.begin() as connection:
-        return await connection.scalar(
-            update(OptimizationJob)
-            .where(
-                OptimizationJob.id == job_id,
-                OptimizationJob.status.in_(("queued", "running")),
-            )
-            .values(**values)
-            .returning(OptimizationJob)
-        )
+    db: SessionFactory, job_id: UUID, **progress: Unpack[_JobProgress]
+) -> bool | None:
+    """Heartbeat and read cancellation atomically. None means ownership was lost."""
+    if progress.keys() - _JobProgress.__annotations__.keys():
+        raise TypeError("Unknown job progress field")
+    return await _update_active_job(db, job_id, OptimizationJob.cancel_requested, **progress)
+
+
+class _JobOutcome(TypedDict, total=False):
+    saved: bool | None
+    baseline_score: float | None
+    optimized_score: float | None
+    train_size: int | None
+    val_size: int | None
+    holdout_size: int | None
+    progress_json: JsonObject | None
+    report_json: JsonObject | None
+    log_tail: str | None
+    artifact_object_key: str | None
+    artifact_sha256: str | None
+    artifact_size_bytes: int | None
+    resolved_decision_model: str | None
+    decision_provider_id: UUID | None
+    mlflow_run_id: str | None
+    mlflow_experiment: str | None
+    error: str | None
 
 
 async def finish_optimization_job(
@@ -1934,74 +1830,13 @@ async def finish_optimization_job(
     *,
     status: TerminalStatus,
     stage: str,
-    saved: bool | None = None,
-    baseline_score: float | None = None,
-    optimized_score: float | None = None,
-    train_size: int | None = None,
-    val_size: int | None = None,
-    holdout_size: int | None = None,
-    progress_json: JsonObject | None = None,
-    report_json: JsonObject | None = None,
-    log_tail: str | None = None,
-    artifact_object_key: str | None = None,
-    artifact_sha256: str | None = None,
-    artifact_size_bytes: int | None = None,
-    resolved_decision_model: str | None = None,
-    decision_provider_id: UUID | None = None,
-    mlflow_run_id: str | None = None,
-    mlflow_experiment: str | None = None,
-    error: str | None = None,
+    **outcome: Unpack[_JobOutcome],
 ) -> OptimizationJob | None:
-    values: dict[str, Any] = {
-        "status": status,
-        "stage": stage,
-        "heartbeat_at": func.now(),
-        "finished_at": func.now(),
-    }
-    if saved is not None:
-        values["saved"] = saved
-    if baseline_score is not None:
-        values["baseline_score"] = baseline_score
-    if optimized_score is not None:
-        values["optimized_score"] = optimized_score
-    if train_size is not None:
-        values["train_size"] = train_size
-    if val_size is not None:
-        values["val_size"] = val_size
-    if holdout_size is not None:
-        values["holdout_size"] = holdout_size
-    if progress_json is not None:
-        values["progress_json"] = progress_json
-    if report_json is not None:
-        values["report_json"] = report_json
-    if log_tail is not None:
-        values["log_tail"] = log_tail
-    if artifact_object_key is not None:
-        values["artifact_object_key"] = artifact_object_key
-    if artifact_sha256 is not None:
-        values["artifact_sha256"] = artifact_sha256
-    if artifact_size_bytes is not None:
-        values["artifact_size_bytes"] = artifact_size_bytes
-    if resolved_decision_model is not None:
-        values["resolved_decision_model"] = resolved_decision_model
-    if decision_provider_id is not None:
-        values["decision_provider_id"] = decision_provider_id
-    if mlflow_run_id is not None:
-        values["mlflow_run_id"] = mlflow_run_id
-    if mlflow_experiment is not None:
-        values["mlflow_experiment"] = mlflow_experiment
-    if error is not None:
-        values["error"] = error
-    async with db.begin() as connection:
-        return await connection.scalar(
-            update(OptimizationJob)
-            .where(
-                OptimizationJob.id == job_id,
-                OptimizationJob.status.in_(("queued", "running")),
-            )
-            .values(**values)
-            .returning(OptimizationJob)
-        )
+    if outcome.keys() - _JobOutcome.__annotations__.keys():
+        raise TypeError("Unknown job outcome field")
+    return await _update_active_job(
+        db, job_id, OptimizationJob, status=status, stage=stage, finished_at=func.now(), **outcome
+    )
 
 
 async def request_optimization_job_cancel(
@@ -2018,14 +1853,6 @@ async def request_optimization_job_cancel(
         return job
 
 
-async def is_optimization_job_cancel_requested(db: SessionFactory, job_id: UUID) -> bool:
-    async with db() as connection:
-        flag = await connection.scalar(
-            select(OptimizationJob.cancel_requested).where(OptimizationJob.id == job_id)
-        )
-        return bool(flag)
-
-
 async def reap_stale_optimization_jobs(db: SessionFactory, timeout_seconds: int) -> int:
     cutoff = func.now() - timedelta(seconds=timeout_seconds)
     last_activity = func.coalesce(
@@ -2034,12 +1861,10 @@ async def reap_stale_optimization_jobs(db: SessionFactory, timeout_seconds: int)
         OptimizationJob.created_at,
     )
     async with db.begin() as connection:
-        if connection is None:
-            return 0
         result = await connection.execute(
             update(OptimizationJob)
             .where(
-                OptimizationJob.status.in_(("queued", "running")),
+                ACTIVE_JOBS,
                 last_activity < cutoff,
             )
             .values(
@@ -2092,16 +1917,12 @@ async def promote_optimization_artifact(
     rlm_incumbent: IncumbentIdentity | None = None,
     rlm_fallback: IncumbentIdentity | None = None,
 ) -> OptimizationPromotion:
-    try:
+    with _on_conflict(
+        _OPT_PROMOTION_LOCK_INDEX,
+        OptimizationConflictError(f"Target '{target}' has a concurrent promotion in progress"),
+    ):
         async with db.begin() as connection:
-            if decision_provider_id is not None:
-                provider = await connection.get(
-                    LLMProvider,
-                    decision_provider_id,
-                    with_for_update={"key_share": True},
-                )
-                if provider is None:
-                    raise LookupError(f"LLM provider {decision_provider_id} does not exist")
+            await _lock_decision_provider(connection, decision_provider_id)
             active = await _lock_active_promotion(connection, target)
             if target == "rlm":
                 if rlm_incumbent is None:
@@ -2133,15 +1954,6 @@ async def promote_optimization_artifact(
             )
             connection.add(promotion)
             return promotion
-    except IntegrityError as exc:
-        if (
-            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-            == _OPT_PROMOTION_LOCK_INDEX
-        ):
-            raise OptimizationConflictError(
-                f"Target '{target}' has a concurrent promotion in progress"
-            ) from exc
-        raise
 
 
 async def rollback_optimization_target(
@@ -2150,7 +1962,12 @@ async def rollback_optimization_target(
     *,
     mode: Literal["previous", "env"] = "previous",
 ) -> OptimizationPromotion | None:
-    try:
+    with _on_conflict(
+        _OPT_PROMOTION_LOCK_INDEX,
+        OptimizationConflictError(
+            f"Target '{target}' has a concurrent promotion or rollback in progress"
+        ),
+    ):
         async with db.begin() as connection:
             current = await _lock_active_promotion(connection, target)
             if current is None:
@@ -2177,15 +1994,6 @@ async def rollback_optimization_target(
             previous.active = True
             previous.rolled_back_at = None
             return previous
-    except IntegrityError as exc:
-        if (
-            getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
-            == _OPT_PROMOTION_LOCK_INDEX
-        ):
-            raise OptimizationConflictError(
-                f"Target '{target}' has a concurrent promotion or rollback in progress"
-            ) from exc
-        raise
 
 
 async def list_active_optimization_promotions(

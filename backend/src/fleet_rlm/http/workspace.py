@@ -19,26 +19,39 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
-from .. import agent, chatgpt_plan
+from .. import chatgpt_plan
 from .. import db as store
-from ..activity_evidence import public_transcript
+from .. import memory as memories_api
+from ..activity import public_transcript
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
-    WorkspaceBrowseLimit,
     delete_pending_sandbox,
     delete_sandbox_by_id,
     get_running_sandbox,
-    list_workspace_files,
-    read_browsable_workspace_file,
 )
 from ..skills import MAX_SKILL_BYTES
 from ..storage import ObjectStorage, StorageError, StorageIntegrityError, StorageObjectMissing
+from ..workspace_files import (
+    WorkspaceBrowseLimit,
+    list_workspace_files,
+    read_browsable_workspace_file,
+)
 from . import memory_evaluations
-from .dependencies import DbDep, Runtime, RuntimeDep, _skill_registry
-from .providers import _local_chatgpt
-from .settings import (
+from .dependencies import (
+    DbDep,
+    Runtime,
+    RuntimeDep,
+    _local_chatgpt,
+    _reclaim_discarded_objects,
+    _safe_component,
+    _session,
+    _skill_registry,
+    _try_object_cleanup,
+    _valid_file_path,
+)
+from .models import (
     ChatModel,
     ReasoningEffort,
     _applied_effort,
@@ -51,12 +64,6 @@ from .settings import (
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
-
-
-_WORKSPACE_STARTUP_HELP = (
-    "Fleet could not start the workspace. Try again. If the problem persists, "
-    "ask your administrator to check the Daytona image and region."
-)
 
 
 class SessionCreate(BaseModel):
@@ -137,7 +144,7 @@ class MemoryView(BaseModel):
     @field_validator("content")
     @classmethod
     def display_fact(cls, content: str) -> str:
-        return agent.memory_fact(content)
+        return memories_api.memory_fact(content)
 
 
 class MemoryEdit(BaseModel):
@@ -149,17 +156,6 @@ class MemoryEdit(BaseModel):
 
 class RefineTurnView(BaseModel):
     memory: MemoryView | None
-
-
-async def _session(
-    db: AsyncSession, session_id: UUID, *, for_update: bool = False
-) -> store.Session:
-    session = await db.get(
-        store.Session, session_id, with_for_update=store.SESSION_WRITE_LOCK if for_update else None
-    )
-    if session is None or session.deleting:
-        raise store.SessionNotFoundError(session_id)
-    return session
 
 
 async def _editable_session(db: AsyncSession, session_id: UUID) -> store.Session:
@@ -331,11 +327,7 @@ async def session_messages(
     before: UUID | None = None,
 ) -> list[dict]:
     await store.get_session_or_raise(runtime.sessionmaker, session_id)
-    if limit is None and before is None:
-        return public_transcript(
-            await store.get_session_ui_messages(runtime.sessionmaker, session_id)
-        )
-    page_size = limit if limit is not None else 25
+    page_size = 25 if before is not None and limit is None else limit
     messages, next_before = await store.get_session_ui_message_page(
         runtime.sessionmaker, session_id, limit=page_size, before=before
     )
@@ -344,40 +336,6 @@ async def session_messages(
         params = urlencode({"limit": page_size, "before": str(next_before)})
         response.headers["Link"] = f'<{path}?{params}>; rel="prev"'
     return public_transcript(messages)
-
-
-def _safe_component(name: str) -> bool:
-    return (
-        bool(name)
-        and name == name.strip()
-        and name not in {".", ".."}
-        and not any(char in name for char in "/\\:%")
-        and name.isprintable()
-        and len(name.encode()) <= 255
-    )
-
-
-def _valid_file_path(path: str) -> bool:
-    root, *parts = path.split("/")
-    return root in {"files", "artifacts"} and bool(parts) and all(map(_safe_component, parts))
-
-
-async def _reclaim_discarded_objects(runtime: Runtime, session_id: UUID) -> None:
-    reclaimed = []
-    try:
-        for entry in await store.list_discarded_objects(runtime.sessionmaker, session_id):
-            await runtime.storage.reclaim(entry.object_key, entry.upload_id)
-            reclaimed.append(entry.object_key)
-    finally:
-        if reclaimed:
-            await store.forget_discarded_objects(runtime.sessionmaker, reclaimed)
-
-
-async def _try_object_cleanup(runtime: Runtime, session_id: UUID) -> None:
-    try:
-        await _reclaim_discarded_objects(runtime, session_id)
-    except (StorageError, SQLAlchemyError) as error:
-        _LOG.warning("Workspace object cleanup will retry (%s)", type(error).__name__)
 
 
 @router.post(
@@ -601,7 +559,7 @@ async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -
     try:
         await _copy_committed_file(runtime, record, path)
     except (Exception, asyncio.CancelledError):
-        path.unlink(missing_ok=True)
+        await asyncio.to_thread(path.unlink, missing_ok=True)
         raise
     return _TemporaryFileResponse(
         path,
@@ -615,7 +573,7 @@ class _TemporaryFileResponse(FileResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            Path(self.path).unlink(missing_ok=True)
+            await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
 
 
 @router.get("/memories")
@@ -761,7 +719,7 @@ async def edit_memory(
     db: DbDep,
     runtime: RuntimeDep,
 ) -> MemoryView:
-    content = agent.memory_fact(payload.content) if payload.content is not None else None
+    content = memories_api.memory_fact(payload.content) if payload.content is not None else None
     if content == "":
         raise HTTPException(422, "Memory content is required")
     if payload.procedure_scope is not None and payload.approved is not True:
@@ -799,16 +757,16 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
         raise HTTPException(409, "Only completed turns can be refined")
     if existing is not None:
         return RefineTurnView(memory=MemoryView.model_validate(existing))
-    skills, observations = agent.refinement_evidence(run.ui_parts)
+    skills, observations = memories_api.refinement_evidence(run.ui_parts)
     if not observations:
         raise HTTPException(409, "This turn has no saved RLM telemetry")
     effective = await _effective_settings(runtime)
     try:
         async with asyncio.timeout(30):
-            draft = await agent.refine_turn(
+            draft = await memories_api.refine_turn(
                 run.prompt, skills, observations, lm=await _workspace_sub_lm(runtime, effective)
             )
-    except agent.UngroundedMemoryError as error:
+    except memories_api.UngroundedMemoryError as error:
         _LOG.warning("Refinement rejected for %s (%s)", run.id, error)
         draft = None
     except TimeoutError as error:
@@ -821,7 +779,7 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
     suggested_scope: store.MemoryScope = "session"
     try:
         async with asyncio.timeout(5):
-            suggested_scope = await agent.recommend_procedure_scope(
+            suggested_scope = await memories_api.recommend_procedure_scope(
                 draft, lm=await _request_decision_lm(runtime, effective)
             )
     except Exception as error:

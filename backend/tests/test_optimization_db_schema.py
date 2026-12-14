@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 
 from fleet_rlm import db
 from fleet_rlm.config import Settings
-from fleet_rlm.rlm_incumbent import IncumbentIdentity, snapshot
+from fleet_rlm.opt_spec import IncumbentIdentity, snapshot
 
 
 def _base_settings(**overrides: Any) -> Settings:
@@ -68,7 +68,6 @@ def test_new_config_settings_defaults_and_validation() -> None:
         _base_settings(optimization_heartbeat_stale_seconds=5)
 
 
-@pytest.mark.asyncio
 async def test_schema_revision_check():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     scripts = ScriptDirectory.from_config(config)
@@ -173,7 +172,6 @@ class _FakeAsyncSessionFactory:
         yield self._conn
 
 
-@pytest.mark.asyncio
 async def test_reap_stale_optimization_jobs_uses_db_now_and_heartbeat_coalesce() -> None:
     executed_sql: list[str] = []
 
@@ -195,28 +193,24 @@ async def test_reap_stale_optimization_jobs_uses_db_now_and_heartbeat_coalesce()
     assert "now() -" in sql
 
 
-@pytest.mark.asyncio
 async def test_touch_heartbeat_and_progress_update_refresh_heartbeat_at() -> None:
     executed_sql: list[str] = []
 
     class Conn:
-        async def execute(self, stmt: Any):
-            executed_sql.append(_compile_pg(stmt))
-            return SimpleNamespace(rowcount=1)
-
         async def scalar(self, stmt: Any):
             executed_sql.append(_compile_pg(stmt))
-            return SimpleNamespace(id=uuid4())
+            return True
 
     factory = _FakeAsyncSessionFactory(Conn())
-    assert await db.touch_optimization_job_heartbeat(factory, uuid4()) is True  # type: ignore[arg-type]
-    assert "heartbeat_at=now()" in executed_sql[0].lower()
+    for stage in (None, "eval"):
+        cancelled = await db.update_optimization_job_progress(factory, uuid4(), stage=stage)  # type: ignore[arg-type]
+        assert cancelled is True
+        sql = executed_sql[-1].lower()
+        assert "heartbeat_at=now()" in sql
+        assert "returning optimization_jobs.cancel_requested" in sql
+    assert len(executed_sql) == 2
 
-    await db.update_optimization_job_progress(factory, uuid4(), stage="eval")  # type: ignore[arg-type]
-    assert "heartbeat_at=now()" in executed_sql[1].lower()
 
-
-@pytest.mark.asyncio
 async def test_create_optimization_job_locks_dataset_and_provider_for_key_share() -> None:
     ds_id = uuid4()
     dataset = SimpleNamespace(id=ds_id, summary_json={})
@@ -283,7 +277,6 @@ async def test_create_optimization_job_locks_dataset_and_provider_for_key_share(
         )
 
 
-@pytest.mark.asyncio
 async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> None:
     t1 = datetime(2026, 1, 1, tzinfo=UTC)
     t2 = t1 + timedelta(minutes=5)
@@ -382,14 +375,44 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
         )
 
 
-@pytest.mark.asyncio
-async def test_rlm_promotion_serializes_first_activation_replacement_and_rollback() -> None:
+def _isolated_db():
     url = os.environ.get("FLEET_TEST_OPTIMIZATION_DATABASE_URL")
     if not url:
         pytest.skip("Requires a disposable, migrated PostgreSQL 18 fleet_incumbent_test DB")
     parsed = urlsplit(url)
     assert parsed.hostname in {"127.0.0.1", "localhost"} and parsed.path == "/fleet_incumbent_test"
-    engine, factory = db.create_db(_base_settings(database_url=url, database_direct_url=url))
+    return db.create_db(_base_settings(database_url=url, database_direct_url=url))
+
+
+async def test_partial_provider_update_preserves_credentials_and_fences_old_versions():
+    engine, factory = _isolated_db()
+    provider = await db.create_llm_provider(
+        factory,
+        name=str(uuid4()),
+        dialect="openai",
+        api_key_ciphertext="stored",
+        default_model="previous",
+    )
+    try:
+        updated = await db.update_llm_provider(
+            factory, provider.id, expected_updated_at=provider.updated_at, default_model=None
+        )
+        assert updated is not None and updated.default_model is None
+        assert updated.api_key_ciphertext == "stored"
+        with pytest.raises(db.OptimizationConflictError, match="Provider changed"):
+            await db.update_llm_provider(
+                factory,
+                provider.id,
+                expected_updated_at=provider.updated_at,
+                api_key_ciphertext=None,
+            )
+    finally:
+        await db.delete_llm_provider(factory, provider.id)
+        await engine.dispose()
+
+
+async def test_rlm_promotion_serializes_first_activation_replacement_and_rollback() -> None:
+    engine, factory = _isolated_db()
     fallback = snapshot({"test": "default"}, source="default").identity
     job_ids = []
 
@@ -491,7 +514,6 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
         await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_llm_provider_delete_conflict_checks_and_crud() -> None:
     provider_id = uuid4()
     provider = db.LLMProvider(id=provider_id, name="OpenAI Prod", dialect="openai", api_mode="auto")

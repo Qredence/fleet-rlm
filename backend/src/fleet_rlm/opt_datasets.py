@@ -1,27 +1,33 @@
-"""Shared optimization dataset validation, secret scanning/scrubbing, and DB endpoint guards."""
+"""Optimization dataset validation and database endpoint guards."""
 
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
-import re
-from collections.abc import Iterator, Mapping, Sequence
+import math
+import random
+import threading
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from dataclasses import field as data_field
 from pathlib import Path
-from typing import Any, Literal, cast, overload
-from urllib.parse import unquote, unquote_plus, urlsplit
+from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 
-from pydantic import SecretStr
+import dspy
 
-from .config import Settings
-from .skill_names import SkillLabelNames, leading_skill_pins
+from .config import Settings, contains_secret
+from .opt_spec import OptimizationTarget
+from .skills import SkillLabelNames, leading_skill_pins
 
-type OptimizationTarget = Literal["rlm", "skills", "memory"]
 type SplitKind = Literal["train", "val", "holdout"]
 
 VALID_OPT_TARGETS: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm")
 VALID_SPLITS: frozenset[str] = frozenset({"train", "val", "holdout"})
 VALID_VERIFIER_TYPES: frozenset[str] = frozenset(
-    {"exact", "json", "fact_checklist", "artifact", "rubric"}
+    {"exact", "json", "fact_checklist", "artifact", "rubric", "label_count"}
 )
 CHALLENGE_DATASET_ID = "builtin:rlm:challenge-v1"
 CHALLENGE_DATASET_NAME = "Fleet Challenge v1"
@@ -34,125 +40,9 @@ BUILTIN_DATASETS: dict[str, tuple[OptimizationTarget, str]] = {
 MAX_DATASET_BYTES = 10 * 1024 * 1024
 MAX_DATASET_ROWS = 2000
 
-_SECRET_SCAN_RE = re.compile(
-    r"(?:"
-    r"sk-[A-Za-z0-9_-]{16,}"
-    r"|dtn_[A-Za-z0-9_-]{12,}"
-    r"|tvly-[A-Za-z0-9_-]{12,}"
-    r"|napi_[A-Za-z0-9_-]{12,}"
-    r"|xai-[A-Za-z0-9_-]{12,}"
-    r"|gsk_[A-Za-z0-9_-]{16,}"
-    r"|AIza[0-9A-Za-z_-]{20,}"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}"
-    r"|github_pat_[A-Za-z0-9_]{20,}"
-    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
-    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
-    r"|postgres(?:ql)?(?:\+psycopg)?://[^\s\"'<>]+"
-    r"|https?://[^/\s\"'@:]+:[^/\s\"'@]+@[^\s\"'<>]+"
-    r"|Bearer\s+[A-Za-z0-9._~+/-]{16,}=*"
-    r"|[?&](?:api_?key|access_?token|auth_?token|token|secret|password|key)=[^\s&\"'#<>]+"
-    r")",
-    re.IGNORECASE,
-)
-SECRET_SCAN_RE = _SECRET_SCAN_RE
-# Logs also contain CLI-style assignments that are valid text inside a dataset.
-_LOG_SECRET_RE = re.compile(
-    _SECRET_SCAN_RE.pattern + r"|gsk_[A-Za-z0-9_-]{12,}"
-    r"|(?:api[_-]?key|token|secret|password)=[^\s&\"']{6,}",
-    re.IGNORECASE,
-)
-
 
 class DatasetValidationError(ValueError):
     """Raised when an optimization JSONL dataset fails schema, split, size, or secret validation."""
-
-
-def contains_secret(text: str) -> bool:
-    """Return True if *text* matches any raw credential or secret pattern."""
-    return bool(_SECRET_SCAN_RE.search(text))
-
-
-def database_url_secrets(settings: Settings, *urls: str | None) -> list[str]:
-    """Collect PostgreSQL DSNs and password values for exact-match redaction."""
-    secrets = []
-    optimization_url = settings.optimization_database_url
-    for url in (
-        settings.database_url,
-        settings.database_direct_url,
-        optimization_url.get_secret_value() if optimization_url is not None else None,
-        *urls,
-    ):
-        if not url:
-            continue
-        secrets.append(url)
-        try:
-            parts = urlsplit(url)
-            if password := parts.password:
-                secrets.extend((password, unquote(password)))
-            for pair in parts.query.split("&"):
-                key, _, value = pair.partition("=")
-                if value and unquote_plus(key) == "password":
-                    secrets.extend((value, unquote_plus(value)))
-        except ValueError:
-            continue
-    return secrets
-
-
-def optimizer_settings_secrets(settings: Settings, *urls: str | None) -> list[str]:
-    """Collect typed host credentials and database URL fragments for optimizer sinks."""
-    values = database_url_secrets(settings, *urls)
-    values.extend(value.get_secret_value() for _, value in settings if isinstance(value, SecretStr))
-    return values
-
-
-@overload
-def scrub_secrets(value: str, extra_secrets: Sequence[str] = ()) -> str:
-    pass
-
-
-@overload
-def scrub_secrets(value: dict[str, Any], extra_secrets: Sequence[str] = ()) -> dict[str, Any]:
-    pass
-
-
-@overload
-def scrub_secrets(value: list[Any], extra_secrets: Sequence[str] = ()) -> list[Any]:
-    pass
-
-
-@overload
-def scrub_secrets(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
-    pass
-
-
-def scrub_secrets(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
-    """Recursively redact secrets in strings, dicts, lists, and tuples."""
-    ordered_extras = sorted({s for s in extra_secrets if s}, key=len, reverse=True)
-    return _scrub_recursive(value, ordered_extras)
-
-
-def _scrub_string(text: str, ordered_extras: Sequence[str]) -> str:
-    cleaned = _LOG_SECRET_RE.sub("[REDACTED]", text)
-    for secret in ordered_extras:
-        cleaned = cleaned.replace(secret, "[REDACTED]")
-    return cleaned
-
-
-def _scrub_recursive(value: Any, ordered_extras: Sequence[str]) -> Any:
-    if isinstance(value, str):
-        return _scrub_string(value, ordered_extras)
-    if isinstance(value, dict):
-        return {
-            (_scrub_string(k, ordered_extras) if isinstance(k, str) else k): _scrub_recursive(
-                v, ordered_extras
-            )
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_scrub_recursive(item, ordered_extras) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_scrub_recursive(item, ordered_extras) for item in value)
-    return value
 
 
 def normalize_pg_url(url: str) -> str:
@@ -219,17 +109,14 @@ def _validate_existing_memories(raw: Any, *, line_no: int) -> None:
             raise DatasetValidationError(
                 f"Line {line_no}: existing_memories[{idx}] must be an object"
             )
-        scope = mem.get("scope")
-        if scope is not None:
-            if not isinstance(scope, str) or scope.strip() not in {"global", "session"}:
+        for field, allowed in (
+            ("scope", ("global", "session")),
+            ("status", ("approved", "pending")),
+        ):
+            value = mem.get(field)
+            if value is not None and (not isinstance(value, str) or value.strip() not in allowed):
                 raise DatasetValidationError(
-                    f"Line {line_no}: existing_memories[{idx}] has invalid scope {scope!r}"
-                )
-        status = mem.get("status")
-        if status is not None:
-            if not isinstance(status, str) or status.strip() not in {"approved", "pending"}:
-                raise DatasetValidationError(
-                    f"Line {line_no}: existing_memories[{idx}] has invalid status {status!r}"
+                    f"Line {line_no}: existing_memories[{idx}] has invalid {field} {value!r}"
                 )
 
 
@@ -391,31 +278,38 @@ def _validate_skill_row(row, line_no, skill_names: SkillLabelNames | None):
     return bool(primary or pins)
 
 
-def _validate_memory_row(row, line_no):
+def parse_memory_row(row: Mapping[str, Any], line_no: int) -> dict[str, Any]:
+    """Read legacy exchanges and current labels identically at admission and evaluation."""
+    location = f"Line {line_no}"
     exchange = row.get("turn_exchange")
-    has_task = isinstance(row.get("task"), str) and bool(row["task"].strip())
-    has_exchange = (isinstance(exchange, str) and bool(exchange.strip())) or (
-        isinstance(exchange, dict)
-        and isinstance(exchange.get("task"), str)
-        and bool(exchange["task"].strip())
-    )
-    if not (has_task or has_exchange):
-        raise DatasetValidationError(
-            f"Line {line_no}: memory rows require 'task' or 'turn_exchange'"
-        )
+    if "task" in row or "answer" in row:
+        exchange = row
+    if isinstance(exchange, str):
+        exchange = {"task": exchange}
+    if not isinstance(exchange, Mapping):
+        exchange = {}
+    task = exchange.get("task")
+    if not isinstance(task, str) or not task.strip():
+        raise DatasetValidationError(f"{location}: memory rows require 'task' or 'turn_exchange'")
     if "worth_saving" not in row and "should_save" not in row:
         raise DatasetValidationError(
-            f"Line {line_no}: memory rows require 'worth_saving' or 'should_save'"
+            f"{location}: memory rows require 'worth_saving' or 'should_save'"
         )
     worth = bool(row.get("worth_saving", row.get("should_save")))
     action = row.get("action")
-    if action is not None and action not in {"insert", "update", "skip"}:
-        raise DatasetValidationError(f"Line {line_no}: invalid action {action!r}")
+    if action is not None and action not in ("insert", "update", "skip"):
+        raise DatasetValidationError(f"{location}: invalid action {action!r}")
     scope = row.get("scope")
-    if scope is not None and scope not in {"global", "session"}:
-        raise DatasetValidationError(f"Line {line_no}: invalid scope {scope!r}")
+    if scope is not None and scope not in ("global", "session"):
+        raise DatasetValidationError(f"{location}: invalid scope {scope!r}")
     _validate_existing_memories(row.get("existing_memories"), line_no=line_no)
-    return worth
+    return {
+        "task": task.strip()[:2000],
+        "answer": str(exchange.get("answer") or "").strip()[:4000],
+        "worth_saving": worth,
+        "action": action or ("insert" if worth else "skip"),
+        "scope": scope or "session",
+    }
 
 
 def decode_inline_files(raw: object, *, location: str) -> dict[str, bytes]:
@@ -473,6 +367,20 @@ def parse_rlm_fixtures(
     return files, dict(web) if web is not None else None, max_actions
 
 
+def valid_label_count(spec: Mapping[str, Any]) -> bool:
+    labels = spec.get("labels")
+    return (
+        isinstance(labels, dict)
+        and bool(labels)
+        and all(isinstance(v, str) and v.strip() for v in labels.values())
+        and all(isinstance(key, str) and key.strip() for key in labels)
+        and all(
+            isinstance(spec.get(key), str) and spec[key].strip()
+            for key in ("path", "label", "count_key")
+        )
+    )
+
+
 def parse_rlm_answer(
     row: Mapping[str, Any], *, location: str
 ) -> tuple[str, str, dict[str, Any] | None]:
@@ -487,6 +395,10 @@ def parse_rlm_answer(
             raise DatasetValidationError(
                 f"{location}: invalid verifier {verifier!r} "
                 f"(expected type in {sorted(VALID_VERIFIER_TYPES)})"
+            )
+        if kind == "label_count" and not valid_label_count(verifier):
+            raise DatasetValidationError(
+                f"{location}: label_count requires labels, path, label and count_key"
             )
         if answer is not None and not isinstance(answer, str):
             raise DatasetValidationError(f"{location}: 'answer' must be a string when provided")
@@ -577,7 +489,7 @@ def validate_and_summarize_jsonl(
             positive = (
                 _validate_skill_row(row, line_no, skill_names)
                 if target == "skills"
-                else _validate_memory_row(row, line_no)
+                else parse_memory_row(row, line_no)["worth_saving"]
             )
             positive_count += positive
             negative_count += not positive
@@ -629,3 +541,373 @@ def validate_and_summarize_jsonl(
 def example_lineage(example: object) -> str | None:
     raw = getattr(example, "lineage", None)
     return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+@dataclass(frozen=True, slots=True)
+class CaseSpec:
+    case_id: str
+    fixture_id: str | None = None
+    fixtures_module_path: Path | None = None
+    fixtures_fallback_dirs: tuple[Path, ...] = ()
+    input_files: dict[str, bytes] = data_field(default_factory=dict)
+    web_fixtures: dict[str, Any] | None = None
+    enable_web_tools: bool = False
+    enable_spawn_agent: bool = True
+
+
+def _example_split(example: dspy.Example) -> str | None:
+    raw = getattr(example, "split", None)
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def _validate_disjoint_lineages(*partitions: Sequence[dspy.Example]) -> None:
+    seen: dict[str, int] = {}
+    for split_idx, part in enumerate(partitions):
+        for example in part:
+            lineage = example_lineage(example)
+            if lineage is None:
+                continue
+            prev = seen.get(lineage)
+            if prev is not None and prev != split_idx:
+                raise ValueError(f"Lineage {lineage!r} leaks across multiple dataset splits")
+            seen[lineage] = split_idx
+
+
+def _group_by_lineage(examples: Sequence[dspy.Example]) -> list[list[dspy.Example]]:
+    grouped: dict[str, list[dspy.Example]] = defaultdict(list)
+    for index, example in enumerate(examples):
+        lineage = example_lineage(example)
+        key = f"lineage:{lineage}" if lineage is not None else f"row:{index}"
+        grouped[key].append(example)
+    return list(grouped.values())
+
+
+def _explicit_partitions(
+    examples: Sequence[dspy.Example], *, merge_validation: bool = False
+) -> dict[str, list[dspy.Example]] | None:
+    splits = [_example_split(example) for example in examples]
+    if not any(splits):
+        return None
+    if None in splits:
+        raise ValueError("Either all examples or no examples may specify 'split'")
+    partitions: dict[str, list[dspy.Example]] = defaultdict(list)
+    for example, split in zip(examples, splits, strict=True):
+        assert split is not None
+        partitions["holdout" if merge_validation and split == "val" else split].append(example)
+    return partitions
+
+
+def _train_target(total: int, ratio: float) -> int:
+    return max(1, min(total - 1, round(total * ratio)))
+
+
+def _partition_groups(
+    groups: list[list[dspy.Example]], target: int
+) -> tuple[list[dspy.Example], list[dspy.Example]]:
+    train: list[dspy.Example] = []
+    holdout: list[dspy.Example] = []
+    for index, group in enumerate(groups, 1):
+        into_train = not train or (index < len(groups) and len(train) + len(group) <= target)
+        (train if into_train else holdout).extend(group)
+    return train, holdout
+
+
+def _stratified_groups(
+    groups: list[list[dspy.Example]],
+    *,
+    rng: random.Random,
+    train_ratio: float,
+    total: int,
+    stratify_key: Callable[[dspy.Example], Any],
+) -> tuple[list[dspy.Example], list[dspy.Example]]:
+    strata: dict[Any, list[list[dspy.Example]]] = defaultdict(list)
+    for group in groups:
+        strata[stratify_key(group[0])].append(group)
+
+    train: list[dspy.Example] = []
+    holdout: list[dspy.Example] = []
+    leftovers: list[list[dspy.Example]] = []
+    for stratum in sorted(strata, key=repr):
+        stratum_groups = strata[stratum]
+        rng.shuffle(stratum_groups)
+        if len(stratum_groups) == 1:
+            leftovers.extend(stratum_groups)
+            continue
+        target = _train_target(sum(map(len, stratum_groups)), train_ratio)
+        stratum_train, stratum_holdout = _partition_groups(stratum_groups, target)
+        train.extend(stratum_train)
+        holdout.extend(stratum_holdout)
+
+    # Singleton strata fill the global target, even if an entire group overshoots it.
+    rng.shuffle(leftovers)
+    target = _train_target(total, train_ratio)
+    for index, group in enumerate(leftovers, 1):
+        into_train = not train or (len(train) < target and (holdout or index < len(leftovers)))
+        (train if into_train else holdout).extend(group)
+    return train, holdout
+
+
+def split_examples(
+    examples: Sequence[dspy.Example],
+    *,
+    train_ratio: float = 0.7,
+    seed: int = 0,
+    stratify_key: Callable[[dspy.Example], Any] | None = None,
+) -> tuple[list[dspy.Example], list[dspy.Example]]:
+    """Deterministically split examples into non-empty, lineage-disjoint train and holdout sets.
+
+    Honors explicit `split` attributes ("train" vs "holdout"/"val") when present on all examples,
+    preserves `lineage` grouping when present, and supports optional stratification.
+    """
+    if not 0.0 < train_ratio < 1.0:
+        raise ValueError("train_ratio must be strictly between 0 and 1")
+    if len(examples) < 2:
+        raise ValueError("At least 2 examples are required to split train and holdout sets")
+
+    if (explicit := _explicit_partitions(examples, merge_validation=True)) is not None:
+        train, holdout = explicit["train"], explicit["holdout"]
+        if not train or not holdout:
+            raise ValueError(
+                "Explicit splits must contain at least one 'train' and one 'holdout' example"
+            )
+        _validate_disjoint_lineages(train, holdout)
+        return train, holdout
+
+    has_lineage = any(example_lineage(ex) is not None for ex in examples)
+    if not has_lineage and stratify_key is None:
+        items = list(examples)
+        random.Random(seed).shuffle(items)
+        split_at = _train_target(len(items), train_ratio)
+        return items[:split_at], items[split_at:]
+
+    groups = _group_by_lineage(examples)
+    if len(groups) < 2:
+        raise ValueError(
+            "At least 2 distinct lineages are required to split train and holdout sets"
+        )
+
+    rng = random.Random(seed)
+    total = len(examples)
+    if stratify_key is None:
+        rng.shuffle(groups)
+        train, holdout = _partition_groups(groups, _train_target(total, train_ratio))
+    else:
+        train, holdout = _stratified_groups(
+            groups, rng=rng, train_ratio=train_ratio, total=total, stratify_key=stratify_key
+        )
+
+    if not train or not holdout:
+        raise ValueError("Unable to construct non-empty train and holdout splits")
+    _validate_disjoint_lineages(train, holdout)
+    return train, holdout
+
+
+def split_train_val_holdout(
+    examples: Sequence[dspy.Example],
+    *,
+    train_ratio: float = 0.6,
+    val_ratio: float = 0.2,
+    seed: int = 0,
+) -> tuple[list[dspy.Example], list[dspy.Example], list[dspy.Example]]:
+    """Deterministically split examples into non-empty, lineage-disjoint train/val/holdout sets.
+
+    Honors explicit `split` attributes ("train"|"val"|"holdout") when present on all examples,
+    and keeps rows with the same `lineage` in a single split.
+    """
+    if not math.isfinite(train_ratio) or not math.isfinite(val_ratio):
+        raise ValueError("train_ratio and val_ratio must be finite numbers")
+    if train_ratio <= 0.0 or val_ratio <= 0.0 or train_ratio + val_ratio >= 1.0:
+        raise ValueError(
+            "train_ratio and val_ratio must be positive and sum to strictly less than 1"
+        )
+    total = len(examples)
+    if total < 3:
+        raise ValueError(
+            "At least 3 examples are required to split train, validation, and holdout sets"
+        )
+
+    if (explicit := _explicit_partitions(examples)) is not None:
+        train, val, holdout = explicit["train"], explicit["val"], explicit["holdout"]
+        if not train or not val or not holdout:
+            raise ValueError(
+                "Explicit 3-way splits must include non-empty 'train', 'val', and 'holdout' sets"
+            )
+        _validate_disjoint_lineages(train, val, holdout)
+        return train, val, holdout
+
+    train_target = max(1, min(total - 2, round(total * train_ratio)))
+    val_target = max(1, min(total - train_target - 1, round(total * val_ratio)))
+    if not any(example_lineage(ex) is not None for ex in examples):
+        items = list(examples)
+        random.Random(seed).shuffle(items)
+        val_end = train_target + val_target
+        return items[:train_target], items[train_target:val_end], items[val_end:]
+
+    groups = _group_by_lineage(examples)
+    if len(groups) < 3:
+        raise ValueError(
+            "At least 3 distinct lineages are required to split train, validation, and holdout sets"
+        )
+    random.Random(seed).shuffle(groups)
+    holdout_target = total - train_target - val_target
+
+    # Guarantee one group per split first, then assign remaining groups to the split
+    # farthest below its target fraction.
+    buckets: list[list[dspy.Example]] = [list(groups[0]), list(groups[1]), list(groups[2])]
+    targets = (train_target, val_target, holdout_target)
+    for group in groups[3:]:
+        best_bucket = min(
+            range(3),
+            key=lambda idx: (len(buckets[idx]) / targets[idx], len(buckets[idx]), idx),
+        )
+        buckets[best_bucket].extend(group)
+
+    train, val, holdout = buckets
+    _validate_disjoint_lineages(train, val, holdout)
+    return train, val, holdout
+
+
+_FIXTURE_MODULE_CACHE: dict[Path, Any] = {}
+_FIXTURE_CACHE_LOCK = threading.Lock()
+
+
+def _load_fixtures_module(module_path: Path) -> Any:
+    resolved = module_path.resolve()
+    with _FIXTURE_CACHE_LOCK:
+        cached = _FIXTURE_MODULE_CACHE.get(resolved)
+        if cached is not None:
+            return cached
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Fixtures module not found: {resolved}")
+        spec = importlib.util.spec_from_file_location(
+            f"fleet_eval_fixtures_{abs(hash(str(resolved)))}", resolved
+        )
+        if spec is None or spec.loader is None:
+            raise ValueError(f"Cannot load fixtures module from {resolved}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        if not hasattr(module, "get_case_fixtures"):
+            raise ValueError(
+                f"Fixtures module {resolved} must define get_case_fixtures(fixture_id)"
+            )
+        _FIXTURE_MODULE_CACHE[resolved] = module
+        return module
+
+
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+
+
+def fixture_search_paths(
+    dataset_path: Path,
+    settings: Settings | None = None,
+) -> tuple[Path | None, tuple[Path, ...]]:
+    """Resolve sibling fixtures.py (preferred) and fallback eval_datasets/fixtures search roots."""
+    directories = [dataset_path.parent]
+    if settings:
+        configured = settings.eval_datasets_dir
+        directories.append(configured)
+        if not configured.is_absolute():
+            directories.append(BACKEND_ROOT / configured)
+    directories.extend((BACKEND_ROOT / "eval_datasets", Path(__file__).with_name("eval_datasets")))
+    roots = dict.fromkeys((directory / "fixtures").resolve() for directory in directories)
+    modules = (
+        directory / name
+        for directory in directories
+        for name in ("fixtures.py", "fixtures/__init__.py")
+    )
+    return next((path for path in modules if path.is_file()), None), tuple(
+        root for root in roots if root.is_dir()
+    )
+
+
+def _load_fixture_from_dir(
+    fixtures_dir: Path,
+    fixture_id: str,
+) -> tuple[dict[str, bytes], dict[str, Any] | None] | None:
+    if not fixture_id or any(x in fixture_id for x in ("/", "\\", "..")):
+        return None
+    base = fixtures_dir.resolve()
+    if not base.is_dir():
+        return None
+
+    # 1. Directory of static fixture files: eval_datasets/fixtures/<fixture_id>/...
+    subdir = (base / fixture_id).resolve()
+    if subdir.is_relative_to(base) and subdir.is_dir():
+        return _directory_fixture(subdir)
+    # 2. JSON bundle: eval_datasets/fixtures/<fixture_id>.json
+    json_path = (base / f"{fixture_id}.json").resolve()
+    if json_path.is_relative_to(base) and json_path.is_file():
+        payload = json.loads(json_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, Mapping):
+            raise ValueError(f"Fixture file {json_path} must contain a JSON object")
+        files = decode_inline_files(payload.get("files"), location=str(json_path))
+        raw_web = payload.get("web")
+        web = dict(raw_web) if isinstance(raw_web, Mapping) else None
+        return files, web
+
+    # 3. Module per fixture: eval_datasets/fixtures/<fixture_id>.py
+    py_path = (base / f"{fixture_id}.py").resolve()
+    if py_path.is_relative_to(base) and py_path.is_file():
+        return _module_fixture(py_path, fixture_id, strict=False)
+    return None
+
+
+def _module_fixture(path: Path, fixture_id: str, *, strict: bool = True):
+    module = _load_fixtures_module(path)
+    payload = module.get_case_fixtures(fixture_id)
+    if not isinstance(payload, Mapping):
+        raise ValueError(
+            f"get_case_fixtures({fixture_id!r}) must return a mapping with 'files'/'web'"
+        )
+    raw_files = payload.get("files") or {}
+    if not isinstance(raw_files, Mapping):
+        raise ValueError(f"Fixture {fixture_id!r} 'files' must be a mapping")
+    files = {
+        str(rel_path): (content if isinstance(content, bytes) else str(content).encode("utf-8"))
+        for rel_path, content in raw_files.items()
+    }
+    raw_web = payload.get("web")
+    if strict and raw_web is not None and not isinstance(raw_web, Mapping):
+        raise ValueError(f"Fixture {fixture_id!r} 'web' must be a mapping or None")
+    web = dict(raw_web) if isinstance(raw_web, Mapping) else None
+    return files, web
+
+
+def resolve_case_fixtures(spec: CaseSpec) -> tuple[dict[str, bytes], dict[str, Any] | None]:
+    files, web = _named_fixture(spec, spec.fixture_id) if spec.fixture_id else ({}, None)
+    files.update(spec.input_files)
+    return files, dict(spec.web_fixtures) if spec.web_fixtures is not None else web
+
+
+def _named_fixture(spec: CaseSpec, fixture_id: str):
+    missing = None
+    if spec.fixtures_module_path:
+        try:
+            return _module_fixture(spec.fixtures_module_path, fixture_id)
+        except KeyError as error:
+            missing = error
+    for folder in spec.fixtures_fallback_dirs:
+        if loaded := _load_fixture_from_dir(folder, fixture_id):
+            return loaded
+    if missing is not None:
+        raise missing
+    raise FileNotFoundError(
+        f"Case {spec.case_id!r} references fixture_id={fixture_id!r}, "
+        "but no fixtures.py module or eval_datasets/fixtures/ entry was found"
+    )
+
+
+def _directory_fixture(subdir: Path):
+    files: dict[str, bytes] = {}
+    web: dict[str, Any] | None = None
+    for file_path in sorted(subdir.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel = file_path.relative_to(subdir).as_posix()
+        if rel == "web.json":
+            parsed_web = json.loads(file_path.read_text(encoding="utf-8"))
+            if isinstance(parsed_web, Mapping):
+                web = dict(parsed_web)
+            continue
+        files[rel] = file_path.read_bytes()
+    return files, web

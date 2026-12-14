@@ -1,6 +1,7 @@
 """Public web research tools with a shared allowance and truncated extracts per turn."""
 
 from concurrent.futures import Future
+from functools import partial
 from ipaddress import ip_address
 from threading import Lock
 from urllib.parse import urlsplit
@@ -24,16 +25,15 @@ def _public_url(url: str) -> bool:
 
 
 class WebResearch:
-    def __init__(self, key: SecretStr, *, post=None):
-        self._key = key
-        self._post = post
-        self._remaining = 8
+    def __init__(self, fetch, *, limit=8):
+        self._fetch = fetch
+        self._limit = self._remaining = limit
         self._lock = Lock()
         self._opens: dict[str, Future[dict | None]] = {}
         self._reused: set[str] = set()
 
     def _budget(self, *, requested: bool) -> dict:
-        return {"used": 8 - self._remaining, "limit": 8, "requested": requested}
+        return {"used": self._limit - self._remaining, "limit": self._limit, "requested": requested}
 
     def _invalid(self, message: str) -> dict:
         with self._lock:
@@ -46,34 +46,19 @@ class WebResearch:
     def _request(self, endpoint: str, payload: dict) -> dict:
         with self._lock:
             if self._remaining == 0:
+                limit = "eight" if self._limit == 8 else str(self._limit)
                 return {
-                    "error": "Web research reached its eight-call limit for this turn.",
+                    "error": f"Web research reached its {limit}-call limit for this turn.",
                     "error_code": "allowance_exhausted",
                     "budget": self._budget(requested=False),
                 }
             self._remaining -= 1
             budget = self._budget(requested=True)
-        try:
-            response = (self._post or httpx.post)(
-                f"https://api.tavily.com/{endpoint}",
-                headers={"Authorization": f"Bearer {self._key.get_secret_value()}"},
-                json=payload,
-                timeout=20,
-            )
-            response.raise_for_status()
-            data = response.json()
-            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-                raise ValueError("Unexpected provider response")
-            return {"results": data["results"], "budget": budget}
-        except httpx.HTTPStatusError as error:
-            message = f"Tavily {endpoint} returned HTTP {error.response.status_code}."
-        except (httpx.RequestError, ValueError):
-            message = f"Tavily {endpoint} did not return a readable response."
-        return {"error": message, "error_code": "provider_error", "budget": budget}
+        return {**self._fetch(endpoint, payload), "budget": budget}
 
     def web_search(self, query: str) -> dict:
         """Find public sources. Returns titles, URLs and excerpts for discovery."""
-        if not query.strip():
+        if not isinstance(query, str) or not query.strip():
             return self._invalid("Provide a search query.")
         data = self._request("search", {"query": query, "max_results": 5, "include_answer": False})
         if "error" in data:
@@ -93,7 +78,7 @@ class WebResearch:
 
     def web_open(self, url: str) -> dict:
         """Read a public page. A truncated extract permits one cached verification reopen."""
-        if not _public_url(url):
+        if not isinstance(url, str) or not _public_url(url):
             return self._invalid("Provide a public HTTP or HTTPS page URL.")
         while True:
             with self._lock:
@@ -143,7 +128,7 @@ class WebResearch:
         extract = {
             "url": page.get("url") or url,
             "markdown": content[:16000],
-            "truncated": len(content) > 16000,
+            "truncated": len(content) > 16000 or page.get("truncated") is True,
             "budget": budget,
         }
         if extract["truncated"]:
@@ -154,9 +139,29 @@ class WebResearch:
         return extract
 
 
+def _tavily(key: SecretStr, endpoint: str, payload: dict) -> dict:
+    try:
+        response = httpx.post(
+            f"https://api.tavily.com/{endpoint}",
+            headers={"Authorization": f"Bearer {key.get_secret_value()}"},
+            json=payload,
+            timeout=20,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ValueError("Unexpected provider response")
+        return {"results": data["results"]}
+    except httpx.HTTPStatusError as error:
+        message = f"Tavily {endpoint} returned HTTP {error.response.status_code}."
+    except (httpx.RequestError, ValueError):
+        message = f"Tavily {endpoint} did not return a readable response."
+    return {"error": message, "error_code": "provider_error"}
+
+
 def bind_tools(settings):
     """Build a fresh shared allowance for this turn and its children."""
     if not settings.tavily_api_key:
         return {}
-    web = WebResearch(settings.tavily_api_key)
+    web = WebResearch(partial(_tavily, settings.tavily_api_key))
     return {"web_search": web.web_search, "web_open": web.web_open}

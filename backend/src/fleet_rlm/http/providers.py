@@ -10,19 +10,20 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from .. import chatgpt_plan, llm_registry, opt_datasets
+from .. import chatgpt_plan, llm_registry
 from .. import db as store
-from .access import _LOCAL_ORIGINS, _PROXY_HEADERS, _direct_loopback, require_provider_admin
-from .dependencies import Runtime, RuntimeDep, _clean_display_name
+from ..config import scrub_secrets
+from .dependencies import (
+    _PROXY_HEADERS,
+    RuntimeDep,
+    _clean_display_name,
+    _local_chatgpt,
+    require_provider_admin,
+)
+from .models import LLMProviderModelItem, cached_models
 
 router = APIRouter()
 callback_router = APIRouter()
-
-
-def _local_chatgpt(request: Request, runtime: Runtime) -> chatgpt_plan.ChatGPTPlan | None:
-    origin = request.headers.get("origin")
-    local = _direct_loopback(request) and (origin is None or origin in _LOCAL_ORIGINS)
-    return runtime.chatgpt if local else None
 
 
 def _chatgpt_admin(request: Request, runtime: RuntimeDep) -> chatgpt_plan.ChatGPTPlan:
@@ -116,12 +117,6 @@ def set_chatgpt_defaults(payload: ChatGPTDefaults, service: ChatGPTAdmin) -> Non
     service.set_defaults(payload.model_dump(exclude_unset=True))
 
 
-class LLMProviderModelItem(BaseModel):
-    id: str
-    label: str | None = None
-    owned_by: str | None = None
-
-
 class LLMProviderView(BaseModel):
     id: UUID
     name: str
@@ -154,37 +149,30 @@ class LLMProviderListResponse(BaseModel):
     allow_private_endpoints: bool
 
 
-class LLMProviderCreate(BaseModel):
+class _ProviderEndpoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=120)
-    dialect: llm_registry.ProviderDialect
     api_mode: llm_registry.ProviderApiMode | None = None
     base_url: str | None = None
     api_key: SecretStr | None = Field(default=None, repr=False)
+
+
+class LLMProviderCreate(_ProviderEndpoint):
+    name: str = Field(min_length=1, max_length=120)
+    dialect: llm_registry.ProviderDialect
     default_model: str | None = None
 
 
-class LLMProviderUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class LLMProviderUpdate(_ProviderEndpoint):
     name: str | None = None
     dialect: llm_registry.ProviderDialect | None = None
-    api_mode: llm_registry.ProviderApiMode | None = None
-    base_url: str | None = None
-    api_key: SecretStr | None = Field(default=None, repr=False)
     clear_api_key: bool = False
     default_model: str | None = None
 
 
-class LLMProviderProbeRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class LLMProviderProbeRequest(_ProviderEndpoint):
     provider_id: UUID | None = None
     dialect: llm_registry.ProviderDialect | None = None
-    api_mode: llm_registry.ProviderApiMode | None = None
-    base_url: str | None = None
-    api_key: SecretStr | None = Field(default=None, repr=False)
 
 
 class LLMProviderProbeResponse(BaseModel):
@@ -201,19 +189,6 @@ class LLMProviderModelsResponse(BaseModel):
 
 
 def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
-    raw_models = provider.cached_models_json or []
-    models: list[LLMProviderModelItem] = []
-    for entry in raw_models:
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]:
-            models.append(
-                LLMProviderModelItem(
-                    id=entry["id"],
-                    label=entry.get("label") if isinstance(entry.get("label"), str) else None,
-                    owned_by=(
-                        entry.get("owned_by") if isinstance(entry.get("owned_by"), str) else None
-                    ),
-                )
-            )
     return LLMProviderView(
         id=provider.id,
         name=provider.name,
@@ -223,7 +198,7 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
         has_api_key=bool(provider.api_key_ciphertext),
         api_key_hint=provider.api_key_hint,
         default_model=provider.default_model,
-        cached_models=models,
+        cached_models=cached_models(provider),
         last_tested_at=provider.last_tested_at,
         created_at=provider.created_at,
         updated_at=provider.updated_at,
@@ -244,6 +219,42 @@ async def list_optimization_providers(runtime: RuntimeDep) -> LLMProviderListRes
     )
 
 
+async def _validated_base(
+    runtime: RuntimeDep, dialect: llm_registry.ProviderDialect, value: str | None
+):
+    raw = (value or "").strip()
+    if not raw:
+        if llm_registry.PROVIDER_DIALECTS[dialect].requires_base_url:
+            raise HTTPException(422, f"Dialect '{dialect}' requires an explicit base_url")
+        return None
+    try:
+        return await asyncio.to_thread(
+            llm_registry.validate_endpoint_url,
+            raw,
+            allow_private=runtime.settings.allow_private_llm_endpoints,
+        )
+    except llm_registry.EndpointValidationError as error:
+        raise HTTPException(422, str(error)) from error
+
+
+def _protected_key(runtime: RuntimeDep, raw_key: str):
+    if not raw_key:
+        return None, None
+    if not llm_registry.encryption_configured(runtime.settings):
+        raise HTTPException(
+            400,
+            "FLEET_CREDENTIALS_ENCRYPTION_KEY must be configured on the server to save API "
+            "keys (keyless local endpoints like Ollama/vLLM work without an API key).",
+        )
+    try:
+        ciphertext = llm_registry.encrypt_secret(raw_key, runtime.settings)
+    except llm_registry.CredentialEncryptionError as error:
+        raise HTTPException(400, str(error)) from error
+    hint = llm_registry.mask_secret_hint(raw_key)
+
+    return ciphertext, hint
+
+
 @router.post(
     "/optimizations/providers",
     status_code=201,
@@ -259,36 +270,9 @@ async def create_optimization_provider(
         payload.api_mode if payload.api_mode is not None else spec.default_api_mode
     )
 
-    raw_base = (payload.base_url or "").strip() or None
-    if raw_base is None and spec.requires_base_url:
-        raise HTTPException(422, f"Dialect '{payload.dialect}' requires an explicit base_url")
-    validated_base: str | None = None
-    if raw_base is not None:
-        try:
-            validated_base = await asyncio.to_thread(
-                llm_registry.validate_endpoint_url,
-                raw_base,
-                allow_private=runtime.settings.allow_private_llm_endpoints,
-            )
-        except llm_registry.EndpointValidationError as error:
-            raise HTTPException(422, str(error)) from error
-
+    validated_base = await _validated_base(runtime, payload.dialect, payload.base_url)
     raw_key = payload.api_key.get_secret_value().strip() if payload.api_key is not None else ""
-    ciphertext: str | None = None
-    hint: str | None = None
-    if raw_key:
-        if not llm_registry.encryption_configured(runtime.settings):
-            raise HTTPException(
-                400,
-                "FLEET_CREDENTIALS_ENCRYPTION_KEY must be configured on the server to save API "
-                "keys (keyless local endpoints like Ollama/vLLM work without an API key).",
-            )
-        try:
-            ciphertext = llm_registry.encrypt_secret(raw_key, runtime.settings)
-        except llm_registry.CredentialEncryptionError as error:
-            raise HTTPException(400, str(error)) from error
-        hint = llm_registry.mask_secret_hint(raw_key)
-
+    ciphertext, hint = _protected_key(runtime, raw_key)
     default_model = (payload.default_model or "").strip() or None
     try:
         created = await store.create_llm_provider(
@@ -353,24 +337,13 @@ async def update_optimization_provider(
             raise HTTPException(422, "Provider api_mode cannot be null")
         changes["api_mode"] = payload.api_mode
 
-    spec = llm_registry.PROVIDER_DIALECTS[effective_dialect]
-    if "base_url" in payload.model_fields_set or "dialect" in payload.model_fields_set:
-        candidate_base = (
-            ((payload.base_url or "").strip() or None)
-            if "base_url" in payload.model_fields_set
-            else existing.base_url
+    fields = payload.model_fields_set
+    if fields & {"base_url", "dialect"}:
+        candidate_base = await _validated_base(
+            runtime,
+            effective_dialect,
+            payload.base_url if "base_url" in fields else existing.base_url,
         )
-        if candidate_base is None and spec.requires_base_url:
-            raise HTTPException(422, f"Dialect '{effective_dialect}' requires an explicit base_url")
-        if candidate_base is not None:
-            try:
-                candidate_base = await asyncio.to_thread(
-                    llm_registry.validate_endpoint_url,
-                    candidate_base,
-                    allow_private=runtime.settings.allow_private_llm_endpoints,
-                )
-            except llm_registry.EndpointValidationError as error:
-                raise HTTPException(422, str(error)) from error
         endpoint_changed = _provider_endpoint_changed(existing, effective_dialect, candidate_base)
         if (
             existing.api_key_ciphertext
@@ -393,19 +366,9 @@ async def update_optimization_provider(
     elif "api_key" in payload.model_fields_set and payload.api_key is not None:
         raw_key = payload.api_key.get_secret_value().strip()
         if raw_key:
-            if not llm_registry.encryption_configured(runtime.settings):
-                raise HTTPException(
-                    400,
-                    "FLEET_CREDENTIALS_ENCRYPTION_KEY must be configured on the server to save "
-                    "API keys (keyless local endpoints like Ollama/vLLM work without an API key).",
-                )
-            try:
-                changes["api_key_ciphertext"] = llm_registry.encrypt_secret(
-                    raw_key, runtime.settings
-                )
-            except llm_registry.CredentialEncryptionError as error:
-                raise HTTPException(400, str(error)) from error
-            changes["api_key_hint"] = llm_registry.mask_secret_hint(raw_key)
+            changes["api_key_ciphertext"], changes["api_key_hint"] = _protected_key(
+                runtime, raw_key
+            )
 
     if "default_model" in payload.model_fields_set:
         changes["default_model"] = (payload.default_model or "").strip() or None
@@ -492,7 +455,7 @@ async def probe_optimization_provider(
             ok=False,
             models=[],
             count=0,
-            error=opt_datasets.scrub_secrets(str(error), extra_secrets),
+            error=scrub_secrets(str(error), extra_secrets),
         )
 
     models = [LLMProviderModelItem.model_validate(item) for item in raw_models]
@@ -528,9 +491,9 @@ async def refresh_optimization_provider_models(
             allow_private=runtime.settings.allow_private_llm_endpoints,
         )
     except llm_registry.EndpointValidationError as error:
-        raise HTTPException(422, opt_datasets.scrub_secrets(str(error), extra_secrets)) from error
+        raise HTTPException(422, scrub_secrets(str(error), extra_secrets)) from error
     except llm_registry.ProviderProbeError as error:
-        raise HTTPException(502, opt_datasets.scrub_secrets(str(error), extra_secrets)) from error
+        raise HTTPException(502, scrub_secrets(str(error), extra_secrets)) from error
 
     try:
         updated = await store.update_llm_provider(

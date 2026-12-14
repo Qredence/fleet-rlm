@@ -474,7 +474,7 @@ describe('Optimization Control Plane API client', () => {
     })
   })
 
-  it('wires provider CRUD, probe, /models refresh, Daytona Volume dataset upload, and per-role LM job creation', async () => {
+  it('wires provider CRUD, probe, /models refresh, Neon dataset upload, and per-role LM job creation', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
       new Response(JSON.stringify({ ok: true, providers: [], models: [], count: 0 }), {
         status: 200,
@@ -502,7 +502,7 @@ describe('Optimization Control Plane API client', () => {
 
     const form = new FormData()
     form.append('target', 'rlm')
-    form.append('storage_backend', 'daytona_volume')
+    form.append('storage_backend', 'neon')
     form.append('file', new Blob(['{"task":"hi"}\n']), 'eval.jsonl')
     await api.uploadOptimizationDataset(form)
 
@@ -536,7 +536,7 @@ describe('Optimization Control Plane API client', () => {
 
     const uploadBody = fetchMock.mock.calls[6]?.[1]?.body
     expect(uploadBody).toBeInstanceOf(FormData)
-    expect((uploadBody as FormData).get('storage_backend')).toBe('daytona_volume')
+    expect((uploadBody as FormData).get('storage_backend')).toBe('neon')
 
     const jobBody = JSON.parse(String(fetchMock.mock.calls[7]?.[1]?.body))
     expect(jobBody.root_lm).toEqual({ provider_id: 'prov-openai', model: 'gpt-5' })
@@ -661,7 +661,8 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
       </TooltipProvider>,
     )
     expect(cliHtml).toContain('ep-branch/neondb')
-    expect(cliHtml).toContain('fleet-eval-datasets')
+    expect(cliHtml).not.toContain('NEON_BRANCH_URL')
+    expect(cliHtml).toContain('Neon S3')
     expect(cliHtml).toContain('Fernet AEAD active')
     expect(cliHtml).toContain('Blocked by default')
     expect(cliHtml).toContain('uv run python -m fleet_rlm.optimize')
@@ -739,14 +740,13 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(html).not.toContain('No custom LLM providers registered yet')
   })
 
-  it('renders DatasetsSection with Neon vs Daytona Volume selector, dropzone, and storage badges', () => {
+  it('renders DatasetsSection with Neon uploads, dropzone, and storage badges', () => {
     const api = createApi('token')
     const html = renderToStaticMarkup(
       <TooltipProvider>
         <DatasetsSection
           api={api}
           datasets={MOCK_DATASETS}
-          capabilities={MOCK_OVERVIEW.capabilities}
           loading={false}
           onUploaded={() => {}}
           onDeleted={() => {}}
@@ -754,7 +754,8 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
         />
       </TooltipProvider>,
     )
-    expect(html).toContain('Storage backend')
+    expect(html).not.toContain('Storage backend')
+    expect(html).toContain('Neon Object Storage')
     expect(html).toContain('data-testid="dataset-dropzone"')
     expect(html).toContain('Built-in')
     expect(html).toContain('Daytona Volume')

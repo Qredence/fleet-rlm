@@ -10,11 +10,10 @@ import mlflow
 import mlflow.dspy
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from dspy_baseline import INPUTS, example_from_trace
-from fleet_rlm import agent
+from fleet_rlm import llm_registry, rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize import (
     _ephemeral_daytona_interpreter,
-    _save_program,
     guard_database_url,
 )
 from gepa.utils.stop_condition import MaxMetricCallsStopper
@@ -203,9 +202,9 @@ def run(output: Path, database_url: str) -> None:
     ]
     if any(groups[i] & groups[j] for i, j in ((0, 1), (0, 2), (1, 2))):
         raise ValueError("Evaluation lineage overlaps between splits")
-    root = agent._model(settings, settings.llm_model)
-    sub = agent._model(settings, settings.sub_llm_model)
-    reflection = agent._model(settings, settings.llm_model)
+    root = llm_registry.settings_lm(settings, settings.llm_model)
+    sub = llm_registry.settings_lm(settings, settings.sub_llm_model)
+    reflection = llm_registry.settings_lm(settings, settings.llm_model)
     root.cache = sub.cache = reflection.cache = False
     output.mkdir(parents=True, exist_ok=True)
 
@@ -214,7 +213,7 @@ def run(output: Path, database_url: str) -> None:
         dspy.context(lm=root, interpreter_factory=factory),
         mlflow.start_run(run_name="fleet-rlm-gepa-50") as tracking,
     ):
-        student = agent.build_program(
+        student = rlm.build_program(
             settings.model_copy(update={"optimized_program_path": None}), [], sub_lm=sub
         )
         mlflow.log_params(
@@ -274,7 +273,7 @@ def run(output: Path, database_url: str) -> None:
             and after_total > before_total
         )
         if eligible:
-            _save_program(candidate, output / "candidate.json")
+            rlm.save_program(candidate, output / "candidate.json")
         report = {
             "run_id": tracking.info.run_id,
             "experiment": tracking.info.experiment_id,

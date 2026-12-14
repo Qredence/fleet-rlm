@@ -56,9 +56,18 @@ uv run --project backend --env-file "$FLEET_STAGING_ENV" python \
   --url "$FLEET_STAGING_URL" --repeats 5 --output-dir "$FLEET_EVIDENCE_DIR"
 ```
 
-The runner writes the submitted answers, SSE events, trace IDs, cleanup status, and verdict for each repetition.
+The runner records a cold turn, a warm turn on the same VM and a turn after replacement. It checks the input and chart bytes, stores SSE frames and trace IDs, and records the cleanup result. `request_to_headers_seconds` includes admission and HTTP overhead. `stream_seconds` measures delivery from headers to end of stream, including model and tool work. `seconds` also includes the history read. Use the span timestamps to separate execution stages.
 
 ## Release gates
+
+The [local two-worker comparison](evaluation-baseline.md#runtime-and-storage)
+covered the SDK and serving components. Keep the release pending until the HTTP,
+browser, multi-worker and cleanup gates below pass on a matched hosted deployment.
+Check the [publication defaults](runbooks/operating-fleet-rlm.md#limit-artifact-publication)
+on every worker. Include a warm turn that rejects 33 new outputs, then reload
+and download the previous committed file by digest. Verify no partial batch
+appears in Postgres or storage. A fast SDK lookup alone cannot clear the warm
+turn latency gate.
 
 - **Go/no-go.** Require all sandbox, host S3, scripted trajectory, and full-stack correctness checks to pass with no missing trace or surviving test worker. Require five successful repetitions per real-model workflow and use the 120-second startup bound. When the deployed v2 release has evidence from the same workflows, models, and cache settings, flag any warm execution median more than 25% slower for review before rollout. A skipped required run leaves its gate pending.
 - **Rollout.** Promote the verified backend, image, and host configuration together. Smoke-test session creation, recursive execution, MLflow trace, artifact download, forced VM replacement, and clean deletion. Roll back to the last verified compatible backend and image if startup or deletion gates fail in production.

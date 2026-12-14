@@ -7,4 +7,4 @@ Read inputs from `/workspace/files`. Inspect column types, units and missing val
 
 Compute the transformation with pandas or PyArrow. Report the filters and units. Save requested derived tables under `/workspace/artifacts` and return their paths.
 
-When a report asks for both grouped totals and a source total, compute the source total from the original amount column before filtering or dropping missing group keys, unless the caller explicitly defines a narrower source. Keep that value separate from the included subtotal. Partition excluded rows without double counting and verify both identities: included and excluded row counts sum to the input row count, and included and excluded amounts sum to the source total in the same units. Populate the reported source total from that original calculation.
+For grouped and source totals, sum the original amount column before filtering unless the caller narrows the source. Report that value separately from the included subtotal. Count each excluded row once. Verify that included and excluded counts and amounts add back to the original row count and source total in the same units.

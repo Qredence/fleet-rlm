@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from time import monotonic
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, Self
 
 import dspy
 import yaml
@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field
 
 from .config import Settings
 from .llm_registry import resolve_decision_lm
-from .skill_names import SkillLabelNames, leading_skill_pins
 
 MAX_SKILL_BYTES = 64 * 1024
 DEFAULT_SELECTION_THRESHOLD = 0.70
@@ -35,12 +34,23 @@ _INSTALL_DIR = ".installed"
 _LOG = logging.getLogger(__name__)
 
 
+type SkillLabelNames = Mapping[str, tuple[str, str | None]]
+
+
+def leading_skill_pins(task: str, known: Collection[str]) -> Iterator[str]:
+    for token in task.split():
+        name = token.removeprefix("@")
+        if not token.startswith("@") or name not in known:
+            break
+        yield name
+
+
 def _bundled_skills_dir() -> Path:
     packaged = Path(__file__).with_name("bundled_skills")
     return packaged if packaged.is_dir() else Path(__file__).resolve().parents[2] / "skills"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillDefinition:
     name: str
     description: str
@@ -61,7 +71,7 @@ class SkillDefinition:
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillRegistry:
     skills: tuple[SkillDefinition, ...]
 
@@ -77,6 +87,10 @@ class SkillRegistry:
         if len({skill.name for skill in skills}) != len(skills):
             raise ValueError(f"Duplicate Skill names in {skills_dir}")
         return cls(tuple(sorted(skills, key=lambda skill: skill.name)))
+
+    @classmethod
+    def discover(cls, skills_dir: Path) -> "SkillRegistry":
+        return cls.load(skills_dir, fallback_to_bundled=True).with_installed(skills_dir)
 
     def pin_names(self) -> dict[str, SkillDefinition]:
         by_name = {skill.name: skill for skill in self.skills}
@@ -125,7 +139,7 @@ class SkillRegistry:
         return _load_skill(destination)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SkillSelection:
     active_skills: tuple[SkillDefinition, ...]
     scores: MappingProxyType[str, float]
@@ -245,7 +259,9 @@ def explicit_skill_pins(
     return tuple(dict.fromkeys(names))
 
 
-def _pinned_skills(registry: SkillRegistry, pins: Sequence[str]) -> tuple[SkillDefinition, ...]:
+def pinned_skills_for_request(
+    registry: SkillRegistry, pins: Sequence[str]
+) -> tuple[SkillDefinition, ...]:
     known = registry.pin_names()
     names = tuple(dict.fromkeys(name.removeprefix("@") for name in pins))
     if unknown := set(names) - known.keys():
@@ -270,7 +286,7 @@ def _selection(
 def unavailable_skill_selection(
     registry: SkillRegistry, pins: Sequence[str], model: str | None = None
 ) -> SkillSelection:
-    active = _pinned_skills(registry, pins)
+    active = pinned_skills_for_request(registry, pins)
     return _selection(active, pins=active, model=model, automatic_available=False)
 
 
@@ -533,7 +549,7 @@ def select_skills(
     decision_lm: dspy.BaseLM | None = None,
     deadline: float | None = None,
 ) -> SkillSelection:
-    pins = _pinned_skills(registry, pinned_skills or ())
+    pins = pinned_skills_for_request(registry, pinned_skills or ())
     available = tuple(skill for skill in registry.available_skills(settings) if skill not in pins)
     if not available:
         return _selection(pins, pins=pins)
@@ -558,3 +574,59 @@ def select_skills(
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
         return _selection(pins, pins=pins, model=model, automatic_available=False)
+
+
+_SKILL_PREVIEW_CHARS = 4000
+
+
+class _ActiveSkills(str, dspy.SandboxSerializable):
+    """Give DSPy whole sections to preview while the sandbox receives the full string."""
+
+    _preview: str
+
+    def __new__(cls, value: str, preview: str | None = None) -> Self:
+        instance = super().__new__(cls, value)
+        instance._preview = value if preview is None else preview
+        return instance
+
+    def sandbox_setup(self) -> str:
+        return ""
+
+    def to_sandbox(self) -> bytes:
+        return self.encode("utf-8")
+
+    def sandbox_assignment(self, var_name: str, data_expr: str) -> str:
+        # DSPy reconstructs UTF-8 wire payloads as text before running the assignment.
+        return f"{var_name} = {data_expr}"
+
+    def rlm_preview(self, max_chars: int = _SKILL_PREVIEW_CHARS) -> str:
+        return self._preview
+
+
+def render_active_skills(skills: Sequence[SkillDefinition]) -> str:
+    if not skills:
+        return ""
+    sections = [f"## {skill.name}\n{skill.body}" for skill in skills]
+    full_text = "\n\n".join(sections)
+    if len(full_text) <= _SKILL_PREVIEW_CHARS:
+        return _ActiveSkills(full_text)
+
+    notice = "Read omitted skill bodies from the full active_skills string in bounded slices."
+    preview = [notice]
+    offset = 0
+    for skill, section in zip(skills, sections, strict=True):
+        end = offset + len(section)
+        preview.append(
+            f"## {skill.name}\nOmitted. Read active_skills[{offset}:{end}] in bounded slices."
+        )
+        offset = end + 2
+
+    size = len("\n\n".join(preview))
+    if size > _SKILL_PREVIEW_CHARS:
+        return _ActiveSkills(full_text, f"{notice}\nFull length: {len(full_text)} characters.")
+    for index, section in enumerate(sections, start=1):
+        updated_size = size + len(section) - len(preview[index])
+        if updated_size <= _SKILL_PREVIEW_CHARS:
+            preview[index] = section
+            size = updated_size
+    return _ActiveSkills(full_text, "\n\n".join(preview))

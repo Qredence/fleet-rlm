@@ -7,9 +7,10 @@ import base64
 import hashlib
 import ipaddress
 import json
+import os
 import secrets
 import socket
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
@@ -17,39 +18,82 @@ from urllib.parse import urlsplit, urlunsplit
 import dspy
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from pydantic import SecretStr
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from .config import Settings
+from .config import ProviderApiMode, ProviderDialect, Settings, optimizer_settings_secrets
 
-type ProviderDialect = Literal[
-    "openai",
-    "openai_compatible",
-    "anthropic",
-    "gemini",
-    "openrouter",
-    "xai",
-    "groq",
-    "deepseek",
-    "ollama",
-    "vllm",
-    "typesafe",
-]
-type ProviderApiMode = Literal["auto", "chat", "responses"]
 
-NATIVE_CLIENT_KEYS: frozenset[str] = frozenset({"api_key", "api_base", "timeout"})
-_DISALLOWED_LM_KWARGS: frozenset[str] = frozenset(
-    {
-        "base_url",
-        "headers",
-        "extra_headers",
-        "api_version",
-        "azure_ad_token_provider",
-        "organization",
-        "project",
-        "extra_query",
-        "custom_llm_provider",
-    }
-)
+class RoleModelConfig(BaseModel):
+    """Host-only credentials shared by the worker and job supervisor."""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True, str_strip_whitespace=True)
+
+    model: str = Field(min_length=1)
+    dialect: str | None = None
+    api_mode: ProviderApiMode = "auto"
+    api_key: str | None = Field(default=None, repr=False)
+    base_url: str | None = Field(
+        default=None, repr=False, validation_alias=AliasChoices("base_url", "api_base")
+    )
+    provider_name: str | None = Field(
+        default=None, validation_alias=AliasChoices("provider_name", "name")
+    )
+    timeout: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
+    reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+
+    @field_validator("dialect", "api_mode", mode="before")
+    @classmethod
+    def normalize_provider(cls, value, info):
+        if isinstance(value, str):
+            value = value.strip().lower()
+        if value is None or value == "":
+            return "auto" if info.field_name == "api_mode" else None
+        return value
+
+    @field_validator("api_key", "base_url", "provider_name")
+    @classmethod
+    def empty_as_none(cls, value):
+        return value or None
+
+
+def optimizer_secrets[K: str](
+    settings: Settings,
+    database_url: str | None = None,
+    roles: Mapping[K, RoleModelConfig] | None = None,
+) -> list[str]:
+    """Collect provider secrets for redaction in both supervisor and worker outputs."""
+    secrets = optimizer_settings_secrets(settings, database_url)
+    for spec in (roles or {}).values():
+        if spec.api_key:
+            secrets.append(spec.api_key)
+        if spec.base_url:
+            try:
+                parsed = urlsplit(spec.base_url)
+                if parsed.password or parsed.username:
+                    secrets.append(spec.base_url)
+                    if parsed.password:
+                        secrets.append(parsed.password)
+            except ValueError:
+                continue
+    for env_key in (
+        "TYPESAFE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "XAI_API_KEY",
+        "GROQ_API_KEY",
+        "DEEPSEEK_API_KEY",
+    ):
+        env_val = os.environ.get(env_key)
+        if env_val:
+            secrets.append(env_val)
+    return list(dict.fromkeys(s for s in secrets if len(s) >= 4))
+
+
+# Registered providers without a stored key send this placeholder so DSPy never falls
+# back to a host provider environment key.
+KEYLESS_API_KEY = "fleet-keyless"
 _MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024
 _ANTHROPIC_VERSION = "2023-06-01"
 _METADATA_HOSTNAMES: frozenset[str] = frozenset(
@@ -108,156 +152,72 @@ class ProviderProbeError(RuntimeError):
     """Raised when probing a provider /models endpoint fails."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProviderDialectSpec:
     dialect: ProviderDialect
     label: str
     default_base_url: str | None
-    default_api_mode: ProviderApiMode
-    auth_scheme: Literal["bearer", "x-api-key", "x-goog-api-key"]
-    requires_api_key: bool
-    requires_base_url: bool
-    models_path: str
-    dspy_prefix: str
-    dspy_separator: Literal["/", ":"]
+    default_api_mode: ProviderApiMode = "auto"
+    auth_scheme: Literal["bearer", "x-api-key", "x-goog-api-key"] = "bearer"
+    requires_api_key: bool = True
+    requires_base_url: bool = False
+    models_path: str = "/models"
     supports_api_mode: bool = False
+
+    @property
+    def dspy_prefix(self) -> str:
+        return "openai" if self.dialect == "openai_compatible" else self.dialect
 
 
 PROVIDER_DIALECTS: dict[ProviderDialect, ProviderDialectSpec] = {
-    "openai": ProviderDialectSpec(
-        dialect="openai",
-        label="OpenAI",
-        default_base_url="https://api.openai.com/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="openai",
-        dspy_separator="/",
-        supports_api_mode=True,
-    ),
-    "openai_compatible": ProviderDialectSpec(
-        dialect="openai_compatible",
-        label="OpenAI-Compatible Gateway",
-        default_base_url=None,
-        default_api_mode="chat",
-        auth_scheme="bearer",
-        requires_api_key=False,
-        requires_base_url=True,
-        models_path="/models",
-        dspy_prefix="openai",
-        dspy_separator="/",
-        supports_api_mode=True,
-    ),
-    "anthropic": ProviderDialectSpec(
-        dialect="anthropic",
-        label="Anthropic",
-        default_base_url="https://api.anthropic.com/v1",
-        default_api_mode="auto",
-        auth_scheme="x-api-key",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="anthropic",
-        dspy_separator="/",
-    ),
-    "gemini": ProviderDialectSpec(
-        dialect="gemini",
-        label="Google Gemini",
-        default_base_url="https://generativelanguage.googleapis.com/v1beta",
-        default_api_mode="auto",
-        auth_scheme="x-goog-api-key",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="gemini",
-        dspy_separator="/",
-    ),
-    "openrouter": ProviderDialectSpec(
-        dialect="openrouter",
-        label="OpenRouter",
-        default_base_url="https://openrouter.ai/api/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="openrouter",
-        dspy_separator="/",
-    ),
-    "xai": ProviderDialectSpec(
-        dialect="xai",
-        label="xAI",
-        default_base_url="https://api.x.ai/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="xai",
-        dspy_separator="/",
-    ),
-    "groq": ProviderDialectSpec(
-        dialect="groq",
-        label="Groq",
-        default_base_url="https://api.groq.com/openai/v1",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="groq",
-        dspy_separator="/",
-    ),
-    "deepseek": ProviderDialectSpec(
-        dialect="deepseek",
-        label="DeepSeek",
-        default_base_url="https://api.deepseek.com",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="deepseek",
-        dspy_separator="/",
-    ),
-    "ollama": ProviderDialectSpec(
-        dialect="ollama",
-        label="Ollama",
-        default_base_url="http://localhost:11434/v1",
-        default_api_mode="chat",
-        auth_scheme="bearer",
-        requires_api_key=False,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="ollama",
-        dspy_separator="/",
-    ),
-    "vllm": ProviderDialectSpec(
-        dialect="vllm",
-        label="vLLM",
-        default_base_url="http://localhost:8000/v1",
-        default_api_mode="chat",
-        auth_scheme="bearer",
-        requires_api_key=False,
-        requires_base_url=False,
-        models_path="/models",
-        dspy_prefix="vllm",
-        dspy_separator=":",
-    ),
-    "typesafe": ProviderDialectSpec(
-        dialect="typesafe",
-        label="TypeSafe (Jev)",
-        default_base_url="https://api.typesafe.ai",
-        default_api_mode="auto",
-        auth_scheme="bearer",
-        requires_api_key=True,
-        requires_base_url=False,
-        models_path="/v1/models",
-        dspy_prefix="typesafe",
-        dspy_separator=":",
-    ),
+    spec.dialect: spec
+    for spec in (
+        ProviderDialectSpec(
+            "openai", "OpenAI", "https://api.openai.com/v1", supports_api_mode=True
+        ),
+        ProviderDialectSpec(
+            "openai_compatible",
+            "OpenAI-Compatible Gateway",
+            None,
+            default_api_mode="chat",
+            requires_api_key=False,
+            requires_base_url=True,
+            supports_api_mode=True,
+        ),
+        ProviderDialectSpec(
+            "anthropic", "Anthropic", "https://api.anthropic.com/v1", auth_scheme="x-api-key"
+        ),
+        ProviderDialectSpec(
+            "gemini",
+            "Google Gemini",
+            "https://generativelanguage.googleapis.com/v1beta",
+            auth_scheme="x-goog-api-key",
+        ),
+        ProviderDialectSpec("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+        ProviderDialectSpec("xai", "xAI", "https://api.x.ai/v1"),
+        ProviderDialectSpec("groq", "Groq", "https://api.groq.com/openai/v1"),
+        ProviderDialectSpec("deepseek", "DeepSeek", "https://api.deepseek.com"),
+        ProviderDialectSpec(
+            "ollama",
+            "Ollama",
+            "http://localhost:11434/v1",
+            default_api_mode="chat",
+            requires_api_key=False,
+        ),
+        ProviderDialectSpec(
+            "vllm",
+            "vLLM",
+            "http://localhost:8000/v1",
+            default_api_mode="chat",
+            requires_api_key=False,
+        ),
+        ProviderDialectSpec(
+            "typesafe",
+            "TypeSafe (Jev)",
+            "https://api.typesafe.ai",
+            models_path="/v1/models",
+        ),
+    )
 }
 
 
@@ -678,7 +638,6 @@ async def fetch_provider_models(
 
 _OPENAI_COMPAT_DIALECTS = frozenset({"openai_compatible", "openai-compatible", "openai-chat"})
 _OPENAI_MODEL_PREFIXES = ("openai-chat:", "openai-chat/", "openai:", "openai/")
-PROVIDER_API_MODES = frozenset({"auto", "chat", "responses"})
 
 
 def _model_id_without_prefix(model: str, prefixes: Sequence[str]) -> str:
@@ -709,8 +668,6 @@ def _format_model_and_type(
     cleaned = model.strip()
     if not cleaned:
         raise ValueError("model must be a non-empty string")
-    if api_mode not in PROVIDER_API_MODES:
-        raise ValueError(f"Unsupported api_mode: {api_mode!r}")
 
     normalized = (dialect or "").strip().lower()
     if not normalized:
@@ -736,7 +693,9 @@ def _format_model_and_type(
     if normalized == "gemini":
         bare = _model_id_without_prefix(bare, ("models/",))
     mode = "auto" if api_mode == "responses" and not spec.supports_api_mode else api_mode
-    return f"{prefix}{spec.dspy_separator}{bare}", mode
+    # lm15 resolves `provider:model` for every built-in provider; vLLM, SGLang and
+    # TypeSafe do not resolve the slash form natively.
+    return f"{prefix}:{bare}", mode
 
 
 def build_dspy_lm(
@@ -747,16 +706,13 @@ def build_dspy_lm(
     base_url: str | None = None,
     **kwargs: Any,
 ) -> dspy.LM:
-    """Construct a DSPy 3.5 native lm15 LM respecting prefix separators and NATIVE_CLIENT_KEYS."""
-    full_model, resolved_model_type = _format_model_and_type(dialect, api_mode, model)
+    """Construct a native lm15 `dspy.LM` from a Fleet provider record or role credential.
 
-    lm_kwargs: dict[str, Any] = {}
-    for key, value in kwargs.items():
-        if key in _DISALLOWED_LM_KWARGS:
-            continue
-        if value is None and key in NATIVE_CLIENT_KEYS:
-            continue
-        lm_kwargs[key] = value
+    Fleet only normalizes stored model ids into DSPy's `provider:model` route; a missing
+    key is left to DSPy's provider credential chain, so registry callers pass a key.
+    """
+    full_model, resolved_model_type = _format_model_and_type(dialect, api_mode, model)
+    lm_kwargs = {key: value for key, value in kwargs.items() if value is not None}
 
     resolved_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
     if resolved_key is not None:
@@ -843,3 +799,23 @@ def resolve_decision_lm(
     if current is not None and getattr(current, "model", None) == settings.decision_model:
         return current
     return dspy.LM(settings.decision_model)
+
+
+def settings_lm(settings: Settings, name: str) -> dspy.LM:
+    # An explicit empty key prevents DSPy from falling back to provider environment keys.
+    api_key = settings.llm_api_key.get_secret_value()
+    if settings.llm_base_url:
+        return dspy.LM(name, api_key=api_key, api_base=settings.llm_base_url)
+    return dspy.LM(name, api_key=api_key)
+
+
+def role_lm(spec: RoleModelConfig) -> dspy.LM:
+    return build_dspy_lm(
+        spec.dialect,
+        spec.api_mode,
+        spec.model,
+        api_key=spec.api_key,
+        base_url=spec.base_url,
+        timeout=spec.timeout,
+        **({"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}),
+    )

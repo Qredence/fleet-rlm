@@ -17,19 +17,19 @@ const CLI_SNIPPETS = [
     target: 'skills',
     title: 'Skill Selector (ReAnchor)',
     command:
-      'uv run python -m fleet_rlm.optimize --target skills --database-url "$NEON_BRANCH_URL" --dataset eval_datasets/skills.jsonl',
+      'uv run python -m fleet_rlm.optimize --target skills --dataset eval_datasets/skills.jsonl',
   },
   {
     target: 'memory',
     title: 'Memory Gate (ReAnchor)',
     command:
-      'uv run python -m fleet_rlm.optimize --target memory --database-url "$NEON_BRANCH_URL" --dataset eval_datasets/memory.jsonl',
+      'uv run python -m fleet_rlm.optimize --target memory --dataset eval_datasets/memory.jsonl',
   },
   {
     target: 'rlm',
     title: 'Root RLM Program (GEPA)',
     command:
-      'uv run python -m fleet_rlm.optimize --target rlm --database-url "$NEON_BRANCH_URL" --dataset eval_datasets/rlm.jsonl --max-metric-calls 80 --holdout-repeats 3',
+      'uv run python -m fleet_rlm.optimize --target rlm --dataset eval_datasets/rlm.jsonl --max-metric-calls 80 --holdout-repeats 3',
   },
 ] as const
 
@@ -48,8 +48,7 @@ export function CliReferenceSection({
           Offline CLI workflow
         </h2>
         <p className={`${typeClass('body')} text-muted-foreground`}>
-          Run these commands from <code>backend/</code> with <code>NEON_BRANCH_URL</code> pointed
-          at an isolated Neon branch. Promoted ReAnchor artifacts pin their calibrated{' '}
+          Run these commands from <code>backend/</code>. File datasets need no database branch. Promoted ReAnchor artifacts pin their calibrated{' '}
           <code>(provider, decision_model)</code> per target automatically.
         </p>
         {CLI_SNIPPETS.map(({ target, title, command }) => (
@@ -93,17 +92,11 @@ export function CliReferenceSection({
             </div>
             <div className="flex flex-col gap-0.5 border-t border-border/60 pt-2.5">
               <dt className={`${typeClass('caption')} text-muted-foreground`}>
-                Dataset storage backends
+                Storage for new datasets
               </dt>
               <dd className="mt-1 flex flex-wrap gap-1.5">
                 <Badge variant={capabilities.neon_storage_enabled === false ? 'outline' : 'secondary'}>
                   Neon S3: {capabilities.neon_storage_enabled === false ? 'Unavailable' : 'Ready'}
-                </Badge>
-                <Badge variant={capabilities.daytona_volume_enabled ? 'default' : 'outline'}>
-                  Daytona Volume:{' '}
-                  {capabilities.daytona_volume_enabled
-                    ? capabilities.daytona_dataset_volume || 'fleet-eval-datasets'
-                    : 'Not configured'}
                 </Badge>
               </dd>
             </div>

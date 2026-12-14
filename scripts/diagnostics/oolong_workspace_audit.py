@@ -17,7 +17,7 @@ import rlm_development_ablation as runtime
 from fleet_rlm import optimize
 from fleet_rlm.config import Settings
 from fleet_rlm.eval_metrics import _telemetry_dict
-from fleet_rlm.rlm_incumbent import RlmIncumbent
+from fleet_rlm.opt_spec import RlmIncumbent
 from oolong_cases import FILE, REPO, REVISION, ROW_IDS, freeze, score_answer
 
 

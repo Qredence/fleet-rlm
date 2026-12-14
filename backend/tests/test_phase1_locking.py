@@ -9,7 +9,6 @@ from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import pytest
-import pytest_asyncio
 from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -35,7 +34,7 @@ from fleet_rlm.db import (
     get_session_or_raise,
     get_session_prior_prompt,
     get_session_prior_turns,
-    get_session_ui_messages,
+    get_session_ui_message_page,
     get_turn_for_refinement,
     get_workspace_settings_overrides,
     list_approved_session_memories,
@@ -122,7 +121,7 @@ def test_settings_accepts_boundary_values() -> None:
     assert settings.history_max_turns == 0
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 async def db() -> AsyncIterator[SessionFactory]:
     if not Path(".env").is_file() and "FLEET_DATABASE_URL" not in os.environ:
         pytest.skip("Configure backend/.env with a migrated Neon Postgres 18 branch")
@@ -141,7 +140,6 @@ async def db() -> AsyncIterator[SessionFactory]:
         await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> None:
     provider = await create_llm_provider(db, name=f"Session provider {uuid4()}", dialect="openai")
     try:
@@ -165,7 +163,6 @@ async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> 
         await delete_llm_provider(db, provider.id)
 
 
-@pytest.mark.asyncio
 async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> None:
     session = await create_session(db)
     try:
@@ -180,7 +177,6 @@ async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> N
             await connection.execute(delete(Session).where(Session.id == session.id))
 
 
-@pytest.mark.asyncio
 async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None:
     session = await create_session(db, title="Phase 1 locking test")
     try:
@@ -250,7 +246,7 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             db, root.id, status="completed", answer="Done", ui_parts=parts, history_json=history
         )
         assert (await get_session_or_raise(db, session.id)).history_json == history
-        assert await get_session_ui_messages(db, session.id) == [
+        assert (await get_session_ui_message_page(db, session.id))[0] == [
             {
                 "id": f"{root.id}:user",
                 "role": "user",
@@ -287,7 +283,7 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
         assert (await get_session_or_raise(db, session.id)).history_json == {
             "messages": [{"answer": visible}]
         }
-        assert (await get_session_ui_messages(db, session.id))[-1]["parts"] == [
+        assert (await get_session_ui_message_page(db, session.id))[0][-1]["parts"] == [
             {"type": "text", "text": visible}
         ]
         await acquire_root_run(db, session.id, "After binary output")
@@ -297,7 +293,6 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             await connection.execute(delete(Session).where(Session.id == session.id))
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["failed", "cancelled"])
 async def test_finish_interrupted_root_fences_child_admission(db: SessionFactory, status) -> None:
     session = await create_session(db)
@@ -341,7 +336,6 @@ async def test_finish_interrupted_root_fences_child_admission(db: SessionFactory
             await connection.execute(delete(Session).where(Session.id == session.id))
 
 
-@pytest.mark.asyncio
 async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> None:
     session_a = await create_session(db, title="Reap test A")
     session_b = await create_session(db, title="Reap test B")
@@ -442,7 +436,6 @@ async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> 
             )
 
 
-@pytest.mark.asyncio
 async def test_rebind_session_sandbox(db: SessionFactory) -> None:
     session_single = await create_session(db, title="Sandbox single bind")
     session_race = await create_session(db, title="Sandbox race bind")
@@ -512,7 +505,6 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
             )
 
 
-@pytest.mark.asyncio
 async def test_upsert_file_record_and_list_session_files(db: SessionFactory) -> None:
     session = await create_session(db, title="File records test")
     try:
@@ -603,7 +595,6 @@ async def test_upsert_file_record_and_list_session_files(db: SessionFactory) -> 
             await connection.execute(delete(Session).where(Session.id == session.id))
 
 
-@pytest.mark.asyncio
 async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> None:
     session_a = await create_session(db, title="Memory scope A")
     session_b = await create_session(db, title="Memory scope B")
@@ -719,7 +710,6 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
             )
 
 
-@pytest.mark.asyncio
 async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> None:
     session = await create_session(db, title="Memory review")
     other = await create_session(db, title="Other memory review")
@@ -799,7 +789,6 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
             await connection.execute(delete(Session).where(Session.id.in_([session.id, other.id])))
 
 
-@pytest.mark.asyncio
 async def test_procedure_recall_requires_approval_scope_and_context(
     db: SessionFactory,
 ) -> None:
@@ -908,7 +897,6 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             await connection.execute(delete(Session).where(Session.id.in_(created)))
 
 
-@pytest.mark.asyncio
 async def test_workspace_settings_overrides_lifecycle(db: SessionFactory) -> None:
     async with db() as connection:
         existing = await connection.get(WorkspaceSettings, 1)

@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import codecs
-import hashlib
 import inspect
 import json
 import logging
@@ -14,7 +13,6 @@ from collections.abc import (
     Awaitable,
     Callable,
     Coroutine,
-    Mapping,
 )
 from contextlib import (
     AbstractContextManager,
@@ -27,15 +25,12 @@ from contextlib import (
 from contextvars import Context, copy_context
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
 from typing import Any, cast
 from uuid import uuid4
 
 from daytona import AsyncDaytona, DaytonaConfig
 from daytona.v2 import AsyncSandbox
 from daytona.v2.errors import (
-    AtomicUploadUnsupportedError,
     BadRequestError,
     BucketCreateFailedError,
     ClientTimeoutError,
@@ -48,10 +43,12 @@ from daytona.v2.errors import (
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxNotRunningError,
-    TransferCancelledError,
 )
 from daytona.v2.errors import ConnectionError as DaytonaConnectionError
 from daytona.v2.errors import FileNotFoundError as DaytonaFileNotFoundError
+from daytona.v2.errors import (
+    TransferCancelledError as TransferCancelledError,
+)
 from daytona.v2.process import AsyncProcessHandle
 from daytona.v2.types import LifecyclePolicyOptions, NetworkPolicyInput, StreamLogEvent, VolumeMount
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
@@ -279,85 +276,7 @@ async def delete_pending_sandbox(daytona: AsyncDaytona, settings: Settings, name
         await delete_sandbox_by_id(daytona, sandbox.id)
 
 
-async def reset_managed_workspace(sandbox: AsyncSandbox, *, timeout: int) -> None:
-    # Running workers are closed before the next root can reconcile this private disk.
-    result = await sandbox.process.run(
-        argv=[
-            "python",
-            "-c",
-            f"root = {WORKSPACE!r}\n"
-            + """from pathlib import Path
-import shutil
-for name in ('files', 'artifacts'):
-    path = Path(root) / name
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(path)
-    path.mkdir(parents=True, exist_ok=True)
-""",
-        ],
-        execution_timeout=timeout,
-        timeout=timeout,
-    )
-    if result.exit_code != 0:
-        raise SandboxStartupError("Could not reset the Daytona workspace")
-
-
-async def reconcile_managed_workspace(
-    sandbox: AsyncSandbox, manifest: dict[str, tuple[str, int]], *, timeout: int
-) -> set[str]:
-    """Prune uncommitted entries and retain only verified, independent regular files."""
-    encoded = json.dumps(manifest)
-    if len(encoded) > 64 * 1024:
-        # Avoid platform argument limits for unusually large manifests.
-        await reset_managed_workspace(sandbox, timeout=timeout)
-        return set()
-    script = """from pathlib import Path
-import hashlib, json, shutil, stat, sys
-root = Path(sys.argv[1])
-expected = json.loads(sys.argv[2])
-directories = {Path("files"), Path("artifacts")}
-for name in expected:
-    directories.update(Path(name).parents)
-matched = []
-def reconcile(relative):
-    path = root / relative
-    info = path.lstat()
-    if stat.S_ISDIR(info.st_mode):
-        if relative not in directories:
-            shutil.rmtree(path)
-            return
-        for child in path.iterdir():
-            reconcile(relative / child.name)
-        return
-    name = str(relative)
-    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and name in expected:
-        digest, size = expected[name]
-        if info.st_size == size:
-            with path.open("rb") as f:
-                if hashlib.file_digest(f, "sha256").hexdigest() == digest:
-                    matched.append(name)
-                    return
-    path.unlink()
-for name in ("files", "artifacts"):
-    path = root / name
-    if path.exists() or path.is_symlink():
-        reconcile(Path(name))
-    path.mkdir(exist_ok=True)
-print(json.dumps(matched))
-"""
-    result = await sandbox.process.run(
-        argv=["python", "-c", script, WORKSPACE, encoded],
-        execution_timeout=timeout,
-        timeout=timeout,
-    )
-    if result.exit_code != 0:
-        raise SandboxStartupError("Could not reconcile the Daytona workspace")
-    return set(json.loads(result.stdout))
-
-
-def _safe_workspace_component(name: str) -> bool:
+def safe_workspace_component(name: str) -> bool:
     return (
         bool(name)
         and name == name.strip()
@@ -367,301 +286,6 @@ def _safe_workspace_component(name: str) -> bool:
         and name.isprintable()
         and len(name.encode("utf-8")) <= 255
     )
-
-
-def _is_valid_relative_path(path: str, *, root: str) -> bool:
-    if not path or path.startswith("/") or "\\" in path:
-        return False
-    parts = path.split("/")
-    return (
-        len(parts) >= 2
-        and parts[0] == root
-        and all(_safe_workspace_component(part) for part in parts)
-    )
-
-
-def _normalize_input_path(raw_path: str) -> str:
-    if not raw_path or raw_path.startswith("/") or "\\" in raw_path:
-        raise ValueError(f"Invalid workspace input path: {raw_path!r}")
-    parts = raw_path.split("/")
-    if not all(_safe_workspace_component(part) for part in parts):
-        raise ValueError(f"Invalid workspace input path: {raw_path!r}")
-    normalized_parts = parts if parts[0] == "files" and len(parts) >= 2 else ["files", *parts]
-    return "/".join(normalized_parts)
-
-
-async def stage_workspace_bytes(
-    sandbox: AsyncSandbox,
-    files: Mapping[str, bytes],
-    *,
-    timeout: int,
-) -> list[dict]:
-    """Reset /workspace and stage in-memory input files with verified SHA-256 and size."""
-    staged: dict[str, bytes] = {}
-    for raw_path, payload in files.items():
-        relative_path = _normalize_input_path(raw_path)
-        if relative_path in staged:
-            raise ValueError(f"Duplicate workspace input path: {relative_path!r}")
-        staged[relative_path] = bytes(payload)
-
-    await reset_managed_workspace(sandbox, timeout=timeout)
-    manifest: list[dict] = []
-    if not staged:
-        return manifest
-
-    with TemporaryDirectory(prefix="fleet-stage-") as temporary:
-        local = Path(temporary) / "file"
-        for relative_path in sorted(staged):
-            data = staged[relative_path]
-            digest = hashlib.sha256(data).hexdigest()
-            size = len(data)
-            local.write_bytes(data)
-            await upload_workspace_file(
-                sandbox,
-                local,
-                relative_path,
-                sha256=digest,
-                size=size,
-                timeout=timeout,
-            )
-            manifest.append(
-                {
-                    "path": relative_path,
-                    "kind": "input",
-                    "sha256": digest,
-                    "size_bytes": size,
-                }
-            )
-    return manifest
-
-
-async def upload_workspace_file(
-    sandbox: AsyncSandbox,
-    source: Path,
-    relative_path: str,
-    *,
-    sha256: str,
-    size: int,
-    timeout: int,
-) -> None:
-    await _upload_verified_file(
-        sandbox, source, f"{WORKSPACE}/{relative_path}", sha256=sha256, size=size, timeout=timeout
-    )
-
-
-@asynccontextmanager
-async def stage_prior_prompt(
-    sandbox: AsyncSandbox, prompt: str, *, run_id: str, timeout: int, source_kind: str = "prompt"
-) -> AsyncGenerator[str]:
-    """Expose a saved prompt to Python for this turn without creating a workspace attachment."""
-    destination = f"/tmp/fleet-history-{uuid4().hex}.txt"
-    data = prompt.encode("utf-8")
-    try:
-        with (
-            TemporaryDirectory(prefix="fleet-history-") as temporary,
-            workspace_span(
-                "daytona.history.stage",
-                attributes={
-                    "daytona.sandbox_id": sandbox.id,
-                    "fleet.prior_run_id": run_id,
-                    "fleet.prompt_size_bytes": len(data),
-                    "fleet.session_source": source_kind,
-                },
-            ),
-        ):
-            source = Path(temporary) / "prompt.txt"
-            source.write_bytes(data)
-            await _upload_verified_file(
-                sandbox,
-                source,
-                destination,
-                sha256=hashlib.sha256(data).hexdigest(),
-                size=len(data),
-                timeout=timeout,
-            )
-        yield destination
-    finally:
-        try:
-            async with asyncio.timeout(min(timeout, 10)):
-                await sandbox.fs.remove(destination)
-        except NotFoundError:
-            pass  # The staged file is already absent, so cleanup is complete.
-        except (DaytonaError, TimeoutError) as error:
-            raise SandboxCleanupError("Could not remove the staged prior message") from error
-
-
-async def _upload_verified_file(
-    sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
-) -> None:
-    async with asyncio.timeout(timeout):
-        result = await sandbox.process.run(
-            argv=["mkdir", "-p", str(PurePosixPath(destination).parent)],
-            timeout=timeout,
-            execution_timeout=timeout,
-        )
-        if result.exit_code != 0:
-            raise SandboxStartupError("Could not create the Daytona file directory")
-        await sandbox.fs.upload_file(source, destination, atomic=True)
-        result = await sandbox.process.run(
-            argv=[
-                "python",
-                "-c",
-                """\
-import hashlib
-import sys
-
-with open(sys.argv[1], 'rb') as file:
-    digest = hashlib.file_digest(file, 'sha256').hexdigest()
-    if (digest, file.tell()) != (sys.argv[2], int(sys.argv[3])):
-        raise SystemExit(1)
-""",
-                destination,
-                sha256,
-                str(size),
-            ],
-            timeout=timeout,
-            execution_timeout=timeout,
-        )
-        if result.exit_code != 0:
-            raise SandboxStartupError("Daytona workspace file failed integrity verification")
-
-
-class ArtifactSizeMismatch(RuntimeError):
-    """The transferred artifact differs from its scanned size."""
-
-    def __init__(self) -> None:
-        super().__init__("An artifact changed size during publication. Retry the turn.")
-
-
-async def download_workspace_file(
-    sandbox: AsyncSandbox,
-    relative_path: str,
-    destination: Path,
-    *,
-    timeout: int,
-    expected_size: int | None = None,
-) -> None:
-    """Stream a workspace file, optionally cancelling if its scanned size is exceeded."""
-    source = f"{WORKSPACE}/{relative_path}"
-    async with asyncio.timeout(timeout):
-        if expected_size is None:
-            await sandbox.fs.download_file(source, destination)
-            return
-        exceeded = asyncio.Event()
-
-        def stop_if_larger(written: int, _total: int | None) -> None:
-            if written > expected_size:
-                exceeded.set()
-
-        try:
-            await sandbox.fs.download_file(
-                source, destination, on_progress=stop_if_larger, cancel=exceeded
-            )
-        except TransferCancelledError as error:
-            if not exceeded.is_set():
-                raise
-            raise ArtifactSizeMismatch from error
-
-
-class WorkspaceBrowseLimit(RuntimeError):
-    pass
-
-
-async def _workspace_query(sandbox: AsyncSandbox, code: str, timeout: int, *args: str):
-    result = await sandbox.process.run(
-        argv=["python", "-c", code, *args], timeout=timeout, execution_timeout=timeout
-    )
-    if result.exit_code != 0:
-        raise RuntimeError("Could not read the Daytona workspace")
-    return json.loads(result.stdout)
-
-
-async def list_workspace_files(sandbox: AsyncSandbox, *, timeout: int) -> list[dict]:
-    entries = await _workspace_query(
-        sandbox,
-        f"root = {WORKSPACE!r}\n"
-        + """
-import json
-import os
-import stat
-
-entries = []
-for directory, folders, names, fd in os.fwalk(root, follow_symlinks=False):
-    folders[:] = sorted(name for name in folders if name != ".git"
-                        and not (directory == root and name == "artifacts"))
-    for name in sorted(names):
-        if name == ".git":
-            continue
-        try:
-            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            continue
-        if stat.S_ISREG(info.st_mode):
-            entries.append({
-                "path": os.path.relpath(os.path.join(directory, name), root),
-                "size_bytes": info.st_size,
-                "revision": str(info.st_mtime_ns),
-            })
-        if len(entries) > 5000:
-            break
-    if len(entries) > 5000:
-        entries = None
-        break
-print(json.dumps(entries, separators=(",", ":")))
-""",
-        timeout,
-    )
-    if entries is None:
-        raise WorkspaceBrowseLimit("Workspace browsing supports up to 5,000 files")
-    return entries
-
-
-async def read_browsable_workspace_file(
-    sandbox: AsyncSandbox, relative_path: str, *, timeout: int
-) -> bytes | None:
-    # Open each component relative to an already-open directory. A symlink
-    # swap cannot redirect the read to another mount or outside the volume.
-    result = await _workspace_query(
-        sandbox,
-        f"root = {WORKSPACE!r}\nparts = {relative_path.split('/')!r}\n"
-        + """
-import base64
-from contextlib import ExitStack
-import errno
-import json
-import os
-import stat
-
-limit = 1024 * 1024
-result = None
-try:
-    with ExitStack() as stack:
-        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open(root, directory_flags)
-        stack.callback(os.close, fd)
-        for part in parts[:-1]:
-            fd = os.open(part, directory_flags, dir_fd=fd)
-            stack.callback(os.close, fd)
-        file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-        with os.fdopen(file_fd, "rb") as file:
-            info = os.fstat(file.fileno())
-            if stat.S_ISREG(info.st_mode):
-                data = file.read(limit + 1) if info.st_size <= limit else None
-                result = {"data": base64.b64encode(data).decode()} if (
-                    data is not None and len(data) <= limit
-                ) else {"too_large": True}
-except OSError as error:
-    if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES):
-        raise
-print(json.dumps(result))
-""",
-        timeout,
-    )
-    if result is None:
-        return None
-    if result.get("too_large"):
-        raise WorkspaceBrowseLimit("Workspace file preview and download support files up to 1 MiB")
-    return base64.b64decode(result["data"], validate=True)
 
 
 _WORKER = r"""
@@ -880,6 +504,70 @@ def _final_output(submission: dict[str, Any]) -> FinalOutput:
     if isinstance(answer, str) and not answer.strip():
         raise CodeExecutionError("SUBMIT requires a nonempty answer. Submit the answer text.")
     return FinalOutput(submission)
+
+
+class _Cell:
+    """Count active Python time separately from the wall deadline during host calls."""
+
+    def __init__(self, timeout, tools):
+        self.tools = tools
+        self.seen: set[str] = set()
+        self.done: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
+        self.tasks: set[asyncio.Task[None]] = set()
+        self.remaining = timeout
+        self.started: float | None = None
+        self.changed = asyncio.Event()
+        self.timed_out = False
+
+    def schedule(self, frame: dict, group: asyncio.TaskGroup, reply):
+        request_id = frame.get("id")
+        if (
+            frame.get("kind") != "call"
+            or not isinstance(request_id, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", request_id)
+            or not isinstance(frame.get("name"), str)
+            or frame["name"] not in self.tools
+            or not isinstance(frame.get("args"), list)
+            or not isinstance(frame.get("kwargs"), dict)
+            or self.done.done()
+        ):
+            raise CodeInterpreterError("Invalid interpreter tool request")
+        if request_id in self.seen:
+            return
+        if len(self.tasks) >= 32 or len(self.seen) >= 1024:
+            raise CodeInterpreterError("Interpreter tool request limit exceeded")
+        self.seen.add(request_id)
+        task = group.create_task(reply(frame))
+        self.pause()
+        self.tasks.add(task)
+        task.add_done_callback(self.finished)
+
+    def finished(self, task):
+        self.tasks.discard(task)
+        if not self.tasks:
+            self.resume()
+
+    def pause(self):
+        if self.started is not None:
+            self.remaining -= asyncio.get_running_loop().time() - self.started
+            self.started = None
+            self.changed.set()
+
+    def resume(self):
+        self.started = asyncio.get_running_loop().time()
+        self.changed.set()
+
+    async def watch(self, target: asyncio.Task, deadline: float):
+        while not target.done():
+            self.changed.clear()
+            now = asyncio.get_running_loop().time()
+            end = deadline if self.started is None else min(deadline, self.started + self.remaining)
+            if now >= end:
+                self.timed_out = True
+                target.cancel()
+                return
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self.changed.wait(), end - now)
 
 
 class DaytonaCodeInterpreter:
@@ -1135,6 +823,38 @@ class DaytonaCodeInterpreter:
                     raise
         raise AssertionError("Unreachable Daytona stream retry state")
 
+    async def _tool_reply(self, tools, token, request):
+        name, args, kwargs = request["name"], request["args"], request["kwargs"]
+
+        async def invoke() -> Any:
+            if name == INTERPRETER_TOOL:
+                raise CodeExecutionError("Use spawn_agent for recursive workspace RLM calls")
+            function = tools[name]
+            if inspect.iscoroutinefunction(function):
+                return await function(*args, **kwargs)
+            value = await asyncio.to_thread(function, *args, **kwargs)
+            return await value if inspect.isawaitable(value) else value
+
+        frame = {"kind": "reply", "token": token, "id": request["id"]}
+        try:
+            value = (
+                await self._on_tool(name, args, kwargs, invoke) if self._on_tool else await invoke()
+            )
+            if len(json.dumps(value, allow_nan=False)) > _MAX_FRAME:
+                raise ValueError("Host tool response exceeds the size limit")
+            frame["value"] = value
+        except Exception as error:
+            if isinstance(error, CodeInterpreterError) and not isinstance(
+                error, CodeExecutionError
+            ):
+                raise
+            frame["error"] = (
+                str(error)[:512]
+                if isinstance(error, CodeExecutionError) and str(error)
+                else f"Host tool {name!r} failed ({type(error).__name__})"
+            )
+        return frame
+
     async def _execute(
         self, code: str, variables: dict, on_stdout: StdoutObserver | None
     ) -> str | FinalOutput:
@@ -1142,108 +862,25 @@ class DaytonaCodeInterpreter:
         if handle is None:
             raise CodeInterpreterError("Daytona worker is unavailable")
         token = uuid4().hex
-        tools = self.tools.copy()
-        tasks: set[asyncio.Task[None]] = set()
-        seen: set[str] = set()
+        cell = _Cell(self._timeout, self.tools.copy())
         active = True
         loop = asyncio.get_running_loop()
-        done: asyncio.Future[dict] = loop.create_future()
-        active_elapsed = 0.0
-        active_started_at: float | None = loop.time()
-        changed = asyncio.Event()
-        timed_out = False
+        done = cell.done
+
+        wall_timeout = max(self._timeout * 4, 600)
 
         async def reply(request: dict) -> None:
-            name, args, kwargs = request["name"], request["args"], request["kwargs"]
-
-            async def invoke() -> Any:
-                if name == INTERPRETER_TOOL:
-                    raise CodeExecutionError("Use spawn_agent for recursive workspace RLM calls")
-                function = tools[name]
-                if inspect.iscoroutinefunction(function):
-                    return await function(*args, **kwargs)
-                value = await asyncio.to_thread(function, *args, **kwargs)
-                return await value if inspect.isawaitable(value) else value
-
-            frame = {"kind": "reply", "token": token, "id": request["id"]}
-            try:
-                value = (
-                    await self._on_tool(name, args, kwargs, invoke)
-                    if self._on_tool
-                    else await invoke()
-                )
-                if len(json.dumps(value, allow_nan=False)) > _MAX_FRAME:
-                    raise ValueError("Host tool response exceeds the size limit")
-                frame["value"] = value
-            except Exception as error:
-                if isinstance(error, CodeInterpreterError) and not isinstance(
-                    error, CodeExecutionError
-                ):
-                    raise
-                frame["error"] = (
-                    str(error)[:512]
-                    if isinstance(error, CodeExecutionError) and str(error)
-                    else f"Host tool {name!r} failed ({type(error).__name__})"
-                )
+            frame = await self._tool_reply(cell.tools, token, request)
             if active and not self._closed:
                 await self._send(handle, frame)
 
-        def on_task_done(task: asyncio.Task[None]) -> None:
-            nonlocal active_started_at
-            tasks.discard(task)
-            if not tasks and active_started_at is None:
-                active_started_at = loop.time()
-                changed.set()
-
         def receive(frame: dict) -> None:
-            nonlocal active_elapsed, active_started_at
             if not active or self._closed:
                 return
             if frame.get("kind") == "done" and not done.done():
                 done.set_result(frame)
                 return
-            request_id = frame.get("id")
-            if (
-                frame.get("kind") != "call"
-                or not isinstance(request_id, str)
-                or not re.fullmatch(r"[a-f0-9]{32}", request_id)
-                or not isinstance(frame.get("name"), str)
-                or frame["name"] not in tools
-                or not isinstance(frame.get("args"), list)
-                or not isinstance(frame.get("kwargs"), dict)
-                or done.done()
-            ):
-                raise CodeInterpreterError("Invalid interpreter tool request")
-            if request_id in seen:
-                return
-            if len(tasks) >= 32 or len(seen) >= 1024:
-                raise CodeInterpreterError("Interpreter tool request limit exceeded")
-            seen.add(request_id)
-            task = group.create_task(reply(frame))
-            if active_started_at is not None:
-                active_elapsed += loop.time() - active_started_at
-                active_started_at = None
-                changed.set()
-            tasks.add(task)
-            task.add_done_callback(on_task_done)
-
-        wall_timeout = max(self._timeout * 4, 600)
-
-        async def watch(target: asyncio.Task, deadline: float) -> None:
-            nonlocal timed_out
-            while not target.done():
-                changed.clear()
-                started = active_started_at
-                now = loop.time()
-                remaining = deadline - now
-                if started is not None:
-                    remaining = min(remaining, self._timeout - active_elapsed - (now - started))
-                if remaining <= 0:
-                    timed_out = True
-                    target.cancel()
-                    return
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(changed.wait(), remaining)
+            cell.schedule(frame, group, reply)
 
         output = _Output(token, self._limit, receive)
         message = {
@@ -1252,7 +889,7 @@ class DaytonaCodeInterpreter:
             "code": code,
             "variables": variables,
             "fields": [field["name"] for field in self.output_fields],
-            "tools": list(tools),
+            "tools": list(cell.tools),
             "rpc_timeout": wall_timeout,
             "limit": self._limit,
             "frame_limit": _MAX_FRAME,
@@ -1260,7 +897,7 @@ class DaytonaCodeInterpreter:
         try:
             async with asyncio.TaskGroup() as group:
                 await self._send(handle, message)
-                started = active_started_at = loop.time()
+                cell.resume()
                 background = (
                     [group.create_task(output.publish_stdout(on_stdout, done))]
                     if on_stdout is not None
@@ -1268,24 +905,24 @@ class DaytonaCodeInterpreter:
                 )
                 task = group.create_task(self._read_cell(handle, output, done))
                 if self._timeout:
-                    background.append(group.create_task(watch(task, started + wall_timeout)))
+                    background.append(
+                        group.create_task(cell.watch(task, loop.time() + wall_timeout))
+                    )
                 try:
                     await task
                 except asyncio.CancelledError:
-                    if not timed_out:
+                    if not cell.timed_out:
                         raise
                 finally:
                     active = False
-                    for pending in (*tasks, *background):
+                    for pending in (*cell.tasks, *background):
                         pending.cancel()
-        except asyncio.CancelledError:
-            raise
         except Exception as error:
             self._closed = True
             await self._reset()
             raise CodeInterpreterError("Daytona execution transport failed or timed out") from error
 
-        if timed_out:
+        if cell.timed_out:
             await self._reset()
             raise CodeExecutionError(
                 f"Python execution timed out after {self._timeout}s; interpreter context was "
@@ -1299,47 +936,6 @@ class DaytonaCodeInterpreter:
         return output.finish()
 
 
-class _DaytonaInterpreterFactory:
-    execution_instructions: str = DaytonaCodeInterpreter.execution_instructions
-
-    def __init__(
-        self,
-        sandbox: AsyncSandbox,
-        settings: Settings,
-        loop: asyncio.AbstractEventLoop,
-        *,
-        turn_deadline: float | None,
-        observe_startup: Callable[[], AbstractContextManager[None]],
-        dispatch: DispatchRequest | None,
-    ) -> None:
-        self._sandbox = sandbox
-        self._settings = settings
-        self._loop = loop
-        self._turn_deadline = turn_deadline
-        self._observe_startup = observe_startup
-        self._worker_arguments = (dispatch.bootstrap(),) if dispatch is not None else ()
-        if dispatch is not None:
-            self.execution_instructions = DISPATCH_INSTRUCTIONS
-
-    def __call__(
-        self,
-        *,
-        on_execution: ExecutionObserver | None = None,
-        on_tool: ToolObserver | None = None,
-    ) -> DaytonaCodeInterpreter:
-        return DaytonaCodeInterpreter(
-            self._sandbox,
-            self._loop,
-            timeout=self._settings.daytona_exec_timeout_seconds,
-            max_output_chars=self._settings.rlm_max_output_chars,
-            turn_deadline=self._turn_deadline,
-            on_execution=on_execution,
-            on_tool=on_tool,
-            observe_startup=self._observe_startup,
-            worker_arguments=self._worker_arguments,
-        )
-
-
 def make_interpreter_factory(
     sandbox: AsyncSandbox,
     settings: Settings,
@@ -1349,169 +945,32 @@ def make_interpreter_factory(
     observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
     dispatch: DispatchRequest | None = None,
 ) -> Callable[..., DaytonaCodeInterpreter]:
-    return _DaytonaInterpreterFactory(
-        sandbox,
-        settings,
-        loop,
-        turn_deadline=turn_deadline,
-        observe_startup=observe_startup,
-        dispatch=dispatch,
-    )
+    worker_arguments = (dispatch.bootstrap(),) if dispatch else ()
 
-
-class ArtifactScanLimit(RuntimeError):
-    """Discovery exceeded its work budget before artifact transfer."""
-
-
-async def list_new_artifacts(
-    sandbox: AsyncSandbox,
-    known_paths: Mapping[str, tuple[str, int]],
-    *,
-    settings: Settings,
-) -> list[dict]:
-    """Discover changed regular files within a bounded walk and hash pass."""
-    max_entries = settings.artifact_scan_max_entries
-    max_bytes = settings.artifact_scan_max_bytes
-    known = {str(PurePosixPath(WORKSPACE) / path): info for path, info in known_paths.items()}
-    manifest = f"/tmp/fleet-manifest-{uuid4().hex}.json"
-    try:
-        async with asyncio.timeout(60):
-            await sandbox.fs.write_bytes(manifest, json.dumps(known).encode(), atomic=True)
-            result = await _workspace_query(
-                sandbox, _SCAN_ARTIFACTS, 60, ARTIFACTS, manifest, str(max_entries), str(max_bytes)
-            )
-    except (Exception, asyncio.CancelledError):
-        with suppress(DaytonaError):
-            await sandbox.fs.remove(manifest)
-        raise
-    if isinstance(result, list):
-        return result
-    limits = {
-        "entries": f"{max_entries:,} entries",
-        "bytes": f"{max_bytes:,} bytes hashed",
-        "depth": "64 nested directories",
-    }
-    if isinstance(result, str) and result in limits:
-        raise ArtifactScanLimit(
-            f"Artifact scan exceeded its limit ({limits[result]}). "
-            "Reduce the number or size of files in artifacts/."
+    class Factory:
+        execution_instructions = (
+            DISPATCH_INSTRUCTIONS if dispatch else DaytonaCodeInterpreter.execution_instructions
         )
-    raise RuntimeError("Invalid Daytona artifact scan result")
 
-
-async def collect_workspace_artifacts(
-    sandbox: AsyncSandbox,
-    known_files: Mapping[str, tuple[str, int]],
-    *,
-    settings: Settings,
-    max_bytes: int = 2 * 1024 * 1024,
-) -> dict[str, bytes]:
-    """Download newly created or modified artifacts/... files within max_bytes."""
-    if max_bytes < 0:
-        raise ValueError("max_bytes must be non-negative")
-    discovered = await list_new_artifacts(sandbox, known_files, settings=settings)
-    collected: dict[str, bytes] = {}
-    if not discovered:
-        return collected
-    prefix = f"{WORKSPACE.rstrip('/')}/"
-    with TemporaryDirectory(prefix="fleet-collect-") as temporary:
-        local = Path(temporary) / "artifact"
-        for artifact in discovered:
-            raw_path = str(artifact.get("path", ""))
-            if raw_path.startswith(prefix):
-                relative_path = raw_path.removeprefix(prefix)
-            elif raw_path.startswith("artifacts/"):
-                relative_path = raw_path
-            else:
-                continue
-            if not _is_valid_relative_path(relative_path, root="artifacts"):
-                continue
-            size_bytes = artifact.get("size_bytes")
-            if isinstance(size_bytes, int) and size_bytes > max_bytes:
-                continue
-            local.unlink(missing_ok=True)
-            await download_workspace_file(
-                sandbox, relative_path, local, timeout=settings.daytona_exec_timeout_seconds
+        def __call__(
+            self,
+            *,
+            on_execution: ExecutionObserver | None = None,
+            on_tool: ToolObserver | None = None,
+        ):
+            return DaytonaCodeInterpreter(
+                sandbox,
+                loop,
+                timeout=settings.daytona_exec_timeout_seconds,
+                max_output_chars=settings.rlm_max_output_chars,
+                turn_deadline=turn_deadline,
+                observe_startup=observe_startup,
+                worker_arguments=worker_arguments,
+                on_execution=on_execution,
+                on_tool=on_tool,
             )
-            data = local.read_bytes()
-            if len(data) <= max_bytes:
-                collected[relative_path] = data
-    return collected
 
-
-_SCAN_ARTIFACTS = """\
-import hashlib
-import json
-import os
-import stat
-import sys
-
-root, manifest, entry_limit, byte_limit = sys.argv[1:]
-with open(manifest, encoding="utf-8") as file:
-    known = json.load(file)
-os.unlink(manifest)
-entries_left, bytes_left = int(entry_limit), int(byte_limit)
-dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-files = []
-
-class ScanLimit(Exception):
-    pass
-
-def hash_file(name, dir_fd):
-    global bytes_left
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-    with os.fdopen(fd, "rb") as data:
-        info = os.fstat(data.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            return None
-        if info.st_size > bytes_left:
-            raise ScanLimit("bytes")
-        digest = hashlib.sha256()
-        size = 0
-        # Probe one byte past the remaining allowance to distinguish EOF from a growing file.
-        while chunk := data.read(min(1024 * 1024, bytes_left + 1)):
-            if len(chunk) > bytes_left:
-                raise ScanLimit("bytes")
-            bytes_left -= len(chunk)
-            size += len(chunk)
-            digest.update(chunk)
-        return digest.hexdigest(), size
-
-def walk(path, dir_fd, depth):
-    global entries_left
-    with os.scandir(dir_fd) as entries:
-        for entry in entries:
-            if entries_left == 0:
-                raise ScanLimit("entries")
-            entries_left -= 1
-            mode = entry.stat(follow_symlinks=False).st_mode
-            child = os.path.join(path, entry.name)
-            if stat.S_ISDIR(mode):
-                if depth == 64:
-                    raise ScanLimit("depth")
-                child_fd = os.open(entry.name, dir_flags, dir_fd=dir_fd)
-                try:
-                    walk(child, child_fd, depth + 1)
-                finally:
-                    os.close(child_fd)
-            elif stat.S_ISREG(mode):
-                info = hash_file(entry.name, dir_fd)
-                if info is not None and known.get(child) != list(info):
-                    digest, size = info
-                    files.append({"path": child, "sha256": digest, "size_bytes": size})
-
-try:
-    if os.path.isdir(root) and not os.path.islink(root):
-        root_fd = os.open(root, dir_flags)
-        try:
-            walk(root, root_fd, 0)
-        finally:
-            os.close(root_fd)
-except ScanLimit as error:
-    print(json.dumps(str(error)))
-else:
-    print(json.dumps(sorted(files, key=lambda item: item["path"])))
-"""
+    return Factory()
 
 
 # ---------------------------------------------------------------------------
@@ -1565,7 +1024,7 @@ def _validate_dataset_rel_path(rel_path: str) -> str:
     if not cleaned or cleaned.startswith("/") or "\\" in cleaned:
         raise ValueError(f"Invalid dataset volume path: {rel_path!r}")
     parts = cleaned.split("/")
-    if not all(_safe_workspace_component(part) for part in parts):
+    if not all(safe_workspace_component(part) for part in parts):
         raise ValueError(f"Invalid dataset volume path: {rel_path!r}")
     return cleaned
 
@@ -1782,49 +1241,6 @@ async def _run_on_volume_helper[T](
                 if _DISK_HELPERS.get(volume_id) is helper:
                     _schedule_disk_helper_reap(helper)
     raise AssertionError("Unreachable disk helper retry state")
-
-
-async def write_volume_dataset(
-    settings: Settings,
-    rel_path: str,
-    content: bytes,
-    *,
-    daytona: AsyncDaytona | None = None,
-) -> tuple[str, str]:
-    """Write dataset bytes to the managed Daytona Volume and return (volume_name, rel_path)."""
-    normalized = _validate_dataset_rel_path(rel_path)
-    volume_id, volume_type = await ensure_dataset_volume(settings, daytona=daytona)
-    remote_path = f"{DATASET_VOLUME_MOUNT}/{normalized}"
-    parent_dir = str(PurePosixPath(remote_path).parent)
-    payload = bytes(content)
-
-    async def _write(sandbox: AsyncSandbox) -> None:
-        if parent_dir != DATASET_VOLUME_MOUNT:
-            with suppress(DaytonaError):
-                await sandbox.fs.mkdir(parent_dir)
-        # Bucket mounts do not support atomic rename. Each dataset gets a fresh key.
-        if volume_type == "bucket":
-            await sandbox.fs.write_bytes(remote_path, payload, atomic=False)
-            return
-        try:
-            await sandbox.fs.write_bytes(remote_path, payload, atomic=True)
-        except AtomicUploadUnsupportedError:
-            await sandbox.fs.write_bytes(remote_path, payload, atomic=False)
-
-    try:
-        await _run_on_volume_helper(
-            settings,
-            volume_id=volume_id,
-            volume_type=volume_type,
-            read_only=False,
-            daytona=daytona,
-            operation=_write,
-        )
-    except DaytonaError as error:
-        raise DatasetVolumeError(
-            f"Could not write dataset {normalized!r} to Daytona volume"
-        ) from error
-    return settings.daytona_dataset_volume.strip(), normalized
 
 
 async def read_volume_dataset(
