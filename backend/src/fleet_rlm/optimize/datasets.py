@@ -114,15 +114,33 @@ def load_rlm_dataset(
     return examples
 
 
-def _extract_files_manifest(ui_parts: Sequence[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    manifest: list[dict[str, Any]] = []
-    for part in ui_parts or ():
-        if not isinstance(part, dict) or part.get("type") != "data-file-tree":
-            continue
-        data = part.get("data")
-        if isinstance(data, dict) and isinstance(data.get("files"), list):
-            manifest = [dict(item) for item in data["files"] if isinstance(item, dict)]
-    return manifest
+HISTORICAL_SKIP_REASONS = {
+    "workspace_files": "the turn had workspace files whose original bytes are not recorded",
+    "missing_file_provenance": "the run has no recorded workspace file tree",
+    "malformed_file_provenance": "the run's recorded workspace file tree is malformed",
+}
+
+
+def _historical_skip_reason(ui_parts: Sequence[dict[str, Any]] | None) -> str | None:
+    """Return why a historical run cannot be replayed exactly, or None for text-only runs.
+
+    Replay never restores file bytes, and the persisted tree is the turn's final tree, so
+    any listed file makes the original inputs unknowable. Only a recorded, well-formed,
+    empty tree proves the turn was text-only; missing provenance is not that proof.
+    """
+    trees = [
+        part.get("data")
+        for part in ui_parts or ()
+        if isinstance(part, dict) and part.get("type") == "data-file-tree"
+    ]
+    if not trees:
+        return "missing_file_provenance"
+    for data in trees:
+        if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+            return "malformed_file_provenance"
+        if data["files"]:
+            return "workspace_files"
+    return None
 
 
 async def load_rlm_examples_from_db(
@@ -130,8 +148,12 @@ async def load_rlm_examples_from_db(
     settings: Settings,
     *,
     limit: int = 200,
-) -> list[dspy.Example]:
-    """Load completed root runs from an isolated Neon branch database."""
+) -> tuple[list[dspy.Example], dict[str, int]]:
+    """Load replayable completed root runs from an isolated Neon branch database.
+
+    Returns the examples and the number of runs skipped per reason. Runs whose original
+    workspace inputs cannot be replayed exactly are skipped before any model call.
+    """
     if limit <= 0:
         raise ValueError("limit must be positive")
     if not database_url:
@@ -158,13 +180,17 @@ async def load_rlm_examples_from_db(
         await engine.dispose()
 
     examples: list[dspy.Example] = []
+    skipped: dict[str, int] = {}
     for index, run in enumerate(runs, 1):
         if not run.prompt or run.answer is None:
+            continue
+        if reason := _historical_skip_reason(run.ui_parts):
+            skipped[reason] = skipped.get(reason, 0) + 1
             continue
         examples.append(
             dspy.Example(
                 task=run.prompt,
-                files_manifest=_extract_files_manifest(run.ui_parts),
+                files_manifest=[],
                 memories=[],
                 active_skills="",
                 prior_turns=[],
@@ -180,7 +206,7 @@ async def load_rlm_examples_from_db(
                 enable_spawn_agent=True,
             ).with_inputs("task", "files_manifest", "memories", "active_skills", "prior_turns")
         )
-    return examples
+    return examples, dict(sorted(skipped.items()))
 
 
 def load_skills_dataset(

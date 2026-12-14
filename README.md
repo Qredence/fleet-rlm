@@ -14,7 +14,7 @@ Fleet uses DSPy’s `dspy.RLM` for execution. Postgres stores sessions and memor
 
 **You'll need** Python 3.13 and `uv`, the Node version in [`.node-version`](./.node-version) and pnpm 12.23.0, Neon Postgres 18 with a private Object Storage bucket on the same branch, a Daytona v2 API key and sandbox image, and LLM and TypeSafe credentials.
 
-**1. Configure the backend.** Copy [`backend/.env.example`](./backend/.env.example) to `backend/.env` and fill in the storage, Daytona, and model settings. Use the pooled URL for `FLEET_DATABASE_URL` and the direct URL for `FLEET_DATABASE_DIRECT_URL`. Both URLs should point to the same Neon branch and database with TLS and channel binding enabled.
+**1. Configure the backend.** Copy [`backend/.env.example`](./backend/.env.example) to `backend/.env` and fill in the storage, Daytona, and model settings. Use the pooled URL for `FLEET_DATABASE_URL` and the direct URL for `FLEET_DATABASE_DIRECT_URL`. Both URLs should point to the same Neon branch and database with TLS and channel binding enabled. To enable optional web research, set `TAVILY_API_KEY` in `backend/.env`. Basic chat works without it, so you can leave it empty to start.
 
 **2. Install and migrate.** Run these commands from the repository root.
 
