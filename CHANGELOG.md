@@ -8,7 +8,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- Run the API from the PyPI package with the `fleet-rlm` command. `init` writes `.env` and checks Postgres, Daytona, and optionally the LLM. `sandbox` builds the Daytona image from the packaged inputs and creates the dataset volume. `migrate` applies migrations, and `serve` starts the API after offering any newer release.
+- Run the API from the PyPI package with the `fleet-rlm` command. `init` is a guided, four-step setup that writes `.env` and checks Postgres, object storage, Daytona, TypeSafe, and optionally the LLM as you go. `sandbox` builds the Daytona image from the packaged inputs and creates the dataset volume. `migrate` applies migrations, and `serve` starts the API after offering any newer release.
 - Support Python 3.14 and ship type information (`py.typed`).
 
 ### Changed

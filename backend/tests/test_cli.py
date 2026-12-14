@@ -1,7 +1,6 @@
 """The fleet-rlm command without network, database, or Daytona access."""
 
 import os
-import stat
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +10,7 @@ import pytest
 from dotenv import dotenv_values
 from typer.testing import CliRunner
 
-from fleet_rlm import cli, interpreter
+from fleet_rlm import cli, interpreter, onboarding
 from fleet_rlm.config import Settings
 
 
@@ -28,7 +27,7 @@ runner = CliRunner()
 
 
 def _configure(**extra: str) -> None:
-    cli.write_env(
+    onboarding.write_env(
         {
             "FLEET_DATABASE_URL": "postgresql://u:p@db/a",
             "FLEET_DATABASE_DIRECT_URL": "postgresql://u:p@db/b",
@@ -41,56 +40,21 @@ def _configure(**extra: str) -> None:
     )
 
 
-def test_init_writes_owner_only_env_and_keeps_other_lines(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (workdir / ".env").write_text('KEEP_ME="yes"\nFLEET_LLM_MODEL="openai/old"\n')
-    checked: list[str] = []
-    monkeypatch.setattr(cli, "_check_postgres", lambda settings: checked.append("postgres"))
-    monkeypatch.setattr(cli, "_check_daytona", lambda settings: _done(checked, "daytona"))
-    monkeypatch.setattr(cli, "_check_llm", _unexpected)
-    # Update .env, answer each prompt in order, then decline the LLM test, sandbox, and migrate.
-    answers = [
-        "y",
-        "postgresql://u:p@db/a",
-        "postgresql://u:p@db/b",
-        "dtn-key",
-        "",
-        "openai/sub",
-        "llm-key",
-        *[""] * 7,
-        "n",
-        "n",
-        "n",
-    ]
-    result = runner.invoke(cli.app, ["init"], input="\n".join(answers) + "\n")
-
-    assert result.exit_code == 0, result.output
-    assert "dtn-key" not in result.output
-
-    env = workdir / ".env"
-    assert stat.S_IMODE(env.stat().st_mode) == 0o600
-    values = dotenv_values(env)
-    assert values["KEEP_ME"] == "yes"
-    assert values["FLEET_LLM_MODEL"] == "openai/old"
-    assert values["FLEET_SUB_LLM_MODEL"] == "openai/sub"
-    assert values["FLEET_DAYTONA_API_KEY"] == "dtn-key"
-    assert "TAVILY_API_KEY" not in values
-    assert checked == ["postgres", "daytona"]
-
-
-async def _done(checked: list[str], name: str) -> None:
-    checked.append(name)
+def test_init_needs_a_terminal(workdir: Path) -> None:
+    result = runner.invoke(cli.app, ["init"])
+    assert result.exit_code == 1
+    assert "interactive terminal" in result.output
+    assert not (workdir / ".env").exists()
 
 
 def test_update_check_is_skipped_without_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(httpx, "get", _unexpected)
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
-    assert cli.offer_update() is False
+    assert cli.offer_update(onboarding.toolkit()) is False
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
     monkeypatch.setenv("FLEET_NO_UPDATE_CHECK", "1")
-    assert cli.offer_update() is False
+    assert cli.offer_update(onboarding.toolkit()) is False
 
 
 def _unexpected(*args: object, **kwargs: object) -> None:
@@ -107,10 +71,10 @@ def test_declined_update_installs_nothing(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
     monkeypatch.setattr(cli.subprocess, "run", _unexpected)
     asked: list[str] = []
-    monkeypatch.setattr(cli.typer, "confirm", lambda text, **kwargs: asked.append(text) or False)
+    tk = SimpleNamespace(confirm=lambda text, **kwargs: asked.append(text) or False)
 
-    assert cli.offer_update() is False
-    assert asked == ["fleet-rlm 0.17.0 is available (installed 0.16.0). Update?"]
+    assert cli.offer_update(tk) is False  # type: ignore[arg-type]
+    assert asked == ["fleet-rlm [bold]0.17.0[/] is available (installed 0.16.0). Update now?"]
 
 
 def test_serve_starts_uvicorn_when_no_update_is_taken(
@@ -121,14 +85,15 @@ def test_serve_starts_uvicorn_when_no_update_is_taken(
     served: list[dict] = []
     _configure(FLEET_DAYTONA_IMAGE="fleet-rlm-0.15.0")
     monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
-    monkeypatch.setattr(cli, "offer_update", lambda: False)
+    monkeypatch.setattr(cli, "offer_update", lambda tk: False)
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(kwargs))
 
     result = runner.invoke(cli.app, ["serve", "--port", "9000"])
 
     assert result.exit_code == 0, result.output
     assert served[0]["port"] == 9000
-    assert "Run `fleet-rlm sandbox` for fleet-rlm-0.16.0" in result.output
+    assert "Sandboxes use fleet-rlm-0.15.0" in result.output
+    assert "http://127.0.0.1:9000" in result.output
 
 
 def test_unreachable_pypi_never_blocks_serving(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -139,7 +104,7 @@ def test_unreachable_pypi_never_blocks_serving(monkeypatch: pytest.MonkeyPatch) 
         raise httpx.ConnectError("offline")
 
     monkeypatch.setattr(httpx, "get", offline)
-    assert cli.offer_update() is False
+    assert cli.offer_update(onboarding.toolkit()) is False
 
 
 def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
@@ -201,4 +166,5 @@ def test_sandbox_reuses_a_ready_image_and_records_it(
 def test_commands_without_configuration_point_to_init(workdir: Path) -> None:
     result = runner.invoke(cli.app, ["sandbox"])
     assert result.exit_code == 1
+    assert "FLEET_DATABASE_URL" in result.output
     assert "fleet-rlm init" in result.output

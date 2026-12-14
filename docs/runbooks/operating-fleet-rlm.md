@@ -8,13 +8,22 @@ The `fleet-rlm` package contains the FastAPI backend, migrations, bundled skills
 
 ```sh
 uv venv && uv pip install fleet-rlm
-uv run fleet-rlm init      # write ./.env, then check Postgres, Daytona, and optionally the LLM
+uv run fleet-rlm init      # guided setup: write ./.env and check each service
 uv run fleet-rlm sandbox   # build the Daytona image and dataset volume, then test a sandbox
 uv run fleet-rlm migrate   # apply Alembic migrations through head
 uv run fleet-rlm serve     # start the API on 127.0.0.1:8000
 ```
 
-`init` saves `.env` with owner-only permissions and keeps any other lines in it. `sandbox` builds the image `fleet-rlm-<version>` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
+`init` runs four steps, and each step checks its service as soon as you answer:
+
+1. **Database and storage.** Postgres pooled and direct URLs, plus the S3-compatible bucket for uploads and artifacts.
+2. **Sandboxes.** The Daytona API key.
+3. **Models.** A provider from the list, the model and sub-model, the provider key, and an optional TypeSafe key for skill routing and memory decisions.
+4. **Extras.** Optional Tavily web research.
+
+A failed check lets you edit the step, retry, or continue. Answers are saved to `.env` (owner-only) after each step, and other lines in the file are kept. Running `init` again shows a summary, so you can edit one step, recheck every service, or finish. To finish, pick any of: build the sandbox image, apply migrations, or start the API.
+
+`sandbox` builds the image `fleet-rlm-<version>` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
 
 In an interactive terminal, `serve` offers to install a newer PyPI release. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. To serve a separately hosted frontend, add its origin to `FLEET_CORS_ORIGINS`. Other settings are listed in the [backend environment example](../../backend/.env.example).
 

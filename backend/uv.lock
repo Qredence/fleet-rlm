@@ -805,6 +805,7 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "python-dotenv" },
     { name = "pyyaml" },
+    { name = "rich-toolkit" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "typer" },
 ]
@@ -835,6 +836,7 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "rich-toolkit", specifier = ">=0.20,<0.21" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.9" },
     { name = "typer", specifier = ">=0.29" },
 ]

@@ -40,6 +40,7 @@ dependencies = [
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
     "python-dotenv>=1.2",
+    "rich-toolkit>=0.20,<0.21",
     "typer>=0.29",
     "pyyaml>=6.0.2",
     "mlflow>=3.18.0",
@@ -129,6 +130,7 @@ name = "Backend dependency layers"
 type = "layers"
 layers = [
     "fleet_rlm.cli",
+    "fleet_rlm.onboarding",
     "fleet_rlm.api | fleet_rlm.maintenance",
     "fleet_rlm.http | fleet_rlm.optimize",
     "fleet_rlm.ui_stream | (fleet_rlm.opt_runner)",
@@ -165,6 +167,7 @@ forbidden_modules = ["fleet_rlm.api", "fleet_rlm.http", "fleet_rlm.ui_stream"]
 name = "Only interpreter imports daytona"
 type = "forbidden"
 source_modules = [
+    "fleet_rlm.onboarding",
     "fleet_rlm.api",
     "fleet_rlm.maintenance",
     "fleet_rlm.http",
@@ -190,6 +193,7 @@ allow_indirect_imports = true
 name = "FastAPI stays in the HTTP layer"
 type = "forbidden"
 source_modules = [
+    "fleet_rlm.onboarding",
     "fleet_rlm.optimize",
     "fleet_rlm.opt_runner",
     "fleet_rlm.ui_stream",
@@ -213,6 +217,7 @@ forbidden_modules = ["fastapi"]
 name = "Only storage imports the S3 SDK"
 type = "forbidden"
 source_modules = [
+    "fleet_rlm.onboarding",
     "fleet_rlm.api",
     "fleet_rlm.maintenance",
     "fleet_rlm.http",
