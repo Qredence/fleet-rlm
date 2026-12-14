@@ -1,0 +1,197 @@
+"""The init wizard's flow, driven by a scripted toolkit instead of a terminal."""
+
+import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from dotenv import dotenv_values
+from pydantic import SecretStr
+
+from fleet_rlm import onboarding
+
+
+class ScriptedToolkit:
+    """Answers prompts by label prefix, in order; unanswered prompts take their default."""
+
+    def __init__(self, answers: dict[str, list[Any]]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+        self.shown: list[str] = []
+
+    def _answer(self, label: str, fallback: Any) -> Any:
+        self.asked.append(label)
+        for prefix, queue in self.answers.items():
+            if label.startswith(prefix) and queue:
+                return queue.pop(0)
+        return fallback
+
+    def input(self, label: str, default: str = "", **kwargs: Any) -> str:
+        # Like rich-toolkit's Input, an empty answer takes the default.
+        return self._answer(label, default) or default
+
+    def ask(
+        self, label: str, options: list, default: Any = None, multiple: bool = False, **kwargs: Any
+    ) -> Any:
+        return self._answer(label, [] if multiple else default or options[0]["value"])
+
+    def confirm(self, label: str, default: bool = True, **kwargs: Any) -> bool:
+        return self._answer(label, default)
+
+    def print(self, *renderables: Any, **kwargs: Any) -> None:
+        self.shown.append(" ".join(map(str, renderables)))
+
+    print_title = print
+
+    def print_line(self) -> None:
+        pass
+
+    @contextmanager
+    def progress(self, title: str, **kwargs: Any) -> Iterator[SimpleNamespace]:
+        yield SimpleNamespace(log=self.shown.append, set_error=self.shown.append)
+
+
+@pytest.fixture
+def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    for key in list(os.environ):
+        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_")):
+            monkeypatch.delenv(key)
+    return tmp_path
+
+
+@pytest.fixture
+def services(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace each service check with a recorder."""
+    checked: list[str] = []
+
+    async def daytona(settings: object) -> None:
+        checked.append("daytona")
+
+    monkeypatch.setattr(onboarding, "_check_postgres", lambda s: checked.append("postgres"))
+    monkeypatch.setattr(onboarding, "_check_storage", lambda s: checked.append("storage"))
+    monkeypatch.setattr(onboarding, "_check_daytona", daytona)
+    monkeypatch.setattr(onboarding, "_check_typesafe", lambda key: checked.append("typesafe"))
+    monkeypatch.setattr(onboarding, "_check_llm", lambda s: checked.append("llm"))
+    return checked
+
+
+FIRST_RUN = {
+    "Postgres pooled URL": ["postgresql://u:p@db/pooled"],
+    "Postgres direct URL": ["postgresql://u:p@db/direct"],
+    "Object storage endpoint": ["https://storage.example"],
+    "Access key ID": ["akid"],
+    "Secret access key": ["secret"],
+    "Daytona API key": ["dtn"],
+    "Which provider": ["anthropic"],
+    "Model": ["claude-sonnet-5-5"],
+    "Sub-model": [""],
+    "Anthropic API key": ["sk-ant"],
+    "Send a short test request": [False],
+    "Enable web research": [False],
+}
+
+
+def test_first_run_saves_each_step_and_checks_its_services(
+    workdir: Path, services: list[str]
+) -> None:
+    tk = ScriptedToolkit({k: list(v) for k, v in FIRST_RUN.items()})
+    actions: list[str] = []
+
+    onboarding.run(tk, "0.16.0", {"migrate": lambda: actions.append("migrate")})  # type: ignore[arg-type]
+
+    values = dotenv_values(workdir / ".env")
+    assert stat.S_IMODE((workdir / ".env").stat().st_mode) == 0o600
+    assert values["FLEET_S3_BUCKET"] == "fleet-workspaces"
+    assert values["FLEET_LLM_MODEL"] == "anthropic/claude-sonnet-5-5"
+    assert values["FLEET_SUB_LLM_MODEL"] == "anthropic/claude-sonnet-5-5"
+    assert values["FLEET_LLM_BASE_URL"] == ""
+    assert values["TAVILY_API_KEY"] == ""
+    assert services == ["postgres", "storage", "daytona"]
+    assert actions == []
+    assert any("fleet-rlm migrate" in line for line in tk.shown)
+
+
+def test_failed_check_can_edit_the_step(
+    workdir: Path, services: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts: list[str] = []
+
+    def postgres(settings: Any) -> None:
+        attempts.append(settings.database_direct_url)
+        if len(attempts) == 1:
+            raise ConnectionError("refused")
+
+    monkeypatch.setattr(onboarding, "_check_postgres", postgres)
+    answers = {k: list(v) for k, v in FIRST_RUN.items()}
+    answers["Postgres direct URL"] = ["postgresql://u:p@db/wrong", "postgresql://u:p@db/right"]
+    answers["How do you want to continue?"] = ["edit"]
+    tk = ScriptedToolkit(answers)
+
+    onboarding.run(tk, "0.16.0", {})
+
+    assert attempts == ["postgresql://u:p@db/wrong", "postgresql://u:p@db/right"]
+    assert any("Postgres failed · ConnectionError: refused" in line for line in tk.shown)
+    assert (
+        dotenv_values(workdir / ".env")["FLEET_DATABASE_DIRECT_URL"] == "postgresql://u:p@db/right"
+    )
+
+
+def test_rerun_summarizes_then_runs_the_chosen_finish_actions(
+    workdir: Path, services: list[str]
+) -> None:
+    onboarding.write_env(
+        {"KEEP_ME": "yes", "FLEET_LLM_MODEL": "openai/m", "FLEET_SUB_LLM_MODEL": "openai/m"}
+    )
+    tk = ScriptedToolkit(
+        {"What would you like to do?": ["finish"], "Your configuration is saved": [["migrate"]]}
+    )
+    actions: list[str] = []
+
+    onboarding.run(
+        tk,
+        "0.16.0",
+        {
+            name: (lambda name=name: actions.append(name))
+            for name in ("sandbox", "migrate", "serve")
+        },
+    )
+
+    assert actions == ["migrate"]
+    assert any("Database and storage" in line and "incomplete" in line for line in tk.shown)
+    assert any("Models" in line and "saved" in line for line in tk.shown)
+    assert dotenv_values(workdir / ".env")["KEEP_ME"] == "yes"
+
+
+def test_changing_provider_does_not_reuse_the_old_key(workdir: Path) -> None:
+    values = {
+        "FLEET_LLM_MODEL": "openai/gpt-4.1",
+        "FLEET_LLM_API_KEY": "sk-openai",
+        "TYPESAFE_API_KEY": "ts",
+    }
+    tk = ScriptedToolkit({"Which provider": ["ollama"], "Model": ["llama3"]})
+
+    answers = onboarding._ask_model(tk, values)  # type: ignore[arg-type]
+
+    assert answers["FLEET_LLM_MODEL"] == "ollama/llama3"
+    assert answers["FLEET_LLM_API_KEY"] == ""
+    assert answers["FLEET_LLM_BASE_URL"] == "http://localhost:11434/v1"
+    assert answers["TYPESAFE_API_KEY"] == "ts"
+    assert "Ollama API key" in tk.asked
+
+
+def test_draft_types_secrets_like_settings() -> None:
+    settings = onboarding.draft(
+        {
+            "FLEET_DATABASE_URL": "postgresql://u:p@db/a",
+            "FLEET_LLM_API_KEY": "k",
+            "TAVILY_API_KEY": "t",
+        }
+    )
+    assert settings.database_url == "postgresql://u:p@db/a"
+    assert isinstance(settings.llm_api_key, SecretStr)
+    assert isinstance(settings.tavily_api_key, SecretStr)

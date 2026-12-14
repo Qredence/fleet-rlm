@@ -4744,7 +4744,7 @@ async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monke
 
     runtime = api.app.state.runtime
     settings = runtime.settings.model_copy(update={"tavily_api_key": SecretStr("fixture")})
-    runtime = replace(runtime, skills=SkillRegistry.load(skills._bundled_skills_dir()))
+    runtime = replace(runtime, skills=SkillRegistry.load(skills.bundled_skills_dir()))
     model = dspy.LM("openai/gpt-4o-mini", api_key="fixture")
     monkeypatch.setattr(memory_evaluations, "_effective_settings", AsyncMock(return_value=settings))
     monkeypatch.setattr(

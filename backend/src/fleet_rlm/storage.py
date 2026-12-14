@@ -97,6 +97,10 @@ class ObjectStorage:
     def close(self) -> None:
         self._client.close()
 
+    def check_bucket(self) -> None:
+        """Raise unless the configured bucket is reachable with these credentials."""
+        self._client.head_bucket(Bucket=self.bucket)
+
     @staticmethod
     def prefix(session_id: UUID) -> str:
         return f"sessions/{session_id}/"

@@ -40,10 +40,16 @@ def create_db(settings: Settings) -> tuple[AsyncEngine, SessionFactory]:
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 
-def _schema_heads() -> tuple[Path, set[str]]:
+def alembic_config_path() -> Path:
+    """The packaged alembic.ini in a wheel, or backend/alembic.ini in a checkout."""
     config_path = Path(__file__).parent.with_name("alembic.ini")
     if not config_path.is_file():
         config_path = Path(__file__).resolve().parents[3] / "alembic.ini"
+    return config_path
+
+
+def _schema_heads() -> tuple[Path, set[str]]:
+    config_path = alembic_config_path()
     scripts = ScriptDirectory.from_config(Config(str(config_path)))
     return config_path, set(scripts.get_heads())
 
@@ -61,7 +67,7 @@ async def check_schema_revision(engine: AsyncEngine) -> None:
         required = ", ".join(sorted(expected))
         raise RuntimeError(
             f"Database schema is incompatible (current: {installed}; expected: {required}). "
-            "If the database is behind, apply the pending migrations using the backend's "
+            "If the database is behind, run `fleet-rlm migrate` with the backend's "
             "database settings (load the same .env file if used). Confirm "
             "FLEET_DATABASE_DIRECT_URL targets the database used by FLEET_DATABASE_URL. "
             f"Use the Alembic configuration at {config_path}. "

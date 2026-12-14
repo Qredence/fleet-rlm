@@ -1,0 +1,260 @@
+"""The fleet-rlm command without network, database, or Daytona access."""
+
+import os
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from dotenv import dotenv_values
+from typer.testing import CliRunner
+
+from fleet_rlm import cli, interpreter, onboarding
+from fleet_rlm.config import Settings
+
+
+@pytest.fixture
+def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.chdir(tmp_path)
+    for key in list(os.environ):
+        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_")):
+            monkeypatch.delenv(key)
+    # `serve` loads ./.env into os.environ, which monkeypatch does not track.
+    saved = dict(os.environ)
+    yield tmp_path
+    os.environ.clear()
+    os.environ.update(saved)
+
+
+runner = CliRunner()
+
+
+def _configure(**extra: str) -> None:
+    onboarding.write_env(
+        {
+            "FLEET_DATABASE_URL": "postgresql://u:p@db/a",
+            "FLEET_DATABASE_DIRECT_URL": "postgresql://u:p@db/b",
+            "FLEET_DAYTONA_API_KEY": "key",
+            "FLEET_LLM_MODEL": "openai/m",
+            "FLEET_SUB_LLM_MODEL": "openai/m",
+            "FLEET_LLM_API_KEY": "key",
+            **extra,
+        }
+    )
+
+
+def test_init_needs_a_terminal(workdir: Path) -> None:
+    result = runner.invoke(cli.app, ["init"])
+    assert result.exit_code == 1
+    assert "interactive terminal" in result.output
+    assert not (workdir / ".env").exists()
+
+
+def test_update_check_is_skipped_without_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(httpx, "get", _unexpected)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False, raising=False)
+    assert cli.offer_update(onboarding.toolkit()) is False
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setenv("FLEET_NO_UPDATE_CHECK", "1")
+    assert cli.offer_update(onboarding.toolkit()) is False
+
+
+def _unexpected(*args: object, **kwargs: object) -> None:
+    raise AssertionError("The update check must not reach PyPI")
+
+
+def test_declined_update_installs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
+    response = httpx.Response(
+        200, json={"info": {"version": "0.17.0"}}, request=httpx.Request("GET", cli.PYPI_URL)
+    )
+    monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/uv")
+    monkeypatch.setattr(cli.subprocess, "run", _unexpected)
+    asked: list[str] = []
+    tk = SimpleNamespace(confirm=lambda text, **kwargs: asked.append(text) or False)
+
+    assert cli.offer_update(tk) is False  # type: ignore[arg-type]
+    assert asked == ["fleet-rlm [bold]0.17.0[/] is available (installed 0.16.0). Update now?"]
+
+
+def _newer_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
+    response = httpx.Response(
+        200, json={"info": {"version": "0.17.0"}}, request=httpx.Request("GET", cli.PYPI_URL)
+    )
+    monkeypatch.setattr(httpx, "get", lambda *args, **kwargs: response)
+
+
+def test_update_without_uv_only_points_to_uv(monkeypatch: pytest.MonkeyPatch) -> None:
+    _newer_release(monkeypatch)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    monkeypatch.setattr(cli.subprocess, "run", _unexpected)
+    printed: list[str] = []
+    tk = SimpleNamespace(confirm=_unexpected, print=lambda text, **kwargs: printed.append(text))
+
+    assert cli.offer_update(tk) is False  # type: ignore[arg-type]
+    assert "Install uv" in printed[0]
+
+
+@pytest.mark.parametrize(
+    ("tool_dir", "expected"),
+    [
+        ("{prefix_parent}", ["/bin/uv", "tool", "upgrade", "fleet-rlm"]),
+        ("/elsewhere", ["/bin/uv", "pip", "install", "--python", "{python}", "-U", "fleet-rlm"]),
+        ("", ["/bin/uv", "pip", "install", "--python", "{python}", "-U", "fleet-rlm"]),
+    ],
+)
+def test_update_command_upgrades_uv_tool_installs_through_uv_tool(
+    monkeypatch: pytest.MonkeyPatch, tool_dir: str, expected: list[str]
+) -> None:
+    tool_dir = tool_dir.format(prefix_parent=Path(cli.sys.prefix).resolve().parent)
+    monkeypatch.setattr(
+        cli.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=tool_dir + "\n")
+    )
+    assert cli.update_command("/bin/uv") == [
+        part.format(python=cli.sys.executable) for part in expected
+    ]
+
+
+def test_accepted_update_runs_uv_and_asks_for_a_rerun(monkeypatch: pytest.MonkeyPatch) -> None:
+    _newer_release(monkeypatch)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/uv")
+    monkeypatch.setattr(cli, "update_command", lambda uv: [uv, "tool", "upgrade", "fleet-rlm"])
+    ran: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        ran.append(command)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    tk = onboarding.toolkit()
+    monkeypatch.setattr(tk, "confirm", lambda *args, **kwargs: True)
+
+    assert cli.offer_update(tk) is True
+    assert ran == [["/bin/uv", "tool", "upgrade", "fleet-rlm"]]
+
+
+def test_serve_exports_provider_keys_from_the_env_file(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.setenv("TAVILY_API_KEY", "from-shell")
+    _configure(TYPESAFE_API_KEY="from-env-file", TAVILY_API_KEY="from-env-file")
+    monkeypatch.setattr(cli, "offer_update", lambda tk: False)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
+
+    result = runner.invoke(cli.app, ["serve"])
+
+    assert result.exit_code == 0, result.output
+    assert os.environ["TYPESAFE_API_KEY"] == "from-env-file"
+    assert os.environ["TAVILY_API_KEY"] == "from-shell"
+
+
+def test_serve_starts_uvicorn_when_no_update_is_taken(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uvicorn
+
+    served: list[dict] = []
+    _configure(FLEET_DAYTONA_IMAGE="fleet-rlm-0.15.0")
+    monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
+    monkeypatch.setattr(cli, "offer_update", lambda tk: False)
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(kwargs))
+
+    result = runner.invoke(cli.app, ["serve", "--port", "9000"])
+
+    assert result.exit_code == 0, result.output
+    assert served[0]["port"] == 9000
+    assert "Sandboxes use fleet-rlm-0.15.0" in result.output
+    assert "http://127.0.0.1:9000" in result.output
+
+
+def test_unreachable_pypi_never_blocks_serving(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True, raising=False)
+
+    def offline(*args: object, **kwargs: object) -> None:
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    assert cli.offer_update(onboarding.toolkit()) is False
+
+
+def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
+    root = cli.image_context(tmp_path / "context")
+    dockerfile = (root / cli.IMAGE_DOCKERFILE).read_text()
+    assert "COPY backend/snapshot/requirements.lock" in dockerfile
+    assert "COPY backend/skills/" in dockerfile
+    assert (root / "backend/snapshot/requirements.lock").is_file()
+    assert (root / "backend/skills/xlsx/SKILL.md").is_file()
+    assert not list((root / "backend/skills").glob(".*"))
+
+
+@pytest.mark.parametrize(
+    ("status", "built"),
+    [("ready", False), ("failed", True), ("error", True)],
+)
+def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, status: str, built: bool
+) -> None:
+    calls: list[str] = []
+
+    class Images:
+        async def get(self, name: str, **kwargs: object) -> SimpleNamespace:
+            calls.append(f"get {name}")
+            first = len(calls) == 1
+            return SimpleNamespace(id="img_1", status=status if first else "ready", error=None)
+
+        async def build_from_context(self, *args: object, **kwargs: object) -> SimpleNamespace:
+            calls.append(f"build {kwargs['name']}")
+            return SimpleNamespace(id="img_1")
+
+    @asynccontextmanager
+    async def client(settings: Settings):
+        yield SimpleNamespace(v2=SimpleNamespace(images=Images()))
+
+    async def volume(settings: Settings, *, daytona: object) -> tuple[str, str]:
+        calls.append(f"volume with {settings.daytona_image}")
+        return "vol_1", "bucket"
+
+    async def run(**kwargs: object) -> SimpleNamespace:
+        calls.append(" ".join(kwargs["argv"]))  # type: ignore[arg-type]
+        return SimpleNamespace(exit_code=0)
+
+    @asynccontextmanager
+    async def box(daytona: object, settings: Settings):
+        yield SimpleNamespace(process=SimpleNamespace(run=run))
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", client)
+    monkeypatch.setattr(interpreter, "ensure_dataset_volume", volume)
+    monkeypatch.setattr(interpreter, "ephemeral_sandbox", box)
+    monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
+    _configure()
+
+    result = runner.invoke(cli.app, ["sandbox"])
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        "get fleet-rlm-0.16.0",
+        *(["build fleet-rlm-0.16.0"] if built else []),
+        "get img_1",
+        "volume with fleet-rlm-0.16.0",
+        "python -c import dspy",
+    ]
+    assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == "fleet-rlm-0.16.0"
+
+
+def test_commands_without_configuration_point_to_init(workdir: Path) -> None:
+    result = runner.invoke(cli.app, ["sandbox"])
+    assert result.exit_code == 1
+    assert "FLEET_DATABASE_URL" in result.output
+    assert "fleet-rlm init" in result.output

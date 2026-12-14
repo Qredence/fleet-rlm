@@ -1,8 +1,8 @@
 [project]
 name = "fleet-rlm"
-version = "0.15.0"
+version = "0.16.0"
 description = "Stateless recursive agent workspace powered by DSPy 3.5 RLM, Daytona sandboxes, Neon Postgres 18, and MLflow"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.13,<3.15"
 license = "MIT"
 authors = [{ name = "Qredence" }]
 keywords = [
@@ -23,6 +23,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Typing :: Typed",
 ]
@@ -38,11 +39,17 @@ dependencies = [
     "alembic>=1.20.1",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
+    "python-dotenv>=1.2",
+    "rich-toolkit>=0.20,<0.21",
+    "typer>=0.29",
     "pyyaml>=6.0.2",
     "mlflow>=3.18.0",
     "cryptography>=50.0.2",
     "pyjwt[crypto]>=2.10",
 ]
+
+[project.scripts]
+fleet-rlm = "fleet_rlm.cli:app"
 
 [project.urls]
 Homepage = "https://github.com/qredence/fleet-rlm"
@@ -122,6 +129,8 @@ modules = [
 name = "Backend dependency layers"
 type = "layers"
 layers = [
+    "fleet_rlm.cli",
+    "fleet_rlm.onboarding",
     "fleet_rlm.api | fleet_rlm.maintenance",
     "fleet_rlm.http | fleet_rlm.optimize",
     "fleet_rlm.ui_stream | (fleet_rlm.opt_runner)",
@@ -158,6 +167,7 @@ forbidden_modules = ["fleet_rlm.api", "fleet_rlm.http", "fleet_rlm.ui_stream"]
 name = "Only interpreter imports daytona"
 type = "forbidden"
 source_modules = [
+    "fleet_rlm.onboarding",
     "fleet_rlm.api",
     "fleet_rlm.maintenance",
     "fleet_rlm.http",
@@ -183,6 +193,7 @@ allow_indirect_imports = true
 name = "FastAPI stays in the HTTP layer"
 type = "forbidden"
 source_modules = [
+    "fleet_rlm.onboarding",
     "fleet_rlm.optimize",
     "fleet_rlm.opt_runner",
     "fleet_rlm.ui_stream",
@@ -206,6 +217,7 @@ forbidden_modules = ["fastapi"]
 name = "Only storage imports the S3 SDK"
 type = "forbidden"
 source_modules = [
+    "fleet_rlm.onboarding",
     "fleet_rlm.api",
     "fleet_rlm.maintenance",
     "fleet_rlm.http",
@@ -240,3 +252,5 @@ exclude = ["skills/.*", "**/__pycache__"]
 [tool.hatch.build.targets.wheel.force-include]
 "alembic" = "fleet_rlm/alembic"
 "alembic.ini" = "fleet_rlm/alembic.ini"
+"snapshot/Dockerfile" = "fleet_rlm/snapshot/Dockerfile"
+"snapshot/requirements.lock" = "fleet_rlm/snapshot/requirements.lock"

@@ -4550,7 +4550,7 @@ def memory_recipe():
 def test_memory_recipe_replays_truncation_with_serving_accounting(memory_recipe):
     cases = memory_recipe.load_cases()
     assert len(cases) == 24 and sum(c.split == "holdout" for c in cases.values()) == 10
-    bundled = skills.SkillRegistry.load(skills._bundled_skills_dir()).pin_names()
+    bundled = skills.SkillRegistry.load(skills.bundled_skills_dir()).pin_names()
     assert "evaluate-memory" not in bundled
     case = cases["kite"]
     web = memory_recipe.ReplayWeb(case, skills.load_host_module(bundled["web-research"]))

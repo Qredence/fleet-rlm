@@ -4,21 +4,26 @@ set -euo pipefail
 test "$#" -eq 1
 smoke_dir=$(mktemp -d)
 trap 'rm -rf "$smoke_dir"' EXIT
-uv venv --python 3.13 "$smoke_dir"
+uv venv --python "${FLEET_SMOKE_PYTHON:-3.13}" "$smoke_dir"
 smoke_python="$smoke_dir/bin/python"
 uv pip install --python "$smoke_python" --index-url https://pypi.org/simple "$1"
 uv pip check --python "$smoke_python"
 cd "$smoke_dir"
+FLEET_NO_UPDATE_CHECK=1 "$smoke_dir/bin/fleet-rlm" --version
 "$smoke_python" -I - <<'PY'
 import os
 from importlib.metadata import version
 from io import BytesIO
+from pathlib import Path
 
 import dspy
 from PIL import Image
 
+import fleet_rlm
+from fleet_rlm import cli
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
+from fleet_rlm.db import alembic_config_path
 from fleet_rlm.eval_metrics import rlm_metric
 from fleet_rlm.opt_datasets import resolve_case_fixtures
 from fleet_rlm.opt_runner import resolve_eval_datasets_dir
@@ -59,4 +64,10 @@ with BytesIO() as buffer:
     prediction = dspy.Prediction(artifacts={"chart.png": buffer.getvalue()})
     assert rlm_metric(example, prediction).score == 1.0
 assert "/healthz" in app.openapi()["paths"]
+package = Path(fleet_rlm.__file__).parent
+assert alembic_config_path() == package / "alembic.ini"
+assert (package / "py.typed").is_file()
+assert (cli.image_context(Path("image-context")) / cli.IMAGE_DOCKERFILE).is_file()
+assert (Path("image-context") / "backend/snapshot/requirements.lock").is_file()
+assert (Path("image-context") / "backend/skills/xlsx/SKILL.md").is_file()
 PY
