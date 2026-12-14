@@ -43,6 +43,9 @@ PROMPTS = (
     ("TAVILY_API_KEY", "Tavily API key for web research", True, False),
 )
 
+# MLflow logs a coding-agent hint on import, which interrupts interactive onboarding.
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+
 app = typer.Typer(help="Fleet RLM backend", no_args_is_help=True, add_completion=False)
 
 
