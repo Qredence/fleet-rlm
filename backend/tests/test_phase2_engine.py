@@ -2987,7 +2987,7 @@ async def test_live_skill_selection_and_ab_results():
     ],
 )
 def test_skill_validation_on_load_and_install(tmp_path, monkeypatch, content, reason):
-    monkeypatch.setattr(skills, "_bundled_skills_dir", lambda: tmp_path)
+    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: tmp_path)
     registry = SkillRegistry.load(tmp_path)
     path = tmp_path / "broken" / "SKILL.md"
     path.parent.mkdir()
@@ -3001,7 +3001,7 @@ def test_skill_validation_on_load_and_install(tmp_path, monkeypatch, content, re
 def test_skill_directory_and_legacy_description(tmp_path, monkeypatch):
     bundled = tmp_path / "bundled_skills"
     bundled.mkdir()
-    monkeypatch.setattr(skills, "_bundled_skills_dir", lambda: bundled)
+    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled)
     path = _skill(bundled, "old")
     path.write_text(path.read_text().replace("name: old", "name: another"))
     with pytest.raises(ValueError, match="directory"):
@@ -3026,7 +3026,7 @@ def test_installed_skills_are_data_that_never_shadow_bundled_names(tmp_path, mon
     bundled = tmp_path / "bundled_skills"
     bundled.mkdir()
     _skill(bundled, "web-research")
-    monkeypatch.setattr(skills, "_bundled_skills_dir", lambda: bundled)
+    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled)
     registry = SkillRegistry.load(tmp_path / "unused", fallback_to_bundled=True)
     custom = b"---\nname: custom\ndescription: Custom skill\n---\nRead it."
     shadow = custom.replace(b"name: custom", b"name: web-research")

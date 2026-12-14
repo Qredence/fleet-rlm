@@ -71,7 +71,7 @@ async def test_import_reports_conflicts_and_reruns_safely(db, tmp_path, monkeypa
     bundled_dir = tmp_path / "bundled"
     (bundled_dir / "table").mkdir(parents=True)
     (bundled_dir / "table" / "SKILL.md").write_bytes(_markdown("table"))
-    monkeypatch.setattr(skills, "_bundled_skills_dir", lambda: bundled_dir)
+    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_dir)
     bundled = SkillRegistry.load(bundled_dir)
 
     suffix = uuid4().hex[:8]
@@ -208,3 +208,17 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, monkeypatch):
             await connection.execute(
                 delete(store.Session).where(store.Session.id.in_([*marked, neighbor.id]))
             )
+
+
+def test_the_old_module_entry_point_fails_and_names_the_new_commands() -> None:
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "fleet_rlm.maintenance", "resume-session-deletes"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "fleet-rlm resume-session-deletes" in result.stderr

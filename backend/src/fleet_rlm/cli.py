@@ -1,0 +1,320 @@
+"""The fleet-rlm command: onboarding, sandbox image, migrations, serving, and operator tasks.
+
+Heavy modules are imported inside commands so that `fleet-rlm --help` stays fast.
+"""
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from importlib.metadata import version as installed_version
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from dotenv import load_dotenv
+from pydantic import ValidationError
+from rich_toolkit import RichToolkit
+
+from . import onboarding
+from .config import Settings
+from .onboarding import ENV_FILE, toolkit, write_env
+
+PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
+IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
+
+# MLflow logs a coding-agent hint on import, which interrupts interactive onboarding.
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+
+app = typer.Typer(help="Fleet RLM backend", no_args_is_help=True, add_completion=False)
+
+
+def _version() -> str:
+    return installed_version("fleet-rlm")
+
+
+def image_name() -> str:
+    return f"fleet-rlm-{_version()}"
+
+
+def _show_version(value: bool) -> None:
+    if value:
+        typer.echo(f"fleet-rlm {_version()}")
+        raise typer.Exit
+
+
+@app.callback()
+def _root(
+    version: Annotated[
+        bool, typer.Option("--version", callback=_show_version, is_eager=True)
+    ] = False,
+) -> None:
+    """Fleet RLM backend."""
+
+
+def _fail(tk: RichToolkit, message: str, hint: str = "") -> typer.Exit:
+    tk.print(f"[error]✗[/] {message}", tag="error")
+    if hint:
+        tk.print(f"[dim]{hint}[/]")
+    return typer.Exit(1)
+
+
+def _settings(tk: RichToolkit) -> Settings:
+    try:
+        return Settings()  # type: ignore[call-arg]
+    except ValidationError as error:
+        names = sorted(
+            {f"FLEET_{str(item['loc'][0]).upper()}" for item in error.errors() if item["loc"]}
+        )
+        raise _fail(
+            tk, f"Missing or invalid settings: {', '.join(names)}", "Run `fleet-rlm init`."
+        ) from None
+
+
+@app.command()
+def init() -> None:
+    """Set up ./.env step by step and check each service."""
+    tk = toolkit()
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise _fail(tk, "init needs an interactive terminal.", "Write ./.env by hand instead.")
+    with tk:
+        onboarding.run(
+            tk,
+            _version(),
+            {
+                "sandbox": lambda: _sandbox(tk),
+                "migrate": lambda: _migrate(tk),
+                "serve": lambda: _serve(tk, "127.0.0.1", 8000, reload=False),
+            },
+        )
+
+
+def image_context(root: Path) -> Path:
+    """Lay out the build inputs at the repository paths the Dockerfile copies from."""
+    from .skills import bundled_skills_dir
+
+    # The wheel packages snapshot/ inside fleet_rlm; a checkout keeps it in backend/.
+    source = Path(__file__).with_name("snapshot")
+    if not source.is_dir():
+        source = Path(__file__).resolve().parents[2] / "snapshot"
+    snapshot = root / "backend/snapshot"
+    snapshot.mkdir(parents=True)
+    for name in ("Dockerfile", "requirements.lock"):
+        shutil.copy2(source / name, snapshot / name)
+    shutil.copytree(
+        bundled_skills_dir(),
+        root / "backend/skills",
+        ignore=shutil.ignore_patterns(".*", "__pycache__"),
+    )
+    return root
+
+
+async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None]) -> None:
+    from .interpreter import (
+        NotFoundError,
+        ensure_dataset_volume,
+        ephemeral_sandbox,
+        make_daytona_client,
+    )
+
+    async with make_daytona_client(settings) as daytona:
+        images = daytona.v2.images
+        try:
+            image = await images.get(name)
+        except NotFoundError:
+            image = None
+        if image is None or image.status in {"failed", "error"}:
+            log(f"Building image {name}. This takes several minutes the first time…")
+            with tempfile.TemporaryDirectory() as tmp:
+                image = await images.build_from_context(
+                    image_context(Path(tmp)),
+                    dockerfile=IMAGE_DOCKERFILE,
+                    name=name,
+                    region=settings.daytona_region,
+                    cpu_arch="amd64",
+                )
+        else:
+            log(f"Reusing image {name}…")
+        image = await images.get(image.id, wait="ready", timeout=3600)
+        if image.status != "ready":
+            raise RuntimeError(
+                f"Image {name} is {image.status}: {image.error}. "
+                "Read its build logs in the Daytona dashboard."
+            )
+        log(f"Image {name} ready. Preparing the dataset volume…")
+        ready = settings.model_copy(update={"daytona_image": name})
+        _, volume_type = await ensure_dataset_volume(ready, daytona=daytona)
+        log(
+            f"Volume {ready.daytona_dataset_volume} ready ({volume_type}). Starting a test sandbox…"
+        )
+        async with ephemeral_sandbox(daytona, ready) as box:
+            result = await box.process.run(
+                argv=["python", "-c", "import dspy"], timeout=60, execution_timeout=60
+            )
+        if result.exit_code != 0:
+            raise RuntimeError("A sandbox from the image could not import dspy")
+
+
+def _sandbox(tk: RichToolkit) -> None:
+    settings, name = _settings(tk), image_name()
+    with tk.progress("Connecting to Daytona…", tag="sandbox") as progress:
+        try:
+            asyncio.run(setup_sandbox(settings, name, progress.log))
+        except Exception as error:
+            progress.set_error(f"Sandbox setup failed · {onboarding.reason(error)}")
+            raise typer.Exit(1) from error
+        write_env({"FLEET_DAYTONA_IMAGE": name})
+        progress.log(f"Sandbox ready · FLEET_DAYTONA_IMAGE={name} saved to {ENV_FILE}")
+
+
+@app.command()
+def sandbox() -> None:
+    """Build the Daytona image and dataset volume Fleet uses."""
+    tk = toolkit()
+    with tk:
+        _sandbox(tk)
+
+
+def _migrate(tk: RichToolkit) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from .db import alembic_config_path
+
+    with tk.progress("Applying database migrations…", tag="migrate") as progress:
+        try:
+            command.upgrade(Config(str(alembic_config_path())), "head")
+        except Exception as error:
+            progress.set_error(f"Migration failed · {onboarding.reason(error)}")
+            raise typer.Exit(1) from error
+        progress.log("Database is at the latest revision")
+
+
+@app.command()
+def migrate() -> None:
+    """Apply database migrations through head."""
+    tk = toolkit()
+    with tk:
+        _migrate(tk)
+
+
+def _release(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def update_command(uv: str) -> list[str]:
+    """Upgrade through `uv tool` when this is a uv tool install, so its receipt stays current."""
+    tools = subprocess.run(
+        [uv, "tool", "dir"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if tools and Path(sys.prefix).resolve().is_relative_to(Path(tools).resolve()):
+        return [uv, "tool", "upgrade", "fleet-rlm"]
+    return [uv, "pip", "install", "--python", sys.executable, "-U", "fleet-rlm"]
+
+
+def offer_update(tk: RichToolkit) -> bool:
+    """Ask to install a newer PyPI release. True means the caller should exit and rerun."""
+    if os.environ.get("FLEET_NO_UPDATE_CHECK") or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    import httpx
+
+    current = _version()
+    try:
+        response = httpx.get(PYPI_URL, timeout=2, follow_redirects=True)
+        latest = response.raise_for_status().json()["info"]["version"]
+        newer = _release(latest) > _release(current)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return False  # Offline, prerelease, or an unexpected answer never blocks startup.
+    if not newer:
+        return False
+    uv = shutil.which("uv")
+    if uv is None:
+        tk.print(
+            f"fleet-rlm [bold]{latest}[/] is available (installed {current}). "
+            "Install uv to update it.",
+            tag="update",
+        )
+        return False
+    if not tk.confirm(
+        f"fleet-rlm [bold]{latest}[/] is available (installed {current}). Update now?",
+        tag="update",
+    ):
+        return False
+    command = update_command(uv)
+    with tk.progress(f"Installing fleet-rlm {latest}…", tag="update") as progress:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            progress.set_error(f"Update failed; starting {current}. {result.stderr.strip()[-200:]}")
+            return False
+        progress.log(f"Installed fleet-rlm {latest}")
+    tk.print("Run [bold]fleet-rlm sandbox[/] for the matching image, then serve again.")
+    return True
+
+
+def _serve(tk: RichToolkit, host: str, port: int, reload: bool) -> None:
+    if offer_update(tk):
+        return
+    # Settings reads only FLEET_ fields from ./.env; provider keys such as TYPESAFE_API_KEY
+    # are read from the process environment. Variables already set take precedence.
+    load_dotenv(ENV_FILE, override=False)
+    configured, expected = _settings(tk).daytona_image, image_name()
+    tk.print_title(f"Fleet RLM API · v{_version()}", tag="fleet-rlm")
+    tk.print(f"Serving at [link=http://{host}:{port}]http://{host}:{port}[/]")
+    tk.print(f"[dim]API docs at http://{host}:{port}/docs · stop with Ctrl+C[/]")
+    # `fleet-rlm sandbox` names images by release; other names and img_ IDs are operator-managed.
+    if re.fullmatch(r"fleet-rlm-\d+\.\d+\.\d+", configured) and configured != expected:
+        tk.print(
+            f"Sandboxes use {configured}. Run [bold]fleet-rlm sandbox[/] for {expected}.",
+            tag="sandbox",
+        )
+    tk.print_line()
+    import uvicorn
+
+    uvicorn.run(
+        "fleet_rlm.api:app",
+        host=host,
+        port=port,
+        reload=reload,
+        timeout_graceful_shutdown=15,
+    )
+
+
+@app.command()
+def serve(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    reload: Annotated[bool, typer.Option(help="Restart on code changes")] = False,
+) -> None:
+    """Start the API, offering an update when PyPI has a newer release."""
+    tk = toolkit()
+    with tk:
+        _serve(tk, host, port, reload)
+
+
+def _report(ok: bool, report: dict) -> None:
+    typer.echo(json.dumps(report, indent=2))
+    if not ok:
+        raise typer.Exit(1)
+
+
+@app.command()
+def import_installed_skills() -> None:
+    """Import FLEET_SKILLS_DIR/.installed files into Postgres without changing them."""
+    from .maintenance import import_command
+
+    _report(*asyncio.run(import_command(_settings(toolkit()))))
+
+
+@app.command()
+def resume_session_deletes(
+    limit: Annotated[int, typer.Option(min=1, max=500, help="Most sessions in this pass")] = 20,
+) -> None:
+    """Finish sessions whose deletion was interrupted."""
+    from .maintenance import delete_command
+
+    _report(*asyncio.run(delete_command(_settings(toolkit()), limit)))

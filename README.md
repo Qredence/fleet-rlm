@@ -12,9 +12,9 @@ Fleet uses DSPy’s `dspy.RLM` for execution. Postgres stores sessions and memor
 
 ## Quick start
 
-**You'll need** Python 3.13 and `uv`, the Node version in [`.node-version`](./.node-version) and pnpm 12.23.0, Neon Postgres 18 with a private Object Storage bucket on the same branch, a Daytona v2 API key and sandbox image, and LLM and TypeSafe credentials.
+**You'll need** Python 3.13 or 3.14 and `uv`, the Node version in [`.node-version`](./.node-version) and pnpm 12.23.0, Neon Postgres 18 with a private Object Storage bucket on the same branch, a Daytona v2 API key and sandbox image, and LLM and TypeSafe credentials.
 
-**1. Configure the backend.** Copy [`backend/.env.example`](./backend/.env.example) to `backend/.env` and fill in the storage, Daytona, and model settings. Use the pooled URL for `FLEET_DATABASE_URL` and the direct URL for `FLEET_DATABASE_DIRECT_URL`. Both URLs should point to the same Neon branch and database with TLS and channel binding enabled.
+**1. Configure the backend.** Copy [`backend/.env.example`](./backend/.env.example) to `backend/.env` and fill in the storage, Daytona, and model settings. Use the pooled URL for `FLEET_DATABASE_URL` and the direct URL for `FLEET_DATABASE_DIRECT_URL`. Both URLs should point to the same Neon branch and database with TLS and channel binding enabled. To enable optional web research, set `TAVILY_API_KEY` in `backend/.env`. Basic chat works without it, so you can leave it empty to start.
 
 **2. Install and migrate.** Run these commands from the repository root.
 
@@ -26,6 +26,8 @@ Fleet uses DSPy’s `dspy.RLM` for execution. Postgres stores sessions and memor
 **3. Start Fleet.** Run `make dev-backend` and `make dev-frontend` in separate terminals from the repository root. Open [http://localhost:5173](http://localhost:5173) to start a session.
 
 The backend checks the database revision on startup. If the database is behind the installed Fleet-RLM version, run the migration command from step 2 with the same database configuration used by the backend, then restart it. If the database is newer than the installed version, deploy a Fleet-RLM version that supports the database revision.
+
+To run only the API from PyPI with `uv tool install fleet-rlm`, follow [Run the API from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-the-api-from-pypi).
 
 If you’re upgrading from Fleet 0.14.0, follow the [workspace backup instructions](./CHANGELOG.md#upgrade-from-0140) before applying migrations.
 

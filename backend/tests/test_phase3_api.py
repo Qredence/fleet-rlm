@@ -2668,6 +2668,17 @@ async def test_patch_session_edits_title_and_model_override(offline):
     assert cleared_empty.json()["model_override"] is None
 
 
+_NO_GATE = {
+    "state": "none",
+    "source": None,
+    "calibrated_model": None,
+    "calibrated_provider": None,
+    "active_model": None,
+    "active_provider": None,
+    "detail": "No gate artifact is loaded.",
+}
+
+
 async def test_workspace_settings_crud_validation_and_secret_safety(offline, monkeypatch):
     for method in ("GET", "PATCH", "DELETE"):
         kwargs = {"json": {"rlm_max_iters": 12}} if method == "PATCH" else {}
@@ -2709,6 +2720,8 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
         "optimized_program_path": None,
         "skill_selector_path": None,
         "memory_gate_path": None,
+        "skill_selector_calibration": _NO_GATE,
+        "memory_gate_calibration": _NO_GATE,
         "skills_count": 1,
     }
     assert set(data["effective"]) == {
@@ -4754,7 +4767,7 @@ async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monke
 
     runtime = api.app.state.runtime
     settings = runtime.settings.model_copy(update={"tavily_api_key": SecretStr("fixture")})
-    runtime = replace(runtime, skills=SkillRegistry.load(skills._bundled_skills_dir()))
+    runtime = replace(runtime, skills=SkillRegistry.load(skills.bundled_skills_dir()))
     model = dspy.LM("openai/gpt-4o-mini", api_key="fixture")
     monkeypatch.setattr(memory_evaluations, "_effective_settings", AsyncMock(return_value=settings))
     monkeypatch.setattr(

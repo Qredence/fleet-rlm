@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import suppress
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -10,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import chatgpt_plan
 from .. import db as store
+from ..config import Settings
+from ..skills import FLOATING_DECISION_MODELS, read_skill_calibration
 from .dependencies import (
     Runtime,
     RuntimeDep,
@@ -63,6 +66,139 @@ class WorkspaceSettingsPatch(BaseModel):
         return cleaned
 
 
+GateState = Literal["none", "verified", "floating", "mismatch", "unknown"]
+WORKSPACE_DECISION_PROVIDER = "Workspace decision model"
+_WORKSPACE_PROVIDER_ID = "workspace"
+
+
+class GateCalibration(BaseModel):
+    """Whether a decision gate runs on the model and provider it was calibrated against."""
+
+    state: GateState
+    source: Literal["promoted", "local"] | None = None
+    calibrated_model: str | None = None
+    calibrated_provider: str | None = None
+    active_model: str | None = None
+    active_provider: str | None = None
+    detail: str
+
+
+class _Route(BaseModel):
+    model: str | None
+    provider_id: str | None
+    provider_name: str | None
+
+
+def classify_gate(
+    calibrated: _Route, active: _Route, *, ignores_mismatch: bool = False
+) -> tuple[GateState, str]:
+    """Classify calibration provenance. Missing evidence is never reported as compatible."""
+    if active.model in FLOATING_DECISION_MODELS or calibrated.model in FLOATING_DECISION_MODELS:
+        return (
+            "floating",
+            "The decision model is a floating reference, so its probabilities can drift "
+            "from the calibrated thresholds.",
+        )
+    if not calibrated.model:
+        return "unknown", "The artifact doesn't record which model it was calibrated on."
+    if calibrated.model != active.model:
+        suffix = " Fleet ignores its thresholds until the models match." if ignores_mismatch else ""
+        return "mismatch", f"Calibrated on {calibrated.model}, but runs on {active.model}.{suffix}"
+    if calibrated.provider_id is None or active.provider_id is None:
+        return (
+            "unknown",
+            "The model matches, but the calibration provider isn't recorded, so the "
+            "same model name may be served differently.",
+        )
+    if calibrated.provider_id != active.provider_id:
+        return (
+            "mismatch",
+            f"Calibrated through {calibrated.provider_name}, but runs through "
+            f"{active.provider_name}.",
+        )
+    return "verified", "Runs on the model and provider it was calibrated on."
+
+
+async def _promoted_gate(
+    runtime: Runtime, effective: Settings, promo: store.OptimizationPromotion
+) -> GateCalibration:
+    pinned = (promo.resolved_decision_model or "").strip() or None
+    provider = None
+    if promo.decision_provider_id is not None:
+        provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
+    # Mirrors opt_runner.artifacts._resolve_promotion_decision_lm.
+    if provider is not None:
+        provider_id = str(provider.id)
+        calibrated = _Route(model=pinned, provider_id=provider_id, provider_name=provider.name)
+        active = _Route(
+            model=pinned or (provider.default_model or "").strip() or effective.decision_model,
+            provider_id=provider_id,
+            provider_name=provider.name,
+        )
+    else:
+        missing = promo.decision_provider_id
+        calibrated = _Route(
+            model=pinned,
+            provider_id=str(missing) if missing else None,
+            provider_name="a deleted provider" if missing else None,
+        )
+        active = _Route(
+            model=pinned or effective.decision_model,
+            provider_id=_WORKSPACE_PROVIDER_ID,
+            provider_name=WORKSPACE_DECISION_PROVIDER,
+        )
+    state, detail = classify_gate(calibrated, active)
+    return GateCalibration(
+        state=state,
+        source="promoted",
+        calibrated_model=calibrated.model,
+        calibrated_provider=calibrated.provider_name,
+        active_model=active.model,
+        active_provider=active.provider_name,
+        detail=detail,
+    )
+
+
+def _read_calibrated_model(path: Path) -> str | None:
+    with suppress(OSError, ValueError):
+        return read_skill_calibration(path).decision_model
+    return None
+
+
+async def _local_gate(target: str, path: Path, effective: Settings) -> GateCalibration:
+    # Local skill calibrations record only the model; memory gates record neither.
+    model = await asyncio.to_thread(_read_calibrated_model, path) if target == "skills" else None
+    calibrated = _Route(model=model, provider_id=None, provider_name=None)
+    active = _Route(
+        model=effective.decision_model,
+        provider_id=_WORKSPACE_PROVIDER_ID,
+        provider_name=WORKSPACE_DECISION_PROVIDER,
+    )
+    state, detail = classify_gate(calibrated, active, ignores_mismatch=target == "skills")
+    return GateCalibration(
+        state=state,
+        source="local",
+        calibrated_model=model,
+        active_model=active.model,
+        active_provider=active.provider_name,
+        detail=detail,
+    )
+
+
+async def _gate_calibration(
+    runtime: Runtime,
+    effective: Settings,
+    target: str,
+    promo: store.OptimizationPromotion | None,
+    local_path: Path | None,
+) -> GateCalibration:
+    if promo is not None:
+        return await _promoted_gate(runtime, effective, promo)
+    if local_path is not None:
+        return await _local_gate(target, local_path, effective)
+    return GateCalibration(state="none", detail="No gate artifact is loaded.")
+
+
 class WorkspaceSettingsStatus(BaseModel):
     database_configured: bool
     daytona_configured: bool
@@ -80,6 +216,8 @@ class WorkspaceSettingsStatus(BaseModel):
     optimized_program_path: str | None
     skill_selector_path: str | None
     memory_gate_path: str | None
+    skill_selector_calibration: GateCalibration
+    memory_gate_calibration: GateCalibration
     skills_count: int
 
 
@@ -139,6 +277,12 @@ async def _workspace_settings_view(
                 f"promoted:{memory_promo.artifact_sha256[:12]}"
                 if memory_promo is not None
                 else (str(base.memory_gate_path) if base.memory_gate_path else None)
+            ),
+            skill_selector_calibration=await _gate_calibration(
+                runtime, effective, "skills", skills_promo, base.skill_selector_path
+            ),
+            memory_gate_calibration=await _gate_calibration(
+                runtime, effective, "memory", memory_promo, base.memory_gate_path
             ),
             skills_count=len((await _skill_registry(runtime)).available_skills(base)),
         ),

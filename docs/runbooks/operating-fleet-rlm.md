@@ -1,6 +1,31 @@
 # Operating Fleet-RLM
 
-For installation and local startup, start with the [README](../../README.md) and [backend environment example](../../backend/.env.example).
+For installation and local startup, start with the [README](../../README.md) and [backend environment example](../../backend/.env.example). To run only the API from PyPI, see [Run the API from PyPI](#run-the-api-from-pypi).
+
+## Run the API from PyPI
+
+The `fleet-rlm` package contains the FastAPI backend, migrations, bundled skills, and sandbox image inputs. It doesn't include the frontend. Use Python 3.13 or 3.14, and run the commands from the directory that will hold `.env`.
+
+```sh
+uv venv && uv pip install fleet-rlm
+uv run fleet-rlm init      # guided setup: write ./.env and check each service
+uv run fleet-rlm sandbox   # build the Daytona image and dataset volume, then test a sandbox
+uv run fleet-rlm migrate   # apply Alembic migrations through head
+uv run fleet-rlm serve     # start the API on 127.0.0.1:8000
+```
+
+`init` runs four steps, and each step checks its service as soon as you answer:
+
+1. **Database and storage.** Postgres pooled and direct URLs, plus the S3-compatible bucket for uploads and artifacts.
+2. **Sandboxes.** The Daytona API key.
+3. **Models.** A provider from the list, the model and sub-model, the provider key, and an optional TypeSafe key for skill routing and memory decisions.
+4. **Extras.** Optional Tavily web research.
+
+A failed check lets you edit the step, retry, or continue. Answers are saved to `.env` (owner-only) after each step, and other lines in the file are kept. Running `init` again shows a summary, so you can edit one step, recheck every service, or finish. To finish, pick any of: build the sandbox image, apply migrations, or start the API.
+
+`sandbox` builds the image `fleet-rlm-<version>` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
+
+In an interactive terminal, `serve` offers to install a newer PyPI release with uv (`uv tool upgrade` for a `uv tool` install). It loads `./.env` into the environment, so keys outside the `FLEET_` prefix such as `TYPESAFE_API_KEY` reach the API; variables already set win. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. To serve a separately hosted frontend, add its origin to `FLEET_CORS_ORIGINS`. Other settings are listed in the [backend environment example](../../backend/.env.example).
 
 ## Configure providers and shared access
 
@@ -138,7 +163,7 @@ Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill*
 Releases before migration `0015_installed_skills` wrote installs to `FLEET_SKILLS_DIR/.installed`, which workers no longer read. After `uv run alembic upgrade head`, import those files from `backend/` on the host that holds them:
 
 ```sh
-uv run python -m fleet_rlm.maintenance import-installed-skills
+uv run fleet-rlm import-installed-skills
 ```
 
 The command reads the files in name order and never changes them. It reports each file as `imported`, `unchanged` (already stored with the same bytes), `conflicts` (a bundled name or alias, or a stored skill with different content), or `invalid`, and exits with status 1 when any file needs attention. Rerun it safely after fixing a file. Remove the directory once the report shows nothing left to import.
@@ -148,7 +173,7 @@ The command reads the files in name order and never changes them. It reports eac
 `DELETE /api/sessions/{id}` marks the session deleting before it removes the Daytona sandbox and the session's objects. If a provider fails, the session stays marked and the request returns 503. To finish marked sessions without waiting for a client retry, run from `backend/`:
 
 ```sh
-uv run python -m fleet_rlm.maintenance resume-session-deletes --limit 20
+uv run fleet-rlm resume-session-deletes --limit 20
 ```
 
 Each pass attempts at most `--limit` marked sessions, oldest first, in the same order as the API: sandbox, discarded uploads, session objects, then the row. It holds no transaction during provider calls. The JSON report lists `completed` and `failed` sessions and the number `deferred` to a later pass, and the command exits with status 1 when any session failed. A failed session keeps its row and files and is retried on the next pass. Overlapping passes and API retries are safe because each step is idempotent and only touches that session's resources.

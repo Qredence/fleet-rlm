@@ -24,6 +24,8 @@ import {
   errorMessage,
   type ChatGPTPlanStatus,
   type FleetApi,
+  type GateCalibration,
+  type GateCalibrationState,
   type Session,
   type SessionUpdate,
   type WorkspaceSettingsView,
@@ -90,6 +92,30 @@ function SettingField({
     }>
       <Input {...inputProps} id={id} aria-describedby={`${id}-description`} className="w-24" />
     </SettingRow>
+  )
+}
+
+const GATE_STATE_LABELS: Record<GateCalibrationState, string> = {
+  none: '',
+  verified: 'Calibration verified',
+  floating: 'Floating model',
+  mismatch: 'Calibration mismatch',
+  unknown: 'Calibration unverified',
+}
+
+function GateStatusRow({ label, path, gate }: {
+  label: string
+  path: string | null
+  gate: GateCalibration
+}) {
+  const value = path ?? 'None'
+  if (gate.state === 'none') return <StatusRow label={label} value={value} />
+  return (
+    <StatusRow
+      label={label}
+      value={`${value} · ${GATE_STATE_LABELS[gate.state]}`}
+      detail={gate.detail}
+    />
   )
 }
 
@@ -532,8 +558,8 @@ export function SettingsDialogBody({
                     <h4 className="text-sm font-medium">Loaded Optimization Artifacts</h4>
                     <dl>
                       <StatusRow label="Optimized program" value={status.optimized_program_path ?? 'None'} />
-                      <StatusRow label="Skill selector" value={status.skill_selector_path ?? 'None'} />
-                      <StatusRow label="Memory gate" value={status.memory_gate_path ?? 'None'} />
+                      <GateStatusRow label="Skill selector" path={status.skill_selector_path} gate={status.skill_selector_calibration} />
+                      <GateStatusRow label="Memory gate" path={status.memory_gate_path} gate={status.memory_gate_calibration} />
                     </dl>
                   </div>
                 </>
