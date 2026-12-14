@@ -30,9 +30,6 @@ from daytona.v2.errors import (
     NotFoundError,
 )
 from daytona.v2.errors import ConnectionError as DaytonaConnectionError
-from daytona.v2.errors import (
-    TransferCancelledError as TransferCancelledError,
-)
 from daytona.v2.process import AsyncProcessHandle
 from daytona.v2.types import StreamLogEvent
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput

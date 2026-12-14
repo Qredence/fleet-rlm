@@ -17,13 +17,13 @@ from io import BytesIO
 import dspy
 from PIL import Image
 
-from fleet_rlm import optimize
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
 from fleet_rlm.eval_metrics import rlm_metric
 from fleet_rlm.opt_datasets import resolve_case_fixtures
 from fleet_rlm.opt_runner import resolve_eval_datasets_dir
-from fleet_rlm.optimize import load_memory_dataset, load_rlm_dataset, load_skills_dataset
+from fleet_rlm.optimize.datasets import load_memory_dataset, load_rlm_dataset, load_skills_dataset
+from fleet_rlm.optimize.rlm_search import _build_case_specs
 from fleet_rlm.skills import SkillRegistry
 
 if release_version := os.environ.get("FLEET_RELEASE_VERSION"):
@@ -42,10 +42,10 @@ assert load_skills_dataset(datasets / "skills.jsonl", registry)
 assert load_memory_dataset(datasets / "memory.jsonl")
 challenge = load_rlm_dataset(datasets / "challenge-v1" / "cases.jsonl", settings=settings)
 assert {example.split for example in challenge} == {"train", "val", "holdout"}
-challenge_specs, _ = optimize._build_case_specs(challenge, freeze_fixtures=True)
+challenge_specs, _ = _build_case_specs(challenge, freeze_fixtures=True)
 assert len(challenge_specs) == 18 and all(spec.input_files for spec in challenge_specs.values())
 examples = load_rlm_dataset(datasets / "rlm.jsonl", settings=settings, registry=registry)
-specs, _ = optimize._build_case_specs(examples)
+specs, _ = _build_case_specs(examples)
 fixture = next(spec for spec in specs.values() if spec.fixture_id)
 files, web = resolve_case_fixtures(fixture)
 assert files or web

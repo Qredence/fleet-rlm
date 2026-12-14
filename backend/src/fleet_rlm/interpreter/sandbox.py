@@ -20,9 +20,6 @@ from daytona.v2.errors import (
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
 )
-from daytona.v2.errors import (
-    TransferCancelledError as TransferCancelledError,
-)
 from dspy.primitives.code_interpreter import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
