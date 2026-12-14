@@ -1,0 +1,14 @@
+AGENTS.md
+  h_f276322eb5eb9f 3,5,7,9,11-13,15,17,19-32,34,39-41,43,45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bece5ddfb618427915849dcc4e74baedaa0b9092",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
