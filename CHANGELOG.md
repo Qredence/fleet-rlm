@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0](https://github.com/Qredence/fleet-rlm/compare/v0.15.0...v0.16.0)
+
+### Added
+
+- Run the API from the PyPI package with the `fleet-rlm` command. `init` writes `.env` and checks Postgres, Daytona, and optionally the LLM. `sandbox` builds the Daytona image from the packaged inputs and creates the dataset volume. `migrate` applies migrations, and `serve` starts the API after offering any newer release.
+- Support Python 3.14 and ship type information (`py.typed`).
+
+### Changed
+
+- Run operator commands as `fleet-rlm import-installed-skills` and `fleet-rlm resume-session-deletes`. They replace `python -m fleet_rlm.maintenance`.
+
 ## [0.15.0](https://github.com/Qredence/fleet-rlm/compare/v0.14.0...v0.15.0) - 2026-11-28
 
 ### Upgrade from 0.14.0

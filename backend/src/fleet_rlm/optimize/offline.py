@@ -97,7 +97,7 @@ class _OfflineWebResearch:
     """Deterministic recorded web_search/web_open matching skills/web-research host_tools.py."""
 
     def __init__(self, fixture: Mapping[str, Any], telemetry: _RolloutTelemetry) -> None:
-        path = skills._bundled_skills_dir() / "web-research" / "SKILL.md"
+        path = skills.bundled_skills_dir() / "web-research" / "SKILL.md"
         module = skills.load_host_module(skills._load_skill(path, bundled=True))
         self._web = module.WebResearch(self._fetch, limit=max(0, int(fixture.get("limit", 8))))
         self._searches: dict[str, list[dict[str, Any]]] = {

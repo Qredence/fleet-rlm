@@ -43,7 +43,7 @@ def leading_skill_pins(task: str, known: Collection[str]) -> Iterator[str]:
         yield name
 
 
-def _bundled_skills_dir() -> Path:
+def bundled_skills_dir() -> Path:
     packaged = Path(__file__).with_name("bundled_skills")
     return packaged if packaged.is_dir() else Path(__file__).resolve().parents[2] / "skills"
 
@@ -77,7 +77,7 @@ class SkillRegistry:
 
     @classmethod
     def load(cls, skills_dir: Path, *, fallback_to_bundled: bool = False) -> "SkillRegistry":
-        shipped = _bundled_skills_dir().resolve()
+        shipped = bundled_skills_dir().resolve()
         paths = sorted(skills_dir.glob("*/SKILL.md"))
         if not paths and (fallback_to_bundled or skills_dir == Path("skills")):
             paths = sorted(shipped.glob("*/SKILL.md"))
@@ -97,7 +97,7 @@ class SkillRegistry:
     def pin_names(self) -> dict[str, SkillDefinition]:
         by_name = {skill.name: skill for skill in self.skills}
         workbook = by_name.get("xlsx")
-        if workbook and workbook.path.parent.parent.resolve() == _bundled_skills_dir().resolve():
+        if workbook and workbook.path.parent.parent.resolve() == bundled_skills_dir().resolve():
             by_name.setdefault("spreadsheet-audit", workbook)
         return by_name
 
@@ -173,7 +173,7 @@ class SkillSelection:
 
 def _host_tools_path(skill: SkillDefinition) -> Path | None:
     directory = skill.path.parent.resolve()
-    if directory.parent != _bundled_skills_dir().resolve() or directory.name != skill.name:
+    if directory.parent != bundled_skills_dir().resolve() or directory.name != skill.name:
         return None
     path = directory / "scripts" / "host_tools.py"
     return path if path.is_file() else None

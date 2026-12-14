@@ -72,6 +72,37 @@ jobs:
             uv build --wheel --out-dir "$wheel_dir"
             bash ../.circleci/smoke-wheel.sh "$wheel_dir"/*.whl
 
+  backend-py314:
+    docker:
+      - image: cimg/python:3.14
+    environment:
+      UV_LINK_MODE: copy
+    steps:
+      - checkout
+      - run:
+          name: Install uv
+          command: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
+      - restore_cache:
+          keys:
+            - v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
+            - v1-uv-py314-{{ arch }}-
+      - run:
+          name: Backend tests on Python 3.14 (pytest)
+          command: cd backend && uv run --locked --python 3.14 pytest
+      - save_cache:
+          key: v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
+          paths:
+            - ~/.cache/uv
+      - run:
+          name: Verify installed wheel resources on Python 3.14
+          command: |
+            cd backend
+            wheel_dir=$(mktemp -d)
+            uv build --wheel --out-dir "$wheel_dir"
+            FLEET_SMOKE_PYTHON=3.14 bash ../.circleci/smoke-wheel.sh "$wheel_dir"/*.whl
+
   neon-smoke:
     docker:
       - image: cimg/python:3.13
@@ -167,6 +198,7 @@ workflows:
     when: pipeline.event.name == "pull_request" or pipeline.git.branch == "main"
     jobs:
       - backend-check
+      - backend-py314
       - frontend-check
 
   backend:
@@ -175,6 +207,7 @@ workflows:
       (pipeline.parameters.run-backend or pipeline.parameters.run-all)
     jobs:
       - backend-check
+      - backend-py314
 
   frontend:
     when: >-

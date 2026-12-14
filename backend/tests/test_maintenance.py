@@ -71,7 +71,7 @@ async def test_import_reports_conflicts_and_reruns_safely(db, tmp_path, monkeypa
     bundled_dir = tmp_path / "bundled"
     (bundled_dir / "table").mkdir(parents=True)
     (bundled_dir / "table" / "SKILL.md").write_bytes(_markdown("table"))
-    monkeypatch.setattr(skills, "_bundled_skills_dir", lambda: bundled_dir)
+    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_dir)
     bundled = SkillRegistry.load(bundled_dir)
 
     suffix = uuid4().hex[:8]

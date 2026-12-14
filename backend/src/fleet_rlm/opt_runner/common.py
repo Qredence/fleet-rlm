@@ -19,7 +19,7 @@ from ..opt_spec import (
     OptimizationTarget,
     RoleName,
 )
-from ..skills import SkillRegistry, _bundled_skills_dir
+from ..skills import SkillRegistry, bundled_skills_dir
 from ..storage import (
     ObjectStorage,
 )
@@ -80,7 +80,7 @@ class JobRunSpec(JobOptions, frozen=True):
 
 
 def memory_workflow() -> Path:
-    return _bundled_skills_dir() / "workflows" / "evaluate-memory"
+    return bundled_skills_dir() / "workflows" / "evaluate-memory"
 
 
 def resolve_eval_datasets_dir(settings: Settings) -> Path:

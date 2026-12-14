@@ -1,6 +1,6 @@
 """Postgres models and short, session-scoped repository operations."""
 
-from .core import check_schema_revision, create_db
+from .core import alembic_config_path, check_schema_revision, create_db
 from .files import (
     forget_discarded_objects,
     inline_document_path,

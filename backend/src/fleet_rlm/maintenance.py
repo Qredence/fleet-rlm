@@ -1,16 +1,12 @@
 """Operator commands run against a migrated deployment.
 
-    uv run python -m fleet_rlm.maintenance import-installed-skills
-    uv run python -m fleet_rlm.maintenance resume-session-deletes --limit 20
+    fleet-rlm import-installed-skills
+    fleet-rlm resume-session-deletes --limit 20
 
 Each command prints a JSON report and exits nonzero when anything needs attention.
 """
 
-import argparse
 import asyncio
-import json
-import sys
-from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -110,7 +106,7 @@ async def resume_session_deletes(runtime: _CleanupRuntime, limit: int) -> Delete
     return report
 
 
-async def _import_command(settings: Settings) -> tuple[bool, dict[str, Any]]:
+async def import_command(settings: Settings) -> tuple[bool, dict[str, Any]]:
     engine, sessionmaker = store.create_db(settings)
     try:
         await store.check_schema_revision(engine)
@@ -126,7 +122,7 @@ async def _import_command(settings: Settings) -> tuple[bool, dict[str, Any]]:
     }
 
 
-async def _delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str, Any]]:
+async def delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str, Any]]:
     engine, sessionmaker = store.create_db(settings)
     try:
         await store.check_schema_revision(engine)
@@ -141,39 +137,3 @@ async def _delete_command(settings: Settings, limit: int) -> tuple[bool, dict[st
         "failed": report.failed,
         "deferred": report.deferred,
     }
-
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m fleet_rlm.maintenance")
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser(
-        "import-installed-skills",
-        help="Import FLEET_SKILLS_DIR/.installed files into Postgres without changing them",
-    )
-    deletes = commands.add_parser(
-        "resume-session-deletes", help="Finish sessions whose deletion was interrupted"
-    )
-    deletes.add_argument(
-        "--limit",
-        type=int,
-        default=20,
-        choices=range(1, 501),
-        metavar="1-500",
-        help="Most sessions to attempt in this pass (default 20)",
-    )
-    return parser
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
-    settings = Settings()  # type: ignore[call-arg]
-    if args.command == "import-installed-skills":
-        ok, report = asyncio.run(_import_command(settings))
-    else:
-        ok, report = asyncio.run(_delete_command(settings, args.limit))
-    print(json.dumps(report, indent=2))
-    return 0 if ok else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

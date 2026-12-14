@@ -31,9 +31,9 @@ from fleet_rlm.optimize.offline import _ephemeral_daytona_pool
 from fleet_rlm.skills import (
     SkillDefinition,
     SkillRegistry,
-    _bundled_skills_dir,
     _load_skill,
     _selection,
+    bundled_skills_dir,
     load_host_module,
 )
 
@@ -530,7 +530,7 @@ class Replay:
 def evaluate(config, settings, db_url, progress):
     db_url = guard_database_url(db_url, settings)
     cases = load_cases()
-    registry = SkillRegistry.load(_bundled_skills_dir())
+    registry = SkillRegistry.load(bundled_skills_dir())
     bundled_web = registry.pin_names()["web-research"]
     frozen_skill = config["web_skill"]
     web_skill = SkillDefinition(**{**frozen_skill, "path": Path(frozen_skill["path"])})
