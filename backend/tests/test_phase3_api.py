@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -4641,11 +4642,13 @@ async def test_memory_evaluation_rechecks_pending_text_at_admission(
     monkeypatch.setattr(memory_evaluations, "snapshot", snapshot)
     monkeypatch.setattr(memory_evaluations, "latest_job", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        opt_runner, "_resolve_job_branch", AsyncMock(return_value=("configured_branch", "unused"))
+        opt_runner.admission,
+        "_resolve_job_branch",
+        AsyncMock(return_value=("configured_branch", "unused")),
     )
     supervise = AsyncMock()
     reap = AsyncMock()
-    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+    monkeypatch.setattr(opt_runner.admission, "supervise_optimization_job", supervise)
     monkeypatch.setattr(db, "reap_stale_optimization_jobs", reap)
 
     response = await offline.client.post(f"{path}/evaluate")
@@ -4683,7 +4686,9 @@ async def test_memory_evaluation_returns_job_after_concurrent_admission(offline,
     )
     monkeypatch.setattr(memory_evaluations, "latest_job", AsyncMock(side_effect=[None, job]))
     monkeypatch.setattr(
-        opt_runner, "_resolve_job_branch", AsyncMock(return_value=("configured_branch", "unused"))
+        opt_runner.admission,
+        "_resolve_job_branch",
+        AsyncMock(return_value=("configured_branch", "unused")),
     )
     monkeypatch.setattr(
         db, "create_optimization_job", AsyncMock(side_effect=db.OptimizationConflictError)
@@ -4711,9 +4716,9 @@ async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monke
     )
     monkeypatch.setattr(memory_evaluations, "_chat_model", AsyncMock(return_value=(model, "")))
     monkeypatch.setattr(memory_evaluations, "_workspace_sub_lm", AsyncMock(return_value=model))
-    source = tmp_path / "db.py"
-    source.write_bytes(Path(db.__file__).read_bytes())
-    monkeypatch.setattr(db, "__file__", str(source))
+    package = shutil.copytree(Path(db.__file__).parent, tmp_path / "db")
+    source = package / "memories.py"
+    monkeypatch.setattr(db, "__file__", str(package / "__init__.py"))
     _, original = await memory_evaluations.snapshot(runtime)
     job = db.OptimizationJob(
         status="completed",

@@ -122,12 +122,12 @@ async def snapshot(runtime: Runtime):
         skill.path,
         Path(agent.__file__),
         Path(skills.__file__),
-        Path(interpreter.__file__),
+        *sorted(Path(interpreter.__file__).parent.glob("*.py")),
         Path(workspace_files.__file__),
         Path(memories_api.__file__),
         Path(tools.__file__),
         Path(rlm.__file__),
-        Path(store.__file__),
+        *sorted(Path(store.__file__).parent.glob("*.py")),
     ):
         digest.update(file.read_bytes())
     states = {"root": _model_state(root), "sub": _model_state(sub)}

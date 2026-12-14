@@ -165,7 +165,7 @@ async def test_daytona_volume_rejects_reserved_search_name(
 ) -> None:
     settings = _make_settings().model_copy(update={"daytona_dataset_volume": " search "})
     cache = Mock(spec=dict)
-    monkeypatch.setattr(interpreter, "_DATASET_VOLUME_CACHE", cache)
+    monkeypatch.setattr(interpreter.volumes, "_DATASET_VOLUME_CACHE", cache)
     volumes = SimpleNamespace(get=AsyncMock(), create=AsyncMock())
     daytona = SimpleNamespace(v2=SimpleNamespace(volumes=volumes))
 
@@ -304,7 +304,7 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await close_dataset_volume_helpers()
-    monkeypatch.setattr(interpreter, "_DISK_HELPER_IDLE_SECONDS", 0.05)
+    monkeypatch.setattr(interpreter.volumes, "_DISK_HELPER_IDLE_SECONDS", 0.05)
     settings = _make_settings(daytona_dataset_volume="disk-fallback-vol")
     files: dict[str, bytes] = {}
     created: list[_FakeVolumeSandbox] = []
@@ -346,7 +346,7 @@ async def test_daytona_disk_volume_fallback_reuses_and_reaps_helper(
         assert len(created) == 1
         assert daytona.v2.delete.await_count == 0
 
-        helper = interpreter._DISK_HELPERS["vol-disk-1"]
+        helper = interpreter.volumes._DISK_HELPERS["vol-disk-1"]
         previous_timer = helper.idle_task
         entered = asyncio.Event()
         read_bytes = created[0].fs.read_bytes

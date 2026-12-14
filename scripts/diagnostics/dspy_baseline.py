@@ -12,7 +12,7 @@ import mlflow
 import mlflow.dspy
 from fleet_rlm import llm_registry, rlm
 from fleet_rlm.config import Settings
-from fleet_rlm.optimize import _ephemeral_daytona_interpreter
+from fleet_rlm.optimize.offline import _ephemeral_daytona_interpreter
 from mlflow import MlflowClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

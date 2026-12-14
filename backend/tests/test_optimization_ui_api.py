@@ -30,7 +30,7 @@ from fleet_rlm.config import Settings
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
 from fleet_rlm.http.dependencies import Runtime
-from fleet_rlm.optimize import load_rlm_dataset, load_skills_dataset
+from fleet_rlm.optimize.datasets import load_rlm_dataset, load_skills_dataset
 from fleet_rlm.skills import SkillRegistry, build_skill_selector
 from fleet_rlm.storage import ObjectStorage, StorageError
 
@@ -78,7 +78,7 @@ class MemoryOptStore:
         self, _sessionmaker, changes: dict[str, object]
     ) -> dict[str, object]:
         for field, value in changes.items():
-            if field in db._WORKSPACE_MODEL_ROLES:
+            if field in db.providers._WORKSPACE_MODEL_ROLES:
                 provider_id = db.model_provider_id(value)
                 if provider_id is not None and provider_id not in self.providers:
                     raise db.OptimizationConflictError("The selected provider no longer exists")
@@ -147,7 +147,7 @@ class MemoryOptStore:
         provider = self.providers.get(provider_id)
         if provider is None:
             return None
-        db._guard_workspace_provider_removal(self.overrides, provider_id)
+        db.providers._guard_workspace_provider_removal(self.overrides, provider_id)
         if any(p.active and p.decision_provider_id == provider_id for p in self.promotions):
             raise db.OptimizationConflictError(
                 "LLM provider is currently referenced by an active optimization promotion"
@@ -156,7 +156,7 @@ class MemoryOptStore:
         for job in self.jobs.values():
             if job.status in {"queued", "running"} and (
                 job.decision_provider_id == provider_id
-                or db._config_references_provider(job.config_json, pid_str)
+                or db.providers._config_references_provider(job.config_json, pid_str)
             ):
                 raise db.OptimizationConflictError(
                     "LLM provider is currently in use by an active optimization job"
@@ -302,7 +302,7 @@ class MemoryOptStore:
         if kwargs["target"] == "rlm":
             incumbent = kwargs["rlm_incumbent"]
             active = next((p for p in self.promotions if p.target == "rlm" and p.active), None)
-            db._check_rlm_promotion_identity(active, incumbent)
+            db.optimization._check_rlm_promotion_identity(active, incumbent)
             if active is None and incumbent != kwargs["rlm_fallback"]:
                 raise db.StaleRlmIncumbentError("The serving RLM changed")
         for p in self.promotions:
@@ -1360,7 +1360,7 @@ async def test_job_admission_selects_dataset_before_scheduling(
     if missing_builtin:
         path.unlink()
     supervise = AsyncMock()
-    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+    monkeypatch.setattr(opt_runner.admission, "supervise_optimization_job", supervise)
 
     result = await opt_app.client.post(
         "/api/optimizations/jobs",
@@ -1417,7 +1417,7 @@ async def test_challenge_development_jobs_preserve_holdout(
     fixture = Path(__file__).resolve().parents[1] / "eval_datasets/challenge-v1/cases.jsonl"
     path.write_bytes(fixture.read_bytes())
     supervise = AsyncMock()
-    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+    monkeypatch.setattr(opt_runner.admission, "supervise_optimization_job", supervise)
 
     preview = await opt_app.client.get(f"/api/optimizations/datasets/{dataset_id}/preview")
     assert preview.status_code == 200
@@ -1446,8 +1446,10 @@ async def test_challenge_development_jobs_preserve_holdout(
         == runtime.settings.daytona_exec_timeout_seconds
     )
     launch = supervise.call_args.kwargs
-    cmd = opt_runner._worker_command(launch["spec"], tmp_path, launch["builtin_dataset_path"])
-    worker = optimize._parse_optimization_args(cmd[3:])
+    cmd = opt_runner.supervisor._worker_command(
+        launch["spec"], tmp_path, launch["builtin_dataset_path"]
+    )
+    worker = optimize.cli._parse_optimization_args(cmd[3:])
     assert worker.rlm_experiment == phase
     assert worker.candidate is None
     assert worker.gepa_component_selector == selector
@@ -1460,7 +1462,7 @@ async def test_challenge_search_rejects_metric_budget_below_validation_size(
 ) -> None:
     runtime = api.app.state.runtime
     supervise = AsyncMock()
-    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
+    monkeypatch.setattr(opt_runner.admission, "supervise_optimization_job", supervise)
 
     response = await opt_app.client.post(
         "/api/optimizations/jobs",
@@ -1489,8 +1491,8 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
     candidate = runtime.artifact_cache_dir / f"{digest}.json"
     candidate.parent.mkdir()
     candidate.write_text("{}", encoding="utf-8")
-    incumbent = await opt_runner._resolve_rlm_incumbent(runtime)
-    config = opt_runner._job_config_snapshot(
+    incumbent = await opt_runner.artifacts._resolve_rlm_incumbent(runtime)
+    config = opt_runner.admission._job_config_snapshot(
         opt_runner.JobRunSpec(target="rlm", rlm_experiment="search"),
         runtime.settings,
         "configured_branch",
@@ -1511,7 +1513,7 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
         },
     )
     monkeypatch.setattr(db, "get_optimization_job", AsyncMock(return_value=search))
-    comparison_candidate, report = await opt_runner._comparison_candidate(
+    comparison_candidate, report = await opt_runner.admission._comparison_candidate(
         runtime,
         uuid4(),
         incumbent,
@@ -1520,7 +1522,7 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
     )
     work_dir = tmp_path / "worker"
     work_dir.mkdir()
-    cmd = opt_runner._worker_command(
+    cmd = opt_runner.supervisor._worker_command(
         opt_runner.JobRunSpec(
             target="rlm",
             rlm_experiment="compare",
@@ -1531,13 +1533,15 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
         dataset_arg=tmp_path / "cases.jsonl",
     )
 
-    worker = optimize._parse_optimization_args(cmd[3:])
+    worker = optimize.cli._parse_optimization_args(cmd[3:])
     assert worker.rlm_experiment == "compare"
     worker_candidate = work_dir / worker.candidate
     assert worker_candidate.read_text(encoding="utf-8") == "{}"
-    monkeypatch.setattr(opt_runner, "materialize_artifact", AsyncMock(side_effect=StorageError))
+    monkeypatch.setattr(
+        opt_runner.admission, "materialize_artifact", AsyncMock(side_effect=StorageError)
+    )
     with pytest.raises(opt_runner.JobAdmissionError, match="could not be retrieved or verified"):
-        await opt_runner._comparison_candidate(
+        await opt_runner.admission._comparison_candidate(
             runtime,
             uuid4(),
             incumbent,
@@ -1551,7 +1555,7 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
         ("holdout_repeats", 99),
     ):
         with pytest.raises(opt_runner.JobAdmissionError, match=field):
-            await opt_runner._comparison_candidate(
+            await opt_runner.admission._comparison_candidate(
                 runtime,
                 uuid4(),
                 incumbent,
@@ -1690,7 +1694,7 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
         job_file = Path(cmd[4])
         assert job_file.stat().st_mode & 0o777 == 0o600
         assert "test-provider-key" not in job_file.read_text()
-        worker = optimize._parse_optimization_args(cmd[3:])
+        worker = optimize.cli._parse_optimization_args(cmd[3:])
         assert worker.database_url is None and worker.database_url_file is None
         assert not (Path(kwargs["cwd"]) / "database.url").exists()
         cred_file, incumbent_path = worker.credentials_file, worker.incumbent_file
@@ -1766,7 +1770,7 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
 
         return FakeProc()
 
-    monkeypatch.setattr(opt_runner.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
     started = await client.post(
         "/api/optimizations/jobs",
@@ -1917,7 +1921,7 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
         proc_started.set()
         return SlowProc()
 
-    monkeypatch.setattr(opt_runner.asyncio, "create_subprocess_exec", fake_long_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_long_exec)
 
     launched = await client.post(
         "/api/optimizations/jobs",
@@ -2022,8 +2026,8 @@ async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) 
     # 2. Pre-spawn cancellation: cancel requested BEFORE supervisor starts -> no branch/subprocess!
     branch_spy = AsyncMock(return_value=("br-should-not-run", "postgresql://u:p@h/db"))
     exec_spy = AsyncMock()
-    monkeypatch.setattr(opt_runner, "create_ephemeral_neon_branch", branch_spy)
-    monkeypatch.setattr(opt_runner.asyncio, "create_subprocess_exec", exec_spy)
+    monkeypatch.setattr(opt_runner.supervisor, "create_ephemeral_neon_branch", branch_spy)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", exec_spy)
 
     pre_job_id = uuid4()
     mem_store.jobs[pre_job_id] = db.OptimizationJob(
@@ -2059,7 +2063,7 @@ async def test_optimization_ownership_checks_around_artifact_publication(
     storage = opt_app.storage
     runtime = api.app.state.runtime
     branch = AsyncMock()
-    monkeypatch.setattr(opt_runner, "create_ephemeral_neon_branch", branch)
+    monkeypatch.setattr(opt_runner.supervisor, "create_ephemeral_neon_branch", branch)
 
     async def reap(job):
         job.heartbeat_at = datetime.now(UTC) - timedelta(hours=1)
@@ -2081,7 +2085,7 @@ async def test_optimization_ownership_checks_around_artifact_publication(
             return self.returncode
 
     async def spawn(*cmd, **_kwargs):
-        output = optimize._parse_optimization_args(cmd[3:]).output
+        output = optimize.cli._parse_optimization_args(cmd[3:]).output
         output.write_bytes(b'{"saved": true}')
         if reap_at == "upload":
             await reap(next(iter(mem_store.jobs.values())))
@@ -2103,7 +2107,7 @@ async def test_optimization_ownership_checks_around_artifact_publication(
 
     monkeypatch.setattr(db, "update_optimization_job_progress", update_progress)
     spawn_spy = AsyncMock(side_effect=spawn)
-    monkeypatch.setattr(opt_runner.asyncio, "create_subprocess_exec", spawn_spy)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn_spy)
     monkeypatch.setattr(storage, "put_object", put_object)
 
     if reap_at == "provision":
@@ -2162,7 +2166,7 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     async def record_admission(_runtime, job_id, *, incumbent, **_kwargs):
         admitted[job_id] = incumbent
 
-    monkeypatch.setattr(opt_runner, "supervise_optimization_job", record_admission)
+    monkeypatch.setattr(opt_runner.admission, "supervise_optimization_job", record_admission)
 
     async def complete(instruction: str, *, eligible: bool = True):
         response = await opt_app.client.post(
@@ -2597,7 +2601,7 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
     client_class = httpx.AsyncClient
     transport = httpx.MockTransport(neon_handler)
     monkeypatch.setattr(
-        opt_runner.httpx,
+        httpx,
         "AsyncClient",
         lambda **kw: client_class(transport=transport, **kw),
     )
@@ -2650,9 +2654,9 @@ async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app
     provision = AsyncMock(
         return_value=("br-evaluation", f"postgresql://role:{branch_key}@branch.invalid/db")
     )
-    monkeypatch.setattr(opt_runner, "create_ephemeral_neon_branch", provision)
+    monkeypatch.setattr(opt_runner.supervisor, "create_ephemeral_neon_branch", provision)
     delete_branch = AsyncMock()
-    monkeypatch.setattr(opt_runner, "delete_ephemeral_neon_branch", delete_branch)
+    monkeypatch.setattr(opt_runner.supervisor, "delete_ephemeral_neon_branch", delete_branch)
 
     class FinishedProc:
         returncode = 0
@@ -2671,7 +2675,7 @@ async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app
         report.write_text(json.dumps({"report": {"detail": diagnostic}}))
         return FinishedProc()
 
-    monkeypatch.setattr(opt_runner.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     runtime = api.app.state.runtime
     await opt_runner.supervise_optimization_job(
         runtime,
@@ -2701,10 +2705,10 @@ async def test_memory_evaluation_timeout_allows_pool_cleanup(opt_app, monkeypatc
     )
     opt_app.store.jobs[job.id] = job
     proc = SimpleNamespace(stdout=None, wait=asyncio.Event().wait)
-    monkeypatch.setattr(opt_runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
-    monkeypatch.setattr(opt_runner, "_MEMORY_EVALUATION_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+    monkeypatch.setattr(opt_runner.supervisor, "_MEMORY_EVALUATION_TIMEOUT_SECONDS", 0)
     reap = AsyncMock()
-    monkeypatch.setattr(opt_runner, "_terminate_and_reap_proc", reap)
+    monkeypatch.setattr(opt_runner.supervisor, "_terminate_and_reap_proc", reap)
 
     await opt_runner.supervise_optimization_job(
         api.app.state.runtime,
@@ -2773,8 +2777,10 @@ async def test_skill_revision_is_report_only_and_runs_without_a_branch(
     root = {"provider_id": provider.json()["id"], "model": "gpt-6-luna"}
     payload = {"target": "skill_revision", "root_lm": root}
     supervise = AsyncMock()
-    monkeypatch.setattr(opt_runner, "supervise_optimization_job", supervise)
-    monkeypatch.setattr(opt_runner, "_resolve_job_branch", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(opt_runner.admission, "supervise_optimization_job", supervise)
+    monkeypatch.setattr(
+        opt_runner.admission, "_resolve_job_branch", AsyncMock(side_effect=AssertionError)
+    )
 
     assert (await client.post(route, json={"target": "skill_revision"})).status_code == 422
     assert (await client.post(route, json={**payload, "force": True})).status_code == 422
@@ -2789,7 +2795,7 @@ async def test_skill_revision_is_report_only_and_runs_without_a_branch(
     assert "test-provider-key" not in response.text
     launch = supervise.call_args.kwargs
     assert launch["db_url"] is None and launch["branch_mode"] is None
-    cmd = opt_runner._worker_command(launch["spec"], tmp_path, None)
+    cmd = opt_runner.supervisor._worker_command(launch["spec"], tmp_path, None)
     assert "fleet_rlm.skill_revision_eval" in cmd
     assert "test-provider-key" not in " ".join(cmd)
     assert not (tmp_path / "database.url").exists()
