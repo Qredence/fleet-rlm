@@ -10,7 +10,7 @@ import json
 import os
 import secrets
 import socket
-from collections.abc import Iterable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
@@ -20,22 +20,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from .config import Settings
-
-type ProviderDialect = Literal[
-    "openai",
-    "openai_compatible",
-    "anthropic",
-    "gemini",
-    "openrouter",
-    "xai",
-    "groq",
-    "deepseek",
-    "ollama",
-    "vllm",
-    "typesafe",
-]
-type ProviderApiMode = Literal["auto", "chat", "responses"]
+from .config import ProviderApiMode, ProviderDialect, Settings, optimizer_settings_secrets
 
 
 class RoleModelConfig(BaseModel):
@@ -71,9 +56,14 @@ class RoleModelConfig(BaseModel):
         return value or None
 
 
-def role_secrets(secrets: list[str], roles: Iterable[RoleModelConfig]) -> list[str]:
+def optimizer_secrets[K: str](
+    settings: Settings,
+    database_url: str | None = None,
+    roles: Mapping[K, RoleModelConfig] | None = None,
+) -> list[str]:
     """Collect provider secrets for redaction in both supervisor and worker outputs."""
-    for spec in roles:
+    secrets = optimizer_settings_secrets(settings, database_url)
+    for spec in (roles or {}).values():
         if spec.api_key:
             secrets.append(spec.api_key)
         if spec.base_url:
@@ -827,3 +817,21 @@ def resolve_decision_lm(
     if current is not None and getattr(current, "model", None) == settings.decision_model:
         return current
     return dspy.LM(settings.decision_model)
+
+
+def settings_lm(settings: Settings, name: str) -> dspy.LM:
+    return build_dspy_lm(
+        None, "auto", name, settings.llm_api_key.get_secret_value(), settings.llm_base_url
+    )
+
+
+def role_lm(spec: RoleModelConfig) -> dspy.LM:
+    return build_dspy_lm(
+        spec.dialect,
+        spec.api_mode,
+        spec.model,
+        api_key=spec.api_key,
+        base_url=spec.base_url,
+        timeout=spec.timeout,
+        **({"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}),
+    )

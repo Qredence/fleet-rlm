@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from . import agent
+from . import tools
 from .activity import Row, RunActivity
 
 
@@ -189,7 +189,7 @@ class UiStream:
     async def files(self, run_id: str, files: list[dict]) -> None:
         await self._forward(run_id, self._parts(run_id).data("file-tree", {"files": files}))
 
-    async def web_call(self, event: agent.WebCallEvent) -> None:
+    async def web_call(self, event: tools.WebCallEvent) -> None:
         row = asdict(event)
         if event.outcome == "running":
             self._web_calls[event.id] = row
@@ -221,7 +221,7 @@ class UiStream:
     @staticmethod
     def _python_result(
         parts: UiPartAccumulator,
-        event: agent.PythonExecCompletedEvent,
+        event: tools.PythonExecCompletedEvent,
     ) -> Iterator[dict]:
         call_id = parts.python_calls.pop(event.execution_id)
         # Record the terminal result before publishing the submission marker.
@@ -230,39 +230,39 @@ class UiStream:
             yield parts.data("python-submission", {"tool_call_id": call_id}, key=call_id)
         yield output
 
-    def _frames(self, parts: UiPartAccumulator, event: agent.RunEvent) -> Iterator[dict]:
+    def _frames(self, parts: UiPartAccumulator, event: tools.RunEvent) -> Iterator[dict]:
         match event:
-            case agent.RunStartedEvent():
+            case tools.RunStartedEvent():
                 yield parts.start()
-            case agent.ReasoningEvent(text):
+            case tools.ReasoningEvent(text):
                 yield from parts.reasoning(text)
-            case agent.PythonExecStartedEvent(execution_id, code):
+            case tools.PythonExecStartedEvent(execution_id, code):
                 call_id = parts.new_id()
                 parts.python_calls[execution_id] = call_id
                 yield from parts.python(call_id, code)
-            case agent.PythonExecProgressEvent(execution_id, stdout):
+            case tools.PythonExecProgressEvent(execution_id, stdout):
                 yield parts.tool_output(parts.python_calls[execution_id], stdout, preliminary=True)
-            case agent.PythonExecCompletedEvent():
+            case tools.PythonExecCompletedEvent():
                 yield from self._python_result(parts, event)
-            case agent.PythonExecFailedEvent(execution_id, error):
+            case tools.PythonExecFailedEvent(execution_id, error):
                 yield parts.tool_error(parts.python_calls.pop(execution_id), error)
-            case agent.SubagentStartedEvent(child):
+            case tools.SubagentStartedEvent(child):
                 yield parts.subagent(
                     self._children[child.id].call_id, {"task": child.prompt, "kind": child.kind}
                 )
-            case agent.SubagentCompletedEvent(child_id):
+            case tools.SubagentCompletedEvent(child_id):
                 child = self._children.pop(child_id)
                 yield parts.tool_output(child.call_id, child.parts.message(), preliminary=False)
-            case agent.SubagentFailedEvent(child_id, error):
+            case tools.SubagentFailedEvent(child_id, error):
                 yield parts.tool_error(self._children.pop(child_id).call_id, error)
-            case agent.RunResultEvent(answer):
+            case tools.RunResultEvent(answer):
                 yield from parts.finish(answer)
 
-    async def publish(self, run_id: str, event: agent.RunEvent) -> None:
-        if isinstance(event, agent.WebCallEvent):
+    async def publish(self, run_id: str, event: tools.RunEvent) -> None:
+        if isinstance(event, tools.WebCallEvent):
             await self.web_call(event)
             return
-        if isinstance(event, agent.RunStartedEvent) and run_id == self._root.message_id:
+        if isinstance(event, tools.RunStartedEvent) and run_id == self._root.message_id:
             if not self._started:
                 await self._emit(self.start())
             return

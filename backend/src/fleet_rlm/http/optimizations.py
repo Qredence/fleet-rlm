@@ -1,11 +1,13 @@
 """Optimization datasets, job control, and status streams."""
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
-from dataclasses import asdict
 from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID, uuid4
 
@@ -19,6 +21,7 @@ from .. import chatgpt_plan, llm_registry, opt_datasets, opt_runner
 from .. import db as store
 from ..config import Settings
 from ..opt_spec import IncumbentIdentity
+from ..skills import SkillLabelNames
 from ..storage import StorageError
 from .dependencies import (
     Runtime,
@@ -325,36 +328,68 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
     return OptimizationOverview(targets=targets, capabilities=capabilities)
 
 
+def _preview_rows(raw, target, skill_names):
+    return opt_datasets.validate_and_summarize_jsonl(
+        raw, target, skill_names, strict_secrets=False, enforce_min_rows=False
+    )
+
+
+def _read_builtin(target, dataset_id, path, labels):
+    raw = path.read_bytes()
+    rows, summary = _preview_rows(raw, target, labels)
+    dataset = OptimizationDatasetSummary(
+        id=dataset_id,
+        name=opt_datasets.CHALLENGE_DATASET_NAME
+        if dataset_id == opt_datasets.CHALLENGE_DATASET_ID
+        else path.name,
+        target=target,
+        source="builtin",
+        storage_backend="builtin",
+        row_count=summary["row_count"],
+        size_bytes=len(raw),
+        sha256=hashlib.sha256(raw).hexdigest(),
+        summary_json=summary,
+    )
+    return dataset, rows
+
+
+@lru_cache(maxsize=32)
+def _cached_summary(target, dataset_id, path, labels, mtime_ns, size):
+    dataset, _ = _read_builtin(target, dataset_id, path, dict(labels))
+    return dataset
+
+
+def _summarize_builtin(
+    target: OptimizationTarget, dataset_id: str, path: Path, labels: SkillLabelNames
+):
+    stat = path.stat()
+    return _cached_summary(
+        target,
+        dataset_id,
+        path.resolve(),
+        tuple(sorted(labels.items())),
+        stat.st_mtime_ns,
+        stat.st_size,
+    )
+
+
 @router.get("/optimizations/datasets")
 async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDatasetSummary]:
-    registry = await _skill_registry(runtime)
-    skill_names = registry.label_names(runtime.settings)
-    eval_dir = opt_runner.resolve_eval_datasets_dir(runtime.settings)
-
-    items: list[OptimizationDatasetSummary] = []
-    for builtin_id, (target, filename) in opt_datasets.BUILTIN_DATASETS.items():
+    labels = (await _skill_registry(runtime)).label_names(runtime.settings)
+    folder = opt_runner.resolve_eval_datasets_dir(runtime.settings)
+    items = []
+    for key, (target, filename) in opt_datasets.BUILTIN_DATASETS.items():
         try:
             summary = await asyncio.to_thread(
-                opt_runner.summarize_builtin_dataset,
-                target,
-                builtin_id,
-                eval_dir / filename,
-                skill_names,
+                _summarize_builtin, target, key, folder / filename, labels
             )
-        except opt_datasets.DatasetValidationError as error:
-            _LOG.warning("Skipping unavailable dataset %s: %s", builtin_id, error)
+            items.append(summary)
+        except (FileNotFoundError, IsADirectoryError):
             continue
-        if summary is not None:
-            items.append(
-                OptimizationDatasetSummary(
-                    **asdict(summary), source="builtin", storage_backend="builtin"
-                )
-            )
-
-    custom_rows = await store.list_optimization_datasets(runtime.sessionmaker)
-    for row in custom_rows:
-        items.append(_custom_dataset_summary(row))
-    return items
+        except opt_datasets.DatasetValidationError as error:
+            _LOG.warning("Skipping unavailable dataset %s: %s", key, error)
+    custom = await store.list_optimization_datasets(runtime.sessionmaker)
+    return [*items, *map(_custom_dataset_summary, custom)]
 
 
 @router.get("/optimizations/datasets/{dataset_id}/preview")
@@ -363,65 +398,33 @@ async def preview_optimization_dataset(
     runtime: RuntimeDep,
     limit: Annotated[int, Query(ge=1, le=50)] = 25,
 ) -> OptimizationDatasetPreview:
-    registry = await _skill_registry(runtime)
-    skill_names = registry.label_names(runtime.settings)
-
-    if (builtin := opt_runner.builtin_dataset_path(runtime.settings, dataset_id)) is not None:
-        target, path = builtin
-        if not path.is_file():
-            raise HTTPException(404, "Built-in dataset file not found")
-        raw = await asyncio.to_thread(path.read_bytes)
-        try:
-            rows, _ = await asyncio.to_thread(
-                opt_datasets.validate_and_summarize_jsonl,
-                raw,
-                target,
-                skill_names,
-                strict_secrets=False,
-                enforce_min_rows=False,
-            )
-        except opt_datasets.DatasetValidationError as error:
-            raise HTTPException(422, str(error)) from error
-        cached = await asyncio.to_thread(
-            opt_runner.summarize_builtin_dataset,
-            target,
-            dataset_id,
-            path,
-            skill_names,
-        )
-        assert cached is not None
-        dataset_summary = OptimizationDatasetSummary(
-            **asdict(cached), source="builtin", storage_backend="builtin"
-        )
-        if dataset_id == opt_datasets.CHALLENGE_DATASET_ID:
-            rows = [row for row in rows if row.get("split") != "holdout"]
-        return OptimizationDatasetPreview(dataset=dataset_summary, rows=rows[:limit])
-
+    labels = (await _skill_registry(runtime)).label_names(runtime.settings)
+    builtin = opt_runner.builtin_dataset_path(runtime.settings, dataset_id)
     try:
-        parsed_id = UUID(dataset_id)
-    except ValueError as error:
-        raise HTTPException(404, "Dataset not found") from error
-
-    record = await store.get_optimization_dataset(runtime.sessionmaker, parsed_id)
-    if record is None:
-        raise HTTPException(404, "Dataset not found")
-
-    if record.summary_json.get("deletion_pending"):
-        raise HTTPException(409, "Dataset deletion is pending; retry deletion")
-    raw, _cached_path = await opt_runner.materialize_dataset_bytes(runtime, record)
-    record_target = opt_runner.coerce_target(record.target)
-    try:
-        rows, _ = await asyncio.to_thread(
-            opt_datasets.validate_and_summarize_jsonl,
-            raw,
-            record_target,
-            skill_names,
-            strict_secrets=False,
-            enforce_min_rows=False,
-        )
+        if builtin:
+            target, path = builtin
+            if not path.is_file():
+                raise HTTPException(404, "Built-in dataset file not found")
+            dataset, rows = await asyncio.to_thread(_read_builtin, target, dataset_id, path, labels)
+        else:
+            try:
+                parsed_id = UUID(dataset_id)
+            except ValueError as error:
+                raise HTTPException(404, "Dataset not found") from error
+            record = await store.get_optimization_dataset(runtime.sessionmaker, parsed_id)
+            if record is None:
+                raise HTTPException(404, "Dataset not found")
+            if record.summary_json.get("deletion_pending"):
+                raise HTTPException(409, "Dataset deletion is pending; retry deletion")
+            raw = await opt_runner.materialize_dataset_bytes(runtime, record)
+            target = opt_runner.coerce_target(record.target)
+            dataset = _custom_dataset_summary(record)
+            rows, _ = await asyncio.to_thread(_preview_rows, raw, target, labels)
     except opt_datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
-    return OptimizationDatasetPreview(dataset=_custom_dataset_summary(record), rows=rows[:limit])
+    if dataset_id == opt_datasets.CHALLENGE_DATASET_ID:
+        rows = [row for row in rows if row.get("split") != "holdout"]
+    return OptimizationDatasetPreview(dataset=dataset, rows=rows[:limit])
 
 
 @router.post(
@@ -558,16 +561,12 @@ def _requested_roles(
             ("decision_lm", None, effective.decision_model),
         ]
     if payload.target == "rlm":
-        reflection_sel = payload.reflection_lm_config or (
-            LMRoleSelection(model=payload.reflection_lm)
-            if payload.reflection_lm and payload.reflection_lm.strip()
-            else None
-        )
-        judge_sel = payload.judge_lm_config or (
-            LMRoleSelection(model=payload.judge_lm)
-            if payload.judge_lm and payload.judge_lm.strip()
-            else None
-        )
+
+        def selected(config, name):
+            return config or (LMRoleSelection(model=name) if name and name.strip() else None)
+
+        reflection_sel = selected(payload.reflection_lm_config, payload.reflection_lm)
+        judge_sel = selected(payload.judge_lm_config, payload.judge_lm)
         return [
             ("root_lm", payload.root_lm, effective.llm_model),
             ("sub_lm", payload.sub_lm, effective.sub_llm_model),
@@ -585,7 +584,6 @@ async def _resolve_role_credentials(
 ) -> tuple[dict[opt_runner.RoleName, opt_runner.ResolvedRoleCredential], UUID | None]:
     provider_cache: dict[UUID, store.LLMProvider] = {}
     resolved: dict[opt_runner.RoleName, opt_runner.ResolvedRoleCredential] = {}
-    decision_provider_id: UUID | None = None
 
     for role, requested, fallback_model in _requested_roles(effective, payload):
         selection = _optimization_role_selection(requested, fallback_model)
@@ -594,58 +592,55 @@ async def _resolve_role_credentials(
         cleaned_model = (selection.model or "").strip() or None
         if selection.reasoning_effort and (selection.provider_id is None or role == "decision_lm"):
             raise HTTPException(422, "Reasoning effort requires an OpenAI provider and RLM role")
-        if selection.provider_id is not None:
-            provider = provider_cache.get(selection.provider_id)
-            if provider is None:
-                fetched = await store.get_llm_provider(runtime.sessionmaker, selection.provider_id)
-                if fetched is None:
-                    raise HTTPException(404, f"LLM provider {selection.provider_id} not found")
-                provider = fetched
-                provider_cache[selection.provider_id] = provider
-            effective_model = cleaned_model or (provider.default_model or "").strip() or None
-            if effective_model is None:
-                raise HTTPException(
-                    422,
-                    f"Select a model or set a default model on provider '{provider.name}' "
-                    f"for {role}",
+        provider_id = selection.provider_id
+        if provider_id is None:
+            if cleaned_model:
+                resolved[role] = opt_runner.ResolvedRoleCredential(
+                    model=cleaned_model,
+                    api_key=None
+                    if role == "decision_lm"
+                    else effective.llm_api_key.get_secret_value(),
+                    base_url=None if role == "decision_lm" else effective.llm_base_url,
                 )
-            decrypted_key: str | None = None
-            if provider.api_key_ciphertext:
-                try:
-                    decrypted_key = llm_registry.decrypt_secret(
-                        provider.api_key_ciphertext, runtime.settings
-                    )
-                except llm_registry.CredentialEncryptionError as error:
-                    raise HTTPException(400, str(error)) from error
-            if selection.reasoning_effort and provider.dialect != "openai":
-                raise HTTPException(422, "Reasoning effort requires an OpenAI provider")
-            resolved[role] = opt_runner.ResolvedRoleCredential(
-                reasoning_effort=selection.reasoning_effort,
-                model=effective_model,
-                dialect=cast(llm_registry.ProviderDialect, provider.dialect),
-                api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
-                api_key=decrypted_key,
-                base_url=provider.base_url,
-                provider_id=provider.id,
-                provider_name=provider.name,
+            continue
+
+        if provider_id not in provider_cache:
+            fetched = await store.get_llm_provider(runtime.sessionmaker, provider_id)
+            if fetched is None:
+                raise HTTPException(404, f"LLM provider {provider_id} not found")
+            provider_cache[provider_id] = fetched
+        provider = provider_cache[provider_id]
+        effective_model = cleaned_model or (provider.default_model or "").strip() or None
+        if effective_model is None:
+            raise HTTPException(
+                422,
+                f"Select a model or set a default model on provider '{provider.name}' for {role}",
             )
-            if role == "decision_lm":
-                decision_provider_id = provider.id
-        elif cleaned_model is not None:
-            if role == "decision_lm":
-                resolved[role] = opt_runner.ResolvedRoleCredential(
-                    model=cleaned_model,
+        decrypted_key: str | None = None
+        if provider.api_key_ciphertext:
+            try:
+                decrypted_key = llm_registry.decrypt_secret(
+                    provider.api_key_ciphertext, runtime.settings
                 )
-            else:
-                resolved[role] = opt_runner.ResolvedRoleCredential(
-                    model=cleaned_model,
-                    api_key=effective.llm_api_key.get_secret_value(),
-                    base_url=effective.llm_base_url,
-                )
+            except llm_registry.CredentialEncryptionError as error:
+                raise HTTPException(400, str(error)) from error
+        if selection.reasoning_effort and provider.dialect != "openai":
+            raise HTTPException(422, "Reasoning effort requires an OpenAI provider")
+        resolved[role] = opt_runner.ResolvedRoleCredential(
+            reasoning_effort=selection.reasoning_effort,
+            model=effective_model,
+            dialect=cast(llm_registry.ProviderDialect, provider.dialect),
+            api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
+            api_key=decrypted_key,
+            base_url=provider.base_url,
+            provider_id=provider.id,
+            provider_name=provider.name,
+        )
 
     if payload.target == "skill_revision":
         resolved["sub_lm"] = resolved["root_lm"]
-    return resolved, decision_provider_id
+    decision = resolved.get("decision_lm")
+    return resolved, decision.provider_id if decision else None
 
 
 @router.get("/optimizations/jobs")

@@ -28,10 +28,24 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import DataError, OperationalError
 from test_phase2_engine import dispatch_prompt as dispatch_prompt
 
-from fleet_rlm import agent, api, db, interpreter, opt_runner, skills, ui_stream
+from fleet_rlm import (
+    agent,
+    api,
+    db,
+    interpreter,
+    llm_registry,
+    opt_runner,
+    skills,
+    ui_stream,
+    workspace_files,
+)
+from fleet_rlm import memory as memories_api
+from fleet_rlm import rlm as workspace_rlm
+from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import models as http_models
+from fleet_rlm.http import turn as turns
 from fleet_rlm.interpreter import DaytonaError, NotFoundError
 from fleet_rlm.skills import SkillDefinition, SkillRegistry
 from fleet_rlm.storage import (
@@ -54,7 +68,7 @@ _PAYLOAD = {
     ],
 }
 _MIB = 1024 * 1024
-_read_all_messages = db.get_session_ui_messages
+_read_all_messages = db.get_session_ui_message_page
 
 
 class OfflineStore:
@@ -381,9 +395,9 @@ class OfflineStore:
                 key=lambda item: item.path,
             )
 
-    async def ui_messages(self, _sessionmaker, session_id):
+    async def ui_messages(self, _sessionmaker, session_id, *, limit, before):
         async with self():
-            return list(self.ui_messages_by_session.get(session_id, []))
+            return list(self.ui_messages_by_session.get(session_id, [])), None
 
     async def get_workspace_overrides(self, _sessionmaker):
         async with self():
@@ -548,12 +562,13 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(chat_routes, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(chat_routes, "reconcile_managed_workspace", AsyncMock(return_value=set()))
-    monkeypatch.setattr(chat_routes, "upload_workspace_file", AsyncMock())
-    monkeypatch.setattr(agent, "_model", lambda *_args: model)
+    monkeypatch.setattr(turns, "reset_managed_workspace", AsyncMock())
+    monkeypatch.setattr(turns, "reconcile_managed_workspace", AsyncMock(return_value=set()))
+    monkeypatch.setattr(turns, "upload_workspace_file", AsyncMock())
+    monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))
     monkeypatch.setattr(db, "reap_stale_runs", reap)
     monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
     monkeypatch.setattr(db, "rebind_session_sandbox", bind_sandbox)
@@ -565,7 +580,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "create_child_run", create_child)
     monkeypatch.setattr(db, "finish_run", finish)
     monkeypatch.setattr(db, "list_session_files", list_files)
-    monkeypatch.setattr(db, "get_session_ui_messages", ui_messages)
+    monkeypatch.setattr(db, "get_session_ui_message_page", ui_messages)
     monkeypatch.setattr(db, "get_session_prior_turns", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "list_unpublished_inline_documents", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "search_memories", AsyncMock(return_value=[]))
@@ -573,13 +588,13 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "upsert_file_record", upsert_artifact)
     monkeypatch.setattr(db, "release_upload", store.release_upload)
     pull = AsyncMock(side_effect=pull_artifact)
-    monkeypatch.setattr(chat_routes, "download_workspace_file", pull)
+    monkeypatch.setattr(turns, "download_workspace_file", pull)
     monkeypatch.setattr(db, "get_workspace_settings_overrides", store.get_workspace_overrides)
     monkeypatch.setattr(db, "update_workspace_settings_overrides", store.update_workspace_overrides)
     monkeypatch.setattr(db, "reset_workspace_settings_overrides", store.reset_workspace_overrides)
-    monkeypatch.setattr(chat_routes, "list_new_artifacts", AsyncMock(return_value=[artifact]))
+    monkeypatch.setattr(turns, "list_new_artifacts", AsyncMock(return_value=[artifact]))
     memory = AsyncMock(side_effect=RuntimeError("Optional memory gate failed"))
-    monkeypatch.setattr(agent, "consolidate_memory", memory)
+    monkeypatch.setattr(memories_api, "consolidate_memory", memory)
 
     async with api.lifespan(api.app):
         storage = api.app.state.runtime.storage
@@ -1143,9 +1158,9 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     response = await offline.client.post(path, json={"messages": payload["messages"]})
     assert response.status_code == 200
     assert response.text.endswith("data: [DONE]\n\n")
-    (skill,) = task.await_args.kwargs["selection"].active_skills
+    (skill,) = task.await_args.args[0].selection.active_skills
     assert skill.body == "Use code RC-29."
-    assert task.await_args.kwargs["selection"].pins == ()
+    assert task.await_args.args[0].selection.pins == ()
 
     different = content.replace(b"RC-29", b"RC-30")
     digest = hashlib.sha256(different).hexdigest()
@@ -1194,11 +1209,13 @@ async def test_ui_stream_marks_only_terminal_python_output_as_submission():
     stream = ui_stream.UiStream("root", emit)
     payload = {"answer": "5", "artifact_paths": []}
     for execution_id, submission in enumerate((False, True)):
-        await stream.publish("root", agent.PythonExecStartedEvent(execution_id, "run()"))
+        await stream.publish("root", tool_api.PythonExecStartedEvent(execution_id, "run()"))
         if submission:
-            await stream.publish("root", agent.PythonExecProgressEvent(execution_id, "working\n"))
+            await stream.publish(
+                "root", tool_api.PythonExecProgressEvent(execution_id, "working\n")
+            )
         await stream.publish(
-            "root", agent.PythonExecCompletedEvent(execution_id, payload, submission=submission)
+            "root", tool_api.PythonExecCompletedEvent(execution_id, payload, submission=submission)
         )
 
     ordinary, preview, marker, submitted = [
@@ -1362,13 +1379,13 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
     assert all(
         item.content not in json.dumps(rows) for item in (session_memory, global_memory, procedure)
     )
-    assert turn.await_args.kwargs["prior_turns"] == prior
+    assert turn.await_args.args[0].inputs.prior_turns == prior
     procedure_lookup.assert_awaited_once_with(
         offline.store, offline.store.session_id, "Use a skill", [skill_name]
     )
     if skill_name == "skill-creator":
         session_lookup.assert_awaited_once_with(offline.store, offline.store.session_id)
-        assert turn.await_args.kwargs["memories"] == [session_memory.content]
+        assert turn.await_args.args[0].inputs.memories == [session_memory.content]
     else:
         session_lookup.assert_not_awaited()
         assert memory["evidence"]["outputs"]["Supplied sources"][-1] == {
@@ -1377,7 +1394,7 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
             "kind": "Procedure",
             "skill": "table",
         }
-        assert turn.await_args.kwargs["memories"] == [
+        assert turn.await_args.args[0].inputs.memories == [
             f"Approved procedure\n{procedure.content}",
             "Use USD for financial totals",
         ]
@@ -1405,14 +1422,14 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     offline.sandbox.fs = SimpleNamespace(upload_file=AsyncMock(), remove=AsyncMock())
     monkeypatch.setattr(db, "publish_root_inputs", publish)
     restored = AsyncMock()
-    monkeypatch.setattr(chat_routes, "upload_workspace_file", restored)
+    monkeypatch.setattr(turns, "upload_workspace_file", restored)
 
-    async def run_workspace_task(_settings, **kwargs):
+    async def run_workspace_task(workspace):
         path = db.inline_document_path(original_id)
-        assert kwargs["prior_turns"] == []
-        assert any(entry["path"] == path for entry in kwargs["files_manifest"])
+        assert workspace.inputs.prior_turns == []
+        assert any(entry["path"] == path for entry in workspace.inputs.files_manifest)
         assert any(call.args[2] == path for call in restored.await_args_list)
-        tools = {tool.name: tool.func for tool in kwargs["session_tools"]}
+        tools = {tool.name: tool.func for tool in workspace.session_tools}
         (saved,) = await tools["list_saved_results"]()
         assert saved["run_id"] == str(original_id)
         assert (await tools["open_saved_result"](saved["run_id"])).startswith("/tmp/fleet-history-")
@@ -1445,8 +1462,10 @@ async def test_chat_stages_full_prior_user_message_on_demand(offline, monkeypatc
         remove=AsyncMock(side_effect=DaytonaError("remove failed") if cleanup_fails else None),
     )
 
-    async def run_workspace_task(_settings, **kwargs):
-        read = kwargs["open_prior_user_message"]
+    async def run_workspace_task(workspace):
+        read = next(
+            tool.func for tool in workspace.session_tools if tool.name == "open_prior_user_message"
+        )
         lookup.assert_not_awaited()
         with pytest.raises(ValueError, match="user_run_id"):
             await read(str(uuid4()))
@@ -1501,13 +1520,13 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         side_effect=None if decision_available else TimeoutError,
     )
     monkeypatch.setattr("fleet_rlm.http.workspace._request_decision_lm", decision_lm)
-    refine = agent.refine_turn
+    refine = memories_api.refine_turn
 
     async def predict(*args, **kwargs):
         assert offline.store.checkouts == 0
         return await refine(*args, **kwargs)
 
-    monkeypatch.setattr(agent, "refine_turn", predict)
+    monkeypatch.setattr(memories_api, "refine_turn", predict)
 
     async def save(_db, sid, source_id, **fields):
         assert (sid, source_id) == (session_id, run_id)
@@ -1571,7 +1590,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         (TimeoutError(), 504),
     ):
         with monkeypatch.context() as patch:
-            patch.setattr(agent, "refine_turn", AsyncMock(side_effect=failure))
+            patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=failure))
             assert (await offline.client.post(path)).status_code == status
     save_memory.assert_not_awaited()
     decision_lm.assert_not_awaited()
@@ -1681,7 +1700,7 @@ async def test_consolidate_searches_prompt_and_answer_including_unapproved_memor
 
     assert response.status_code == 200
     # Turn execution still receives approved memories only.
-    assert turn.await_args.kwargs["memories"] == [approved_memory.content]
+    assert turn.await_args.args[0].inputs.memories == [approved_memory.content]
     assert len(search_calls) == 2
     assert search_calls[0]["query"] == "remember it"
     assert not search_calls[0]["kwargs"].get("include_unapproved", False)
@@ -1723,9 +1742,9 @@ async def test_workspace_startup_failure_returns_actionable_stream_error(
     api.app.state.runtime = replace(
         runtime, settings=offline.settings.model_copy(update={"mlflow_tracking_uri": tracking_uri})
     )
-    caplog.set_level("INFO", logger=chat_routes.__name__)
+    caplog.set_level("INFO", logger="fleet_rlm.http")
     monkeypatch.setattr(
-        chat_routes,
+        turns,
         "_chat_sandbox",
         AsyncMock(side_effect=interpreter.SandboxStartupError("private provider diagnostics")),
     )
@@ -1798,7 +1817,7 @@ async def test_hydration_failure_preserves_cause_in_mlflow(offline, monkeypatch,
             raise StorageError("Could not download workspace file") from cause
 
     offline.storage.download.side_effect = fail_download
-    caplog.set_level("INFO", logger=chat_routes.__name__)
+    caplog.set_level("INFO", logger="fleet_rlm.http")
     response = await offline.client.post(
         f"{offline.base}/chat",
         json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "Hello"}]}]},
@@ -1840,7 +1859,9 @@ async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
     both_running = asyncio.Event()
     arrivals = 0
 
-    async def run(_settings, *, task, **_):
+    async def run(workspace):
+        inputs = workspace.inputs
+        task = inputs.task
         nonlocal arrivals
         arrivals += 1
         if arrivals == 2:
@@ -1935,10 +1956,8 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
     failure = dspy.LMBillingError("private provider billing details")
     if role == "decision":
         decision_model = SimpleNamespace(model="typesafe:jev-test")
-        monkeypatch.setattr(
-            chat_routes, "_request_decision_lm", AsyncMock(return_value=decision_model)
-        )
-        monkeypatch.setattr(chat_routes, "select_skills", Mock(side_effect=failure))
+        monkeypatch.setattr(turns, "_request_decision_lm", AsyncMock(return_value=decision_model))
+        monkeypatch.setattr(turns, "select_skills", Mock(side_effect=failure))
         run = AsyncMock(
             return_value=dspy.Prediction(answer="Hello", history=dspy.History(messages=[]))
         )
@@ -1964,7 +1983,7 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
     if role == "decision":
         assert not errors
         run.assert_awaited_once()
-        assert not run.await_args.kwargs["selection"].active_skills
+        assert not run.await_args.args[0].selection.active_skills
         assert any(
             frame["type"] == "data-run-activity" and frame["data"].get("routing_unavailable")
             for frame in frames
@@ -1987,41 +2006,47 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
 
     monkeypatch.setattr(chat_routes, "_run_turn", capture_queue)
 
-    async def complete(_settings, *, task, run_id, selection, emit, callbacks, **_):
+    async def complete(workspace):
+        inputs = workspace.inputs
+        run_id = workspace.run_id
+        selection = workspace.selection
+        emit = workspace.emit
+        callbacks = workspace.callbacks
+        task = inputs.task
         assert offline.store.checkouts == 0
         assert task == "Analyze @table" and selection.active_skills[0].name == "table"
-        await emit(run_id, agent.RunStartedEvent("workspace"))
-        await emit(run_id, agent.ReasoningEvent("Inspect the data"))
-        await emit(run_id, agent.PythonExecStartedEvent(1, "```python\nprint(x)\n```"))
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.ReasoningEvent("Inspect the data"))
+        await emit(run_id, tool_api.PythonExecStartedEvent(1, "```python\nprint(x)\n```"))
         assert sse_queue.full()
-        await emit(run_id, agent.PythonExecProgressEvent(1, "skipped preview\n"))
+        await emit(run_id, tool_api.PythonExecProgressEvent(1, "skipped preview\n"))
         async with asyncio.timeout(2):
             while sse_queue.full():
                 await asyncio.sleep(0)
-        await emit(run_id, agent.PythonExecProgressEvent(1, "working\n"))
-        await emit(run_id, agent.PythonExecFailedEvent(1, "NameError: x"))
+        await emit(run_id, tool_api.PythonExecProgressEvent(1, "working\n"))
+        await emit(run_id, tool_api.PythonExecFailedEvent(1, "NameError: x"))
 
-        child = agent.ChildRun(str(child_id), run_id, 1, "subagent", "Read the table")
+        child = tool_api.ChildRun(str(child_id), run_id, 1, "subagent", "Read the table")
         assert await callbacks.on_child_start(child) == child_id
-        await emit(run_id, agent.SubagentStartedEvent(child))
-        await emit(child.id, agent.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.SubagentStartedEvent(child))
+        await emit(child.id, tool_api.RunStartedEvent("workspace"))
 
-        nested = agent.ChildRun(str(nested_id), child.id, 2, "llm_query", "Check the totals")
+        nested = tool_api.ChildRun(str(nested_id), child.id, 2, "llm_query", "Check the totals")
         assert await callbacks.on_child_start(nested) == nested_id
-        await emit(child.id, agent.SubagentStartedEvent(nested))
-        await emit(nested.id, agent.RunStartedEvent("llm_query"))
-        await emit(nested.id, agent.RunResultEvent("Totals checked"))
+        await emit(child.id, tool_api.SubagentStartedEvent(nested))
+        await emit(nested.id, tool_api.RunStartedEvent("llm_query"))
+        await emit(nested.id, tool_api.RunResultEvent("Totals checked"))
         offline.finish.assert_not_awaited()
         assert offline.store.statements == []
         await callbacks.on_child_finish(nested, "completed", "Totals checked", None)
-        await emit(child.id, agent.SubagentCompletedEvent(nested.id))
+        await emit(child.id, tool_api.SubagentCompletedEvent(nested.id))
 
-        await emit(child.id, agent.RunResultEvent("Table read"))
+        await emit(child.id, tool_api.RunResultEvent("Table read"))
         assert offline.finish.await_count == 1
         assert offline.store.statements == []
         await callbacks.on_child_finish(child, "completed", "Table read", None)
-        await emit(run_id, agent.SubagentCompletedEvent(child.id))
-        await emit(run_id, agent.RunResultEvent("Verified"))
+        await emit(run_id, tool_api.SubagentCompletedEvent(child.id))
+        await emit(run_id, tool_api.RunResultEvent("Verified"))
         return dspy.Prediction(answer="Verified", history=dspy.History(messages=[{"task": task}]))
 
     monkeypatch.setattr(agent, "run_workspace_task", complete)
@@ -2158,7 +2183,7 @@ async def test_publication_limits_reject_entire_batch_before_transfer(
         ),
     )
     monkeypatch.setattr(
-        chat_routes,
+        turns,
         "list_new_artifacts",
         AsyncMock(
             return_value=[
@@ -2195,8 +2220,10 @@ async def test_artifact_scan_limit_prevents_publication_but_keeps_committed_byte
             return_value=dspy.Prediction(answer="Generated", history=dspy.History(messages=[]))
         ),
     )
-    scan = AsyncMock(side_effect=interpreter.ArtifactScanLimit("Artifact scan exceeded its limit"))
-    monkeypatch.setattr(chat_routes, "list_new_artifacts", scan)
+    scan = AsyncMock(
+        side_effect=workspace_files.ArtifactScanLimit("Artifact scan exceeded its limit")
+    )
+    monkeypatch.setattr(turns, "list_new_artifacts", scan)
 
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
 
@@ -2234,10 +2261,8 @@ async def test_artifact_activity_follows_the_commit_outcome(
     offline, monkeypatch, commit_before_error
 ):
     offline.store.session.daytona_sandbox_id = None
-    monkeypatch.setattr(
-        chat_routes, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
-    )
-    monkeypatch.setattr(chat_routes, "prepare_sandbox", AsyncMock())
+    monkeypatch.setattr(turns, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox))
+    monkeypatch.setattr(turns, "prepare_sandbox", AsyncMock())
     run = AsyncMock(
         return_value=dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
     )
@@ -2294,8 +2319,12 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
         offline.finish.side_effect = offline.store.finish
         raise DataError(None, None, ValueError("Rejected transcript"))
 
-    async def interrupt(_settings, *, run_id, callbacks, **_kwargs):
-        await callbacks.on_child_start(agent.ChildRun("placeholder", run_id, 1, "subagent", "Read"))
+    async def interrupt(workspace):
+        run_id = workspace.run_id
+        callbacks = workspace.callbacks
+        await callbacks.on_child_start(
+            tool_api.ChildRun("placeholder", run_id, 1, "subagent", "Read")
+        )
         raise RuntimeError("interrupted")
 
     monkeypatch.setattr(agent, "run_workspace_task", interrupt)
@@ -2320,16 +2349,19 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
 async def test_incomplete_child_snapshot_survives_root_teardown(
     offline, monkeypatch, status, retry
 ):
-    async def interrupt(_settings, *, run_id, emit, callbacks, **_):
-        await emit(run_id, agent.RunStartedEvent("workspace"))
+    async def interrupt(workspace):
+        run_id = workspace.run_id
+        emit = workspace.emit
+        callbacks = workspace.callbacks
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
         child_id = await callbacks.on_child_start(
-            agent.ChildRun("placeholder", run_id, 1, "subagent", "Read the table")
+            tool_api.ChildRun("placeholder", run_id, 1, "subagent", "Read the table")
         )
-        child = agent.ChildRun(str(child_id), run_id, 1, "subagent", "Read the table")
-        await emit(run_id, agent.SubagentStartedEvent(child))
-        await emit(child.id, agent.RunStartedEvent("workspace"))
-        await emit(child.id, agent.PythonExecStartedEvent(1, "print('working')"))
-        await emit(child.id, agent.WebCallEvent("request-1", "web_open", "https://example.org"))
+        child = tool_api.ChildRun(str(child_id), run_id, 1, "subagent", "Read the table")
+        await emit(run_id, tool_api.SubagentStartedEvent(child))
+        await emit(child.id, tool_api.RunStartedEvent("workspace"))
+        await emit(child.id, tool_api.PythonExecStartedEvent(1, "print('working')"))
+        await emit(child.id, tool_api.WebCallEvent("request-1", "web_open", "https://example.org"))
         assert offline.store.statements == []
         offline.finish.assert_not_awaited()
         if status == "cancelled":
@@ -2498,7 +2530,9 @@ async def test_disconnect_aborts_context_and_cancels_run(
 @pytest.mark.parametrize("model_id", ["openai/gpt-6-luna", "gpt-6-luna"])
 async def test_chat_model_reports_and_persists_model_bound_effort(offline, model_id, monkeypatch):
     monkeypatch.setattr(
-        agent, "_model", lambda settings, model: dspy.LM(model, api_base=settings.llm_base_url)
+        llm_registry,
+        "settings_lm",
+        lambda settings, model: dspy.LM(model, api_base=settings.llm_base_url),
     )
     offline.settings.llm_model = model_id
     original = {"model": model_id, "effort": "high"}
@@ -2821,7 +2855,7 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
         created_decision_models.append(name)
         return DummyLM([])
 
-    monkeypatch.setattr(agent, "_model", fake_model)
+    monkeypatch.setattr(llm_registry, "settings_lm", fake_model)
     monkeypatch.setattr(dspy, "LM", fake_decision_lm)
 
     patch_resp = await offline.client.patch(
@@ -2841,13 +2875,19 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
 
     observed: dict[str, object] = {}
 
-    async def capture_turn(settings, *, model_override, sub_lm, optimized_state, run_id, emit, **_):
+    async def capture_turn(workspace):
+        settings = workspace.settings
+        model_override = workspace.root_lm
+        sub_lm = workspace.sub_lm
+        optimized_state = workspace.optimized_state
+        run_id = workspace.run_id
+        emit = workspace.emit
         observed["settings"] = settings
         observed["model_override"] = model_override
         observed["sub_lm"] = sub_lm
         observed["optimized_state"] = optimized_state
-        await emit(run_id, agent.RunStartedEvent("workspace"))
-        await emit(run_id, agent.RunResultEvent("Overridden"))
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.RunResultEvent("Overridden"))
         return dspy.Prediction(answer="Overridden", history=dspy.History(messages=[]))
 
     monkeypatch.setattr(agent, "run_workspace_task", capture_turn)
@@ -2864,12 +2904,12 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
     assert effective.llm_base_url is None
     assert effective.rlm_max_iters == 7
     assert effective.daytona_exec_timeout_seconds == 33
-    if session_model:
-        assert observed["model_override"] == session_model
-        assert created_models == [("openai/gpt-4.1-mini", None)]
-    else:
-        assert observed["model_override"] is not startup_lm
-        assert created_models == [("openai/gpt-4.1", None), ("openai/gpt-4.1-mini", None)]
+    assert isinstance(observed["model_override"], DummyLM)
+    assert observed["model_override"] is not startup_lm
+    assert created_models == [
+        (session_model or "openai/gpt-4.1", None),
+        ("openai/gpt-4.1-mini", None),
+    ]
     assert observed["sub_lm"] is not startup_sub_lm
     assert observed["optimized_state"] is None
     assert created_decision_models == ["typesafe:jev-2026-01"]
@@ -2919,7 +2959,7 @@ async def test_transcript_pages_exclude_running_roots_and_keep_turns_together(of
 
         runtime = api.app.state.runtime
         api.app.state.runtime = replace(runtime, sessionmaker=sessionmaker)
-        monkeypatch.setattr(db, "get_session_ui_messages", _read_all_messages)
+        monkeypatch.setattr(db, "get_session_ui_message_page", _read_all_messages)
         path = f"{offline.base}/messages"
         first = await offline.client.get(path, params={"limit": 2})
         first.raise_for_status()
@@ -3208,8 +3248,8 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
             raise interpreter.SandboxStartupError("Workspace probe failed")
 
     probe = AsyncMock(side_effect=prepare)
-    monkeypatch.setattr(chat_routes, "allocate_session_sandbox", allocate)
-    monkeypatch.setattr(chat_routes, "prepare_sandbox", probe)
+    monkeypatch.setattr(turns, "allocate_session_sandbox", allocate)
+    monkeypatch.setattr(turns, "prepare_sandbox", probe)
     run = AsyncMock(
         return_value=dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
     )
@@ -3241,12 +3281,10 @@ async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monk
     session.daytona_sandbox_id = None
     run_id = offline.store.active_by_session[session.id] = uuid4()
     probe = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(chat_routes, "prepare_sandbox", probe)
-    monkeypatch.setattr(
-        chat_routes, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
-    )
+    monkeypatch.setattr(turns, "prepare_sandbox", probe)
+    monkeypatch.setattr(turns, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox))
     with pytest.raises(asyncio.CancelledError):
-        await chat_routes._chat_sandbox(
+        await turns._chat_sandbox(
             api.app.state.runtime, session, offline.settings, owner_run_id=run_id
         )
     assert session.pending_sandbox_name == f"fleet-{run_id.hex}"
@@ -3280,17 +3318,17 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
             raise interpreter.SandboxStartupError("create response unavailable")
         return recovered
 
-    monkeypatch.setattr(chat_routes, "allocate_session_sandbox", AsyncMock(side_effect=allocate))
+    monkeypatch.setattr(turns, "allocate_session_sandbox", AsyncMock(side_effect=allocate))
     prepare = AsyncMock()
-    monkeypatch.setattr(chat_routes, "prepare_sandbox", prepare)
+    monkeypatch.setattr(turns, "prepare_sandbox", prepare)
     first_id = offline.store.active_by_session[sid] = uuid4()
     with pytest.raises(interpreter.SandboxStartupError, match="create response"):
-        await chat_routes._chat_sandbox(
+        await turns._chat_sandbox(
             api.app.state.runtime, session, offline.settings, owner_run_id=first_id
         )
     pending = session.pending_sandbox_name
     replacement_id = offline.store.active_by_session[sid] = uuid4()
-    sandbox = await chat_routes._chat_sandbox(
+    sandbox = await turns._chat_sandbox(
         api.app.state.runtime, session, offline.settings, owner_run_id=replacement_id
     )
     assert sandbox is recovered and pending == f"fleet-{first_id.hex}"
@@ -3347,9 +3385,11 @@ async def test_lazy_stale_run_reaping_on_turn_conflict(offline, monkeypatch):
         offline.store.active = None
         return 1
 
-    async def quick_turn(_settings, *, run_id, emit, **_):
-        await emit(run_id, agent.RunStartedEvent("workspace"))
-        await emit(run_id, agent.RunResultEvent("Recovered"))
+    async def quick_turn(workspace):
+        run_id = workspace.run_id
+        emit = workspace.emit
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.RunResultEvent("Recovered"))
         return dspy.Prediction(answer="Recovered", history=dspy.History(messages=[]))
 
     offline.reap.reset_mock()
@@ -3390,8 +3430,12 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
     turn2_entered = asyncio.Event()
     events_order: list[str] = []
 
-    async def controlled_turn(_settings, *, task, run_id, emit, **_):
-        await emit(run_id, agent.RunStartedEvent("workspace"))
+    async def controlled_turn(workspace):
+        inputs = workspace.inputs
+        run_id = workspace.run_id
+        emit = workspace.emit
+        task = inputs.task
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
         if "First" in task:
             events_order.append("turn1:start")
             turn1_entered.set()
@@ -3402,7 +3446,7 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
             events_order.append("turn2:start")
             turn2_entered.set()
             answer = "Second done"
-        await emit(run_id, agent.RunResultEvent(answer))
+        await emit(run_id, tool_api.RunResultEvent(answer))
         return dspy.Prediction(answer=answer, history=dspy.History(messages=[]))
 
     monkeypatch.setattr(agent, "run_workspace_task", controlled_turn)
@@ -3511,8 +3555,12 @@ async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monk
     consolidating = asyncio.Event()
     finish_memory = asyncio.Event()
 
-    async def controlled_turn(_settings, *, task, run_id, emit, **_):
-        await emit(run_id, agent.RunStartedEvent("workspace"))
+    async def controlled_turn(workspace):
+        inputs = workspace.inputs
+        run_id = workspace.run_id
+        emit = workspace.emit
+        task = inputs.task
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
         return dspy.Prediction(answer=f"Completed {task}", history=dspy.History(messages=[]))
 
     async def controlled_memory(_settings, prompt, *_args, **_kwargs):
@@ -3527,7 +3575,7 @@ async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monk
         }
 
     monkeypatch.setattr(agent, "run_workspace_task", controlled_turn)
-    monkeypatch.setattr(agent, "consolidate_memory", controlled_memory)
+    monkeypatch.setattr(memories_api, "consolidate_memory", controlled_memory)
     first = asyncio.create_task(offline.client.post(f"{offline.base}/chat", json=payload("First")))
     try:
         await asyncio.wait_for(consolidating.wait(), timeout=2)
@@ -3570,10 +3618,13 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
         lm(prompt=task)
         return _skill_decisions(self, {scientific.name: 0.9})
 
-    async def submit(_settings, *, run_id, emit, telemetry, **_kwargs):
+    async def submit(workspace):
+        run_id = workspace.run_id
+        emit = workspace.emit
+        telemetry = workspace.telemetry
         if pinned:
             request_decision.assert_not_awaited()
-        await emit(run_id, agent.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
         telemetry.completion = "submit"
         return dspy.Prediction(
             answer="Verified dispatch",
@@ -3585,11 +3636,11 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
     monkeypatch.setattr(dspy.LM, "__call__", decision_call)
     monkeypatch.setattr(dspy.Predict, "forward", decide)
     monkeypatch.setattr(agent, "run_workspace_task", task)
-    monkeypatch.setattr(chat_routes, "_stage_turn_artifacts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(turns, "_stage_turn_artifacts", AsyncMock(return_value=[]))
 
     if pinned:
         request_decision = AsyncMock(return_value=runtime.decision_lm)
-        monkeypatch.setattr(chat_routes, "_request_decision_lm", request_decision)
+        monkeypatch.setattr(turns, "_request_decision_lm", request_decision)
 
     pins = [scientific.name] if pinned else []
     response = await offline.client.post(
@@ -3600,8 +3651,8 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
         },
     )
     assert response.status_code == 200 and "Verified dispatch" in response.text
-    assert task.await_args.kwargs["budget"] is not None
-    selection = task.await_args.kwargs["selection"]
+    assert task.await_args.args[0].budget is not None
+    selection = task.await_args.args[0].selection
     assert selection.automatic_available
     assert selection.active_skills == (scientific,)
     assert selection.pins == tuple(pins)
@@ -3647,7 +3698,7 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     offline.remote_files.update(new_files)
 
     observed: dict[str, object] = {}
-    real_select_skills = chat_routes.select_skills
+    real_select_skills = turns.select_skills
 
     def spy_select_skills(settings, registry, task, pinned_skills=None, **kwargs):
         observed["select_decision_lm"] = kwargs.get("decision_lm")
@@ -3665,10 +3716,13 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
             for path, body in new_files.items()
         ]
 
-    async def fake_turn(_settings, *, selection, run_id, emit, **_):
+    async def fake_turn(workspace):
+        selection = workspace.selection
+        run_id = workspace.run_id
+        emit = workspace.emit
         observed["active_skills"] = [skill.name for skill in selection.active_skills]
-        await emit(run_id, agent.RunStartedEvent("workspace"))
-        await emit(run_id, agent.RunResultEvent("Updated artifacts"))
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.RunResultEvent("Updated artifacts"))
         return dspy.Prediction(answer="Updated artifacts", history=dspy.History(messages=[]))
 
     def fail_new_lm(*_args, **_kwargs):
@@ -3678,8 +3732,8 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
         assert lm.num_retries == 0 and 0 < lm.kwargs["timeout"] <= 12
         return _skill_decisions(self, {"table": 0.85})
 
-    monkeypatch.setattr(chat_routes, "select_skills", spy_select_skills)
-    monkeypatch.setattr(chat_routes, "list_new_artifacts", spy_list_artifacts)
+    monkeypatch.setattr(turns, "select_skills", spy_select_skills)
+    monkeypatch.setattr(turns, "list_new_artifacts", spy_list_artifacts)
     monkeypatch.setattr(agent, "run_workspace_task", fake_turn)
     monkeypatch.setattr(dspy, "LM", fail_new_lm)
     monkeypatch.setattr(dspy.Predict, "forward", decide)
@@ -3755,7 +3809,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
         api_bearer_token="offline-token",
         skills_dir=tmp_path,
     )
-    program = agent.build_program(base_settings, [], sub_lm=model)
+    program = workspace_rlm.build_program(base_settings, [], sub_lm=model)
     artifact_path = tmp_path / "rlm_program.json"
     program.save(artifact_path)
 
@@ -3772,12 +3826,13 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
 
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(chat_routes, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(chat_routes, "reconcile_managed_workspace", AsyncMock(return_value=set()))
-    monkeypatch.setattr(chat_routes, "upload_workspace_file", AsyncMock())
-    monkeypatch.setattr(agent, "_model", lambda *_args: model)
+    monkeypatch.setattr(turns, "reset_managed_workspace", AsyncMock())
+    monkeypatch.setattr(turns, "reconcile_managed_workspace", AsyncMock(return_value=set()))
+    monkeypatch.setattr(turns, "upload_workspace_file", AsyncMock())
+    monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))
     monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
     monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
     monkeypatch.setattr(db, "acquire_root_run", store.acquire_root)
@@ -3787,8 +3842,8 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
     monkeypatch.setattr(db, "search_memories", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "recall_procedures", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "get_workspace_settings_overrides", store.get_workspace_overrides)
-    monkeypatch.setattr(chat_routes, "list_new_artifacts", AsyncMock(return_value=[]))
-    monkeypatch.setattr(agent, "consolidate_memory", AsyncMock())
+    monkeypatch.setattr(turns, "list_new_artifacts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(memories_api, "consolidate_memory", AsyncMock())
 
     # Missing configured optimized_program_path fails fast during lifespan startup.
     missing_settings = base_settings.model_copy(
@@ -3804,10 +3859,13 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
     monkeypatch.setattr(api, "Settings", lambda: valid_settings)
     seen_states: list[object] = []
 
-    async def capture_state(_settings, *, optimized_state, run_id, emit, **_):
+    async def capture_state(workspace):
+        optimized_state = workspace.optimized_state
+        run_id = workspace.run_id
+        emit = workspace.emit
         seen_states.append(optimized_state)
-        await emit(run_id, agent.RunStartedEvent("workspace"))
-        await emit(run_id, agent.RunResultEvent("Cached"))
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.RunResultEvent("Cached"))
         return dspy.Prediction(answer="Cached", history=dspy.History(messages=[]))
 
     monkeypatch.setattr(agent, "run_workspace_task", capture_state)
@@ -3840,7 +3898,9 @@ async def test_configured_web_research_catalog_and_pins(offline, monkeypatch):
         "pinned_skills": ["web-research"],
     }
 
-    async def run(_settings, *, selection, host_tools, **_):
+    async def run(workspace):
+        selection = workspace.selection
+        host_tools = workspace.host_tools
         assert [skill.path for skill in selection.active_skills] == [skill]
         assert host_tools == {}
         return dspy.Prediction(answer="Used local notes", history=dspy.History(messages=[]))
@@ -4000,9 +4060,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         payload = {
             "messages": [{"role": "user", "parts": [{"type": "text", "text": f"Open {url}"}]}],
         }
-    monkeypatch.setattr(
-        chat_routes, "_chat_sandbox", AsyncMock(return_value=_LocalSandbox(tmp_path))
-    )
+    monkeypatch.setattr(turns, "_chat_sandbox", AsyncMock(return_value=_LocalSandbox(tmp_path)))
     response = await offline.client.post(route, json=payload)
     expected = {
         "search": ["search", "extract"],
@@ -4064,10 +4122,10 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         final_prompt = model.get_convo(3)[0][0]["content"]
         assert "Current-turn web progress" not in first_prompt
         assert "Provider requests used: 1/8" in trimmed_prompt
-        assert f'["{agent.web_page_id(url)}", "{url}", "truncated"]' in trimmed_prompt
+        assert f'["{tool_api.web_page_id(url)}", "{url}", "truncated"]' in trimmed_prompt
         assert final_prompt.count("Current-turn web progress") == 1
-        assert f'["{agent.web_page_id(url)}", "{url}", "suppressed"]' in final_prompt
-        _, evidence = agent.refinement_evidence(saved)
+        assert f'["{tool_api.web_page_id(url)}", "{url}", "suppressed"]' in final_prompt
+        _, evidence = memories_api.refinement_evidence(saved)
         assert evidence["web_open.reused"] == evidence["web_open.repeated_displayed_targets"] == 1
         assert evidence["web_open.suppressed"] == 2
         assert evidence["web_open.truncated_repeat_attempts"] == 3
@@ -4144,15 +4202,17 @@ def test_turn_details_link_targets_the_mlflow_trace(offline):
             update={"mlflow_tracking_uri": "http://localhost:5001/metrics?token=excluded"}
         ),
     )
-    assert chat_routes._trace_link(runtime, "tr-test") == (
+    assert turns._trace_link(runtime, "tr-test") == (
         "http://localhost:5001/metrics/#/experiments/1/traces?traceId=tr-test"
     )
 
 
 async def _assert_chat_commits_once(offline, monkeypatch):
-    async def answer(_settings, *, run_id, emit, **_):
-        await emit(run_id, agent.RunStartedEvent("workspace"))
-        await emit(run_id, agent.RunResultEvent("Verified"))
+    async def answer(workspace):
+        run_id = workspace.run_id
+        emit = workspace.emit
+        await emit(run_id, tool_api.RunStartedEvent("workspace"))
+        await emit(run_id, tool_api.RunResultEvent("Verified"))
         return dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
 
     model = AsyncMock(side_effect=answer)
@@ -4456,13 +4516,13 @@ async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
         active.remove(path)
         restored.add(destination)
 
-    monkeypatch.setattr(chat_routes, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(chat_routes, "upload_workspace_file", upload)
+    monkeypatch.setattr(turns, "reset_managed_workspace", AsyncMock())
+    monkeypatch.setattr(turns, "upload_workspace_file", upload)
     files = [
         SimpleNamespace(path=name, object_key=name, sha256="", size_bytes=0)
         for name in (f"artifacts/{index}.csv" for index in range(6))
     ]
-    await chat_routes._hydrate_workspace(
+    await turns._hydrate_workspace(
         SimpleNamespace(storage=SimpleNamespace(download=download)), Mock(), files, 5
     )
     assert restored == {file.path for file in files}

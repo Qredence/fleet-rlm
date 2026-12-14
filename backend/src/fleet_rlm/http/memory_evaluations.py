@@ -10,8 +10,10 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import agent, opt_runner
+from .. import agent, interpreter, opt_runner, rlm, tools, workspace_files
 from .. import db as store
+from .. import memory as memories_api
+from ..config import RLM_LIMITS
 from ..skills import _host_tools_path
 from .dependencies import Runtime
 from .models import _chat_model, _effective_settings, _workspace_sub_lm
@@ -114,22 +116,24 @@ async def snapshot(runtime: Runtime):
     folder = opt_runner.memory_workflow()
     files = tuple(folder / name for name in ("evaluate.py", "SKILL.md", f"{BENCHMARK}.jsonl"))
     digest = hashlib.sha256()
-    for file in (*files, tools_path, skill.path, Path(agent.__file__), Path(store.__file__)):
+    for file in (
+        *files,
+        tools_path,
+        skill.path,
+        Path(agent.__file__),
+        Path(interpreter.__file__),
+        Path(workspace_files.__file__),
+        Path(memories_api.__file__),
+        Path(tools.__file__),
+        Path(rlm.__file__),
+        Path(store.__file__),
+    ):
         digest.update(file.read_bytes())
     states = {"root": _model_state(root), "sub": _model_state(sub)}
     serving = {
         "models": {role: model["model"] for role, model in states.items()},
         "limits": effective.model_dump(
-            include={
-                "rlm_max_iters",
-                "rlm_max_llm_calls",
-                "rlm_max_depth",
-                "rlm_max_output_chars",
-                "history_max_turns",
-                "history_max_chars",
-                "daytona_image",
-                "daytona_exec_timeout_seconds",
-            },
+            include=RLM_LIMITS | {"daytona_image"},
             mode="json",
         ),
         "dspy": dspy.__version__,

@@ -375,13 +375,44 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
         )
 
 
-async def test_rlm_promotion_serializes_first_activation_replacement_and_rollback() -> None:
+def _isolated_db():
     url = os.environ.get("FLEET_TEST_OPTIMIZATION_DATABASE_URL")
     if not url:
         pytest.skip("Requires a disposable, migrated PostgreSQL 18 fleet_incumbent_test DB")
     parsed = urlsplit(url)
     assert parsed.hostname in {"127.0.0.1", "localhost"} and parsed.path == "/fleet_incumbent_test"
-    engine, factory = db.create_db(_base_settings(database_url=url, database_direct_url=url))
+    return db.create_db(_base_settings(database_url=url, database_direct_url=url))
+
+
+async def test_partial_provider_update_preserves_credentials_and_fences_old_versions():
+    engine, factory = _isolated_db()
+    provider = await db.create_llm_provider(
+        factory,
+        name=str(uuid4()),
+        dialect="openai",
+        api_key_ciphertext="stored",
+        default_model="previous",
+    )
+    try:
+        updated = await db.update_llm_provider(
+            factory, provider.id, expected_updated_at=provider.updated_at, default_model=None
+        )
+        assert updated is not None and updated.default_model is None
+        assert updated.api_key_ciphertext == "stored"
+        with pytest.raises(db.OptimizationConflictError, match="Provider changed"):
+            await db.update_llm_provider(
+                factory,
+                provider.id,
+                expected_updated_at=provider.updated_at,
+                api_key_ciphertext=None,
+            )
+    finally:
+        await db.delete_llm_provider(factory, provider.id)
+        await engine.dispose()
+
+
+async def test_rlm_promotion_serializes_first_activation_replacement_and_rollback() -> None:
+    engine, factory = _isolated_db()
     fallback = snapshot({"test": "default"}, source="default").identity
     job_ids = []
 

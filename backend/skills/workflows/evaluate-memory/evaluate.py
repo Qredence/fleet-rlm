@@ -20,7 +20,10 @@ from gepa.utils.stop_condition import MaxMetricCallsStopper
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from fleet_rlm import agent, db, interpreter
+from fleet_rlm import agent, db, workspace_files
+from fleet_rlm import memory as memories_api
+from fleet_rlm import rlm as workspace_rlm
+from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 from fleet_rlm.opt_runner import MEMORY_EVALUATION_POOL_SIZE
 from fleet_rlm.optimize import (
@@ -217,7 +220,7 @@ class Student(dspy.Module):
     def forward(self, case_id):
         with dspy.context(adapter=ProcedureText()):
             procedure = self.procedure(task=self.cases[case_id].task).procedure
-        return self.run_case(case_id, agent.memory_fact(procedure))
+        return self.run_case(case_id, memories_api.memory_fact(procedure))
 
 
 class CounterLimit:
@@ -271,7 +274,7 @@ def propose(cases, current, lm, search):
         student = optimizer.compile(
             Student(current, cases, search), trainset=partitions[0], valset=partitions[1]
         )
-    candidate = agent.memory_fact(student.procedure.signature.instructions)
+    candidate = memories_api.memory_fact(student.procedure.signature.instructions)
     return candidate if candidate and candidate != current else None
 
 
@@ -472,19 +475,19 @@ class Replay:
             return self.pool.run_coro(self.run(slot, self.cases[case_id], procedure))
 
     async def run(self, slot, case, procedure):
-        await interpreter.stage_workspace_bytes(
+        await workspace_files.stage_workspace_bytes(
             slot.sandbox,
             {},
             timeout=self.settings.daytona_exec_timeout_seconds,
         )
         web = ReplayWeb(case, self.web_module)
-        telemetry = agent.TurnTelemetry()
+        telemetry = workspace_rlm.TurnTelemetry()
         outcomes = Counter()
         requests = 0
 
         async def emit(_run_id, event):
             nonlocal requests
-            if isinstance(event, agent.WebCallEvent) and event.outcome != "running":
+            if isinstance(event, tool_api.WebCallEvent) and event.outcome != "running":
                 outcomes[event.outcome] += 1
                 requests = max(requests, event.used or 0)
 
@@ -492,21 +495,25 @@ class Replay:
         root = self.root.copy(cache=False)
         sub = self.sub.copy(cache=False)
         prediction = await agent.run_workspace_task(
-            self.settings,
-            task=case.task,
-            files_manifest=[],
-            memories=[f"Approved procedure\n{procedure}"] if procedure else [],
-            interpreter_factory=slot.factory,
-            run_id=str(uuid4()),
-            emit=emit,
-            selection=_selection(
-                (self.web_skill,) if case.uses_web or case.mode == "exact" else (), {}
-            ),
-            host_tools=web.tools,
-            model_override=root,
-            sub_lm=sub,
-            optimized_state=self.state,
-            telemetry=telemetry,
+            agent.Workspace(
+                self.settings,
+                inputs=agent.WorkspaceInputs(
+                    task=case.task,
+                    files_manifest=[],
+                    memories=[f"Approved procedure\n{procedure}"] if procedure else [],
+                ),
+                interpreter_factory=slot.factory,
+                run_id=str(uuid4()),
+                emit=emit,
+                selection=_selection(
+                    (self.web_skill,) if case.uses_web or case.mode == "exact" else (), {}
+                ),
+                host_tools=web.tools,
+                root_lm=root,
+                sub_lm=sub,
+                optimized_state=self.state,
+                telemetry=telemetry,
+            )
         )
         history = [*root.history, *sub.history]
         usage = [entry.get("usage") for entry in history if entry.get("usage")]

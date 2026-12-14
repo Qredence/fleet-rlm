@@ -25,13 +25,14 @@ def main():
     import uvicorn
     from dspy._vendor.lm15.transports import StdlibTransport
     from fleet_rlm.http import chat
+    from fleet_rlm.http import turn as turns
 
     dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
     active = contextvars.ContextVar("benchmark_meter", default=None)
     run_turn = chat._run_turn
-    resolve = chat._interactive_models
+    resolve = turns._interactive_models
     transport = StdlibTransport.stream
-    run_workspace = chat.agent.run_workspace_task
+    run_workspace = turns.agent.run_workspace_task
 
     def append(record):
         with (args.directory / "fleet-meter.jsonl").open("a") as out:
@@ -68,18 +69,19 @@ def main():
             )
             active.reset(scope)
 
-    async def metered_workspace(*args, **kwargs):
+    async def metered_workspace(workspace):
         scope = active.get()
         if scope is not None:
-            model = kwargs["model_override"]
+            model = workspace.root_lm
             scope[4].update(
                 files={
-                    entry["path"]: entry["sha256"] for entry in kwargs["files_manifest"]
+                    entry["path"]: entry["sha256"]
+                    for entry in workspace.inputs.files_manifest
                 },
                 model=model.model,
                 effort=model.kwargs.get("reasoning_effort"),
             )
-        return await run_workspace(*args, **kwargs)
+        return await run_workspace(workspace)
 
     async def models(*values, **options):
         (root, label), sub = await resolve(*values, **options)
@@ -179,8 +181,8 @@ def main():
             yield Buffered()
 
     chat._run_turn = metered_turn
-    chat.agent.run_workspace_task = metered_workspace
-    chat._interactive_models = models
+    turns.agent.run_workspace_task = metered_workspace
+    turns._interactive_models = models
     StdlibTransport.stream = metered_stream
     uvicorn.run("fleet_rlm.api:app", host="127.0.0.1", port=args.port)
 

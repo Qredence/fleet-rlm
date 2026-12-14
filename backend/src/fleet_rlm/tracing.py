@@ -10,7 +10,8 @@ from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, fields, is_dataclass
 from threading import Thread
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import dspy
 import mlflow
@@ -559,3 +560,21 @@ async def tracking_client(runtime: TrackingRuntime, optimizer: str) -> AsyncGene
                 await asyncio.wait_for(
                     _background_call(mlflow.flush_trace_async_logging), timeout=_FLUSH_SECONDS
                 )
+
+
+def experiment_link(
+    tracking_uri: str | None,
+    experiment: str | None,
+    section: Literal["runs/", "traces?traceId="],
+    identifier: str | None,
+) -> str | None:
+    if not tracking_uri or not experiment or identifier is None:
+        return None
+    try:
+        uri = urlsplit(tracking_uri)
+        if uri.scheme not in {"http", "https"} or not uri.hostname or uri.username is not None:
+            return None
+    except ValueError:
+        return None
+    fragment = f"/experiments/{quote(experiment, safe='')}/{section}{quote(identifier, safe='')}"
+    return urlunsplit((uri.scheme, uri.netloc, uri.path.rstrip("/") + "/", "", fragment))

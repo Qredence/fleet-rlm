@@ -3,11 +3,45 @@
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+type ProviderDialect = Literal[
+    "openai",
+    "openai_compatible",
+    "anthropic",
+    "gemini",
+    "openrouter",
+    "xai",
+    "groq",
+    "deepseek",
+    "ollama",
+    "vllm",
+    "typesafe",
+]
+type ProviderApiMode = Literal["auto", "chat", "responses"]
+
+
+# Non-secret settings shared by worker environments and evaluation fingerprints.
+RLM_LIMITS = {
+    "rlm_max_iters",
+    "rlm_max_llm_calls",
+    "rlm_max_output_chars",
+    "rlm_max_depth",
+    "history_max_turns",
+    "history_max_chars",
+    "daytona_exec_timeout_seconds",
+}
+ARTIFACT_LIMITS = {
+    "artifact_max_files",
+    "artifact_max_file_bytes",
+    "artifact_max_total_bytes",
+    "artifact_scan_max_entries",
+    "artifact_scan_max_bytes",
+}
 
 
 class Settings(BaseSettings):

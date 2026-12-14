@@ -18,7 +18,6 @@ from dspy.utils.exceptions import AdapterParseError
 from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import (
-    agent,
     db,
     eval_metrics,
     eval_qualification,
@@ -28,7 +27,10 @@ from fleet_rlm import (
     opt_runner,
     optimize,
     skills,
+    workspace_files,
 )
+from fleet_rlm import memory as memories_api
+from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings, scrub_secrets
 from fleet_rlm.opt_spec import RlmIncumbent, snapshot
 
@@ -473,9 +475,9 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
 
     dataset = Path(__file__).resolve().parents[1] / "eval_datasets" / "challenge-v1/cases.jsonl"
     lm = DummyLM([{"unexpected": "wrong action envelope"}] * 3)
-    monkeypatch.setattr(agent, "_model", lambda *_args: lm)
+    monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: lm)
     monkeypatch.setattr(
-        optimize, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
+        opt_datasets, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
     )
     with dspy.context(interpreter_factory=LocalInterpreter):
         result = optimize.optimize_rlm(
@@ -1127,8 +1129,8 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
         for index in range(10)
     ]
 
-    train_a, val_a, holdout_a = optimize.split_train_val_holdout(examples, seed=42)
-    train_b, val_b, holdout_b = optimize.split_train_val_holdout(examples, seed=42)
+    train_a, val_a, holdout_a = opt_datasets.split_train_val_holdout(examples, seed=42)
+    train_b, val_b, holdout_b = opt_datasets.split_train_val_holdout(examples, seed=42)
     assert (len(train_a), len(val_a), len(holdout_a)) == (6, 2, 2)
     assert [ex.task for ex in train_a] == [ex.task for ex in train_b]
     assert [ex.task for ex in val_a] == [ex.task for ex in val_b]
@@ -1144,7 +1146,7 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
 
     # Minimum dataset size of 3 always yields three non-empty disjoint partitions.
     for ratios in ((0.6, 0.2), (0.9, 0.05), (0.05, 0.9)):
-        tr, va, ho = optimize.split_train_val_holdout(
+        tr, va, ho = opt_datasets.split_train_val_holdout(
             examples[:3], train_ratio=ratios[0], val_ratio=ratios[1], seed=0
         )
         assert (len(tr), len(va), len(ho)) == (1, 1, 1)
@@ -1152,7 +1154,7 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
 
     for bad_len in (0, 1, 2):
         with pytest.raises(ValueError, match="At least 3 examples"):
-            optimize.split_train_val_holdout(examples[:bad_len])
+            opt_datasets.split_train_val_holdout(examples[:bad_len])
 
     for bad_train, bad_val in (
         (0.0, 0.2),
@@ -1165,10 +1167,10 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
         (1.0, 0.1),
     ):
         with pytest.raises(ValueError, match="must be positive and sum to strictly less than 1"):
-            optimize.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
+            opt_datasets.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
     for bad_train, bad_val in ((float("nan"), 0.2), (0.6, float("inf"))):
         with pytest.raises(ValueError, match="must be finite numbers"):
-            optimize.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
+            opt_datasets.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
 
 
 def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
@@ -1222,7 +1224,9 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     logged_artifacts: list[str] = []
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
+    monkeypatch.setattr(
+        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
+    )
     monkeypatch.setattr(optimize.interpreter, "make_daytona_client", forbid_daytona)
     monkeypatch.setattr(optimize.interpreter, "ephemeral_sandbox", forbid_daytona)
     monkeypatch.setattr(optimize.mlflow, "set_tracking_uri", lambda _uri: None)
@@ -1283,7 +1287,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     assert improved.saved is True
     assert (improved.train_size, improved.val_size, improved.holdout_size) == (6, 2, 2)
     assert improved_path.exists()
-    reloaded = agent.build_program(
+    reloaded = workspace_rlm.build_program(
         settings.model_copy(update={"optimized_program_path": improved_path}), []
     )
     assert all(predictor.lm is None for predictor in reloaded.predictors())
@@ -1361,7 +1365,7 @@ def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
             for split in ("train", "val", "holdout")
         ],
     )
-    initial = agent.build_program(settings, [])
+    initial = workspace_rlm.build_program(settings, [])
     signature = initial.generate_action.signature
     initial.generate_action.signature = signature.append_instructions("Configured version")
     configured_path = tmp_path / "configured.json"
@@ -1380,9 +1384,11 @@ def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
             for score in [0.6, 0.6, 0.8, 0.8, 0.8, 0.8, 1, 1]
         ]
     )
-    model = agent._model
+    model = llm_registry.settings_lm
     monkeypatch.setattr(
-        agent, "_model", lambda cfg, name: judge if name == "judge" else model(cfg, name)
+        llm_registry,
+        "settings_lm",
+        lambda cfg, name: judge if name == "judge" else model(cfg, name),
     )
     seeds = []
     evaluated = []
@@ -1431,10 +1437,10 @@ def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
     assert {row["repeat"] for row in first.report["baseline_cases"]} == {1, 2}
 
     admitted = snapshot(
-        agent.canonical_rlm_state(
+        workspace_rlm.canonical_rlm_state(
             configured,
             judge,
-            agent.read_rlm_state(first.output_path, configured, judge),
+            workspace_rlm.read_rlm_state(first.output_path, configured, judge),
         ),
         source="promotion",
         promotion_id=uuid4(),
@@ -1486,7 +1492,9 @@ def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
+    monkeypatch.setattr(
+        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
+    )
 
     for name, ratios, expected in (
         ("default", {}, (6, 2, 2)),
@@ -1624,7 +1632,9 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
+    monkeypatch.setattr(
+        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
+    )
     monkeypatch.setattr(optimize.interpreter, "make_daytona_client", make_fake_daytona)
     monkeypatch.setattr(optimize.interpreter, "ephemeral_sandbox", fake_ephemeral_sandbox)
     monkeypatch.setattr(
@@ -1733,7 +1743,9 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
+    monkeypatch.setattr(
+        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
+    )
     monkeypatch.setattr(optimize.interpreter, "make_daytona_client", forbid_daytona)
     monkeypatch.setattr(optimize.interpreter, "ephemeral_sandbox", forbid_daytona)
 
@@ -1997,10 +2009,10 @@ def test_optimize_memory_reanchor_and_cli_reminder(
     assert exit_code == 0
     assert captured["metric"] is eval_metrics.memory_metric
     assert isinstance(captured["student"], dspy.Predict)
-    assert captured["student"].signature is agent.MemoryGate
+    assert captured["student"].signature is memories_api.MemoryGate
     assert output_path.is_file()
 
-    reloaded = dspy.Predict(agent.MemoryGate)
+    reloaded = dspy.Predict(memories_api.MemoryGate)
     reloaded.load(output_path)
     assert reloaded.fields["worth_saving"]["threshold"] == 0.82
 
@@ -2113,13 +2125,15 @@ def test_seeded_split_order_with_uneven_lineages_and_singleton_strata() -> None:
             ]
         )
     ]
-    train, holdout = optimize.split_examples(examples, seed=7)
+    train, holdout = opt_datasets.split_examples(examples, seed=7)
     assert [ex.task for ex in train] == list("685702")
     assert [ex.task for ex in holdout] == list("413")
-    train, holdout = optimize.split_examples(examples, seed=7, stratify_key=lambda ex: ex.bucket)
+    train, holdout = opt_datasets.split_examples(
+        examples, seed=7, stratify_key=lambda ex: ex.bucket
+    )
     assert [ex.task for ex in train] == list("810257")
     assert [ex.task for ex in holdout] == list("346")
-    parts = optimize.split_train_val_holdout(examples, seed=7)
+    parts = opt_datasets.split_train_val_holdout(examples, seed=7)
     assert [[ex.task for ex in part] for part in parts] == [list("60213"), list("84"), list("57")]
 
 
@@ -2129,7 +2143,7 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
         dspy.Example(task=f"t{i}", lineage=f"lin-{i // 2}", split="train" if i < 4 else "holdout")
         for i in range(6)
     ]
-    train2, holdout2 = optimize.split_examples(explicit_2way, seed=99)
+    train2, holdout2 = opt_datasets.split_examples(explicit_2way, seed=99)
     assert [ex.task for ex in train2] == ["t0", "t1", "t2", "t3"]
     assert [ex.task for ex in holdout2] == ["t4", "t5"]
 
@@ -2142,20 +2156,20 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
         )
         for i in range(7)
     ]
-    tr3, va3, ho3 = optimize.split_train_val_holdout(explicit_3way, seed=123)
+    tr3, va3, ho3 = opt_datasets.split_train_val_holdout(explicit_3way, seed=123)
     assert [ex.task for ex in tr3] == ["r0", "r1", "r2"]
     assert [ex.task for ex in va3] == ["r3", "r4"]
     assert [ex.task for ex in ho3] == ["r5", "r6"]
 
     # Partial explicit splits are rejected.
     with pytest.raises(ValueError, match="Either all examples or no examples"):
-        optimize.split_examples(
+        opt_datasets.split_examples(
             [dspy.Example(task="a", split="train"), dspy.Example(task="b", split=None)]
         )
 
     # Lineage leaking across explicit splits is rejected.
     with pytest.raises(ValueError, match="leaks across multiple dataset splits"):
-        optimize.split_examples(
+        opt_datasets.split_examples(
             [
                 dspy.Example(task="a", lineage="shared", split="train"),
                 dspy.Example(task="b", lineage="shared", split="holdout"),
@@ -2168,11 +2182,11 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
         for fam in range(6)
         for idx in range(3)
     ]
-    tr_lin, ho_lin = optimize.split_examples(lineage_examples, train_ratio=0.7, seed=7)
+    tr_lin, ho_lin = opt_datasets.split_examples(lineage_examples, train_ratio=0.7, seed=7)
     assert {ex.lineage for ex in tr_lin}.isdisjoint({ex.lineage for ex in ho_lin})
     assert len(tr_lin) + len(ho_lin) == len(lineage_examples)
 
-    tr_l3, va_l3, ho_l3 = optimize.split_train_val_holdout(
+    tr_l3, va_l3, ho_l3 = opt_datasets.split_train_val_holdout(
         lineage_examples, train_ratio=0.5, val_ratio=0.25, seed=7
     )
     sets3 = [{ex.lineage for ex in part} for part in (tr_l3, va_l3, ho_l3)]
@@ -2183,7 +2197,7 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
 
     # Fewer distinct lineages than required splits raises ValueError.
     with pytest.raises(ValueError, match="At least 3 distinct lineages"):
-        optimize.split_train_val_holdout(
+        opt_datasets.split_train_val_holdout(
             [
                 dspy.Example(task="a", answer="1", lineage="only-a"),
                 dspy.Example(task="b", answer="2", lineage="only-a"),
@@ -3032,8 +3046,8 @@ def get_case_fixtures(fixture_id: str):
 
     slot = SimpleNamespace(sandbox=object(), factory=lambda **_kwargs: None)
     pool = SimpleNamespace(checkout=lambda: nullcontext(slot), run_coro=asyncio.run)
-    monkeypatch.setattr(interpreter, "stage_workspace_bytes", stage_files)
-    monkeypatch.setattr(interpreter, "collect_workspace_artifacts", collect_artifacts)
+    monkeypatch.setattr(workspace_files, "stage_workspace_bytes", stage_files)
+    monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", collect_artifacts)
 
     by_id, any_web = optimize._build_case_specs(loaded)
     assert any_web is True
@@ -3234,7 +3248,7 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
         created_lms.append(lm)
         return lm
 
-    monkeypatch.setattr(optimize.agent, "_model", fake_model)
+    monkeypatch.setattr(llm_registry, "settings_lm", fake_model)
 
     def run_scenario(
         *,
@@ -3401,31 +3415,34 @@ def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
     # Simulate GEPA mutating generate_action instructions and binding a predictor LM.
     sig = program.rlm.generate_action.signature
     assert sig is not None
-    assert agent._TOOL_DOCS_HEADER in (sig.instructions or "")
-    assert agent._SUBMISSION_GUIDANCE.strip() in (sig.instructions or "")
+    assert workspace_rlm._TOOL_DOCS_HEADER in (sig.instructions or "")
+    assert workspace_rlm._SUBMISSION_GUIDANCE.strip() in (sig.instructions or "")
     program.rlm.generate_action.signature = sig.with_instructions(
         f"{sig.instructions}\nAlways verify numeric totals before SUBMIT."
     )
     program.rlm.generate_action.lm = sub_lm
 
     artifact_path = tmp_path / "rlm_program.json"
-    optimize._save_program(program, artifact_path)
+    before = program.rlm.generate_action.signature
+    workspace_rlm.save_program(program.rlm, artifact_path)
+    assert program.rlm.generate_action.signature is before
+    assert program.rlm.generate_action.lm is sub_lm
 
     raw_state = json.loads(artifact_path.read_text(encoding="utf-8"))
     assert "generate_action" in raw_state
     assert "extract" in raw_state
     assert "rlm.generate_action" not in raw_state
     saved_instructions = raw_state["generate_action"]["signature"]["instructions"]
-    assert agent._TOOL_DOCS_HEADER not in saved_instructions
+    assert workspace_rlm._TOOL_DOCS_HEADER not in saved_instructions
     assert "web_search" not in saved_instructions
     assert "Always verify numeric totals before SUBMIT." in saved_instructions
-    assert agent._SUBMISSION_GUIDANCE.strip() in saved_instructions
+    assert workspace_rlm._SUBMISSION_GUIDANCE.strip() in saved_instructions
     assert raw_state["generate_action"]["lm"] is None
     assert raw_state["extract"]["lm"] is None
 
     # Round-trip through the same loader used at serving startup.
     serving_settings = settings.model_copy(update={"optimized_program_path": artifact_path})
-    loaded_state = agent.read_rlm_state(artifact_path, serving_settings, sub_lm)
+    loaded_state = workspace_rlm.read_rlm_state(artifact_path, serving_settings, sub_lm)
     assert loaded_state is not None
 
     def spawn_agent(task: str) -> dict:
@@ -3436,19 +3453,19 @@ def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
         """Find public sources."""
         return {"results": []}
 
-    rebuilt = agent.build_program(
+    rebuilt = workspace_rlm.build_program(
         serving_settings,
         [spawn_agent, web_search],
         sub_lm=sub_lm,
         optimized_state=loaded_state,
     )
-    agent.apply_submission_guidance(rebuilt)
     rebuilt_instr = rebuilt.generate_action.signature.instructions or ""
+    assert workspace_rlm.strip_dynamic_tool_docs(rebuilt_instr) == saved_instructions
     assert "Always verify numeric totals before SUBMIT." in rebuilt_instr
     assert "spawn_agent(task: string)" in rebuilt_instr
     assert "web_search(query: string)" in rebuilt_instr
     assert "web_open(" not in rebuilt_instr
-    assert rebuilt_instr.count(agent._SUBMISSION_GUIDANCE.strip()) == 1
+    assert rebuilt_instr.count(workspace_rlm._SUBMISSION_GUIDANCE.strip()) == 1
     assert all(predictor.lm is None for predictor in rebuilt.predictors())
 
 
@@ -3506,7 +3523,9 @@ def test_optimize_rlm_holdout_repeats_preserve_per_repeat_outcomes(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
+    monkeypatch.setattr(
+        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
+    )
 
     result = optimize.optimize_rlm(
         settings,
@@ -3566,11 +3585,6 @@ def test_optimize_cli_progress_and_report_files_and_sigterm(
 
     monkeypatch.setattr(optimize, "ReAnchor", FakeReAnchor)
     monkeypatch.setattr(optimize.dspy, "LM", MagicMock(return_value="dummy-jev"))
-    monkeypatch.setattr(
-        optimize,
-        "_evaluate_memory_diagnostics",
-        lambda *_args, **_kwargs: {"fp_rate": 0.0, "fn_rate": 0.0},
-    )
 
     rc = optimize.main(
         [
@@ -3783,14 +3797,13 @@ def test_cli_database_url_file_and_mutual_exclusion(
     assert exc_both.value.code == 2
 
 
-def test_host_credentials_redacted_by_both_optimizer_collectors(settings: Settings) -> None:
+def test_host_credentials_redacted_by_shared_optimizer_collector(settings: Settings) -> None:
     settings.daytona_service_key = SecretStr("service-sentinel")
     settings.credentials_encryption_key = SecretStr("encryption-sentinel")
     settings.provider_admin_token = SecretStr("admin-sentinel")
-    for collect in (optimize._collect_settings_secrets, opt_runner.collect_extra_secrets):
-        values = collect(settings)
-        payload = {"progress": ["service-sentinel"], "report": "encryption-sentinel admin-sentinel"}
-        assert "sentinel" not in json.dumps(scrub_secrets(payload, values))
+    values = llm_registry.optimizer_secrets(settings)
+    payload = {"progress": ["service-sentinel"], "report": "encryption-sentinel admin-sentinel"}
+    assert "sentinel" not in json.dumps(scrub_secrets(payload, values))
 
 
 @pytest.mark.parametrize(
@@ -3835,7 +3848,7 @@ def test_registry_and_optimizer_credentials_use_the_same_native_route(
     path.chmod(0o600)
     spec = optimize.load_role_credentials(path)["root_lm"]
     serving = llm_registry.build_dspy_lm(dialect, api_mode, model)
-    offline = optimize._build_role_lm(spec)
+    offline = llm_registry.role_lm(spec)
     assert (serving.model, serving.model_type) == (offline.model, offline.model_type)
     for lm in (serving, offline):
         backend = select_backend(lm)
@@ -3849,14 +3862,14 @@ def test_registry_and_optimizer_credentials_use_the_same_native_route(
 
 def test_worker_credentials_validate_aliases_without_exposing_secrets():
     private = {"api_key": "private-key", "api_base": "https://private-url.test"}
-    spec = optimize.RoleModelConfig.model_validate(
+    spec = llm_registry.RoleModelConfig.model_validate(
         {"model": " model ", "name": "provider", "api_mode": " CHAT ", **private}
     )
     assert (spec.model, spec.provider_name, spec.api_mode) == ("model", "provider", "chat")
     assert spec.base_url == private["api_base"]
     for timeout in (True, 0, "5", float("inf"), float("nan")):
         with pytest.raises(ValidationError) as error:
-            optimize.RoleModelConfig.model_validate(
+            llm_registry.RoleModelConfig.model_validate(
                 {"model": "model", "timeout": timeout, **private}
             )
         for secret in private.values():
@@ -3916,7 +3929,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
 
     built: dict[str, tuple[dspy.LM, str, str]] = {}
     for role, spec in loaded.items():
-        lm_obj = optimize._build_role_lm(spec)
+        lm_obj = llm_registry.role_lm(spec)
         built[role] = (lm_obj, lm_obj.model, lm_obj.model_type)
         sel = select_backend(lm_obj)
         assert sel.native is True, f"Role {role} did not resolve natively in lm15: {sel}"
@@ -3973,7 +3986,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
             return _revised_candidate(student, "Refined with role creds.")
 
     scores = iter([50.0, 90.0])
-    monkeypatch.setattr(optimize.agent, "_model", track_fallback)
+    monkeypatch.setattr(llm_registry, "settings_lm", track_fallback)
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(
         dspy,
@@ -4101,7 +4114,9 @@ def test_double_sigterm_is_idempotent_during_daytona_cleanup(
             os.kill(os.getpid(), signal.SIGTERM)
             return SimpleNamespace(score=50.0)
 
-    monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
+    monkeypatch.setattr(
+        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
+    )
     monkeypatch.setattr(optimize.interpreter, "make_daytona_client", lambda _s: FakeDaytonaClient())
     monkeypatch.setattr(optimize.interpreter, "ephemeral_sandbox", fake_ephemeral_sandbox)
     monkeypatch.setattr(optimize.interpreter, "make_interpreter_factory", fake_factory)
@@ -4315,7 +4330,9 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
                 results=results,
             )
 
-    monkeypatch.setattr(optimize.agent, "_model", lambda _s, name: dspy.LM(name, api_key="offline"))
+    monkeypatch.setattr(
+        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
+    )
     monkeypatch.setattr(dspy, "GEPA", FakeGEPAWithStats)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
 
@@ -4457,7 +4474,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
         loaded = optimize.load_rlm_dataset(custom_jsonl, settings=settings)
         assert len(loaded) == 1
         by_id, _any_web = optimize._build_case_specs(loaded)
-        files, _web = optimize._resolve_case_fixtures(by_id["custom-inv-1"])
+        files, _web = opt_datasets.resolve_case_fixtures(by_id["custom-inv-1"])
         assert files and any(name.endswith(".csv") for name in files)
 
     # 2. Fallback to eval_datasets/fixtures/<fixture_id>/ directory when no fixtures.py defines it.
@@ -4497,11 +4514,11 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
         )
         loaded_dir = optimize.load_rlm_dataset(dir_jsonl, settings=dir_settings)
         by_id_dir, _any_web_dir = optimize._build_case_specs(loaded_dir)
-        dir_files, dir_web = optimize._resolve_case_fixtures(by_id_dir["dir-1"])
+        dir_files, dir_web = opt_datasets.resolve_case_fixtures(by_id_dir["dir-1"])
         assert dir_files == {"metrics.csv": b"k,v\na,10\n"}
         assert dir_web == {"limit": 2, "searches": {}, "pages": {}}
         with pytest.raises((FileNotFoundError, KeyError)):
-            optimize._resolve_case_fixtures(by_id_dir["dir-traversal"])
+            opt_datasets.resolve_case_fixtures(by_id_dir["dir-traversal"])
 
 
 @pytest.fixture
@@ -4585,3 +4602,33 @@ def test_memory_recipe_native_gepa_keeps_holdout_out_of_search(memory_recipe):
         cases, {"baseline": "", "current": "bad", "proposal": selected}, paired
     )
     assert len(rows) == 90 and set(observed) == {"holdout"}
+
+
+def test_calibration_diagnostics_use_one_prediction_per_case():
+    holdout = [
+        dspy.Example(task=str(i), worth_saving=save, action="insert", scope="session").with_inputs(
+            "task"
+        )
+        for i, save in enumerate([False, True, True])
+    ]
+    predictor = MagicMock(
+        side_effect=[
+            dspy.Prediction(
+                worth_saving=SimpleNamespace(value=True, probability=0.9),
+                action="insert",
+                scope="session",
+            ),
+            dspy.Prediction(worth_saving=True, action="skip"),
+            dspy.Prediction(worth_saving=True, action="insert", scope="session"),
+        ]
+    )
+    summary, cases = optimize._diagnose("memory", predictor, holdout)
+    assert predictor.call_count == len(holdout)
+    assert summary == {
+        "fp_rate": 1.0,
+        "fn_rate": 0.5,
+        "auto_approve_fp_count": 1.0,
+        "action_accuracy": 0.5,
+        "scope_accuracy": 0.5,
+    }
+    assert [row["passed"] for row in cases] == [False, False, True]

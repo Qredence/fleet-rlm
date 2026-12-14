@@ -11,7 +11,7 @@ from dspy.clients.backend_selection import select_backend
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
-from .. import agent, chatgpt_plan, llm_registry
+from .. import chatgpt_plan, llm_registry
 from .. import db as store
 from ..config import Settings
 from .dependencies import Runtime, _local_chatgpt
@@ -71,7 +71,7 @@ async def _effective_settings(runtime: Runtime) -> Settings:
 
 def _request_root_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.llm_model != runtime.settings.llm_model:
-        return agent._model(effective, effective.llm_model)
+        return llm_registry.settings_lm(effective, effective.llm_model)
     return runtime.lm
 
 
@@ -86,11 +86,13 @@ async def _chat_model(
     )
     if not selected.startswith("provider/"):
         endpoint = urlsplit(effective.llm_base_url or "").hostname or "workspace provider"
-        model = override or _request_root_lm(runtime, effective)
+        model = (
+            llm_registry.settings_lm(effective, override)
+            if override
+            else _request_root_lm(runtime, effective)
+        )
         if effort is not None:
-            model = (agent._model(effective, model) if isinstance(model, str) else model).copy(
-                reasoning_effort=effort
-            )
+            model = model.copy(reasoning_effort=effort)
         return model, f"{endpoint} · {selected}"
     return await _registered_chat_model(runtime, effective, selected, effort)
 
@@ -143,7 +145,7 @@ async def _registered_chat_model(
 
 def _request_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.sub_llm_model != runtime.settings.sub_llm_model:
-        return agent._model(effective, effective.sub_llm_model)
+        return llm_registry.settings_lm(effective, effective.sub_llm_model)
     return runtime.sub_lm
 
 
@@ -188,7 +190,7 @@ async def _primary_chat_model(
         )
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
-        lm = agent._model(effective, selected)
+        lm = llm_registry.settings_lm(effective, selected)
     selection = select_backend(lm)
     efforts = ()
     if route := selection.resolution:

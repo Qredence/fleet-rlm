@@ -22,7 +22,9 @@ import uvicorn
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
-from fleet_rlm import agent, api, db, interpreter, llm_registry, opt_datasets, opt_runner, optimize
+from fleet_rlm import api, db, interpreter, llm_registry, opt_datasets, opt_runner, optimize
+from fleet_rlm import memory as memories_api
+from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
@@ -130,14 +132,13 @@ class MemoryOptStore:
         expected = kwargs.pop("expected_updated_at", None)
         if expected is not None and expected != provider.updated_at:
             raise db.OptimizationConflictError("Provider changed during the request; retry")
-        new_name = kwargs.get("name", db._UNSET)
-        if new_name is not db._UNSET and any(
+        new_name = kwargs.get("name")
+        if "name" in kwargs and any(
             p.id != provider_id and p.name == new_name for p in self.providers.values()
         ):
             raise db.OptimizationConflictError(f"An LLM provider named '{new_name}' already exists")
         for key, value in kwargs.items():
-            if value is not db._UNSET:
-                setattr(provider, key, value)
+            setattr(provider, key, value)
         provider.updated_at = datetime.now(UTC)
         return provider
 
@@ -543,7 +544,7 @@ async def opt_app(monkeypatch, tmp_path):
     mem_store = MemoryOptStore()
     storage = FakeStorage()
     volume = FakeDaytonaVolume()
-    opt_runner._BUILTIN_SUMMARY_CACHE.clear()
+    optimization_routes._cached_summary.cache_clear()
 
     @asynccontextmanager
     async def get_db_session():
@@ -565,7 +566,6 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "ObjectStorage", lambda _s: storage)
     monkeypatch.setattr(api, "make_daytona_client", daytona_ctx)
-    monkeypatch.setattr(interpreter, "write_volume_dataset", volume.write)
     monkeypatch.setattr(interpreter, "read_volume_dataset", volume.read)
     monkeypatch.setattr(interpreter, "delete_volume_dataset", volume.delete)
     monkeypatch.setattr(interpreter, "close_dataset_volume_helpers", AsyncMock())
@@ -776,7 +776,7 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
     without_alias = dict(updated_labels)
     del without_alias["spreadsheet-audit"]
     for labels, count in ((without_alias, 0), (updated_labels, 1)):
-        summary = opt_runner.summarize_builtin_dataset("skills", "builtin:skills", path, labels)
+        summary = optimization_routes._summarize_builtin("skills", "builtin:skills", path, labels)
         assert summary is not None and summary.summary_json["positive_count"] == count
 
 
@@ -816,14 +816,14 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     assert all(item["storage_volume"] is None for item in listed)
 
     with monkeypatch.context() as unavailable:
-        summarize = opt_runner.summarize_builtin_dataset
+        summarize = optimization_routes._summarize_builtin
 
         def without_web(target, *args):
             if target == "skills":
                 raise opt_datasets.DatasetValidationError("Web skill is unavailable")
             return summarize(target, *args)
 
-        unavailable.setattr(opt_runner, "summarize_builtin_dataset", without_web)
+        unavailable.setattr(optimization_routes, "_summarize_builtin", without_web)
         remaining = await client.get("/api/optimizations/datasets")
         assert [item["target"] for item in remaining.json()] == ["memory", "rlm"]
 
@@ -2164,7 +2164,7 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
         job_id = UUID(response.json()["id"])
         await runtime.optimization_tasks[job_id]
         incumbent = admitted[job_id]
-        program = agent.build_program(
+        program = workspace_rlm.build_program(
             runtime.settings, [], sub_lm=runtime.sub_lm, optimized_state=incumbent.state
         )
         signature = program.generate_action.signature
@@ -2252,7 +2252,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     storage = opt_app.storage
 
     # Build valid MemoryGate and SkillSelector artifacts
-    gate = dspy.Predict(agent.MemoryGate)
+    gate = dspy.Predict(memories_api.MemoryGate)
     gate_tmp = tmp_path / "gate_seed.json"
     gate.save(gate_tmp)
     gate_bytes = gate_tmp.read_bytes()
