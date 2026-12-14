@@ -421,6 +421,9 @@ def _criteria_digest(skill: SkillDefinition) -> str:
     return hashlib.sha256(criteria.encode()).hexdigest()
 
 
+FLOATING_DECISION_MODELS = frozenset({"typesafe:jev-latest", "typesafe:jev-preview"})
+
+
 class SkillThreshold(BaseModel):
     criteria_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     threshold: float = Field(ge=0, le=1, strict=True)
@@ -432,11 +435,7 @@ class SkillCalibration(BaseModel):
     thresholds: dict[str, SkillThreshold]
 
     def validate_decision_model(self, model: str | None) -> None:
-        if (
-            not model
-            or model != model.strip()
-            or model in {"typesafe:jev-latest", "typesafe:jev-preview"}
-        ):
+        if not model or model != model.strip() or model in FLOATING_DECISION_MODELS:
             raise ValueError("Skill calibration requires an exact decision model snapshot")
         if self.decision_model != model:
             raise ValueError("Skill calibration model does not match the evaluated model")

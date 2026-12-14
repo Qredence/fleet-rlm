@@ -151,6 +151,18 @@ export interface WorkspaceSettingsFields {
   daytona_exec_timeout_seconds: number
 }
 
+export type GateCalibrationState = 'none' | 'verified' | 'floating' | 'mismatch' | 'unknown'
+
+export interface GateCalibration {
+  state: GateCalibrationState
+  source: 'promoted' | 'local' | null
+  calibrated_model: string | null
+  calibrated_provider: string | null
+  active_model: string | null
+  active_provider: string | null
+  detail: string
+}
+
 export interface WorkspaceSettingsStatus {
   database_configured: boolean
   daytona_configured: boolean
@@ -168,6 +180,8 @@ export interface WorkspaceSettingsStatus {
   optimized_program_path: string | null
   skill_selector_path: string | null
   memory_gate_path: string | null
+  skill_selector_calibration: GateCalibration
+  memory_gate_calibration: GateCalibration
   skills_count: number
 }
 
