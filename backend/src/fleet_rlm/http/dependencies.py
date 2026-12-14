@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import gettempdir
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
@@ -23,7 +23,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .. import chatgpt_plan
 from .. import db as store
 from ..config import Settings
-from ..interpreter import AsyncDaytona, safe_workspace_component
+from ..interpreter import (
+    AsyncDaytona,
+    delete_pending_sandbox,
+    delete_sandbox_by_id,
+    safe_workspace_component,
+)
 from ..skills import SkillRegistry
 from ..storage import ObjectStorage, StorageError
 
@@ -84,7 +89,11 @@ DbDep = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
 
 async def _skill_registry(runtime: Runtime) -> SkillRegistry:
-    return await asyncio.to_thread(runtime.skills.with_installed, runtime.settings.skills_dir)
+    """Bundled skills plus the installed skills that every worker reads from Postgres."""
+    rows = await store.list_installed_skills(runtime.sessionmaker)
+    return await asyncio.to_thread(
+        runtime.skills.with_installed, [row.markdown.encode() for row in rows]
+    )
 
 
 def _display_endpoint_url(value: str | None) -> str | None:
@@ -147,7 +156,40 @@ def _valid_file_path(path: str) -> bool:
     return root in {"files", "artifacts"} and bool(parts) and all(map(_safe_component, parts))
 
 
-async def _reclaim_discarded_objects(runtime: Runtime, session_id: UUID) -> None:
+class SessionCleanupRuntime(Protocol):
+    settings: Settings
+    sessionmaker: store.SessionFactory
+    daytona: AsyncDaytona
+    storage: ObjectStorage
+
+
+async def release_deleting_session(
+    runtime: SessionCleanupRuntime,
+    session_id: UUID,
+    sandbox_id: str | None,
+    pending_name: str | None,
+) -> bool:
+    """Remove a session already marked deleting: its VM first, then objects, then the row.
+
+    Provider calls run outside any transaction. A provider error propagates and leaves the
+    row marked deleting, so the API or the operator command can retry it. Every step is
+    idempotent, so overlapping retries of the same session are safe.
+    """
+    if sandbox_id:
+        await delete_sandbox_by_id(runtime.daytona, sandbox_id)
+    if pending_name:
+        await delete_pending_sandbox(runtime.daytona, runtime.settings, pending_name)
+    await _reclaim_discarded_objects(runtime, session_id)
+    await runtime.storage.delete_session(session_id)
+    async with runtime.sessionmaker() as db, db.begin():
+        session = await db.get(store.Session, session_id, with_for_update=True)
+        if session is None or not session.deleting:
+            return False
+        await db.delete(session)
+    return True
+
+
+async def _reclaim_discarded_objects(runtime: SessionCleanupRuntime, session_id: UUID) -> None:
     reclaimed = []
     try:
         for entry in await store.list_discarded_objects(runtime.sessionmaker, session_id):

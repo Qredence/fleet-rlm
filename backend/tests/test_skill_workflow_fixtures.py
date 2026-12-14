@@ -186,5 +186,5 @@ def test_parcel_demo_requires_explicit_installation_in_the_evaluation_registry(t
     assert name not in registry.pin_names()
 
     fixture = backend_dir / "eval_datasets" / "skill_candidates" / name / "SKILL.md"
-    registry.install(tmp_path, fixture.read_bytes())
-    assert name in registry.with_installed(tmp_path).pin_names()
+    assert registry.validate_install(fixture.read_bytes()).name == name
+    assert name in registry.with_installed([fixture.read_bytes()]).pin_names()

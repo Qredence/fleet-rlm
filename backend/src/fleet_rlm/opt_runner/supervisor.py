@@ -527,7 +527,13 @@ async def _publish_worker_artifact(
 
 
 async def _complete_worker(
-    monitor: _WorkerMonitor, spec, effective, incumbent, report_payload, artifact_path
+    monitor: _WorkerMonitor,
+    spec,
+    effective,
+    incumbent,
+    report_payload,
+    artifact_path,
+    installed_revisions: dict[str, str] | None = None,
 ):
     runtime, job_id = monitor.runtime, monitor.job_id
     if spec.target == "skill_revision" and report_payload is None:
@@ -547,6 +553,8 @@ async def _complete_worker(
     mlflow_run_id = str(report.get("mlflow_run_id") or report_fields.get("mlflow_run_id") or "")
     mlflow_run_id = mlflow_run_id or None
     resolved_decision_model = str(report_fields.get("resolved_decision_model") or "") or None
+    if installed_revisions:
+        report_inner = {**(report_inner or {}), "installed_skill_revisions": installed_revisions}
 
     completed = await monitor.finish(
         "completed",
@@ -576,6 +584,30 @@ async def _complete_worker(
         raw_artifact = await asyncio.to_thread(artifact_path.read_bytes)
         cached_art = runtime.artifact_cache_dir / f"{artifact_sha256}.json"
         await asyncio.to_thread(write_private_file, cached_art, raw_artifact)
+
+
+async def _installed_skills_snapshot(
+    runtime: OptimizationRuntimeLike, work_dir: Path
+) -> tuple[Path, dict[str, str]]:
+    """Hand the worker the serving catalog's installed skills and record their revisions."""
+    rows = await store.list_installed_skills(runtime.sessionmaker)
+    registry = await asyncio.to_thread(
+        runtime.skills.with_installed, [row.markdown.encode() for row in rows]
+    )
+    revisions = {skill.name: skill.revision for skill in registry.skills if skill.revision}
+    documents = [row.markdown for row in rows if row.name in revisions]
+    path = work_dir / "installed_skills.json"
+    await asyncio.to_thread(write_private_file, path, json.dumps(documents).encode())
+    return path, {name: revision for name, revision in revisions.items() if revision}
+
+
+async def _installed_skills_env(
+    runtime: OptimizationRuntimeLike, target: str, work_dir: Path
+) -> tuple[dict[str, str], dict[str, str] | None]:
+    if target not in {"rlm", "skills", "skill_revision"}:
+        return {}, None
+    path, revisions = await _installed_skills_snapshot(runtime, work_dir)
+    return {"FLEET_INSTALLED_SKILLS_FILE": str(path)}, revisions
 
 
 async def _worker_dataset(runtime, work_dir, builtin, custom) -> Path | None:
@@ -628,6 +660,9 @@ async def supervise_optimization_job(
             dataset_arg = await _worker_dataset(
                 runtime, work_dir, builtin_dataset_path, custom_dataset
             )
+            installed_env, installed_revisions = await _installed_skills_env(
+                runtime, spec.target, work_dir
+            )
             db_url_file = work_dir / "database.url"
 
             credentials_file = work_dir / "credentials.json"
@@ -635,13 +670,16 @@ async def supervise_optimization_job(
                 _worker_command, spec, work_dir, dataset_arg, incumbent, db_url
             )
 
-            env = build_subprocess_env(
-                effective,
-                target=spec.target,
-                program_kind=spec.program_kind,
-                local_interpreter=spec.local_interpreter,
-                decision_credential=spec.role_credentials.get("decision_lm"),
-                database_required=db_url is not None,
+            env = (
+                build_subprocess_env(
+                    effective,
+                    target=spec.target,
+                    program_kind=spec.program_kind,
+                    local_interpreter=spec.local_interpreter,
+                    decision_credential=spec.role_credentials.get("decision_lm"),
+                    database_required=db_url is not None,
+                )
+                | installed_env
             )
 
             if await monitor.stop_before_work():
@@ -687,7 +725,13 @@ async def supervise_optimization_job(
                 return
 
             await _complete_worker(
-                monitor, spec, effective, incumbent, report_payload, artifact_path
+                monitor,
+                spec,
+                effective,
+                incumbent,
+                report_payload,
+                artifact_path,
+                installed_revisions,
             )
     except asyncio.CancelledError:
         await _terminate_and_reap_proc(
