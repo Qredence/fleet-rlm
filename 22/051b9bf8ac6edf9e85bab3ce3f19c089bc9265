@@ -1,0 +1,29 @@
+.circleci/smoke-wheel.sh
+  s_c211532ae12a11::t_483ae378095d41 24,50
+backend/src/fleet_rlm/http/memory_evaluations.py
+  s_c211532ae12a11::t_33f182651f046a 13,124
+backend/src/fleet_rlm/http/optimizations.py
+  s_c211532ae12a11::t_2c7acfc8f3d9e3 11,367-369
+backend/tests/test_optimization_ui_api.py
+  s_c211532ae12a11::t_94562bf747027c 8,784-791
+backend/tests/test_phase2_engine.py
+  s_c211532ae12a11::t_75d93543f0f412 2925-2926
+docs/roadmap.md
+  s_c211532ae12a11::t_efebd0c412a444 48,52,54,57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "22051b9bf8ac6edf9e85bab3ce3f19c089bc9265",
+  "prompts": {},
+  "sessions": {
+    "s_c211532ae12a11": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9a3c86a2-1bca-49e9-91ba-10a4a698033d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
