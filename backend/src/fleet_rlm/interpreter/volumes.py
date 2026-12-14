@@ -30,9 +30,6 @@ from daytona.v2.errors import (
     SandboxNotRunningError,
 )
 from daytona.v2.errors import FileNotFoundError as DaytonaFileNotFoundError
-from daytona.v2.errors import (
-    TransferCancelledError as TransferCancelledError,
-)
 from daytona.v2.types import LifecyclePolicyOptions, NetworkPolicyInput, VolumeMount
 
 from ..config import Settings
