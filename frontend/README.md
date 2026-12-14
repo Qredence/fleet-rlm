@@ -21,3 +21,7 @@ Use `pnpm typecheck` to check the application and Vite configuration, and `pnpm 
 - Use the matching `@/components/ui/*` wrapper instead of importing a covered Base UI primitive directly. The rule includes covered value imports from package subpaths and the umbrella entry, direct umbrella namespace access (including on an awaited literal import), and literal lazy imports and re-exports of wrapped families. Actual wrapper/adapter files can import the family they implement. Unwrapped families, utilities such as `useRender`, and type-only imports are allowed. The explicit mapping lives in `check-design.mjs`; update it when adding a wrapper.
 
 The check uses Vite's TSX parser, not a source-text search. It does not evaluate arbitrary class helpers, follow imported style data, or infer UI behavior from classes. Use browser checks for layout, appearance and focus changes. Run the policy fixtures with `pnpm test check-design.test.mjs`.
+
+## DOM tests
+
+Vitest runs in Node by default. A test that renders interactive components opts into jsdom with a `// @vitest-environment jsdom` comment on its first line and imports `@/test/dom`, which cleans up after each test and stubs the layout APIs jsdom lacks. Use Testing Library queries by role and label, assert what the user sees, and stub `fetch` so the test runs offline.

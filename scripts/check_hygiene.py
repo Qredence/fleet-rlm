@@ -6,13 +6,14 @@ import os
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 SRC = Path("backend/src/fleet_rlm")
 OWNERS = {
     "fastapi": "api.py",
-    "daytona": "interpreter.py",
+    "daytona": "interpreter",
     "boto3": "storage.py",
     "botocore": "storage.py",
 }
@@ -82,8 +83,11 @@ def check_complexity(base: str):
                     subprocess.check_output(["git", "show", f"{base}:{name}"])
                 )
         previous = scores(root)
+    # A function moved to another module keeps its limit when its name is unique.
+    moved = Counter(name for _, name in previous)
+    by_name = {name: score for (_, name), score in previous.items() if moved[name] == 1}
     for (path, name), current in sorted(scores(SRC).items()):
-        limit = previous.get((path, name), 10)
+        limit = previous.get((path, name), by_name.get(name, 10))
         if current > limit:
             yield f"{path} {name} complexity {current} exceeds {limit}"
         elif path in changed:
@@ -103,7 +107,7 @@ def check_files():
             for module in modules:
                 library = module.split(".")[0]
                 owner = OWNERS.get(library)
-                if owner is None or path == SRC / owner:
+                if owner is None or path.is_relative_to(SRC / owner):
                     continue
                 if library == "fastapi":
                     if path.is_relative_to(SRC / "http"):

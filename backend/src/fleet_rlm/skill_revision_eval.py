@@ -14,7 +14,7 @@ from . import agent, interpreter, llm_registry, rlm, workspace_files
 from .config import Settings
 from .eval_metrics import load_strict_json
 from .opt_runner import SKILL_REVISION_BENCHMARK
-from .optimize import (
+from .optimize.common import (
     _active_mlflow_run_id,
     _mlflow_tracking,
     _ProgressEmitter,

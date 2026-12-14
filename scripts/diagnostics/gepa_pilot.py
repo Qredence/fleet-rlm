@@ -12,10 +12,8 @@ from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from dspy_baseline import INPUTS, example_from_trace
 from fleet_rlm import llm_registry, rlm
 from fleet_rlm.config import Settings
-from fleet_rlm.optimize import (
-    _ephemeral_daytona_interpreter,
-    guard_database_url,
-)
+from fleet_rlm.optimize.common import guard_database_url
+from fleet_rlm.optimize.offline import _ephemeral_daytona_interpreter
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 from mlflow import MlflowClient
 from workflow_evidence import CASES, answer_passes

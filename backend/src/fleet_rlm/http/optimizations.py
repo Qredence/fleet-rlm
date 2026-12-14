@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import chatgpt_plan, llm_registry, opt_datasets, opt_runner
 from .. import db as store
 from ..config import Settings
-from ..opt_spec import IncumbentIdentity
+from ..opt_spec import IncumbentIdentity, JobOptions, RoleName
 from ..skills import SkillLabelNames
 from ..storage import StorageError
 from .dependencies import (
@@ -167,7 +167,7 @@ class LMRoleSelection(BaseModel):
     model: str | None = None
 
 
-class OptimizationJobCreate(opt_runner.JobOptions):
+class OptimizationJobCreate(JobOptions):
     model_config = ConfigDict(extra="forbid")
 
     target: OptimizationTarget | Literal["skill_revision"]
@@ -558,7 +558,7 @@ def _optimization_role_selection(
 
 def _requested_roles(
     effective: Settings, payload: OptimizationJobCreate
-) -> list[tuple[opt_runner.RoleName, LMRoleSelection | None, str]]:
+) -> list[tuple[RoleName, LMRoleSelection | None, str]]:
     if payload.target == "skill_revision":
         return [
             ("root_lm", payload.root_lm, effective.llm_model),
@@ -585,9 +585,9 @@ async def _resolve_role_credentials(
     runtime: Runtime,
     effective: Settings,
     payload: OptimizationJobCreate,
-) -> tuple[dict[opt_runner.RoleName, opt_runner.ResolvedRoleCredential], UUID | None]:
+) -> tuple[dict[RoleName, opt_runner.ResolvedRoleCredential], UUID | None]:
     provider_cache: dict[UUID, store.LLMProvider] = {}
-    resolved: dict[opt_runner.RoleName, opt_runner.ResolvedRoleCredential] = {}
+    resolved: dict[RoleName, opt_runner.ResolvedRoleCredential] = {}
 
     for role, requested, fallback_model in _requested_roles(effective, payload):
         selection = _optimization_role_selection(requested, fallback_model)
@@ -735,7 +735,7 @@ async def create_optimization_job(
 
     spec = opt_runner.JobRunSpec(
         target=payload.target,
-        **payload.model_dump(include=set(opt_runner.JobOptions.model_fields)),
+        **payload.model_dump(include=set(JobOptions.model_fields)),
         role_credentials=role_credentials,
         decision_provider_id=decision_provider_id,
     )

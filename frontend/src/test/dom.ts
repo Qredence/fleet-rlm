@@ -1,3 +1,5 @@
+// Import from a test file that opts in with `// @vitest-environment jsdom`.
+// The rest of the suite keeps running in Node.
 import { cleanup } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 
@@ -8,16 +10,16 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 }
-window.matchMedia = vi.fn((query: string) => ({
+window.matchMedia ??= (query: string) => ({
   matches: false,
   media: query,
   onchange: null,
-  addEventListener: vi.fn(),
-  removeEventListener: vi.fn(),
-  addListener: vi.fn(),
-  removeListener: vi.fn(),
-  dispatchEvent: vi.fn(() => false),
-}))
+  addEventListener() {},
+  removeEventListener() {},
+  addListener() {},
+  removeListener() {},
+  dispatchEvent: () => false,
+})
 
 afterEach(() => {
   cleanup()

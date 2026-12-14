@@ -495,12 +495,12 @@ async def test_keyless_promotion_provider_does_not_use_host_env_key(
     async def get_provider(_sessionmaker, _provider_id):
         return provider
 
-    monkeypatch.setattr(opt_runner.store, "get_llm_provider", get_provider)
+    monkeypatch.setattr(opt_runner.artifacts.store, "get_llm_provider", get_provider)
     settings = _make_settings()
     runtime = SimpleNamespace(sessionmaker=None, settings=settings)
     promo = SimpleNamespace(decision_provider_id=uuid4(), resolved_decision_model=None)
 
-    lm = await opt_runner._resolve_promotion_decision_lm(runtime, promo, settings)
+    lm = await opt_runner.artifacts._resolve_promotion_decision_lm(runtime, promo, settings)
 
     assert lm is not None
     assert select_backend(lm).clients["api_key"] == KEYLESS_API_KEY

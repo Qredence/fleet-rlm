@@ -1395,7 +1395,7 @@ async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch)
         )
     )
     root2, sub2 = models()
-    program = optimize._OfflineWorkspaceProgram(settings, sub_lm=sub2, pool=pool)
+    program = optimize.offline._OfflineWorkspaceProgram(settings, sub_lm=sub2, pool=pool)
     with dspy.context(lm=root2, adapter=WorkspaceAdapter()):
         offline = await asyncio.to_thread(program, **inputs)
     assert live.answer == offline.answer == "7"
