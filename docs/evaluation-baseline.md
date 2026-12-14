@@ -488,7 +488,7 @@ The native budget was set to 50, and its final three-example batch brought the a
 
 ## Hardened offline optimization cycle (2026-11-25)
 
-The hardened offline harness in `backend/src/fleet_rlm/optimize.py` runs ReAnchor and GEPA against lineage-disjoint JSONL datasets (`backend/eval_datasets/skills.jsonl`, `backend/eval_datasets/memory.jsonl`, `backend/eval_datasets/rlm.jsonl`, and `backend/eval_datasets/fixtures.py`) using an ephemeral Neon branch and canonical `FLEET_SKILLS_DIR=skills`.
+The hardened offline harness in `backend/src/fleet_rlm/optimize/` runs ReAnchor and GEPA against lineage-disjoint JSONL datasets (`backend/eval_datasets/skills.jsonl`, `backend/eval_datasets/memory.jsonl`, `backend/eval_datasets/rlm.jsonl`, and `backend/eval_datasets/fixtures.py`) using an ephemeral Neon branch and canonical `FLEET_SKILLS_DIR=skills`.
 
 Run the same targets on the current checkout with these commands.
 

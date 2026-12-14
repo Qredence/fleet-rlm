@@ -26,12 +26,8 @@ from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 from fleet_rlm.opt_runner import MEMORY_EVALUATION_POOL_SIZE
-from fleet_rlm.optimize import (
-    _ephemeral_daytona_pool,
-    _ProgressEmitter,
-    _write_json_atomic,
-    guard_database_url,
-)
+from fleet_rlm.optimize.common import _ProgressEmitter, _write_json_atomic, guard_database_url
+from fleet_rlm.optimize.offline import _ephemeral_daytona_pool
 from fleet_rlm.skills import (
     SkillDefinition,
     SkillRegistry,
