@@ -391,7 +391,7 @@ def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, mon
         output_path=tmp_path / "candidate.json",
         local_interpreter=True,
         holdout_repeats=1,
-        experiment=optimize.rlm_search.RlmExperiment(mode="baseline"),
+        experiment=optimize.rlm_cases.RlmExperiment(mode="baseline"),
     )
     assert expected_cases == {
         (split, family) for split in ("train", "val") for family in ("long-context", "workspace")
@@ -407,7 +407,7 @@ def test_slow_evaluation_resubmissions_share_only_the_same_arm_and_repeat(settin
     program = optimize.offline._OfflineWorkspaceProgram(settings, sub_lm=MagicMock())
     forward = MagicMock(return_value=dspy.Prediction(answer="ok"))
     monkeypatch.setattr(program, "forward", forward)
-    examples = optimize.rlm_search._repeat_holdout_examples(
+    examples = optimize.rlm_cases._repeat_holdout_examples(
         [dspy.Example(task="Say ok", case_id="slow", answer="ok", verifier={"type": "exact"})],
         repeats=2,
         include_case_id=True,
@@ -461,7 +461,7 @@ def test_challenge_baseline_keeps_scored_results_after_parse_errors(
         local_interpreter=True,
         holdout_repeats=1,
         num_threads=2,
-        experiment=optimize.rlm_search.RlmExperiment(mode="baseline"),
+        experiment=optimize.rlm_cases.RlmExperiment(mode="baseline"),
     )
     assert len(seen) == 12
     rows = result.report["baseline_cases"]
@@ -491,7 +491,7 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
             local_interpreter=True,
             holdout_repeats=1,
             num_threads=1,
-            experiment=optimize.rlm_search.RlmExperiment(mode="baseline"),
+            experiment=optimize.rlm_cases.RlmExperiment(mode="baseline"),
         )
     (row,) = result.report["baseline_cases"]
     assert result.report["baseline_evidence"]["complete"]
@@ -500,24 +500,24 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
     assert "Expected valid strict JSON" in row["feedback"]
     assert len(lm.history) == 3
     case = optimize.datasets.load_rlm_dataset(dataset)[0]
-    (qualification,) = optimize.rlm_search._repeat_holdout_examples(
+    (qualification,) = optimize.rlm_cases._repeat_holdout_examples(
         [case], repeats=1, include_case_id=True
     )
     assert "verify_action_failure" not in qualification.inputs()
     assert (
-        "verify_action_failure" not in optimize.rlm_search._with_case_id_inputs([case])[0].inputs()
+        "verify_action_failure" not in optimize.rlm_cases._with_case_id_inputs([case])[0].inputs()
     )
 
 
 def test_strict_checkpoint_resume_requires_known_objective(tmp_path):
-    experiment = optimize.rlm_search.RlmExperiment()
-    optimize.rlm_search._bind_gepa_log_dir(tmp_path, experiment)
+    experiment = optimize.rlm_cases.RlmExperiment()
+    optimize.rlm_gepa._bind_gepa_log_dir(tmp_path, experiment)
     (tmp_path / "gepa_state.bin").write_bytes(b"strict checkpoint")
-    optimize.rlm_search._bind_gepa_log_dir(tmp_path, experiment)
+    optimize.rlm_gepa._bind_gepa_log_dir(tmp_path, experiment)
     marker = tmp_path / "gepa-objective.txt"
     marker.unlink()
     with pytest.raises(ValueError, match="objective.*fresh --log-dir"):
-        optimize.rlm_search._bind_gepa_log_dir(tmp_path, experiment)
+        optimize.rlm_gepa._bind_gepa_log_dir(tmp_path, experiment)
     assert not marker.exists()
 
 
@@ -571,7 +571,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
             settings,
             **options,
             max_metric_calls=5,
-            experiment=optimize.rlm_search.RlmExperiment(mode="search"),
+            experiment=optimize.rlm_cases.RlmExperiment(mode="search"),
         )
     assert not evaluation_splits
     search = optimize.rlm_search.optimize_rlm(
@@ -579,7 +579,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         **options,
         output_path=candidate,
         log_dir=search_logs,
-        experiment=optimize.rlm_search.RlmExperiment(mode="search", variant="guided"),
+        experiment=optimize.rlm_cases.RlmExperiment(mode="search", variant="guided"),
     )
     assert search.saved and not search.report["eligible"]
     assert search.report["provenance"]["gepa_objective"] == "strict-v1"
@@ -596,9 +596,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
             settings,
             **options,
             log_dir=search_logs,
-            experiment=optimize.rlm_search.RlmExperiment(
-                mode="search", component_selector="action"
-            ),
+            experiment=optimize.rlm_cases.RlmExperiment(mode="search", component_selector="action"),
         )
     assert evaluation_splits == [{"val"}, {"val"}]
 
@@ -608,7 +606,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         **options,
         output_path=tmp_path / "independent.json",
         progress=optimize.common._ProgressEmitter(progress_path),
-        experiment=optimize.rlm_search.RlmExperiment(mode="compare", candidate=candidate),
+        experiment=optimize.rlm_cases.RlmExperiment(mode="compare", candidate=candidate),
     )
     assert evaluation_splits[2:] == [{"holdout"}, {"holdout"}]
     assert len(compile_splits) == 1
@@ -624,7 +622,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         == hashlib.sha256(candidate.read_bytes()).hexdigest()
     )
 
-    replay = optimize.rlm_search.RlmExperiment(
+    replay = optimize.rlm_cases.RlmExperiment(
         mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
     )
     with pytest.raises(ValueError, match="experimental only"):
@@ -650,7 +648,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
             settings,
             **options,
             log_dir=search_logs,
-            experiment=optimize.rlm_search.RlmExperiment(mode="search"),
+            experiment=optimize.rlm_cases.RlmExperiment(mode="search"),
         )
     search_logs = tmp_path / "independent-logs"
     optimize.rlm_search.optimize_rlm(
@@ -658,7 +656,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         **options,
         output_path=candidate,
         log_dir=search_logs,
-        experiment=optimize.rlm_search.RlmExperiment(mode="search", objective="graded"),
+        experiment=optimize.rlm_cases.RlmExperiment(mode="search", objective="graded"),
     )
     checkpoint = search_logs / "gepa_state.bin"
     checkpoint.write_bytes(b"graded checkpoint")
@@ -675,7 +673,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     assert (len(evaluation_splits), len(compile_splits)) == before
     assert marker.read_text().strip() == "graded-v1"
     assert checkpoint.read_bytes() == b"graded checkpoint"
-    replay = optimize.rlm_search.RlmExperiment(
+    replay = optimize.rlm_cases.RlmExperiment(
         mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
     )
     search_report = replay.search_report
@@ -882,9 +880,9 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
     case = dspy.Example(task="Count the rows.", verifier={"type": "exact", "expected": "42"})
     case = case.with_inputs("task")
     budget = 9
-    progress = optimize.rlm_search._GepaProgress(None, None, budget)
+    progress = optimize.rlm_gepa._GepaProgress(None, None, budget)
     with dspy.context(lm=DummyLM([{"plan": "Submit", "code": "SUBMIT('41')"}] * budget)):
-        compiled = optimize.rlm_search._compile_rlm_candidate(
+        compiled = optimize.rlm_gepa._compile_rlm_candidate(
             student,
             trainset=[case],
             valset=[case],
@@ -897,7 +895,7 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
             seed=0,
             auto=None,
             budget=budget,
-            experiment=optimize.rlm_search.RlmExperiment(component_selector=selector),
+            experiment=optimize.rlm_cases.RlmExperiment(component_selector=selector),
             progress=progress,
         )
 
@@ -921,7 +919,7 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
 
 
 def test_gepa_proposal_start_handles_missing_and_matching_provisional_rows():
-    progress = optimize.rlm_search._GepaProgress(None, None, 24)
+    progress = optimize.rlm_gepa._GepaProgress(None, None, 24)
     event = {
         "iteration": 1,
         "components": ["generate_action"],
@@ -995,7 +993,7 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
         adapter=optimize.offline._CorrectiveActionXMLAdapter(),
         interpreter_factory=LocalInterpreter,
     ):
-        optimize.rlm_search._compile_rlm_candidate(
+        optimize.rlm_gepa._compile_rlm_candidate(
             student,
             trainset=[case],
             valset=[case],
@@ -1006,8 +1004,8 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
             seed=7,
             auto=None,
             budget=9,
-            experiment=optimize.rlm_search.RlmExperiment(mode="search", variant=variant),
-            progress=optimize.rlm_search._GepaProgress(None, None, 9),
+            experiment=optimize.rlm_cases.RlmExperiment(mode="search", variant=variant),
+            progress=optimize.rlm_gepa._GepaProgress(None, None, 9),
         )
 
 
@@ -1275,7 +1273,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
         dataset=dataset,
         output_path=rejected_path,
         local_interpreter=True,
-        experiment=optimize.rlm_search.RlmExperiment(component_selector="action"),
+        experiment=optimize.rlm_cases.RlmExperiment(component_selector="action"),
     )
     assert rejected.report["gepa_component_selector"] == "action"
     assert rejected.saved is False
@@ -3105,7 +3103,7 @@ def get_case_fixtures(fixture_id: str):
     monkeypatch.setattr(workspace_files, "stage_workspace_bytes", stage_files)
     monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", collect_artifacts)
 
-    by_id, any_web = optimize.rlm_search._build_case_specs(loaded)
+    by_id, any_web = optimize.rlm_cases._build_case_specs(loaded)
     assert any_web is True
 
     sub_lm = dspy.LM("openai/gpt-4o-mini", api_key="offline")
@@ -4486,8 +4484,8 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
     )
 
     # Absent or minimal mocked detailed_results never crashes extraction.
-    assert optimize.rlm_search._extract_gepa_candidate_history(None) == []
-    assert optimize.rlm_search._extract_gepa_candidate_history(SimpleNamespace()) == []
+    assert optimize.rlm_gepa._extract_gepa_candidate_history(None) == []
+    assert optimize.rlm_gepa._extract_gepa_candidate_history(SimpleNamespace()) == []
 
     # Error messages emitted to progress.jsonl are scrubbed of secrets.
     err_progress = tmp_path / "err_progress.jsonl"
@@ -4545,7 +4543,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
         )
         loaded = optimize.datasets.load_rlm_dataset(custom_jsonl, settings=settings)
         assert len(loaded) == 1
-        by_id, _any_web = optimize.rlm_search._build_case_specs(loaded)
+        by_id, _any_web = optimize.rlm_cases._build_case_specs(loaded)
         files, _web = opt_datasets.resolve_case_fixtures(by_id["custom-inv-1"])
         assert files and any(name.endswith(".csv") for name in files)
 
@@ -4585,7 +4583,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
             ],
         )
         loaded_dir = optimize.datasets.load_rlm_dataset(dir_jsonl, settings=dir_settings)
-        by_id_dir, _any_web_dir = optimize.rlm_search._build_case_specs(loaded_dir)
+        by_id_dir, _any_web_dir = optimize.rlm_cases._build_case_specs(loaded_dir)
         dir_files, dir_web = opt_datasets.resolve_case_fixtures(by_id_dir["dir-1"])
         assert dir_files == {"metrics.csv": b"k,v\na,10\n"}
         assert dir_web == {"limit": 2, "searches": {}, "pages": {}}

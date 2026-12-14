@@ -45,7 +45,7 @@ from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 from fleet_rlm.http import chat as chat_routes
-from fleet_rlm.http import dependencies
+from fleet_rlm.http import dependencies, turn_common, turn_context, turn_workspace
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import turn as turns
 from fleet_rlm.interpreter import DaytonaError, NotFoundError
@@ -583,9 +583,11 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(turns, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(turns, "reconcile_managed_workspace", AsyncMock(return_value=set()))
-    monkeypatch.setattr(turns, "upload_workspace_file", AsyncMock())
+    monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
+    monkeypatch.setattr(
+        turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
+    )
+    monkeypatch.setattr(turn_workspace, "upload_workspace_file", AsyncMock())
     monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
@@ -611,11 +613,11 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "list_installed_skills", store.list_installed_skills)
     monkeypatch.setattr(db, "install_skill", store.install_skill)
     pull = AsyncMock(side_effect=pull_artifact)
-    monkeypatch.setattr(turns, "download_workspace_file", pull)
+    monkeypatch.setattr(turn_workspace, "download_workspace_file", pull)
     monkeypatch.setattr(db, "get_workspace_settings_overrides", store.get_workspace_overrides)
     monkeypatch.setattr(db, "update_workspace_settings_overrides", store.update_workspace_overrides)
     monkeypatch.setattr(db, "reset_workspace_settings_overrides", store.reset_workspace_overrides)
-    monkeypatch.setattr(turns, "list_new_artifacts", AsyncMock(return_value=[artifact]))
+    monkeypatch.setattr(turn_workspace, "list_new_artifacts", AsyncMock(return_value=[artifact]))
     memory = AsyncMock(side_effect=RuntimeError("Optional memory gate failed"))
     monkeypatch.setattr(memories_api, "consolidate_memory", memory)
 
@@ -1460,7 +1462,7 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     offline.sandbox.fs = SimpleNamespace(upload_file=AsyncMock(), remove=AsyncMock())
     monkeypatch.setattr(db, "publish_root_inputs", publish)
     restored = AsyncMock()
-    monkeypatch.setattr(turns, "upload_workspace_file", restored)
+    monkeypatch.setattr(turn_workspace, "upload_workspace_file", restored)
 
     async def run_workspace_task(workspace):
         path = db.inline_document_path(original_id)
@@ -1994,8 +1996,10 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
     failure = dspy.LMBillingError("private provider billing details")
     if role == "decision":
         decision_model = SimpleNamespace(model="typesafe:jev-test")
-        monkeypatch.setattr(turns, "_request_decision_lm", AsyncMock(return_value=decision_model))
-        monkeypatch.setattr(turns, "select_skills", Mock(side_effect=failure))
+        monkeypatch.setattr(
+            turn_context, "_request_decision_lm", AsyncMock(return_value=decision_model)
+        )
+        monkeypatch.setattr(turn_context, "select_skills", Mock(side_effect=failure))
         run = AsyncMock(
             return_value=dspy.Prediction(answer="Hello", history=dspy.History(messages=[]))
         )
@@ -2221,7 +2225,7 @@ async def test_publication_limits_reject_entire_batch_before_transfer(
         ),
     )
     monkeypatch.setattr(
-        turns,
+        turn_workspace,
         "list_new_artifacts",
         AsyncMock(
             return_value=[
@@ -2261,7 +2265,7 @@ async def test_artifact_scan_limit_prevents_publication_but_keeps_committed_byte
     scan = AsyncMock(
         side_effect=workspace_files.ArtifactScanLimit("Artifact scan exceeded its limit")
     )
-    monkeypatch.setattr(turns, "list_new_artifacts", scan)
+    monkeypatch.setattr(turn_workspace, "list_new_artifacts", scan)
 
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
 
@@ -2299,8 +2303,10 @@ async def test_artifact_activity_follows_the_commit_outcome(
     offline, monkeypatch, commit_before_error
 ):
     offline.store.session.daytona_sandbox_id = None
-    monkeypatch.setattr(turns, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox))
-    monkeypatch.setattr(turns, "prepare_sandbox", AsyncMock())
+    monkeypatch.setattr(
+        turn_workspace, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
+    )
+    monkeypatch.setattr(turn_workspace, "prepare_sandbox", AsyncMock())
     run = AsyncMock(
         return_value=dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
     )
@@ -3299,8 +3305,8 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
             raise interpreter.SandboxStartupError("Workspace probe failed")
 
     probe = AsyncMock(side_effect=prepare)
-    monkeypatch.setattr(turns, "allocate_session_sandbox", allocate)
-    monkeypatch.setattr(turns, "prepare_sandbox", probe)
+    monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", allocate)
+    monkeypatch.setattr(turn_workspace, "prepare_sandbox", probe)
     run = AsyncMock(
         return_value=dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
     )
@@ -3332,10 +3338,12 @@ async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monk
     session.daytona_sandbox_id = None
     run_id = offline.store.active_by_session[session.id] = uuid4()
     probe = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(turns, "prepare_sandbox", probe)
-    monkeypatch.setattr(turns, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox))
+    monkeypatch.setattr(turn_workspace, "prepare_sandbox", probe)
+    monkeypatch.setattr(
+        turn_workspace, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
+    )
     with pytest.raises(asyncio.CancelledError):
-        await turns._chat_sandbox(
+        await turn_workspace._chat_sandbox(
             api.app.state.runtime, session, offline.settings, owner_run_id=run_id
         )
     assert session.pending_sandbox_name == f"fleet-{run_id.hex}"
@@ -3369,17 +3377,17 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
             raise interpreter.SandboxStartupError("create response unavailable")
         return recovered
 
-    monkeypatch.setattr(turns, "allocate_session_sandbox", AsyncMock(side_effect=allocate))
+    monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", AsyncMock(side_effect=allocate))
     prepare = AsyncMock()
-    monkeypatch.setattr(turns, "prepare_sandbox", prepare)
+    monkeypatch.setattr(turn_workspace, "prepare_sandbox", prepare)
     first_id = offline.store.active_by_session[sid] = uuid4()
     with pytest.raises(interpreter.SandboxStartupError, match="create response"):
-        await turns._chat_sandbox(
+        await turn_workspace._chat_sandbox(
             api.app.state.runtime, session, offline.settings, owner_run_id=first_id
         )
     pending = session.pending_sandbox_name
     replacement_id = offline.store.active_by_session[sid] = uuid4()
-    sandbox = await turns._chat_sandbox(
+    sandbox = await turn_workspace._chat_sandbox(
         api.app.state.runtime, session, offline.settings, owner_run_id=replacement_id
     )
     assert sandbox is recovered and pending == f"fleet-{first_id.hex}"
@@ -3692,7 +3700,7 @@ async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
 
     if pinned:
         request_decision = AsyncMock(return_value=runtime.decision_lm)
-        monkeypatch.setattr(turns, "_request_decision_lm", request_decision)
+        monkeypatch.setattr(turn_context, "_request_decision_lm", request_decision)
 
     pins = [scientific.name] if pinned else []
     response = await offline.client.post(
@@ -3750,7 +3758,7 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     offline.remote_files.update(new_files)
 
     observed: dict[str, object] = {}
-    real_select_skills = turns.select_skills
+    real_select_skills = turn_context.select_skills
 
     def spy_select_skills(settings, registry, task, pinned_skills=None, **kwargs):
         observed["select_decision_lm"] = kwargs.get("decision_lm")
@@ -3784,8 +3792,8 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
         assert lm.num_retries == 0 and 0 < lm.kwargs["timeout"] <= 12
         return _skill_decisions(self, {"table": 0.85})
 
-    monkeypatch.setattr(turns, "select_skills", spy_select_skills)
-    monkeypatch.setattr(turns, "list_new_artifacts", spy_list_artifacts)
+    monkeypatch.setattr(turn_context, "select_skills", spy_select_skills)
+    monkeypatch.setattr(turn_workspace, "list_new_artifacts", spy_list_artifacts)
     monkeypatch.setattr(agent, "run_workspace_task", fake_turn)
     monkeypatch.setattr(dspy, "LM", fail_new_lm)
     monkeypatch.setattr(dspy.Predict, "forward", decide)
@@ -3878,9 +3886,11 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
 
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(turns, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(turns, "reconcile_managed_workspace", AsyncMock(return_value=set()))
-    monkeypatch.setattr(turns, "upload_workspace_file", AsyncMock())
+    monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
+    monkeypatch.setattr(
+        turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
+    )
+    monkeypatch.setattr(turn_workspace, "upload_workspace_file", AsyncMock())
     monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
@@ -3894,7 +3904,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
     monkeypatch.setattr(db, "search_memories", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "recall_procedures", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "get_workspace_settings_overrides", store.get_workspace_overrides)
-    monkeypatch.setattr(turns, "list_new_artifacts", AsyncMock(return_value=[]))
+    monkeypatch.setattr(turn_workspace, "list_new_artifacts", AsyncMock(return_value=[]))
     monkeypatch.setattr(memories_api, "consolidate_memory", AsyncMock())
 
     # Missing configured optimized_program_path fails fast during lifespan startup.
@@ -4254,7 +4264,7 @@ def test_turn_details_link_targets_the_mlflow_trace(offline):
             update={"mlflow_tracking_uri": "http://localhost:5001/metrics?token=excluded"}
         ),
     )
-    assert turns._trace_link(runtime, "tr-test") == (
+    assert turn_common._trace_link(runtime, "tr-test") == (
         "http://localhost:5001/metrics/#/experiments/1/traces?traceId=tr-test"
     )
 
@@ -4568,13 +4578,13 @@ async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
         active.remove(path)
         restored.add(destination)
 
-    monkeypatch.setattr(turns, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(turns, "upload_workspace_file", upload)
+    monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
+    monkeypatch.setattr(turn_workspace, "upload_workspace_file", upload)
     files = [
         SimpleNamespace(path=name, object_key=name, sha256="", size_bytes=0)
         for name in (f"artifacts/{index}.csv" for index in range(6))
     ]
-    await turns._hydrate_workspace(
+    await turn_workspace._hydrate_workspace(
         SimpleNamespace(storage=SimpleNamespace(download=download)), Mock(), files, 5
     )
     assert restored == {file.path for file in files}

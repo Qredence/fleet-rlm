@@ -34,7 +34,8 @@ from .common import (
     load_role_credentials,
 )
 from .reanchor import optimize_memory, optimize_skills
-from .rlm_search import RlmExperiment, optimize_rlm
+from .rlm_cases import RlmExperiment
+from .rlm_search import optimize_rlm
 
 
 def build_parser() -> argparse.ArgumentParser:

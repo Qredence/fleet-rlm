@@ -24,7 +24,7 @@ from fleet_rlm import api
 from fleet_rlm import chatgpt_plan as plan
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
-from fleet_rlm.http import turn as turns
+from fleet_rlm.http import turn_common
 
 MODEL = "gpt-6-luna"
 CATALOG = [{"slug": MODEL, "display_name": "GPT-6 Luna"}]
@@ -190,7 +190,9 @@ async def test_api_key_primary_can_run_when_plan_credentials_are_unreadable(serv
     assert sub_lm.model == f"chatgpt/{MODEL}"
     with pytest.raises(LMUnexpectedError) as failure:
         await sub_lm.acall(Request(sub_lm.model, (Message.user("Delegate"),)))
-    assert "credential storage is unavailable" in turns._turn_failure_message(failure.value, None)
+    assert "credential storage is unavailable" in turn_common._turn_failure_message(
+        failure.value, None
+    )
 
     assert service.defaults() == {"primary": reference, "sub": reference}
     service.set_defaults({"sub": None})
@@ -349,7 +351,7 @@ def test_inference_requires_terminal_success_and_redacts_errors(
         with pytest.raises(plan.PlanError, match=message) as failure:
             engine.complete(Request(MODEL, (Message.user("hi"),)))
     assert "secret" not in str(failure.value)
-    assert turns._turn_failure_message(failure.value, None) == str(failure.value)
+    assert turn_common._turn_failure_message(failure.value, None) == str(failure.value)
 
 
 @pytest.mark.parametrize("effort", [None, "high"])

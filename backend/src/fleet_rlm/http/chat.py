@@ -30,7 +30,8 @@ from .dependencies import (
     RuntimeDep,
     _skill_registry,
 )
-from .turn import Turn, TurnExecution, _finish_root, _trace_link, _TurnPermit
+from .turn import TurnExecution
+from .turn_common import Turn, _finish_root, _trace_link, _TurnPermit
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
