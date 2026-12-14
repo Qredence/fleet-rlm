@@ -39,7 +39,7 @@ printf '%s\n' '{"cpu_arch":"amd64"}' | daytona image build "fleet-rlm-$(git rev-
   --context "$context" --file - --yes
 ```
 
-When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.13 lock.
+When updating sandbox dependencies, edit `backend/snapshot/requirements.in` and refresh the Linux amd64 Python 3.13 lock. The image removes pip and sets `UV_SYSTEM_PYTHON=1`, so sandbox code installs packages only with `uv pip install`.
 
 ```bash
 uv pip compile backend/snapshot/requirements.in --python-version 3.13 \

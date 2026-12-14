@@ -343,8 +343,10 @@ class DaytonaCodeInterpreter:
     execution_instructions = (
         "Execute Python in /workspace. Inputs are under /workspace/files. "
         "Place generated files under /workspace/artifacts. For high-precision arithmetic, "
-        "prefer gmpy2 (MPFR) or mpmath when available. Package installation may be "
-        "unavailable in the sandbox. Use spawn_agent for recursive RLM "
+        "prefer gmpy2 (MPFR) or mpmath when available. Prefer preinstalled packages: the "
+        "network is usually blocked. To install a package, run "
+        "'uv pip install --system <package>'; never use pip or python -m pip. "
+        "Use spawn_agent for recursive RLM "
         "delegation through the host's depth limit. Keep each Python cell well within the "
         "execution timeout; once an answer is verified with a trusted library or two independent "
         "checks, call SUBMIT rather than re-implementing heavy algorithms from scratch."
