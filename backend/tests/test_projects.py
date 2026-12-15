@@ -569,8 +569,12 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     c = t.client
     v1 = (await c.post(t.files, json=request(t.file))).json()
     peer = await db.create_session(t.db, project_id=UUID(t.p))
-    root = await db.acquire_root_run(t.db, peer.id, "read the rows")
-    assert root.project_revision == 1
+    await db.update_workspace_settings_overrides(t.db, {"history_max_turns": 3})
+    try:
+        root = await db.acquire_root_run(t.db, peer.id, "read the rows")
+    finally:
+        await db.reset_workspace_settings_overrides(t.db)
+    assert root.project_revision == 1 and root.settings_snapshot == {"history_max_turns": 3}
     changed = await c.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
     v2 = (await c.post(t.files, json=request(changed.json(), base=v1["id"]))).json()
     sandbox, view = _view(t, root)
@@ -610,7 +614,7 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
         assert (await conn.get(db.Run, root.id)).project_inputs == inputs
 
     later = await db.acquire_root_run(t.db, peer.id, "read again")
-    assert later.project_revision == 2
+    assert later.project_revision == 2 and later.settings_snapshot == {}
     _, view = _view(t, later)
     async with AsyncExitStack() as stack:
         files = view(stack)
@@ -664,7 +668,12 @@ async def test_project_memory_stays_in_its_session(project, monkeypatch, setting
         t.db, session_id=t.a, content=marker + " local", approved=True
     )
     turn = SimpleNamespace(
-        session_id=t.a, project_id=UUID(t.p), prompt=marker, run_id=uuid4(), sub_lm=object()
+        session_id=t.a,
+        project_id=UUID(t.p),
+        prompt=marker,
+        run_id=uuid4(),
+        sub_lm=object(),
+        settings_snapshot=None,
     )
     try:
         assert [

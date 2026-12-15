@@ -40,6 +40,7 @@ class Turn:
     sub_lm: dspy.BaseLM | None = None
     project_id: UUID | None = None
     project_revision: int | None = None
+    settings_snapshot: dict | None = None
     selected_project_files: tuple[UUID, ...] = ()
     worker: asyncio.Task[list[dict]] | None = None
     finalizing: bool = False

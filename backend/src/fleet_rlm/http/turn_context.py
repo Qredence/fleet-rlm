@@ -143,7 +143,7 @@ async def _consolidate_memory(
             _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
 
     try:
-        effective = await _effective_settings(runtime)
+        effective = await _effective_settings(runtime, turn.settings_snapshot)
         active_artifacts = await opt_runner.resolve_active_artifacts(runtime, effective)
         effective = active_artifacts.settings
         decision_lm = active_artifacts.memory_decision_lm or await _request_decision_lm(

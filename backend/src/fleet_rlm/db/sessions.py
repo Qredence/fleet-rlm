@@ -36,6 +36,7 @@ from .models import (
     TerminalStatus,
     TurnConflictError,
     UploadConflictError,
+    WorkspaceSettings,
     upload_is_active,
 )
 from .projects import lock_active_project, lock_member
@@ -125,10 +126,20 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
     root = select(func.uuidv7(type_=Uuid).label("id")).cte()
 
     def statement(revision: int | None):
+        overrides = select(WorkspaceSettings.overrides_json).where(WorkspaceSettings.id == 1)
         return (
             insert(Run)
             .from_select(
-                ["id", "session_id", "root_run_id", "depth", "kind", "prompt", "project_revision"],
+                [
+                    "id",
+                    "session_id",
+                    "root_run_id",
+                    "depth",
+                    "kind",
+                    "prompt",
+                    "project_revision",
+                    "settings_snapshot",
+                ],
                 select(
                     root.c.id,
                     literal(session_id, Uuid),
@@ -137,6 +148,8 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
                     literal("root", Text),
                     literal(prompt, Text),
                     literal(revision, BigInteger),
+                    # Freeze the nonsecret workspace overrides this turn runs with.
+                    func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
                 ),
             )
             .returning(Run)

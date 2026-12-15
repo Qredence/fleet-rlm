@@ -158,7 +158,7 @@ class TurnExecution:
 
     async def prepare(self):
         await self.send_frame(self.stream.start())
-        effective = await _effective_settings(self.runtime)
+        effective = await _effective_settings(self.runtime, self.turn.settings_snapshot)
         self.active_artifacts = await opt_runner.resolve_active_artifacts(self.runtime, effective)
         self.effective = self.active_artifacts.settings
 

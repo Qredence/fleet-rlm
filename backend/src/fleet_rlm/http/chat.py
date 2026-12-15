@@ -152,6 +152,7 @@ async def _prepare_turn(
             permit,
             project_id=project_id,
             project_revision=run.project_revision,
+            settings_snapshot=run.settings_snapshot,
             selected_project_files=selected,
         )
         response.headers[_STREAM_HEADER] = "v1"

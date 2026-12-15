@@ -168,6 +168,8 @@ class Run(Base):
         BigInteger, CheckConstraint("project_revision IS NULL OR project_revision >= 0")
     )
     project_inputs: Mapped[list[JsonObject] | None] = mapped_column(JSONB(none_as_null=True))
+    # Nonsecret workspace overrides frozen at admission. Null on legacy rows.
+    settings_snapshot: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
 
 
 Index(_ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)

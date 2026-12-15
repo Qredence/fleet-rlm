@@ -40,6 +40,7 @@ def upgrade() -> None:
         ALTER TABLE runs ADD COLUMN project_revision bigint
             CHECK (project_revision IS NULL OR project_revision >= 0);
         ALTER TABLE runs ADD COLUMN project_inputs jsonb;
+        ALTER TABLE runs ADD COLUMN settings_snapshot jsonb;
         ALTER TABLE files ADD COLUMN origin_run_id uuid
             REFERENCES runs(id) ON DELETE SET NULL;
         CREATE INDEX idx_files_origin_run_id ON files(origin_run_id)
@@ -50,6 +51,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("""
         ALTER TABLE files DROP COLUMN origin_run_id;
+        ALTER TABLE runs DROP COLUMN settings_snapshot;
         ALTER TABLE runs DROP COLUMN project_inputs;
         ALTER TABLE runs DROP COLUMN project_revision;
     """)

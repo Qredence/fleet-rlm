@@ -327,7 +327,7 @@ class OfflineStore:
                 raise db.TurnConflictError
             run_id = uuid4()
             self.active_by_session[session_id] = run_id
-            return SimpleNamespace(id=run_id, project_revision=None)
+            return SimpleNamespace(id=run_id, project_revision=None, settings_snapshot=None)
 
     async def finish(self, _sessionmaker, run_id, *, status, **details):
         async with self():
