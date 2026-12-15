@@ -1,12 +1,13 @@
 """Project locks, immutable publication receipts and revision-pinned queries."""
 
 import hashlib
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,7 +74,9 @@ async def edit_project(
                 Session.upload_started_at > func.now() - _UPLOAD_LEASE,
             )
             pending = select(ProjectFile.id).where(
-                ProjectFile.project_id == project_id, ProjectFile.state == "staging"
+                ProjectFile.project_id == project_id,
+                ProjectFile.state == "staging",
+                ProjectFile.retry_at > func.clock_timestamp(),
             )
             if await db.scalar(select(running.exists() | pending.exists() | uploading.exists())):
                 raise ProjectError("Project still has active work")
@@ -110,9 +113,18 @@ class Save(BaseModel, extra="forbid"):
     source: FileSource | AnswerSource = Field(discriminator="kind")
 
 
+@dataclass(frozen=True)
+class _Answer:
+    """Reviewed answer bytes and the project versions its run opened."""
+
+    content: bytes
+    run_id: UUID
+    inputs: list[dict] | None
+
+
 async def _source(
     db: AsyncSession, project_id: UUID, source: FileSource | AnswerSource
-) -> File | bytes:
+) -> File | _Answer:
     member = await _lock_session(db, source.session_id)
     if member.project_id != project_id:
         raise ProjectError("Source not found", 404)
@@ -141,7 +153,22 @@ async def _source(
     content = run.answer.encode()
     if hashlib.sha256(content).hexdigest() != source.sha256:
         raise ProjectError("Reviewed answer changed")
-    return content
+    return _Answer(content, run.id, run.project_inputs)
+
+
+async def _lineage(db: AsyncSession, source: File | _Answer) -> list[str] | None:
+    """Record opened versions conservatively. None means the inputs are unknown."""
+    if isinstance(source, File):
+        if source.kind == "input" and source.origin_run_id is None:
+            return []  # A person's upload is a primary source.
+        inputs = (
+            await db.scalar(select(Run.project_inputs).where(Run.id == source.origin_run_id))
+            if source.origin_run_id is not None
+            else None
+        )
+    else:
+        inputs = source.inputs
+    return sorted({str(item["id"]) for item in inputs}) if inputs else None
 
 
 async def _check_head(db: AsyncSession, project_id: UUID, save: Save) -> None:
@@ -175,6 +202,11 @@ async def reserve(
         if receipt:
             if receipt.request_digest != digest:
                 raise ProjectError("Request ID already used for a different save")
+            if receipt.state == "staging" and await db.scalar(
+                select(func.clock_timestamp() >= receipt.retry_at)
+            ):
+                # The writer's lease ended. Its commit now fails, so report the outcome.
+                receipt.state = "abandoned"
             if receipt.state == "abandoned":
                 raise ProjectError("Save abandoned. Refresh and retry with a new request ID.")
             return receipt, None
@@ -182,10 +214,11 @@ async def reserve(
             raise ProjectError("Project is archived")
         source = await _source(db, project_id, save.source)
         await _check_head(db, project_id, save)
-        size = source.size_bytes if isinstance(source, File) else len(source)
+        size = source.size_bytes if isinstance(source, File) else len(source.content)
         if size > 256 * 1024**2:
             raise ProjectError("Project file exceeds 256 MiB", 413)
         file_id = uuid4()
+        dependencies = await _lineage(db, source)
         receipt = ProjectFile(
             id=file_id,
             project_id=project_id,
@@ -200,12 +233,13 @@ async def reserve(
             source_file_id=source.id if isinstance(source, File) else None,
             source_version=source.version if isinstance(source, File) else None,
             source_kind=source.kind if isinstance(source, File) else "answer",
-            source_run_id=save.source.run_id if isinstance(save.source, AnswerSource) else None,
+            source_run_id=source.origin_run_id if isinstance(source, File) else source.run_id,
+            dependency_ids=dependencies,
             state="staging",
             retry_at=func.clock_timestamp() + timedelta(minutes=5),
         )
         db.add(receipt)
-        return receipt, source.object_key if isinstance(source, File) else source
+        return receipt, source.object_key if isinstance(source, File) else source.content
 
 
 async def publish(factory: SessionFactory, row: ProjectFile, save: Save) -> ProjectFile:
@@ -238,8 +272,12 @@ async def abandon(factory: SessionFactory, file_id: UUID) -> None:
         )
 
 
+# A transfer stops within minutes. Deleting once after this window removes any late copy.
+LATE_COPY_WINDOW = timedelta(hours=1)
+
+
 async def claim_cleanup(factory: SessionFactory, limit: int) -> list[str]:
-    # Revisit tombstones even after a successful delete. A timed-out copy may land late.
+    # Revisit a tombstone until one delete follows the late-copy window, then retire it.
     async with factory.begin() as db:
         due = (
             select(ProjectFile.id)
@@ -248,13 +286,31 @@ async def claim_cleanup(factory: SessionFactory, limit: int) -> list[str]:
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
+        final = ProjectFile.created_at <= func.now() - LATE_COPY_WINDOW
         keys = await db.scalars(
             update(ProjectFile)
             .where(ProjectFile.id.in_(due), ProjectFile.state != "committed")
-            .values(state="abandoned", retry_at=func.now() + timedelta(hours=1))
+            .values(
+                state="abandoned",
+                retry_at=case(
+                    (final, literal_column("'9999-01-01 00:00:00+00'::timestamptz")),
+                    else_=ProjectFile.created_at + LATE_COPY_WINDOW,
+                ),
+            )
             .returning(ProjectFile.object_key)
         )
         return list(keys)
+
+
+async def retry_cleanup(factory: SessionFactory, keys: list[str]) -> None:
+    """Reschedule tombstones whose delete failed."""
+    if keys:
+        async with factory.begin() as db:
+            await db.execute(
+                update(ProjectFile)
+                .where(ProjectFile.object_key.in_(keys), ProjectFile.state == "abandoned")
+                .values(retry_at=func.now() + timedelta(minutes=10))
+            )
 
 
 async def catalog(
@@ -282,3 +338,76 @@ async def catalog(
         query = query.where(ProjectFile.path == path)
     rows = await db.scalars(query.order_by(ProjectFile.revision.desc()).offset(offset).limit(limit))
     return pin, list(rows)
+
+
+Freshness = Literal["source", "current", "stale", "unknown"]
+
+
+async def freshness(
+    db: AsyncSession, project_id: UUID, pin: int, rows: list[ProjectFile]
+) -> dict[UUID, Freshness]:
+    """Compare each recorded dependency, transitively, with its path's head at the pin."""
+    known: dict[UUID, ProjectFile] = {row.id: row for row in rows}
+    pending = {UUID(i) for row in rows for i in row.dependency_ids or ()} - known.keys()
+    for _ in range(8):  # Lineage is shallow. Unresolved deeper links stay unknown.
+        if not pending:
+            break
+        loaded = await db.scalars(
+            select(ProjectFile).where(
+                ProjectFile.project_id == project_id,
+                ProjectFile.id.in_(pending),
+                ProjectFile.state == "committed",
+            )
+        )
+        for row in loaded:
+            known[row.id] = row
+        pending = {
+            UUID(i) for row in known.values() for i in row.dependency_ids or ()
+        } - known.keys()
+    paths = {row.path for row in known.values()}
+    heads = dict(
+        (
+            await db.execute(
+                select(ProjectFile.path, func.max(ProjectFile.revision))
+                .where(
+                    ProjectFile.project_id == project_id,
+                    ProjectFile.state == "committed",
+                    ProjectFile.revision <= pin,
+                    ProjectFile.path.in_(paths),
+                )
+                .group_by(ProjectFile.path)
+            )
+        ).all()
+    )
+    verdicts: dict[UUID, Freshness] = {}
+
+    def judge(file_id: UUID, trail: frozenset[UUID]) -> Freshness:
+        if file_id in verdicts:
+            return verdicts[file_id]
+        row = known.get(file_id)
+        if row is None or file_id in trail:
+            return "unknown"
+        if row.source_kind == "input" and row.dependency_ids == []:
+            verdict: Freshness = "source"
+        elif not row.dependency_ids:
+            verdict = "unknown"
+        else:
+            verdict = "current"
+            for dependency in map(UUID, row.dependency_ids):
+                parent = known.get(dependency)
+                if parent is None or parent.revision is None:
+                    verdict = "unknown" if verdict == "current" else verdict
+                    continue
+                if heads.get(parent.path, 0) > parent.revision:
+                    verdict = "stale"
+                    break
+                upstream = judge(dependency, trail | {file_id})
+                if upstream == "stale":
+                    verdict = "stale"
+                    break
+                if upstream == "unknown":
+                    verdict = "unknown"
+        verdicts[file_id] = verdict
+        return verdict
+
+    return {row.id: judge(row.id, frozenset()) for row in rows}

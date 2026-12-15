@@ -163,6 +163,11 @@ class Run(Base):
     error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     finished_at: Mapped[datetime | None]
+    # A project root's frozen catalog view and the verified versions it staged.
+    project_revision: Mapped[int | None] = mapped_column(
+        BigInteger, CheckConstraint("project_revision IS NULL OR project_revision >= 0")
+    )
+    project_inputs: Mapped[list[JsonObject] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 Index(_ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)
@@ -196,6 +201,7 @@ class File(Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     kind: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    origin_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
 
     @property
     def version(self) -> str:
@@ -241,6 +247,13 @@ class Memory(Base):
         TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
     )
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+Index(
+    "idx_files_origin_run_id",
+    File.origin_run_id,
+    postgresql_where=File.origin_run_id.is_not(None),
+)
 
 
 Index("idx_memories_search_tsv", Memory.search_tsv, postgresql_using="gin")

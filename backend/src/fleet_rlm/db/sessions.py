@@ -279,7 +279,7 @@ async def finish_run(
                 .values(sandbox_needs_cleanup=True)
             )
         if files:
-            await _publish_files(connection, row.session_id, files)
+            await _publish_files(connection, row.session_id, files, origin_run_id=run_id)
     return True
 
 

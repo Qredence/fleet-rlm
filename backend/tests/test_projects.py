@@ -400,3 +400,113 @@ async def test_expired_upload_cannot_commit_after_archive(project):
     response = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"changed")})
     assert response.status_code == 409
     assert (await t.client.get(t.session + "/files")).json() == [t.file]
+
+
+async def test_expired_receipts_and_bounded_cleanup(project):
+    if os.getenv("FLEET_TEST_ISOLATED_DB") != "1":
+        pytest.skip("Global cleanup requires an isolated test database")
+    t = project
+    c = t.client
+    payload = request(t.file)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def stalled(source, key, **kwargs):
+        started.set()
+        await release.wait()
+
+    t.storage.copy_verified = stalled
+    saving = asyncio.create_task(c.post(t.files, json=payload))
+    await asyncio.wait_for(started.wait(), 5)
+    pending = await c.post(t.files, json=payload)
+    assert pending.status_code == 202
+    file_id = UUID(pending.json()["id"])
+    async with t.db.begin() as conn:
+        # The writer's lease ends while its transfer still runs.
+        await conn.execute(
+            update(ProjectFile)
+            .where(ProjectFile.id == file_id)
+            .values(retry_at=func.now(), created_at=func.now() - timedelta(hours=2))
+        )
+    assert (await c.post(t.files, json=payload)).status_code == 409
+    archive = {"expected_revision": 0, "archive": True}
+    release.set()
+    assert (await saving).status_code == 409
+    key = f"projects/{t.p}/objects/{file_id}"
+    assert key in await projects.claim_cleanup(t.db, 500)
+    async with t.db() as conn:
+        retired = await conn.get(ProjectFile, file_id)
+        assert retired.state == "abandoned" and retired.retry_at.year > 9000
+    assert key not in await projects.claim_cleanup(t.db, 500)
+    await projects.retry_cleanup(t.db, [key])
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(ProjectFile).where(ProjectFile.id == file_id).values(retry_at=func.now())
+        )
+    assert key in await projects.claim_cleanup(t.db, 500)
+    assert (await c.patch(f"/api/projects/{t.p}", json=archive)).status_code == 200
+    assert (await c.get(f"/api/projects/{t.p}")).json()["archived_at"]
+    archived = (await c.get("/api/projects?archived=true&limit=100")).json()
+    assert t.p in [row["id"] for row in archived]
+    assert t.p not in [row["id"] for row in (await c.get("/api/projects?limit=100")).json()]
+    assert (await c.get(f"/api/projects/{uuid4()}")).status_code == 404
+
+
+async def test_lineage_marks_stale_and_unknown_results(project):
+    t = project
+    c = t.client
+    source = (await c.post(t.files, json=request(t.file))).json()
+    assert source["freshness"] == "source" and source["dependency_ids"] == []
+    root = await db.acquire_root_run(t.db, t.a, "sum the source")
+    keys = {name: t.storage.new_key(t.a) for name in ("total", "legacy")}
+    for key in keys.values():
+        t.storage.objects[key] = b"30"
+    digest = hashlib.sha256(b"30").hexdigest()
+    staged = [
+        dict(
+            path="artifacts/total.txt",
+            kind="artifact",
+            object_key=keys["total"],
+            sha256=digest,
+            size_bytes=2,
+        )
+    ]
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(db.Run)
+            .where(db.Run.id == root.id)
+            .values(project_inputs=[{"id": source["id"], "path": source["path"], "revision": 1}])
+        )
+    assert await db.finish_run(t.db, root.id, status="completed", answer="30", files=staged)
+    await db.upsert_file_record(
+        t.db,
+        t.a,
+        path="artifacts/legacy.txt",
+        kind="artifact",
+        object_key=keys["legacy"],
+        sha256=digest,
+        size_bytes=2,
+    )
+    listed = {row["path"]: row for row in (await c.get(t.session + "/files")).json()}
+    total = (
+        await c.post(t.files, json=request(listed["artifacts/total.txt"], "results/total.txt"))
+    ).json()
+    assert total["dependency_ids"] == [source["id"]] and total["freshness"] == "current"
+    note = dict(
+        request_id=str(uuid4()),
+        path="notes/total.txt",
+        expected_file_id=None,
+        source=dict(kind="answer", session_id=str(t.a), run_id=str(root.id), sha256=digest),
+    )
+    assert (await c.post(t.files, json=note)).json()["freshness"] == "current"
+    legacy = request(listed["artifacts/legacy.txt"], "results/legacy.txt")
+    assert (await c.post(t.files, json=legacy)).json()["freshness"] == "unknown"
+    changed = await c.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
+    assert (
+        await c.post(t.files, json=request(changed.json(), base=source["id"]))
+    ).status_code == 201
+    heads = {row["path"]: row for row in (await c.get(t.files)).json()["files"]}
+    assert heads["results/total.txt"]["freshness"] == "stale"
+    assert heads["notes/total.txt"]["freshness"] == "stale"
+    assert heads["results/legacy.txt"]["freshness"] == "unknown"
+    pinned = {row["path"]: row for row in (await c.get(t.files + "?revision=4")).json()["files"]}
+    assert pinned["results/total.txt"]["freshness"] == "current"

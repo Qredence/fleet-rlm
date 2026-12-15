@@ -74,6 +74,7 @@ class Version(BaseModel, from_attributes=True):
     source_run_id: UUID | None
     dependency_ids: list[UUID] | None
     created_at: datetime
+    freshness: catalog.Freshness | None = None
 
 
 class Page(BaseModel):
@@ -90,15 +91,25 @@ async def create_project(payload: ProjectCreate, db: DbDep) -> ProjectView:
 
 
 @router.get("")
-async def list_projects(db: DbDep, limit: Limit = 20, offset: Offset = 0) -> list[ProjectView]:
+async def list_projects(
+    db: DbDep, limit: Limit = 20, offset: Offset = 0, archived: bool = False
+) -> list[ProjectView]:
     projects = await db.scalars(
         select(Project)
-        .where(Project.archived_at.is_(None))
+        .where(Project.archived_at.is_not(None) if archived else Project.archived_at.is_(None))
         .order_by(Project.id.desc())
         .offset(offset)
         .limit(limit)
     )
     return [ProjectView.model_validate(project) for project in projects]
+
+
+@router.get("/{project_id}")
+async def get_project(project_id: UUID, db: DbDep) -> ProjectView:
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    return ProjectView.model_validate(project)
 
 
 @router.patch("/{project_id}")
@@ -137,7 +148,20 @@ async def files(
     pin, rows = await catalog.catalog(
         db, project_id, revision, _path(path) if path is not None else None, offset, limit
     )
-    return Page(revision=pin, files=[Version.model_validate(row) for row in rows])
+    verdicts = await catalog.freshness(db, project_id, pin, rows)
+    return Page(revision=pin, files=[_version(row, verdicts.get(row.id)) for row in rows])
+
+
+def _version(row: ProjectFile, freshness: catalog.Freshness | None = None) -> Version:
+    return Version.model_validate(row).model_copy(update={"freshness": freshness})
+
+
+async def _committed(factory: catalog.SessionFactory, row: ProjectFile) -> Version:
+    if row.revision is None:
+        return _version(row)
+    async with factory() as db:
+        verdicts = await catalog.freshness(db, row.project_id, row.revision, [row])
+    return _version(row, verdicts[row.id])
 
 
 async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> None:
@@ -169,7 +193,7 @@ async def save_file(
         response.status_code = 200 if row.state == "committed" else 202
         if row.state == "staging":
             response.headers["Retry-After"] = "2"
-        return Version.model_validate(row)
+        return await _committed(factory, row)
     try:
         # The blocking SDK can outlive the deadline. Only this request may commit.
         transfer = asyncio.create_task(_transfer(runtime, row, source))
@@ -191,7 +215,7 @@ async def save_file(
                 headers={"Retry-After": "2"},
             ) from error
         raise
-    return Version.model_validate(committed)
+    return await _committed(factory, committed)
 
 
 @router.get("/{project_id}/files/{file_id}")

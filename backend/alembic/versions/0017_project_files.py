@@ -1,4 +1,4 @@
-"""Project publication receipts and immutable versions."""
+"""Project publication receipts, immutable versions, run pins and file origins."""
 
 from alembic import op
 
@@ -37,8 +37,20 @@ def upgrade() -> None:
             WHERE state = 'committed';
         CREATE INDEX idx_project_recovery ON project_files(retry_at)
             WHERE state <> 'committed';
+        ALTER TABLE runs ADD COLUMN project_revision bigint
+            CHECK (project_revision IS NULL OR project_revision >= 0);
+        ALTER TABLE runs ADD COLUMN project_inputs jsonb;
+        ALTER TABLE files ADD COLUMN origin_run_id uuid
+            REFERENCES runs(id) ON DELETE SET NULL;
+        CREATE INDEX idx_files_origin_run_id ON files(origin_run_id)
+            WHERE origin_run_id IS NOT NULL;
     """)
 
 
 def downgrade() -> None:
+    op.execute("""
+        ALTER TABLE files DROP COLUMN origin_run_id;
+        ALTER TABLE runs DROP COLUMN project_inputs;
+        ALTER TABLE runs DROP COLUMN project_revision;
+    """)
     op.drop_table("project_files")

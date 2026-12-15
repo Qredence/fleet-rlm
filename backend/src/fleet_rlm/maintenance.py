@@ -14,7 +14,7 @@ from typing import Any
 
 from . import db as store
 from .config import Settings
-from .db.projects import claim_cleanup
+from .db.projects import claim_cleanup, retry_cleanup
 from .http.dependencies import release_deleting_session
 from .interpreter import AsyncDaytona, DaytonaError, SandboxStartupError, make_daytona_client
 from .skills import SkillRegistry, legacy_installed_files
@@ -129,13 +129,14 @@ async def cleanup_projects(settings: Settings, limit: int) -> tuple[bool, dict[s
         await store.check_schema_revision(engine)
         with closing(ObjectStorage(settings)) as storage:
             keys = await claim_cleanup(factory, limit)
-            failed = 0
+            failed = []
             for key in keys:
                 try:
                     await storage.delete_object(key)
                 except StorageError:
-                    failed += 1
-            return failed == 0, {"checked": len(keys), "failed": failed}
+                    failed.append(key)
+            await retry_cleanup(factory, failed)
+            return not failed, {"checked": len(keys), "failed": len(failed)}
     finally:
         await engine.dispose()
 

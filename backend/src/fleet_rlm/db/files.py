@@ -62,7 +62,7 @@ async def publish_root_inputs(
     async with db.begin() as connection:
         await _lock_session(connection, session_id)
         await _require_active_root(connection, session_id, run_id)
-        return await _publish_files(connection, session_id, files)
+        return await _publish_files(connection, session_id, files, origin_run_id=run_id)
 
 
 async def upsert_file_record(
@@ -105,7 +105,11 @@ def replaced_file_paths(existing: Iterable[str], new: Iterable[str]) -> list[str
 
 
 async def _publish_files(
-    connection: AsyncSession, session_id: UUID, files: list[StagedFile]
+    connection: AsyncSession,
+    session_id: UUID,
+    files: list[StagedFile],
+    *,
+    origin_run_id: UUID | None = None,
 ) -> list[File]:
     existing = dict(
         (
@@ -134,7 +138,10 @@ async def _publish_files(
             delete(File).where(File.session_id == session_id, File.path.in_(shadowed))
         )
     published = [
-        (await connection.scalars(_file_upsert(session_id, **file))).one() for file in files
+        (
+            await connection.scalars(_file_upsert(session_id, origin_run_id=origin_run_id, **file))
+        ).one()
+        for file in files
     ]
     await connection.execute(
         delete(ObjectCleanup).where(
