@@ -6,6 +6,12 @@ The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers
 
 [HTTP dependencies](../backend/src/fleet_rlm/http/dependencies.py) own runtime access and workspace validation. [Model resolution](../backend/src/fleet_rlm/http/models.py) belongs to the request layer. Routers remain independent.
 
+## Project storage
+
+The [projects API](../backend/src/fleet_rlm/http/projects.py) shares the workspace bearer. A session can belong to one project from creation. Projects separate context inside a trusted workspace. Project chat remains disabled while automatic facts can cross sessions.
+
+The [catalog](../backend/src/fleet_rlm/db/projects.py) locks the project before the session for admission and publication. A receipt reserves an immutable key. The host copies a stored file or uploads a reviewed answer and verifies the bytes outside SQL. A second transaction checks the source, path head and lease before assigning the revision. Session deletion leaves project objects and receipts intact. Missing dependency IDs mean inputs are unknown. See [publication and recovery](runbooks/operating-fleet-rlm.md#test-project-publication).
+
 ## Chat and workspace
 
 The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one root per session, watches for disconnects and sends AI SDK frames followed by raw `[DONE]`.

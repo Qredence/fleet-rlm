@@ -12,17 +12,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile
 from fastapi import File as Upload
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.types import Receive, Scope, Send
 
 from .. import chatgpt_plan
 from .. import db as store
 from .. import memory as memories_api
 from ..activity import public_transcript
+from ..db.projects import lock_member
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
@@ -45,6 +44,7 @@ from .dependencies import (
     _safe_component,
     _session,
     _skill_registry,
+    _TemporaryFileResponse,
     _try_object_cleanup,
     _valid_file_path,
     release_deleting_session,
@@ -65,6 +65,7 @@ _LOG = logging.getLogger(__name__)
 
 
 class SessionCreate(BaseModel):
+    project_id: UUID | None = None
     title: str = Field(default="New session", min_length=1)
 
 
@@ -87,6 +88,7 @@ class SessionView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    project_id: UUID | None = None
     title: str
     model_override: str | None = None
     reasoning_override: ReasoningOverride | None = None
@@ -102,6 +104,7 @@ class FileView(BaseModel):
     id: UUID
     session_id: UUID
     path: str
+    version: str
     sha256: str
     size_bytes: int
     kind: str
@@ -156,9 +159,7 @@ class RefineTurnView(BaseModel):
     memory: MemoryView | None
 
 
-async def _editable_session(db: AsyncSession, session_id: UUID) -> store.Session:
-    # FOR UPDATE serializes mutations with the FK check on a concurrent root INSERT.
-    session = await _session(db, session_id, for_update=True)
+async def _require_idle(db: AsyncSession, session_id: UUID) -> None:
     if await db.scalar(
         select(store.Run.id).where(
             store.Run.session_id == session_id,
@@ -167,26 +168,39 @@ async def _editable_session(db: AsyncSession, session_id: UUID) -> store.Session
         )
     ):
         raise HTTPException(409, "Session already has a running turn")
-    return session
 
 
 @router.post("/sessions", status_code=201)
-async def create_session(db: DbDep, payload: SessionCreate | None = None) -> SessionView:
+async def create_session(
+    db: DbDep, runtime: RuntimeDep, payload: SessionCreate | None = None
+) -> SessionView:
+    payload = payload or SessionCreate()
+    if payload.project_id and not runtime.settings.projects_enabled:
+        raise HTTPException(404, "Projects are disabled")
     async with db.begin():
-        session = store.Session(title=(payload or SessionCreate()).title)
-        db.add(session)
+        session = await store.insert_session(db, title=payload.title, project_id=payload.project_id)
     return SessionView.model_validate(session)
 
 
 @router.get("/sessions")
 async def list_sessions(
     db: DbDep,
+    runtime: RuntimeDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    project_id: UUID | None = None,
+    standalone: bool = False,
 ) -> list[SessionView]:
+    query = select(store.Session)
+    if project_id:
+        if standalone:
+            raise HTTPException(422, "Choose either project_id or standalone")
+        if not runtime.settings.projects_enabled:
+            raise HTTPException(404, "Projects are disabled")
+        query = query.where(store.Session.project_id == project_id)
+    elif standalone:
+        query = query.where(store.Session.project_id.is_(None))
     sessions = await db.scalars(
-        select(store.Session)
-        .order_by(store.Session.updated_at.desc(), store.Session.id.desc())
-        .limit(limit)
+        query.order_by(store.Session.updated_at.desc(), store.Session.id.desc()).limit(limit)
     )
     return [SessionView.model_validate(session) for session in sessions]
 
@@ -269,6 +283,7 @@ async def edit_session(
             else_=store.Session.reasoning_override,
         )
     async with db.begin():
+        await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
         try:
             await store.lock_model_providers(db, (changes.get("model_override"),))
         except store.OptimizationConflictError as error:
@@ -293,7 +308,7 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep) -> None:
         if session is None:
             raise store.SessionNotFoundError(session_id)
         if not session.deleting:
-            session = await _editable_session(db, session_id)
+            await _require_idle(db, session_id)
             if store.upload_is_active(session):
                 raise HTTPException(409, "Session already has an upload in progress")
             session.deleting = True
@@ -345,7 +360,8 @@ async def upload_file(
 
     key = ObjectStorage.new_key(session_id)
     async with runtime.sessionmaker() as db, db.begin():
-        session = await _editable_session(db, session_id)
+        session = await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
+        await _require_idle(db, session_id)
         if store.upload_is_active(session):
             raise HTTPException(409, "Session already has an upload in progress")
         session.upload_key = key
@@ -555,14 +571,6 @@ async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -
         headers=_attachment_headers(file_path),
         media_type="application/octet-stream",
     )
-
-
-class _TemporaryFileResponse(FileResponse):
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
 
 
 @router.get("/memories")

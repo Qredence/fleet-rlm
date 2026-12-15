@@ -16,6 +16,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .core import _completed_turns, _lock_session, _on_conflict, _require_active_root
 from .files import _publish_files
@@ -35,16 +36,36 @@ from .models import (
     UploadConflictError,
     upload_is_active,
 )
+from .projects import lock_active_project, lock_member
 from .providers import lock_model_providers
 
 
+async def insert_session(
+    connection: AsyncSession,
+    *,
+    title: str,
+    model_override: str | None = None,
+    project_id: UUID | None = None,
+) -> Session:
+    if project_id is not None:
+        await lock_active_project(connection, project_id)
+    await lock_model_providers(connection, (model_override,))
+    session = Session(title=title, model_override=model_override, project_id=project_id)
+    connection.add(session)
+    return session
+
+
 async def create_session(
-    db: SessionFactory, *, title: str = "New session", model_override: str | None = None
+    db: SessionFactory,
+    *,
+    title: str = "New session",
+    model_override: str | None = None,
+    project_id: UUID | None = None,
 ) -> Session:
     async with db.begin() as connection:
-        await lock_model_providers(connection, (model_override,))
-        session = Session(title=title, model_override=model_override)
-        connection.add(session)
+        session = await insert_session(
+            connection, title=title, model_override=model_override, project_id=project_id
+        )
     return session
 
 
@@ -119,7 +140,7 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
         _ROOT_LOCK_INDEX, TurnConflictError(f"Session {session_id} already has a running root")
     ):
         async with db.begin() as connection:
-            session = await _lock_session(connection, session_id)
+            session = await lock_member(connection, session_id)
             if upload_is_active(session):
                 raise UploadConflictError(f"Session {session_id} already has an upload in progress")
             if session.upload_key is not None:

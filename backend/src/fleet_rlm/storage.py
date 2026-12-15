@@ -184,6 +184,15 @@ class ObjectStorage:
             raise
         return digest, size
 
+    async def copy_verified(self, source: str, key: str, *, sha256: str, size: int) -> None:
+        def copy() -> None:
+            self._client.copy_object(
+                Bucket=self.bucket, Key=key, CopySource={"Bucket": self.bucket, "Key": source}
+            )
+            self._read_verified(key, sha256=sha256, size=size)
+
+        await _transfer(copy)
+
     async def delete_object(self, key: str) -> None:
         """Delete a single object from the workspace bucket."""
         await _transfer(lambda: self._client.delete_object(Bucket=self.bucket, Key=key))

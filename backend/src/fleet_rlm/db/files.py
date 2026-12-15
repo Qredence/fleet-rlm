@@ -31,6 +31,7 @@ from .models import (
     SessionNotFoundError,
     StagedFile,
 )
+from .projects import lock_member
 
 
 def inline_document_path(run_id: UUID) -> str:
@@ -73,7 +74,7 @@ async def upsert_file_record(
 ) -> File:
     async with db.begin() as connection:
         if expected_upload is not None:
-            session = await _lock_session(connection, session_id)
+            session = await lock_member(connection, session_id)
             if session.upload_key != expected_upload:
                 raise SessionNotFoundError(session_id)
             session.upload_key = session.upload_started_at = None

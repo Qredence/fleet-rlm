@@ -168,6 +168,42 @@ uv run fleet-rlm import-installed-skills
 
 The command reads the files in name order and never changes them. It reports each file as `imported`, `unchanged` (already stored with the same bytes), `conflicts` (a bundled name or alias, or a stored skill with different content), or `invalid`, and exits with status 1 when any file needs attention. Rerun it safely after fixing a file. Remove the directory once the report shows nothing left to import.
 
+## Test project publication
+
+Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0016_projects` and `0017_project_files`, then confirm with `uv run alembic current`. Set `FLEET_PROJECTS_ENABLED=true` only on test workers. The default is off. Project chat stays blocked even with this flag enabled.
+
+1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions`. Omit it for a standalone session. Filter sessions by either `project_id` or `standalone=true`. Membership is permanent.
+2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID, SHA-256 and opaque `version`. A replacement can keep the same ID and digest while changing the version.
+3. Send this body to `POST /api/projects/{id}/files` with real values. Use a fresh UUID for each new intent. Supply the current head ID to replace a path. Explicit null creates only.
+
+```json
+{
+  "request_id": "<uuid>",
+  "path": "sources/rows.csv",
+  "expected_file_id": null,
+  "source": {
+    "kind": "file",
+    "session_id": "<uuid>",
+    "file_id": "<uuid>",
+    "sha256": "<hex>",
+    "version": "<opaque version>"
+  }
+}
+```
+
+Use one filename under `sources/`, `results/` or `notes/`. The save limit is 256 MiB per object. For a reviewed answer use `notes/<name>` and a source containing `kind: "answer"`, `session_id`, `run_id` and the SHA-256 of the completed root answer encoded as UTF-8. Inline messages are ineligible.
+
+4. List heads with `GET /api/projects/{id}/files`. Keep the returned `revision` on subsequent pages with `offset` and `limit` (default 20, maximum 100). Supply an exact `path` for newest-first history. Read verified bytes with `GET /api/projects/{id}/files/{file_id}`. Delete the source session and compare the download again. An unknown dependency list gives no freshness guarantee.
+5. To rename or archive, send `expected_revision` and `name` or `archive: true` to `PATCH /api/projects/{id}`. Active roots, uploads and staging receipts block archive. Archived versions remain readable.
+
+### Recover a save
+
+After a disconnect or 503, repeat the same body and request ID. A new commit returns 201, a committed replay 200 and a pending transfer 202 with `Retry-After`. For 409, refresh the source and head, review the conflict, then choose a new request ID. The session draft remains available unless deleted.
+
+Run `uv run fleet-rlm cleanup-project-files --limit 20` periodically from the host. Transfers have a four-minute deadline and reservations expire after five minutes. Each pass claims up to the limit before deleting abandoned objects outside SQL. Retained receipts become eligible again after one hour to catch failed deletes and late copies. Investigate nonzero exits. Keep cleanup running during rollback.
+
+For rollback, disable `FLEET_PROJECTS_ENABLED` and restart all workers on a build compatible with the installed head. Retain the tables and bucket. Never downgrade across saved project data. Before wider use, verify hosted copy, readback and cleanup, and set a retention budget.
+
 ## Resume interrupted session deletion
 
 `DELETE /api/sessions/{id}` marks the session deleting before it removes the Daytona sandbox and the session's objects. If a provider fails, the session stays marked and the request returns 503. To finish marked sessions without waiting for a client retry, run from `backend/`:

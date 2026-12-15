@@ -22,12 +22,14 @@ import dspy
 import httpx
 import mlflow
 import pytest
+import test_phase1_locking
 from botocore.response import StreamingBody
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, delete
 from sqlalchemy.exc import DataError, OperationalError
 from test_phase2_engine import dispatch_prompt as dispatch_prompt
+from test_phase2_engine import settings as settings
 
 from fleet_rlm import (
     agent,
@@ -57,6 +59,7 @@ from fleet_rlm.storage import (
     StorageObjectMissing,
 )
 
+postgres = test_phase1_locking.db
 _AUTH = {"Authorization": "Bearer offline-token"}
 _PAYLOAD = {
     "pinned_skills": ["table"],
@@ -230,6 +233,9 @@ class OfflineStore:
             return None
         entity = query.column_descriptions[0]["entity"]
         params = query.compile().params
+        if entity is db.Session:
+            session = self.sessions.get(params["id_1"])
+            return session.project_id if session else None
         if entity is db.Run:
             return self.active_by_session.get(params.get("session_id_1", self.session_id))
         session_id = params.get("session_id_1", self.session_id)
@@ -2206,6 +2212,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     ("limit", "expected"),
     [
         ("artifact_max_files", "exceed the count limit (1)"),
+        (None, "exceed the count limit (32)"),
         ("artifact_max_file_bytes", "exceeds the per-file limit (1 bytes)"),
         ("artifact_max_total_bytes", "exceed the per-turn size limit (1 bytes)"),
     ],
@@ -2214,9 +2221,10 @@ async def test_publication_limits_reject_entire_batch_before_transfer(
     offline, monkeypatch, limit, expected
 ):
     runtime = api.app.state.runtime
-    api.app.state.runtime = replace(
-        runtime, settings=runtime.settings.model_copy(update={limit: 1})
-    )
+    if limit is not None:
+        api.app.state.runtime = replace(
+            runtime, settings=runtime.settings.model_copy(update={limit: 1})
+        )
     monkeypatch.setattr(
         agent,
         "run_workspace_task",
@@ -2234,6 +2242,12 @@ async def test_publication_limits_reject_entire_batch_before_transfer(
             ]
         ),
     )
+
+    if limit is None:
+        turn_workspace.list_new_artifacts.return_value = [
+            {"path": f"/workspace/artifacts/{i}.txt", "sha256": "a" * 64, "size_bytes": 1}
+            for i in range(33)
+        ]
 
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
 
@@ -2635,6 +2649,7 @@ async def test_patch_session_edits_title_and_model_override(offline):
     assert set(body) == {
         "id",
         "title",
+        "project_id",
         "model_override",
         "reasoning_override",
         "daytona_sandbox_id",
@@ -2967,6 +2982,7 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
         (session_model or "openai/gpt-4.1", None),
         ("openai/gpt-4.1-mini", None),
     ]
+    assert offline.memory.await_args.kwargs["sub_lm"] is observed["sub_lm"]
     assert observed["sub_lm"] is not startup_sub_lm
     assert observed["optimized_state"] is None
     assert created_decision_models == ["typesafe:jev-2026-01"]
@@ -3101,6 +3117,7 @@ async def test_sessions_crud_messages_files_and_limit(offline):
         db.File(
             session_id=offline.store.session_id,
             path="files/z.csv",
+            object_key="z",
             sha256="1" * 64,
             size_bytes=10,
             kind="input",
@@ -3110,6 +3127,7 @@ async def test_sessions_crud_messages_files_and_limit(offline):
         db.File(
             session_id=offline.store.session_id,
             path="artifacts/a.txt",
+            object_key="a",
             sha256="2" * 64,
             size_bytes=20,
             kind="artifact",
@@ -4837,3 +4855,127 @@ async def test_web_procedure_without_benchmark_keeps_session_approval(offline, m
             },
         )
     ).status_code == 200
+
+
+@pytest.mark.parametrize("selection", ["environment", "registered", "plan"])
+async def test_distillation_uses_turn_submodel(offline, monkeypatch, selection):
+    runtime = api.app.state.runtime
+    selected = DummyLM([])
+    if selection == "plan":
+        monkeypatch.setattr(
+            http_models, "_chat_defaults", AsyncMock(return_value=(object(), {"sub": "local"}))
+        )
+        monkeypatch.setattr(http_models.chatgpt_plan, "build_lm", lambda *_: (selected, "local"))
+    elif selection == "registered":
+        offline.store.workspace_overrides["sub_llm_model"] = f"provider/{uuid4()}/model"
+        monkeypatch.setattr(
+            http_models, "_registered_chat_model", AsyncMock(return_value=(selected, "registered"))
+        )
+    else:
+        runtime.sub_lm = selected
+    observed = []
+
+    async def predict(self, **kwargs):
+        if self.signature is memories_api.MemoryGate:
+            return SimpleNamespace(
+                worth_saving=SimpleNamespace(value=True, probability=1),
+                action=SimpleNamespace(value="insert"),
+                scope=SimpleNamespace(value="session"),
+            )
+        if self.signature is memories_api.DistillMemory:
+            observed.append(dspy.settings.lm)
+            return SimpleNamespace(content="Retain currency", supersedes_id=None)
+        raise AssertionError(self.signature)
+
+    async def solve(workspace):
+        assert workspace.sub_lm is selected
+        return dspy.Prediction(answer="EUR", history=dspy.History(messages=[]))
+
+    monkeypatch.setattr(agent, "run_workspace_task", solve)
+    monkeypatch.setattr(dspy.Predict, "aforward", predict)
+    monkeypatch.setattr(db, "save_or_update_memory", AsyncMock())
+    offline.memory.side_effect = _real_consolidate
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert response.status_code == 200
+    assert observed == [selected]
+
+
+_real_consolidate = memories_api.consolidate_memory
+
+
+@pytest.fixture
+async def workspace_api(postgres, monkeypatch, settings):
+    runtime = SimpleNamespace(
+        sessionmaker=postgres,
+        storage=OfflineStorage(None),
+        settings=settings.model_copy(
+            update={"api_bearer_token": SecretStr("offline-token"), "projects_enabled": False}
+        ),
+        skills=SkillRegistry(()),
+        turn_semaphore=asyncio.Semaphore(2),
+    )
+    monkeypatch.setattr(api.app.state, "runtime", runtime, raising=False)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api.app), base_url="https://test", headers=_AUTH
+    ) as client:
+        yield client, runtime
+
+
+async def test_two_standalone_sessions(postgres, workspace_api):
+    client, runtime = workspace_api
+    storage = runtime.storage
+    a, b = await db.create_session(postgres), await db.create_session(postgres)
+    marker = f"fleetcurrency{uuid4().hex}"
+    fact = await db.save_or_update_memory(postgres, session_id=None, content=marker, approved=True)
+    try:
+        response = await client.post(
+            f"/api/sessions/{a.id}/files", files={"file": ("rows.csv", b"10,20")}
+        )
+        assert response.status_code == 201
+        prompt = "private " * 3000
+        root = await db.acquire_root_run(postgres, a.id, prompt)
+        await turn_workspace._retain_inline_documents(
+            runtime, SimpleNamespace(session_id=a.id, run_id=root.id, prompt=prompt)
+        )
+        key = storage.new_key(a.id)
+        storage.objects[key] = b"30"
+        assert await db.finish_run(
+            postgres,
+            root.id,
+            status="completed",
+            answer="30",
+            files=[
+                dict(
+                    object_key=key,
+                    path="artifacts/total.txt",
+                    sha256=hashlib.sha256(b"30").hexdigest(),
+                    kind="artifact",
+                    size_bytes=2,
+                )
+            ],
+        )
+        assert {item.path for item in await db.list_session_files(postgres, a.id)} == {
+            "files/rows.csv",
+            "artifacts/total.txt",
+            db.inline_document_path(root.id),
+        }
+        assert await db.get_saved_result(postgres, a.id, root.id) == "30"
+        assert await db.get_session_prior_prompt(postgres, a.id, root.id) == prompt
+        assert not await db.list_session_files(postgres, b.id)
+        assert not await db.list_saved_results(postgres, b.id)
+        assert not await db.get_session_prior_turns(postgres, b.id, max_turns=8, max_chars=16000)
+        for read in [db.get_session_prior_prompt, db.get_saved_result]:
+            with pytest.raises(ValueError, match="unavailable"):
+                await read(postgres, b.id, root.id)
+        local = await db.save_or_update_memory(
+            postgres, session_id=a.id, content=marker + " private", approved=True
+        )
+        assert {m.id for m in await db.search_memories(postgres, a.id, marker)} == {
+            local.id,
+            fact.id,
+        }
+        assert [m.id for m in await db.search_memories(postgres, b.id, marker)] == [fact.id]
+    finally:
+        async with postgres.begin() as connection:
+            await connection.execute(delete(db.Session).where(db.Session.id.in_([a.id, b.id])))
+            await connection.execute(delete(db.Memory).where(db.Memory.id == fact.id))

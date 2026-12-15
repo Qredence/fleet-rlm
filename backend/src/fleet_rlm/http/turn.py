@@ -299,6 +299,7 @@ class TurnExecution:
             self.session.model_override,
             self.session.reasoning_override,
         )
+        self.turn.sub_lm = sub_lm
         self.billing_model = ("primary", model_label)
         tool_skills: dict[str, str] = {}
         self.result = await agent.run_workspace_task(

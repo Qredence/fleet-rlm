@@ -61,6 +61,9 @@ async def _consolidate(
     trace_id: str | None,
     budget: ModelCallBudget | None = None,
 ) -> None:
+    if turn.sub_lm is None:
+        _LOG.info("Skipped memory consolidation for %s (no admitted submodel)", turn.run_id)
+        return
     try:
         async with asyncio.timeout(_MEMORY_ADMISSION_SECONDS):
             await runtime.memory_semaphore.acquire()
@@ -157,6 +160,7 @@ async def _consolidate_memory(
             answer,
             merged[:3],
             on_save=save,
+            sub_lm=turn.sub_lm,
             decision_lm=decision_lm,
             budget=budget,
         )

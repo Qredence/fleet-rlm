@@ -14,7 +14,7 @@ from uuid import UUID
 import dspy
 from fastapi import Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -136,15 +136,19 @@ _WORKSPACE_STARTUP_HELP = (
 )
 
 
-async def _session(
-    db: AsyncSession, session_id: UUID, *, for_update: bool = False
-) -> store.Session:
-    session = await db.get(
-        store.Session, session_id, with_for_update=store.SESSION_WRITE_LOCK if for_update else None
-    )
+async def _session(db: AsyncSession, session_id: UUID) -> store.Session:
+    session = await db.get(store.Session, session_id)
     if session is None or session.deleting:
         raise store.SessionNotFoundError(session_id)
     return session
+
+
+class _TemporaryFileResponse(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
 
 
 def _safe_component(name: str) -> bool:

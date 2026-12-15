@@ -153,7 +153,9 @@ async def _admit_root(
     request: Request, runtime: Runtime, session_id: UUID, prompt: str
 ) -> store.Run:
     sessionmaker = runtime.sessionmaker
-    await store.get_session_or_raise(sessionmaker, session_id)
+    session = await store.get_session_or_raise(sessionmaker, session_id)
+    if session.project_id is not None:
+        raise HTTPException(409, "Project chat is not available yet")
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
     try:

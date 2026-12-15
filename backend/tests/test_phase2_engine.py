@@ -260,6 +260,7 @@ def test_single_router_rejects_missing_probability_and_ignores_legacy_state(
 async def test_memory_gate(
     settings, tmp_path, monkeypatch, value, action, probability, scope, saved_action, approved
 ):
+    selected = dspy.LM("openai/selected")
     gate = dspy.Predict(MemoryGate)
     gate.fields = {"worth_saving": {"threshold": 0.6}}
     path = tmp_path / "gate.json"
@@ -272,6 +273,7 @@ async def test_memory_gate(
         assert len(kwargs["existing_memories"]) == 3
         assert len(kwargs["task"]) == 2000
         if self.signature is DistillMemory:
+            assert dspy.settings.lm is selected
             assert kwargs["scope"] == scope
             return SimpleNamespace(content="The CSV uses EUR.", supersedes_id="current")
         assert self.fields["worth_saving"]["threshold"] == 0.6
@@ -288,7 +290,9 @@ async def test_memory_gate(
         {"id": item, "content": "Uses USD", "scope": "session"}
         for item in ["current", "two", "three", "four"]
     ]
-    candidate = await consolidate_memory(settings, "x" * 3000, "EUR", memories, on_save=save)
+    candidate = await consolidate_memory(
+        settings, "x" * 3000, "EUR", memories, on_save=save, sub_lm=selected
+    )
     assert (candidate.action, candidate.scope, candidate.approved) == (
         saved_action,
         scope,

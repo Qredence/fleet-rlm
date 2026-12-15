@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+import dspy
 from mlflow.entities import LiveSpan
 
 from .. import chatgpt_plan
@@ -36,6 +37,7 @@ class Turn:
     skills: SkillRegistry
     deadline: float
     permit: _TurnPermit
+    sub_lm: dspy.BaseLM | None = None
     worker: asyncio.Task[list[dict]] | None = None
     finalizing: bool = False
     finalized: bool = False

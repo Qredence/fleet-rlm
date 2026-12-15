@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     db_max_overflow: int = 5
     db_pool_recycle_seconds: int = 300
 
+    projects_enabled: bool = False
     shared_deployment: bool = False
     provider_admin_token: SecretStr | None = None
     api_bearer_token: SecretStr | None = None

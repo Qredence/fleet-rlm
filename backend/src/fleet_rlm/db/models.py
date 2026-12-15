@@ -1,5 +1,6 @@
 """Postgres tables, type aliases and repository errors."""
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, TypedDict
 from uuid import UUID
@@ -59,10 +60,70 @@ class Base(DeclarativeBase):
     }
 
 
+class Project(Base):
+    __tablename__ = "projects"
+    __table_args__ = (CheckConstraint("revision >= 0"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    name: Mapped[str]
+    revision: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    archived_at: Mapped[datetime | None]
+
+
+class ProjectFile(Base):
+    __tablename__ = "project_files"
+    __table_args__ = (
+        UniqueConstraint("project_id", "request_id"),
+        UniqueConstraint("project_id", "revision"),
+        CheckConstraint("size_bytes >= 0"),
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'"),
+        CheckConstraint(
+            "(state = 'committed' AND revision IS NOT NULL AND revision > 0) "
+            "OR (state IN ('staging','abandoned') AND revision IS NULL)"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="RESTRICT"))
+    path: Mapped[str]
+    request_id: Mapped[UUID]
+    request_digest: Mapped[str] = mapped_column(CHAR(64))
+    expected_file_id: Mapped[UUID | None]
+    object_key: Mapped[str] = mapped_column(unique=True)
+    sha256: Mapped[str] = mapped_column(CHAR(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    source_session_id: Mapped[UUID]
+    source_file_id: Mapped[UUID | None]
+    source_run_id: Mapped[UUID | None]
+    source_version: Mapped[str | None]
+    source_kind: Mapped[str]
+    dependency_ids: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    state: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    retry_at: Mapped[datetime]
+    revision: Mapped[int | None] = mapped_column(BigInteger)
+
+
+Index(
+    "idx_project_heads",
+    ProjectFile.project_id,
+    ProjectFile.path,
+    ProjectFile.revision.desc(),
+    postgresql_where=ProjectFile.state == "committed",
+)
+Index(
+    "idx_project_recovery", ProjectFile.retry_at, postgresql_where=ProjectFile.state != "committed"
+)
+
+
 class Session(Base):
     __tablename__ = "sessions"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    project_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), index=True
+    )
     title: Mapped[str]
     daytona_sandbox_id: Mapped[str | None] = mapped_column(Text, unique=True)
     pending_sandbox_name: Mapped[str | None]
@@ -135,6 +196,10 @@ class File(Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     kind: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+    @property
+    def version(self) -> str:
+        return hashlib.sha256(self.object_key.encode()).hexdigest()
 
 
 class StagedFile(TypedDict):

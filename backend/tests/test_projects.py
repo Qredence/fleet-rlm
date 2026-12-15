@@ -1,0 +1,402 @@
+"""HTTP publication with independent PostgreSQL transactions and offline objects."""
+
+import asyncio
+import hashlib
+import os
+from datetime import timedelta
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID, uuid4
+
+import pytest
+from botocore.response import StreamingBody
+from sqlalchemy import delete, func, update
+from sqlalchemy.exc import IntegrityError, OperationalError
+from test_phase3_api import (
+    postgres as postgres,
+)
+from test_phase3_api import (
+    settings as settings,
+)
+from test_phase3_api import (
+    workspace_api as workspace_api,
+)
+
+from fleet_rlm import db, maintenance
+from fleet_rlm.db import projects
+from fleet_rlm.db.models import Project, ProjectFile
+from fleet_rlm.http import projects as routes
+from fleet_rlm.storage import ObjectStorage
+
+
+def request(file, path="sources/rows.csv", base=None):
+    return dict(
+        request_id=str(uuid4()),
+        path=path,
+        expected_file_id=base,
+        source=dict(
+            kind="file",
+            session_id=file["session_id"],
+            file_id=file["id"],
+            sha256=file["sha256"],
+            version=file["version"],
+        ),
+    )
+
+
+@pytest.fixture
+async def project(workspace_api):
+    client, runtime = workspace_api
+    storage = runtime.storage
+    assert (await client.get("/api/projects")).status_code == 404
+    runtime.settings.projects_enabled = True
+    assert (await client.get("/api/projects", headers={"Authorization": ""})).status_code == 401
+    ids = []
+    for name in ("Test P", "Test Q"):
+        result = await client.post("/api/projects", json={"name": name})
+        assert result.status_code == 201
+        ids.append(result.json()["id"])
+    p, q = ids
+    member = await client.post("/api/sessions", json={"project_id": p})
+    assert member.status_code == 201
+    a = member.json()["id"]
+    session = f"/api/sessions/{a}"
+
+    async def upload():
+        response = await client.post(session + "/files", files={"file": ("rows.csv", b"10,20")})
+        assert response.status_code == 201
+        return response.json()
+
+    async def copy(source, key, *, sha256, size):
+        data = storage.objects[source]
+        assert hashlib.sha256(data).hexdigest() == sha256 and len(data) == size
+        storage.objects[key] = data
+
+    async def put(key, path):
+        data = path.read_bytes()
+        storage.objects[key] = data
+        return hashlib.sha256(data).hexdigest(), len(data)
+
+    storage.copy_verified = copy
+    storage.put_object = put
+    try:
+        yield SimpleNamespace(
+            client=client,
+            db=runtime.sessionmaker,
+            storage=storage,
+            p=p,
+            q=q,
+            session=session,
+            a=UUID(a),
+            files=f"/api/projects/{p}/files",
+            upload=upload,
+            file=await upload(),
+        )
+    finally:
+        async with runtime.sessionmaker.begin() as conn:
+            keys = [UUID(i) for i in ids]
+            await conn.execute(delete(db.Session).where(db.Session.project_id.in_(keys)))
+            await conn.execute(delete(ProjectFile).where(ProjectFile.project_id.in_(keys)))
+            await conn.execute(delete(Project).where(Project.id.in_(keys)))
+
+
+async def test_membership_and_archive_race(project):
+    t = project
+    c = t.client
+    url = f"/api/projects/{t.p}"
+    other = await db.create_session(t.db, project_id=UUID(t.q))
+    assert other.project_id == UUID(t.q)
+    assert (await c.get(f"/api/sessions?project_id={t.p}&limit=1")).json()[0]["id"] == str(t.a)
+    assert (await c.get(f"/api/sessions?project_id={t.p}&standalone=true")).status_code == 422
+    assert all(
+        not row["project_id"] for row in (await c.get("/api/sessions?standalone=true")).json()
+    )
+    assert (await c.patch(t.session, json={"project_id": t.q})).status_code == 422
+    with pytest.raises(IntegrityError):
+        async with t.db.begin() as conn:
+            await conn.execute(
+                update(db.Session).where(db.Session.id == t.a).values(project_id=UUID(t.q))
+            )
+    chat = await c.post(
+        t.session + "/chat",
+        json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "hello"}]}]},
+    )
+    assert chat.status_code == 409 and "Project chat" in chat.text
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    roots = await asyncio.gather(
+        *(db.acquire_root_run(t.db, sid, "parallel") for sid in (t.a, peer.id))
+    )
+    assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
+    await asyncio.gather(*(db.finish_run(t.db, r.id, status="cancelled") for r in roots))
+    rename = await c.patch(url, json={"expected_revision": 0, "name": "Renamed"})
+    assert rename.json()["revision"] == 1
+    assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
+    payload = {"expected_revision": 1, "archive": True}
+    root, archive = await asyncio.gather(
+        db.acquire_root_run(t.db, t.a, "compute"),
+        c.patch(url, json=payload),
+        return_exceptions=True,
+    )
+    if isinstance(root, db.Run):
+        assert archive.status_code == 409
+        await db.finish_run(t.db, root.id, status="cancelled")
+        archive = await c.patch(url, json=payload)
+    else:
+        assert isinstance(root, projects.ProjectError)
+    assert archive.status_code == 200
+    assert (await c.post("/api/sessions", json={"project_id": t.p})).status_code == 409
+    assert (await c.post(t.session + "/files", files={"file": ("b.csv", b"x")})).status_code == 409
+    assert (await c.post(t.files, json=request(t.file))).status_code == 409
+    with pytest.raises(projects.ProjectError, match="archived"):
+        await db.acquire_root_run(t.db, t.a, "blocked")
+
+
+async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
+    t = project
+    c = t.client
+    payload = request(t.file)
+    publish = projects.publish
+
+    async def lose_ack(*args):
+        await publish(*args)
+        raise OperationalError("commit", {}, RuntimeError("ack lost"))
+
+    monkeypatch.setattr(projects, "publish", lose_ack)
+    assert (await c.post(t.files, json=payload)).status_code == 503
+    monkeypatch.setattr(projects, "publish", publish)
+    root = await db.acquire_root_run(t.db, t.a, "sum")
+    key = t.storage.new_key(t.a)
+    t.storage.objects[key] = b"30"
+    digest = hashlib.sha256(b"30").hexdigest()
+    note = dict(
+        request_id=str(uuid4()),
+        path="notes/answer.txt",
+        expected_file_id=None,
+        source=dict(kind="answer", session_id=str(t.a), run_id=str(root.id), sha256=digest),
+    )
+    assert (await c.post(t.files, json=note)).status_code == 409
+    assert await db.finish_run(
+        t.db,
+        root.id,
+        status="completed",
+        answer="30",
+        files=[
+            dict(
+                path="artifacts/total.txt",
+                kind="artifact",
+                object_key=key,
+                sha256=digest,
+                size_bytes=2,
+            )
+        ],
+    )
+    artifact = (await c.get(t.session + "/files")).json()[0]
+    assert artifact["kind"] == "artifact"
+    result = request(artifact, "results/total.txt")
+    for body in [result, note]:
+        assert (await c.post(t.files, json=body)).status_code == 201
+    assert (await c.delete(t.session)).status_code == 204
+    b = await db.create_session(t.db, project_id=UUID(t.p))
+    assert not await db.list_session_files(t.db, b.id)
+    for body, expected in [(payload, b"10,20"), (note, b"30"), (result, b"30")]:
+        replay = await c.post(t.files, json=body)
+        assert replay.status_code == 200 and "object_key" not in replay.text
+        file_id = replay.json()["id"]
+        assert (await c.get(f"{t.files}/{file_id}")).content == expected
+        assert (await c.get(f"/api/projects/{t.q}/files/{file_id}")).status_code == 404
+    assert (await c.post(t.files, json={**payload, "path": "results/other"})).status_code == 409
+    assert (await c.get(t.files)).json()["revision"] == 3
+    t.storage.objects[f"projects/{t.p}/objects/{file_id}"] = b"99"
+    assert (await c.get(f"{t.files}/{file_id}")).status_code == 503
+
+
+async def test_racing_writers_and_pinned_pages(project):
+    t = project
+    c = t.client
+    first = (await c.post(t.files, json=request(t.file))).json()
+    copy = t.storage.copy_verified
+    barrier = asyncio.Barrier(2)
+
+    async def together(*args, **kwargs):
+        await asyncio.wait_for(barrier.wait(), 5)
+        await copy(*args, **kwargs)
+
+    t.storage.copy_verified = together
+
+    async def race(*bodies):
+        responses = await asyncio.gather(*(c.post(t.files, json=b) for b in bodies))
+        return sorted(r.status_code for r in responses)
+
+    assert await race(request(t.file, base=first["id"]), request(t.file, base=first["id"])) == [
+        201,
+        409,
+    ]
+    assert await race(request(t.file, "sources/a"), request(t.file, "sources/z")) == [201, 201]
+    page = (await c.get(t.files + "?limit=1&offset=1")).json()
+    assert page["revision"] == 4 and page["files"][0]["revision"] == 2
+    assert (await c.get(t.files + "?revision=1")).json()["files"] == [first]
+    history = (await c.get(t.files, params={"path": first["path"]})).json()
+    assert [row["revision"] for row in history["files"]] == [2, 1]
+    assert (await c.get(t.session + "/files/files/rows.csv")).content == b"10,20"
+
+
+@pytest.mark.parametrize("event", ["replace", "delete", "expire"])
+async def test_pending_and_late_copy(project, event):
+    t = project
+    if event == "expire" and os.getenv("FLEET_TEST_ISOLATED_DB") != "1":
+        pytest.skip("Global cleanup requires an isolated test database")
+    c = t.client
+    payload = request(t.file)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(source, key, **kwargs):
+        data = t.storage.objects[source]
+        started.set()
+        await release.wait()
+        t.storage.objects[key] = data
+
+    t.storage.copy_verified = delayed
+    saving = asyncio.create_task(c.post(t.files, json=payload))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        pending = await c.post(t.files, json=payload)
+        assert pending.status_code == 202 and pending.headers["Retry-After"]
+        assert (
+            await c.patch(f"/api/projects/{t.p}", json={"archive": True, "expected_revision": 0})
+        ).status_code == 409
+        file_id = UUID(pending.json()["id"])
+        key = f"projects/{t.p}/objects/{file_id}"
+
+        async def reap():
+            async with t.db.begin() as conn:
+                await conn.execute(
+                    update(ProjectFile).where(ProjectFile.id == file_id).values(retry_at=func.now())
+                )
+            assert key in await projects.claim_cleanup(t.db, 500)
+            t.storage.objects.pop(key, None)
+
+        if event == "replace":
+            new = await t.upload()
+            assert new["id"] == t.file["id"] and new["version"] != t.file["version"]
+        elif event == "delete":
+            assert (await c.delete(t.session)).status_code == 204
+        else:
+            await reap()
+    finally:
+        release.set()
+    assert (await saving).status_code == 409
+    assert (await c.post(t.files, json=payload)).status_code == 409
+    assert (await c.get(t.files)).json() == {"revision": 0, "files": []}
+    if event == "expire":
+        assert key in t.storage.objects
+        await reap()
+        assert key not in t.storage.objects
+
+
+async def test_invalid_sources_and_corrupt_copy(project):
+    t = project
+    c = t.client
+    payload = request(t.file)
+    assert (await c.post(f"/api/projects/{t.q}/files", json=payload)).status_code == 404
+    for path in ["bad", "results/../x", "sources/inline-message-a", "sources/%2e", "notes/a/b"]:
+        assert (await c.post(t.files, json=request(t.file, path))).status_code == 422
+    del payload["expected_file_id"]
+    assert (await c.post(t.files, json=payload)).status_code == 422
+    adapter = ObjectStorage.__new__(ObjectStorage)
+    adapter.bucket = "test"
+    adapter._client = Mock()
+    adapter._client.get_object.return_value = {
+        "ContentLength": 5,
+        "Body": StreamingBody(BytesIO(b"wrong"), 5),
+    }
+    t.storage.copy_verified = adapter.copy_verified
+    response = await c.post(t.files, json=request(t.file))
+    assert response.status_code == 503
+    adapter._client.copy_object.assert_called_once()
+    assert (await c.get(t.files)).json()["files"] == []
+
+
+async def test_transfer_deadline_and_operator_cleanup(project, monkeypatch):
+    if os.getenv("FLEET_TEST_ISOLATED_DB") != "1":
+        pytest.skip("Global cleanup requires an isolated test database")
+    t = project
+    committed = (await t.client.post(t.files, json=request(t.file))).json()
+    safe = f"projects/{t.p}/objects/{committed['id']}"
+    done = asyncio.Event()
+    release = asyncio.Event()
+    late = []
+
+    async def stalled(source, key, **kwargs):
+        late.append(key)
+        await release.wait()
+        t.storage.objects[key] = t.storage.objects[source]
+        done.set()
+
+    t.storage.copy_verified = stalled
+    monkeypatch.setattr(routes, "_TRANSFER_SECONDS", 0.05)
+    payload = request(t.file, "sources/other")
+    try:
+        response = await asyncio.wait_for(t.client.post(t.files, json=payload), 2)
+        assert response.status_code == 503
+    finally:
+        release.set()
+    await asyncio.wait_for(done.wait(), 2)
+    assert (await t.client.post(t.files, json=payload)).status_code == 409
+    engine = SimpleNamespace(dispose=AsyncMock())
+    monkeypatch.setattr(db, "create_db", lambda _: (engine, t.db))
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(maintenance, "ObjectStorage", lambda _: t.storage)
+    t.storage.delete_object = AsyncMock(side_effect=lambda key: t.storage.objects.pop(key, None))
+    ok, report = await maintenance.cleanup_projects(None, 500)
+    assert ok and report["checked"] >= 1
+    assert late[0] not in t.storage.objects and safe in t.storage.objects
+    assert (await t.client.get(t.files)).json()["files"] == [committed]
+
+
+async def test_normalization_and_source_guards(project):
+    t = project
+    c = t.client
+    payload = request(t.file, "sources/e\u0301.csv")
+    saved = await c.post(t.files, json=payload)
+    assert saved.status_code == 201
+    assert saved.json()["path"] == "sources/é.csv"
+    payload["path"] = "sources/é.csv"
+    assert (await c.post(t.files, json=payload)).status_code == 200
+    assert (await c.post(t.files, json=request(t.file, payload["path"]))).status_code == 409
+    bad = request(t.file)
+    bad["source"]["object_key"] = "spoof"
+    assert (await c.post(t.files, json=bad)).status_code == 422
+    async with t.db.begin() as conn:
+        file = await conn.get(db.File, UUID(t.file["id"]))
+        file.path = db.inline_document_path(uuid4())
+    assert (await c.post(t.files, json=request(t.file))).status_code == 422
+    async with t.db.begin() as conn:
+        file = await conn.get(db.File, UUID(t.file["id"]))
+        file.path = "files/large"
+        file.size_bytes = 256 * 1024**2 + 1
+    assert (await c.post(t.files, json=request(t.file))).status_code == 413
+
+
+async def test_expired_upload_cannot_commit_after_archive(project):
+    t = project
+    put = t.storage.put
+
+    async def archive_before_commit(*args, **kwargs):
+        result = await put(*args, **kwargs)
+        url = f"/api/projects/{t.p}"
+        archive = {"expected_revision": 0, "archive": True}
+        assert (await t.client.patch(url, json=archive)).status_code == 409
+        async with t.db.begin() as conn:
+            await conn.execute(
+                update(db.Session)
+                .where(db.Session.id == t.a)
+                .values(upload_started_at=func.now() - timedelta(hours=1))
+            )
+        assert (await t.client.patch(url, json=archive)).status_code == 200
+        return result
+
+    t.storage.put = archive_before_commit
+    response = await t.client.post(t.session + "/files", files={"file": ("rows.csv", b"changed")})
+    assert response.status_code == 409
+    assert (await t.client.get(t.session + "/files")).json() == [t.file]
