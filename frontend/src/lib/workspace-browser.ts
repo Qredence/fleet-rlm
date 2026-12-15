@@ -1,6 +1,6 @@
 import type { WorkspaceFileEntry } from './messages'
 
-export type WorkspaceTab = 'workspace' | 'artifacts'
+export type WorkspaceTab = 'workspace' | 'artifacts' | 'project'
 export const isInlineDocument = (path?: string) => path?.startsWith('files/inline-message-') === true
 export type InlineMessageSelection = { messageId: string; partIndex: number }
 
@@ -53,7 +53,8 @@ export function workspaceSelection(state: WorkspaceSelection, action: WorkspaceA
       if (state.tab === action.tab) return state
       return {
         tab: action.tab,
-        path: action.tab === 'artifacts' && state.path && tabForFile(state.path) !== 'artifacts'
+        // Project versions have their own selection. Session paths stay with session views.
+        path: action.tab === 'project' || (action.tab === 'artifacts' && state.path && tabForFile(state.path) !== 'artifacts')
           ? undefined : state.path,
       }
     case 'open':

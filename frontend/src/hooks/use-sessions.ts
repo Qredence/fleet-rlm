@@ -78,8 +78,8 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
     }
   }
 
-  async function create() {
-    const created = await mutate(api.createSession)
+  async function create(projectId?: string) {
+    const created = await mutate(() => api.createSession(undefined, projectId))
     setSessions((items) => [created, ...(items ?? []).filter(({ id }) => id !== created.id)])
     setListError('')
     refresh()

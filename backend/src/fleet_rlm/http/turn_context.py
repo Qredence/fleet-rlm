@@ -1,6 +1,7 @@
 """Skill routing, dispatch selection, and memory retrieval and consolidation for a chat turn."""
 
 import asyncio
+import functools
 import logging
 import re
 from collections.abc import Sequence
@@ -111,6 +112,25 @@ def _memory_context(records: Sequence[store.Memory]) -> list[dict]:
     ]
 
 
+async def _save_memory(runtime: Runtime, turn: Turn, candidate: memory.MemoryCandidate) -> None:
+    if candidate.content is None:
+        return
+    project = turn.project_id is not None
+    try:
+        await store.save_or_update_memory(
+            runtime.sessionmaker,
+            # Project sessions keep automatic facts local. Sharing is a reviewed action.
+            session_id=turn.session_id if project or candidate.scope == "session" else None,
+            content=candidate.content,
+            approved=candidate.approved,
+            memory_id=UUID(candidate.supersedes_id) if candidate.supersedes_id else None,
+        )
+    except LookupError:
+        if not project:
+            raise
+        _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
+
+
 async def _consolidate_memory(
     runtime: Runtime,
     turn: Turn,
@@ -122,26 +142,7 @@ async def _consolidate_memory(
         _record_budget(active_span(), budget)
         return
     answer = store.transcript_value(answer)
-
     project = turn.project_id is not None
-
-    async def save(candidate: memory.MemoryCandidate) -> None:
-        if candidate.content is None:
-            return
-        try:
-            await store.save_or_update_memory(
-                runtime.sessionmaker,
-                # Project sessions keep automatic facts local. Sharing is a reviewed action.
-                session_id=turn.session_id if project or candidate.scope == "session" else None,
-                content=candidate.content,
-                approved=candidate.approved,
-                memory_id=UUID(candidate.supersedes_id) if candidate.supersedes_id else None,
-            )
-        except LookupError:
-            if not project:
-                raise
-            _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
-
     try:
         effective = await _effective_settings(runtime, turn.settings_snapshot)
         active_artifacts = await opt_runner.resolve_active_artifacts(runtime, effective)
@@ -160,9 +161,8 @@ async def _consolidate_memory(
         merged = _memory_context(candidates)
         seen_ids = {item["id"] for item in merged}
         for item in memories:
-            if project and item["scope"] != "session":
-                continue
-            if item["id"] not in seen_ids:
+            # Project sessions only revise their own memories.
+            if item["id"] not in seen_ids and (not project or item["scope"] == "session"):
                 merged.append(item)
                 seen_ids.add(item["id"])
         await memory.consolidate_memory(
@@ -170,7 +170,7 @@ async def _consolidate_memory(
             turn.prompt,
             answer,
             merged[:3],
-            on_save=save,
+            on_save=functools.partial(_save_memory, runtime, turn),
             sub_lm=turn.sub_lm,
             decision_lm=decision_lm,
             budget=budget,

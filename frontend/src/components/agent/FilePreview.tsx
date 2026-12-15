@@ -1,5 +1,5 @@
 import { Download, FileText, PackagePlus, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -55,13 +55,17 @@ async function readPrefix(response: Response, limit: number) {
   }
 }
 
-export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkillInstalled }: {
+export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkillInstalled, load: loadFile, actions, notice }: {
   api: FleetApi
   sessionId: string
   path: string
   onClose?: () => void
   onDownload: () => Promise<void>
   onSkillInstalled: (skill: Skill) => void
+  /** Reads bytes from another owner, such as a saved project version. */
+  load?: (signal: AbortSignal) => Promise<Response>
+  actions?: ReactNode
+  notice?: ReactNode
 }) {
   const [preview, setPreview] = useState<Preview>()
   const [downloadError, setDownloadError] = useState('')
@@ -82,12 +86,13 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
     const isText = textExtensions.has(extension)
     let objectUrl: string | undefined
 
+    const read = loadFile ?? ((signal: AbortSignal) => api.getFile(sessionId, path, signal))
     async function load() {
       if (!mediaType && !isText) {
         setPreview({ kind: 'unavailable', message: 'Download this file to open it.' })
         return
       }
-      const response = await api.getFile(sessionId, path, request.signal)
+      const response = await read(request.signal)
       if (isInlineDocument(path)) {
         const content = await response.text()
         if (!request.signal.aborted) setPreview({ kind: 'inline', content })
@@ -128,7 +133,7 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
       request.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [api, extension, isSkillArtifact, path, sessionId])
+  }, [api, extension, isSkillArtifact, loadFile, path, sessionId])
 
   async function download() {
     setDownloadError('')
@@ -168,6 +173,7 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
             <PackagePlus data-icon="inline-start" /> {installing ? 'Installing…' : 'Install skill'}
           </Button>
         )}
+        {actions}
         <Button variant="ghost" size="icon-sm" aria-label="Download file" title="Download file"
           disabled={downloading} onClick={() => void download()}>
           <Download />
@@ -178,6 +184,7 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
           </Button>
         )}
       </header>
+      {notice}
       {downloadError && <Alert variant="destructive"><AlertDescription>{downloadError}</AlertDescription></Alert>}
       {installError && <Alert variant="destructive"><AlertDescription>{installError}</AlertDescription></Alert>}
       {installed && (

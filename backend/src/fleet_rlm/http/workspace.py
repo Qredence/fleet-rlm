@@ -108,6 +108,7 @@ class FileView(BaseModel):
     sha256: str
     size_bytes: int
     kind: str
+    origin_run_id: UUID | None = None
     created_at: datetime
 
 

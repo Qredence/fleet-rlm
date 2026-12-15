@@ -1,15 +1,17 @@
-import { Archive, ArrowLeft, Brain, FolderOpen, HardDrive, Upload } from 'lucide-react'
+import { Archive, ArrowLeft, Brain, Check, Download, FileText, FolderOpen, HardDrive, History, Library, Plus, RefreshCw, Upload } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { cn } from 'cn'
 import { PaneHeader } from '@/components/PageHeader'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/fluid-tabs'
-import type { Session } from '@/lib/api'
+import { errorMessage, type Freshness, type ProjectFile, type ProjectFilePage, type Session } from '@/lib/api'
+import { formatFileSize } from '@/lib/file-tree'
 import type { WorkspaceFileEntry } from '@/lib/messages'
 import { filesInWorkspaceTab, type WorkspaceTab } from '@/lib/workspace-browser'
 import { FileTree } from './FileTree'
@@ -17,13 +19,142 @@ import { FileTree } from './FileTree'
 const workspaceTabs = [
   { value: 'workspace', label: 'Workspace', icon: FolderOpen },
   { value: 'artifacts', label: 'Artifacts', icon: Archive },
+  { value: 'project', label: 'Project', icon: Library },
 ] as const
+
+const freshnessLabels: Record<Freshness, { label: string; variant: 'secondary' | 'outline' | 'destructive' }> = {
+  source: { label: 'Source', variant: 'secondary' },
+  current: { label: 'Inputs current', variant: 'outline' },
+  stale: { label: 'Source changed since this result', variant: 'destructive' },
+  unknown: { label: 'Inputs unknown', variant: 'outline' },
+}
+
+export interface ProjectPanel {
+  name: string
+  page: ProjectFilePage | null
+  error: string
+  selected: ReadonlyMap<string, ProjectFile>
+  previewId?: string
+  onToggle: (file: ProjectFile) => void
+  onPreview: (file: ProjectFile) => void
+  onDownload: (file: ProjectFile) => void
+  onRecompute: (file: ProjectFile) => void
+  onRefresh: () => void
+  history: (path: string, signal: AbortSignal) => Promise<ProjectFile[]>
+}
+
+function ProjectVersions({ file, project }: { file: ProjectFile; project: ProjectPanel }) {
+  const [versions, setVersions] = useState<ProjectFile[] | null>(null)
+  const [error, setError] = useState('')
+  const { history } = project
+  useEffect(() => {
+    const request = new AbortController()
+    void history(file.path, request.signal).then((items) => {
+      if (!request.signal.aborted) setVersions(items)
+    }).catch((failure) => {
+      if (!request.signal.aborted) setError(errorMessage(failure))
+    })
+    return () => request.abort()
+  }, [file.path, history])
+  if (error) return <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
+  if (!versions) return <Skeleton role="status" aria-label="Loading versions" className="h-6 w-full motion-reduce:animate-none" />
+  return (
+    <ul aria-label={`Versions of ${file.path}`} className="flex flex-col gap-1 border-l pl-2">
+      {versions.map((version) => {
+        const chosen = project.selected.has(version.id)
+        const earlier = version.id !== file.id
+        return (
+          <li key={version.id} className="flex items-center gap-1 text-xs">
+            <span className="min-w-0 flex-1 truncate">
+              Revision {version.revision} · {formatFileSize(version.size_bytes)} · {new Date(version.created_at).toLocaleString()}
+            </span>
+            <Button variant={chosen ? 'secondary' : 'ghost'} size="xs" aria-pressed={chosen}
+              aria-label={`${chosen ? 'Remove' : 'Use'} revision ${version.revision} of ${version.path} ${chosen ? 'from' : 'in'} the next message`}
+              onClick={() => project.onToggle(version)}>
+              {chosen ? 'Selected' : earlier ? 'Use this earlier version' : 'Use'}
+            </Button>
+            <Button variant="ghost" size="icon-xs" aria-label={`Download revision ${version.revision} of ${version.path}`}
+              onClick={() => project.onDownload(version)}>
+              <Download />
+            </Button>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function ProjectFilesList({ project }: { project: ProjectPanel }) {
+  const [expanded, setExpanded] = useState<string | null>(null)
+  const files = project.page?.files
+  if (project.error) return <Alert variant="destructive"><AlertDescription>{project.error}</AlertDescription></Alert>
+  if (!files) {
+    return (
+      <div className="flex flex-col gap-2 px-1.5" role="status" aria-label="Loading project files">
+        <Skeleton className="h-7 w-full motion-reduce:animate-none" />
+        <Skeleton className="h-7 w-3/4 motion-reduce:animate-none" />
+      </div>
+    )
+  }
+  if (!files.length) {
+    return (
+      <Empty className="p-3">
+        <EmptyHeader>
+          <EmptyDescription>Nothing saved yet. Save a session file or answer to share it with every session in this project.</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    )
+  }
+  return (
+    <ul aria-label="Saved project files" className="flex flex-col gap-1 px-1.5">
+      {files.map((file) => {
+        const freshness = file.freshness ? freshnessLabels[file.freshness] : undefined
+        const chosen = project.selected.has(file.id)
+        return (
+          <li key={file.id} className="flex flex-col gap-1 rounded-md px-1 py-1 data-[active=true]:bg-muted" data-active={project.previewId === file.id}>
+            <div className="flex min-w-0 items-center gap-1">
+              <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start"
+                aria-label={`Preview ${file.path}`} onClick={() => project.onPreview(file)}>
+                <FileText data-icon="inline-start" />
+                <span className="min-w-0 truncate">{file.path}</span>
+              </Button>
+              <Button variant={chosen ? 'secondary' : 'ghost'} size="icon-sm" aria-pressed={chosen}
+                aria-label={`${chosen ? 'Remove' : 'Use'} ${file.path} ${chosen ? 'from' : 'in'} the next message`}
+                title={chosen ? 'Selected for the next message' : 'Use in the next message'}
+                onClick={() => project.onToggle(file)}>
+                {chosen ? <Check /> : <Plus />}
+              </Button>
+              <Button variant="ghost" size="icon-sm" aria-expanded={expanded === file.id}
+                aria-label={`Show versions of ${file.path}`} title="Versions"
+                onClick={() => setExpanded((current) => current === file.id ? null : file.id)}>
+                <History />
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 px-2 text-xs text-muted-foreground">
+              <span>Revision {file.revision} · {formatFileSize(file.size_bytes)}</span>
+              {freshness && <Badge variant={freshness.variant}>{freshness.label}</Badge>}
+            </div>
+            {file.freshness === 'stale' && (
+              <div className="flex flex-wrap gap-1 px-2">
+                <Button variant="outline" size="xs" onClick={() => project.onRecompute(file)}>Recompute</Button>
+                <Button variant="ghost" size="xs" onClick={() => setExpanded(file.id)}>Open previous version</Button>
+              </div>
+            )}
+            {expanded === file.id && <div className="px-2"><ProjectVersions file={file} project={project} /></div>}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 export function WorkspaceSidePanel({
   session, files, error, canUpload, attachments, wide, tab, selectedPath, reveal, focusPath, onFocusRestored,
   folderOverrides, preview, inlinePreview, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview, onFolderChange,
+  project,
 }: {
   session: Session
+  project?: ProjectPanel
   files: WorkspaceFileEntry[] | null
   error: string
   canUpload: boolean
@@ -50,9 +181,11 @@ export function WorkspaceSidePanel({
   const back = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const tabsId = useId()
-  const selectedIndex = tab === 'workspace' ? 0 : 1
+  const tabs = project ? workspaceTabs : workspaceTabs.filter(({ value }) => value !== 'project')
+  const selectedIndex = Math.max(0, tabs.findIndex(({ value }) => value === tab))
   const previewOnly = !wide && (Boolean(selectedPath) || inlinePreview)
   const showUpload = tab === 'workspace'
+  const projectView = tab === 'project' && project
   const visibleFiles = files && filesInWorkspaceTab(files, tab)
 
   useEffect(() => {
@@ -75,16 +208,22 @@ export function WorkspaceSidePanel({
             <Tabs
               idPrefix={tabsId}
               selectedIndex={selectedIndex}
-              onSelect={(index) => onTabChange(workspaceTabs[index].value)}
+              onSelect={(index) => onTabChange(tabs[index].value)}
               size="compact"
               className="workspace-fluid-tabs min-w-0"
               aria-label="Workspace views"
             >
-              {workspaceTabs.map(({ value, label, icon }, index) => (
+              {tabs.map(({ value, label, icon }, index) => (
                 <TabsItem key={value} index={index} label={label} icon={icon} data-files-focus={`tab:${value}`} />
               ))}
             </Tabs>
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              {projectView && (
+                <Button variant="ghost" size="icon-sm" aria-label="Refresh project files" title="Refresh project files"
+                  onClick={project.onRefresh}>
+                  <RefreshCw />
+                </Button>
+              )}
               {showUpload && (
                 <Button variant="ghost" size="icon-sm" aria-label="Upload files" title="Upload files"
                   disabled={!canUpload} onClick={() => picker.current?.click()}>
@@ -153,8 +292,12 @@ export function WorkspaceSidePanel({
         >
           <div className="flex shrink-0 items-center gap-2 px-2.5 py-2">
             <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
-              <HardDrive className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate font-mono">{tab === 'artifacts' ? '/workspace/artifacts' : '/workspace'}</span>
+              {projectView ? <Library className="size-3.5 shrink-0" aria-hidden="true" /> : <HardDrive className="size-3.5 shrink-0" aria-hidden="true" />}
+              <span className={cn('truncate', !projectView && 'font-mono')}>
+                {projectView
+                  ? `${project.name}${project.page ? ` · revision ${project.page.revision}` : ''}`
+                  : tab === 'artifacts' ? '/workspace/artifacts' : '/workspace'}
+              </span>
             </div>
           </div>
           {(attachments || error) && (
@@ -165,7 +308,7 @@ export function WorkspaceSidePanel({
           )}
           <ScrollArea className="min-h-0 flex-1">
             <div className="min-w-0 px-1.5 pb-3">
-              {visibleFiles === null ? (
+              {projectView ? <ProjectFilesList project={project} /> : visibleFiles === null ? (
                 <div className="flex flex-col gap-2 px-1.5" role="status" aria-label="Loading files">
                   <Skeleton className="h-7 w-full motion-reduce:animate-none" />
                   <Skeleton className="h-7 w-3/4 motion-reduce:animate-none" />
@@ -196,9 +339,11 @@ export function WorkspaceSidePanel({
           </div>
         </div>
       </TabsPanel>
-      <TabsPanel index={1 - selectedIndex} selectedIndex={selectedIndex} idPrefix={tabsId}>
-        {null}
-      </TabsPanel>
+      {tabs.map((_, index) => index === selectedIndex ? null : (
+        <TabsPanel key={index} index={index} selectedIndex={selectedIndex} idPrefix={tabsId}>
+          {null}
+        </TabsPanel>
+      ))}
     </div>
   )
 }

@@ -6,9 +6,10 @@ import { PageHeader } from '@/components/PageHeader'
 import { ChatPlaceholder } from '@/components/agent/ChatPlaceholder'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useProjects } from '@/hooks/use-projects'
 import { useSessions } from '@/hooks/use-sessions'
 import { useTheme } from '@/hooks/use-theme'
-import { createApi, errorMessage, type SessionUpdate, type Skill } from '@/lib/api'
+import { createApi, errorMessage, type Project, type SessionUpdate, type Skill } from '@/lib/api'
 
 const tokenKey = 'fleet-rlm.bearer-token'
 const loadChat = () => import('@/components/agent/SessionWorkspace')
@@ -41,6 +42,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   const prepareChat = Boolean(chatRoute) || pathname === '/'
   const routeSessionId = chatRoute?.params.id?.toLowerCase()
   const sessions = useSessions(api, routeSessionId)
+  const projects = useProjects(api)
   const { session, refresh: refreshSessions } = sessions
   const [running, setRunning] = useState<string | null>(null)
   const [completedAt, setCompletedAt] = useState(0)
@@ -89,14 +91,21 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     refreshSessions()
   }, [refreshSessions])
 
-  async function createSession() {
+  async function createSession(project?: Project) {
     setActionError('')
     try {
-      const created = await sessions.create()
+      const created = await sessions.create(project?.id)
       void navigate(`/sessions/${created.id}`)
     } catch (failure) {
       setActionError(errorMessage(failure))
     }
+  }
+
+  async function createProject(name: string) {
+    // A new project starts with its first session, so the person can begin work right away.
+    const project = await projects.create(name)
+    const created = await sessions.create(project.id)
+    void navigate(`/sessions/${created.id}`)
   }
 
   async function deleteSession(id: string) {
@@ -147,17 +156,23 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     >
       <AppSidebar
         sessions={visibleSessions} loading={sessions.listLoading} changing={sessions.changing}
-        error={actionError || sessions.listError} running={running} theme={theme} onThemeChange={setTheme}
+        error={actionError || sessions.listError || projects.error} running={running} theme={theme} onThemeChange={setTheme}
         onCreate={() => void createSession()}
         onRename={(id, title) => sessions.update(id, { title })}
         onDelete={deleteSession}
         onSettings={() => { setActionError(''); setSettingsOpen(true) }}
+        projects={projects.enabled ? projects.projects : undefined}
+        onCreateProject={createProject}
+        onRenameProject={async (project, name) => { await projects.rename(project, name) }}
+        onArchiveProject={async (project) => { await projects.archive(project) }}
+        onCreateInProject={(project) => void createSession(project)}
       />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
         {session && !session.deleting && (chatRoute || hasOpenedChat) && (
           <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} chat /> : null}>
             <SessionWorkspace
               api={api} token={token} session={session} skills={skills ?? []}
+              project={projects.projects.find(({ id }) => id === session.project_id)}
               skillsError={skillsError ? `Skills: ${skillsError}` : ''}
               visible={Boolean(chatRoute)} recentStops={recentStops}
               preferFilesDock={preferFilesDock} setPreferFilesDock={setPreferFilesDock}

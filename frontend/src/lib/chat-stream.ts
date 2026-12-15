@@ -35,6 +35,8 @@ export function createStreamingChat({ id, token, messages, consumeRecentStop, on
           body: {
             messages: latest ? [{ role: latest.role, parts: latest.parts }] : [],
             pinned_skills: body?.pinned_skills ?? [],
+            // The server resolves the project and pinned revision for these ids.
+            selected_project_file_ids: body?.selected_project_file_ids ?? [],
           },
         }
       },

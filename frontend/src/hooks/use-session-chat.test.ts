@@ -83,7 +83,7 @@ describe('useSessionChat', () => {
 
     let sending!: Promise<void>
     act(() => {
-      sending = result.current.send('Hello', ['pdf-reader'], onStart)
+      sending = result.current.send('Hello', ['pdf-reader'], onStart, ['version-1'])
     })
     expect(result.current.preparing).toBe(true)
     expect(result.current.active).toBe(true)
@@ -92,7 +92,9 @@ describe('useSessionChat', () => {
     expect(stream.createStreamingChat).toHaveBeenCalledWith(expect.objectContaining<Partial<ChatOptions>>({
       id: 's1', token: 'secret', messages: history,
     }))
-    expect(current.chat.sendMessage).toHaveBeenCalledWith({ text: 'Hello' }, { body: { pinned_skills: ['pdf-reader'] } })
+    expect(current.chat.sendMessage).toHaveBeenCalledWith({ text: 'Hello' }, {
+      body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: ['version-1'] },
+    })
     // The draft callback waits for the server to accept the turn.
     expect(onStart).not.toHaveBeenCalled()
     act(() => stream.createStreamingChat.mock.calls[0][0].onRequestAccepted!())

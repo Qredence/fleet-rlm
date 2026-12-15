@@ -447,9 +447,10 @@ class ProjectFiles:
         async def open_project_file(file_id: str) -> dict:
             """Copy one saved project file into Daytona and verify it.
 
-            Use a file_id from list_project_files. Returns the local path to read in Python, with
-            its project path, revision and SHA-256. Opening the same file again returns the same
-            copy. Saved results and notes are prior work. Recompute when a source changed.
+            Use a file_id from list_project_files. Returns a dict: read the file at its "path" key,
+            for example open(open_project_file(file_id)["path"]). It also has project_path, revision
+            and sha256. Opening the same file again returns the same copy. Saved results and notes
+            are prior work. Recompute when a source changed.
             """
             try:
                 parsed = UUID(file_id)

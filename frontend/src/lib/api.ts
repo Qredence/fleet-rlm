@@ -5,6 +5,7 @@ type ReasoningOverride = { model: string; effort: ReasoningEffort }
 
 export interface Session {
   id: string
+  project_id?: string | null
   title: string
   model_override: string | null
   reasoning_override?: ReasoningOverride | null
@@ -24,7 +25,55 @@ export interface WorkspaceFile extends WorkspaceFileEntry {
   sha256: string
   id: string
   session_id: string
+  version: string
+  /** The run that produced an artifact. */
+  origin_run_id?: string | null
   created_at: string
+}
+
+export interface Project {
+  id: string
+  name: string
+  revision: number
+  archived_at: string | null
+  created_at: string
+}
+
+export type ProjectFolder = 'sources' | 'results' | 'notes'
+export type Freshness = 'source' | 'current' | 'stale' | 'unknown'
+
+export interface ProjectFile {
+  id: string
+  project_id: string
+  request_id: string
+  state: 'staging' | 'committed' | 'abandoned'
+  path: string
+  revision: number | null
+  sha256: string
+  size_bytes: number
+  source_kind: 'input' | 'artifact' | 'answer'
+  source_session_id: string
+  source_file_id: string | null
+  source_run_id: string | null
+  dependency_ids: string[] | null
+  created_at: string
+  freshness: Freshness | null
+}
+
+export interface ProjectFilePage {
+  revision: number
+  files: ProjectFile[]
+}
+
+export type ProjectSaveSource =
+  | { kind: 'file'; session_id: string; file_id: string; sha256: string; version: string }
+  | { kind: 'answer'; session_id: string; run_id: string; sha256: string }
+
+export interface ProjectSave {
+  request_id: string
+  path: string
+  expected_file_id: string | null
+  source: ProjectSaveSource
 }
 
 export type MemoryScope = 'session' | 'global'
@@ -507,6 +556,8 @@ export const settingsPath = '/api/settings'
 export const optimizationsPath = '/api/optimizations'
 export const sessionPath = (id: string) => `${sessionsPath}/${encodeURIComponent(id)}`
 export const chatPath = (id: string) => `${sessionPath(id)}/chat`
+export const projectsPath = '/api/projects'
+export const projectPath = (id: string) => `${projectsPath}/${encodeURIComponent(id)}`
 export const optimizationJobEventsUrl = (id: string) => `${optimizationsPath}/jobs/${encodeURIComponent(id)}/events`
 
 export async function responseError(response: Response): Promise<ApiError> {
@@ -525,6 +576,15 @@ export async function responseError(response: Response): Promise<ApiError> {
     }
   }
   return new ApiError(response.status, message)
+}
+
+async function saveResponse(response: Response, path: string) {
+  const url = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = path.split('/').at(-1) ?? 'download'
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function createApi(token?: string) {
@@ -572,7 +632,23 @@ export function createApi(token?: string) {
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     getChatModel: (id: string, signal?: AbortSignal) =>
       json<ChatModel>(`${sessionPath(id)}/chat-model`, { signal }),
-    createSession: (title?: string) => json<Session>(sessionsPath, writeJson('POST', { title })),
+    createSession: (title?: string, projectId?: string) =>
+      json<Session>(sessionsPath, writeJson('POST', { title, project_id: projectId })),
+    listProjects: (signal?: AbortSignal) => json<Project[]>(`${projectsPath}?limit=100`, { signal }),
+    createProject: (name: string) => json<Project>(projectsPath, writeJson('POST', { name })),
+    editProject: (id: string, changes: { expected_revision: number; name?: string; archive?: boolean }) =>
+      json<Project>(projectPath(id), writeJson('PATCH', changes)),
+    listProjectFiles(id: string, options: { path?: string; offset?: number } = {}, signal?: AbortSignal) {
+      const params = new URLSearchParams({ limit: '100', offset: String(options.offset ?? 0) })
+      if (options.path) params.set('path', options.path)
+      return json<ProjectFilePage>(`${projectPath(id)}/files?${params}`, { signal })
+    },
+    async saveProjectFile(id: string, save: ProjectSave) {
+      const response = await request(`${projectPath(id)}/files`, writeJson('POST', save))
+      return { file: await response.json() as ProjectFile, pending: response.status === 202 }
+    },
+    getProjectFile: (projectId: string, fileId: string, signal?: AbortSignal) =>
+      request(`${projectPath(projectId)}/files/${encodeURIComponent(fileId)}`, { signal }),
     updateSession: (id: string, changes: SessionUpdate) =>
       json<Session>(sessionPath(id), writeJson('PATCH', changes)),
     async deleteSession(id: string) {
@@ -599,13 +675,10 @@ export function createApi(token?: string) {
     },
     getFile,
     async downloadFile(id: string, path: string) {
-      const response = await getFile(id, path)
-      const url = URL.createObjectURL(await response.blob())
-      const link = document.createElement('a')
-      link.href = url
-      link.download = path.split('/').at(-1) ?? 'download'
-      link.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      await saveResponse(await getFile(id, path), path)
+    },
+    async downloadProjectFile(projectId: string, file: Pick<ProjectFile, 'id' | 'path'>) {
+      await saveResponse(await request(`${projectPath(projectId)}/files/${encodeURIComponent(file.id)}`), file.path)
     },
     listMemories(filters: MemoryFilters = {}, signal?: AbortSignal) {
       const params = new URLSearchParams()

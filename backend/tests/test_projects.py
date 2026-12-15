@@ -10,8 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
+import dspy
 import pytest
 from botocore.response import StreamingBody
+from dspy.primitives.sandbox_guest import CALL_TOOL
 from sqlalchemy import delete, func, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from test_phase3_api import (
@@ -24,7 +26,7 @@ from test_phase3_api import (
     workspace_api as workspace_api,
 )
 
-from fleet_rlm import db, maintenance, memory
+from fleet_rlm import agent, db, maintenance, memory
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
@@ -713,3 +715,36 @@ async def test_project_memory_stays_in_its_session(project, monkeypatch, setting
     finally:
         async with t.db.begin() as conn:
             await conn.execute(delete(db.Memory).where(db.Memory.id == fact.id))
+
+
+async def test_session_tools_run_on_the_caller_loop():
+    """Sandboxed code reaches project tools through a synchronous dispatcher.
+
+    The tools share the caller's database pool and Daytona client, so they must not run on a
+    temporary loop that closes connections those clients reuse.
+    """
+    loops = []
+
+    async def open_project_file(file_id: str) -> str:
+        loops.append(asyncio.get_running_loop())
+        return f"/tmp/fleet-project/{file_id}.csv"
+
+    workspace = SimpleNamespace(
+        session_tools=[dspy.Tool(open_project_file)],
+        activity=None,
+        interpreter_factory=None,
+        tool_skills={},
+        tools_for_run=[],
+        delegation=Mock(observe=Mock(return_value=(0, None))),
+        telemetry=None,
+    )
+    dispatcher = AsyncMock(side_effect=AssertionError("Dispatcher would use a temporary loop"))
+    root = agent._Run(workspace, "Total it", "run")
+    child = agent._Run(workspace, "Total it", "child", depth=1, parent_id="run")
+    request = {"tool": "open_project_file", "arguments": {"file_id": "a"}}
+
+    assert await root.observe_tool(CALL_TOOL, [], request, dispatcher) == "/tmp/fleet-project/a.csv"
+    assert loops == [asyncio.get_running_loop()]
+    dispatcher.assert_not_awaited()
+    with pytest.raises(AssertionError, match="temporary loop"):
+        await child.observe_tool(CALL_TOOL, [], request, dispatcher)

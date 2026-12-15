@@ -1,7 +1,7 @@
 """Project locks, immutable publication receipts and revision-pinned queries."""
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -348,9 +348,33 @@ async def freshness(
     db: AsyncSession, project_id: UUID, pin: int, rows: list[ProjectFile]
 ) -> dict[UUID, Freshness]:
     """Compare each recorded dependency, transitively, with its path's head at the pin."""
+    known = await _ancestors(db, project_id, rows)
+    heads = dict(
+        (
+            await db.execute(
+                select(ProjectFile.path, func.max(ProjectFile.revision))
+                .where(
+                    ProjectFile.project_id == project_id,
+                    ProjectFile.state == "committed",
+                    ProjectFile.revision <= pin,
+                    ProjectFile.path.in_({row.path for row in known.values()}),
+                )
+                .group_by(ProjectFile.path)
+            )
+        ).all()
+    )
+    verdicts = _Verdicts(known, heads)
+    return {row.id: verdicts.judge(row.id) for row in rows}
+
+
+async def _ancestors(
+    db: AsyncSession, project_id: UUID, rows: list[ProjectFile]
+) -> dict[UUID, ProjectFile]:
     known: dict[UUID, ProjectFile] = {row.id: row for row in rows}
-    pending = {UUID(i) for row in rows for i in row.dependency_ids or ()} - known.keys()
     for _ in range(8):  # Lineage is shallow. Unresolved deeper links stay unknown.
+        pending = {
+            UUID(i) for row in known.values() for i in row.dependency_ids or ()
+        } - known.keys()
         if not pending:
             break
         loaded = await db.scalars(
@@ -360,32 +384,20 @@ async def freshness(
                 ProjectFile.state == "committed",
             )
         )
-        for row in loaded:
-            known[row.id] = row
-        pending = {
-            UUID(i) for row in known.values() for i in row.dependency_ids or ()
-        } - known.keys()
-    paths = {row.path for row in known.values()}
-    heads = dict(
-        (
-            await db.execute(
-                select(ProjectFile.path, func.max(ProjectFile.revision))
-                .where(
-                    ProjectFile.project_id == project_id,
-                    ProjectFile.state == "committed",
-                    ProjectFile.revision <= pin,
-                    ProjectFile.path.in_(paths),
-                )
-                .group_by(ProjectFile.path)
-            )
-        ).all()
-    )
-    verdicts: dict[UUID, Freshness] = {}
+        known.update((row.id, row) for row in loaded)
+    return known
 
-    def judge(file_id: UUID, trail: frozenset[UUID]) -> Freshness:
-        if file_id in verdicts:
-            return verdicts[file_id]
-        row = known.get(file_id)
+
+@dataclass
+class _Verdicts:
+    known: dict[UUID, ProjectFile]
+    heads: dict[str, int]
+    seen: dict[UUID, Freshness] = field(default_factory=dict)
+
+    def judge(self, file_id: UUID, trail: frozenset[UUID] = frozenset()) -> Freshness:
+        if file_id in self.seen:
+            return self.seen[file_id]
+        row = self.known.get(file_id)
         if row is None or file_id in trail:
             return "unknown"
         if row.source_kind == "input" and row.dependency_ids == []:
@@ -393,25 +405,23 @@ async def freshness(
         elif not row.dependency_ids:
             verdict = "unknown"
         else:
-            verdict = "current"
-            for dependency in map(UUID, row.dependency_ids):
-                parent = known.get(dependency)
-                if parent is None or parent.revision is None:
-                    verdict = "unknown" if verdict == "current" else verdict
-                    continue
-                if heads.get(parent.path, 0) > parent.revision:
-                    verdict = "stale"
-                    break
-                upstream = judge(dependency, trail | {file_id})
-                if upstream == "stale":
-                    verdict = "stale"
-                    break
-                if upstream == "unknown":
-                    verdict = "unknown"
-        verdicts[file_id] = verdict
+            verdict = self._through(row, trail | {file_id})
+        self.seen[file_id] = verdict
         return verdict
 
-    return {row.id: judge(row.id, frozenset()) for row in rows}
+    def _through(self, row: ProjectFile, trail: frozenset[UUID]) -> Freshness:
+        verdict: Freshness = "current"
+        for dependency in map(UUID, row.dependency_ids or ()):
+            parent = self.known.get(dependency)
+            if parent is None or parent.revision is None:
+                verdict = "unknown"
+            elif self.heads.get(parent.path, 0) > parent.revision:
+                return "stale"
+            elif (upstream := self.judge(dependency, trail)) == "stale":
+                return "stale"
+            elif upstream == "unknown":
+                verdict = "unknown"
+        return verdict
 
 
 async def require_versions(factory: SessionFactory, project_id: UUID, ids: list[UUID]) -> None:

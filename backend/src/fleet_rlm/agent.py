@@ -244,6 +244,13 @@ class _Run:
             # The native guest facade uses a synchronous dispatcher. Keep this
             # async lifecycle on the caller loop, using spawn_agent's JSON contract.
             return await self.delegate(**kwargs["arguments"])
+        session_tool = next(
+            (tool for tool in workspace.session_tools if tool.name == kwargs.get("tool")), None
+        )
+        if name == CALL_TOOL and self.depth == 0 and session_tool is not None:
+            # The dispatcher would await these on a temporary loop. They share the caller's
+            # database pool and Daytona client, so they take plain JSON arguments here.
+            return await session_tool.acall(**kwargs.get("arguments", {}))
         tool_name = kwargs.get("tool") if name == CALL_TOOL else name
         invoke = tools.observe_skill_tool(
             workspace.activity, self.depth, workspace.tool_skills, tool_name, invoke

@@ -48,7 +48,7 @@ export function useSessionChat({ id, token, initialMessages, recentStops, onAcce
     if (request?.chat) stopStream(request.chat)
   }, [stopStream])
 
-  async function send(text: string, pinned: string[], onRequestAccepted: () => void) {
+  async function send(text: string, pinned: string[], onRequestAccepted: () => void, selected: string[] = []) {
     if (pending.current || initialMessages === null) return
     const request: PendingSend = { accepted: false, onAccepted: onRequestAccepted }
     pending.current = request
@@ -81,7 +81,9 @@ export function useSessionChat({ id, token, initialMessages, recentStops, onAcce
 
       request.chat = chat
       request.previousMessages = chat.messages
-      const sending = chat.sendMessage({ text }, { body: { pinned_skills: pinned } })
+      const sending = chat.sendMessage({ text }, {
+        body: { pinned_skills: pinned, selected_project_file_ids: selected },
+      })
       setSnapshot({ messages: chat.messages, status: chat.status, error: chat.error })
       setPreparing(false)
       await sending

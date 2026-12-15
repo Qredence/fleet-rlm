@@ -39,7 +39,7 @@ export interface RunActivity {
   id: string
   parent_id: string | null
   kind: 'sandbox' | 'worker' | 'skill_route' | 'skill_context' | 'skill_tool' | 'memory'
-    | 'predict' | 'model' | 'output_parse' | 'publish' | 'omitted'
+    | 'project_file' | 'predict' | 'model' | 'output_parse' | 'publish' | 'omitted'
   status: 'running' | 'completed' | 'failed' | 'interrupted' | 'skipped' | 'recovered'
   elapsed_ms: number | null
   reused?: boolean
@@ -50,6 +50,10 @@ export interface RunActivity {
   tool?: string
   memories?: number
   procedures?: number
+  path?: string
+  revision?: number
+  historical?: boolean
+  selected?: boolean
   artifacts?: number
   omitted?: number
   role?: 'decision' | 'primary' | 'submodel'

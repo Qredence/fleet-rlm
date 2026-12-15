@@ -1,0 +1,121 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError, errorMessage, type FleetApi, type Project, type ProjectFile, type ProjectFilePage, type ProjectSave } from '@/lib/api'
+
+const saveRetryMs = 2000
+const saveAttempts = 30
+
+export function useProjects(api: FleetApi) {
+  const [projects, setProjects] = useState<Project[] | null>(null)
+  const [enabled, setEnabled] = useState(false)
+  const [error, setError] = useState('')
+  const listRequest = useRef<AbortController | null>(null)
+
+  const refresh = useCallback(() => {
+    listRequest.current?.abort()
+    const request = new AbortController()
+    listRequest.current = request
+    void api.listProjects(request.signal).then((items) => {
+      if (request.signal.aborted) return
+      setProjects(items)
+      setEnabled(true)
+      setError('')
+    }).catch((failure) => {
+      if (request.signal.aborted) return
+      // A deployment with projects disabled answers 404 and shows only standalone chats.
+      if (failure instanceof ApiError && failure.status === 404) {
+        setProjects([])
+        setEnabled(false)
+      } else {
+        setError(errorMessage(failure))
+      }
+    })
+  }, [api])
+
+  useEffect(() => {
+    refresh()
+    return () => listRequest.current?.abort()
+  }, [refresh])
+
+  function replace(updated: Project) {
+    listRequest.current?.abort()
+    setProjects((items) => updated.archived_at
+      ? items?.filter(({ id }) => id !== updated.id) ?? null
+      : [updated, ...(items ?? []).filter(({ id }) => id !== updated.id)])
+    refresh()
+    return updated
+  }
+
+  return {
+    projects: projects ?? [], loading: projects === null && !error, error, refresh,
+    enabled,
+    create: async (name: string) => replace(await api.createProject(name)),
+    rename: async (project: Project, name: string) =>
+      replace(await api.editProject(project.id, { expected_revision: project.revision, name })),
+    archive: async (project: Project) =>
+      replace(await api.editProject(project.id, { expected_revision: project.revision, archive: true })),
+  }
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** Replays one save receipt until it commits. Only a new request ID can make a second attempt. */
+export async function saveToProject(api: FleetApi, projectId: string, save: ProjectSave): Promise<ProjectFile> {
+  for (let attempt = 0; attempt < saveAttempts; attempt++) {
+    try {
+      const { file, pending } = await api.saveProjectFile(projectId, save)
+      if (!pending) return file
+    } catch (failure) {
+      const retryable = failure instanceof TypeError || (failure instanceof ApiError && failure.status === 503)
+      if (!retryable) throw failure
+    }
+    await wait(saveRetryMs)
+  }
+  throw new Error('The save is still in progress. Retry to check its status.')
+}
+
+export function isSaveConflict(failure: unknown) {
+  return failure instanceof ApiError && failure.status === 409
+}
+
+export function useProjectFiles(api: FleetApi, projectId: string | null | undefined) {
+  const [page, setPage] = useState<ProjectFilePage | null>(null)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+
+  const refresh = useCallback(() => {
+    request.current?.abort()
+    if (!projectId) return
+    const next = new AbortController()
+    request.current = next
+    void api.listProjectFiles(projectId, {}, next.signal).then((result) => {
+      if (next.signal.aborted) return
+      setPage(result)
+      setError('')
+    }).catch((failure) => {
+      if (!next.signal.aborted) setError(errorMessage(failure))
+    })
+  }, [api, projectId])
+
+  useEffect(() => {
+    refresh()
+    return () => request.current?.abort()
+  }, [refresh])
+
+  const history = useCallback((path: string, signal?: AbortSignal) => projectId
+    ? api.listProjectFiles(projectId, { path }, signal).then(({ files }) => files)
+    : Promise.resolve([]), [api, projectId])
+
+  /** Reads the current heads now, for a save that just met a newer version. */
+  const reload = useCallback(async () => {
+    if (!projectId) return []
+    request.current?.abort()
+    const result = await api.listProjectFiles(projectId)
+    setPage(result)
+    setError('')
+    return result.files
+  }, [api, projectId])
+
+  return { page, error, refresh, reload, history }
+}
