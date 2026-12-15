@@ -19,6 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import db as store
 from ..activity import evidence_secrets, historical_evidence
+from ..db import projects as project_store
 from ..skills import (
     explicit_skill_pins,
 )
@@ -50,6 +51,7 @@ class Message(BaseModel):
 class ChatPayload(BaseModel):
     messages: list[Message]
     pinned_skills: list[str] = Field(default_factory=list)
+    selected_project_file_ids: list[UUID] = Field(default_factory=list, max_length=16)
 
     def latest_prompt(self) -> str:
         for message in reversed(self.messages):
@@ -138,8 +140,20 @@ async def _prepare_turn(
         deadline = (
             asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - 5
         )
-        run = await _admit_root(request, runtime, session_id, prompt)
-        turn = Turn(run.id, session_id, prompt, pinned, registry, deadline, permit)
+        selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
+        run, project_id = await _admit_root(request, runtime, session_id, prompt, selected)
+        turn = Turn(
+            run.id,
+            session_id,
+            prompt,
+            pinned,
+            registry,
+            deadline,
+            permit,
+            project_id=project_id,
+            project_revision=run.project_revision,
+            selected_project_files=selected,
+        )
         response.headers[_STREAM_HEADER] = "v1"
         try:
             yield turn
@@ -150,14 +164,28 @@ async def _prepare_turn(
 
 
 async def _admit_root(
-    request: Request, runtime: Runtime, session_id: UUID, prompt: str
-) -> store.Run:
+    request: Request,
+    runtime: Runtime,
+    session_id: UUID,
+    prompt: str,
+    selected: tuple[UUID, ...] = (),
+) -> tuple[store.Run, UUID | None]:
     sessionmaker = runtime.sessionmaker
     session = await store.get_session_or_raise(sessionmaker, session_id)
-    if session.project_id is not None:
-        raise HTTPException(409, "Project chat is not available yet")
+    project_id = session.project_id
+    if project_id is not None and not runtime.settings.projects_enabled:
+        raise HTTPException(409, "Project chat is disabled")
+    if selected:
+        if project_id is None:
+            raise HTTPException(422, "Only project sessions can select project files")
+        await project_store.require_versions(sessionmaker, project_id, list(selected))
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
+    return await _acquire_root(runtime, session_id, prompt), project_id
+
+
+async def _acquire_root(runtime: Runtime, session_id: UUID, prompt: str) -> store.Run:
+    sessionmaker = runtime.sessionmaker
     try:
         try:
             return await store.acquire_root_run(sessionmaker, session_id, prompt)

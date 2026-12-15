@@ -327,7 +327,7 @@ class OfflineStore:
                 raise db.TurnConflictError
             run_id = uuid4()
             self.active_by_session[session_id] = run_id
-            return SimpleNamespace(id=run_id)
+            return SimpleNamespace(id=run_id, project_revision=None)
 
     async def finish(self, _sessionmaker, run_id, *, status, **details):
         async with self():
@@ -1752,7 +1752,11 @@ async def test_consolidate_searches_prompt_and_answer_including_unapproved_memor
     assert not search_calls[0]["kwargs"].get("include_unapproved", False)
     # Consolidation searches prompt + answer including pending unapproved candidates.
     assert search_calls[1]["query"] == "remember it\nRemembered Zachary."
-    assert search_calls[1]["kwargs"] == {"limit": 3, "include_unapproved": True}
+    assert search_calls[1]["kwargs"] == {
+        "limit": 3,
+        "include_unapproved": True,
+        "include_global": True,
+    }
     assert offline.memory.await_args.args[3] == [
         {
             "id": str(pending_id),

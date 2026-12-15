@@ -42,6 +42,7 @@ from .turn_context import (
     _select_dispatch,
 )
 from .turn_workspace import (
+    ProjectFiles,
     _chat_sandbox,
     _file_manifest,
     _hydrate_workspace,
@@ -98,6 +99,7 @@ class TurnExecution:
         )
         self.publication_id: str | None = None
         self.budget: ModelCallBudget | None = None
+        self.project: ProjectFiles | None = None
 
         self.stream = ui_stream.UiStream(self.root_id, self.send_frame)
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
@@ -291,6 +293,21 @@ class TurnExecution:
                 )
                 await self.stream.files(run_id, self.manifest)
 
+        inputs_manifest = self.manifest
+        project_tools: list[dspy.Tool] = []
+        if self.turn.project_id is not None:
+            self.stage = "project.stage"
+            self.project = ProjectFiles(
+                self.runtime,
+                self.turn,
+                self.sandbox,
+                history_files,
+                self.effective.daytona_exec_timeout_seconds,
+                self.activity,
+            )
+            # Selected versions are verified in Daytona before the model sees the task.
+            inputs_manifest = [*self.manifest, *await self.project.stage_selected()]
+            project_tools = self.project.tools()
         self.stage = "rlm"
         (root_model, model_label), sub_lm = await _interactive_models(
             self.request,
@@ -307,7 +324,7 @@ class TurnExecution:
                 self.effective,
                 inputs=agent.WorkspaceInputs(
                     task=self.turn.prompt,
-                    files_manifest=self.manifest,
+                    files_manifest=inputs_manifest,
                     memories=[
                         *(f"Approved procedure\n{record.content}" for record in self.procedures),
                         *(
@@ -329,14 +346,17 @@ class TurnExecution:
                 ),
                 run_id=self.root_id,
                 emit=emit,
-                session_tools=_session_tools(
-                    self.sessionmaker,
-                    self.turn.session_id,
-                    self.sandbox,
-                    self.prior_turns,
-                    history_files,
-                    self.effective.daytona_exec_timeout_seconds,
-                ),
+                session_tools=[
+                    *_session_tools(
+                        self.sessionmaker,
+                        self.turn.session_id,
+                        self.sandbox,
+                        self.prior_turns,
+                        history_files,
+                        self.effective.daytona_exec_timeout_seconds,
+                    ),
+                    *project_tools,
+                ],
                 selection=self.selection,
                 host_tools=load_host_tools(
                     self.runtime.skills, self.selection, self.effective, owners=tool_skills
@@ -419,6 +439,8 @@ class TurnExecution:
             }
         else:
             children = self.stream.pending_child_snapshots()
+        if self.project is not None:
+            payload["project_inputs"] = self.project.inputs()
         return await _finish_root(
             self.sessionmaker,
             self.turn,

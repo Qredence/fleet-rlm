@@ -123,16 +123,24 @@ async def _consolidate_memory(
         return
     answer = store.transcript_value(answer)
 
+    project = turn.project_id is not None
+
     async def save(candidate: memory.MemoryCandidate) -> None:
         if candidate.content is None:
             return
-        await store.save_or_update_memory(
-            runtime.sessionmaker,
-            session_id=turn.session_id if candidate.scope == "session" else None,
-            content=candidate.content,
-            approved=candidate.approved,
-            memory_id=UUID(candidate.supersedes_id) if candidate.supersedes_id else None,
-        )
+        try:
+            await store.save_or_update_memory(
+                runtime.sessionmaker,
+                # Project sessions keep automatic facts local. Sharing is a reviewed action.
+                session_id=turn.session_id if project or candidate.scope == "session" else None,
+                content=candidate.content,
+                approved=candidate.approved,
+                memory_id=UUID(candidate.supersedes_id) if candidate.supersedes_id else None,
+            )
+        except LookupError:
+            if not project:
+                raise
+            _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
 
     try:
         effective = await _effective_settings(runtime)
@@ -147,10 +155,13 @@ async def _consolidate_memory(
             f"{turn.prompt}\n{answer}",
             limit=3,
             include_unapproved=True,
+            include_global=not project,
         )
         merged = _memory_context(candidates)
         seen_ids = {item["id"] for item in merged}
         for item in memories:
+            if project and item["scope"] != "session":
+                continue
             if item["id"] not in seen_ids:
                 merged.append(item)
                 seen_ids.add(item["id"])
@@ -299,7 +310,13 @@ async def _retrieve_turn_memories(
     with workspace_span("fleet.memory.retrieve", span_type="RETRIEVER") as retrieval:
         if retrieval is not None:
             record(retrieval.set_inputs, {"selected_skills": selected})
-        records = await store.search_memories(runtime.sessionmaker, turn.session_id, turn.prompt)
+        # Legacy global facts were never reviewed for sharing into a project.
+        records = await store.search_memories(
+            runtime.sessionmaker,
+            turn.session_id,
+            turn.prompt,
+            include_global=turn.project_id is None,
+        )
         procedure_query = turn.prompt
         for name in turn.pinned_skills:
             procedure_query = _skill_mention(name).sub(" ", procedure_query)

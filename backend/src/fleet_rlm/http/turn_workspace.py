@@ -2,15 +2,19 @@
 
 import asyncio
 import logging
+import re
 from contextlib import AsyncExitStack
-from pathlib import Path
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import dspy
 
 from .. import db as store
+from ..activity import RunActivity
 from ..config import Settings
+from ..db import projects as project_store
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
@@ -27,10 +31,12 @@ from ..workspace_files import (
     ArtifactSizeMismatch,
     download_workspace_file,
     list_new_artifacts,
+    project_staging_directory,
     publication_candidates,
     reconcile_managed_workspace,
     reset_managed_workspace,
     stage_prior_prompt,
+    stage_verified_file,
     upload_workspace_file,
 )
 from .dependencies import Runtime, _valid_file_path
@@ -273,3 +279,182 @@ async def _stage_turn_artifacts(
         if required_paths is not None and required_paths != {item["path"] for item in artifacts}:
             raise StorageError("Dispatch artifacts were unavailable for publication")
     return artifacts
+
+
+PROJECT_PAGE_SIZE = 20
+PROJECT_OPENS_PER_TURN = 16
+PROJECT_BYTES_PER_TURN = 256 * 1024**2
+_SAFE_SUFFIX = re.compile(r"\.[a-z0-9]{1,10}")
+
+
+@dataclass
+class ProjectFiles:
+    """One root turn's pinned project view and the verified copies it staged."""
+
+    runtime: Runtime
+    turn: Turn
+    sandbox: AsyncSandbox
+    stack: AsyncExitStack
+    timeout: int
+    activity: RunActivity | None = None
+    opened: dict[UUID, dict] = field(default_factory=dict)
+    staged_bytes: int = 0
+    _directory: str | None = None
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def project_id(self) -> UUID:
+        assert self.turn.project_id is not None
+        return self.turn.project_id
+
+    @property
+    def pin(self) -> int:
+        assert self.turn.project_revision is not None
+        return self.turn.project_revision
+
+    async def open(self, file_id: UUID, *, selected: bool = False) -> dict:
+        async with self._lock:
+            if entry := self.opened.get(file_id):
+                return entry
+            if len(self.opened) >= PROJECT_OPENS_PER_TURN:
+                raise ValueError(
+                    "This turn already opened 16 project files. "
+                    "Ask the user to narrow the selection."
+                )
+            try:
+                row, head = await project_store.pinned_version(
+                    self.runtime.sessionmaker, self.project_id, self.pin, file_id
+                )
+            except project_store.ProjectError as error:
+                raise ValueError("Use a file_id from list_project_files") from error
+            if not head and file_id not in self.turn.selected_project_files:
+                raise ValueError(
+                    "Only current versions at this turn's revision can be opened. "
+                    "Ask the user to select an older version explicitly."
+                )
+            if self.staged_bytes + row.size_bytes > PROJECT_BYTES_PER_TURN:
+                raise ValueError(
+                    "Project files for this turn would exceed 256 MiB. "
+                    "Ask the user to narrow the selection."
+                )
+            # Meter the attempt, so a failed transfer still counts toward the turn budget.
+            self.staged_bytes += row.size_bytes
+            if self._directory is None:
+                self._directory = await self.stack.enter_async_context(
+                    project_staging_directory(self.sandbox, timeout=self.timeout)
+                )
+            suffix = PurePosixPath(row.path).suffix.lower()
+            destination = (
+                f"{self._directory}/{uuid4().hex}"
+                f"{suffix if _SAFE_SUFFIX.fullmatch(suffix) else '.bin'}"
+            )
+            row_id = (
+                self.activity.start(
+                    "project_file",
+                    path=row.path,
+                    revision=row.revision or 0,
+                    historical=not head,
+                    selected=selected,
+                )
+                if self.activity is not None
+                else None
+            )
+            try:
+                with TemporaryDirectory(prefix="fleet-project-") as temporary:
+                    local = Path(temporary) / "file"
+                    await self.runtime.storage.download(
+                        row.object_key, local, sha256=row.sha256, size=row.size_bytes
+                    )
+                    await stage_verified_file(
+                        self.sandbox,
+                        local,
+                        destination,
+                        sha256=row.sha256,
+                        size=row.size_bytes,
+                        timeout=self.timeout,
+                    )
+            except BaseException:
+                if self.activity is not None:
+                    self.activity.finish(row_id, "failed", error="operation_failed")
+                raise
+            entry = {
+                "path": destination,
+                "kind": "project",
+                "project_path": row.path,
+                "file_id": str(row.id),
+                "revision": row.revision,
+                "sha256": row.sha256,
+                "size_bytes": row.size_bytes,
+                "historical": not head,
+            }
+            self.opened[file_id] = entry
+            if self.activity is not None:
+                self.activity.evidence(row_id, outputs={"Verified SHA-256": row.sha256})
+                self.activity.finish(row_id)
+            return entry
+
+    async def stage_selected(self) -> list[dict]:
+        return [
+            await self.open(file_id, selected=True) for file_id in self.turn.selected_project_files
+        ]
+
+    def inputs(self) -> list[dict]:
+        """The verified versions this turn staged, recorded on its root run."""
+        return [
+            {
+                "id": entry["file_id"],
+                "path": entry["project_path"],
+                "revision": entry["revision"],
+                "sha256": entry["sha256"],
+                "selected": UUID(entry["file_id"]) in self.turn.selected_project_files,
+                "historical": entry["historical"],
+            }
+            for entry in self.opened.values()
+        ]
+
+    def tools(self) -> list[dspy.Tool]:
+        async def list_project_files(query: str = "", cursor: str = "") -> dict:
+            """List saved project files visible to this turn, 20 per page.
+
+            Filter by words in the path with query. Pass next_cursor as cursor for the next page.
+            Each entry has file_id, path, revision, size_bytes, source and freshness. Freshness
+            is source, current, stale (an input changed since it was computed) or unknown.
+            """
+            rows, verdicts = await project_store.pinned_heads(
+                self.runtime.sessionmaker,
+                self.project_id,
+                self.pin,
+                query,
+                cursor,
+                PROJECT_PAGE_SIZE,
+            )
+            return {
+                "revision": self.pin,
+                "files": [
+                    {
+                        "file_id": str(row.id),
+                        "path": row.path,
+                        "revision": row.revision,
+                        "size_bytes": row.size_bytes,
+                        "source": row.source_kind,
+                        "freshness": verdicts[row.id],
+                    }
+                    for row in rows
+                ],
+                "next_cursor": rows[-1].path if len(rows) == PROJECT_PAGE_SIZE else "",
+            }
+
+        async def open_project_file(file_id: str) -> dict:
+            """Copy one saved project file into Daytona and verify it.
+
+            Use a file_id from list_project_files. Returns the local path to read in Python, with
+            its project path, revision and SHA-256. Opening the same file again returns the same
+            copy. Saved results and notes are prior work. Recompute when a source changed.
+            """
+            try:
+                parsed = UUID(file_id)
+            except ValueError as error:
+                raise ValueError("Use a file_id from list_project_files") from error
+            return await self.open(parsed)
+
+        return [dspy.Tool(list_project_files), dspy.Tool(open_project_file)]

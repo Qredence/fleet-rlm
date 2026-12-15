@@ -301,6 +301,7 @@ Kind = Literal[
     "skill_context",
     "skill_tool",
     "memory",
+    "project_file",
     "predict",
     "model",
     "output_parse",
@@ -321,6 +322,10 @@ class Fields(TypedDict, total=False):
     tool: str
     memories: int
     procedures: int
+    path: str
+    revision: int
+    historical: bool
+    selected: bool
     artifacts: int
     omitted: int
     role: Role

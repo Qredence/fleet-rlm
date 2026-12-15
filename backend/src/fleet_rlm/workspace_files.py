@@ -226,6 +226,33 @@ async def stage_prior_prompt(
             raise SandboxCleanupError("Could not remove the staged prior message") from error
 
 
+@asynccontextmanager
+async def project_staging_directory(sandbox: AsyncSandbox, *, timeout: int) -> AsyncGenerator[str]:
+    """Hold this turn's verified project copies outside the managed workspace folders."""
+    directory = f"/tmp/fleet-project-{uuid4().hex}"
+    try:
+        yield directory
+    finally:
+        try:
+            async with asyncio.timeout(min(timeout, 10)):
+                result = await sandbox.process.run(
+                    argv=["rm", "-rf", directory], timeout=timeout, execution_timeout=timeout
+                )
+        except (DaytonaError, TimeoutError) as error:
+            raise SandboxCleanupError("Could not remove staged project files") from error
+        if result.exit_code != 0:
+            raise SandboxCleanupError("Could not remove staged project files")
+
+
+async def stage_verified_file(
+    sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
+) -> None:
+    """Upload bytes to an absolute sandbox path and verify their digest there."""
+    await _upload_verified_file(
+        sandbox, source, destination, sha256=sha256, size=size, timeout=timeout
+    )
+
+
 async def _upload_verified_file(
     sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
 ) -> None:

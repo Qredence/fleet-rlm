@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import os
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from io import BytesIO
 from types import SimpleNamespace
@@ -23,10 +24,13 @@ from test_phase3_api import (
     workspace_api as workspace_api,
 )
 
-from fleet_rlm import db, maintenance
+from fleet_rlm import db, maintenance, memory
+from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
 from fleet_rlm.http import projects as routes
+from fleet_rlm.http import turn_context, turn_workspace
+from fleet_rlm.skills import SkillRegistry
 from fleet_rlm.storage import ObjectStorage
 
 
@@ -83,6 +87,7 @@ async def project(workspace_api):
     try:
         yield SimpleNamespace(
             client=client,
+            runtime=runtime,
             db=runtime.sessionmaker,
             storage=storage,
             p=p,
@@ -118,11 +123,28 @@ async def test_membership_and_archive_race(project):
             await conn.execute(
                 update(db.Session).where(db.Session.id == t.a).values(project_id=UUID(t.q))
             )
-    chat = await c.post(
-        t.session + "/chat",
-        json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "hello"}]}]},
-    )
-    assert chat.status_code == 409 and "Project chat" in chat.text
+    message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "hello"}]}]}
+    standalone = await db.create_session(t.db)
+    try:
+        chosen = {**message, "selected_project_file_ids": [str(uuid4())]}
+        missing = await c.post(t.session + "/chat", json=chosen)
+        assert missing.status_code == 404
+        loose = await c.post(f"/api/sessions/{standalone.id}/chat", json=chosen)
+        assert loose.status_code == 422
+        many = {**message, "selected_project_file_ids": [str(uuid4()) for _ in range(17)]}
+        assert (await c.post(t.session + "/chat", json=many)).status_code == 422
+        foreign = await db.create_session(t.db, project_id=UUID(t.q))
+        upload = await c.post(f"/api/sessions/{foreign.id}/files", files={"file": ("q.csv", b"1")})
+        saved = await c.post(f"/api/projects/{t.q}/files", json=request(upload.json()))
+        across = {**message, "selected_project_file_ids": [saved.json()["id"]]}
+        assert (await c.post(t.session + "/chat", json=across)).status_code == 404
+        t.runtime.settings.projects_enabled = False
+        disabled = await c.post(t.session + "/chat", json=message)
+        assert disabled.status_code == 409 and "Project chat" in disabled.text
+    finally:
+        t.runtime.settings.projects_enabled = True
+        async with t.db.begin() as conn:
+            await conn.execute(delete(db.Session).where(db.Session.id == standalone.id))
     peer = await db.create_session(t.db, project_id=UUID(t.p))
     roots = await asyncio.gather(
         *(db.acquire_root_run(t.db, sid, "parallel") for sid in (t.a, peer.id))
@@ -510,3 +532,175 @@ async def test_lineage_marks_stale_and_unknown_results(project):
     assert heads["results/legacy.txt"]["freshness"] == "unknown"
     pinned = {row["path"]: row for row in (await c.get(t.files + "?revision=4")).json()["files"]}
     assert pinned["results/total.txt"]["freshness"] == "current"
+
+
+class _Sandbox:
+    def __init__(self):
+        self.files = {}
+        self.removed = []
+
+        async def run(*, argv, **_options):
+            if argv[0] == "rm":
+                self.removed.append(argv[-1])
+            return SimpleNamespace(exit_code=0)
+
+        async def upload(source, destination, *, atomic):
+            assert atomic
+            self.files[destination] = source.read_bytes()
+
+        self.process = SimpleNamespace(run=run)
+        self.fs = SimpleNamespace(upload_file=upload)
+
+
+def _view(t, root, selected=()):
+    turn = SimpleNamespace(
+        project_id=UUID(t.p),
+        project_revision=root.project_revision,
+        selected_project_files=selected,
+    )
+    sandbox = _Sandbox()
+    return sandbox, lambda stack, activity=None: turn_workspace.ProjectFiles(
+        t.runtime, turn, sandbox, stack, 5, activity
+    )
+
+
+async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
+    t = project
+    c = t.client
+    v1 = (await c.post(t.files, json=request(t.file))).json()
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    root = await db.acquire_root_run(t.db, peer.id, "read the rows")
+    assert root.project_revision == 1
+    changed = await c.post(t.session + "/files", files={"file": ("rows.csv", b"10,25")})
+    v2 = (await c.post(t.files, json=request(changed.json(), base=v1["id"]))).json()
+    sandbox, view = _view(t, root)
+    async with AsyncExitStack() as stack:
+        files = view(stack, RunActivity())
+        tools = {tool.name: tool.func for tool in files.tools()}
+        listed = await tools["list_project_files"]()
+        assert [row["file_id"] for row in listed["files"]] == [v1["id"]]
+        assert listed["revision"] == 1 and listed["files"][0]["freshness"] == "source"
+        with pytest.raises(ValueError, match="list_project_files"):
+            await tools["open_project_file"](v2["id"])
+        with pytest.raises(ValueError, match="list_project_files"):
+            await tools["open_project_file"]("not-an-id")
+        opened = await tools["open_project_file"](v1["id"])
+        assert opened["path"].startswith("/tmp/fleet-project-") and opened["path"].endswith(".csv")
+        assert sandbox.files[opened["path"]] == b"10,20"
+        assert await tools["open_project_file"](v1["id"]) == opened
+        assert len(sandbox.files) == 1 and not sandbox.removed
+        (row,) = [row for row in files.activity.rows() if row["kind"] == "project_file"]
+        assert row["path"] == "sources/rows.csv" and row["status"] == "completed"
+        inputs = files.inputs()
+    assert sandbox.removed == [opened["path"].rsplit("/", 1)[0]]
+    assert inputs == [
+        {
+            "id": v1["id"],
+            "path": "sources/rows.csv",
+            "revision": 1,
+            "sha256": v1["sha256"],
+            "selected": False,
+            "historical": False,
+        }
+    ]
+    assert await db.finish_run(
+        t.db, root.id, status="completed", answer="30", project_inputs=inputs
+    )
+    async with t.db() as conn:
+        assert (await conn.get(db.Run, root.id)).project_inputs == inputs
+
+    later = await db.acquire_root_run(t.db, peer.id, "read again")
+    assert later.project_revision == 2
+    _, view = _view(t, later)
+    async with AsyncExitStack() as stack:
+        files = view(stack)
+        listed = await files.tools()[0].func()
+        assert [row["file_id"] for row in listed["files"]] == [v2["id"]]
+        with pytest.raises(ValueError, match="older version"):
+            await files.open(UUID(v1["id"]))
+    _, view = _view(t, later, (UUID(v1["id"]),))
+    async with AsyncExitStack() as stack:
+        (selected,) = await view(stack).stage_selected()
+        assert selected["historical"] and selected["revision"] == 1
+    await db.finish_run(t.db, later.id, status="cancelled")
+
+
+async def test_project_reads_are_bounded(project, monkeypatch):
+    t = project
+    c = t.client
+    saved = []
+    for name in ("sources/a.csv", "sources/b.csv", "notes/c.txt"):
+        saved.append((await c.post(t.files, json=request(t.file, name))).json())
+    root = await db.acquire_root_run(t.db, t.a, "bounded")
+    _, view = _view(t, root)
+    monkeypatch.setattr(turn_workspace, "PROJECT_PAGE_SIZE", 2)
+    async with AsyncExitStack() as stack:
+        files = view(stack)
+        listing = files.tools()[0].func
+        first = await listing()
+        assert [row["path"] for row in first["files"]] == ["notes/c.txt", "sources/a.csv"]
+        second = await listing(cursor=first["next_cursor"])
+        assert [row["path"] for row in second["files"]] == ["sources/b.csv"]
+        assert not second["next_cursor"]
+        assert [row["path"] for row in (await listing("SOURCES B"))["files"]] == ["sources/b.csv"]
+        assert not (await listing("100%"))["files"]
+        monkeypatch.setattr(turn_workspace, "PROJECT_OPENS_PER_TURN", 1)
+        await files.open(UUID(saved[0]["id"]))
+        with pytest.raises(ValueError, match="already opened"):
+            await files.open(UUID(saved[1]["id"]))
+    async with AsyncExitStack() as stack:
+        files = view(stack)
+        monkeypatch.setattr(turn_workspace, "PROJECT_BYTES_PER_TURN", 4)
+        with pytest.raises(ValueError, match="256 MiB"):
+            await files.open(UUID(saved[0]["id"]))
+    await db.finish_run(t.db, root.id, status="cancelled")
+
+
+async def test_project_memory_stays_in_its_session(project, monkeypatch, settings):
+    t = project
+    marker = f"projectfact{uuid4().hex}"
+    fact = await db.save_or_update_memory(t.db, session_id=None, content=marker, approved=True)
+    local = await db.save_or_update_memory(
+        t.db, session_id=t.a, content=marker + " local", approved=True
+    )
+    turn = SimpleNamespace(
+        session_id=t.a, project_id=UUID(t.p), prompt=marker, run_id=uuid4(), sub_lm=object()
+    )
+    try:
+        assert [
+            m.id for m in await db.search_memories(t.db, t.a, marker, include_global=False)
+        ] == [local.id]
+        records, _, supplied = await turn_context._retrieve_turn_memories(
+            SimpleNamespace(sessionmaker=t.db),
+            SimpleNamespace(**vars(turn), pinned_skills=[], skills=SkillRegistry(())),
+            [],
+        )
+        assert [m.id for m in records] == [local.id] == [m.id for m in supplied]
+
+        async def gate(_settings, _prompt, _answer, merged, *, on_save, **_options):
+            assert {item["scope"] for item in merged} == {"session"}
+            await on_save(
+                memory.MemoryCandidate(
+                    "update", "global", True, 0.95, True, "rewritten", str(fact.id)
+                )
+            )
+            await on_save(memory.MemoryCandidate("insert", "global", True, 0.95, True, "kept"))
+
+        monkeypatch.setattr(turn_context, "_effective_settings", AsyncMock(return_value=settings))
+        monkeypatch.setattr(
+            turn_context.opt_runner,
+            "resolve_active_artifacts",
+            AsyncMock(return_value=SimpleNamespace(settings=settings, memory_decision_lm=object())),
+        )
+        monkeypatch.setattr(turn_context.memory, "consolidate_memory", gate)
+        global_item = {"id": str(fact.id), "content": marker, "scope": "global", "approved": True}
+        await turn_context._consolidate_memory(
+            SimpleNamespace(sessionmaker=t.db, settings=settings), turn, "answer", [global_item]
+        )
+        async with t.db() as conn:
+            assert (await conn.get(db.Memory, fact.id)).content == marker
+        kept = await db.search_memories(t.db, t.a, "kept", include_unapproved=True)
+        assert [(m.content, m.session_id) for m in kept] == [("kept", t.a)]
+    finally:
+        async with t.db.begin() as conn:
+            await conn.execute(delete(db.Memory).where(db.Memory.id == fact.id))

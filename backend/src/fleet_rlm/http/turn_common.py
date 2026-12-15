@@ -38,6 +38,9 @@ class Turn:
     deadline: float
     permit: _TurnPermit
     sub_lm: dspy.BaseLM | None = None
+    project_id: UUID | None = None
+    project_revision: int | None = None
+    selected_project_files: tuple[UUID, ...] = ()
     worker: asyncio.Task[list[dict]] | None = None
     finalizing: bool = False
     finalized: bool = False

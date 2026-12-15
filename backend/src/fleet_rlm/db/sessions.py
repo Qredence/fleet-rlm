@@ -5,6 +5,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     SmallInteger,
     Text,
     Uuid,
@@ -26,6 +27,7 @@ from .models import (
     JsonObject,
     Memory,
     MemoryScope,
+    Project,
     Run,
     Session,
     SessionFactory,
@@ -121,21 +123,25 @@ async def reserve_session_sandbox(
 async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) -> Run:
     # One server-generated UUID identifies both the row and its run tree.
     root = select(func.uuidv7(type_=Uuid).label("id")).cte()
-    statement = (
-        insert(Run)
-        .from_select(
-            ["id", "session_id", "root_run_id", "depth", "kind", "prompt"],
-            select(
-                root.c.id,
-                literal(session_id, Uuid),
-                root.c.id,
-                literal(0, SmallInteger),
-                literal("root", Text),
-                literal(prompt, Text),
-            ),
+
+    def statement(revision: int | None):
+        return (
+            insert(Run)
+            .from_select(
+                ["id", "session_id", "root_run_id", "depth", "kind", "prompt", "project_revision"],
+                select(
+                    root.c.id,
+                    literal(session_id, Uuid),
+                    root.c.id,
+                    literal(0, SmallInteger),
+                    literal("root", Text),
+                    literal(prompt, Text),
+                    literal(revision, BigInteger),
+                ),
+            )
+            .returning(Run)
         )
-        .returning(Run)
-    )
+
     with _on_conflict(
         _ROOT_LOCK_INDEX, TurnConflictError(f"Session {session_id} already has a running root")
     ):
@@ -153,7 +159,15 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
                     title = " ".join(prompt.split())
                     if title:
                         session.title = title if len(title) <= 80 else title[:79].rstrip() + "…"
-            return (await connection.scalars(statement)).one()
+            # The shared project lock holds this view stable until the root row exists.
+            revision = (
+                await connection.scalar(
+                    select(Project.revision).where(Project.id == session.project_id)
+                )
+                if session.project_id is not None
+                else None
+            )
+            return (await connection.scalars(statement(revision))).one()
 
 
 async def create_child_run(
@@ -217,6 +231,7 @@ async def finish_run(
     files: list[StagedFile] | None = None,
     retire_sandbox_id: str | None = None,
     child_snapshots: dict[UUID, list[JsonObject]] | None = None,
+    project_inputs: list[JsonObject] | None = None,
 ) -> bool:
     """Commit the terminal result and related root updates. Return false on a late retry."""
     if status not in ("completed", "failed", "cancelled"):
@@ -238,6 +253,7 @@ async def finish_run(
                 ui_parts=transcript_value(ui_parts or []),
                 error=transcript_value(error),
                 finished_at=func.now(),
+                **({"project_inputs": project_inputs} if project_inputs is not None else {}),
             )
             .returning(Run.session_id, Run.parent_run_id)
         )

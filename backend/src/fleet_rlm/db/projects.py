@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from .core import _lock_session
 from .models import (
@@ -411,3 +412,72 @@ async def freshness(
         return verdict
 
     return {row.id: judge(row.id, frozenset()) for row in rows}
+
+
+async def require_versions(factory: SessionFactory, project_id: UUID, ids: list[UUID]) -> None:
+    """Reject selected ids outside the session's project before admitting a turn."""
+    if not ids:
+        return
+    async with factory() as db:
+        found = set(
+            await db.scalars(
+                select(ProjectFile.id).where(
+                    ProjectFile.project_id == project_id,
+                    ProjectFile.id.in_(ids),
+                    ProjectFile.state == "committed",
+                )
+            )
+        )
+    if found != set(ids):
+        raise ProjectError("Project file not found", 404)
+
+
+async def pinned_version(
+    factory: SessionFactory, project_id: UUID, pin: int, file_id: UUID
+) -> tuple[ProjectFile, bool]:
+    """Return a committed version visible at the pin and whether it is its path's head."""
+    async with factory() as db:
+        row = await db.scalar(
+            select(ProjectFile).where(
+                ProjectFile.id == file_id,
+                ProjectFile.project_id == project_id,
+                ProjectFile.state == "committed",
+                ProjectFile.revision <= pin,
+            )
+        )
+        if row is None:
+            raise ProjectError("Project file not found", 404)
+        head = await db.scalar(
+            select(func.max(ProjectFile.revision)).where(
+                ProjectFile.project_id == project_id,
+                ProjectFile.path == row.path,
+                ProjectFile.state == "committed",
+                ProjectFile.revision <= pin,
+            )
+        )
+    return row, head == row.revision
+
+
+async def pinned_heads(
+    factory: SessionFactory, project_id: UUID, pin: int, query: str, after: str, limit: int
+) -> tuple[list[ProjectFile], dict[UUID, Freshness]]:
+    """Page the heads at a pin by path, optionally filtered by a case-insensitive substring."""
+    heads = (
+        select(ProjectFile)
+        .where(
+            ProjectFile.project_id == project_id,
+            ProjectFile.state == "committed",
+            ProjectFile.revision <= pin,
+        )
+        .ext(distinct_on(ProjectFile.path))
+        .order_by(ProjectFile.path, ProjectFile.revision.desc())
+        .subquery()
+    )
+    head = aliased(ProjectFile, heads)
+    page = select(head).where(head.path > after)
+    for term in query.split():
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        page = page.where(head.path.ilike(f"%{escaped}%", escape="\\"))
+    async with factory() as db:
+        rows = list(await db.scalars(page.order_by(head.path).limit(limit)))
+        return rows, await freshness(db, project_id, pin, rows)

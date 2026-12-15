@@ -83,10 +83,13 @@ async def search_memories(
     *,
     limit: int = 10,
     include_unapproved: bool = False,
+    include_global: bool = True,
 ) -> list[Memory]:
+    # Excluded scopes are filtered before ranking, so they never consume the limit.
     scope = Memory.session_id.is_(None)
     if session_id is not None:
-        scope = scope | (Memory.session_id == session_id)
+        local = Memory.session_id == session_id
+        scope = scope | local if include_global else local
     filters = [scope, Memory.source_run_id.is_(None)]
     if not include_unapproved:
         filters.append(Memory.approved.is_(True))
