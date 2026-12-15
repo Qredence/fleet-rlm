@@ -1,12 +1,12 @@
-import { Brain, FolderUp, PanelRight, Terminal, X } from 'lucide-react'
+import { Brain, FolderUp, PanelRight, Terminal } from 'lucide-react'
 import { lazy, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Deferred, DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
+import { ProjectChoiceChips } from '@/components/ProjectChoiceChips'
 import type { SaveDraft } from '@/components/ProjectDialogs'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
@@ -27,6 +27,7 @@ import {
   type SessionUpdate, type Skill, type WorkspaceFile,
 } from '@/lib/api'
 import type { FleetMessage } from '@/lib/messages'
+import { toggleProjectChoice, withoutChoice } from '@/lib/project-choice'
 import { initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection } from '@/lib/workspace-browser'
 import { ChatComposer } from './ChatComposer'
 import { ChatPlaceholder } from './ChatPlaceholder'
@@ -49,6 +50,13 @@ interface SessionWorkspaceProps {
   token: string
   session: Session
   project?: Project
+  /** The project's threads and the one running, for the Threads tab. */
+  projectThreads?: Session[]
+  running?: string | null
+  /** A task to send once, when the thread opens from the project page. */
+  launch?: Launch
+  /** Called once the launch task is sent, so a later visit does not send it again. */
+  onLaunched?: () => void
   skills: Skill[]
   skillsError: string
   visible: boolean
@@ -62,6 +70,11 @@ interface SessionWorkspaceProps {
   onSkillInstalled: (skill: Skill) => void
   settingsOpen: boolean
   onChatSettingsChange: (changes: SessionUpdate) => Promise<Session>
+}
+
+export interface Launch {
+  prompt: string
+  files: ProjectFile[]
 }
 
 const effortLabels: Record<ReasoningEffort | 'default', string> = {
@@ -101,7 +114,7 @@ function isRegistered(file: unknown): file is WorkspaceFile {
 }
 
 export function SessionWorkspace({
-  api, token, session, project, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
+  api, token, session, project, projectThreads, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
   const [initialMessages, setInitialMessages] = useState<FleetMessage[] | null>(null)
@@ -112,7 +125,7 @@ export function SessionWorkspace({
   const [olderError, setOlderError] = useState('')
   const olderRequest = useRef<AbortController | null>(null)
   const [attempt, retry] = useState(0)
-  const [prompt, setPrompt] = useState('')
+  const [prompt, setPrompt] = useState(launch?.prompt ?? '')
   const [skillDraft, setSkillDraft] = useState<string | null>(null)
   const [receivedDraftKey, setReceivedDraftKey] = useState<string | null>(null)
   const [pinned, setPinned] = useState<string[]>([])
@@ -134,7 +147,7 @@ export function SessionWorkspace({
   const drawer = useRef<HTMLDivElement>(null)
   const drawerFocus = useRef<string>(undefined)
   const [folderOverrides, setFolderOverrides] = useState(() => ({
-    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(), project: new Map<string, boolean>(),
+    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(), threads: new Map<string, boolean>(), project: new Map<string, boolean>(),
   }))
   const filesTrigger = useRef<HTMLButtonElement>(null)
   const inlineTrigger = useRef<HTMLButtonElement>(null)
@@ -142,7 +155,10 @@ export function SessionWorkspace({
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const { refresh } = files
   const projectFiles = useProjectFiles(api, session.project_id)
-  const [projectChoice, setProjectChoice] = useState<ReadonlyMap<string, ProjectFile>>(new Map())
+  const [projectChoice, setProjectChoice] = useState<ReadonlyMap<string, ProjectFile>>(
+    () => new Map(launch?.files.map((file) => [file.id, file])),
+  )
+  const launched = useRef(!launch)
   const [projectPreview, setProjectPreview] = useState<ProjectFile | null>(null)
   const [saveDraft, setSaveDraft] = useState<SaveDraft | null>(null)
   const [shareAttachment, setShareAttachment] = useState<number | null>(null)
@@ -273,6 +289,14 @@ export function SessionWorkspace({
     }, chosen)
   }
 
+  // Send the task from the project page once the thread can accept it. A refusal leaves it in the composer.
+  useEffect(() => {
+    if (launched.current || !launch || initialMessages === null || modelResolving || active) return
+    launched.current = true
+    onLaunched?.()
+    void submit(launch.prompt.trim())
+  })
+
   async function saveChatSettings(changes: SessionUpdate) {
     if (modelSavePending.current || chat.isBusy()) return
     modelSavePending.current = true
@@ -357,43 +381,20 @@ export function SessionWorkspace({
       } : undefined}
     />
   )
-  const chosenFiles = [...projectChoice.values()]
-  const projectContext = projectId && chosenFiles.length > 0 && (
-    <ul aria-label="Project files for the next message" className="flex flex-wrap gap-1 px-1">
-      {chosenFiles.map((file) => (
-        <li key={file.id}>
-          <Badge variant="secondary" className="h-6 gap-1 pr-0.5">
-            <span className="max-w-48 truncate">{file.path}</span>
-            <span className="text-muted-foreground">r{file.revision}</span>
-            <Button variant="ghost" size="icon-xs" aria-label={`Remove ${file.path} revision ${file.revision}`}
-              onClick={() => setProjectChoice((current) => {
-                const next = new Map(current)
-                next.delete(file.id)
-                return next
-              })}>
-              <X />
-            </Button>
-          </Badge>
-        </li>
-      ))}
-    </ul>
+  const projectContext = projectId && projectChoice.size > 0 && (
+    <ProjectChoiceChips
+      choice={projectChoice} label="Project files for the next message"
+      onRemove={(id) => setProjectChoice((current) => withoutChoice(current, id))}
+    />
   )
   const projectPanel: ProjectPanel | undefined = projectId && project ? {
     name: project.name,
+    threads: projectThreads && { sessions: projectThreads, running: running ?? null },
     page: projectFiles.page,
     error: projectFiles.error,
     selected: projectChoice,
     previewId: projectPreview?.id,
-    onToggle: (file) => setProjectChoice((current) => {
-      const next = new Map(current)
-      if (next.has(file.id)) next.delete(file.id)
-      // One version per path keeps the request unambiguous.
-      else {
-        for (const [id, chosen] of next) if (chosen.path === file.path) next.delete(id)
-        if (next.size < 16) next.set(file.id, file)
-      }
-      return next
-    }),
+    onToggle: (file) => setProjectChoice((current) => toggleProjectChoice(current, file)),
     onPreview: (file) => setProjectPreview(file),
     onDownload: (file) => void api.downloadProjectFile(projectId, file).catch((failure) => setProjectError(errorMessage(failure))),
     onRecompute: (file) => {
@@ -535,7 +536,7 @@ export function SessionWorkspace({
       <ResizablePanelGroup elementRef={shell} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="chat" minSize={dockFiles ? `${chatMinRem}rem` : undefined}>
           <section className={paneLayout} aria-label="Chat">
-            <PageHeader title={session.title}>
+            <PageHeader title={session.title} parent={project && projectId ? { label: project.name, to: `/projects/${project.id}` } : undefined}>
               {!dockFiles && filesToggle}
             </PageHeader>
             {initialMessages === null ? (

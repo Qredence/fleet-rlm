@@ -235,6 +235,24 @@ async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
     assert (await c.get(f"{t.files}/{file_id}")).status_code == 503
 
 
+async def test_session_lists_report_the_latest_turn(project):
+    t = project
+    other = (await t.client.post("/api/sessions", json={"project_id": t.p})).json()["id"]
+
+    async def statuses():
+        listed = await t.client.get("/api/sessions", params={"project_id": t.p})
+        return {item["id"]: item["last_run_status"] for item in listed.json()}
+
+    assert await statuses() == {str(t.a): None, other: None}
+    first = await db.acquire_root_run(t.db, t.a, "first")
+    assert (await statuses())[str(t.a)] == "running"
+    await db.finish_run(t.db, first.id, status="completed")
+    second = await db.acquire_root_run(t.db, t.a, "second")
+    await db.finish_run(t.db, second.id, status="failed", error="boom")
+    assert await statuses() == {str(t.a): "failed", other: None}
+    assert (await t.client.get(t.session)).json()["last_run_status"] == "failed"
+
+
 async def test_racing_writers_and_pinned_pages(project):
     t = project
     c = t.client

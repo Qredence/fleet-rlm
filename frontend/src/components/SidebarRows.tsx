@@ -10,7 +10,7 @@ import type { Session } from '@/lib/api'
 export type Register = UseFluidHoverReturn['registerItem']
 export type SessionAction = (kind: 'rename' | 'delete', session: Session) => void
 
-// Rows under a collapsed section or project stay registered, so the list's measurements stay stable.
+// Rows under a collapsed section stay registered, so the list's measurements stay stable.
 // They are skipped instead, like disabled rows.
 const skipped = (row: HTMLElement) =>
   Boolean(row.closest('[inert]') || row.querySelector('[data-sidebar="menu-button"]:disabled'))
@@ -40,15 +40,13 @@ export function FluidRow({ index, register, children, withAction }: {
   return <SidebarMenuItem ref={ref} layout={withAction ? 'with-action' : undefined} className="fleet-sidebar-row">{children}</SidebarMenuItem>
 }
 
-/** A session row. Nested rows drop the icon so their label lands on the parent row's text axis. */
-export function SessionRow({ session, active, running, changing, triggerRef, onAction, nested }: {
+export function SessionRow({ session, active, running, changing, triggerRef, onAction }: {
   session: Session
   active: boolean
   running: boolean
   changing: boolean
   triggerRef: RefObject<HTMLButtonElement | null>
   onAction: SessionAction
-  nested?: boolean
 }) {
   return (
     <>
@@ -56,7 +54,7 @@ export function SessionRow({ session, active, running, changing, triggerRef, onA
         render={<NavLink to={`/sessions/${session.id}`} id={`fleet-sidebar-session-${session.id}`} />}
         isActive={active} title={session.title}
       >
-        {!nested && <MessageSquare aria-hidden="true" />}
+        <MessageSquare aria-hidden="true" />
         <span className="min-w-0 truncate">{session.title}</span>
         {session.deleting && <span className="ml-auto shrink-0 text-xs text-muted-foreground">Deletion pending</span>}
         {running && (

@@ -13,6 +13,8 @@ export interface Session {
   deleting: boolean
   created_at: string
   updated_at: string
+  /** The latest turn's status, or null before the first turn. */
+  last_run_status?: 'running' | 'completed' | 'failed' | 'cancelled' | null
 }
 
 export interface SessionUpdate {

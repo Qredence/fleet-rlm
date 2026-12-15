@@ -32,7 +32,7 @@ async function projectFiles(page: Page): Promise<Locator> {
   const toggle = page.getByRole('button', { name: 'Toggle Files panel' })
   await expect(toggle).toBeVisible()
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
-  await page.getByRole('tab', { name: 'Project' }).click()
+  await page.getByRole('tab', { name: 'Context' }).click()
   await expect(list).toBeVisible()
   return list
 }

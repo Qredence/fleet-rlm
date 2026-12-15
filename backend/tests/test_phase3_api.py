@@ -2660,6 +2660,7 @@ async def test_patch_session_edits_title_and_model_override(offline):
         "deleting",
         "created_at",
         "updated_at",
+        "last_run_status",
     }
     assert body["id"] == str(offline.store.session_id)
     assert body["title"] == "Quarterly analysis"

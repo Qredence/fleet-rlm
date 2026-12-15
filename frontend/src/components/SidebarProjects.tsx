@@ -1,27 +1,25 @@
 import { Archive, Ellipsis, Folder, FolderOpen, MessageSquarePlus, Pencil, Plus } from 'lucide-react'
 import { motion } from 'motion/react'
-import { useId, useRef, useState, type RefObject } from 'react'
-import { SidebarSection, SidebarCollapse } from '@/components/SidebarSection'
-import { FluidMenu, FluidRow, SessionRow, type Register, type SessionAction } from '@/components/SidebarRows'
+import { useState } from 'react'
+import { NavLink } from 'react-router'
+import { SidebarSection } from '@/components/SidebarSection'
+import { FluidMenu, FluidRow, type Register } from '@/components/SidebarRows'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
-import { SidebarGroupAction, SidebarMenu, SidebarMenuAction, SidebarMenuButton } from '@/components/ui/sidebar'
+import { SidebarGroupAction, SidebarMenuAction, SidebarMenuButton } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover'
 import type { Project, Session } from '@/lib/api'
 import { spring } from '@/lib/springs'
 import type { ProjectAction } from './ProjectDialogs'
 
-interface SessionRows {
+interface ProjectRows {
   pathname: string
   running: string | null
   changing: boolean
-  triggerRef: RefObject<HTMLButtonElement | null>
-  onAction: SessionAction
 }
 
 interface Entry {
   project: Project
-  members: Session[]
+  threads: Session[]
 }
 
 const shown = { opacity: 1, scale: 1, filter: 'blur(0px)' }
@@ -43,45 +41,46 @@ function FolderGlyph({ open }: { open: boolean }) {
   )
 }
 
-/** While searching, a project shows when its name matches (with all its chats) or when any of its chats match. */
+/** While searching, a project shows when its name or any of its threads' titles match. */
 function projectEntries(projects: Project[], sessions: Session[], search: string): Entry[] {
   return projects.flatMap((project) => {
-    const own = sessions.filter((session) => session.project_id === project.id)
-    const named = project.name.toLowerCase().includes(search)
-    const members = named ? own : own.filter((session) => session.title.toLowerCase().includes(search))
-    return named || members.length ? [{ project, members }] : []
+    const threads = sessions.filter((session) => session.project_id === project.id)
+    const matches = !search || project.name.toLowerCase().includes(search)
+      || threads.some((session) => session.title.toLowerCase().includes(search))
+    return matches ? [{ project, threads }] : []
   })
 }
 
-const toggled = (set: ReadonlySet<string>, id: string) => {
-  const next = new Set(set)
-  if (!next.delete(id)) next.add(id)
-  return next
-}
-
-function ProjectRow({ entry, index, register, expanded, subId, changing, onToggle, onProjectAction, onCreateIn }: {
+/**
+ * A project is one row that opens its page, like a folder you step into. Its threads live on that page,
+ * so the sidebar stays a short list of places. The row stays selected inside any of its threads.
+ */
+function ProjectRow({ entry, index, register, rows, onProjectAction, onCreateIn }: {
   entry: Entry
   index: number
   register: Register
-  expanded: boolean
-  subId: string
-  changing: boolean
-  onToggle: () => void
+  rows: ProjectRows
   onProjectAction: (action: ProjectAction, trigger: HTMLElement | null) => void
   onCreateIn: (project: Project) => void
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const { project, members } = entry
-  useRegisterFluidHoverItem(register, index, ref)
+  const { project, threads } = entry
+  const active = rows.pathname === `/projects/${project.id}`
+    || threads.some(({ id }) => rows.pathname === `/sessions/${id}`)
+  const running = threads.some(({ id, last_run_status }) => rows.running === id || last_run_status === 'running')
   return (
-    <div ref={ref} className="fleet-sidebar-row group/menu-item relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-stretch gap-0.5">
-      <SidebarMenuButton type="button" aria-expanded={expanded} aria-controls={subId} title={project.name} onClick={onToggle}>
-        <FolderGlyph open={expanded} />
+    <FluidRow index={index} register={register} withAction>
+      <SidebarMenuButton render={<NavLink to={`/projects/${project.id}`} />} isActive={active} title={project.name}>
+        <FolderGlyph open={active} />
         <span className="min-w-0 truncate">{project.name}</span>
-        {members.length > 0 && (
+        {running ? (
+          <span title="A thread is working" className="ml-auto shrink-0">
+            <span className="block size-1.5 rounded-full bg-primary" aria-hidden="true" />
+            <span className="sr-only">, a thread is working</span>
+          </span>
+        ) : threads.length > 0 && (
           <>
-            <span aria-hidden="true" className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{members.length}</span>
-            <span className="sr-only">{`, ${members.length} ${members.length === 1 ? 'chat' : 'chats'}`}</span>
+            <span aria-hidden="true" className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{threads.length}</span>
+            <span className="sr-only">{`, ${threads.length} ${threads.length === 1 ? 'thread' : 'threads'}`}</span>
           </>
         )}
       </SidebarMenuButton>
@@ -89,66 +88,17 @@ function ProjectRow({ entry, index, register, expanded, subId, changing, onToggl
         modal={false} align="end"
         trigger={(
           <SidebarMenuAction
-            placement="inline" showOnHover disabled={changing}
+            placement="inline" showOnHover disabled={rows.changing}
             aria-label={`More options for project ${project.name}`} title={`More options for project ${project.name}`}
           ><Ellipsis aria-hidden="true" /></SidebarMenuAction>
         )}
         items={[
-          { label: 'New chat in project', icon: <MessageSquarePlus />, onSelect: () => onCreateIn(project) },
+          { label: 'New thread', icon: <MessageSquarePlus />, onSelect: () => onCreateIn(project) },
           { label: 'Rename', icon: <Pencil />, onSelect: () => onProjectAction({ kind: 'rename', project }, null) },
           { label: 'Archive', icon: <Archive />, variant: 'destructive', onSelect: () => onProjectAction({ kind: 'archive', project }, null) },
         ]}
       />
-    </div>
-  )
-}
-
-/**
- * A project and its chats as one branch of the projects list. Its chats are sub-rows on a guide line
- * and share the list's hover highlight, so it glides from the project into its chats. The outer item
- * is a plain list item: a menu-item group here would reveal every nested row's actions at once.
- */
-function ProjectBranch({ entry, index, register, expanded, rows, onToggle, onProjectAction, onCreateIn }: {
-  entry: Entry
-  index: number
-  register: Register
-  expanded: boolean
-  rows: SessionRows
-  onToggle: () => void
-  onProjectAction: (action: ProjectAction, trigger: HTMLElement | null) => void
-  onCreateIn: (project: Project) => void
-}) {
-  const subId = useId()
-  const { project, members } = entry
-  return (
-    <li className="relative min-w-0">
-      <ProjectRow
-        entry={entry} index={index} register={register} expanded={expanded} subId={subId} changing={rows.changing}
-        onToggle={onToggle} onProjectAction={onProjectAction} onCreateIn={onCreateIn}
-      />
-      <SidebarCollapse open={expanded} id={subId}>
-        {/* 15px + the 1px guide + 8px + the row's own 8px puts each chat's title on the project name's axis. */}
-        <SidebarMenu aria-label={`Chats in ${project.name}`} className="ml-[15px] w-auto border-l border-sidebar-border pl-2">
-          {members.map((session, offset) => (
-            <FluidRow key={session.id} index={index + 1 + offset} register={register} withAction>
-              <SessionRow
-                nested session={session} active={rows.pathname === `/sessions/${session.id}`}
-                running={rows.running === session.id} changing={rows.changing}
-                triggerRef={rows.triggerRef} onAction={rows.onAction}
-              />
-            </FluidRow>
-          ))}
-          {!members.length && (
-            <FluidRow index={index + 1} register={register}>
-              <SidebarMenuButton
-                type="button" disabled={rows.changing} className="text-muted-foreground"
-                aria-label={`New chat in ${project.name}`} onClick={() => onCreateIn(project)}
-              ><span>New chat</span></SidebarMenuButton>
-            </FluidRow>
-          )}
-        </SidebarMenu>
-      </SidebarCollapse>
-    </li>
+    </FluidRow>
   )
 }
 
@@ -156,19 +106,11 @@ export function ProjectsSection({ projects, sessions, search, rows, onProjectAct
   projects: Project[]
   sessions: Session[]
   search: string
-  rows: SessionRows
+  rows: ProjectRows
   onProjectAction: (action: ProjectAction, trigger: HTMLElement | null) => void
   onCreateIn: (project: Project) => void
 }) {
   const [open, setOpen] = useState(true)
-  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set())
-  const [seenPath, setSeenPath] = useState(rows.pathname)
-  // Opening a chat in a collapsed project, or creating one there, unfolds that project.
-  if (seenPath !== rows.pathname) {
-    setSeenPath(rows.pathname)
-    const owner = sessions.find(({ id }) => rows.pathname === `/sessions/${id}`)?.project_id
-    if (owner && closed.has(owner)) setClosed(toggled(closed, owner))
-  }
   const entries = projectEntries(projects, sessions, search)
 
   return (
@@ -187,21 +129,12 @@ export function ProjectsSection({ projects, sessions, search, rows, onProjectAct
     >
       <nav aria-label="Projects">
         <FluidMenu label="Project list">
-          {(register) => {
-            let index = 0
-            return entries.map((entry) => {
-              const start = index
-              index += 1 + Math.max(entry.members.length, 1)
-              return (
-                <ProjectBranch
-                  key={entry.project.id} entry={entry} index={start} register={register} rows={rows}
-                  expanded={Boolean(search) || !closed.has(entry.project.id)}
-                  onToggle={() => setClosed((current) => toggled(current, entry.project.id))}
-                  onProjectAction={onProjectAction} onCreateIn={onCreateIn}
-                />
-              )
-            })
-          }}
+          {(register) => entries.map((entry, index) => (
+            <ProjectRow
+              key={entry.project.id} entry={entry} index={index} register={register} rows={rows}
+              onProjectAction={onProjectAction} onCreateIn={onCreateIn}
+            />
+          ))}
         </FluidMenu>
         {!entries.length && (
           <p className="px-2 py-3 text-xs text-muted-foreground">{search ? 'No matching projects.' : 'No projects yet.'}</p>

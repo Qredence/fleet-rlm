@@ -8,7 +8,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { ApiError, type FleetApi, type Project, type ProjectFile, type Session, type Skill, type WorkspaceFile } from '@/lib/api'
 import type { ChatSnapshot, createStreamingChat } from '@/lib/chat-stream'
 import type { FleetMessage } from '@/lib/messages'
-import { SessionWorkspace } from './SessionWorkspace'
+import { SessionWorkspace, type Launch } from './SessionWorkspace'
 
 type FakeChat = ChatSnapshot & {
   subscribe: (listener: (snapshot: ChatSnapshot) => void) => () => void
@@ -96,7 +96,9 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
   } as unknown as FleetApi
 }
 
-function renderWorkspace(api = fakeApi(), scope: { session?: Session; project?: Project; dock?: boolean } = {}) {
+function renderWorkspace(api = fakeApi(), scope: {
+  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; launch?: Launch; onLaunched?: () => void
+} = {}) {
   const user = userEvent.setup()
   const props = {
     onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
@@ -106,6 +108,7 @@ function renderWorkspace(api = fakeApi(), scope: { session?: Session; project?: 
       <SidebarProvider>
         <SessionWorkspace
           api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible
+          projectThreads={scope.threads} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
           onChatSettingsChange={vi.fn(async () => session)} {...props}
@@ -257,7 +260,7 @@ describe('SessionWorkspace', () => {
     })
 
     async function openProjectTab(user: ReturnType<typeof userEvent.setup>) {
-      await user.click(await screen.findByRole('tab', { name: 'Project' }))
+      await user.click(await screen.findByRole('tab', { name: 'Context' }))
     }
 
     it('selects saved files for the next message and shows freshness', async () => {
@@ -280,6 +283,34 @@ describe('SessionWorkspace', () => {
         { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
       ))
       await waitFor(() => expect(screen.queryByRole('list', { name: 'Project files for the next message' })).toBeNull())
+    })
+
+    it('sends the task it was started with once, with the chosen project files', async () => {
+      const onLaunched = vi.fn()
+      renderWorkspace(projectApi({ getMessagePage: vi.fn(async () => page([])) }), {
+        session: projectSession, project, launch: { prompt: 'Total the rows', files: [heads[0]] }, onLaunched,
+      })
+
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
+      ))
+      expect(chat.sendMessage).toHaveBeenCalledTimes(1)
+      expect(onLaunched).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(composer().value).toBe(''))
+    })
+
+    it('lists the project threads beside the chat, grouped by what they need', async () => {
+      const threads: Session[] = [
+        projectSession,
+        { ...session, id: 's2', project_id: 'p1', title: 'Broken import', last_run_status: 'failed' },
+      ]
+      const { user } = renderWorkspace(projectApi(), { session: projectSession, project, threads, dock: true })
+      await screen.findByText('Summarize the report')
+
+      await user.click(await screen.findByRole('tab', { name: 'Threads' }))
+      const attention = screen.getByRole('region', { name: 'Needs you' })
+      expect(within(attention).getByRole('link', { name: /Broken import/ }).getAttribute('href')).toBe('/sessions/s2')
+      expect(within(screen.getByRole('region', { name: 'Idle' })).getByRole('link', { name: /Research/ })).toBeTruthy()
     })
 
     it('saves an answer as a reviewed note with its exact digest', async () => {

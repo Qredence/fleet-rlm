@@ -42,36 +42,33 @@ function renderSidebar() {
 }
 
 const projectsNav = () => screen.getByRole('navigation', { name: 'Projects' })
-const alpha = () => within(projectsNav()).getByRole('button', { name: 'Alpha, 2 chats' })
+const projectLinks = () => within(projectsNav()).queryAllByRole('link').map((link) => link.getAttribute('href'))
 
 describe('AppSidebar projects', () => {
-  it('nests project chats under their project and keeps standalone chats apart', () => {
+  it('lists each project as one row that opens its page, and keeps chats outside projects apart', () => {
     renderSidebar()
 
-    const chats = within(projectsNav()).getByRole('list', { name: 'Chats in Alpha' })
-    expect(within(chats).getAllByRole('link').map((link) => link.textContent)).toEqual(['Draft plan', 'Review data'])
+    const alpha = within(projectsNav()).getByRole('link', { name: 'Alpha, 2 threads' })
+    expect(alpha.getAttribute('href')).toBe('/projects/p1')
+    expect(projectLinks()).toEqual(['/projects/p1', '/projects/p2'])
     const standalone = screen.getByRole('navigation', { name: 'Sessions' })
     expect(within(standalone).getAllByRole('link').map((link) => link.textContent)).toEqual(['Loose chat'])
-    expect(screen.getByRole('button', { name: 'Standalone' }).getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('folds a project away from the keyboard and pointer, and unfolds it when one of its chats opens', async () => {
+  it('keeps a project selected inside any of its threads', async () => {
     const { user } = renderSidebar()
 
-    await user.click(alpha())
-    expect(alpha().getAttribute('aria-expanded')).toBe('false')
-    expect(within(projectsNav()).queryByRole('link', { name: 'Draft plan' })).toBeNull()
-    expect(document.getElementById(alpha().getAttribute('aria-controls') ?? '')?.hasAttribute('inert')).toBe(true)
-
+    const alpha = () => within(projectsNav()).getByRole('link', { name: 'Alpha, 2 threads' })
+    expect(alpha().hasAttribute('data-active')).toBe(false)
     await user.click(screen.getByRole('button', { name: 'Go to /sessions/s1' }))
-    expect(alpha().getAttribute('aria-expanded')).toBe('true')
-    expect(within(projectsNav()).getByRole('link', { name: 'Draft plan' }).hasAttribute('data-active')).toBe(true)
+    expect(alpha().hasAttribute('data-active')).toBe(true)
   })
 
-  it('offers a new chat inside an empty project', async () => {
+  it('starts a new thread from the project menu', async () => {
     const { user, onCreateInProject } = renderSidebar()
 
-    await user.click(within(projectsNav()).getByRole('button', { name: 'New chat in Empty' }))
+    await user.click(within(projectsNav()).getByRole('button', { name: 'More options for project Empty' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'New thread' }))
     expect(onCreateInProject).toHaveBeenCalledWith(projects[1])
   })
 
@@ -82,17 +79,16 @@ describe('AppSidebar projects', () => {
     expect(await screen.findByRole('dialog', { name: 'New project' })).toBeTruthy()
   })
 
-  it('filters projects by name or by their chats while searching', async () => {
+  it('filters projects by name or by their threads while searching', async () => {
     const { user } = renderSidebar()
+    const search = () => screen.getByRole('searchbox', { name: 'Filter sessions' })
 
-    await user.type(screen.getByRole('searchbox', { name: 'Filter sessions' }), 'review')
-    expect(within(projectsNav()).getAllByRole('link').map((link) => link.textContent)).toEqual(['Review data'])
-    expect(within(projectsNav()).queryByRole('button', { name: /^Empty/ })).toBeNull()
+    await user.type(search(), 'review')
+    expect(projectLinks()).toEqual(['/projects/p1'])
 
-    await user.clear(screen.getByRole('searchbox', { name: 'Filter sessions' }))
-    await user.type(screen.getByRole('searchbox', { name: 'Filter sessions' }), 'empty')
-    expect(within(projectsNav()).getByRole('button', { name: 'New chat in Empty' })).toBeTruthy()
-    expect(within(projectsNav()).queryByRole('button', { name: /^Alpha/ })).toBeNull()
+    await user.clear(search())
+    await user.type(search(), 'empty')
+    expect(projectLinks()).toEqual(['/projects/p2'])
   })
 
   it('collapses the whole projects section from its label', async () => {

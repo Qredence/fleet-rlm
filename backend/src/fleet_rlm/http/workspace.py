@@ -6,7 +6,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
@@ -96,6 +96,29 @@ class SessionView(BaseModel):
     deleting: bool = False
     created_at: datetime
     updated_at: datetime
+    # The latest turn's status, so lists can show which threads work or need attention.
+    last_run_status: Literal["running", "completed", "failed", "cancelled"] | None = None
+
+
+async def _session_views(db: AsyncSession, sessions: list[store.Session]) -> list[SessionView]:
+    if not sessions:
+        return []
+    latest = (
+        select(store.Run.session_id, store.Run.status)
+        .where(
+            store.Run.session_id.in_([session.id for session in sessions]),
+            store.Run.parent_run_id.is_(None),
+        )
+        .order_by(store.Run.session_id, store.Run.id.desc())
+        .distinct(store.Run.session_id)
+    )
+    statuses = {row.session_id: row.status for row in await db.execute(latest)}
+    return [
+        SessionView.model_validate(session).model_copy(
+            update={"last_run_status": statuses.get(session.id)}
+        )
+        for session in sessions
+    ]
 
 
 class FileView(BaseModel):
@@ -203,7 +226,7 @@ async def list_sessions(
     sessions = await db.scalars(
         query.order_by(store.Session.updated_at.desc(), store.Session.id.desc()).limit(limit)
     )
-    return [SessionView.model_validate(session) for session in sessions]
+    return await _session_views(db, list(sessions))
 
 
 @router.get("/sessions/{session_id}")
@@ -211,7 +234,7 @@ async def get_session(session_id: UUID, db: DbDep) -> SessionView:
     session = await db.get(store.Session, session_id)
     if session is None:
         raise store.SessionNotFoundError(session_id)
-    return SessionView.model_validate(session)
+    return (await _session_views(db, [session]))[0]
 
 
 @router.get("/sessions/{session_id}/chat-model")
@@ -299,7 +322,7 @@ async def edit_session(
             if len(conditions) > 2 and await db.get(store.Session, session_id) is not None:
                 raise HTTPException(409, "The active model changed. Select thinking effort again.")
             raise store.SessionNotFoundError(session_id)
-    return SessionView.model_validate(session)
+    return (await _session_views(db, [session]))[0]
 
 
 @router.delete("/sessions/{session_id}", status_code=204)

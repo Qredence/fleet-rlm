@@ -9,13 +9,15 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useProjects } from '@/hooks/use-projects'
 import { useSessions } from '@/hooks/use-sessions'
 import { useTheme } from '@/hooks/use-theme'
-import { createApi, errorMessage, type Project, type SessionUpdate, type Skill } from '@/lib/api'
+import { createApi, errorMessage, type Project, type ProjectFile, type SessionUpdate, type Skill } from '@/lib/api'
+import type { Launch } from '@/components/agent/SessionWorkspace'
 
 const tokenKey = 'fleet-rlm.bearer-token'
 const loadChat = () => import('@/components/agent/SessionWorkspace')
 const SessionWorkspace = lazy(() => loadChat().then(({ SessionWorkspace }) => ({ default: SessionWorkspace })))
 const CapabilitiesPage = lazy(() => import('@/pages/CapabilitiesPage').then(({ CapabilitiesPage }) => ({ default: CapabilitiesPage })))
 const MemoriesPage = lazy(() => import('@/pages/MemoriesPage').then(({ MemoriesPage }) => ({ default: MemoriesPage })))
+const ProjectPage = lazy(() => import('@/pages/ProjectPage').then(({ ProjectPage }) => ({ default: ProjectPage })))
 const OptimizationPage = lazy(() => import('@/pages/OptimizationPage').then(({ OptimizationPage }) => ({ default: OptimizationPage })))
 const SettingsDialog = lazy(() => import('@/components/agent/SettingsDialog').then(({ SettingsDialog }) => ({ default: SettingsDialog })))
 
@@ -39,12 +41,14 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const chatRoute = useMatch('/sessions/:id')
+  const projectRoute = useMatch('/projects/:id')
   const prepareChat = Boolean(chatRoute) || pathname === '/'
   const routeSessionId = chatRoute?.params.id?.toLowerCase()
   const sessions = useSessions(api, routeSessionId)
   const projects = useProjects(api)
   const { session, refresh: refreshSessions } = sessions
   const [running, setRunning] = useState<string | null>(null)
+  const [launch, setLaunch] = useState<Launch & { sessionId: string }>()
   const [completedAt, setCompletedAt] = useState(0)
   const [hasOpenedChat, setHasOpenedChat] = useState(false)
   const [skills, setSkills] = useState<Skill[] | null>(null)
@@ -102,9 +106,13 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   }
 
   async function createProject(name: string) {
-    // A new project starts with its first session, so the person can begin work right away.
     const project = await projects.create(name)
+    void navigate(`/projects/${project.id}`)
+  }
+
+  async function startThread(project: Project, task: string, files: ProjectFile[]) {
     const created = await sessions.create(project.id)
+    setLaunch({ sessionId: created.id, prompt: task, files })
     void navigate(`/sessions/${created.id}`)
   }
 
@@ -139,6 +147,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     refreshSkills()
   }
 
+  const routedProject = projects.projects.find(({ id }) => id === projectRoute?.params.id?.toLowerCase())
   const visibleSessions = session && !sessions.sessions.some(({ id }) => id === session.id)
     ? [session, ...sessions.sessions]
     : sessions.sessions
@@ -173,6 +182,9 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
             <SessionWorkspace
               api={api} token={token} session={session} skills={skills ?? []}
               project={projects.projects.find(({ id }) => id === session.project_id)}
+              projectThreads={session.project_id ? visibleSessions.filter(({ project_id }) => project_id === session.project_id) : undefined}
+              running={running} launch={launch?.sessionId === session.id ? launch : undefined}
+              onLaunched={() => setLaunch(undefined)}
               skillsError={skillsError ? `Skills: ${skillsError}` : ''}
               visible={Boolean(chatRoute)} recentStops={recentStops}
               preferFilesDock={preferFilesDock} setPreferFilesDock={setPreferFilesDock}
@@ -205,6 +217,26 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
               loading={sessions.loading} error={sessions.error}
               actionLabel={sessions.missing ? 'Back to chat' : 'Retry'}
               onAction={sessions.missing ? () => void navigate('/', { replace: true }) : sessions.retry}
+            />
+          )} />
+          <Route path="/projects/:id" element={routedProject ? (
+            <Deferred key={routedProject.id} fallback={<PageLoading title={routedProject.name} />}>
+              <ProjectPage
+                api={api} project={routedProject} sessions={visibleSessions} running={running} changing={sessions.changing}
+                onStart={(task, files) => startThread(routedProject, task, files)}
+                onNewThread={() => void createSession(routedProject)}
+                onRename={async (project, name) => { await projects.rename(project, name) }}
+                onArchive={async (project) => {
+                  await projects.archive(project)
+                  void navigate('/', { replace: true })
+                }}
+                onSkillInstalled={addInstalledSkill}
+              />
+            </Deferred>
+          ) : (
+            <ChatPlaceholder
+              title="Project" loading={projects.loading} error={projects.error || (projects.loading ? '' : 'This project could not be found.')}
+              actionLabel="Back to chat" onAction={() => void navigate('/', { replace: true })}
             />
           )} />
           <Route path="/memories" element={(

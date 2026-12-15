@@ -1,8 +1,9 @@
-import { Archive, ArrowLeft, Brain, Check, Download, FileText, FolderOpen, HardDrive, History, Library, Plus, RefreshCw, Upload } from 'lucide-react'
+import { Archive, ArrowLeft, Brain, Check, Download, FileText, FolderOpen, HardDrive, History, Library, MessagesSquare, Plus, RefreshCw, Upload } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { cn } from 'cn'
 import { PaneHeader } from '@/components/PageHeader'
+import { ProjectThreads } from '@/components/ProjectThreads'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -19,7 +20,8 @@ import { FileTree } from './FileTree'
 const workspaceTabs = [
   { value: 'workspace', label: 'Workspace', icon: FolderOpen },
   { value: 'artifacts', label: 'Artifacts', icon: Archive },
-  { value: 'project', label: 'Project', icon: Library },
+  { value: 'threads', label: 'Threads', icon: MessagesSquare },
+  { value: 'project', label: 'Context', icon: Library },
 ] as const
 
 const freshnessLabels: Record<Freshness, { label: string; variant: 'secondary' | 'outline' | 'destructive' }> = {
@@ -31,6 +33,8 @@ const freshnessLabels: Record<Freshness, { label: string; variant: 'secondary' |
 
 export interface ProjectPanel {
   name: string
+  /** The project's threads, this one included, for the Threads tab inside a thread. */
+  threads?: { sessions: Session[]; running: string | null }
   page: ProjectFilePage | null
   error: string
   selected: ReadonlyMap<string, ProjectFile>
@@ -84,7 +88,7 @@ function ProjectVersions({ file, project }: { file: ProjectFile; project: Projec
   )
 }
 
-function ProjectFilesList({ project }: { project: ProjectPanel }) {
+export function ProjectFilesList({ project }: { project: ProjectPanel }) {
   const [expanded, setExpanded] = useState<string | null>(null)
   const files = project.page?.files
   if (project.error) return <Alert variant="destructive"><AlertDescription>{project.error}</AlertDescription></Alert>
@@ -100,7 +104,7 @@ function ProjectFilesList({ project }: { project: ProjectPanel }) {
     return (
       <Empty className="p-3">
         <EmptyHeader>
-          <EmptyDescription>Nothing saved yet. Save a session file or answer to share it with every session in this project.</EmptyDescription>
+          <EmptyDescription>Nothing saved yet. Save a file or an answer from a thread to share it with every thread in this project.</EmptyDescription>
         </EmptyHeader>
       </Empty>
     )
@@ -181,11 +185,12 @@ export function WorkspaceSidePanel({
   const back = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const tabsId = useId()
-  const tabs = project ? workspaceTabs : workspaceTabs.filter(({ value }) => value !== 'project')
+  const tabs = workspaceTabs.filter(({ value }) => value === 'project' ? project : value === 'threads' ? project?.threads : true)
   const selectedIndex = Math.max(0, tabs.findIndex(({ value }) => value === tab))
   const previewOnly = !wide && (Boolean(selectedPath) || inlinePreview)
   const showUpload = tab === 'workspace'
   const projectView = tab === 'project' && project
+  const threads = tab === 'threads' && project?.threads
   const visibleFiles = files && filesInWorkspaceTab(files, tab)
 
   useEffect(() => {
@@ -253,9 +258,17 @@ export function WorkspaceSidePanel({
         aria-label={previewOnly ? (inlinePreview ? 'Inline message' : 'File preview') : undefined}
         className={cn(
           'relative grid min-h-0 min-w-0 flex-1 overflow-hidden text-sm',
-          wide ? 'grid-cols-[minmax(0,1fr)_clamp(11rem,32%,16rem)]' : 'grid-cols-[minmax(0,1fr)]',
+          wide && !threads ? 'grid-cols-[minmax(0,1fr)_clamp(11rem,32%,16rem)]' : 'grid-cols-[minmax(0,1fr)]',
         )}
       >
+        {threads ? (
+          <ScrollArea className="min-h-0">
+            <div className="min-w-0 p-1.5 pb-3">
+              <ProjectThreads sessions={threads.sessions} running={threads.running} />
+            </div>
+          </ScrollArea>
+        ) : (
+        <>
         {(wide || previewOnly) && (
           <div className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden', wide && 'border-r')}>
             {preview ?? (
@@ -338,6 +351,8 @@ export function WorkspaceSidePanel({
             </Link>
           </div>
         </div>
+        </>
+        )}
       </TabsPanel>
       {tabs.map((_, index) => index === selectedIndex ? null : (
         <TabsPanel key={index} index={index} selectedIndex={selectedIndex} idPrefix={tabsId}>

@@ -10,6 +10,8 @@ The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers
 
 The [projects API](../backend/src/fleet_rlm/http/projects.py) shares the workspace bearer. A session can belong to one project from creation. Projects separate context inside a trusted workspace. Project chat remains disabled while automatic facts can cross sessions.
 
+In the app, a project is one sidebar row that opens its [page](../frontend/src/pages/ProjectPage.tsx). A thread starts there from a task and the saved files chosen under Context, and sends that first message once it opens. Session responses carry `last_run_status`, the latest root turn's status, so the Threads list can group threads that work or need attention.
+
 The [catalog](../backend/src/fleet_rlm/db/projects.py) locks the project before the session for admission and publication. A receipt reserves an immutable key. The host copies a stored file or uploads a reviewed answer and verifies the bytes outside SQL. A second transaction checks the source, path head and lease before assigning the revision. Session deletion leaves project objects and receipts intact. Missing dependency IDs mean inputs are unknown. See [publication and recovery](runbooks/operating-fleet-rlm.md#test-project-publication).
 
 ## Chat and workspace

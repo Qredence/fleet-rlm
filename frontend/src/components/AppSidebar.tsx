@@ -69,7 +69,7 @@ export function AppSidebar({
   const [projectAction, setProjectAction] = useState<ProjectAction | null>(null)
   const projectTrigger = useRef<HTMLElement | null>(null)
   const search = query.trim().toLowerCase()
-  // Project sessions appear under their project. Only standalone chats are listed as Sessions.
+  // A project's threads live on its page. Only chats outside projects are listed as Sessions.
   const filtered = sessions.filter(({ title, project_id }) => !(projects && project_id) && title.toLowerCase().includes(search))
   const visibleIds = new Set(filtered
     .filter(({ id }) => pathname === `/sessions/${id}` || running === id)
@@ -169,14 +169,14 @@ export function AppSidebar({
             {projects && onCreateInProject && (
               <ProjectsSection
                 projects={projects} sessions={sessions} search={search} onCreateIn={onCreateInProject}
-                rows={{ pathname, running, changing, triggerRef: actionTrigger, onAction: openAction }}
+                rows={{ pathname, running, changing }}
                 onProjectAction={(next, trigger) => {
                   projectTrigger.current = trigger ?? document.activeElement as HTMLElement | null
                   setProjectAction(next)
                 }}
               />
             )}
-            <SidebarSection label={projects ? 'Standalone' : 'Sessions'} open={sessionsOpen} onOpenChange={setSessionsOpen}>
+            <SidebarSection label="Sessions" open={sessionsOpen} onOpenChange={setSessionsOpen}>
               <SidebarGroupContent>
                 <nav aria-label="Sessions">
                   <FluidMenu label="Session list">
