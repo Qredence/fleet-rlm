@@ -965,6 +965,9 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
 @pytest.mark.parametrize(
     ("scenario", "call_count"),
     [
+        ("deepseek_json", 1),
+        ("deepseek_corrected", 2),
+        ("deepseek_syntax_corrected", 2),
         ("corrected", 3),
         ("still_malformed", 3),
         ("ordinary_fallback", 2),
@@ -974,6 +977,8 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
     ],
 )
 def test_workspace_corrective_xml_retry(scenario, call_count):
+    deepseek = scenario.startswith("deepseek_")
+    correction = 2 if deepseek else 3
     dsml = (
         '<｜DSML｜function_calls><｜DSML｜invoke name="SUBMIT">'
         "</｜DSML｜invoke></｜DSML｜function_calls>"
@@ -989,11 +994,15 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
                 raise RuntimeError("provider failed")
             if scenario == "visible_output":
                 stream_emitted()
-            if len(requests) == 1:
+            if scenario == "deepseek_json":
+                body = json.dumps({"plan": "Finish the task.", "code": code})
+            elif scenario == "deepseek_syntax_corrected" and len(requests) == 1:
+                body = json.dumps({"plan": "Read both files.", "code": "for f in files:\nprint(f)"})
+            elif len(requests) == 1 or (scenario == "still_malformed" and len(requests) == 3):
                 body = dsml
             elif scenario == "ordinary_fallback":
                 body = json.dumps({"plan": "Finish the task.", "code": code})
-            elif len(requests) == 3 and scenario == "corrected":
+            elif len(requests) == correction and scenario.endswith("corrected"):
                 body = f"<plan>Finish the task.</plan><code>{code}</code>"
             else:
                 body = fenced
@@ -1005,7 +1014,8 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
                 usage=Usage(),
             )
 
-    lm = dspy.LM("fixture/model", engine=Engine(), cache=False)
+    model = "openai-chat:deepseek/deepseek-v4.1-flash" if deepseek else "fixture/model"
+    lm = dspy.LM(model, engine=Engine(), cache=False)
     if scenario == "non_action":
         predict = dspy.Predict("task -> answer")
         inputs = {"task": "Return JSON only."}
@@ -1017,7 +1027,7 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
             "iteration": "1",
         }
     with dspy.context(lm=lm, adapter=WorkspaceAdapter()):
-        if scenario in {"corrected", "ordinary_fallback"}:
+        if scenario.endswith("corrected") or scenario in {"ordinary_fallback", "deepseek_json"}:
             assert predict(**inputs).code == code
         elif scenario == "provider_error":
             with pytest.raises(LMUnexpectedError, match="provider failed"):
@@ -1028,9 +1038,13 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
 
     assert len(requests) == call_count
     for index, request in enumerate(requests):
-        assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (index == 2)
-        if scenario != "non_action" and index in (0, 2):
+        assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (index + 1 == correction)
+        if deepseek and index == 0:
+            assert request.config.response_format == {"type": "json_object"}
+            assert request.config.temperature == 0.0
+        elif scenario != "non_action" and index in (0, correction - 1):
             assert "literal <code>" in str(request.messages)
+            assert "No DSML or fences" in str(request.messages)
         assert dsml not in repr(request)
         assert fenced not in repr(request)
 

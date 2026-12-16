@@ -3,7 +3,7 @@ name: data-analysis
 description: Filter, group, reconcile, or summarize tabular records from CSV, Parquet, or spreadsheet exports. Use when the question concerns the records, including totals computed from workbook rows.
 ---
 
-Read inputs from the paths in `files_manifest`, usually under `/workspace/files`. Saved project copies use the returned path. Inspect column types, units and missing values before choosing grouping keys. Decide whether a missing key forms its own group or excludes a row and report that choice when it affects the result.
+Read paths in `files_manifest`. For a missing project file, use `list_project_files` and `open_project_file` together and read the returned path. A filesystem scan cannot find remote sources. Inspect column types, units and missing values before choosing grouping keys. Decide whether a missing key forms its own group or excludes a row and report that choice when it affects the result.
 
 Compute the transformation with pandas or PyArrow. Report the filters and units. Save requested derived tables under `/workspace/artifacts` and return their paths.
 

@@ -376,7 +376,11 @@ class _Run:
                     settings=workspace.settings,
                     opened_files=None if self.depth else workspace.opened_files,
                     child_lm=workspace.sub_lm if self.depth else None,
-                    files_manifest=workspace.inputs.files_manifest,
+                    files_manifest=[
+                        item
+                        for item in workspace.inputs.files_manifest
+                        if not self.depth or "path" in item
+                    ],
                     memories=workspace.inputs.memories,
                     active_skills=workspace.active_skills,
                     prior_turns=workspace.inputs.prior_turns,

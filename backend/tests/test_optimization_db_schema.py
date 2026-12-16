@@ -380,7 +380,13 @@ def _isolated_db():
     if not url:
         pytest.skip("Requires a disposable, migrated PostgreSQL 18 fleet_incumbent_test DB")
     parsed = urlsplit(url)
-    assert parsed.hostname in {"127.0.0.1", "localhost"} and parsed.path == "/fleet_incumbent_test"
+    assert parsed.path == "/fleet_incumbent_test"
+    host = parsed.hostname or ""
+    if host not in {"127.0.0.1", "localhost"}:
+        endpoint = os.environ["FLEET_TEST_NEON_ENDPOINT"]
+        assert endpoint.startswith("ep-") and host.endswith(".neon.tech")
+        assert host.split(".")[0] in {endpoint, f"{endpoint}-pooler"}
+        assert parsed.query in {"sslmode=require", "sslmode=require&channel_binding=require"}
     return db.create_db(_base_settings(database_url=url, database_direct_url=url))
 
 

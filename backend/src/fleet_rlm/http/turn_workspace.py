@@ -452,6 +452,16 @@ class ProjectFiles:
             self._pages[key] = page
         return page
 
+    async def catalog_preview(self) -> list[dict]:
+        """Show remote metadata only. File evidence still requires a verified open."""
+        if self.pin == 0:
+            return []
+        page = await self._discover("project_catalog", "", "", preview=True)
+        return [
+            dict(project_path=r["path"], file_id=r["file_id"], revision=r["revision"])
+            for r in page["items"][:5]
+        ]
+
     async def _catalog(self, query: str, cursor: str) -> dict:
         rows, verdicts = await project_store.pinned_heads(
             self.runtime.sessionmaker, self.project_id, self.pin, query, cursor, PROJECT_PAGE_SIZE
@@ -488,8 +498,12 @@ class ProjectFiles:
             items=items, revision=self.pin, next_cursor=str(offset + 20) if len(items) == 20 else ""
         )
 
-    async def _discover(self, kind: Kind, query: str, cursor: str) -> dict:
+    async def _discover(
+        self, kind: Kind, query: str, cursor: str, *, preview: bool = False
+    ) -> dict:
         with self._step(kind) as (row, info):
+            if preview:
+                info["preview"] = True
             if not isinstance(cursor, str) or len(cursor) > 1024 or "\x00" in cursor:
                 raise ValueError("Pass next_cursor unchanged or omit cursor")
             key = (kind, query[:200], cursor)
@@ -512,12 +526,9 @@ class ProjectFiles:
 
     def tools(self) -> list[dspy.Tool]:
         async def list_project_files(query: str = "", cursor: str = "") -> dict:
-            """If a requested file is absent from files_manifest, start here, even when empty.
-            Project files are remote. Directory walks, glob and guessed paths cannot find them.
-            In one Python action, match the requested name and open a unique current result:
-            rows = list_project_files(query="filename")["items"]
-            if len(rows) == 1: src = open_project_file(rows[0]["file_id"])
-            Read src["path"] directly, compute and submit. Inspect ambiguous matches first.
+            """List remote files missing from the preview. Never scan local directories for them.
+            For project_path entries in files_manifest, skip listing. In one Python action use
+            f = open_project_file(entry["file_id"]) and read f["path"] to compute the answer.
 
             Each row has file_id, path, revision, size_bytes, source and freshness.
             Pages of 20 with revision and next_cursor (empty at end). Reuse Python variables.
@@ -536,7 +547,10 @@ class ProjectFiles:
             return await self._discover("project_search", query, cursor)
 
         async def open_project_file(file_id: str) -> dict:
-            """Verify a file once. f = open_project_file(file_id); print(open(f["path"]).read(500)).
+            """Verify a file and return a dictionary. Use f["path"], never f.path.
+
+            f = open_project_file(file_id)
+            print(open(f["path"]).read(500))
 
             Use catalog file_id or file search hit id. Keep f for later steps. It includes
             project_path, revision, freshness and sha256. Prefer current sources over memory.

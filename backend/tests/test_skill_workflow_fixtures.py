@@ -278,3 +278,91 @@ def test_project_fixture_split_and_evidence():
         assert not fixtures["score"](case, review)["grounding_failures"]
         review["unsupported_claims"] = ["inferred unread subtotal"]
         assert fixtures["score"](case, review)["grounding_failures"] == ["unsupported_claims"]
+
+
+def test_project_study_rehearsal(monkeypatch):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+    rows = pilot["study"](2, 0)
+    assert rows == pilot["study"](2, 0)
+    assert len({r["attempt"] for r in rows}) == len(rows) == 144
+    assert [r["arm"] for r in rows] == list("ABBA" * 36)
+    assert len(pilot["study"](1, 0, smoke=True)) == 2
+    pair = pilot["method_pair"]("balance", "data-analysis", 0)
+    assert {r["arm"] for r in pair} == {"B", "C"}
+    assert pair[0]["files"] == pair[1]["files"]
+    assert (
+        pair[0]["method_sha256"]
+        == hashlib.sha256(
+            (scripts.parent / "backend/skills/data-analysis/SKILL.md").read_bytes()
+        ).hexdigest()
+    )
+    families = {r["family"] for r in rows}
+    assert families.isdisjoint({"linden", "juniper"})
+    assert len(families) == 12
+    assert pilot["comparison"](rows, {}, 0) is None
+    overrides = {r["family"]: r["required"] for r in rows if r["variant"] == "override"}
+    assert overrides["balance"] == ["original.csv"]
+    assert overrides["currency"] == ["archive.txt"]
+    events = [
+        dict(id="p", kind="predict", role="primary"),
+        dict(id="a", kind="model", parent_id="p"),
+        dict(id="b", kind="model", parent_id="p"),
+        dict(id="c", kind="model", parent_id="p"),
+        dict(id="q", kind="predict", role="primary"),
+        dict(id="d", kind="model", parent_id="q"),
+    ]
+    assert pilot["metrics"](events)["recovery_calls"] == 2
+    events.append(dict(id="e", kind="output_parse", status="recovered"))
+    assert pilot["metrics"](events)["recovery_calls"] == 2
+    for row in rows:
+        heads = {}
+        for revision, (name, body) in enumerate(row["files"], 1):
+            heads[name] = dict(
+                project_id=row["attempt"],
+                path=f"sources/{name}",
+                revision=revision,
+                file_id=str(revision),
+                sha256=hashlib.sha256(body.encode()).hexdigest(),
+            )
+        shared = row["arm"] == "B"
+        opened = [dict(heads[n], historical=False) for n in row["required"]] if shared else []
+        hashes = {k: v["sha256"] for k, v in heads.items()}
+        row.update(
+            project_id=row["attempt"],
+            sources=list(heads.values()),
+            opened=opened,
+            sha256=hashes,
+            upload_sha256=hashes,
+            failed=False,
+            answer=row["expected"],
+            actions=1,
+            eligible=True,
+            trace_verified=True,
+            submitted=True,
+            prompt_verified=True,
+            run_id="offline",
+            trace_id="fixture",
+            artifact_verified=True,
+            usage={"input_tokens": 1, "output_tokens": 1},
+            discovery=[dict(kind="project_catalog", status="completed")],
+        )
+        verdict = pilot["verdict"]
+        assert verdict(row) == "awaiting_review"
+        row["review"] = dict(supported=True, unsupported_claims=[])
+        row["verdict"] = verdict(row)
+        assert row["verdict"] == "verified"
+        assert verdict(dict(row, prompt_verified=False)) == "missing_evidence"
+        if row["artifact"]:
+            assert verdict(dict(row, artifact_verified=False)) == "incorrect_artifact"
+        if shared and opened:
+            assert verdict(dict(row, opened=opened[1:])) == "missing_evidence"
+            wrong = dict(opened[0], project_id="foreign")
+            assert verdict(dict(row, opened=[wrong])) == "incorrect_evidence"
+        if shared and row["variant"] == "missing":
+            assert verdict(dict(row, discovery=[])) == "missing_evidence"
+    summaries = {
+        f: pilot["summarize"]([r for r in rows if r["family"] == f], None) for f in families
+    }
+    assert pilot["comparison"](rows, summaries, 0)["interval_95"] == [0, 0]
