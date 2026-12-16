@@ -1,0 +1,43 @@
+backend/skills/data-analysis/SKILL.md
+  s_79e683b5d36406::t_312243e1312331 6
+backend/src/fleet_rlm/agent.py
+  s_79e683b5d36406::t_02192e1c62d6fe 379-383
+backend/src/fleet_rlm/http/turn.py
+  s_79e683b5d36406::t_0a2f4fde1c2136 266,315-316
+backend/src/fleet_rlm/opt_runner/supervisor.py
+  s_79e683b5d36406::t_f618d4e480c1f0 597-602
+backend/src/fleet_rlm/rlm.py
+  s_79e683b5d36406::t_613ea50675788b 3,18,151-156,188-191,216,238-250,252
+backend/src/fleet_rlm/skills.py
+  s_79e683b5d36406::t_f17ae5b370bd47 59,278
+backend/tests/test_optimization_db_schema.py
+  s_79e683b5d36406::t_a9ee039525e53e 383-389
+backend/tests/test_phase2_engine.py
+  s_79e683b5d36406::t_1d8d1970dad7f7 968-970,980-981,997-1001,1005,1017-1018,1030,1041-1045,1047
+docs/PRD/Fleet-RLM-Codex.md
+  s_79e683b5d36406::t_9bfb2eec59858d 3-7
+docs/PRD/PROGRESS.md
+  s_79e683b5d36406::t_44af2a2587d0f0 20,22-50,52,122-133
+docs/PRD/PROJECT-CONTEXT-EVALUATION.md
+  s_79e683b5d36406::t_b474b5a5e587c9 7-10
+docs/architecture.md
+  s_79e683b5d36406::t_f1a992b5e456b7 19-20,62
+docs/runbooks/operating-fleet-rlm.md
+  s_79e683b5d36406::t_4176e2f42327a0 239-268
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "414567cfb7a3a07b48b3e37035ea4c1b9bbbf3bf",
+  "prompts": {},
+  "sessions": {
+    "s_79e683b5d36406": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27f35-bd2d-79e3-bc28-c77c6a6691d2",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
