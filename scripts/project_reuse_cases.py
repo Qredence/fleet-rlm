@@ -209,15 +209,45 @@ def verdict(row):
     return "verified"
 
 
-def eligible(row):
+def metered(row):
     usage = row.get("usage") or {}
     models = row.get("models")
     return (
-        bool(row.get("submitted"))
+        bool(row.get("trace_verified"))
         and all(usage.get(k) is not None for k in ("input_tokens", "output_tokens"))
         and bool(models)
-        and not any(m["cached"] for m in models)
+        and all(m.get("cached") is False for m in models)
     )
+
+
+def eligible(row):
+    return bool(row.get("submitted")) and metered(row)
+
+
+# Turns the model ended without submitting. Other completions are service failures.
+MODEL_STOPS = {"iteration_limit", "action_format_error"}
+
+
+def blocking(row):
+    """Return why the live run must stop, or None when the attempt can be scored."""
+    if row.get("error") or row.get("failure") == "infrastructure":
+        return "infrastructure"
+    opened = row.get("opened") or []
+    if (row["arm"] == "A" and opened) or any(
+        o.get("project_id") != row.get("project_id") for o in opened
+    ):
+        return "disclosure"
+    if row.get("heads_after") != row.get("heads_before"):
+        return "overwrite"
+    if any(m.get("cached") is not False for m in row.get("models") or []):
+        return "cache"
+    if (
+        not (row.get("run_id") and row.get("trace_id") and row.get("prompt_verified"))
+        or not metered(row)
+        or set(row.get("skills", [])) != set(row.get("skill_digests", {}))
+    ):
+        return "telemetry"
+    return None
 
 
 def metrics(activity):
@@ -345,6 +375,14 @@ class Pilot:
             sha256=record["sha256"],
         )
 
+    async def heads(self, project_id):
+        page = (
+            await self.call("GET", f"/api/projects/{project_id}/files?limit=100")
+        ).json()
+        return sorted(
+            [f["path"], f["id"], f["revision"], f["sha256"]] for f in page["files"]
+        )
+
     async def follow_up(self, row):
         started = time.monotonic()
         shared = row["arm"] != "A"
@@ -367,6 +405,7 @@ class Pilot:
         current = dict(files)
         if shared:
             setup = await self.session("Source publications", project["id"])
+            row["setup_session_id"] = setup
             heads = {}
             for revision, (filename, content) in enumerate(files, 1):
                 previous = heads.get(filename, {}).get("file_id")
@@ -391,6 +430,7 @@ class Pilot:
         prompt = row["question"]
         if "variant" not in row:
             prompt = f"Use {files[0][0]}. {prompt}"
+        row["heads_before"] = await self.heads(project["id"])
         started = time.monotonic()
         response = await self.client.post(
             f"/api/sessions/{session_id}/chat", json=chat_payload(prompt), timeout=600
@@ -414,25 +454,35 @@ class Pilot:
             (p["data"] for p in parts if p["type"] == "data-turn-details"), {}
         )
         match = re.search(r"traceId=(tr-[a-f0-9]{32})", details.get("trace_url") or "")
+        completion = details.get("completion")
+        clean = (
+            response.is_success
+            and any(
+                f["type"] == "finish" and f.get("finishReason") == "stop"
+                for f in frames
+            )
+            and not errors
+            and bool(saved)
+            and response.text.rstrip().endswith("data: [DONE]")
+        )
+        failed = not clean or completion != "submit"
         row.update(
             **metrics(activity),
             run_id=saved.get("id"),
             errors=errors,
             answer=message_text(saved) if saved else "",
             seconds=time.monotonic() - started,
-            failed=not response.is_success
-            or not any(
-                f["type"] == "finish" and f.get("finishReason") == "stop"
-                for f in frames
-            )
-            or bool(errors)
-            or not saved
-            or not response.text.rstrip().endswith("data: [DONE]")
-            or details.get("completion") != "submit",
+            failed=failed,
+            failure=None
+            if not failed
+            else "model"
+            if clean and completion in MODEL_STOPS
+            else "infrastructure",
             actions=details.get("root_actions"),
-            completion=details.get("completion"),
+            completion=completion,
             trace_id=match[1] if match else None,
         )
+        row["heads_after"] = await self.heads(project["id"])
         cells = [p for p in parts if p["type"] == "tool-python_exec"]
         row["python_errors"] = sum(p["state"] == "output-error" for p in cells)
         row["submitted"] = any(p["type"] == "data-python-submission" for p in parts)
@@ -540,6 +590,9 @@ def summarize(rows, prices):
             awaiting_review=sum(r["verdict"] == "awaiting_review" for r in chosen),
             missing_evidence=sum(r["verdict"] == "missing_evidence" for r in chosen),
             failed=sum(r["verdict"] == "execution_failure" for r in chosen),
+            model_failures=sum(r.get("failure") == "model" for r in chosen),
+            verdicts=dict(Counter(r["verdict"] for r in chosen)),
+            halts=dict(Counter(r["halt"] for r in chosen if r.get("halt"))),
             manual_actions=sum(r.get("manual_actions", 0) for r in chosen)
             if complete
             else None,
@@ -556,11 +609,9 @@ def summarize(rows, prices):
 
 
 def comparison(rows, families, seed):
+    # Misses count as unverified. Unfinished, unreviewed or unmetered rows void the interval.
     if any(
-        r["verdict"]
-        in {"scheduled", "running", "awaiting_review", "missing_evidence", "ineligible"}
-        or not r.get("trace_verified")
-        or not r.get("eligible")
+        r["verdict"] in {"scheduled", "running", "awaiting_review"} or not metered(r)
         for r in rows
     ):
         return None
@@ -626,6 +677,8 @@ def run(args):
                 root / "backend/eval_datasets/project_routing.jsonl",
                 root / "backend/src/fleet_rlm/rlm.py",
                 root / "backend/src/fleet_rlm/skills.py",
+                root / "scripts/workflow_http.py",
+                root / "scripts/workflow_evidence.py",
                 *sorted((root / "backend/skills").glob("*/SKILL.md")),
             ]
         },
@@ -644,9 +697,36 @@ def run(args):
         reviews = [json.loads(line) for line in annotations.read_text().splitlines()]
         by_run = {r["run_id"]: r for r in rows if r["verdict"] == "awaiting_review"}
         for review in reviews:
-            row = by_run.pop(review["run_id"])
+            row = by_run.pop(review.get("run_id"), None)
+            if (
+                row is None
+                or not isinstance(review.get("supported"), bool)
+                or not isinstance(review.get("unsupported_claims"), list)
+            ):
+                raise ValueError(
+                    f"Expected one support review per awaiting run: {review.get('run_id')}"
+                )
             row["review"] = review
             row["verdict"] = verdict(row)
+    elif getattr(args, "resume", None):
+        saved = json.loads(args.resume.read_text())
+        keys = ("program_sha256", "commit", "suite", "seed")
+        if not saved.get("live") or any(saved.get(k) != report[k] for k in keys):
+            raise ValueError(
+                "Resume needs a live report from the same program and suite"
+            )
+        report = saved
+        rows = report["rows"]
+        for row in rows:
+            if row["verdict"] == "running":  # Never rerun an interrupted attempt.
+                row.update(
+                    verdict="execution_failure",
+                    error="Interrupted",
+                    failure="infrastructure",
+                )
+        report.setdefault("resumed_from", []).append(str(args.resume))
+        prices = prices if prices is not None else report.get("prices")
+        report["prices"] = prices
 
     def save():
         report["cost_coverage"] = (
@@ -674,11 +754,12 @@ def run(args):
     save()
     if not args.live:
         return report
-    asyncio.run(execute(args, rows, save))
+    asyncio.run(execute(args, report, save))
     return report
 
 
-async def execute(args, rows, save):
+async def execute(args, report, save):
+    rows = report["rows"]
     settings = Settings()
     headers = {}
     if settings.api_bearer_token:
@@ -691,35 +772,47 @@ async def execute(args, rows, save):
         base_url=args.url, headers=headers, timeout=180
     ) as client:
         pilot = Pilot(client, MlflowClient(settings.mlflow_tracking_uri))
+        server = (await pilot.call("GET", "/api/settings")).json()
+        status = server["status"]
+        if (
+            status["daytona_image"] != settings.daytona_image
+            or status["mlflow_experiment"] != settings.mlflow_experiment
+        ):
+            raise ValueError("The server does not use this runner's isolated settings")
+        report.setdefault("servers", []).append(server)
+        started = 0
         try:
             for row in rows:
+                if row["verdict"] != "scheduled":
+                    continue
+                if args.limit and started >= args.limit:
+                    print(
+                        f"Stopped after {started} attempts. Resume from {args.output}."
+                    )
+                    break
+                started += 1
                 row["verdict"] = "running"
                 save()
                 try:
                     await pilot.follow_up(row)
                     row["eligible"] = eligible(row)
                 except (Exception, asyncio.CancelledError) as error:
-                    row["error"] = type(error).__name__
+                    row.update(
+                        error=type(error).__name__,
+                        failure="infrastructure",
+                        halt="infrastructure",
+                    )
                     if row["verdict"] == "running":
                         row["verdict"] = "execution_failure"
                     raise
                 finally:
                     save()
-                if row["verdict"] != "awaiting_review" or not row["eligible"]:
-                    raise RuntimeError(f"Pilot stopped for review at {row['attempt']}")
-                print(f"Review run {row['run_id']} in {args.output} before continuing.")
-                review = json.loads(input("Paste the independent review JSON: "))
-                if (
-                    review["run_id"] != row["run_id"]
-                    or not isinstance(review.get("supported"), bool)
-                    or not isinstance(review.get("unsupported_claims"), list)
-                ):
-                    raise ValueError("Expected a support review for the current run")
-                row["review"] = review
-                row["verdict"] = verdict(row)
-                save()
-                if row["verdict"] != "verified":
-                    raise RuntimeError(f"Pilot stopped for review at {row['attempt']}")
+                # Ordinary misses stay in the denominator. Only blocking results stop the run.
+                reason = blocking(row)
+                if reason:
+                    row["halt"] = reason
+                    save()
+                    raise RuntimeError(f"Run stopped ({reason}) at {row['attempt']}")
         finally:
             if not args.keep:
                 pilot_failed = sys.exc_info()[0] is not None
@@ -785,7 +878,20 @@ def main() -> None:
         action="store_true",
         help="Execute an approved isolated run. Default only writes the schedule.",
     )
+    parser.add_argument(
+        "--limit", type=int, help="Start at most this many scheduled attempts"
+    )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        metavar="REPORT",
+        help="Continue the scheduled rows of a stopped live report",
+    )
     args = parser.parse_args()
+    if (args.limit is not None or args.resume) and not args.live:
+        parser.error("--limit and --resume require --live")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be at least 1")
     if (args.study or args.method or args.smoke) and (args.family or args.repeats != 2):
         parser.error(
             "--family and custom repeats are only available for the original pilot"

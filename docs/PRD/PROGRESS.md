@@ -29,6 +29,7 @@ CI for the working changes is pending.
 - [x] Exercise Browser, Vite 5173 and FastAPI 8000 on Neon branch `fleet-readiness-889-dec16` with private storage, Daytona v2, DeepSeek V4.1 Flash and Jev 1.14.0. No local Postgres was used for this pass.
 - [x] Run `make check` with disposable Neon databases. 580 backend tests passed with four opt-in skips, 178 frontend tests passed and the build succeeded. Chrome passed the two-tab publication test. Later replay and runner edits received focused checks.
 - [x] Verify the DeepSeek parsing fix and Cedar efficiency targets in focused live retests.
+- [x] Let the live study runner continue past recorded misses, stop on blocking results, resume a stopped report and defer reviews to `--review`.
 - [ ] Run the separate hosted qualification on a frozen build. Keep production migration, the live 144-attempt study, method transfer and optimization pending.
 
 ### Application evidence

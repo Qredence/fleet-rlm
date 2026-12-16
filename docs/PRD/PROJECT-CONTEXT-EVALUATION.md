@@ -184,5 +184,6 @@ Use 10–23 primary calls, 49–147k primary input tokens, 3.5–5k output token
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Diagnostics | 40–92 | 196–588k / 14–20k | 4 | 4–12 | $5 |
 | Product reuse | 240–552 | 1.18–3.53M / 84–120k | 24 | 24–72 | $15 |
+| 144-attempt study | 1,440–3,312 | 7.1–21.2M / 0.50–0.72M | 144 | 144–432 | $90, checked at $15 after 24 attempts |
 
 Assume no delegation for these small tasks. Budget any submodel, recovery, memory and routing costs separately inside the ceiling. Five paired routing prompts would add ten Decision calls per repeat. Include provisioning, twelve shared replicas, twelve manual uploads, storage traffic, database compute and cleanup. Calculate each model role at its uncached input and output rates per million tokens, add billed VM time and infrastructure costs, then compare with the ceiling. Verify current provider rates, exact model bindings, account limits and cost visibility before seeking approval. The CLI's optional price pair estimates blended token spend only. It cannot enforce service budgets. Paid evaluation was authorized for this pilot. Stop if a ceiling cannot be enforced, a provider fails, evidence is unsupported or the environment or isolation differs. Keep failed observations without replacement.
