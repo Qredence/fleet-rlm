@@ -1,0 +1,20 @@
+backend/src/fleet_rlm/http/turn_workspace.py
+  h_f276322eb5eb9f 334-335,351-352,515-520,525,530
+backend/src/fleet_rlm/rlm.py
+  h_f276322eb5eb9f 181-185,188-190,202-214,219
+backend/src/fleet_rlm/skills.py
+  h_f276322eb5eb9f 386-387
+backend/tests/test_phase2_engine.py
+  h_f276322eb5eb9f 1032-1033
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "abe2c15b14a5be877cb1e70f594fd73fb02863e2",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
