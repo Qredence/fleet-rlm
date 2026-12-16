@@ -234,12 +234,17 @@ def _span_sections(span: Any, task: str) -> dict:
     return result
 
 
-def historical_evidence(trace: Any, task: str, secrets: tuple[str, ...]) -> list[dict]:
+def historical_evidence(
+    trace: Any, task: str, secrets: tuple[str, ...], offset: int = 0
+) -> list[dict]:
     """Expose the recorded hierarchy, projecting only known span payloads."""
     spans = []
     size = 0
     for span in trace.data.spans:
         if not _SPAN_NAME.fullmatch(span.name):
+            continue
+        if offset:
+            offset -= 1
             continue
         evidence = redact_evidence(_span_sections(span, task), secrets)
         row = {
@@ -302,6 +307,9 @@ Kind = Literal[
     "skill_tool",
     "memory",
     "project_file",
+    "project_search",
+    "project_catalog",
+    "project_excerpt",
     "predict",
     "model",
     "output_parse",
@@ -314,6 +322,12 @@ Role = Literal["decision", "primary", "submodel"]
 
 class Fields(TypedDict, total=False):
     evidence: dict
+    file_id: str
+    project_id: str
+    thread_id: str
+    exchange_id: str
+    count: int
+    freshness: str
     reused: bool
     pinned: bool
     pinned_skills: list[str]
@@ -430,7 +444,15 @@ class RunActivity:
         with self._lock:
             if self._closed:
                 return None
-            if kind in {"predict", "model", "output_parse", "skill_tool"}:
+            if fields.get("reused") or kind in {
+                "project_search",
+                "project_catalog",
+                "project_excerpt",
+                "predict",
+                "model",
+                "output_parse",
+                "skill_tool",
+            }:
                 if self._diagnostic_count == _DIAGNOSTIC_LIMIT:
                     self._omitted += 1
                     self._queue(

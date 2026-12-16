@@ -10,6 +10,7 @@ from sqlalchemy import select
 from .. import (
     db,
     opt_datasets,
+    rlm,
     skills,
 )
 from .. import memory as memories_api
@@ -18,6 +19,7 @@ from ..opt_datasets import (
     parse_lineage,
     parse_memory_row,
     parse_prior_turns,
+    parse_project_instructions,
     parse_rlm_answer,
     parse_rlm_fixtures,
     parse_skill_labels,
@@ -51,6 +53,9 @@ def load_rlm_dataset(
         lineage = parse_lineage(row.get("lineage"), location=location)
         split = parse_split(row.get("split"), location=location)
         prior_turns = parse_prior_turns(row.get("prior_turns"), location=location)
+        project_instructions = parse_project_instructions(
+            row.get("project_instructions"), location=location
+        )
 
         raw_skill_names = row.get("skill_names") or []
         if not isinstance(raw_skill_names, list):
@@ -91,6 +96,7 @@ def load_rlm_dataset(
                 memories=list(row.get("memories") or []),
                 active_skills=active_skills,
                 prior_turns=prior_turns,
+                project_instructions=project_instructions,
                 answer=answer,
                 benchmark=row.get("benchmark"),
                 family=row.get("family"),
@@ -109,7 +115,7 @@ def load_rlm_dataset(
                 max_expected_actions=max_expected_actions,
                 enable_web_tools=bool(web),
                 enable_spawn_agent=spawn is None or bool(spawn),
-            ).with_inputs("task", "files_manifest", "memories", "active_skills", "prior_turns")
+            ).with_inputs(*rlm.INPUT_NAMES)
         )
     return examples
 
@@ -118,6 +124,8 @@ HISTORICAL_SKIP_REASONS = {
     "workspace_files": "the turn had workspace files whose original bytes are not recorded",
     "missing_file_provenance": "the run has no recorded workspace file tree",
     "malformed_file_provenance": "the run's recorded workspace file tree is malformed",
+    "project_context": "the turn used project context or has incomplete discovery activity",
+    "project_files": "the turn read project files whose bytes replay does not restore",
 }
 
 
@@ -184,7 +192,30 @@ async def load_rlm_examples_from_db(
     for index, run in enumerate(runs, 1):
         if not run.prompt or run.answer is None:
             continue
-        if reason := _historical_skip_reason(run.ui_parts):
+        reason = "project_files" if run.project_inputs else _historical_skip_reason(run.ui_parts)
+        if not reason and run.project_policy is not None:
+            for part in run.ui_parts or ():
+                if not isinstance(part, dict) or part.get("type") != "data-run-activity":
+                    continue
+                row = part.get("data")
+                if (
+                    not isinstance(row, dict)
+                    or row.get("kind")
+                    in {
+                        "project_search",
+                        "project_catalog",
+                        "project_excerpt",
+                        "project_file",
+                        "omitted",
+                    }
+                    or (
+                        row.get("kind") == "memory"
+                        and (row.get("memories") or row.get("procedures"))
+                    )
+                ):
+                    reason = "project_context"
+                    break
+        if reason:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
         examples.append(
@@ -194,6 +225,8 @@ async def load_rlm_examples_from_db(
                 memories=[],
                 active_skills="",
                 prior_turns=[],
+                # Replay the project guidance this turn was admitted with.
+                project_instructions=(run.project_policy or {}).get("instructions", ""),
                 answer=run.answer,
                 artifact_paths=[],
                 case_id=f"db-run-{getattr(run, 'id', index)}",
@@ -204,7 +237,7 @@ async def load_rlm_examples_from_db(
                 max_expected_actions=None,
                 enable_web_tools=False,
                 enable_spawn_agent=True,
-            ).with_inputs("task", "files_manifest", "memories", "active_skills", "prior_turns")
+            ).with_inputs(*rlm.INPUT_NAMES)
         )
     return examples, dict(sorted(skipped.items()))
 
@@ -224,6 +257,7 @@ def load_skills_dataset(
             raise ValueError(f"{path}:{index}: Skill rows require a nonempty 'task'")
         location = f"{path}:{index}"
         prior_turns = parse_prior_turns(row.get("prior_turns"), location=location)
+        project = opt_datasets.parse_skill_project(row, location=location)
         files = parse_skill_workspace(row.get("workspace_files"), location=location)
         primary, secondaries, pins, forbidden = parse_skill_labels(
             row,
@@ -238,12 +272,14 @@ def load_skills_dataset(
                     task.strip(),
                     prior_turns,
                     files=files,
+                    project=project,
                     pins=pins,
                     settings=settings,
                 ),
                 raw_task=task.strip(),
                 prior_turns=prior_turns,
                 workspace_files=files,
+                project=project,
                 is_multi_turn=bool(prior_turns),
                 needs_skill=bool(expected),
                 expected_skill=primary,

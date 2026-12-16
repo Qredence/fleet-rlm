@@ -16,6 +16,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -23,6 +24,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from .. import chatgpt_plan
 from .. import db as store
 from ..config import Settings
+from ..db.models import ProjectSkill
 from ..interpreter import (
     AsyncDaytona,
     delete_pending_sandbox,
@@ -88,12 +90,22 @@ async def get_db(runtime: RuntimeDep) -> AsyncIterator[AsyncSession]:
 DbDep = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
 
-async def _skill_registry(runtime: Runtime) -> SkillRegistry:
+async def _skill_registry(runtime: Runtime, project_id: UUID | None = None) -> SkillRegistry:
     """Bundled skills plus the installed skills that every worker reads from Postgres."""
     rows = await store.list_installed_skills(runtime.sessionmaker)
-    return await asyncio.to_thread(
-        runtime.skills.with_installed, [row.markdown.encode() for row in rows]
-    )
+    documents: list[bytes] = []
+    if project_id is not None:
+        if not runtime.settings.projects_enabled:
+            raise HTTPException(404, "Projects disabled")
+        async with runtime.sessionmaker() as db:
+            documents.extend(
+                body.encode()
+                for body in await db.scalars(
+                    select(ProjectSkill.markdown).where(ProjectSkill.project_id == project_id)
+                )
+            )
+    documents.extend(row.markdown.encode() for row in rows)
+    return await asyncio.to_thread(runtime.skills.with_installed, documents)
 
 
 def _display_endpoint_url(value: str | None) -> str | None:
@@ -232,7 +244,7 @@ class _SettingsCORS:
             self.cors = CORSMiddleware(
                 self.app,
                 allow_origins=origins,
-                allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                 allow_headers=["Authorization", "Content-Type"],
                 expose_headers=[_STREAM_HEADER, "Link", "Retry-After"],
             )

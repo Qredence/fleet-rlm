@@ -184,14 +184,14 @@ class ObjectStorage:
             raise
         return digest, size
 
-    async def copy_verified(self, source: str, key: str, *, sha256: str, size: int) -> None:
-        def copy() -> None:
+    async def copy_verified(self, source: str, key: str, *, sha256: str, size: int) -> bytes:
+        def copy() -> bytes:
             self._client.copy_object(
                 Bucket=self.bucket, Key=key, CopySource={"Bucket": self.bucket, "Key": source}
             )
-            self._read_verified(key, sha256=sha256, size=size)
+            return self._read_verified(key, sha256=sha256, size=size)
 
-        await _transfer(copy)
+        return await _transfer(copy)
 
     async def delete_object(self, key: str) -> None:
         """Delete a single object from the workspace bucket."""
@@ -206,7 +206,8 @@ class ObjectStorage:
 
     def _read_verified(
         self, key: str, *, sha256: str, size: int, output: BinaryIO | None = None
-    ) -> None:
+    ) -> bytes:
+        preview = bytearray()
         item = self._client.get_object(Bucket=self.bucket, Key=key)
         with closing(item["Body"]) as body:
             if item["ContentLength"] != size:
@@ -218,8 +219,12 @@ class ObjectStorage:
                 length += len(chunk)
                 if output is not None:
                     output.write(chunk)
+                elif len(preview) < 65536:
+                    preview.extend(chunk[: 65536 - len(preview)])
             if length != size or digest.hexdigest() != sha256:
                 raise StorageIntegrityError("Workspace object hash does not match its record")
+
+        return bytes(preview)
 
     def _abort_upload(self, key: str, upload_id: str) -> None:
         try:

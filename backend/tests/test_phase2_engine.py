@@ -26,6 +26,7 @@ from dspy.primitives.code_interpreter import (
     CodeInterpreterError,
     FinalOutput,
 )
+from dspy.primitives.repl_types import REPLEntry
 from dspy.utils.dummies import DummyLM
 from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError, LMUnexpectedError
 from mlflow.entities import SpanStatusCode
@@ -67,11 +68,13 @@ from fleet_rlm.rlm import (
     _CORRECTIVE_XML_INSTRUCTIONS,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
+    INPUT_NAMES,
     TurnTelemetry,
     WorkspaceAdapter,
     apply_submission_guidance,
     bound_history,
     build_program,
+    invoke_workspace,
     strip_dynamic_tool_docs,
 )
 from fleet_rlm.skills import (
@@ -376,6 +379,61 @@ def test_bounded_history_and_optimized_state(settings, tmp_path):
         (_SUBMISSION_GUIDANCE, _ACTION_GUIDANCE, _ACTION_FORMAT_GUIDANCE)
     )
     assert restored.generate_action.signature.instructions == expected
+
+
+@pytest.mark.parametrize("adapter", [dspy.XMLAdapter(), dspy.JSONAdapter()])
+def test_action_replay_retains_calculation_after_error(settings, adapter):
+    conf = settings.model_copy(update={"history_max_chars": 1600})
+    program = build_program(conf, [])
+    signature = program.generate_action.signature
+    assert (
+        "Use markdown code block" not in signature.output_fields["code"].json_schema_extra["desc"]
+    )
+    original = dspy.History(messages=[{"task": "previous", "answer": "old"}])
+    opened = {
+        "id": dict(
+            file_id="id",
+            project_path="source.csv",
+            revision=3,
+            freshness="source",
+            path="/tmp/staged.csv",
+            secret="never render",
+        ),
+    }
+
+    def run(*, history_processor, history, **kwargs):
+        replay = history_processor(history).model_copy(deep=True)
+        for i, output in enumerate(["total: 35", "[Error] SyntaxError", "x" * 20000], 1):
+            replay.messages.append(
+                {
+                    "iteration": f"{i}/20",
+                    "variables_info": ["skills" * 1000],
+                    "repl_entry": REPLEntry(code="print(total)", output=output),
+                }
+            )
+            replay = history_processor(replay)
+            assert len(replay.model_dump_json()) <= conf.history_max_chars
+            rendered = str(replay.format(adapter, signature))
+            assert "total: 35" in rendered
+            assert rendered.count("/tmp/staged.csv") == 1
+            assert "never render" not in rendered
+            if i == 2:
+                assert "SyntaxError" in rendered
+        replay.messages.append(
+            {
+                "iteration": "4/20",
+                "repl_entry": REPLEntry(code="SUBMIT('35', [])", output=""),
+                "answer": "35",
+                "artifact_paths": [],
+            }
+        )
+        return dspy.Prediction(history=replay, answer="35")
+
+    mock = Mock(side_effect=run, history_processor=program.history_processor)
+    result = invoke_workspace(mock, "compute", settings=conf, opened_files=opened, history=original)
+    assert len(original.messages) == 1
+    assert len(result.history.messages) == 1
+    assert "staged.csv" not in result.history.model_dump_json()
 
 
 class _LocalWorker:
@@ -1365,6 +1423,7 @@ async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch)
                     "plan": "Delegate",
                     "code": (
                         "assert prior_turns[0]['user']=='a'\n"
+                        "assert project_instructions=='Answer in euros.'\n"
                         "r=spawn_agent('sum')\n"
                         "SUBMIT(r['answer'], r['artifact_paths'])"
                     ),
@@ -1375,7 +1434,10 @@ async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch)
             [
                 {
                     "plan": "Sum",
-                    "code": "assert prior_turns == []\nSUBMIT(str(2+5), ['artifacts/sum.txt'])",
+                    "code": (
+                        "assert prior_turns == [] and project_instructions == ''\n"
+                        "SUBMIT(str(2+5), ['artifacts/sum.txt'])"
+                    ),
                 }
             ]
         )
@@ -1383,8 +1445,13 @@ async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch)
 
     root, sub = models()
     tel = TurnTelemetry()
+    # Children get neither the conversation nor the project's instructions.
     inputs = dict(
-        task="Sum", files_manifest=[], memories=[], prior_turns=[{"user": "a", "assistant": "b"}]
+        task="Sum",
+        files_manifest=[],
+        memories=[],
+        prior_turns=[{"user": "a", "assistant": "b"}],
+        project_instructions="Answer in euros.",
     )
     live = await run_workspace_task(
         Workspace(
@@ -2087,6 +2154,21 @@ async def test_decision_lm_reuse_for_independent_skills_and_memory(settings, tmp
         second_mem = await consolidate_memory(settings, "task", "answer", [])
     assert second_mem.action == "skip"
     assert memory_lms[-1] is provided
+
+
+def test_states_saved_before_projects_name_project_instructions(settings):
+    """A state optimized with five inputs keeps its prompt and lists the sixth input."""
+    state = build_program(settings, []).dump_state()
+    current = ", ".join(f"`{name}`" for name in INPUT_NAMES)
+    legacy = ", ".join(f"`{name}`" for name in INPUT_NAMES[:-1])
+    signature = state["generate_action"]["signature"]
+    assert signature["instructions"].count(current) == 2
+    signature["instructions"] = "Tuned prompt\n" + signature["instructions"].replace(
+        current, legacy
+    )
+    restored = build_program(settings, [], optimized_state=state).generate_action.signature
+    assert restored.instructions.startswith("Tuned prompt")
+    assert restored.instructions.count(current) == restored.instructions.count(legacy) == 2
 
 
 @pytest.mark.parametrize("max_iters", [1, 3])
@@ -3104,6 +3186,10 @@ def test_skill_selector_reassesses_with_history_files_and_local_installs(
         "custom-chart"
     ]
     assert select("Hi").active_skills == ()
+    assert "project" not in json.loads(format_selector_task("Hi"))
+    project_state = format_selector_task("x" * 20000, earlier, project=True, files=files * 500)
+    assert len(project_state.encode()) <= 16384
+    assert "Local catalog" in json.loads(project_state)["project"]
     assert (
         select(
             "Can you make that visual?", settings.model_copy(update={"history_max_turns": 0})

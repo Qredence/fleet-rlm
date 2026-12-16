@@ -1,5 +1,6 @@
 """Sessions, root and child runs, and turn history."""
 
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Literal
 from uuid import UUID
@@ -39,7 +40,7 @@ from .models import (
     WorkspaceSettings,
     upload_is_active,
 )
-from .projects import lock_active_project, lock_member
+from .projects import lock_active_project, lock_member, policy_snapshot
 from .providers import lock_model_providers
 
 
@@ -121,11 +122,17 @@ async def reserve_session_sandbox(
         return name, False
 
 
-async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) -> Run:
+async def acquire_root_run(
+    db: SessionFactory,
+    session_id: UUID,
+    prompt: str,
+    admit: Callable[[dict | None], None] | None = None,
+) -> Run:
+    """Admit a root run. `admit` checks the frozen project policy and may reject the turn."""
     # One server-generated UUID identifies both the row and its run tree.
     root = select(func.uuidv7(type_=Uuid).label("id")).cte()
 
-    def statement(revision: int | None):
+    def statement(revision: int | None, policy: dict | None):
         overrides = select(WorkspaceSettings.overrides_json).where(WorkspaceSettings.id == 1)
         return (
             insert(Run)
@@ -139,6 +146,7 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
                     "prompt",
                     "project_revision",
                     "settings_snapshot",
+                    "project_policy",
                 ],
                 select(
                     root.c.id,
@@ -150,6 +158,7 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
                     literal(revision, BigInteger),
                     # Freeze the nonsecret workspace overrides this turn runs with.
                     func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
+                    literal(policy, JSONB(none_as_null=True)),
                 ),
             )
             .returning(Run)
@@ -173,14 +182,16 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
                     if title:
                         session.title = title if len(title) <= 80 else title[:79].rstrip() + "…"
             # The shared project lock holds this view stable until the root row exists.
-            revision = (
-                await connection.scalar(
-                    select(Project.revision).where(Project.id == session.project_id)
-                )
+            project = (
+                await connection.get(Project, session.project_id)
                 if session.project_id is not None
                 else None
             )
-            return (await connection.scalars(statement(revision))).one()
+            policy = policy_snapshot(project) if project is not None else None
+            if admit is not None:
+                admit(policy)
+            revision = project.revision if project is not None else None
+            return (await connection.scalars(statement(revision, policy))).one()
 
 
 async def create_child_run(

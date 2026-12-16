@@ -83,6 +83,17 @@ def redact_db_label(url: str) -> str:
     return f"{host}/{dbname}"
 
 
+def parse_project_instructions(raw: object, *, location: str) -> str:
+    """Bounded project guidance. Absent means a standalone case."""
+    if raw is None:
+        return ""
+    if not isinstance(raw, str) or len(raw.encode()) > 2048:
+        raise DatasetValidationError(
+            f"{location}: 'project_instructions' must be text of at most 2 KiB"
+        )
+    return raw
+
+
 def parse_prior_turns(raw: object, *, location: str) -> list[dict[str, str]]:
     if raw is None:
         return []
@@ -192,6 +203,13 @@ def parse_lineage(raw: object, *, location: str) -> str | None:
     return raw.strip()
 
 
+def parse_skill_project(row: Mapping[str, Any], *, location: str) -> bool:
+    project = row.get("project", False)
+    if not isinstance(project, bool):
+        raise DatasetValidationError(f"{location}: project must be a boolean")
+    return project
+
+
 def parse_skill_workspace(raw: object, *, location: str) -> list[dict[str, str]]:
     if raw is None:
         return []
@@ -271,6 +289,7 @@ def _validate_skill_row(row, line_no, skill_names: SkillLabelNames | None):
         raise DatasetValidationError(f"{location}: skill rows require a nonempty 'task'")
     parse_prior_turns(row.get("prior_turns"), location=location)
     parse_skill_workspace(row.get("workspace_files"), location=location)
+    parse_skill_project(row, location=location)
 
     primary, _, pins, _ = parse_skill_labels(
         row, task=task, location=location, skill_names=skill_names
@@ -420,6 +439,7 @@ def _validate_rlm_row(row, line_no, available):
         available=available,
     )
     parse_prior_turns(row.get("prior_turns"), location=f"Line {line_no}")
+    parse_project_instructions(row.get("project_instructions"), location=f"Line {line_no}")
     parse_rlm_fixtures(row, location=f"Line {line_no}")
 
 

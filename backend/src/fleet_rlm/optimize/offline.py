@@ -213,6 +213,7 @@ class _RolloutState:
             return rlm.invoke_workspace(
                 self.rlm,
                 task,
+                settings=self.settings,
                 child_lm=self.sub_lm if self.depth else None,
                 prior_turns=prior_turns,
                 interpreter_factory=self if self.slot else None,
@@ -408,6 +409,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         memories: list[str] | None = None,
         active_skills: str = "",
         prior_turns: list[dict[str, str]] | None = None,
+        project_instructions: str = "",
         *,
         case_id: str | None = None,
         input_files: Mapping[str, bytes] | None = None,
@@ -468,6 +470,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
                     files_manifest=resolved_manifest,
                     memories=list(memories or []),
                     active_skills=active_skills,
+                    project_instructions=project_instructions,
                 ),
                 slot=slot,
                 web_session=web_session,

@@ -6,8 +6,8 @@ from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
-from sqlalchemy import case, func, literal_column, select, update
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import case, func, literal_column, select, text, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -85,6 +85,48 @@ async def edit_project(
         if name is not None:
             project.name = name
         project.revision += 1
+    return project
+
+
+SkillName = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class Policy(BaseModel, extra="forbid"):
+    """Reviewed project guidance. None inherits all available skills; [] disables them."""
+
+    instructions: str = ""
+    skill_allowlist: list[SkillName] | None = Field(default=None, max_length=64)
+    default_pins: list[SkillName] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def _bounded(self) -> "Policy":
+        if len(self.instructions.encode()) > 2048:
+            raise ValueError("Project instructions exceed 2 KiB")
+        allowed = self.skill_allowlist
+        if allowed is not None and set(self.default_pins) - set(allowed):
+            raise ValueError("Default Skills must be allowed in the project")
+        return self
+
+
+def policy_snapshot(project: Project) -> dict:
+    """The policy a root run is admitted with, frozen beside its project revision."""
+    return {
+        "version": project.policy_version,
+        "instructions": project.instructions,
+        "skill_allowlist": project.skill_allowlist,
+        "default_pins": project.default_pins,
+    }
+
+
+async def edit_policy(db: AsyncSession, project_id: UUID, expected: int, policy: Policy) -> Project:
+    async with db.begin():
+        project = await lock_active_project(db, project_id, exclusive=True)
+        if project.policy_version != expected:
+            raise ProjectError("Project instructions changed")
+        project.instructions = policy.instructions
+        project.skill_allowlist = policy.skill_allowlist
+        project.default_pins = policy.default_pins
+        project.policy_version += 1
     return project
 
 
@@ -260,6 +302,7 @@ async def publish(factory: SessionFactory, row: ProjectFile, save: Save) -> Proj
             raise ProjectError("Save expired")
         project.revision += 1
         receipt.revision = project.revision
+        receipt.search_text = row.search_text if "search_text" in vars(row) else None
         receipt.state = "committed"
     return receipt
 
@@ -491,3 +534,114 @@ async def pinned_heads(
     async with factory() as db:
         rows = list(await db.scalars(page.order_by(head.path).limit(limit)))
         return rows, await freshness(db, project_id, pin, rows)
+
+
+async def search_context(
+    factory: SessionFactory,
+    project_id: UUID,
+    pin: int,
+    session_id: UUID | None,
+    query: str,
+    offset: int = 0,
+) -> list[dict]:
+    """Search only visible heads, shared knowledge and completed sibling exchanges."""
+    statement = text("""
+        WITH heads AS (
+            SELECT DISTINCT ON (path) id,path,search_text FROM project_files
+            WHERE project_id=:project AND state='committed' AND revision<=:pin
+            ORDER BY path,revision DESC
+        ), items(kind,id,title,body,thread) AS (
+            SELECT 'file',id,path,translate(path,'/._-','    ')||' '||coalesce(search_text,''),
+                NULL::uuid FROM heads
+            UNION ALL
+            SELECT 'exchange',r.id,s.title,left(r.prompt,8192)||chr(10)||left(r.answer,65536),s.id
+            FROM runs r JOIN sessions s ON r.session_id=s.id
+            WHERE s.project_id=:project AND NOT s.deleting AND s.id IS DISTINCT FROM :session
+            AND r.kind='root' AND r.status='completed' AND r.answer IS NOT NULL
+            UNION ALL
+            SELECT 'memory',id,coalesce(procedure_scope,'fact'),content,NULL FROM memories
+            WHERE project_id=:project AND approved
+        ), matches AS (
+            SELECT *,to_tsvector('simple',title||' '||body) AS doc,
+            websearch_to_tsquery('simple',:query) AS terms FROM items
+        )
+        SELECT kind,id,title,thread,ts_headline('simple',left(body,65536),terms,
+            'MaxWords=35,MinWords=8,StartSel="",StopSel=""') AS snippet
+        FROM matches WHERE doc @@ terms OR :query=''
+        ORDER BY ts_rank(doc,terms) DESC,id DESC LIMIT 20 OFFSET :offset
+    """)
+    async with factory() as db:
+        rows = await db.execute(
+            statement,
+            dict(
+                project=project_id,
+                pin=pin,
+                session=session_id,
+                query=query.strip()[:200],
+                offset=max(0, offset),
+            ),
+        )
+        return [
+            dict(
+                kind=r.kind,
+                id=str(r.id),
+                title=r.title[:256],
+                snippet=r.snippet[:480],
+                link=f"#/sessions/{r.thread}?run={r.id}" if r.thread else None,
+            )
+            for r in rows
+        ]
+
+
+async def exchange_excerpt(
+    factory: SessionFactory, project_id: UUID, session_id: UUID, run_id: UUID, offset: int
+) -> dict:
+    body = Run.prompt + "\n" + Run.answer
+    async with factory() as db:
+        row = (
+            await db.execute(
+                select(Session.id, func.substr(body, max(0, offset) + 1, 4001))
+                .join(Run, Run.session_id == Session.id)
+                .where(
+                    Session.project_id == project_id,
+                    Session.id != session_id,
+                    Session.deleting.is_(False),
+                    Run.id == run_id,
+                    Run.kind == "root",
+                    Run.status == "completed",
+                    Run.answer.is_not(None),
+                )
+            )
+        ).one_or_none()
+    if row is None:
+        raise ValueError("Exchange unavailable")
+    return {
+        "link": f"#/sessions/{row[0]}?run={run_id}",
+        "excerpt": row[1][:4000],
+        "exchange_id": str(run_id),
+        "thread_id": str(row[0]),
+        "next_offset": offset + 4000 if len(row[1]) > 4000 else None,
+    }
+
+
+async def visible_exchanges(
+    factory: SessionFactory, project_id: UUID, session_id: UUID, ids: list[UUID]
+) -> bool:
+    if not ids:
+        return True
+    async with factory() as db:
+        count = await db.scalar(
+            select(func.count())
+            .select_from(Run)
+            .join(Session)
+            .where(
+                Session.project_id == project_id,
+                Session.id != session_id,
+                Session.deleting.is_(False),
+                Run.id.in_(ids),
+                Run.status == "completed",
+                Run.kind == "root",
+                Run.answer.is_not(None),
+            )
+        )
+        return count == len(ids)

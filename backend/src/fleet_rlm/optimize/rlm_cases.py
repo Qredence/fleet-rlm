@@ -52,11 +52,7 @@ def _with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]
         copied = ex.copy()
         if not getattr(copied, "case_id", None):
             copied.case_id = f"row-{index}"
-        wrapped.append(
-            copied.with_inputs(
-                "task", "files_manifest", "memories", "active_skills", "prior_turns", "case_id"
-            )
-        )
+        wrapped.append(copied.with_inputs(*rlm.INPUT_NAMES, "case_id"))
     return wrapped
 
 
@@ -79,6 +75,9 @@ def _dataset_provenance(
             "web_fixtures",
         ):
             fields.pop(key, None)
+        if not fields.get("project_instructions"):
+            # Standalone cases keep the digests they had before projects added this input.
+            fields.pop("project_instructions", None)
         context = str(fields.pop("active_skills", "") or "")
         if context:
             instructions[case_id] = hashlib.sha256(context.encode()).hexdigest()
@@ -121,17 +120,7 @@ def _repeat_holdout_examples(
 ) -> list[dspy.Example]:
     repeated: list[dspy.Example] = []
     input_keys = (
-        (
-            "task",
-            "files_manifest",
-            "memories",
-            "active_skills",
-            "prior_turns",
-            "case_id",
-            "eval_repeat",
-        )
-        if include_case_id
-        else ("task", "files_manifest", "memories", "active_skills", "prior_turns")
+        (*rlm.INPUT_NAMES, "case_id", "eval_repeat") if include_case_id else rlm.INPUT_NAMES
     )
     for index, ex in enumerate(holdout, 1):
         case_id = str(getattr(ex, "case_id", None) or f"row-{index}")

@@ -48,7 +48,7 @@ SESSION_WRITE_LOCK: dict[str, Any] = {"key_share": True}
 type SessionFactory = async_sessionmaker[AsyncSession]
 type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
-type MemoryScope = Literal["session", "global"]
+type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
 
 
@@ -62,16 +62,35 @@ class Base(DeclarativeBase):
 
 class Project(Base):
     __tablename__ = "projects"
-    __table_args__ = (CheckConstraint("revision >= 0"),)
+    __table_args__ = (
+        CheckConstraint("revision >= 0"),
+        CheckConstraint("octet_length(instructions) <= 2048"),
+        CheckConstraint("policy_version >= 0"),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     name: Mapped[str]
     revision: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     archived_at: Mapped[datetime | None]
+    instructions: Mapped[str] = mapped_column(server_default=text("''"))
+    # None inherits every available skill, including later installs. [] disables skills.
+    skill_allowlist: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    default_pins: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    policy_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class ProjectSkill(Base):
+    __tablename__ = "project_skills"
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(primary_key=True)
+    markdown: Mapped[str]
 
 
 class ProjectFile(Base):
+    search_text: Mapped[str | None] = mapped_column(deferred=True)
     __tablename__ = "project_files"
     __table_args__ = (
         UniqueConstraint("project_id", "request_id"),
@@ -170,6 +189,7 @@ class Run(Base):
     project_inputs: Mapped[list[JsonObject] | None] = mapped_column(JSONB(none_as_null=True))
     # Nonsecret workspace overrides frozen at admission. Null on legacy rows.
     settings_snapshot: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
+    project_policy: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
 
 
 Index(_ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)
@@ -232,8 +252,17 @@ class ObjectCleanup(Base):
 
 
 class Memory(Base):
+    project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    origin_session_id: Mapped[UUID | None]
+    origin_run_id: Mapped[UUID | None]
     __tablename__ = "memories"
-    __table_args__ = (UniqueConstraint("source_run_id", name="uq_memories_source_run_id"),)
+    __table_args__ = (
+        UniqueConstraint("source_run_id", name="uq_memories_source_run_id"),
+        CheckConstraint(
+            "procedure_scope IS NULL OR procedure_scope IN ('session', 'project', 'global')",
+            name="ck_memories_procedure_scope",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     session_id: Mapped[UUID | None] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))

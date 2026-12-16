@@ -1806,14 +1806,53 @@ def _file_tree(files) -> dict:
     return {"type": "data-file-tree", "id": "r:file-tree", "data": {"files": files}}
 
 
+def _run(**fields: object) -> SimpleNamespace:
+    """A historical root run row, outside any project unless the test says otherwise."""
+    return SimpleNamespace(**{"project_inputs": None, "project_policy": None, **fields})
+
+
 async def test_load_rlm_examples_from_db_skips_runs_without_replayable_inputs(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runs = [
-        SimpleNamespace(id="text", prompt="Quick math", answer="4", ui_parts=[_file_tree([])]),
+        _run(
+            id="text",
+            prompt="Quick math",
+            answer="4",
+            ui_parts=[_file_tree([])],
+            project_policy={"instructions": "Answer in euros.", "version": 2},
+        ),
+        *[
+            _run(
+                id=kind,
+                prompt="What was it?",
+                answer="30",
+                project_inputs=[],
+                project_policy={"version": 1},
+                ui_parts=[
+                    _file_tree([]),
+                    {"type": "data-run-activity", "data": {"kind": kind, "memories": 1}},
+                ],
+            )
+            for kind in (
+                "project_search",
+                "project_catalog",
+                "project_excerpt",
+                "memory",
+                "omitted",
+            )
+        ],
+        # Project files are read by revision at admission; replay cannot restore those bytes.
+        _run(
+            id="project",
+            prompt="Total the ledger",
+            answer="30",
+            ui_parts=[_file_tree([])],
+            project_inputs=[{"file_id": "v1", "path": "sources/ledger.csv", "revision": 1}],
+        ),
         # Input A was uploaded, B overwrote it during the turn and C was generated. The
         # final tree describes B/C, never A, so the run cannot be replayed honestly.
-        SimpleNamespace(
+        _run(
             id="files",
             prompt="Summarize sales.csv",
             answer="Total is 42",
@@ -1826,8 +1865,8 @@ async def test_load_rlm_examples_from_db_skips_runs_without_replayable_inputs(
                 )
             ],
         ),
-        SimpleNamespace(id="legacy", prompt="Old turn", answer="ok", ui_parts=[]),
-        SimpleNamespace(
+        _run(id="legacy", prompt="Old turn", answer="ok", ui_parts=[]),
+        _run(
             id="broken",
             prompt="Broken tree",
             answer="ok",
@@ -1843,9 +1882,12 @@ async def test_load_rlm_examples_from_db_skips_runs_without_replayable_inputs(
     assert examples[0].task == "Quick math"
     assert examples[0].answer == "4"
     assert examples[0].files_manifest == []
+    assert examples[0].project_instructions == "Answer in euros."
     assert skipped == {
         "malformed_file_provenance": 1,
         "missing_file_provenance": 1,
+        "project_context": 5,
+        "project_files": 1,
         "workspace_files": 1,
     }
 
@@ -1854,10 +1896,8 @@ def test_historical_rlm_runs_without_replayable_cases_fail_before_rollout(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runs = [
-        SimpleNamespace(
-            id="files", prompt="Read a.txt", answer="A", ui_parts=[_file_tree([{"path": "a"}])]
-        ),
-        SimpleNamespace(id="legacy", prompt="Old turn", answer="ok", ui_parts=[]),
+        _run(id="files", prompt="Read a.txt", answer="A", ui_parts=[_file_tree([{"path": "a"}])]),
+        _run(id="legacy", prompt="Old turn", answer="ok", ui_parts=[]),
     ]
     _fake_branch_db(monkeypatch, runs)
     with pytest.raises(ValueError, match="No replayable historical RLM runs") as raised:
@@ -2285,6 +2325,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
             },
             {
                 "task": "hello there",
+                "project": True,
                 "expected_skill": None,
                 "needs_skill": False,
                 "lineage": "greeting",
@@ -2319,7 +2360,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
     assert loaded[0].secondary_skills == ["data-analysis"]
     assert loaded[0].lineage == "followup-election"
     assert loaded[0].split == "train"
-    assert json.loads(loaded[1].task)["current_request"] == "hello there"
+    assert loaded[1].task == skills.format_selector_task("hello there", project=True)
     assert loaded[1].is_multi_turn is False
 
     # The supervisor's installed-skill snapshot is included by optimize_skills.

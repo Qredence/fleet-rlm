@@ -10,12 +10,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..db import projects as catalog
-from ..db.models import Project, ProjectFile
+from ..db.models import Project, ProjectFile, ProjectSkill
 from ..storage import StorageError, StorageIntegrityError, StorageObjectMissing
 from .dependencies import (
     DbDep,
@@ -23,6 +23,7 @@ from .dependencies import (
     RuntimeDep,
     _clean_display_name,
     _safe_component,
+    _skill_registry,
     _TemporaryFileResponse,
 )
 
@@ -57,6 +58,14 @@ class ProjectView(BaseModel, from_attributes=True):
     revision: int
     archived_at: datetime | None
     created_at: datetime
+    instructions: str
+    skill_allowlist: list[str] | None
+    default_pins: list[str]
+    policy_version: int
+
+
+class PolicyEdit(catalog.Policy):
+    expected_version: Revision
 
 
 class Version(BaseModel, from_attributes=True):
@@ -124,6 +133,33 @@ async def edit_project(project_id: UUID, payload: ProjectEdit, db: DbDep) -> Pro
     )
 
 
+@router.put("/{project_id}/policy")
+async def edit_policy(
+    project_id: UUID, payload: PolicyEdit, db: DbDep, runtime: RuntimeDep
+) -> ProjectView:
+    """Replace the reviewed instructions and Skill policy. Names resolve to installed Skills."""
+    known = (await _skill_registry(runtime, project_id)).pin_names()
+
+    def canonical(names: list[str]) -> list[str]:
+        if unknown := sorted(set(names) - known.keys()):
+            raise HTTPException(422, f"Unknown Skill: {', '.join(unknown)}")
+        return list(dict.fromkeys(known[name].name for name in names))
+
+    try:
+        policy = catalog.Policy(
+            instructions=payload.instructions,
+            skill_allowlist=(
+                canonical(payload.skill_allowlist) if payload.skill_allowlist is not None else None
+            ),
+            default_pins=canonical(payload.default_pins),
+        )
+    except ValidationError as error:
+        raise HTTPException(422, "Default Skills must be allowed in the project") from error
+    return ProjectView.model_validate(
+        await catalog.edit_policy(db, project_id, payload.expected_version, policy)
+    )
+
+
 def _path(raw: str) -> str:
     path = unicodedata.normalize("NFC", raw)
     folder, _, name = path.partition("/")
@@ -166,7 +202,7 @@ async def _committed(factory: catalog.SessionFactory, row: ProjectFile) -> Versi
 
 async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> None:
     if isinstance(source, str):
-        await runtime.storage.copy_verified(
+        source = await runtime.storage.copy_verified(
             source, row.object_key, sha256=row.sha256, size=row.size_bytes
         )
     else:
@@ -178,6 +214,14 @@ async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> 
                 row.size_bytes,
             ):
                 raise StorageIntegrityError("Note verification failed")
+
+    if (
+        source
+        and b"\x00" not in source
+        and Path(row.path).suffix.lower()
+        in {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".py", ".yaml", ".yml", ".log"}
+    ):
+        row.search_text = source[:65536].decode("utf-8", "replace")
 
 
 @router.post("/{project_id}/files", status_code=201)
@@ -240,3 +284,40 @@ async def download(project_id: UUID, file_id: UUID, runtime: RuntimeDep) -> Resp
     except (Exception, asyncio.CancelledError):
         await asyncio.to_thread(path.unlink, missing_ok=True)
         raise
+
+
+@router.get("/{project_id}/search")
+async def search(
+    project_id: UUID,
+    runtime: RuntimeDep,
+    q: Annotated[str, Query(max_length=200)] = "",
+    offset: Offset = 0,
+) -> list[dict]:
+    async with runtime.sessionmaker() as db:
+        project = await get_project(project_id, db)
+    return await catalog.search_context(
+        runtime.sessionmaker, project_id, project.revision, None, q, offset
+    )
+
+
+@router.get("/{project_id}/skills")
+async def owned_skills(project_id: UUID, db: DbDep) -> list[str]:
+    return list(
+        await db.scalars(
+            select(ProjectSkill.name)
+            .where(ProjectSkill.project_id == project_id)
+            .order_by(ProjectSkill.name)
+        )
+    )
+
+
+@router.delete("/{project_id}/skills/{name}", status_code=204)
+async def remove_skill(project_id: UUID, name: str, db: DbDep) -> None:
+    async with db.begin():
+        project = await catalog.lock_active_project(db, project_id, exclusive=True)
+        if name in project.default_pins or name in (project.skill_allowlist or []):
+            raise HTTPException(409, "Remove this Skill from the project policy first")
+        skill = await db.get(ProjectSkill, (project_id, name))
+        if not skill:
+            raise HTTPException(404, "Project Skill not found")
+        await db.delete(skill)

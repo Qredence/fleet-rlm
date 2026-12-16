@@ -14,7 +14,8 @@ import dspy
 import pytest
 from botocore.response import StreamingBody
 from dspy.primitives.sandbox_guest import CALL_TOOL
-from sqlalchemy import delete, func, update
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from test_phase3_api import (
     postgres as postgres,
@@ -30,9 +31,9 @@ from fleet_rlm import agent, db, maintenance, memory
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
+from fleet_rlm.http import chat, turn_context, turn_workspace
 from fleet_rlm.http import projects as routes
-from fleet_rlm.http import turn_context, turn_workspace
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
 from fleet_rlm.storage import ObjectStorage
 
 
@@ -78,6 +79,7 @@ async def project(workspace_api):
         data = storage.objects[source]
         assert hashlib.sha256(data).hexdigest() == sha256 and len(data) == size
         storage.objects[key] = data
+        return data[:65536]
 
     async def put(key, path):
         data = path.read_bytes()
@@ -572,9 +574,10 @@ class _Sandbox:
         self.fs = SimpleNamespace(upload_file=upload)
 
 
-def _view(t, root, selected=()):
+def _view(t, root, selected=(), session_id=None):
     turn = SimpleNamespace(
         project_id=UUID(t.p),
+        session_id=session_id or t.a,
         project_revision=root.project_revision,
         selected_project_files=selected,
     )
@@ -602,8 +605,8 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
         files = view(stack, RunActivity())
         tools = {tool.name: tool.func for tool in files.tools()}
         listed = await tools["list_project_files"]()
-        assert [row["file_id"] for row in listed["files"]] == [v1["id"]]
-        assert listed["revision"] == 1 and listed["files"][0]["freshness"] == "source"
+        assert [row["file_id"] for row in listed["items"]] == [v1["id"]]
+        assert listed["revision"] == 1 and listed["items"][0]["freshness"] == "source"
         with pytest.raises(ValueError, match="list_project_files"):
             await tools["open_project_file"](v2["id"])
         with pytest.raises(ValueError, match="list_project_files"):
@@ -613,7 +616,16 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
         assert sandbox.files[opened["path"]] == b"10,20"
         assert await tools["open_project_file"](v1["id"]) == opened
         assert len(sandbox.files) == 1 and not sandbox.removed
-        (row,) = [row for row in files.activity.rows() if row["kind"] == "project_file"]
+        row, reused = [row for row in files.activity.rows() if row["kind"] == "project_file"]
+        assert reused["reused"]
+        assert opened["freshness"] == "source"
+        assert await tools["list_project_files"]() == listed
+        assert files.activity.rows()[-1]["reused"]
+        hits = await tools["search_project_context"]("rows")
+        assert hits["revision"] == 1 and hits["items"][0]["kind"] == "file"
+        assert not (await tools["search_project_context"]("absent"))["items"]
+        with pytest.raises(ValueError, match="next_cursor"):
+            await tools["search_project_context"]("rows", "bad")
         assert row["path"] == "sources/rows.csv" and row["status"] == "completed"
         inputs = files.inputs()
     assert sandbox.removed == [opened["path"].rsplit("/", 1)[0]]
@@ -639,7 +651,7 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     async with AsyncExitStack() as stack:
         files = view(stack)
         listed = await files.tools()[0].func()
-        assert [row["file_id"] for row in listed["files"]] == [v2["id"]]
+        assert [row["file_id"] for row in listed["items"]] == [v2["id"]]
         with pytest.raises(ValueError, match="older version"):
             await files.open(UUID(v1["id"]))
     _, view = _view(t, later, (UUID(v1["id"]),))
@@ -662,12 +674,12 @@ async def test_project_reads_are_bounded(project, monkeypatch):
         files = view(stack)
         listing = files.tools()[0].func
         first = await listing()
-        assert [row["path"] for row in first["files"]] == ["notes/c.txt", "sources/a.csv"]
+        assert [row["path"] for row in first["items"]] == ["notes/c.txt", "sources/a.csv"]
         second = await listing(cursor=first["next_cursor"])
-        assert [row["path"] for row in second["files"]] == ["sources/b.csv"]
+        assert [row["path"] for row in second["items"]] == ["sources/b.csv"]
         assert not second["next_cursor"]
-        assert [row["path"] for row in (await listing("SOURCES B"))["files"]] == ["sources/b.csv"]
-        assert not (await listing("100%"))["files"]
+        assert [row["path"] for row in (await listing("SOURCES B"))["items"]] == ["sources/b.csv"]
+        assert not (await listing("100%"))["items"]
         monkeypatch.setattr(turn_workspace, "PROJECT_OPENS_PER_TURN", 1)
         await files.open(UUID(saved[0]["id"]))
         with pytest.raises(ValueError, match="already opened"):
@@ -680,7 +692,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
     await db.finish_run(t.db, root.id, status="cancelled")
 
 
-async def test_project_memory_stays_in_its_session(project, monkeypatch, settings):
+async def test_project_memory_stays_in_its_project(project, monkeypatch, settings):
     t = project
     marker = f"projectfact{uuid4().hex}"
     fact = await db.save_or_update_memory(t.db, session_id=None, content=marker, approved=True)
@@ -735,6 +747,93 @@ async def test_project_memory_stays_in_its_session(project, monkeypatch, setting
             await conn.execute(delete(db.Memory).where(db.Memory.id == fact.id))
 
 
+async def test_project_policy_gates_skills(project):
+    t = project
+    c = t.client
+    t.runtime.skills = registry = SkillRegistry.load(bundled_skills_dir())
+    url = f"/api/projects/{t.p}/policy"
+    fresh = (await c.get(f"/api/projects/{t.p}")).json()
+    assert [fresh[k] for k in ("instructions", "skill_allowlist", "default_pins")] == ["", None, []]
+    policy = {
+        "expected_version": 0,
+        "instructions": "Answer in euros.",
+        "skill_allowlist": ["spreadsheet-audit", "report-writing"],
+        "default_pins": ["report-writing"],
+    }
+    for bad, status in (
+        ({**policy, "skill_allowlist": ["missing"]}, 422),
+        ({**policy, "default_pins": ["pdf"]}, 422),
+        ({**policy, "instructions": "é" * 1025}, 422),
+        ({**policy, "expected_version": 3}, 409),
+    ):
+        assert (await c.put(url, json=bad)).status_code == status
+    saved = (await c.put(url, json=policy)).json()
+    assert saved["skill_allowlist"] == ["xlsx", "report-writing"] and saved["policy_version"] == 1
+    assert (await c.put(url, json=policy)).status_code == 409
+
+    message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "Sum it"}]}]}
+    refused = await c.post(t.session + "/chat", json={**message, "pinned_skills": ["pdf"]})
+    assert refused.status_code == 422 and "does not allow" in refused.text
+    async with t.db() as conn:
+        runs = select(func.count()).where(db.Run.session_id == t.a)
+        assert await conn.scalar(runs) == 0
+    seen = []
+    root = await db.acquire_root_run(t.db, t.a, "Sum it", seen.append)
+    await db.finish_run(t.db, root.id, status="cancelled")
+    frozen = {"version": 1, **{k: saved[k] for k in policy if k != "expected_version"}}
+    assert seen == [root.project_policy] == [frozen]
+
+    settings = t.runtime.settings.model_copy(update={"tavily_api_key": None})
+    allowed, pins = chat._project_skills(registry, ["spreadsheet-audit"], frozen, settings)
+    assert [skill.name for skill in allowed.skills] == ["report-writing", "xlsx"]
+    assert pins == ["spreadsheet-audit", "report-writing"]
+    assert chat._project_skills(registry, ["pdf"], None, settings) == (registry, ["pdf"])
+    disabled = {**frozen, "skill_allowlist": [], "default_pins": []}
+    off, _ = chat._project_skills(registry, [], disabled, settings)
+    assert off.skills == () and registry.only(None) is registry
+    for policy_view, scope in (
+        (frozen, registry.only(["xlsx"])),
+        ({**frozen, "skill_allowlist": None, "default_pins": ["web-research"]}, registry),
+    ):
+        with pytest.raises(HTTPException) as stale:
+            chat._project_skills(scope, [], policy_view, settings)
+        assert stale.value.status_code == 409
+
+
+async def test_project_procedures_are_shared_by_review(project):
+    t = project
+    c = t.client
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    outsider = await db.create_session(t.db)
+    try:
+        query = f"Reconcile currency columns {uuid4().hex}"
+        procedures = {}
+        for sid in (t.a, outsider.id):
+            run = await db.acquire_root_run(t.db, sid, query)
+            await db.finish_run(t.db, run.id, status="completed", answer="ok")
+            procedures[sid] = await db.save_turn_memory(
+                t.db, sid, run.id, content=f"{query} first.", skill_name=None
+            )
+        source, loose = procedures[t.a], procedures[outsider.id]
+        listed = (await c.get("/api/memories", params={"memory_id": str(source.id)})).json()
+        assert listed[0]["project_id"] == t.p
+        share = {"approved": True, "procedure_scope": "project"}
+        refused = await c.patch(f"/api/memories/{loose.id}", json=share)
+        assert refused.status_code == 422
+        assert await db.recall_procedures(t.db, peer.id, query, [], UUID(t.p)) == []
+        shared = (await c.patch(f"/api/memories/{source.id}", json=share)).json()
+        assert shared["procedure_scope"] == "project" and shared["approved"]
+        recalled = await db.recall_procedures(t.db, peer.id, query, [], UUID(t.p))
+        assert [m.id for m in recalled] == [source.id]
+        assert await db.recall_procedures(t.db, outsider.id, query, []) == []
+        revoked = (await c.patch(f"/api/memories/{source.id}", json={"approved": False})).json()
+        assert revoked["procedure_scope"] == "session"
+        assert await db.recall_procedures(t.db, peer.id, query, [], UUID(t.p)) == []
+    finally:
+        async with t.db.begin() as conn:
+            await conn.execute(delete(db.Session).where(db.Session.id == outsider.id))
+
+
 async def test_session_tools_run_on_the_caller_loop():
     """Sandboxed code reaches project tools through a synchronous dispatcher.
 
@@ -766,3 +865,128 @@ async def test_session_tools_run_on_the_caller_loop():
     dispatcher.assert_not_awaited()
     with pytest.raises(AssertionError, match="temporary loop"):
         await child.observe_tool(CALL_TOOL, [], request, dispatcher)
+
+
+async def test_sibling_context_and_retention(project):
+    t = project
+    pid = UUID(t.p)
+    peer = await db.create_session(t.db, project_id=pid)
+    run = await db.acquire_root_run(t.db, t.a, "What is the total?")
+    await db.finish_run(t.db, run.id, status="completed", answer="Neptune total 30")
+    fact = await db.save_or_update_memory(
+        t.db, session_id=t.a, project_id=pid, content="Neptune sales", approved=True
+    )
+    procedure = await db.save_turn_memory(
+        t.db, t.a, run.id, content="Neptune total by sum", skill_name=None
+    )
+    response = await t.client.patch(
+        f"/api/memories/{procedure.id}", json={"approved": True, "procedure_scope": "project"}
+    )
+    assert response.status_code == 200
+    await t.client.post(t.files, json=request(t.file))
+    results = await projects.search_context(t.db, pid, 1, peer.id, "Neptune OR rows")
+    assert all(
+        "StopSel" not in item["snippet"] and "</b>" not in item["snippet"] for item in results
+    )
+    assert {item["kind"] for item in results} == {"file", "memory", "exchange"}
+    assert await projects.search_context(t.db, UUID(t.q), 1, peer.id, "Neptune") == []
+    assert "30" in (await projects.exchange_excerpt(t.db, pid, peer.id, run.id, 0))["excerpt"]
+    with pytest.raises(ValueError, match="Exchange unavailable"):
+        await projects.exchange_excerpt(t.db, UUID(t.q), peer.id, run.id, 0)
+    _, view = _view(t, SimpleNamespace(project_revision=1), session_id=peer.id)
+    async with AsyncExitStack() as stack:
+        activity = RunActivity()
+        tools = {tool.name: tool.func for tool in view(stack, activity).tools()}
+        excerpt = tools["open_project_excerpt"]
+        page = await excerpt(str(run.id))
+        assert page["link"] == f"#/sessions/{t.a}?run={run.id}"
+        assert page["next_offset"] is None and await excerpt(str(run.id)) == page
+        assert activity.rows()[-1]["reused"]
+        assert "Neptune" not in str(activity.rows())
+        async with t.db.begin() as conn:
+            await conn.execute(delete(db.Session).where(db.Session.id == t.a))
+        with pytest.raises(ValueError, match="Exchange unavailable"):
+            await excerpt(str(run.id))
+        assert activity.rows()[-1]["status"] == "failed"
+    with pytest.raises(ValueError, match="Exchange unavailable"):
+        await projects.exchange_excerpt(t.db, pid, peer.id, run.id, 0)
+    assert not await db.search_memories(t.db, None, "Neptune")
+    retained = await db.search_memories(t.db, peer.id, "Neptune", project_id=pid)
+    assert [m.id for m in retained] == [fact.id]
+    with activity.step("memory") as (row_id, _):
+        turn_context._record_memory_evidence(activity, row_id, retained, [], retained)
+    source = activity.rows()[-1]["evidence"]["outputs"]["Supplied sources"][0]
+    assert source["scope"] == "project" and source["memory_id"] == str(fact.id)
+    assert [m.id for m in await db.recall_procedures(t.db, peer.id, "Neptune", [], pid)] == [
+        procedure.id
+    ]
+    url = f"/api/memories/{procedure.id}"
+    revoked = (await t.client.patch(url, json={"approved": False})).json()
+    assert not revoked["approved"] and revoked["procedure_scope"] == "project"
+    assert not await db.recall_procedures(t.db, peer.id, "Neptune", [], pid)
+    assert not await projects.search_context(t.db, pid, 1, peer.id, "sum")
+    for scope in ("session", "global"):
+        denied = await t.client.patch(url, json={"approved": True, "procedure_scope": scope})
+        assert denied.status_code == 422
+    restored = await t.client.patch(url, json={"approved": True, "procedure_scope": "project"})
+    assert restored.json()["origin_run_id"] == str(run.id)
+    assert [m.id for m in await db.recall_procedures(t.db, peer.id, "Neptune", [], pid)] == [
+        procedure.id
+    ]
+    assert not await projects.search_context(t.db, UUID(t.q), 1, peer.id, "sum")
+    records = (await t.client.get(f"/api/memories?project_id={pid}")).json()
+    assert len(records) == 2 and all(r["origin_session_id"] == str(t.a) for r in records)
+
+
+async def test_project_skill_survives_source_thread(project):
+    from fleet_rlm.http.workspace import _install_project_skill
+
+    t = project
+    name = "cedar-check"
+    content = (
+        b"---\nname: cedar-check\ndescription: Check Cedar totals\n---\nUse the latest source.\n"
+    )
+    await _install_project_skill(t.runtime, t.a, UUID(t.p), name, content)
+    async with t.db.begin() as conn:
+        await conn.execute(delete(db.Session).where(db.Session.id == t.a))
+    path = f"/api/projects/{t.p}/skills"
+    assert (await t.client.get(path)).json() == [name]
+    for suffix, status in (("", 404), (f"?project_id={t.q}", 404), (f"?project_id={t.p}", 200)):
+        assert (await t.client.get("/api/skills/" + name + suffix)).status_code == status
+    assert (await t.client.delete(path + "/" + name)).status_code == 204
+    assert (await t.client.get(path)).json() == []
+
+
+async def test_project_catalog_large_pages(project):
+    """Metadata fixture only. Never allocate one thousand real objects."""
+    t = project
+    pid = UUID(t.p)
+    async with t.db.begin() as conn:
+        await conn.execute(
+            text("""
+            INSERT INTO sessions(project_id,title)
+            SELECT :pid, 'Thread '||n FROM generate_series(1,205) n
+        """),
+            dict(pid=pid),
+        )
+        await conn.execute(
+            text("""
+            INSERT INTO project_files(id,project_id,path,request_id,request_digest,
+                object_key,sha256,size_bytes,source_session_id,source_kind,state,
+                retry_at,revision,search_text)
+            SELECT uuidv7(),:pid,'sources/'||lpad(n::text,4,'0')||'.csv',uuidv7(),
+                repeat('a',64),uuidv7()::text,repeat('b',64),1048576,:sid,'input',
+                'committed',now(),n,CASE WHEN n=1000 THEN 'orchid' ELSE 'other' END
+            FROM generate_series(1,1000) n
+        """),
+            dict(pid=pid, sid=t.a),
+        )
+        await conn.execute(update(Project).where(Project.id == pid).values(revision=1000))
+    last = await t.client.get(f"/api/sessions?project_id={pid}&offset=200")
+    assert len(last.json()) == 6
+    page = (await t.client.get(t.files + "?offset=900&limit=100&revision=1000")).json()
+    assert len(page["files"]) == 100 and page["files"][-1]["path"] == "sources/1000.csv"
+    assert not await projects.search_context(t.db, pid, 999, t.a, "orchid")
+    [hit] = await projects.search_context(t.db, pid, 1000, t.a, "orchid")
+    assert hit["title"] == "sources/1000.csv"
+    assert len(await projects.search_context(t.db, pid, 1000, t.a, "other")) == 20

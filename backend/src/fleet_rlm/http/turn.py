@@ -210,6 +210,23 @@ class TurnExecution:
                 record(span.set_attribute, "fleet.restored_file_count", restored)
         self.hydrated = True
 
+    async def stage_and_route(self, history_files: AsyncExitStack):
+        self.selected_inputs: list[dict] = []
+        assert self.sandbox is not None
+        if self.turn.project_id is not None:
+            self.stage = "project.stage"
+            self.project = ProjectFiles(
+                self.runtime,
+                self.turn,
+                self.sandbox,
+                history_files,
+                self.effective.daytona_exec_timeout_seconds,
+                self.activity,
+            )
+            # Selected versions are verified in Daytona before the model sees the task.
+            self.selected_inputs = await self.project.stage_selected()
+        await self.route()
+
     async def route(self):
         self.stage = "skills.route"
         with (
@@ -228,6 +245,7 @@ class TurnExecution:
                     self.files,
                     self.budget,
                     self.active_artifacts.skills_decision_lm,
+                    self.selected_inputs,
                 )
             selected_skill_names = [skill.name for skill in self.selection.active_skills]
             routed.update(
@@ -293,21 +311,8 @@ class TurnExecution:
                 )
                 await self.stream.files(run_id, self.manifest)
 
-        inputs_manifest = self.manifest
-        project_tools: list[dspy.Tool] = []
-        if self.turn.project_id is not None:
-            self.stage = "project.stage"
-            self.project = ProjectFiles(
-                self.runtime,
-                self.turn,
-                self.sandbox,
-                history_files,
-                self.effective.daytona_exec_timeout_seconds,
-                self.activity,
-            )
-            # Selected versions are verified in Daytona before the model sees the task.
-            inputs_manifest = [*self.manifest, *await self.project.stage_selected()]
-            project_tools = self.project.tools()
+        inputs_manifest = [*self.manifest, *self.selected_inputs]
+        project_tools = self.project.tools() if self.project else []
         self.stage = "rlm"
         (root_model, model_label), sub_lm = await _interactive_models(
             self.request,
@@ -335,6 +340,7 @@ class TurnExecution:
                     ],
                     history=dspy.History.model_validate(self.session.history_json),
                     prior_turns=self.prior_turns,
+                    project_instructions=(self.turn.project_policy or {}).get("instructions", ""),
                 ),
                 interpreter_factory=make_interpreter_factory(
                     self.sandbox,
@@ -346,6 +352,7 @@ class TurnExecution:
                 ),
                 run_id=self.root_id,
                 emit=emit,
+                opened_files=self.project.opened if self.project else None,
                 session_tools=[
                     *_session_tools(
                         self.sessionmaker,
@@ -548,7 +555,7 @@ class TurnExecution:
         try:
             async with asyncio.timeout_at(self.turn.deadline), AsyncExitStack() as history_files:
                 await self.prepare()
-                await self.route()
+                await self.stage_and_route(history_files)
                 await self.invoke(history_files)
                 await self.publish()
             self.status = "completed"

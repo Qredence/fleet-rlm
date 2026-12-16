@@ -317,7 +317,7 @@ class OfflineStore:
             session.pending_sandbox_name = f"fleet-{run_id.hex}"
             return session.pending_sandbox_name, False
 
-    async def acquire_root(self, _sessionmaker, session_id, _prompt):
+    async def acquire_root(self, _sessionmaker, session_id, _prompt, admit=None):
         async with self():
             if session_id not in self.sessions:
                 raise db.SessionNotFoundError(session_id)
@@ -325,9 +325,13 @@ class OfflineStore:
                 self.sessions[session_id]
             ):
                 raise db.TurnConflictError
+            if admit is not None:
+                admit(None)
             run_id = uuid4()
             self.active_by_session[session_id] = run_id
-            return SimpleNamespace(id=run_id, project_revision=None, settings_snapshot=None)
+            return SimpleNamespace(
+                id=run_id, project_revision=None, settings_snapshot=None, project_policy=None
+            )
 
     async def finish(self, _sessionmaker, run_id, *, status, **details):
         async with self():
@@ -661,6 +665,16 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
 
 
 async def test_auth_and_cors(offline):
+    for origin, expected in (("https://client.example", 200), ("https://other.example", 400)):
+        preflight = await offline.client.options(
+            "/api/projects/00000000-0000-0000-0000-000000000001/policy",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "PUT",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert preflight.status_code == expected
     for authorization in ("", "Bearer", "Basic offline-token", "Bearer wrong"):
         response = await offline.client.get("/api/skills", headers={"Authorization": authorization})
         assert response.status_code == 401
@@ -1427,7 +1441,7 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
     )
     assert turn.await_args.args[0].inputs.prior_turns == prior
     procedure_lookup.assert_awaited_once_with(
-        offline.store, offline.store.session_id, "Use a skill", [skill_name]
+        offline.store, offline.store.session_id, "Use a skill", [skill_name], None
     )
     if skill_name == "skill-creator":
         session_lookup.assert_awaited_once_with(offline.store, offline.store.session_id)
@@ -1756,6 +1770,7 @@ async def test_consolidate_searches_prompt_and_answer_including_unapproved_memor
         "limit": 3,
         "include_unapproved": True,
         "include_global": True,
+        "project_id": None,
     }
     assert offline.memory.await_args.args[3] == [
         {
@@ -4012,9 +4027,14 @@ async def test_configured_web_research_catalog_and_pins(offline, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "scenario", ["search", "open", "reuse", "failure", "cap", "installed", "ordinary"]
+    "scenario",
+    ["search", "open", "reuse", "reuse_disabled", "failure", "cap", "installed", "ordinary"],
 )
 async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenario):
+    disabled = scenario == "reuse_disabled"
+    if disabled:
+        scenario = "reuse"
+
     from test_phase2_engine import _LocalSandbox, _skill_decisions
 
     predict = dspy.Predict.forward
@@ -4136,6 +4156,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
             update={
                 "tavily_api_key": SecretStr("mock-host-key"),
                 **({"history_max_chars": 1000} if scenario == "reuse" else {}),
+                **({"history_max_turns": 0} if disabled else {}),
             }
         ),
     )
@@ -4201,7 +4222,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
             if part["type"] == "data-run-activity"
             and part["data"].get("evidence", {}).get("python", {}).get("action") == 3
         )
-        assert trimmed["inputs"]["Prior history entries"] == 0
+        assert trimmed["inputs"]["Prior history entries"] == (0 if disabled else 2)
         first_prompt = model.get_convo(0)[0][0]["content"]
         trimmed_prompt = model.get_convo(2)[0][0]["content"]
         final_prompt = model.get_convo(3)[0][0]["content"]
@@ -4542,7 +4563,7 @@ async def test_recorded_trace_evidence_requires_run_and_session_ownership(offlin
     session_id, run_id = uuid4(), uuid4()
     trace_id = "tr-" + "a" * 32
     parts = [{"type": "data-turn-details", "data": {"trace_url": f"/?traceId={trace_id}"}}]
-    context = AsyncMock(side_effect=[None, ("task", parts), ("task", parts)])
+    context = AsyncMock(side_effect=[None] + [("task", parts)] * 4)
     monkeypatch.setattr(db, "get_turn_trace_context", context)
     metadata = {}
     span = SimpleNamespace(
@@ -4580,6 +4601,11 @@ async def test_recorded_trace_evidence_requires_run_and_session_ownership(offlin
     assert "print" in python["code"] and "42" in python["result"]
     assert "offline-token" not in response.text and "private-marker" not in response.text
     context.assert_awaited_with(runtime.sessionmaker, session_id, run_id)
+    trace.data.spans = [SimpleNamespace(**(vars(span) | {"span_id": str(i)})) for i in range(101)]
+    first = (await offline.client.get(path)).json()
+    assert first["next_offset"] == 100 and first["spans"][-1]["id"] == "omitted"
+    last = (await offline.client.get(path + "?offset=100")).json()
+    assert "next_offset" not in last and [row["id"] for row in last["spans"]] == ["100"]
 
 
 async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
