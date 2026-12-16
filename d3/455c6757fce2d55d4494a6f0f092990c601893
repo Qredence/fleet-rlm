@@ -1,0 +1,41 @@
+GLOSSARY.md
+  s_93624d4828ffc5::t_af1e9d9bc32dd2 9-11,14,70-75,77,99
+backend/eval_datasets/project_routing.jsonl
+  s_75e5c4e91a2b07::t_466ccee00e23e2 1-5
+docs/architecture.md
+  s_93624d4828ffc5::t_1e44296f6929ad 11,13,17-22,31-33,35,41
+docs/evaluation.md
+  s_93624d4828ffc5::t_4ac00b2579a23b 280-283
+docs/runbooks/operating-fleet-rlm.md
+  s_93624d4828ffc5::t_1e1b059567e4a1 173,197-199,218-235
+scripts/diagnostics/project_cases.py
+  s_93624d4828ffc5::t_921209c94d1ec6 1-148
+scripts/diagnostics/project_replay.py
+  s_93624d4828ffc5::t_c7ff8df1b1cc53 1-175
+scripts/diagnostics/skill_routing_acceptance.py
+  s_93624d4828ffc5::t_5e3fd3ee08047b 55-57,59,74,128,182,210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d3455c6757fce2d55d4494a6f0f092990c601893",
+  "prompts": {},
+  "sessions": {
+    "s_75e5c4e91a2b07": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27c4d-1745-7d53-bd3e-d78cc134f30f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
