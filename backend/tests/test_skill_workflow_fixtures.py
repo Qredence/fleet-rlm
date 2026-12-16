@@ -259,11 +259,14 @@ def test_project_pilot_requires_current_source_evidence(monkeypatch):
     assert blocking(dict(manual, prompt_verified=True, opened=clean["opened"])) == "disclosure"
     assert blocking(dict(clean, heads_after=[["sources/x", "f", 2, "s"]])) == "overwrite"
     assert blocking(dict(clean, models=[{"cached": True}])) == "cache"
-    assert blocking(dict(clean, models=[{"cached": None}])) == "cache"
+    assert blocking(dict(clean, models=[{"cached": None}])) == "telemetry"
     assert blocking(dict(clean, usage=None)) == "telemetry"
     assert blocking(dict(clean, trace_verified=False)) == "telemetry"
     assert blocking(dict(clean, prompt_verified=False)) == "telemetry"
     assert blocking(dict(clean, skills=["data-analysis"])) == "telemetry"
+    for halt in ("disclosure", "overwrite", "cache"):
+        assert verdict(dict(row, halt=halt)) == "blocked"
+    assert verdict(dict(row, halt="telemetry")) == "verified"
 
 
 def test_project_fixture_split_and_evidence():
@@ -479,7 +482,11 @@ def test_project_live_run_continues_past_misses(monkeypatch, tmp_path):
     assert {r["verdict"] for r in rows[1:]} == {"scheduled"}
 
     settings.daytona_image = "img_dev"
-    with pytest.raises(ValueError, match="isolated settings"):
+    with pytest.raises(ValueError, match="dedicated MLflow experiment"):
+        live(pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:1])
+    settings.daytona_image = "img_study"
+    settings.mlflow_experiment = pilot["DEFAULT_EXPERIMENT"]
+    with pytest.raises(ValueError, match="dedicated MLflow experiment"):
         live(pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:1])
 
 
@@ -515,6 +522,11 @@ def test_project_live_resume_keeps_interrupted_attempts(monkeypatch, tmp_path):
     assert resumed["rows"][0]["error"] == "Interrupted"
     assert resumed["rows"][1]["verdict"] == "scheduled"
     assert resumed["resumed_from"] == [str(saved)]
+
+    report["rows"][0]["halt"] = "overwrite"
+    saved.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="cannot be resumed"):
+        pilot["run"](args(tmp_path / "halted.json", resume=saved))
 
     saved.write_text(json.dumps(dict(report, program_sha256="other")))
     with pytest.raises(ValueError, match="same program"):

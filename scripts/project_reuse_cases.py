@@ -148,6 +148,8 @@ def method_pair(family, skill, seed):
 
 
 def verdict(row):
+    if row.get("halt") in DISQUALIFYING:
+        return "blocked"
     if row["failed"]:
         return "execution_failure"
     if not row.get("project_id"):
@@ -224,8 +226,11 @@ def eligible(row):
     return bool(row.get("submitted")) and metered(row)
 
 
-# Turns the model ended without submitting. Other completions are service failures.
-MODEL_STOPS = {"iteration_limit", "action_format_error"}
+# A cleanly streamed turn that did not submit ended for model reasons.
+# Disqualifying halts are never scored and cannot be resumed.
+DISQUALIFYING = {"disclosure", "overwrite", "cache"}
+# Development servers use the default experiment. Live studies need their own.
+DEFAULT_EXPERIMENT = Settings.model_fields["mlflow_experiment"].default
 
 
 def blocking(row):
@@ -239,7 +244,7 @@ def blocking(row):
         return "disclosure"
     if row.get("heads_after") != row.get("heads_before"):
         return "overwrite"
-    if any(m.get("cached") is not False for m in row.get("models") or []):
+    if any(m.get("cached") is True for m in row.get("models") or []):
         return "cache"
     if (
         not (row.get("run_id") and row.get("trace_id") and row.get("prompt_verified"))
@@ -473,11 +478,7 @@ class Pilot:
             answer=message_text(saved) if saved else "",
             seconds=time.monotonic() - started,
             failed=failed,
-            failure=None
-            if not failed
-            else "model"
-            if clean and completion in MODEL_STOPS
-            else "infrastructure",
+            failure=None if not failed else "model" if clean else "infrastructure",
             actions=details.get("root_actions"),
             completion=completion,
             trace_id=match[1] if match else None,
@@ -715,6 +716,8 @@ def run(args):
             raise ValueError(
                 "Resume needs a live report from the same program and suite"
             )
+        if any(r.get("halt") in DISQUALIFYING for r in saved["rows"]):
+            raise ValueError("A disclosure, overwrite or cache halt cannot be resumed")
         report = saved
         rows = report["rows"]
         for row in rows:
@@ -775,10 +778,13 @@ async def execute(args, report, save):
         server = (await pilot.call("GET", "/api/settings")).json()
         status = server["status"]
         if (
-            status["daytona_image"] != settings.daytona_image
+            settings.mlflow_experiment == DEFAULT_EXPERIMENT
+            or status["daytona_image"] != settings.daytona_image
             or status["mlflow_experiment"] != settings.mlflow_experiment
         ):
-            raise ValueError("The server does not use this runner's isolated settings")
+            raise ValueError(
+                "Use a dedicated MLflow experiment and the server configured with it"
+            )
         report.setdefault("servers", []).append(server)
         started = 0
         try:
