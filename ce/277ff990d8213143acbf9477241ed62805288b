@@ -1,0 +1,73 @@
+backend/pyproject.toml
+  s_c47d1dfe1a58ff::t_2e2e3f80dee8ec 3,5,26,42-43,50-52,131,250-251
+backend/src/fleet_rlm/cli.py
+  s_c47d1dfe1a58ff::t_f4d16954b48c5c 1-335
+backend/src/fleet_rlm/db/__init__.py
+  s_c47d1dfe1a58ff::t_3c0274d4582485 3
+backend/src/fleet_rlm/maintenance.py
+  s_6e48bacf77cebe::t_ed5f983d8eea8b 3-4,109,125
+backend/src/fleet_rlm/optimize/offline.py
+  s_93624d4828ffc5::t_f468b6d8d1b9bf 100
+backend/src/fleet_rlm/skills.py
+  s_93624d4828ffc5::t_5e03ca8699502a 46,80,100,176
+backend/tests/test_phase2_engine.py
+  s_93624d4828ffc5::t_747e191a0be2b7 2990,3004,3029
+backend/tests/test_phase3_api.py
+  s_93624d4828ffc5::t_38940a28022e55 4747
+backend/tests/test_phase5_optimize.py
+  s_93624d4828ffc5::t_561128e013e592 4553
+backend/uv.lock
+  s_93624d4828ffc5::t_c6384d631ac659 3,5-10,69-109,257-280,310-346,414-436,461-473,724-755,790,806,809,836,839,866-883,925-956,1069-1087,1111-1140,1206-1231,1430-1462,1524-1558,1585-1598,1722-1764,1794-1814,1945-1954,1985-2000,2021-2041,2088-2121,2173-2183,2199-2212,2289-2319,2451-2453,2472-2489,2527-2558,2625-2656,2680-2708,2767-2778,2800-2819,2897-2916,3091-3102,3137-3150,3170-3177,3207-3246,3290-3323
+docs/runbooks/operating-fleet-rlm.md
+  s_93624d4828ffc5::t_3d4f8178670121 3-19,157,167
+.circleci/continue-config.yml
+  s_6e48bacf77cebe::t_f00e620502585d 75-105,201,210
+.circleci/smoke-wheel.sh
+  s_6e48bacf77cebe::t_965dba581d8ada 7,12,17,22-23,26,67-72
+CHANGELOG.md
+  s_6e48bacf77cebe::t_f1fbc4593dd57a 7-17
+README.md
+  s_6e48bacf77cebe::t_46e978ab88b63c 15,29-30
+backend/skills/workflows/evaluate-memory/evaluate.py
+  s_6e48bacf77cebe::t_8c0033bcefcc57 36,533
+backend/src/fleet_rlm/db/core.py
+  s_6e48bacf77cebe::t_3ab196eaac51b5 43-44,48-52
+backend/src/fleet_rlm/opt_runner/common.py
+  s_6e48bacf77cebe::t_a218bf8d2674a4 22,83
+backend/tests/test_cli.py
+  s_6e48bacf77cebe::t_4668184a8d76fc 1-204
+backend/tests/test_maintenance.py
+  s_6e48bacf77cebe::t_37aa8758a81244 74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ce277ff990d8213143acbf9477241ed62805288b",
+  "prompts": {},
+  "sessions": {
+    "s_6e48bacf77cebe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f1f740f-6c78-45cf-9ea8-816f0d4445b6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c47d1dfe1a58ff": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a276e7-0f09-7e11-b616-f511e17ce6c9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
