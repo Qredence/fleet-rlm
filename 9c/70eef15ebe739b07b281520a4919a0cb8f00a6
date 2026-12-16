@@ -1,0 +1,87 @@
+backend/.env.example
+  s_c47d1dfe1a58ff::t_c87ec089de5fcb 9
+backend/alembic/versions/0016_projects.py
+  s_c47d1dfe1a58ff::t_4ac3a5b8bc95c0 1-36
+backend/alembic/versions/0017_project_files.py
+  s_6e48bacf77cebe::t_3eed7590271286 1-44
+backend/pyproject.toml
+  s_c47d1dfe1a58ff::t_8f0ccc60ec6dce 127
+backend/src/fleet_rlm/api.py
+  s_c47d1dfe1a58ff::t_8246ee7ab0363c 20-21,140-144,210
+backend/src/fleet_rlm/cli.py
+  s_c47d1dfe1a58ff::t_820c1b9444016d 321-328
+backend/src/fleet_rlm/config.py
+  s_c47d1dfe1a58ff::t_e247c0b6c1f471 62
+backend/src/fleet_rlm/db/__init__.py
+  s_c47d1dfe1a58ff::t_b889df28752b20 102
+backend/src/fleet_rlm/db/files.py
+  s_6e48bacf77cebe::t_1895fc494235d8 34,77
+backend/src/fleet_rlm/db/models.py
+  s_93624d4828ffc5::t_baff249e0d9c36 3,63-119,124-126,200-203
+backend/src/fleet_rlm/db/projects.py
+  s_93624d4828ffc5::t_6b7fadc2248c68 1-284
+backend/src/fleet_rlm/db/sessions.py
+  s_93624d4828ffc5::t_5761a785f564ff 19,39,43-57,59-63,66-68,143
+backend/src/fleet_rlm/http/chat.py
+  s_93624d4828ffc5::t_13390c47d26c1e 156-158
+backend/src/fleet_rlm/http/dependencies.py
+  s_93624d4828ffc5::t_0255ce2f41611c 17,139-140,146-153
+backend/src/fleet_rlm/http/projects.py
+  s_93624d4828ffc5::t_983b23b5cf0410 1-218
+backend/src/fleet_rlm/http/turn.py
+  s_93624d4828ffc5::t_9c0224b8c7e110 302
+backend/src/fleet_rlm/http/turn_common.py
+  s_93624d4828ffc5::t_e0ed9d966a1c5c 8,40
+backend/src/fleet_rlm/http/turn_context.py
+  s_93624d4828ffc5::t_b382ef5f1c838b 64-66,163
+backend/src/fleet_rlm/http/workspace.py
+  s_93624d4828ffc5::t_d1e36beb38445c 24,47,68,91,107,162,174-179,181,188,190-191,193-201,203,286,311,363-364
+backend/src/fleet_rlm/maintenance.py
+  s_6e48bacf77cebe::t_41e33ca8693209 17,126-142
+backend/src/fleet_rlm/memory.py
+  s_c47d1dfe1a58ff::t_a925c79e729779 243,274-276
+backend/src/fleet_rlm/storage.py
+  s_93624d4828ffc5::t_360d6122a50c1b 187-195
+backend/tests/test_phase2_engine.py
+  s_93624d4828ffc5::t_fd3ea4572da3d8 263,276,293-295
+backend/tests/test_phase3_api.py
+  s_93624d4828ffc5::t_e6120bff54438f 25,29,32,62,236-238,2215,2224-2227,2246-2251,2652,2985,3120,3130,4858-4981
+backend/tests/test_projects.py
+  s_93624d4828ffc5::t_3d4350b74eb521 1-402
+docs/architecture.md
+  s_93624d4828ffc5::t_b7576bba993a21 9-14
+docs/runbooks/operating-fleet-rlm.md
+  s_93624d4828ffc5::t_59341262145a71 171-206
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9c70eef15ebe739b07b281520a4919a0cb8f00a6",
+  "prompts": {},
+  "sessions": {
+    "s_6e48bacf77cebe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f1f740f-6c78-45cf-9ea8-816f0d4445b6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c47d1dfe1a58ff": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a276e7-0f09-7e11-b616-f511e17ce6c9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
