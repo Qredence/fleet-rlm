@@ -200,9 +200,9 @@ Use one filename under `sources/`, `results/` or `notes/`. The save limit is 256
 
 ### Recover a save
 
-After a disconnect or 503, repeat the same body and request ID. A new commit returns 201, a committed replay 200 and a pending transfer 202 with `Retry-After`. For 409, refresh the source and head, review the conflict, then choose a new request ID. The session draft remains available unless deleted.
+After a disconnect or 503, repeat the same body and request ID. A new commit returns 201, a committed replay 200 and a pending transfer 202 with `Retry-After`. A 410 means the save was abandoned and can never commit, so send the same body with a new request ID. A 412 means another save moved the path's head: refresh it, review the conflict, then choose a new request ID. Any other 409 names its cause, such as a changed source or an archived project. The session draft remains available unless deleted.
 
-Run `uv run fleet-rlm cleanup-project-files --limit 20` periodically from the host. Transfers have a four-minute deadline and reservations expire after five minutes. Each pass claims up to the limit before deleting abandoned objects outside SQL. Retained receipts become eligible again after one hour to catch failed deletes and late copies. Investigate nonzero exits. Keep cleanup running during rollback.
+Run `uv run fleet-rlm cleanup-project-files --limit 20` periodically from the host. Transfers have a four-minute deadline and reservations expire after five minutes. Each pass claims up to the limit before deleting abandoned objects outside SQL. Retained receipts become eligible again after one hour to catch failed deletes and late copies. A receipt is retired only after its final delete succeeds, so a pass that stops early is retried after a ten-minute lease. Investigate nonzero exits. Keep cleanup running during rollback.
 
 For rollback, disable `FLEET_PROJECTS_ENABLED` and restart all workers on a build compatible with the installed head. Retain the tables and bucket. Never downgrade across saved project data. Before wider use, verify hosted copy, readback and cleanup, and set a retention budget.
 

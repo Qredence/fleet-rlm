@@ -274,7 +274,7 @@ async def test_racing_writers_and_pinned_pages(project):
 
     assert await race(request(t.file, base=first["id"]), request(t.file, base=first["id"])) == [
         201,
-        409,
+        412,
     ]
     assert await race(request(t.file, "sources/a"), request(t.file, "sources/z")) == [201, 201]
     page = (await c.get(t.files + "?limit=1&offset=1")).json()
@@ -329,8 +329,8 @@ async def test_pending_and_late_copy(project, event):
             await reap()
     finally:
         release.set()
-    assert (await saving).status_code == 409
-    assert (await c.post(t.files, json=payload)).status_code == 409
+    assert (await saving).status_code == (410 if event == "expire" else 409)
+    assert (await c.post(t.files, json=payload)).status_code == 410
     assert (await c.get(t.files)).json() == {"revision": 0, "files": []}
     if event == "expire":
         assert key in t.storage.objects
@@ -354,11 +354,18 @@ async def test_invalid_sources_and_corrupt_copy(project):
         "ContentLength": 5,
         "Body": StreamingBody(BytesIO(b"wrong"), 5),
     }
+    copy = t.storage.copy_verified
     t.storage.copy_verified = adapter.copy_verified
-    response = await c.post(t.files, json=request(t.file))
+    failed = request(t.file)
+    response = await c.post(t.files, json=failed)
     assert response.status_code == 503
     adapter._client.copy_object.assert_called_once()
     assert (await c.get(t.files)).json()["files"] == []
+    # The replay reports a receipt that can never commit, so the client may start a new one.
+    replay = await c.post(t.files, json=failed)
+    assert replay.status_code == 410 and "new request ID" in replay.text
+    t.storage.copy_verified = copy
+    assert (await c.post(t.files, json={**failed, "request_id": str(uuid4())})).status_code == 201
 
 
 async def test_transfer_deadline_and_operator_cleanup(project, monkeypatch):
@@ -386,7 +393,7 @@ async def test_transfer_deadline_and_operator_cleanup(project, monkeypatch):
     finally:
         release.set()
     await asyncio.wait_for(done.wait(), 2)
-    assert (await t.client.post(t.files, json=payload)).status_code == 409
+    assert (await t.client.post(t.files, json=payload)).status_code == 410
     engine = SimpleNamespace(dispose=AsyncMock())
     monkeypatch.setattr(db, "create_db", lambda _: (engine, t.db))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
@@ -407,7 +414,7 @@ async def test_normalization_and_source_guards(project):
     assert saved.json()["path"] == "sources/é.csv"
     payload["path"] = "sources/é.csv"
     assert (await c.post(t.files, json=payload)).status_code == 200
-    assert (await c.post(t.files, json=request(t.file, payload["path"]))).status_code == 409
+    assert (await c.post(t.files, json=request(t.file, payload["path"]))).status_code == 412
     bad = request(t.file)
     bad["source"]["object_key"] = "spoof"
     assert (await c.post(t.files, json=bad)).status_code == 422
@@ -471,12 +478,19 @@ async def test_expired_receipts_and_bounded_cleanup(project):
             .where(ProjectFile.id == file_id)
             .values(retry_at=func.now(), created_at=func.now() - timedelta(hours=2))
         )
-    assert (await c.post(t.files, json=payload)).status_code == 409
+    assert (await c.post(t.files, json=payload)).status_code == 410
     archive = {"expected_revision": 0, "archive": True}
     release.set()
-    assert (await saving).status_code == 409
+    assert (await saving).status_code == 410
     key = f"projects/{t.p}/objects/{file_id}"
     assert key in await projects.claim_cleanup(t.db, 500)
+    # A worker that dies before its delete leaves only a lease, so the claim comes back.
+    async with t.db.begin() as conn:
+        leased = await conn.get(ProjectFile, file_id)
+        assert leased.state == "abandoned" and leased.retry_at.year < 9000
+        leased.retry_at = func.now()
+    assert key in await projects.claim_cleanup(t.db, 500)
+    await projects.finish_cleanup(t.db, [key])
     async with t.db() as conn:
         retired = await conn.get(ProjectFile, file_id)
         assert retired.state == "abandoned" and retired.retry_at.year > 9000
@@ -767,6 +781,13 @@ async def test_project_policy_gates_skills(project):
         ({**policy, "expected_version": 3}, 409),
     ):
         assert (await c.put(url, json=bad)).status_code == status
+    # A default that cannot run would refuse every turn in the project, so saving it fails.
+    no_search = t.runtime.settings.model_copy(update={"tavily_api_key": None})
+    t.runtime.settings, configured = no_search, t.runtime.settings
+    unavailable = {**policy, "skill_allowlist": None, "default_pins": ["web-research"]}
+    refused = await c.put(url, json=unavailable)
+    assert refused.status_code == 422 and "web-research is unavailable" in refused.text
+    t.runtime.settings = configured
     saved = (await c.put(url, json=policy)).json()
     assert saved["skill_allowlist"] == ["xlsx", "report-writing"] and saved["policy_version"] == 1
     assert (await c.put(url, json=policy)).status_code == 409
@@ -798,6 +819,7 @@ async def test_project_policy_gates_skills(project):
         with pytest.raises(HTTPException) as stale:
             chat._project_skills(scope, [], policy_view, settings)
         assert stale.value.status_code == 409
+        assert "Edit the project's Skills" in str(stale.value.detail)
 
 
 async def test_project_procedures_are_shared_by_review(project):
@@ -990,3 +1012,25 @@ async def test_project_catalog_large_pages(project):
     [hit] = await projects.search_context(t.db, pid, 1000, t.a, "orchid")
     assert hit["title"] == "sources/1000.csv"
     assert len(await projects.search_context(t.db, pid, 1000, t.a, "other")) == 20
+
+
+async def test_project_memory_locks_the_project_before_its_thread(project):
+    """Saving a file locks the project, then the thread. Memories must use the same order."""
+    t = project
+    pid = UUID(t.p)
+    async with t.db.begin() as saving:
+        await saving.get(Project, pid, with_for_update=True)
+        remembering = asyncio.create_task(
+            db.save_or_update_memory(
+                t.db, session_id=t.a, project_id=pid, content="Ordered lock", approved=True
+            )
+        )
+        await asyncio.sleep(0.3)
+        assert not remembering.done()
+        # The waiting memory must not already hold the thread the file save needs next.
+        async with t.db.begin() as other:
+            await other.execute(
+                select(db.Session.id).where(db.Session.id == t.a).with_for_update(nowait=True)
+            )
+    memory = await asyncio.wait_for(remembering, 5)
+    assert memory.project_id == pid

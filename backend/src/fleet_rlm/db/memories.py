@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.sql.elements import ColumnElement
 
-from .models import Memory, MemoryKind, MemoryScope, Session, SessionFactory
+from .models import Memory, MemoryKind, MemoryScope, Project, Session, SessionFactory
 
 
 async def list_memories(
@@ -230,6 +230,14 @@ async def save_or_update_memory(
     memory_id: UUID | None = None,
 ) -> Memory:
     async with db.begin() as connection:
+        if project_id is not None:
+            # Lock the project before the thread, the order project saves and turns use.
+            # The memory's project foreign key would otherwise take it after the thread.
+            await connection.execute(
+                select(Project.id)
+                .where(Project.id == project_id)
+                .with_for_update(read=True, key_share=True)
+            )
         if project_id is not None and not await connection.scalar(
             select(Session.id)
             .where(

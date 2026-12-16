@@ -1,5 +1,5 @@
 import { Download, FileText, PackagePlus, X } from 'lucide-react'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -81,13 +81,16 @@ export function FilePreview({ api, projectId, sessionId, path, onClose, onDownlo
   // Review the exact instructions and YAML that will be installed.
   const isMarkdown = !isSkillArtifact && (extension === 'md' || extension === 'markdown')
 
+  // Callers often pass an inline loader. Reading it as an event keeps a re-render from refetching.
+  const read = useEffectEvent((signal: AbortSignal) =>
+    loadFile ? loadFile(signal) : api.getFile(sessionId, path, signal))
+
   useEffect(() => {
     const request = new AbortController()
     const mediaType = mediaTypes.get(extension)
     const isText = textExtensions.has(extension)
     let objectUrl: string | undefined
 
-    const read = loadFile ?? ((signal: AbortSignal) => api.getFile(sessionId, path, signal))
     async function load() {
       if (!mediaType && !isText) {
         setPreview({ kind: 'unavailable', message: 'Download this file to open it.' })
@@ -134,7 +137,7 @@ export function FilePreview({ api, projectId, sessionId, path, onClose, onDownlo
       request.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [api, extension, isSkillArtifact, loadFile, path, sessionId])
+  }, [api, extension, isSkillArtifact, path, sessionId])
 
   async function download() {
     setDownloadError('')

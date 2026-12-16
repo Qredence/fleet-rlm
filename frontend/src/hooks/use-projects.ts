@@ -39,6 +39,24 @@ export function useProjects(api: FleetApi) {
     return () => listRequest.current?.abort()
   }, [refresh])
 
+  // Dialogs keep the project they opened with. Edits send the newest revision this tab has loaded.
+  const loaded = useRef(projects)
+  useEffect(() => {
+    loaded.current = projects
+  }, [projects])
+  const revisionOf = (project: Project) =>
+    Math.max(project.revision, loaded.current?.find(({ id }) => id === project.id)?.revision ?? 0)
+
+  /** Load the newer version after a 409, so the next attempt starts from it. */
+  async function reloadOnConflict(edit: () => Promise<Project>) {
+    try {
+      return replace(await edit())
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) refresh()
+      throw failure
+    }
+  }
+
   function replace(updated: Project) {
     listRequest.current?.abort()
     setProjects((items) => updated.archived_at
@@ -56,19 +74,13 @@ export function useProjects(api: FleetApi) {
         ? { ...item, revision } : item) ?? null)
     },
     create: async (name: string) => replace(await api.createProject(name)),
-    rename: async (project: Project, name: string) =>
-      replace(await api.editProject(project.id, { expected_revision: project.revision, name })),
-    archive: async (project: Project) =>
-      replace(await api.editProject(project.id, { expected_revision: project.revision, archive: true })),
-    editPolicy: async (project: Project, policy: ProjectPolicy) => {
-      try {
-        return replace(await api.editProjectPolicy(project.id, project.policy_version, policy))
-      } catch (failure) {
-        // Load the newer version so the next edit starts from it.
-        if (failure instanceof ApiError && failure.status === 409) refresh()
-        throw failure
-      }
-    },
+    // File saves elsewhere also advance the revision, so a stale one must be reloaded.
+    rename: (project: Project, name: string) =>
+      reloadOnConflict(() => api.editProject(project.id, { expected_revision: revisionOf(project), name })),
+    archive: (project: Project) =>
+      reloadOnConflict(() => api.editProject(project.id, { expected_revision: revisionOf(project), archive: true })),
+    editPolicy: (project: Project, policy: ProjectPolicy) =>
+      reloadOnConflict(() => api.editProjectPolicy(project.id, project.policy_version, policy)),
   }
 }
 
@@ -76,13 +88,21 @@ function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** Replays one save receipt until it commits. Only a new request ID can make a second attempt. */
+/**
+ * Replays one save receipt until it commits. A 410 means the server abandoned that receipt,
+ * so it can never commit and a fresh request ID is the only safe second attempt.
+ */
 export async function saveToProject(api: FleetApi, projectId: string, save: ProjectSave): Promise<ProjectFile> {
-  for (let attempt = 0; attempt < saveAttempts; attempt++) {
+  let attempt = save
+  for (let tries = 0; tries < saveAttempts; tries++) {
     try {
-      const { file, pending } = await api.saveProjectFile(projectId, save)
+      const { file, pending } = await api.saveProjectFile(projectId, attempt)
       if (!pending) return file
     } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 410) {
+        attempt = { ...attempt, request_id: crypto.randomUUID() }
+        continue
+      }
       const retryable = failure instanceof TypeError || (failure instanceof ApiError && failure.status === 503)
       if (!retryable) throw failure
     }
@@ -91,8 +111,9 @@ export async function saveToProject(api: FleetApi, projectId: string, save: Proj
   throw new Error('The save is still in progress. Retry to check its status.')
 }
 
+/** Only 412 means another session moved the target. Other 409s carry their own reason. */
 export function isSaveConflict(failure: unknown) {
-  return failure instanceof ApiError && failure.status === 409
+  return failure instanceof ApiError && failure.status === 412
 }
 
 export function useProjectFiles(api: FleetApi, projectId: string | null | undefined) {

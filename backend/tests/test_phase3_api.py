@@ -32,6 +32,7 @@ from test_phase2_engine import dispatch_prompt as dispatch_prompt
 from test_phase2_engine import settings as settings
 
 from fleet_rlm import (
+    activity,
     agent,
     api,
     db,
@@ -4563,7 +4564,7 @@ async def test_recorded_trace_evidence_requires_run_and_session_ownership(offlin
     session_id, run_id = uuid4(), uuid4()
     trace_id = "tr-" + "a" * 32
     parts = [{"type": "data-turn-details", "data": {"trace_url": f"/?traceId={trace_id}"}}]
-    context = AsyncMock(side_effect=[None] + [("task", parts)] * 4)
+    context = AsyncMock(side_effect=[None] + [("task", parts)] * 8)
     monkeypatch.setattr(db, "get_turn_trace_context", context)
     metadata = {}
     span = SimpleNamespace(
@@ -4606,6 +4607,15 @@ async def test_recorded_trace_evidence_requires_run_and_session_ownership(offlin
     assert first["next_offset"] == 100 and first["spans"][-1]["id"] == "omitted"
     last = (await offline.client.get(path + "?offset=100")).json()
     assert "next_offset" not in last and [row["id"] for row in last["spans"]] == ["100"]
+    # A span larger than a page still appears alone, so paging reaches the spans after it.
+    monkeypatch.setattr(activity, "TURN_BYTES", 1)
+    trace.data.spans = trace.data.spans[:3]
+    pages, offset = [], 0
+    while offset is not None:
+        page = (await offline.client.get(f"{path}?offset={offset}")).json()
+        pages.append([row["id"] for row in page["spans"]])
+        offset = page.get("next_offset")
+    assert pages == [["0", "omitted"], ["1", "omitted"], ["2"]]
 
 
 async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):

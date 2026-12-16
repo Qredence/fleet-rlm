@@ -226,7 +226,10 @@ async def _check_head(db: AsyncSession, project_id: UUID, save: Save) -> None:
         .limit(1)
     )
     if head != save.expected_file_id:
-        raise ProjectError("Target changed. Review the current version or choose another path.")
+        # 412 alone means the head moved. The client reviews it before a new attempt.
+        raise ProjectError(
+            "Target changed. Review the current version or choose another path.", 412
+        )
 
 
 async def reserve(
@@ -251,7 +254,8 @@ async def reserve(
                 # The writer's lease ended. Its commit now fails, so report the outcome.
                 receipt.state = "abandoned"
             if receipt.state == "abandoned":
-                raise ProjectError("Save abandoned. Refresh and retry with a new request ID.")
+                # 410 tells the client this receipt can never commit, so a new one is safe.
+                raise ProjectError("Save abandoned. Retry with a new request ID.", 410)
             return receipt, None
         if project.archived_at:
             raise ProjectError("Project is archived")
@@ -299,7 +303,7 @@ async def publish(factory: SessionFactory, row: ProjectFile, save: Save) -> Proj
             or receipt.state != "staging"
             or await db.scalar(select(func.clock_timestamp() >= receipt.retry_at))
         ):
-            raise ProjectError("Save expired")
+            raise ProjectError("Save expired. Retry with a new request ID.", 410)
         project.revision += 1
         receipt.revision = project.revision
         receipt.search_text = row.search_text if "search_text" in vars(row) else None
@@ -318,10 +322,12 @@ async def abandon(factory: SessionFactory, file_id: UUID) -> None:
 
 # A transfer stops within minutes. Deleting once after this window removes any late copy.
 LATE_COPY_WINDOW = timedelta(hours=1)
+# A claimed final delete is retried after this lease unless finish_cleanup retires it.
+CLEANUP_LEASE = timedelta(minutes=10)
 
 
 async def claim_cleanup(factory: SessionFactory, limit: int) -> list[str]:
-    # Revisit a tombstone until one delete follows the late-copy window, then retire it.
+    """Claim due tombstones. A final delete keeps only a lease until finish_cleanup."""
     async with factory.begin() as db:
         due = (
             select(ProjectFile.id)
@@ -337,13 +343,33 @@ async def claim_cleanup(factory: SessionFactory, limit: int) -> list[str]:
             .values(
                 state="abandoned",
                 retry_at=case(
-                    (final, literal_column("'9999-01-01 00:00:00+00'::timestamptz")),
+                    (final, func.now() + CLEANUP_LEASE),
                     else_=ProjectFile.created_at + LATE_COPY_WINDOW,
                 ),
             )
             .returning(ProjectFile.object_key)
         )
         return list(keys)
+
+
+async def finish_cleanup(factory: SessionFactory, keys: list[str]) -> None:
+    """Retire tombstones whose final delete succeeded while their lease was held.
+
+    A row claimed before the late-copy window ended is due again at the window's end,
+    so it never holds a lease here and is revisited for its final delete.
+    """
+    if keys:
+        async with factory.begin() as db:
+            await db.execute(
+                update(ProjectFile)
+                .where(
+                    ProjectFile.object_key.in_(keys),
+                    ProjectFile.state == "abandoned",
+                    ProjectFile.created_at <= func.now() - LATE_COPY_WINDOW,
+                    ProjectFile.retry_at > func.now(),
+                )
+                .values(retry_at=literal_column("'9999-01-01 00:00:00+00'::timestamptz"))
+            )
 
 
 async def retry_cleanup(factory: SessionFactory, keys: list[str]) -> None:

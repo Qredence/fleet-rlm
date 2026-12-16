@@ -25,6 +25,24 @@ function renderPreview(path: string, response: Response | Error, overrides: Part
 }
 
 describe('FilePreview', () => {
+  it('keeps one download when the parent re-renders with a new inline loader', async () => {
+    const api = { getFile: vi.fn() } as unknown as FleetApi
+    const load = vi.fn(async (signal: AbortSignal) => new Response(signal.aborted ? '' : 'saved rows'))
+    const preview = (version: number) => (
+      <FilePreview api={api} sessionId="" path="results/rows.csv" load={(signal) => load(signal)}
+        onDownload={async () => {}} onSkillInstalled={() => {}} notice={<span>Revision {version}</span>} />
+    )
+    const view = render(preview(1))
+    expect((await screen.findByLabelText('File contents')).textContent).toBe('saved rows')
+
+    view.rerender(preview(2))
+    view.rerender(preview(3))
+
+    expect(await screen.findByText('Revision 3')).toBeTruthy()
+    expect(screen.getByLabelText('File contents').textContent).toBe('saved rows')
+    expect(load).toHaveBeenCalledOnce()
+  })
+
   it('shows a loading state, then the text contents', async () => {
     renderPreview('files/notes.txt', new Response('line one\nline two'))
 

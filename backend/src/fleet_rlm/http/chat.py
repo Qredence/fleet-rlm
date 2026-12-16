@@ -191,11 +191,19 @@ def _project_skills(
     if set(pinned) - names.keys():
         raise HTTPException(422, "This project does not allow that Skill")
     defaults = policy["default_pins"]
-    if set(defaults) - names.keys():
-        raise HTTPException(409, "A default Skill of this project is no longer installed")
+    if missing := sorted(set(defaults) - names.keys()):
+        raise HTTPException(
+            409,
+            f"Default Skill {', '.join(missing)} is no longer installed. "
+            "Edit the project's Skills to continue.",
+        )
     for name in defaults:
         if reason := names[name].unavailable_reason(settings):
-            raise HTTPException(409, reason)
+            raise HTTPException(
+                409,
+                f"Default Skill {name} is unavailable. {reason} "
+                "Edit the project's Skills to continue.",
+            )
     return allowed, list(dict.fromkeys([*pinned, *defaults]))
 
 

@@ -364,7 +364,7 @@ describe('SessionWorkspace', () => {
 
     it('keeps the draft and focus after a conflicting save', async () => {
       const saveProjectFile = vi.fn()
-        .mockRejectedValueOnce(new ApiError(409, 'Target changed. Review the latest version.'))
+        .mockRejectedValueOnce(new ApiError(412, 'Target changed. Review the latest version.'))
         .mockResolvedValueOnce({ file: saved({ id: 'v4', path: 'notes/answer-turn-1.md', revision: 5 }), pending: false })
       const latest = saved({ id: 'v9', path: 'notes/answer-turn-1.md', revision: 4, source_kind: 'answer', freshness: 'unknown' })
       const listProjectFiles = vi.fn()

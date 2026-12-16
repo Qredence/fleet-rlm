@@ -155,6 +155,10 @@ async def edit_policy(
         )
     except ValidationError as error:
         raise HTTPException(422, "Default Skills must be allowed in the project") from error
+    # Admission refuses turns whose default Skill cannot run, so never save one.
+    for name in policy.default_pins:
+        if reason := known[name].unavailable_reason(runtime.settings):
+            raise HTTPException(422, f"Default Skill {name} is unavailable. {reason}")
     return ProjectView.model_validate(
         await catalog.edit_policy(db, project_id, payload.expected_version, policy)
     )

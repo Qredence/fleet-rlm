@@ -258,7 +258,8 @@ def historical_evidence(
             "evidence": evidence,
         }
         size += wire_size(row)
-        if len(spans) >= 100 or size > TURN_BYTES:
+        # Always keep a page's first span, so paging past an oversized one still advances.
+        if len(spans) >= 100 or (spans and size > TURN_BYTES):
             spans.append(
                 {
                     "id": "omitted",
