@@ -1029,6 +1029,8 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
     assert len(requests) == call_count
     for index, request in enumerate(requests):
         assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (index == 2)
+        if scenario != "non_action" and index in (0, 2):
+            assert "literal <code>" in str(request.messages)
         assert dsml not in repr(request)
         assert fenced not in repr(request)
 
