@@ -1,0 +1,19 @@
+backend/uv.lock
+  s_93624d4828ffc5::t_851da18ec7d544 2715-2735
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a32bd0cdbffcdb84a631a39bdf666fab42896685",
+  "prompts": {},
+  "sessions": {
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
