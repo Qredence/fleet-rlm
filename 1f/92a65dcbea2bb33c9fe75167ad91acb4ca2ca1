@@ -1,0 +1,29 @@
+frontend/e2e/project-workspace.spec.ts
+  s_f3ef90d010d324::t_9140276e7b5aee 19-20,23-26,28,52-58,60-62,66,73-78,85-90,100,102-111
+frontend/src/App.tsx
+  s_f3ef90d010d324::t_04d3e090824095 49,159,195,235-239
+frontend/src/components/ProjectDialogs.tsx
+  s_f3ef90d010d324::t_a03c160b18f443 260-261
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_f3ef90d010d324::t_abb545a28c8b88 387
+frontend/src/hooks/use-projects-edit.test.ts
+  s_f3ef90d010d324::t_ff8c4a4c9d6c8f 11-20
+frontend/src/hooks/use-projects.ts
+  s_f3ef90d010d324::t_6689a3772312a3 7,42-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1f92a65dcbea2bb33c9fe75167ad91acb4ca2ca1",
+  "prompts": {},
+  "sessions": {
+    "s_f3ef90d010d324": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27deb-50c3-7303-8244-d03a89c0a412",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
