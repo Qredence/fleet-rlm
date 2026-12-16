@@ -1,0 +1,81 @@
+backend/src/fleet_rlm/agent.py
+  s_93624d4828ffc5::t_5e6925b0c42835 247-253
+backend/src/fleet_rlm/db/projects.py
+  s_93624d4828ffc5::t_58d64f34591d5a 4,351,360,366-368,370-400,408-409,412-424
+backend/src/fleet_rlm/http/turn_context.py
+  s_93624d4828ffc5::t_1bf69b4186fa8c 4,115-133,164-165,173
+backend/src/fleet_rlm/http/turn_workspace.py
+  s_93624d4828ffc5::t_04be78500e8b21 450-453
+backend/src/fleet_rlm/http/workspace.py
+  s_93624d4828ffc5::t_c1eec23650c134 111
+backend/tests/test_projects.py
+  s_93624d4828ffc5::t_568ea09ac974df 13,16,29,718-750
+frontend/src/App.tsx
+  s_93624d4828ffc5::t_4c2d7554aedd81 9,12,45,94,97,104-110,159,164-168,175
+frontend/src/components/AppSidebar.tsx
+  s_93624d4828ffc5::t_28e416a7980816 2-3,5,20-21,24,68-205,218-222,227,240-241,243-244,340-349,353,362-370,438-446
+frontend/src/components/ProjectDialogs.tsx
+  s_6e48bacf77cebe::t_e3a08209235573 1-290
+frontend/src/components/agent/ChatComposer.tsx
+  s_93624d4828ffc5::t_42bf9735e31a76 1,30,41-42,45,51,147,179-186,196,201-207
+frontend/src/components/agent/FilePreview.tsx
+  s_93624d4828ffc5::t_89ee40759e6aa3 2,58,65-68,89,95,136,176,187
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_93624d4828ffc5::t_0c622b9c6751b0 1,4,6,9,22,25-28,36,39,51,72-102,104,137,144-150,239,265,271,273,327-339,341-346,349,352-358,360-405,482,495-508,518-524,592-609,645-646,672-673,738-754
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_93624d4828ffc5::t_d6d5855393d8b3 8,20-22,77,99,108-109,168,200,237-356
+frontend/src/components/agent/TurnActivity.tsx
+  s_93624d4828ffc5::t_8bb47fc718624c 1,53
+frontend/src/components/agent/WorkspaceAttachments.tsx
+  s_6e48bacf77cebe::t_f6d1a020063fcc 1,16-22,27,32-34,41-42,46-55,79-80
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  s_93624d4828ffc5::t_2bdd74fc323d6b 1,7,13-14,22,25-150,154,157,184-185,188,211,216,221-226,295-300,311,342-346
+frontend/src/hooks/use-projects.test.ts
+  s_6e48bacf77cebe::t_c6b1d89157472c 1-36
+frontend/src/hooks/use-projects.ts
+  s_93624d4828ffc5::t_d1b055ff3e1a00 1-121
+frontend/src/hooks/use-session-chat.test.ts
+  s_6e48bacf77cebe::t_c1d49c96af0bd3 86,95-97
+frontend/src/hooks/use-session-chat.ts
+  s_6e48bacf77cebe::t_c7390ee2df9667 51,84-86
+frontend/src/hooks/use-sessions.ts
+  s_93624d4828ffc5::t_1f889a6511bd25 81-82
+frontend/src/hooks/use-workspace-files.ts
+  s_6e48bacf77cebe::t_6a8947fe6e8e4d 2,10-13,58-60,82-83,95,98-100,105-109,122,126-129
+frontend/src/lib/api.ts
+  s_93624d4828ffc5::t_8bf8d0e3a45a52 8,28-30,34-78,559-560,581-589,635-651,678-681
+frontend/src/lib/chat-stream.test.ts
+  s_6e48bacf77cebe::t_2b8c4d3d517625 39-41,51
+frontend/src/lib/chat-stream.ts
+  s_6e48bacf77cebe::t_46491adf12d736 38-39
+frontend/src/lib/messages.ts
+  s_93624d4828ffc5::t_3aa283c346acbb 42,53-56
+frontend/src/lib/run-activity.ts
+  s_93624d4828ffc5::t_e74c8e11f1d6ca 10,26-29,64
+frontend/src/lib/workspace-browser.ts
+  s_93624d4828ffc5::t_803c8311057d9d 3,56-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c2ea245026f74349d18c7c503b90c2319331b359",
+  "prompts": {},
+  "sessions": {
+    "s_6e48bacf77cebe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f1f740f-6c78-45cf-9ea8-816f0d4445b6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
