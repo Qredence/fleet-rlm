@@ -4,7 +4,7 @@ import { ApiError, errorMessage, type FleetApi, type Project, type ProjectFile, 
 const saveRetryMs = 2000
 const saveAttempts = 30
 
-export function useProjects(api: FleetApi) {
+export function useProjects(api: FleetApi, activeId?: string | null) {
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [enabled, setEnabled] = useState(false)
   const [error, setError] = useState('')
@@ -38,6 +38,12 @@ export function useProjects(api: FleetApi) {
     refresh()
     return () => listRequest.current?.abort()
   }, [refresh])
+
+  // A deep link can point to a project created in another tab after the list loaded.
+  const missingId = enabled && activeId && !projects?.some(({ id }) => id === activeId) ? activeId : undefined
+  useEffect(() => {
+    if (missingId) refresh()
+  }, [missingId, refresh])
 
   // Dialogs keep the project they opened with. Edits send the newest revision this tab has loaded.
   const loaded = useRef(projects)

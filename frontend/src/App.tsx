@@ -46,7 +46,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   const prepareChat = Boolean(chatRoute) || pathname === '/'
   const routeSessionId = chatRoute?.params.id?.toLowerCase()
   const sessions = useSessions(api, routeSessionId)
-  const projects = useProjects(api)
+  const projects = useProjects(api, projectRoute?.params.id?.toLowerCase() ?? sessions.session?.project_id)
   const { session, refresh: refreshSessions } = sessions
   const [running, setRunning] = useState<string | null>(null)
   const [launch, setLaunch] = useState<Launch & { sessionId: string }>()
@@ -156,6 +156,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
 
   const routedProject = projects.projects.find(({ id }) => id === projectRoute?.params.id?.toLowerCase())
   const sessionProject = projects.projects.find(({ id }) => id === session?.project_id)
+  const missingProject = Boolean(session?.project_id && !sessionProject)
   const allowedSkills = sessionProject?.skill_allowlist
   // A project thread offers only the Skills its project allows.
   const sessionSkills = useMemo(
@@ -191,7 +192,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
         onCreateInProject={(project) => void createSession(project)}
       />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-        {session && !session.deleting && (chatRoute || hasOpenedChat) && (
+        {session && !session.deleting && !missingProject && (chatRoute || hasOpenedChat) && (
           <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} chat /> : null}>
             <SessionWorkspace
               api={api} token={token} session={session} skills={sessionSkills}
@@ -230,6 +231,11 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
               error={deleteError?.id === session.id ? deleteError.message : 'Deletion is pending. Retry to finish clearing this workspace.'}
               actionLabel="Retry deletion" disabled={sessions.changing}
               onAction={() => void retryDeletion(session.id)}
+            />
+          ) : missingProject ? (
+            <ChatPlaceholder
+              loading={projects.loading} error={projects.error || 'This thread’s project is unavailable.'}
+              actionLabel="Retry" onAction={projects.refresh}
             />
           ) : session ? null : (
             <ChatPlaceholder

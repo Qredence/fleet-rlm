@@ -384,6 +384,7 @@ describe('SessionWorkspace', () => {
       expect(within(dialog).getByRole('button', { name: 'Download draft' })).toBeTruthy()
 
       await user.click(within(dialog).getByRole('button', { name: 'Review replacement' }))
+      expect(saveProjectFile).toHaveBeenCalledTimes(1)
       await user.click(within(dialog).getByRole('button', { name: 'Save new version' }))
       await waitFor(() => expect(saveProjectFile).toHaveBeenCalledTimes(2))
       const [first, second] = saveProjectFile.mock.calls.map(([, save]) => save)

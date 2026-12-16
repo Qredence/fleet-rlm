@@ -8,6 +8,16 @@ import { useProjects } from './use-projects'
 const project = { id: 'p1', name: 'Alpha', revision: 3, policy_version: 1 } as Project
 
 describe('useProjects edits', () => {
+  it('resolves a project added in another tab when opening its thread', async () => {
+    const listProjects = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([project])
+    const api = { listProjects } as unknown as FleetApi
+    const { result, rerender } = renderHook((id: string) => useProjects(api, id), { initialProps: '' })
+    await waitFor(() => expect(result.current.enabled).toBe(true))
+    rerender(project.id)
+    await waitFor(() => expect(result.current.projects).toEqual([project]))
+    expect(listProjects).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['rename', 'archive'] as const)('reloads the revision after a %s conflict', async (edit) => {
     const listProjects = vi.fn()
       .mockResolvedValueOnce([project])
