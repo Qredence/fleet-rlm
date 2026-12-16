@@ -170,7 +170,7 @@ The command reads the files in name order and never changes them. It reports eac
 
 ## Test project publication
 
-Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0016_projects` and `0017_project_files`, then confirm with `uv run alembic current`. Set `FLEET_PROJECTS_ENABLED=true` only on test workers. The default is off. Project chat stays blocked even with this flag enabled.
+Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0019_project_context`, then confirm with `uv run alembic current`. Set `FLEET_PROJECTS_ENABLED=true` only on test workers. The default is off. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
 
 1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions`. Omit it for a standalone session. Filter sessions by either `project_id` or `standalone=true`. Membership is permanent.
 2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID, SHA-256 and opaque `version`. A replacement can keep the same ID and digest while changing the version.
@@ -194,7 +194,9 @@ Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers 
 Use one filename under `sources/`, `results/` or `notes/`. The save limit is 256 MiB per object. For a reviewed answer use `notes/<name>` and a source containing `kind: "answer"`, `session_id`, `run_id` and the SHA-256 of the completed root answer encoded as UTF-8. Inline messages are ineligible.
 
 4. List heads with `GET /api/projects/{id}/files`. Keep the returned `revision` on subsequent pages with `offset` and `limit` (default 20, maximum 100). Supply an exact `path` for newest-first history. Read verified bytes with `GET /api/projects/{id}/files/{file_id}`. Delete the source session and compare the download again. An unknown dependency list gives no freshness guarantee.
-5. To rename or archive, send `expected_revision` and `name` or `archive: true` to `PATCH /api/projects/{id}`. Active roots, uploads and staging receipts block archive. Archived versions remain readable.
+5. Open a second thread without selecting files. Ask for the total and the currency from the first thread. Check Activity for a verified project file and follow the citation. Replace the source, confirm the prior result becomes stale and recompute. In Context approve a procedure. Delete its source thread and verify shared knowledge and files remain available while the exchange disappears. Search a separate project for the same terms to check isolation.
+6. Reload the answer. Follow Sources to the exact file revision, sibling exchange and supplied memory. Compare Activity with the stored transcript. Count model rows once per ID and separate roles. Count Python submissions once. For long traces follow `next_offset` with `?offset=N` on the same run trace endpoint. Exclude the omitted placeholder from span totals. A reused file still counts as a tool call. See the [Cedar comparison](../PRD/PROJECT-CONTEXT-EVALUATION.md).
+6. To rename or archive, send `expected_revision` and `name` or `archive: true` to `PATCH /api/projects/{id}`. Active roots, uploads and staging receipts block archive. Archived versions remain readable.
 
 ### Recover a save
 
@@ -213,3 +215,21 @@ uv run fleet-rlm resume-session-deletes --limit 20
 ```
 
 Each pass attempts at most `--limit` marked sessions, oldest first, in the same order as the API: sandbox, discarded uploads, session objects, then the row. It holds no transaction during provider calls. The JSON report lists `completed` and `failed` sessions and the number `deferred` to a later pass, and the command exits with status 1 when any session failed. A failed session keeps its row and files and is retried on the next pass. Overlapping passes and API retries are safe because each step is idempotent and only touches that session's resources.
+
+## Replay project actions offline
+
+From the repository root, use the existing local MLflow server on port 5001 with the two [Cedar traces](../PRD/PROJECT-CONTEXT-EVALUATION.md). Replay reads recorded spans without executing their Python or contacting a model.
+
+```sh
+uv run --locked --project backend python scripts/diagnostics/project_replay.py
+uv run --locked --project backend python scripts/diagnostics/project_cases.py --case noisy
+uv run --locked --project backend python scripts/diagnostics/project_cases.py
+```
+
+The second command prints only the fixture setup. Publish each pair in order using the project file endpoint, replacing the path head when applicable. Supply only the specified memories. Use a fresh project per arm with no completed sibling answers, selected context or pins. The third command prints private reference values. Keep those out of the model inputs.
+
+For offline review, supply `project_cases.py --review reviews.jsonl`. Each row includes `case`, observed values for the reference fields (null means no unit or incomparable currencies), booleans `fresh_calculation`, `supported_attribution`, `complete`, and an array `unsupported_claims`. For recheck include `independent_recheck`. Inspect the actual source revisions, computation and answer. For Cedar record `calls`, `actions`, `input_tokens`, `decisions`, `python_errors`, `unnecessary_reopens` and `recovery_calls`. Keep justified verification separate from repeated discovery.
+
+Inspect `fleet.history.N` on the active RLM span for history sizes and retained and discarded iteration labels before action N. Multiple turns can share labels. Match model calls to predictor spans and count individual completed project tool calls inside each Python action.
+
+Live execution needs separate budget approval. Use isolated Neon, private storage and Daytona. For the Decision comparison use `scripts/diagnostics/skill_routing_acceptance.py` with `--dataset backend/eval_datasets/project_routing.jsonl` from the root, a compatible incumbent ref, exact Decision snapshot and matching calibration. Include the existing policy restriction tests. Retain the general routing suite as a separate regression gate.

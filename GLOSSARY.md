@@ -6,9 +6,12 @@ Fleet-RLM is a stateless, recursive agentic workspace where an agent solves task
 
 ### Sessions & Workspaces
 
+**Project**:
+A collection of Sessions sharing versioned files, approved knowledge and project policy. A Turn reads file versions at its pinned project revision.
+
 **Session**:
 A durable, user-owned conversation thread that binds its episode history, runs, files, and optional model override together.
-_Avoid_: Thread, conversation, chat room
+The interface calls a Session a thread.
 
 **Workspace**:
 The isolated, persistent file environment belonging to a single Session, divided into uploaded inputs and generated artifacts.
@@ -64,8 +67,14 @@ _Avoid_: Sub-call, prompt query, model call
 An ephemeral Python interpreter memory space created fresh for a single Run and discarded afterward so in-memory variables never leak across Runs.
 _Avoid_: REPL session, kernel state, runtime cache
 
+**Working Context**:
+The inputs and recent action observations visible to the RLM when choosing its next action. Older observations may be shortened or dropped while Python variables remain available in the Execution Context.
+
+**Verified Project File**:
+A specific file revision whose bytes Fleet checked and staged for the Run. Reopening the same revision can reuse that copy. Verification of the file alone does not establish a claim about its contents.
+
 **Reasoning Trace**:
-The live and persisted sequence of thoughts, Python executions, recursive Subagent Runs, and Artifacts produced during a Run.
+The recorded model calls, action summaries, tool results and execution events available for a Run. A trace can contain truncated observations.
 _Avoid_: Trajectory log, debug stream, event feed
 
 **Episode History**:
@@ -87,7 +96,7 @@ A read-only, packaged bundle of domain instructions and optional supporting reso
 _Avoid_: Plugin, prompt template, tool pack
 
 **Skill Selection**:
-The per-Turn decision step that scores available Skills against the user's task and activates only the most relevant ones.
+The per-Turn Decision step that scores eligible Skills using the request, recent exchanges, file metadata, pins and available project discovery tools. Selection alone does not establish that the Run used a Skill.
 _Avoid_: Skill routing, prompt matching, skill lookup
 
 **Pinned Skill**:
