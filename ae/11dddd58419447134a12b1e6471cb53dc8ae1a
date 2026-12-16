@@ -1,0 +1,35 @@
+frontend/src/components/AppSidebar.test.tsx
+  s_93624d4828ffc5::t_9ec56cbc747da8 1-105
+frontend/src/components/AppSidebar.tsx
+  s_93624d4828ffc5::t_7915bd8b5ba659 1-2,5-7,12-13,171-172,179-202,204-221
+frontend/src/components/SidebarProjects.tsx
+  s_6e48bacf77cebe::t_3c71af38b3b3d5 1-212
+frontend/src/components/SidebarRows.tsx
+  s_6e48bacf77cebe::t_e47892f2561e36 1-86
+frontend/src/components/SidebarSection.tsx
+  s_6e48bacf77cebe::t_0b80c5d55af957 1-98
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ae11dddd58419447134a12b1e6471cb53dc8ae1a",
+  "prompts": {},
+  "sessions": {
+    "s_6e48bacf77cebe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f1f740f-6c78-45cf-9ea8-816f0d4445b6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
