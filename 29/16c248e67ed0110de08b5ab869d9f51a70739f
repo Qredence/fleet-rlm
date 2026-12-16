@@ -1,0 +1,35 @@
+docs/.gitattributes
+  s_93624d4828ffc5::t_84e5199a23ef99 1
+docs/Fleet-RLM-PRD.md
+  s_93624d4828ffc5::t_a5793c9679a5a9 1-575
+docs/PRD/Fleet-RLM-Codex.md
+  s_93624d4828ffc5::t_8da2fb873a239a 1-1208
+docs/PRD/PROGRESS.md
+  s_75e5c4e91a2b07::t_16a6b03aeadea9 1-59
+docs/PRD/PROJECT-CONTEXT-EVALUATION.md
+  s_93624d4828ffc5::t_22ccc275be80f9 1-148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2916c248e67ed0110de08b5ab869d9f51a70739f",
+  "prompts": {},
+  "sessions": {
+    "s_75e5c4e91a2b07": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27c4d-1745-7d53-bd3e-d78cc134f30f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
