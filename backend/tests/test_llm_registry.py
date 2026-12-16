@@ -475,6 +475,19 @@ def test_settings_lm_preserves_empty_api_key(monkeypatch: pytest.MonkeyPatch) ->
     assert selection.clients["api_key"] == ""
 
 
+def test_settings_lm_uses_chat_for_openai_compatible_gateways() -> None:
+    settings = _make_settings(
+        llm_model="openai/deepseek/deepseek-v4.1-flash",
+        llm_api_key="test-key",
+        llm_base_url="https://gateway.invalid/v1",
+    )
+
+    assert settings_lm(settings, settings.llm_model).model_type == "chat"
+    assert settings_lm(settings, "xai/grok-4.3").model_type == "auto"
+    hosted = _make_settings(llm_model="openai/gpt-5.4", llm_api_key="test-key", llm_base_url="")
+    assert settings_lm(hosted, hosted.llm_model).model_type == "auto"
+
+
 async def test_keyless_promotion_provider_does_not_use_host_env_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

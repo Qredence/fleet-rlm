@@ -805,7 +805,9 @@ def settings_lm(settings: Settings, name: str) -> dspy.LM:
     # An explicit empty key prevents DSPy from falling back to provider environment keys.
     api_key = settings.llm_api_key.get_secret_value()
     if settings.llm_base_url:
-        return dspy.LM(name, api_key=api_key, api_base=settings.llm_base_url)
+        # OpenAI-compatible gateways reject Responses history, so multi-step RLM turns use Chat.
+        model_type = "chat" if name.lower().startswith(("openai/", "openai:")) else "auto"
+        return dspy.LM(name, api_key=api_key, api_base=settings.llm_base_url, model_type=model_type)
     return dspy.LM(name, api_key=api_key)
 
 
