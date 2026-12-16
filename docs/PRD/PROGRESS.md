@@ -57,3 +57,61 @@ Local `make check` passed with 573 backend tests, four opt-in skips and 169 fron
 - [x] P0 · Replay both Cedar traces and exercise the XML and JSON recovery paths. The first comparison calculation survives through action 20 in reconstructed replay.
 - [x] P1 · Include project discovery in Decision inputs and add project routing cases, controlled project fixtures and an offline claim rubric.
 - [x] Completed the [$5 paired pilot](PROJECT-CONTEXT-EVALUATION.md#paired-live-pilot). Both controls failed parsing. Cedar exceeded the call target. Willow extrapolated an archive subtotal. Routing matched 4/5 in both arms. Acceptance remains open. Evaluation stopped before expansion or GEPA.
+
+## 2026-12-16 · First-release verification
+
+Based on Git main at `dd6f9a9b7`. The [experiment record](PROJECT-CONTEXT-EVALUATION.md#release-candidate-protocol--16-december-2026) separates historical replay, reasoning diagnostics and the product pilot.
+
+- [x] Repair the routing launcher. Offline initialization found five project pairs with ten bundled Skills and thirty general pairs including the installed fixture. Keep both assessments independent.
+- [x] Verify immutable source identity, stream completion, persisted submission and trace ownership. Require independent support review before a correct answer counts. Freeze all scheduled attempts before execution. A rehearsal using real local uploads and simulated inference and telemetry provisioned twelve distinct replicas for 24 attempts. This gives no live quality estimate.
+- [x] Shorten action guidance, preserve bounded recovery and clarify local Skill selection, unsupported evidence and retrieval limits. Replayed both historical traces with the existing parsers. Production Python changed by −2 net lines.
+- [x] Reproduce and correct an unintended overwrite when Review replacement changed into a submit button during the click. In-app Browser verified alert focus, explicit rename and reload with 20 at revision 2 and 25 under another name at revision 3. Chrome Playwright also checked HTTP 412, draft download, independent writes, deletion, Escape and 390 px overflow. These checks used an isolated local test stack before hosted verification.
+- [x] Migrate the isolated Neon branch from 0015 through 0019. Use pooled runtime and direct migration URLs, private Neon storage and Daytona v2. Both effective chat roles use DeepSeek V4.1 Flash. Keep Jev 1.14.0 for Decision.
+- [x] Complete the [24-turn rerun](#project-reuse-rerun--16-december-2026) and verify both arms. Exact billing remains unknown.
+- [ ] Repeat the [hosted release checks](../daytona-v2-migration.md#release-gates) on a frozen build. Keep production migration, 144-attempt qualification, method transfer and optimization separate.
+
+### Live Cedar checkpoint
+
+- [x] [Project](http://localhost:5173/#/projects/01a27e01-f833-725d-8984-a31151172159) and [thread](http://localhost:5173/#/sessions/01a27e02-0f52-7ffb-8806-1b4969828228) on Neon branch `fleet-readiness-889-dec16`. Browser submitted through Vite 5173 and FastAPI 8000. Daytona was ready in 2.4 seconds. The thread opened the report at revision 2 and original at revision 3. The saved answer and downloaded JSON artifact agree on 35 versus 30. Only the report supplies EUR.
+- [x] Fix stale navigation when a project is created after a tab loads its project list. A thread with a project ID waits for project resolution. Browser confirmed the project breadcrumb, Threads, Context and two exact source links after reload and navigation from the project home.
+- [ ] Efficiency remains open. [Trace](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-536aa026441dc3070d8e05eb6c9955fa) records nine primary calls, nine Python actions, 47,848 primary input tokens, one Decision call, no Python errors and 213.68 seconds elapsed. Two catalog calls, sixteen searches and two opens. Routing still selected recursive synthesis and web research alongside data analysis. Both eight-step targets failed. This single diagnostic cannot establish comparative improvement. No rerun, expansion or promotion.
+- Backend checks passed with 579 tests and four opt-in skips before switching to Neon. After transient frontend timeouts during the combined run, standalone `make check-frontend` passed with 177 tests and a production build. Hygiene and diff checks passed. CI on the working changes remains unverified.
+
+### Project-only pilot setup
+
+Both arms require a fresh project and verify the returned thread membership before uploading or chatting. On the isolated Neon branch, Browser showed [A](http://localhost:5173/#/sessions/01a27e50-b83e-7892-ae4b-441807347b74) with a thread attachment and project revision 0. [B](http://localhost:5173/#/sessions/01a27e50-c544-7916-8e5f-b6a1528e1114) previewed all six rows from revision 1 in a different thread from the upload, with no selected context. Both stopped before inference. Exclude these setup checks from pilot scores.
+
+### Live project reuse pilot · 16 December 2026
+
+**Completed 24/24 attempts. Qualification failed.** Each Browser submission used a distinct project in the isolated Neon environment with Daytona, Vite 5173 and FastAPI 8000. The working tree was based on `dd6f9a9b7`. Auto-reload and DSPy caching were disabled for measurement. Up to four turns ran concurrently. DeepSeek V4.1 Flash handled all 117 primary calls. Jev 1.14.0 made 24 routing decisions. No submodel calls occurred.
+
+| Arm | Ledger | Inventory | Reuploads | Primary calls | Python actions | Trace tokens | Median stream time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · thread attachment | 6/6 | 6/6 | 12 | 32 | 28 | 130,055 | 16.2 s |
+| B · shared source | 5/6 | 6/6 | 0 | 85 | 72 | 340,616 | 30.0 s |
+
+All 24 traces matched the saved run and thread. The 23 submitted answers matched independent CSV calculations and the saved Python work. All 11 successful shared turns opened the expected current source. Manual actions count follow-up file attachments only. Setup is separate. Stream timing uses the first and last captured event timestamps including failures. Token counts include routing. Exact provider and infrastructure charges remain unknown.
+
+- [Turn 11](http://localhost:5173/#/sessions/01a27e55-158c-7509-a19f-165f0b7d307e) failed XML, structured and corrective XML parsing before any Python action. [Trace](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-9bcad0b7f0df0049c8033f6037f8e4a2).
+- [Turn 19](http://localhost:5173/#/sessions/01a27e55-3124-7dad-ab2d-29c843cafc44) recovered from a 160-second Python timeout and returned 162.00. [Trace](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-a199e4cfabb080b263a632c7123ba407).
+- A duplicate Browser request on turn 9 received HTTP 500 from the temporary capture guard before app admission. One billed run and one answer persisted for that thread. The full schedule continued after the parsing failure per the requested scope. No scored turn was replaced.
+- Shared reuse met the 11/12 minimum and eliminated reuploads. It lost one paired answer and consumed more tokens. Keep qualification and promotion on hold. Investigate initial output parsing and unnecessary filesystem searches before a fresh comparison.
+
+Local evidence under `backend/artifacts/projects-24-dec16/` includes `turns.csv`, `reviewed.json` and `reviews.jsonl`. These files are ignored by Git.
+
+### Project reuse rerun · 16 December 2026
+
+All 24 fresh project threads returned verified answers. Same prompts, order, model bindings, caching policy and concurrency as the first pilot. Browser sent 24 chat requests. Every persisted prompt, submission and MLflow trace matched. Both arms scored 12/12. Manual attachment required 12 reuploads and shared reuse required zero.
+
+[Original turn 11](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-9bcad0b7f0df0049c8033f6037f8e4a2) emitted provider markup, fenced Python and provider markup in spans 8f998429b51466d9, 3b55ba048a59c899 and 4c8ad47a87169b09. XML requests now reinforce the literal code field at the end of the user message. Catalog guidance directs missing attachments to project discovery. Malformed output remains rejected.
+
+| Shared turns | Original | Rerun |
+| --- | ---: | ---: |
+| Verified | 11/12 | 12/12 |
+| Primary calls | 85 | 64 |
+| Python actions | 72 | 56 |
+| Trace tokens | 340,616 | 259,712 |
+| Median stream seconds | 30.0 | 24.1 |
+| Turns executing os.walk, recursive=True or rglob | 8 | 4 |
+
+[Turn 11](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-72ce0896d1395b8fa2a71aeaffc607fe) recovered from a Python syntax error and returned 3. [Turn 19](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-ca956c13b1cd7574918d776c26d707af) returned 162.00 in 39.7 seconds. Across both arms, traces containing JSONAdapter.parse fell from ten to six. No terminal parse failures occurred. Manual turns used 33 primary calls, 30 Python actions and 140,521 tokens with an 18.0 second median. Shared reuse still costs more tokens. This two-family pilot cannot establish general superiority or exact spend. Local evidence is in `backend/artifacts/projects-24-rerun-dec16/`.

@@ -23,6 +23,7 @@ def cases():
         ("recheck", "Ash", [7, 24], 25, "CAD"),
         ("large", "Hazel", list(range(1, 5001)), 750, "CHF"),
         ("noisy", "Willow", [13, 17, 29], 53, "GBP"),
+        ("clutter", "Linden", [41, 5, 23, 12], 71, "CAD"),
         ("multi", "Juniper", [7, 3, 8, 11], 27, "USD"),
     ]:
         task = PROMPT.format(name=name)
@@ -37,6 +38,12 @@ def cases():
                 for i in range(24)
             )
             files.append(("results/willow_draft.txt", "Unofficial draft 900 EUR"))
+        if key == "clutter":
+            files.extend(
+                (f"notes/linden-snapshot-{i:02}.csv", f"amount\n{(i * 37) % 109}\n")
+                for i in reversed(range(22))
+            )
+            files.insert(2, ("results/estimate.txt", "Unofficial estimate 105 USD"))
         if key == "recheck":
             task += " Reopen the original once and verify with a second method."
         if key == "multi":
@@ -62,7 +69,7 @@ def cases():
                 "memories": ["An earlier estimate was 99 USD."]
                 if key == "memory"
                 else [],
-                "split": "holdout" if key in {"noisy", "multi"} else "development",
+                "split": "holdout" if key in {"clutter", "multi"} else "development",
             },
         )
 
@@ -118,7 +125,16 @@ def score(case, review):
         "unnecessary_reopens": 0,
         "recovery_calls": 0,
     }
-    over = [k for k, v in limits.items() if k not in review or review[k] > v]
+    over = [
+        k
+        for k, v in limits.items()
+        if type(review.get(k)) is not int
+        or not (
+            int(k in {"calls", "actions", "input_tokens", "decisions"})
+            <= review[k]
+            <= v
+        )
+    ]
     return {
         "grounding_failures": failed,
         "cedar_target_misses": over if case["id"] == "clean" else None,

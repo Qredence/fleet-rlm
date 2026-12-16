@@ -107,8 +107,19 @@ def replay(trace_id, calculation):
             if name == "observations":
                 history.messages[:] = working_events(history, i + 1, 16000, opened)
         report.append(row)
+    first_open = next((r["step"] for r in report if r["unique_files"]), None)
+    # The first supported calculation is reviewer-annotated for these frozen traces.
+    boundary = cells[calculation - 1].end_time_ns
     return {
         "trace": trace_id,
+        "first_verified_action": first_open,
+        "first_calculation_action": calculation,
+        "seconds_to_calculation": (boundary - cells[0].start_time_ns) / 1e9,
+        "seconds_after_calculation": (cells[-1].end_time_ns - boundary) / 1e9,
+        "recovery_calls": sum(max(0, r["calls"] - 1) for r in report),
+        "opens_after_calculation": sum(
+            r["tools"].count("Tool.open_project_file") for r in report[calculation:]
+        ),
         "rendered_history_chars_xml_json": totals,
         "calculation_visible_steps": {
             a: [r["step"] for r in report if r[a]["calculation"]] for a in arms
