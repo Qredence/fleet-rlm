@@ -1,0 +1,43 @@
+.circleci/neon-smoke.sh
+  s_6e48bacf77cebe::t_6d42aa8de9bf1b 51-54
+backend/alembic/versions/0017_project_files.py
+  s_6e48bacf77cebe::t_33a7ef3182a32e 1,40-46,51-55
+backend/src/fleet_rlm/db/files.py
+  s_6e48bacf77cebe::t_0afda290e4515b 65,108-112,141-144
+backend/src/fleet_rlm/db/models.py
+  s_93624d4828ffc5::t_09ccb5fde992f6 166-170,204,252-258
+backend/src/fleet_rlm/db/projects.py
+  s_93624d4828ffc5::t_ae9cc5c93348cc 4,10,77-79,116-124,127,156-171,205-209,217,221,236-237,242,275-278,280,289,293-299,305-315,341-413
+backend/src/fleet_rlm/db/sessions.py
+  s_93624d4828ffc5::t_266a4546d6a62c 282
+backend/src/fleet_rlm/http/projects.py
+  s_93624d4828ffc5::t_2afedd7f1dce4e 77,94-96,99,107-114,151-164,196,218
+backend/src/fleet_rlm/maintenance.py
+  s_6e48bacf77cebe::t_9e08c58b91d7f1 17,132,137-139
+backend/tests/test_projects.py
+  s_93624d4828ffc5::t_dd9a53a8674552 403-512
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d53d32d2e463048c38b271d5832ed9e3f30d0da4",
+  "prompts": {},
+  "sessions": {
+    "s_6e48bacf77cebe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f1f740f-6c78-45cf-9ea8-816f0d4445b6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
