@@ -1,0 +1,18 @@
+docs/PRD/Fleet-RLM-Codex.md
+  h_f276322eb5eb9f 3-4
+docs/PRD/PROGRESS.md
+  h_f276322eb5eb9f 3-23,53
+docs/PRD/PROJECT-CONTEXT-EVALUATION.md
+  h_f276322eb5eb9f 3-4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5cce3eab995a823e53c3c99505852aa1334f25c2",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
