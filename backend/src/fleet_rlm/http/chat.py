@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from contextvars import Context
 from os import getenv
@@ -11,7 +11,7 @@ from typing import Annotated
 from uuid import UUID
 
 import mlflow
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from mlflow.exceptions import MlflowException
 from pydantic import BaseModel, Field
@@ -19,7 +19,10 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import db as store
 from ..activity import evidence_secrets, historical_evidence
+from ..config import Settings
+from ..db import projects as project_store
 from ..skills import (
+    SkillRegistry,
     explicit_skill_pins,
 )
 from ..tracing import capture, preview, record, without_tracing
@@ -50,6 +53,7 @@ class Message(BaseModel):
 class ChatPayload(BaseModel):
     messages: list[Message]
     pinned_skills: list[str] = Field(default_factory=list)
+    selected_project_file_ids: list[UUID] = Field(default_factory=list, max_length=16)
 
     def latest_prompt(self) -> str:
         for message in reversed(self.messages):
@@ -124,7 +128,10 @@ async def _prepare_turn(
     runtime: RuntimeDep,
 ) -> AsyncIterator[Turn]:
     prompt = payload.latest_prompt()
-    registry = await _skill_registry(runtime)
+    member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    if member.project_id and not runtime.settings.projects_enabled:
+        raise HTTPException(409, "Project chat is disabled")
+    registry = await _skill_registry(runtime, member.project_id)
     skills_by_name = registry.pin_names()
     pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
     if set(pinned) - skills_by_name.keys():
@@ -133,13 +140,37 @@ async def _prepare_turn(
         if reason := skills_by_name[name].unavailable_reason(runtime.settings):
             raise HTTPException(422, reason)
 
+    admitted = (registry, pinned)
+
+    def admit(policy: dict | None) -> None:
+        # Checked against the project's settings snapshot while admission holds its lock.
+        nonlocal admitted
+        admitted = _project_skills(registry, pinned, policy, runtime.settings)
+
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
         deadline = (
             asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - 5
         )
-        run = await _admit_root(request, runtime, session_id, prompt)
-        turn = Turn(run.id, session_id, prompt, pinned, registry, deadline, permit)
+        selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
+        run, project_id = await _admit_root(
+            request, runtime, session_id, prompt, selected, admit, member
+        )
+        skills, pins = admitted
+        turn = Turn(
+            run.id,
+            session_id,
+            prompt,
+            pins,
+            skills,
+            deadline,
+            permit,
+            project_id=project_id,
+            project_revision=run.project_revision,
+            settings_snapshot=run.settings_snapshot,
+            project_policy=run.project_policy,
+            selected_project_files=selected,
+        )
         response.headers[_STREAM_HEADER] = "v1"
         try:
             yield turn
@@ -149,16 +180,66 @@ async def _prepare_turn(
         permit.release()
 
 
+def _project_skills(
+    registry: SkillRegistry, pinned: list[str], policy: dict | None, settings: Settings
+) -> tuple[SkillRegistry, list[str]]:
+    """Confine a project turn to its allowed Skills and add the project's default pins."""
+    if policy is None:
+        return registry, pinned
+    allowed = registry.only(policy["skill_allowlist"])
+    names = allowed.pin_names()
+    if set(pinned) - names.keys():
+        raise HTTPException(422, "This project does not allow that Skill")
+    defaults = policy["default_pins"]
+    if missing := sorted(set(defaults) - names.keys()):
+        raise HTTPException(
+            409,
+            f"Default Skill {', '.join(missing)} is no longer installed. "
+            "Edit the project's Skills to continue.",
+        )
+    for name in defaults:
+        if reason := names[name].unavailable_reason(settings):
+            raise HTTPException(
+                409,
+                f"Default Skill {name} is unavailable. {reason} "
+                "Edit the project's Skills to continue.",
+            )
+    return allowed, list(dict.fromkeys([*pinned, *defaults]))
+
+
 async def _admit_root(
-    request: Request, runtime: Runtime, session_id: UUID, prompt: str
-) -> store.Run:
+    request: Request,
+    runtime: Runtime,
+    session_id: UUID,
+    prompt: str,
+    selected: tuple[UUID, ...] = (),
+    admit: Callable[[dict | None], None] | None = None,
+    session: store.Session | None = None,
+) -> tuple[store.Run, UUID | None]:
     sessionmaker = runtime.sessionmaker
-    await store.get_session_or_raise(sessionmaker, session_id)
+    session = session or await store.get_session_or_raise(sessionmaker, session_id)
+    project_id = session.project_id
+    if project_id is not None and not runtime.settings.projects_enabled:
+        raise HTTPException(409, "Project chat is disabled")
+    if selected:
+        if project_id is None:
+            raise HTTPException(422, "Only project sessions can select project files")
+        await project_store.require_versions(sessionmaker, project_id, list(selected))
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
+    return await _acquire_root(runtime, session_id, prompt, admit), project_id
+
+
+async def _acquire_root(
+    runtime: Runtime,
+    session_id: UUID,
+    prompt: str,
+    admit: Callable[[dict | None], None] | None = None,
+) -> store.Run:
+    sessionmaker = runtime.sessionmaker
     try:
         try:
-            return await store.acquire_root_run(sessionmaker, session_id, prompt)
+            return await store.acquire_root_run(sessionmaker, session_id, prompt, admit)
         except store.UploadConflictError:
             raise
         except store.TurnConflictError as error:
@@ -170,7 +251,7 @@ async def _admit_root(
             if reaped <= 0:
                 raise HTTPException(409, "Session already has a running turn") from error
             try:
-                return await store.acquire_root_run(sessionmaker, session_id, prompt)
+                return await store.acquire_root_run(sessionmaker, session_id, prompt, admit)
             except store.UploadConflictError:
                 raise
             except store.TurnConflictError as retry_error:
@@ -261,7 +342,9 @@ async def resolve_trace_link(trace_id: str, runtime: RuntimeDep) -> dict[str, st
 
 
 @router.get("/sessions/{session_id}/runs/{run_id}/trace")
-async def run_trace_evidence(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> dict:
+async def run_trace_evidence(
+    session_id: UUID, run_id: UUID, runtime: RuntimeDep, offset: Annotated[int, Query(ge=0)] = 0
+) -> dict:
     context = await store.get_turn_trace_context(runtime.sessionmaker, session_id, run_id)
     if context is None:
         raise HTTPException(404, "Run not found")
@@ -290,7 +373,10 @@ async def run_trace_evidence(session_id: UUID, run_id: UUID, runtime: RuntimeDep
         and trace.info.trace_metadata.get("mlflow.trace.session") == str(session_id)
     ):
         return {"spans": []}
-    return {"spans": historical_evidence(trace, prompt, evidence_secrets(runtime.settings))}
+    spans = historical_evidence(trace, prompt, evidence_secrets(runtime.settings), offset)
+    if len(spans) > 1 and spans[-1]["id"] == "omitted":
+        return {"spans": spans, "next_offset": offset + len(spans) - 1}
+    return {"spans": spans}
 
 
 @router.post(

@@ -6,23 +6,24 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile
 from fastapi import File as Upload
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, func, select, update
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.types import Receive, Scope, Send
 
 from .. import chatgpt_plan
 from .. import db as store
 from .. import memory as memories_api
 from ..activity import public_transcript
+from ..db.models import ProjectSkill
+from ..db.projects import lock_active_project, lock_member
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
@@ -45,6 +46,7 @@ from .dependencies import (
     _safe_component,
     _session,
     _skill_registry,
+    _TemporaryFileResponse,
     _try_object_cleanup,
     _valid_file_path,
     release_deleting_session,
@@ -65,6 +67,7 @@ _LOG = logging.getLogger(__name__)
 
 
 class SessionCreate(BaseModel):
+    project_id: UUID | None = None
     title: str = Field(default="New session", min_length=1)
 
 
@@ -87,6 +90,7 @@ class SessionView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    project_id: UUID | None = None
     title: str
     model_override: str | None = None
     reasoning_override: ReasoningOverride | None = None
@@ -94,6 +98,29 @@ class SessionView(BaseModel):
     deleting: bool = False
     created_at: datetime
     updated_at: datetime
+    # The latest turn's status, so lists can show which threads work or need attention.
+    last_run_status: Literal["running", "completed", "failed", "cancelled"] | None = None
+
+
+async def _session_views(db: AsyncSession, sessions: list[store.Session]) -> list[SessionView]:
+    if not sessions:
+        return []
+    latest = (
+        select(store.Run.session_id, store.Run.status)
+        .where(
+            store.Run.session_id.in_([session.id for session in sessions]),
+            store.Run.parent_run_id.is_(None),
+        )
+        .order_by(store.Run.session_id, store.Run.id.desc())
+        .ext(distinct_on(store.Run.session_id))
+    )
+    statuses = {row.session_id: row.status for row in await db.execute(latest)}
+    return [
+        SessionView.model_validate(session).model_copy(
+            update={"last_run_status": statuses.get(session.id)}
+        )
+        for session in sessions
+    ]
 
 
 class FileView(BaseModel):
@@ -102,9 +129,11 @@ class FileView(BaseModel):
     id: UUID
     session_id: UUID
     path: str
+    version: str
     sha256: str
     size_bytes: int
     kind: str
+    origin_run_id: UUID | None = None
     created_at: datetime
 
 
@@ -138,6 +167,9 @@ class MemoryView(BaseModel):
     created_at: datetime
     evaluation_available: bool | None = None
     evaluation_job_id: UUID | None = None
+    origin_session_id: UUID | None = None
+    origin_run_id: UUID | None = None
+    project_id: UUID | None = None
 
     @field_validator("content")
     @classmethod
@@ -156,9 +188,7 @@ class RefineTurnView(BaseModel):
     memory: MemoryView | None
 
 
-async def _editable_session(db: AsyncSession, session_id: UUID) -> store.Session:
-    # FOR UPDATE serializes mutations with the FK check on a concurrent root INSERT.
-    session = await _session(db, session_id, for_update=True)
+async def _require_idle(db: AsyncSession, session_id: UUID) -> None:
     if await db.scalar(
         select(store.Run.id).where(
             store.Run.session_id == session_id,
@@ -167,28 +197,44 @@ async def _editable_session(db: AsyncSession, session_id: UUID) -> store.Session
         )
     ):
         raise HTTPException(409, "Session already has a running turn")
-    return session
 
 
 @router.post("/sessions", status_code=201)
-async def create_session(db: DbDep, payload: SessionCreate | None = None) -> SessionView:
+async def create_session(
+    db: DbDep, runtime: RuntimeDep, payload: SessionCreate | None = None
+) -> SessionView:
+    payload = payload or SessionCreate()
+    if payload.project_id and not runtime.settings.projects_enabled:
+        raise HTTPException(404, "Projects are disabled")
     async with db.begin():
-        session = store.Session(title=(payload or SessionCreate()).title)
-        db.add(session)
+        session = await store.insert_session(db, title=payload.title, project_id=payload.project_id)
     return SessionView.model_validate(session)
 
 
 @router.get("/sessions")
 async def list_sessions(
     db: DbDep,
+    runtime: RuntimeDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    project_id: UUID | None = None,
+    standalone: bool = False,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[SessionView]:
+    query = select(store.Session)
+    if project_id:
+        if standalone:
+            raise HTTPException(422, "Choose either project_id or standalone")
+        if not runtime.settings.projects_enabled:
+            raise HTTPException(404, "Projects are disabled")
+        query = query.where(store.Session.project_id == project_id)
+    elif standalone:
+        query = query.where(store.Session.project_id.is_(None))
     sessions = await db.scalars(
-        select(store.Session)
-        .order_by(store.Session.updated_at.desc(), store.Session.id.desc())
+        query.order_by(store.Session.updated_at.desc(), store.Session.id.desc())
+        .offset(offset)
         .limit(limit)
     )
-    return [SessionView.model_validate(session) for session in sessions]
+    return await _session_views(db, list(sessions))
 
 
 @router.get("/sessions/{session_id}")
@@ -196,7 +242,18 @@ async def get_session(session_id: UUID, db: DbDep) -> SessionView:
     session = await db.get(store.Session, session_id)
     if session is None:
         raise store.SessionNotFoundError(session_id)
-    return SessionView.model_validate(session)
+    return (await _session_views(db, [session]))[0]
+
+
+@router.get("/chat-model")
+async def preview_chat_model(
+    request: Request, response: Response, runtime: RuntimeDep, model: str | None = None
+) -> ChatModel:
+    """Resolve supported effort choices before creating a thread."""
+    settings = await _effective_settings(runtime)
+    _, defaults = await _chat_defaults(request, runtime)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _primary_chat_model(runtime, settings, model, defaults.get("primary"))
 
 
 @router.get("/sessions/{session_id}/chat-model")
@@ -204,12 +261,7 @@ async def get_chat_model(
     session_id: UUID, request: Request, response: Response, runtime: RuntimeDep
 ) -> ChatModel:
     session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-    settings = await _effective_settings(runtime)
-    _, defaults = await _chat_defaults(request, runtime)
-    model = await _primary_chat_model(
-        runtime, settings, session.model_override, defaults.get("primary")
-    )
-    response.headers["Cache-Control"] = "private, no-store"
+    model = await preview_chat_model(request, response, runtime, session.model_override)
     return model.model_copy(update={"effort": _applied_effort(model, session.reasoning_override)})
 
 
@@ -269,6 +321,7 @@ async def edit_session(
             else_=store.Session.reasoning_override,
         )
     async with db.begin():
+        await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
         try:
             await store.lock_model_providers(db, (changes.get("model_override"),))
         except store.OptimizationConflictError as error:
@@ -283,7 +336,7 @@ async def edit_session(
             if len(conditions) > 2 and await db.get(store.Session, session_id) is not None:
                 raise HTTPException(409, "The active model changed. Select thinking effort again.")
             raise store.SessionNotFoundError(session_id)
-    return SessionView.model_validate(session)
+    return (await _session_views(db, [session]))[0]
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
@@ -293,7 +346,7 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep) -> None:
         if session is None:
             raise store.SessionNotFoundError(session_id)
         if not session.deleting:
-            session = await _editable_session(db, session_id)
+            await _require_idle(db, session_id)
             if store.upload_is_active(session):
                 raise HTTPException(409, "Session already has an upload in progress")
             session.deleting = True
@@ -345,7 +398,8 @@ async def upload_file(
 
     key = ObjectStorage.new_key(session_id)
     async with runtime.sessionmaker() as db, db.begin():
-        session = await _editable_session(db, session_id)
+        session = await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
+        await _require_idle(db, session_id)
         if store.upload_is_active(session):
             raise HTTPException(409, "Session already has an upload in progress")
         session.upload_key = key
@@ -557,24 +611,18 @@ async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -
     )
 
 
-class _TemporaryFileResponse(FileResponse):
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
-
-
 @router.get("/memories")
 async def list_memories(
     db: DbDep,
     session_id: UUID | None = None,
+    project_id: UUID | None = None,
     approved: bool | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     memory_id: UUID | None = None,
     q: Annotated[str, Query(max_length=200)] = "",
     kind: store.MemoryKind | None = None,
-    scope: store.MemoryScope | None = None,
+    # Project procedures list with session ones: neither is shared across the instance.
+    scope: Literal["session", "global"] | None = None,
     before_id: UUID | None = None,
 ) -> list[MemoryView]:
     term = q.strip()
@@ -583,6 +631,7 @@ async def list_memories(
     memories = await store.list_memories(
         db,
         session_id=session_id,
+        project_id=project_id,
         approved=approved,
         memory_id=memory_id,
         kind=kind,
@@ -598,8 +647,18 @@ async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[
     evaluations = await memory_evaluations.summaries(
         db, [memory.id for memory in memories if memory_evaluations.covered(memory)]
     )
+    sources = {memory.session_id for memory in memories if memory.source_run_id is not None}
+    members = select(store.Session.id, store.Session.project_id).where(
+        store.Session.id.in_(sources), store.Session.project_id.is_not(None)
+    )
+    projects = {row.id: row.project_id for row in await db.execute(members)}
     return [
-        MemoryView.model_validate(memory).model_copy(update=evaluations.get(memory.id))
+        MemoryView.model_validate(memory).model_copy(
+            update={
+                "project_id": memory.project_id or projects.get(memory.session_id),
+                **evaluations.get(memory.id, {}),
+            }
+        )
         for memory in memories
     ]
 
@@ -697,8 +756,25 @@ async def _edit_memory_record(
             and payload.procedure_scope != "global"
         ):
             memory.approved = False
-    if not memory.approved and memory.procedure_scope == "global":
+    if not memory.approved and memory.procedure_scope in ("global", "project"):
         memory.procedure_scope = "session"
+    if memory.source_run_id:
+        await _set_procedure_owner(db, memory)
+
+
+async def _set_procedure_owner(db: AsyncSession, memory: store.Memory) -> None:
+    if memory.procedure_scope == "project":
+        memory.project_id = await db.scalar(
+            select(store.Session.project_id).where(store.Session.id == memory.session_id)
+        )
+        if memory.project_id is None:
+            raise HTTPException(422, "Only a procedure from a project thread can be shared with it")
+    else:
+        memory.project_id = None
+    if memory.project_id:
+        await lock_active_project(db, memory.project_id)
+    memory.origin_session_id = memory.session_id if memory.project_id else None
+    memory.origin_run_id = memory.source_run_id if memory.project_id else None
 
 
 @router.patch("/memories/{memory_id}")
@@ -720,7 +796,19 @@ async def edit_memory(
         memory = await db.get(store.Memory, memory_id, with_for_update=True)
         if memory is None:
             raise HTTPException(404, "Memory not found")
-        await _edit_memory_record(db, memory, payload, content, fingerprint)
+        if memory.origin_run_id and memory.project_id and memory.source_run_id is None:
+            # Detached procedures have no live session to fall back to on revocation.
+            if payload.procedure_scope not in (None, "project") or payload.use_proposal_from:
+                raise HTTPException(422, "A retained procedure belongs to its project")
+            if payload.approved:
+                await lock_active_project(db, memory.project_id)
+            memory.procedure_scope = "project"
+            if payload.approved is not None:
+                memory.approved = payload.approved
+            if content is not None:
+                memory.content = content
+        else:
+            await _edit_memory_record(db, memory, payload, content, fingerprint)
         # Include evaluation state for the review UI. A failed lookup rolls the edit back,
         # so an applied proposal stays retryable.
         [view] = await _memory_views(db, [memory])
@@ -787,16 +875,16 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
 
 
 @router.get("/skills")
-async def list_skills(runtime: RuntimeDep) -> list[SkillView]:
-    registry = await _skill_registry(runtime)
+async def list_skills(runtime: RuntimeDep, project_id: UUID | None = None) -> list[SkillView]:
+    registry = await _skill_registry(runtime, project_id)
     return [
         SkillView.model_validate(skill) for skill in registry.available_skills(runtime.settings)
     ]
 
 
 @router.get("/skills/{name}")
-async def get_skill(name: str, runtime: RuntimeDep) -> SkillDetail:
-    registry = await _skill_registry(runtime)
+async def get_skill(name: str, runtime: RuntimeDep, project_id: UUID | None = None) -> SkillDetail:
+    registry = await _skill_registry(runtime, project_id)
     skill = registry.pin_names().get(name)
     if skill and not skill.unavailable_reason(runtime.settings):
         return SkillDetail.model_validate(skill)
@@ -829,7 +917,32 @@ async def install_skill(session_id: UUID, payload: SkillInstall, runtime: Runtim
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     try:
-        await store.install_skill(runtime.sessionmaker, skill.name, content)
+        member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+        if member.project_id:
+            await _install_project_skill(
+                runtime, session_id, member.project_id, skill.name, content
+            )
+        else:
+            await store.install_skill(runtime.sessionmaker, skill.name, content)
     except store.InstalledSkillConflictError as error:
         raise HTTPException(409, str(error)) from error
     return SkillView.model_validate(skill)
+
+
+async def _install_project_skill(
+    runtime: RuntimeDep, session_id: UUID, project_id: UUID, name: str, content: bytes
+) -> None:
+    registry = await _skill_registry(runtime)
+    if name in registry.pin_names():
+        raise HTTPException(409, "Skill already exists in the workspace")
+    async with runtime.sessionmaker.begin() as db:
+        await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
+        body = content.decode()
+        await db.execute(
+            insert(ProjectSkill)
+            .values(project_id=project_id, name=name, markdown=body)
+            .on_conflict_do_nothing()
+        )
+        stored = await db.get(ProjectSkill, (project_id, name))
+        if not stored or stored.markdown != body:
+            raise HTTPException(409, "Project Skill name already in use")

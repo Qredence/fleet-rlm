@@ -17,7 +17,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import chatgpt_plan, llm_registry, opt_runner, rlm
 from . import db as store
 from .config import Settings
-from .http import chat, dependencies, optimizations, providers, settings, workspace
+from .db.projects import ProjectError
+from .http import chat, dependencies, optimizations, projects, providers, settings, workspace
 from .http.dependencies import _WORKSPACE_STARTUP_HELP, DbDep, Runtime, RuntimeDep, require_auth
 from .interpreter import (
     DatasetVolumeError,
@@ -136,6 +137,11 @@ async def _chatgpt_plan_error(request: Request, error: chatgpt_plan.PlanError) -
     )
 
 
+@app.exception_handler(ProjectError)
+async def project_error(_request: Request, error: ProjectError) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status_code=error.status)
+
+
 @app.exception_handler(store.SessionNotFoundError)
 async def session_not_found(_request: Request, _error: store.SessionNotFoundError) -> JSONResponse:
     return JSONResponse({"detail": "Session not found"}, status_code=404)
@@ -201,6 +207,7 @@ app.add_middleware(dependencies._SettingsCORS)
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (
     workspace.router,
+    projects.router,
     settings.router,
     providers.router,
     optimizations.router,

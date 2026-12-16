@@ -14,6 +14,7 @@ from typing import Any
 
 from . import db as store
 from .config import Settings
+from .db.projects import claim_cleanup, finish_cleanup, retry_cleanup
 from .http.dependencies import release_deleting_session
 from .interpreter import AsyncDaytona, DaytonaError, SandboxStartupError, make_daytona_client
 from .skills import SkillRegistry, legacy_installed_files
@@ -120,6 +121,28 @@ async def import_command(settings: Settings) -> tuple[bool, dict[str, Any]]:
         "conflicts": report.conflicts,
         "invalid": report.invalid,
     }
+
+
+async def cleanup_projects(settings: Settings, limit: int) -> tuple[bool, dict[str, Any]]:
+    engine, factory = store.create_db(settings)
+    try:
+        await store.check_schema_revision(engine)
+        with closing(ObjectStorage(settings)) as storage:
+            keys = await claim_cleanup(factory, limit)
+            deleted, failed = [], []
+            for key in keys:
+                try:
+                    await storage.delete_object(key)
+                except StorageError:
+                    failed.append(key)
+                else:
+                    deleted.append(key)
+            # A crash before this point leaves each claim leased, so a later run retries it.
+            await finish_cleanup(factory, deleted)
+            await retry_cleanup(factory, failed)
+            return not failed, {"checked": len(keys), "failed": len(failed)}
+    finally:
+        await engine.dispose()
 
 
 async def delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str, Any]]:

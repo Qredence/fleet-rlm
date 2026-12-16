@@ -240,6 +240,7 @@ async def consolidate_memory(
     answer: str,
     existing_memories: Sequence[Mapping],
     *,
+    sub_lm: dspy.BaseLM | None = None,
     on_save: Callable[[MemoryCandidate], Awaitable[None]] | None = None,
     decision_lm: dspy.BaseLM | None = None,
     budget: ModelCallBudget | None = None,
@@ -270,7 +271,9 @@ async def consolidate_memory(
     if budget is not None and not budget.allows("memory_distill"):
         return MemoryCandidate("skip", scope, worth_saving, probability)
     distillation_lm = budgeted_model(
-        settings_lm(settings, settings.sub_llm_model), budget, "memory_distill"
+        sub_lm if sub_lm is not None else settings_lm(settings, settings.sub_llm_model),
+        budget,
+        "memory_distill",
     )
     with dspy.context(lm=distillation_lm):
         distilled = await dspy.Predict(DistillMemory).acall(**inputs, action=action, scope=scope)

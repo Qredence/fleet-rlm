@@ -1,8 +1,10 @@
-import { Brain, PanelRight, Terminal } from 'lucide-react'
+import { Brain, FolderUp, PanelRight, Terminal } from 'lucide-react'
 import { lazy, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { Deferred } from '@/components/Deferred'
+import { Deferred, DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
+import { ProjectChoiceChips } from '@/components/ProjectChoiceChips'
+import type { SaveDraft } from '@/components/ProjectDialogs'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
@@ -17,19 +19,27 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { DeferredSheet } from '@/components/ui/deferred-sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { ProjectKnowledge } from '@/components/ProjectKnowledge'
+import { saveToProject, useProjectFiles } from '@/hooks/use-projects'
 import { useSessionChat } from '@/hooks/use-session-chat'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
-import { errorMessage, type ChatModel, type FleetApi, type ReasoningEffort, type Session, type SessionUpdate, type Skill } from '@/lib/api'
+import {
+  errorMessage, type ChatModel, type FleetApi, type Project, type ProjectFile, type ReasoningEffort, type Session,
+  type SessionUpdate, type Skill, type WorkspaceFile,
+} from '@/lib/api'
 import type { FleetMessage } from '@/lib/messages'
+import { toggleProjectChoice, withoutChoice } from '@/lib/project-choice'
 import { initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection } from '@/lib/workspace-browser'
 import { ChatComposer } from './ChatComposer'
 import { ChatPlaceholder } from './ChatPlaceholder'
 import { InlineMessagePreview } from './InlineMessagePreview'
 import { ModelSelector } from './ModelSelector'
 import { WorkspaceAttachments } from './WorkspaceAttachments'
-import { WorkspaceSidePanel } from './WorkspaceSidePanel'
+import { WorkspaceSidePanel, type ProjectPanel } from './WorkspaceSidePanel'
 
+const ThreadMenu = lazy(() => import('@/components/SessionActionDialogs').then(({ ThreadMenu }) => ({ default: ThreadMenu })))
 const FilePreview = lazy(() => import('./FilePreview').then(({ FilePreview }) => ({ default: FilePreview })))
+const SaveToProjectDialog = lazy(() => import('@/components/ProjectDialogs').then(({ SaveToProjectDialog }) => ({ default: SaveToProjectDialog })))
 const MessageParts = lazy(() => import('./MessageParts').then(({ MessageParts }) => ({ default: MessageParts })))
 const paneLayout = 'flex size-full min-h-0 min-w-0 flex-col overflow-hidden'
 const chatMinRem = 22
@@ -41,6 +51,15 @@ interface SessionWorkspaceProps {
   api: FleetApi
   token: string
   session: Session
+  onPublished?: (id: string, revision: number) => void
+  project?: Project
+  /** The project's threads and the one running, for the Threads tab. */
+  projectThreads?: Session[]
+  running?: string | null
+  /** A task to send once, when the thread opens from the project page. */
+  launch?: Launch
+  /** Called once the launch task is sent, so a later visit does not send it again. */
+  onLaunched?: () => void
   skills: Skill[]
   skillsError: string
   visible: boolean
@@ -53,7 +72,15 @@ interface SessionWorkspaceProps {
   onFilesUploaded: () => void
   onSkillInstalled: (skill: Skill) => void
   settingsOpen: boolean
+  onDeleteThread?: () => Promise<void>
   onChatSettingsChange: (changes: SessionUpdate) => Promise<Session>
+}
+
+export interface Launch {
+  pins?: string[]
+  uploads?: File[]
+  prompt: string
+  files: ProjectFile[]
 }
 
 const effortLabels: Record<ReasoningEffort | 'default', string> = {
@@ -61,9 +88,40 @@ const effortLabels: Record<ReasoningEffort | 'default', string> = {
   high: 'High', xhigh: 'Extra high', max: 'Max',
 }
 
+async function sha256(text: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function fileDraft(session: Session, file: WorkspaceFile, turn: number, download: () => Promise<void>): SaveDraft {
+  const name = file.path.split('/').at(-1) ?? file.path
+  const artifact = file.kind === 'artifact'
+  return {
+    label: file.path, sizeBytes: file.size_bytes, download, name,
+    origin: artifact ? (turn > 0 ? `Artifact from turn ${turn}` : 'Artifact from this thread') : 'Uploaded to this thread',
+    folder: artifact ? 'results' : 'sources',
+    source: { kind: 'file', session_id: session.id, file_id: file.id, sha256: file.sha256, version: file.version },
+  }
+}
+
+function answerText(message: { parts: { type: string; text?: string }[] }) {
+  return message.parts.findLast((part) => part.type === 'text')?.text
+}
+
+function saveBlob(text: string, name: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
+  const link = Object.assign(document.createElement('a'), { href: url, download: name })
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+function isRegistered(file: unknown): file is WorkspaceFile {
+  return typeof file === 'object' && file !== null && 'version' in file && 'id' in file
+}
+
 export function SessionWorkspace({
-  api, token, session, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
-  onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
+  api, token, session, project, projectThreads, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
+  onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
   const [initialMessages, setInitialMessages] = useState<FleetMessage[] | null>(null)
   const [transcriptError, setTranscriptError] = useState('')
@@ -73,10 +131,10 @@ export function SessionWorkspace({
   const [olderError, setOlderError] = useState('')
   const olderRequest = useRef<AbortController | null>(null)
   const [attempt, retry] = useState(0)
-  const [prompt, setPrompt] = useState('')
+  const [prompt, setPrompt] = useState(launch?.prompt ?? '')
   const [skillDraft, setSkillDraft] = useState<string | null>(null)
   const [receivedDraftKey, setReceivedDraftKey] = useState<string | null>(null)
-  const [pinned, setPinned] = useState<string[]>([])
+  const [pinned, setPinned] = useState<string[]>(launch?.pins ?? [])
   const lastAcceptedPins = useRef<string[]>([])
   const [modelSaving, setModelSaving] = useState(false)
   const [modelError, setModelError] = useState('')
@@ -95,15 +153,27 @@ export function SessionWorkspace({
   const drawer = useRef<HTMLDivElement>(null)
   const drawerFocus = useRef<string>(undefined)
   const [folderOverrides, setFolderOverrides] = useState(() => ({
-    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(),
+    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(), threads: new Map<string, boolean>(), project: new Map<string, boolean>(),
   }))
   const filesTrigger = useRef<HTMLButtonElement>(null)
   const inlineTrigger = useRef<HTMLButtonElement>(null)
   const restoreFilesFocus = useRef(false)
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const { refresh } = files
+  const projectFiles = useProjectFiles(api, session.project_id)
+  const [projectChoice, setProjectChoice] = useState<ReadonlyMap<string, ProjectFile>>(
+    () => new Map(launch?.files.map((file) => [file.id, file])),
+  )
+  const launched = useRef(!launch)
+  const projectPreview = selection.projectFile
+  const [saveDraft, setSaveDraft] = useState<SaveDraft | null>(null)
+  const [shareAttachment, setShareAttachment] = useState<number | null>(null)
+  const [sharing, setSharing] = useState(false)
+  const [projectError, setProjectError] = useState('')
+  const saveTrigger = useRef<HTMLElement | null>(null)
   const location = useLocation()
   const navigate = useNavigate()
+  const targetRun = new URLSearchParams(location.search).get('run')
   const incomingDraft: unknown = location.state?.skillDraft
   if (visible && typeof incomingDraft === 'string' && receivedDraftKey !== location.key) {
     setReceivedDraftKey(location.key)
@@ -139,7 +209,7 @@ export function SessionWorkspace({
     }
   }, [api, session.id, attempt])
 
-  async function loadOlderMessages() {
+  const loadOlderMessages = useCallback(async () => {
     if (!olderBefore || olderRequest.current) return
     const request = new AbortController()
     olderRequest.current = request
@@ -158,7 +228,7 @@ export function SessionWorkspace({
         setLoadingOlder(false)
       }
     }
-  }
+  }, [api, olderBefore, session.id])
 
   useEffect(() => {
     if (!visible || settingsOpen) return
@@ -190,11 +260,26 @@ export function SessionWorkspace({
     onAccepted: onTurnAccepted,
     onComplete: () => {
       refresh()
+      projectFiles.refresh()
       onTurnComplete()
     },
   })
   const { messages: currentMessages, status, error, preparing, waitingForStop, sendError, active, stream } = chat
   const messages = olderMessages.length ? [...olderMessages, ...currentMessages] : currentMessages
+  const targetLoaded = messages.some((message) => message.id === targetRun)
+  useEffect(() => {
+    if (!targetRun || !visible || !initialMessages || olderError || loadingOlder) return
+    const timer = setTimeout(() => {
+      if (!targetLoaded && olderBefore) {
+        void loadOlderMessages()
+        return
+      }
+      const target = document.getElementById(`exchange-${targetRun}`)
+      target?.scrollIntoView({ block: 'center' })
+      target?.focus({ preventScroll: true })
+    }, targetLoaded ? 200 : 0)
+    return () => clearTimeout(timer)
+  }, [targetRun, targetLoaded, visible, initialMessages, olderBefore, olderError, loadingOlder, loadOlderMessages])
   const observer = stream && <stream.Observer chat={stream.chat} onChange={chat.setSnapshot} />
   const latestMessage = messages.at(-1)
   const waitingForActivity = status === 'streaming' && (latestMessage?.role !== 'assistant'
@@ -209,20 +294,72 @@ export function SessionWorkspace({
   }, [active, onActivity, session.id])
 
   if (!visible && (canDock || drawerOpen)) setFilesPanel({ canDock: false, drawerOpen: false })
-  if (!visible && (selection.path || selection.inline)) selectWorkspace({ type: 'close' })
+  if (!visible && (selection.path || selection.inline || projectPreview)) selectWorkspace({ type: 'close' })
 
   const modelResolving = !modelInfo && !modelInfoError
 
   async function submit(text: string, requestPins = pinned) {
-    if (!text || active || modelResolving || modelSavePending.current || files.isUploading() || files.hasFailed) return
+    if (!text || active || sharing || modelResolving || modelSavePending.current || files.isUploading() || files.hasFailed) return
+    const chosen = [...projectChoice.keys()]
     await chat.send(text, requestPins, () => {
       lastAcceptedPins.current = requestPins
       if (skillDraft === null) setPrompt((current) => current.trim() === text ? '' : current)
       else setSkillDraft((current) => current?.trim() === text ? null : current)
       setPinned((current) => current.filter((skill) => !requestPins.includes(skill)))
+      setProjectChoice((current) => new Map([...current].filter(([id]) => !chosen.includes(id))))
       files.clearCompleted()
-    })
+    }, chosen)
   }
+
+  const projectId = project && session.project_id === project.id ? project.id : undefined
+  const turnOf = (runId?: string | null) => runId
+    ? messages.filter(({ role }) => role === 'assistant').findIndex(({ id }) => id === runId) + 1 : 0
+  const reviewSave = (draft: SaveDraft, trigger?: HTMLElement | null) => {
+    saveTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+    setSaveDraft(draft)
+  }
+  const reviewUpload = (entry: { id: number; record?: WorkspaceFile }) => {
+    if (!entry.record || !isRegistered(entry.record)) return
+    const { record } = entry
+    setShareAttachment(entry.id)
+    reviewSave(fileDraft(session, record, 0, () => api.downloadFile(session.id, record.path)))
+  }
+  const publishUploads = async (entries: Awaited<ReturnType<typeof files.add>>) => {
+    if (!projectId) return false
+    setSharing(true)
+    let needsReview = false
+    for (const entry of entries) {
+      if (!entry.record || !isRegistered(entry.record)) continue
+      const draft = fileDraft(session, entry.record, 0, () => api.downloadFile(session.id, entry.record!.path))
+      try {
+        const saved = await saveToProject(api, projectId, {
+          request_id: crypto.randomUUID(), path: `sources/${draft.name}`, expected_file_id: null, source: draft.source,
+        })
+        if (saved.revision != null) onPublished?.(projectId, saved.revision)
+        files.markSaved(entry.id, saved.path)
+      } catch (failure) {
+        if (!needsReview) reviewUpload(entry)
+        needsReview = true
+        setProjectError(`Uploaded to this thread. Review before sharing. ${errorMessage(failure)}`)
+      }
+    }
+    if (entries.length) projectFiles.refresh()
+    setSharing(false)
+    return !needsReview
+  }
+
+  // Send the task from the project page once the thread can accept it. A refusal leaves it in the composer.
+  useEffect(() => {
+    if (launched.current || !launch || initialMessages === null || modelResolving || active) return
+    launched.current = true
+    onLaunched?.()
+    const text = launch.prompt.trim()
+    if (!launch.uploads?.length) void submit(text)
+    else void files.add(launch.uploads, true).then(async (entries) => {
+      const shared = await publishUploads(entries)
+      if (shared && entries.length === launch.uploads?.length) await submit(text)
+    })
+  })
 
   async function saveChatSettings(changes: SessionUpdate) {
     if (modelSavePending.current || chat.isBusy()) return
@@ -274,16 +411,46 @@ export function SessionWorkspace({
 
   if (!visible) return <>{observer}</>
 
-  const canUpload = !active && !files.uploading
+  const canUpload = !active && !files.uploading && !sharing
   const upload = (batch: File[]) => {
-    if (canUpload && !chat.isBusy()) files.add(batch)
+    if (canUpload && !chat.isBusy()) void files.add(batch, Boolean(projectId)).then(publishUploads)
   }
   const retryUpload = (id: number) => {
-    if (canUpload && !chat.isBusy()) files.retry(id)
+    if (canUpload && !chat.isBusy()) void files.retry(id).then(publishUploads)
   }
   const attachments = (
-    <WorkspaceAttachments attachments={files.attachments} canUpload={canUpload} onRetry={retryUpload} onDismiss={files.dismiss} />
+    <WorkspaceAttachments
+      attachments={files.attachments} canUpload={canUpload} onRetry={retryUpload} onDismiss={files.dismiss}
+      onShare={projectId ? (id) => {
+        const entry = files.attachments.find((item) => item.id === id)
+        if (entry) reviewUpload(entry)
+      } : undefined}
+    />
   )
+  const projectContext = projectId && projectChoice.size > 0 && (
+    <ProjectChoiceChips
+      choice={projectChoice} label="Project files for the next message"
+      onRemove={(id) => setProjectChoice((current) => withoutChoice(current, id))}
+    />
+  )
+  const projectPanel: ProjectPanel | undefined = projectId && project ? {
+    name: project.name,
+    knowledge: <ProjectKnowledge api={api} project={project} threadId={session.id} />,
+    threads: projectThreads && { sessions: projectThreads, running: running ?? null },
+    page: projectFiles.page,
+    error: projectFiles.error,
+    selected: projectChoice,
+    previewId: projectPreview?.id,
+    onToggle: (file) => setProjectChoice((current) => toggleProjectChoice(current, file)),
+    onPreview: (file) => selectWorkspace({ type: 'open-project', file }),
+    onDownload: (file) => void api.downloadProjectFile(projectId, file).catch((failure) => setProjectError(errorMessage(failure))),
+    onRecompute: (file) => {
+      selectWorkspace({ type: 'close' })
+      setPrompt(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
+    },
+    onRefresh: projectFiles.refresh,
+    history: projectFiles.history,
+  } : undefined
   const filesOpen = dockFiles || drawerOpen
 
   function closeFilesDrawer() {
@@ -360,6 +527,7 @@ export function SessionWorkspace({
       wide={dockFiles} tab={selection.tab} selectedPath={previewPath}
       reveal={selection.reveal} focusPath={selection.focus} onFocusRestored={onFocusRestored}
       folderOverrides={folderOverrides[selection.tab]}
+      project={projectPanel}
       onFolderChange={(path, open) => {
         const { tab } = selection
         setFolderOverrides((current) => ({ ...current, [tab]: new Map(current[tab]).set(path, open) }))
@@ -372,16 +540,36 @@ export function SessionWorkspace({
         selectWorkspace({ type: 'open', path })
       }} onDownload={files.download}
       inlinePreview={inlinePart?.type === 'text'}
-      preview={inline && inlinePart?.type === 'text' ? (
+      preview={projectPreview && projectId ? (
+        <Deferred fallback={<Skeleton role="status" aria-label="Loading preview" className="m-3 h-32 motion-reduce:animate-none" />}>
+          <FilePreview
+            key={projectPreview.id} api={api} sessionId={session.id} path={projectPreview.path}
+            load={(signal) => api.getProjectFile(projectId, projectPreview.id, signal)}
+            onClose={closePreview}
+            onDownload={() => api.downloadProjectFile(projectId, projectPreview)}
+            onSkillInstalled={onSkillInstalled}
+            notice={<p className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">
+              Saved project file · revision {projectPreview.revision}
+            </p>}
+          />
+        </Deferred>
+      ) : inline && inlinePart?.type === 'text' ? (
         <InlineMessagePreview key={`${inline.messageId}:${inline.partIndex}`} text={inlinePart.text}
           onClose={dockFiles ? closePreview : undefined} />
       ) : previewPath ? (
         <Deferred fallback={<Skeleton role="status" aria-label="Loading preview" className="m-3 h-32 motion-reduce:animate-none" />}>
           <FilePreview
-            key={`${previewPath}:${previewFile?.sha256 ?? previewFile?.revision ?? ''}`} api={api} sessionId={session.id} path={previewPath}
+            key={`${previewPath}:${previewFile?.sha256 ?? previewFile?.revision ?? ''}`} api={api} projectId={projectId} sessionId={session.id} path={previewPath}
             onClose={dockFiles ? closePreview : undefined}
             onDownload={() => api.downloadFile(session.id, previewPath)}
             onSkillInstalled={onSkillInstalled}
+            actions={projectId && previewFile && isRegistered(previewFile) && (
+              <Button variant="ghost" size="icon-sm" aria-label={`Save ${previewPath} to project`} title="Save to project"
+                onClick={(event) => reviewSave(fileDraft(session, previewFile, turnOf(previewFile.origin_run_id),
+                  () => api.downloadFile(session.id, previewFile.path)), event.currentTarget)}>
+                <FolderUp />
+              </Button>
+            )}
           />
         </Deferred>
       ) : undefined}
@@ -395,7 +583,11 @@ export function SessionWorkspace({
       <ResizablePanelGroup elementRef={shell} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="chat" minSize={dockFiles ? `${chatMinRem}rem` : undefined}>
           <section className={paneLayout} aria-label="Chat">
-            <PageHeader title={session.title}>
+            <PageHeader title={session.title} parent={project && projectId ? { label: project.name, to: `/projects/${project.id}` } : undefined}>
+              {projectId && onDeleteThread && (
+                <Deferred fallback={null}><ThreadMenu session={session} disabled={active || files.uploading || sharing}
+                  rename={(title) => onChatSettingsChange({ title })} remove={onDeleteThread} /></Deferred>
+              )}
               {!dockFiles && filesToggle}
             </PageHeader>
             {initialMessages === null ? (
@@ -432,7 +624,7 @@ export function SessionWorkspace({
                             // Measure the latest turn at its real height before positioning the saved transcript.
                             className={latestPromptIndex >= 0 && index >= latestPromptIndex ? '[content-visibility:visible]' : undefined}
                           >
-                            <Message align={user ? 'end' : 'start'} role="article" aria-label={user ? 'You' : 'Fleet'}>
+                            <Message id={`exchange-${message.id}`} tabIndex={targetRun === message.id ? -1 : undefined} align={user ? 'end' : 'start'} role="article" aria-label={user ? 'You' : 'Fleet'}>
                               <MessageContent>
                                 {user ? (
                                   <Bubble variant="muted" align="end" className="max-w-[90%] sm:max-w-[80%]">
@@ -449,11 +641,30 @@ export function SessionWorkspace({
                                   <>
                                     <MessageHeader className="gap-2 px-0">
                                       <Terminal className="size-4" aria-hidden="true" /> Fleet
+                                      {projectId && !(status !== 'ready' && index === messages.length - 1) && answerText(message) && (
+                                        <Button variant="ghost" size="xs" className="ml-auto"
+                                          aria-label={`Save answer ${turnOf(message.id)} to project as a note`}
+                                          onClick={(event) => {
+                                            const text = answerText(message) ?? ''
+                                            const trigger = event.currentTarget
+                                            void sha256(text).then((digest) => reviewSave({
+                                              label: `Answer from turn ${turnOf(message.id)}`,
+                                              sizeBytes: new TextEncoder().encode(text).length,
+                                              origin: 'Final answer only. No prompt, trace or reasoning is saved.',
+                                              folder: 'notes', name: `answer-turn-${turnOf(message.id)}.md`,
+                                              source: { kind: 'answer', session_id: session.id, run_id: message.id, sha256: digest },
+                                              download: async () => saveBlob(text, `answer-turn-${turnOf(message.id)}.md`),
+                                            }, trigger))
+                                          }}>
+                                          <FolderUp data-icon="inline-start" /> Save to project
+                                        </Button>
+                                      )}
                                     </MessageHeader>
                                     <MessageParts
                                       parts={message.parts} live={status === 'streaming' && index === messages.length - 1}
                                       preview={openFromChat} download={files.download}
                                       resolveTraceLink={api.resolveTraceLink}
+                                      downloadSource={projectId ? (id, path) => api.downloadProjectFile(projectId, { id, path }) : undefined}
                                       loadRecordedTrace={signal => api.getRunTrace(session.id, message.id, signal)}
                                       refine={() => api.refineTurn(session.id, message.id)}
                                     />
@@ -484,8 +695,8 @@ export function SessionWorkspace({
               </MessageScrollerProvider>
             </Deferred>}
             <div className="chat-content-rail flex shrink-0 flex-col gap-2 pb-3 sm:pb-5">
-              {(modelError || sendError || error || skillsError) && (
-                <Alert variant="destructive"><AlertDescription>{modelError || sendError || error?.message || skillsError}
+              {(modelError || sendError || error || skillsError || projectError) && (
+                <Alert variant="destructive"><AlertDescription>{modelError || sendError || error?.message || skillsError || projectError}
                   {(sendError || error?.message)?.includes('Choose another model and retry') && latestPromptIndex >= 0 && (
                     <Button variant="outline" size="sm" disabled={active || modelSaving} onClick={() => {
                       const text = messages[latestPromptIndex].parts.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')
@@ -509,8 +720,10 @@ export function SessionWorkspace({
                 skills={skills} pinned={pinned} setPinned={setPinned} value={skillDraft ?? prompt}
                 onValueChange={skillDraft === null ? setPrompt : setSkillDraft}
                 onSubmit={submit} onStop={chat.stop} loading={active}
-                submitDisabled={initialMessages === null || modelResolving || modelSaving || files.uploading || files.hasFailed}
+                submitDisabled={initialMessages === null || modelResolving || modelSaving || sharing || files.uploading || files.hasFailed}
                 attachments={attachments} onUpload={canUpload ? upload : undefined}
+                projectUpload={Boolean(projectId)}
+                context={projectContext || undefined}
                 modelSelector={<div className="flex min-w-0 items-center gap-1">
                   {modelInfo && !modelInfoError && modelInfo.efforts.length > 0 && (
                     <Select value={modelInfo.effort ?? 'default'} disabled={active || modelSaving} onValueChange={(value) => {
@@ -575,6 +788,25 @@ export function SessionWorkspace({
       >
         {drawerOpen && inspector}
       </DeferredSheet>
+      {projectId && (
+        <DeferredOverlay open={Boolean(saveDraft)}>
+          <SaveToProjectDialog
+            api={api} projectId={projectId} draft={saveDraft} heads={projectFiles.page?.files ?? []}
+            onRefresh={projectFiles.reload}
+            finalFocus={() => saveTrigger.current?.isConnected ? saveTrigger.current : null}
+            onClose={() => {
+              setSaveDraft(null)
+              setShareAttachment(null)
+            }}
+            onSaved={(file) => {
+              setProjectError('')
+              if (file.revision != null) onPublished?.(projectId, file.revision)
+              if (shareAttachment !== null) files.markSaved(shareAttachment, file.path)
+              projectFiles.refresh()
+            }}
+          />
+        </DeferredOverlay>
+      )}
     </>
   )
 }

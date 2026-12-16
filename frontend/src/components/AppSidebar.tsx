@@ -1,25 +1,24 @@
-import {
-  Brain, ChevronDown, Ellipsis, Gauge, MessageSquare, Monitor, Moon, Package, Pencil, Plus, Search,
-  Settings, Sun, Trash2,
-} from 'lucide-react'
-import { lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Brain, ChevronDown, Gauge, Monitor, Moon, Package, Plus, Search, Settings, Sun } from 'lucide-react'
+import { lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
-import { FluidHoverHighlight } from '@/components/fluid-hover-highlight'
+import { FluidMenu, FluidRow, SessionRow } from '@/components/SidebarRows'
+import { ProjectsSection } from '@/components/SidebarProjects'
+import { SidebarSection } from '@/components/SidebarSection'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import {
-  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton,
+  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
+  SidebarHeader, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton,
   SidebarSeparator, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar'
-import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover'
 import type { ThemePreference } from '@/hooks/use-theme'
-import { errorMessage, type Session } from '@/lib/api'
+import { errorMessage, type Project, type Session } from '@/lib/api'
+import type { ProjectAction } from './ProjectDialogs'
 
 const SessionActionDialogs = lazy(() => import('./SessionActionDialogs').then((module) => ({ default: module.SessionActionDialogs })))
+const ProjectActionDialogs = lazy(() => import('./ProjectDialogs').then((module) => ({ default: module.ProjectActionDialogs })))
 const sessionBatchSize = 10
 
 const navigation = [
@@ -33,36 +32,6 @@ const themeChoices = [
   { value: 'dark', label: 'Dark', icon: Moon },
 ] as const
 
-function FluidMenu({ label, children }: {
-  label: string
-  children: (register: UseFluidHoverReturn['registerItem']) => ReactNode
-}) {
-  const ref = useRef<HTMLUListElement>(null)
-  const hover = useFluidHover(ref, {
-    axis: 'y',
-    isItemDisabled: (row) => Boolean(row.querySelector('[data-sidebar="menu-button"]:disabled')),
-  })
-  return (
-    <SidebarMenu ref={ref} {...hover.handlers} aria-label={label} className="relative isolate gap-0">
-      <li role="presentation" aria-hidden="true" className="contents">
-        <FluidHoverHighlight hover={hover} className="rounded-md" />
-      </li>
-      {children(hover.registerItem)}
-    </SidebarMenu>
-  )
-}
-
-function FluidRow({ index, register, children, withAction }: {
-  index: number
-  register: UseFluidHoverReturn['registerItem']
-  children: ReactNode
-  withAction?: boolean
-}) {
-  const ref = useRef<HTMLLIElement>(null)
-  useRegisterFluidHoverItem(register, index, ref)
-  return <SidebarMenuItem ref={ref} layout={withAction ? 'with-action' : undefined} className="fleet-sidebar-row">{children}</SidebarMenuItem>
-}
-
 interface AppSidebarProps {
   sessions: Session[]
   loading: boolean
@@ -75,10 +44,16 @@ interface AppSidebarProps {
   onRename: (id: string, title: string) => Promise<Session>
   onDelete: (id: string) => Promise<void>
   onSettings: () => void
+  projects?: Project[]
+  onCreateProject?: (name: string) => Promise<void>
+  onRenameProject?: (project: Project, name: string) => Promise<void>
+  onArchiveProject?: (project: Project) => Promise<void>
+  onCreateInProject?: (project: Project) => void
 }
 
 export function AppSidebar({
   sessions, loading, changing, error, running, theme, onThemeChange, onCreate, onRename, onDelete, onSettings,
+  projects, onCreateProject, onRenameProject, onArchiveProject, onCreateInProject,
 }: AppSidebarProps) {
   const { state, isMobile, setOpenMobile } = useSidebar()
   const { pathname, key: locationKey } = useLocation()
@@ -91,8 +66,11 @@ export function AppSidebar({
   const actionTrigger = useRef<HTMLButtonElement>(null)
   const newButton = useRef<HTMLButtonElement>(null)
   const nextSessionFocus = useRef<string | null>(null)
+  const [projectAction, setProjectAction] = useState<ProjectAction | null>(null)
+  const projectTrigger = useRef<HTMLElement | null>(null)
   const search = query.trim().toLowerCase()
-  const filtered = sessions.filter(({ title }) => title.toLowerCase().includes(search))
+  // A project's threads live on its page. Only chats outside projects are listed as Sessions.
+  const filtered = sessions.filter(({ title, project_id }) => !(projects && project_id) && title.toLowerCase().includes(search))
   const visibleIds = new Set(filtered
     .filter(({ id }) => pathname === `/sessions/${id}` || running === id)
     .map(({ id }) => id))
@@ -160,7 +138,7 @@ export function AppSidebar({
                         <SidebarMenuItem className="my-1">
                           <InputGroup>
                             <InputGroupInput
-                              type="search" aria-label="Filter sessions" placeholder="Search sessions…"
+                              type="search" aria-label="Filter threads" placeholder="Search threads…"
                               value={query} onChange={(event) => {
                                 const next = event.currentTarget.value
                                 setQuery(next)
@@ -188,84 +166,59 @@ export function AppSidebar({
 
           <SidebarContent>
             <SidebarSeparator className="mx-3" />
-            <Collapsible open={sessionsOpen} onOpenChange={setSessionsOpen} className="group/sessions">
-              <SidebarGroup>
-                <SidebarGroupLabel render={<CollapsibleTrigger type="button" />}>
-                  Sessions
-                  <ChevronDown aria-hidden="true" className="ml-auto group-data-[closed]/sessions:-rotate-90" />
-                </SidebarGroupLabel>
-                <CollapsibleContent>
-                  <SidebarGroupContent>
-                    <nav aria-label="Sessions">
-                      <FluidMenu label="Session list">
-                        {(register) => (
-                          <>
-                            {visibleSessions.map((session, index) => {
-                              const href = `/sessions/${session.id}`
-                              return (
-                                <FluidRow key={session.id} index={index} register={register} withAction>
-                                  <SidebarMenuButton
-                                    render={<NavLink to={href} id={`fleet-sidebar-session-${session.id}`} />}
-                                    isActive={pathname === href} title={session.title}
-                                  >
-                                    <MessageSquare aria-hidden="true" />
-                                    <span className="min-w-0 truncate">{session.title}</span>
-                                    {session.deleting && <span className="ml-auto shrink-0 text-xs text-muted-foreground">Deletion pending</span>}
-                                    {running === session.id && (
-                                      <span title="Run in progress" className="ml-auto shrink-0">
-                                        <span className="block size-1.5 rounded-full bg-primary" aria-hidden="true" />
-                                        <span className="sr-only">Run in progress</span>
-                                      </span>
-                                    )}
-                                  </SidebarMenuButton>
-                                  <DeferredDropdownMenu
-                                    modal={false} align="end"
-                                    trigger={(
-                                      <SidebarMenuAction
-                                        placement="inline" showOnHover disabled={changing}
-                                        aria-label={`More options for ${session.title}`} title={`More options for ${session.title}`}
-                                        onPointerDown={(event) => { actionTrigger.current = event.currentTarget }}
-                                        onFocus={(event) => { actionTrigger.current = event.currentTarget }}
-                                      ><Ellipsis aria-hidden="true" /></SidebarMenuAction>
-                                    )}
-                                    items={[
-                                      ...session.deleting ? [] : [{ label: 'Rename', icon: <Pencil />, onSelect: () => openAction('rename', session) }],
-                                      { label: session.deleting ? 'Retry deletion' : 'Delete', icon: <Trash2 />, variant: 'destructive', onSelect: () => openAction('delete', session) },
-                                    ]}
-                                  />
-                                </FluidRow>
-                              )
-                            })}
-                            {nextSession && (
-                              <FluidRow index={visibleSessions.length} register={register}>
-                                <SidebarMenuButton type="button" onClick={() => {
-                                  nextSessionFocus.current = nextSession.id
-                                  setVisibleLimit((limit) => limit + sessionBatchSize)
-                                }}>
-                                  <ChevronDown aria-hidden="true" /><span>Show more</span>
-                                </SidebarMenuButton>
-                              </FluidRow>
-                            )}
-                          </>
+            {projects && onCreateInProject && (
+              <ProjectsSection
+                projects={projects} sessions={sessions} search={search} onCreateIn={onCreateInProject}
+                rows={{ pathname, running, changing }}
+                onProjectAction={(next, trigger) => {
+                  projectTrigger.current = trigger ?? document.activeElement as HTMLElement | null
+                  setProjectAction(next)
+                }}
+              />
+            )}
+            <SidebarSection label="Standalone threads" open={sessionsOpen} onOpenChange={setSessionsOpen}>
+              <SidebarGroupContent>
+                <nav aria-label="Standalone threads">
+                  <FluidMenu label="Thread list">
+                    {(register) => (
+                      <>
+                        {visibleSessions.map((session, index) => (
+                          <FluidRow key={session.id} index={index} register={register} withAction>
+                            <SessionRow
+                              session={session} active={pathname === `/sessions/${session.id}`}
+                              running={running === session.id} changing={changing}
+                              triggerRef={actionTrigger} onAction={openAction}
+                            />
+                          </FluidRow>
+                        ))}
+                        {nextSession && (
+                          <FluidRow index={visibleSessions.length} register={register}>
+                            <SidebarMenuButton type="button" onClick={() => {
+                              nextSessionFocus.current = nextSession.id
+                              setVisibleLimit((limit) => limit + sessionBatchSize)
+                            }}>
+                              <ChevronDown aria-hidden="true" /><span>Show more</span>
+                            </SidebarMenuButton>
+                          </FluidRow>
                         )}
-                      </FluidMenu>
-                      {loading && !sessions.length && (
-                        <div role="status" aria-label="Loading sessions">
-                          <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
-                          <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
-                          <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
-                        </div>
-                      )}
-                      {!loading && !filtered.length && !error && (
-                        <p className="px-2 py-3 text-xs text-muted-foreground">
-                          {search ? 'No matching sessions.' : 'No sessions yet.'}
-                        </p>
-                      )}
-                    </nav>
-                  </SidebarGroupContent>
-                </CollapsibleContent>
-              </SidebarGroup>
-            </Collapsible>
+                      </>
+                    )}
+                  </FluidMenu>
+                  {loading && !sessions.length && (
+                    <div role="status" aria-label="Loading threads">
+                      <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
+                      <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
+                      <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
+                    </div>
+                  )}
+                  {!loading && !filtered.length && !error && (
+                    <p className="px-2 py-3 text-xs text-muted-foreground">
+                      {search ? 'No matching threads.' : 'No threads yet.'}
+                    </p>
+                  )}
+                </nav>
+              </SidebarGroupContent>
+            </SidebarSection>
           </SidebarContent>
 
           <SidebarFooter>
@@ -303,6 +256,15 @@ export function AppSidebar({
           </SidebarFooter>
         </div>
       </Sidebar>
+      {projects && onCreateProject && onRenameProject && onArchiveProject && (
+        <DeferredOverlay open={Boolean(projectAction)}>
+          <ProjectActionDialogs
+            action={projectAction} onClose={() => setProjectAction(null)}
+            finalFocus={() => projectTrigger.current?.isConnected ? projectTrigger.current : newButton.current}
+            onCreate={onCreateProject} onRename={onRenameProject} onArchive={onArchiveProject}
+          />
+        </DeferredOverlay>
+      )}
       <DeferredOverlay open={Boolean(action)}>
         <SessionActionDialogs
           action={action} finalFocus={finalFocus} closeAction={closeAction} title={title} setTitle={setTitle}

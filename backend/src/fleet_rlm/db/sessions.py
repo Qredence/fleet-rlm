@@ -1,10 +1,12 @@
 """Sessions, root and child runs, and turn history."""
 
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     SmallInteger,
     Text,
     Uuid,
@@ -16,6 +18,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .core import _completed_turns, _lock_session, _on_conflict, _require_active_root
 from .files import _publish_files
@@ -25,6 +28,7 @@ from .models import (
     JsonObject,
     Memory,
     MemoryScope,
+    Project,
     Run,
     Session,
     SessionFactory,
@@ -33,18 +37,39 @@ from .models import (
     TerminalStatus,
     TurnConflictError,
     UploadConflictError,
+    WorkspaceSettings,
     upload_is_active,
 )
+from .projects import lock_active_project, lock_member, policy_snapshot
 from .providers import lock_model_providers
 
 
+async def insert_session(
+    connection: AsyncSession,
+    *,
+    title: str,
+    model_override: str | None = None,
+    project_id: UUID | None = None,
+) -> Session:
+    if project_id is not None:
+        await lock_active_project(connection, project_id)
+    await lock_model_providers(connection, (model_override,))
+    session = Session(title=title, model_override=model_override, project_id=project_id)
+    connection.add(session)
+    return session
+
+
 async def create_session(
-    db: SessionFactory, *, title: str = "New session", model_override: str | None = None
+    db: SessionFactory,
+    *,
+    title: str = "New session",
+    model_override: str | None = None,
+    project_id: UUID | None = None,
 ) -> Session:
     async with db.begin() as connection:
-        await lock_model_providers(connection, (model_override,))
-        session = Session(title=title, model_override=model_override)
-        connection.add(session)
+        session = await insert_session(
+            connection, title=title, model_override=model_override, project_id=project_id
+        )
     return session
 
 
@@ -97,29 +122,53 @@ async def reserve_session_sandbox(
         return name, False
 
 
-async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) -> Run:
+async def acquire_root_run(
+    db: SessionFactory,
+    session_id: UUID,
+    prompt: str,
+    admit: Callable[[dict | None], None] | None = None,
+) -> Run:
+    """Admit a root run. `admit` checks the frozen project policy and may reject the turn."""
     # One server-generated UUID identifies both the row and its run tree.
     root = select(func.uuidv7(type_=Uuid).label("id")).cte()
-    statement = (
-        insert(Run)
-        .from_select(
-            ["id", "session_id", "root_run_id", "depth", "kind", "prompt"],
-            select(
-                root.c.id,
-                literal(session_id, Uuid),
-                root.c.id,
-                literal(0, SmallInteger),
-                literal("root", Text),
-                literal(prompt, Text),
-            ),
+
+    def statement(revision: int | None, policy: dict | None):
+        overrides = select(WorkspaceSettings.overrides_json).where(WorkspaceSettings.id == 1)
+        return (
+            insert(Run)
+            .from_select(
+                [
+                    "id",
+                    "session_id",
+                    "root_run_id",
+                    "depth",
+                    "kind",
+                    "prompt",
+                    "project_revision",
+                    "settings_snapshot",
+                    "project_policy",
+                ],
+                select(
+                    root.c.id,
+                    literal(session_id, Uuid),
+                    root.c.id,
+                    literal(0, SmallInteger),
+                    literal("root", Text),
+                    literal(prompt, Text),
+                    literal(revision, BigInteger),
+                    # Freeze the nonsecret workspace overrides this turn runs with.
+                    func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
+                    literal(policy, JSONB(none_as_null=True)),
+                ),
+            )
+            .returning(Run)
         )
-        .returning(Run)
-    )
+
     with _on_conflict(
         _ROOT_LOCK_INDEX, TurnConflictError(f"Session {session_id} already has a running root")
     ):
         async with db.begin() as connection:
-            session = await _lock_session(connection, session_id)
+            session = await lock_member(connection, session_id)
             if upload_is_active(session):
                 raise UploadConflictError(f"Session {session_id} already has an upload in progress")
             if session.upload_key is not None:
@@ -132,7 +181,17 @@ async def acquire_root_run(db: SessionFactory, session_id: UUID, prompt: str) ->
                     title = " ".join(prompt.split())
                     if title:
                         session.title = title if len(title) <= 80 else title[:79].rstrip() + "…"
-            return (await connection.scalars(statement)).one()
+            # The shared project lock holds this view stable until the root row exists.
+            project = (
+                await connection.get(Project, session.project_id)
+                if session.project_id is not None
+                else None
+            )
+            policy = policy_snapshot(project) if project is not None else None
+            if admit is not None:
+                admit(policy)
+            revision = project.revision if project is not None else None
+            return (await connection.scalars(statement(revision, policy))).one()
 
 
 async def create_child_run(
@@ -196,6 +255,7 @@ async def finish_run(
     files: list[StagedFile] | None = None,
     retire_sandbox_id: str | None = None,
     child_snapshots: dict[UUID, list[JsonObject]] | None = None,
+    project_inputs: list[JsonObject] | None = None,
 ) -> bool:
     """Commit the terminal result and related root updates. Return false on a late retry."""
     if status not in ("completed", "failed", "cancelled"):
@@ -217,6 +277,7 @@ async def finish_run(
                 ui_parts=transcript_value(ui_parts or []),
                 error=transcript_value(error),
                 finished_at=func.now(),
+                **({"project_inputs": project_inputs} if project_inputs is not None else {}),
             )
             .returning(Run.session_id, Run.parent_run_id)
         )
@@ -258,7 +319,7 @@ async def finish_run(
                 .values(sandbox_needs_cleanup=True)
             )
         if files:
-            await _publish_files(connection, row.session_id, files)
+            await _publish_files(connection, row.session_id, files, origin_run_id=run_id)
     return True
 
 

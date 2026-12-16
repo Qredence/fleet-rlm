@@ -107,6 +107,13 @@ class SkillRegistry:
             for name, skill in self.pin_names().items()
         }
 
+    def only(self, names: Iterable[str] | None) -> "SkillRegistry":
+        """The skills a project allows. None keeps every skill, including later installs."""
+        if names is None:
+            return self
+        allowed = set(names)
+        return SkillRegistry(tuple(skill for skill in self.skills if skill.name in allowed))
+
     def available_skills(self, settings: Settings) -> tuple[SkillDefinition, ...]:
         return tuple(skill for skill in self.skills if skill.unavailable_reason(settings) is None)
 
@@ -364,6 +371,7 @@ def format_selector_task(
     settings: Settings | None = None,
     files: Sequence[Mapping[str, str]] = (),
     pins: Sequence[str] = (),
+    project: bool = False,
 ) -> str:
     """Prepare bounded context shared by chat, ReAnchor and acceptance runs."""
     state: dict = {
@@ -372,6 +380,12 @@ def format_selector_task(
         "workspace_files": [],
         "previous_exchanges": [],
     }
+    if project:
+        state["project"] = (
+            "Local catalog, file reading and project search are available without a Skill. "
+            "Choose web research for external evidence and recursive synthesis for tasks "
+            "requiring decomposition across substantial inputs."
+        )
     remaining = _ROUTING_STATE_BYTES - len(_json_text(state).encode())
     state["pinned_skills"] = _routing_entries(pins, remaining // 2)
     remaining -= len(_json_text(state["pinned_skills"]).encode())
@@ -567,6 +581,7 @@ def select_skills(
     *,
     prior_turns: Sequence[dict[str, str]] = (),
     files: Sequence[Mapping[str, str]] = (),
+    project: bool = False,
     decision_lm: dspy.BaseLM | None = None,
     deadline: float | None = None,
 ) -> SkillSelection:
@@ -586,6 +601,7 @@ def select_skills(
             settings=settings,
             files=files,
             pins=tuple(skill.name for skill in pins),
+            project=project,
         )
         with dspy.context(lm=lm):
             result = router(task=state, deadline=deadline)

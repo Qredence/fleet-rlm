@@ -42,6 +42,7 @@ from .turn_context import (
     _select_dispatch,
 )
 from .turn_workspace import (
+    ProjectFiles,
     _chat_sandbox,
     _file_manifest,
     _hydrate_workspace,
@@ -98,6 +99,7 @@ class TurnExecution:
         )
         self.publication_id: str | None = None
         self.budget: ModelCallBudget | None = None
+        self.project: ProjectFiles | None = None
 
         self.stream = ui_stream.UiStream(self.root_id, self.send_frame)
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
@@ -156,7 +158,7 @@ class TurnExecution:
 
     async def prepare(self):
         await self.send_frame(self.stream.start())
-        effective = await _effective_settings(self.runtime)
+        effective = await _effective_settings(self.runtime, self.turn.settings_snapshot)
         self.active_artifacts = await opt_runner.resolve_active_artifacts(self.runtime, effective)
         self.effective = self.active_artifacts.settings
 
@@ -208,6 +210,23 @@ class TurnExecution:
                 record(span.set_attribute, "fleet.restored_file_count", restored)
         self.hydrated = True
 
+    async def stage_and_route(self, history_files: AsyncExitStack):
+        self.selected_inputs: list[dict] = []
+        assert self.sandbox is not None
+        if self.turn.project_id is not None:
+            self.stage = "project.stage"
+            self.project = ProjectFiles(
+                self.runtime,
+                self.turn,
+                self.sandbox,
+                history_files,
+                self.effective.daytona_exec_timeout_seconds,
+                self.activity,
+            )
+            # Selected versions are verified in Daytona before the model sees the task.
+            self.selected_inputs = await self.project.stage_selected()
+        await self.route()
+
     async def route(self):
         self.stage = "skills.route"
         with (
@@ -226,6 +245,7 @@ class TurnExecution:
                     self.files,
                     self.budget,
                     self.active_artifacts.skills_decision_lm,
+                    self.selected_inputs,
                 )
             selected_skill_names = [skill.name for skill in self.selection.active_skills]
             routed.update(
@@ -291,6 +311,8 @@ class TurnExecution:
                 )
                 await self.stream.files(run_id, self.manifest)
 
+        inputs_manifest = [*self.manifest, *self.selected_inputs]
+        project_tools = self.project.tools() if self.project else []
         self.stage = "rlm"
         (root_model, model_label), sub_lm = await _interactive_models(
             self.request,
@@ -299,6 +321,7 @@ class TurnExecution:
             self.session.model_override,
             self.session.reasoning_override,
         )
+        self.turn.sub_lm = sub_lm
         self.billing_model = ("primary", model_label)
         tool_skills: dict[str, str] = {}
         self.result = await agent.run_workspace_task(
@@ -306,7 +329,7 @@ class TurnExecution:
                 self.effective,
                 inputs=agent.WorkspaceInputs(
                     task=self.turn.prompt,
-                    files_manifest=self.manifest,
+                    files_manifest=inputs_manifest,
                     memories=[
                         *(f"Approved procedure\n{record.content}" for record in self.procedures),
                         *(
@@ -317,6 +340,7 @@ class TurnExecution:
                     ],
                     history=dspy.History.model_validate(self.session.history_json),
                     prior_turns=self.prior_turns,
+                    project_instructions=(self.turn.project_policy or {}).get("instructions", ""),
                 ),
                 interpreter_factory=make_interpreter_factory(
                     self.sandbox,
@@ -328,14 +352,18 @@ class TurnExecution:
                 ),
                 run_id=self.root_id,
                 emit=emit,
-                session_tools=_session_tools(
-                    self.sessionmaker,
-                    self.turn.session_id,
-                    self.sandbox,
-                    self.prior_turns,
-                    history_files,
-                    self.effective.daytona_exec_timeout_seconds,
-                ),
+                opened_files=self.project.opened if self.project else None,
+                session_tools=[
+                    *_session_tools(
+                        self.sessionmaker,
+                        self.turn.session_id,
+                        self.sandbox,
+                        self.prior_turns,
+                        history_files,
+                        self.effective.daytona_exec_timeout_seconds,
+                    ),
+                    *project_tools,
+                ],
                 selection=self.selection,
                 host_tools=load_host_tools(
                     self.runtime.skills, self.selection, self.effective, owners=tool_skills
@@ -418,6 +446,8 @@ class TurnExecution:
             }
         else:
             children = self.stream.pending_child_snapshots()
+        if self.project is not None:
+            payload["project_inputs"] = self.project.inputs()
         return await _finish_root(
             self.sessionmaker,
             self.turn,
@@ -525,7 +555,7 @@ class TurnExecution:
         try:
             async with asyncio.timeout_at(self.turn.deadline), AsyncExitStack() as history_files:
                 await self.prepare()
-                await self.route()
+                await self.stage_and_route(history_files)
                 await self.invoke(history_files)
                 await self.publish()
             self.status = "completed"

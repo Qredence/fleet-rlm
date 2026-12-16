@@ -3,7 +3,7 @@ import type { MouseEvent } from 'react'
 export function followMarkdownFragment(event: MouseEvent<HTMLElement>) {
   if (event.defaultPrevented || !(event.target instanceof Element)) return
   const href = event.target.closest('a[href^="#"]')?.getAttribute('href')
-  if (!href) return
+  if (!href || /^#\/sessions\/[a-f0-9-]{36}(?:\?run=[a-f0-9-]{36})?$/i.test(href)) return
 
   // The URL fragment belongs to HashRouter. Resolve anchors within this Markdown block.
   event.preventDefault()

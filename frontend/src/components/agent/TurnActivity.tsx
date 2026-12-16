@@ -1,4 +1,4 @@
-import { AlertCircle, Brain, Cpu, Database, FolderUp, Globe, Layers, SquareTerminal, Wrench } from 'lucide-react'
+import { AlertCircle, Brain, Cpu, Database, FolderOpen, FolderUp, Globe, Layers, SquareTerminal, Wrench } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { Button } from '@/components/ui/button'
@@ -50,6 +50,10 @@ const runtimeIcons = {
   skill_context: Layers,
   skill_tool: Wrench,
   memory: Database,
+  project_file: FolderOpen,
+  project_catalog: FolderOpen,
+  project_search: Database,
+  project_excerpt: Layers,
   predict: Brain,
   model: Brain,
   output_parse: AlertCircle,

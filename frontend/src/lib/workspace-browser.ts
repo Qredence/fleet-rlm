@@ -1,11 +1,13 @@
+import type { ProjectFile } from './api'
 import type { WorkspaceFileEntry } from './messages'
 
-export type WorkspaceTab = 'workspace' | 'artifacts'
+export type WorkspaceTab = 'workspace' | 'artifacts' | 'threads' | 'project'
 export const isInlineDocument = (path?: string) => path?.startsWith('files/inline-message-') === true
 export type InlineMessageSelection = { messageId: string; partIndex: number }
 
 type WorkspaceSelection = {
   tab: WorkspaceTab
+  projectFile?: ProjectFile
   path?: string
   inline?: InlineMessageSelection
   reveal?: { path: string }
@@ -14,6 +16,7 @@ type WorkspaceSelection = {
 
 type WorkspaceAction =
   | { type: 'tab'; tab: WorkspaceTab }
+  | { type: 'open-project'; file: ProjectFile }
   | { type: 'open'; path: string; fromChat?: boolean }
   | { type: 'open-inline'; inline: InlineMessageSelection }
   | { type: 'close'; restoreFocus?: boolean }
@@ -50,15 +53,18 @@ export function revealFileFolders(current: ReadonlyMap<string, boolean>, path: s
 export function workspaceSelection(state: WorkspaceSelection, action: WorkspaceAction): WorkspaceSelection {
   switch (action.type) {
     case 'tab':
-      if (state.tab === action.tab) return state
+      if (state.tab === action.tab && !state.projectFile) return state
       return {
         tab: action.tab,
-        path: action.tab === 'artifacts' && state.path && tabForFile(state.path) !== 'artifacts'
+        // Project versions have their own selection. Session paths stay with session views.
+        path: action.tab === 'project' || action.tab === 'threads' || (action.tab === 'artifacts' && state.path && tabForFile(state.path) !== 'artifacts')
           ? undefined : state.path,
       }
+    case 'open-project':
+      return { tab: state.tab, projectFile: action.file }
     case 'open':
       return {
-        tab: action.fromChat ? tabForFile(action.path) : state.tab,
+        tab: action.fromChat || state.tab === 'project' ? tabForFile(action.path) : state.tab,
         path: action.path,
         reveal: action.fromChat ? { path: action.path } : undefined,
       }

@@ -99,6 +99,7 @@ class WorkspaceInputs:
     memories: list[str]
     prior_turns: Sequence[dict[str, str]] = ()
     history: dspy.History | None = None
+    project_instructions: str = ""
 
 
 @dataclass
@@ -116,6 +117,7 @@ class Workspace:
     host_tools: Mapping[str, Callable | dspy.Tool] = field(default_factory=dict)
     selection: SkillSelection | None = None
     session_tools: Sequence[dspy.Tool] = ()
+    opened_files: Mapping | None = None
     optimized_state: dict[str, Any] | None = None
     callbacks: tools.ChildCallbacks | None = None
     activity: RunActivity | None = None
@@ -244,6 +246,13 @@ class _Run:
             # The native guest facade uses a synchronous dispatcher. Keep this
             # async lifecycle on the caller loop, using spawn_agent's JSON contract.
             return await self.delegate(**kwargs["arguments"])
+        session_tool = next(
+            (tool for tool in workspace.session_tools if tool.name == kwargs.get("tool")), None
+        )
+        if name == CALL_TOOL and self.depth == 0 and session_tool is not None:
+            # The dispatcher would await these on a temporary loop. They share the caller's
+            # database pool and Daytona client, so they take plain JSON arguments here.
+            return await session_tool.acall(**kwargs.get("arguments", {}))
         tool_name = kwargs.get("tool") if name == CALL_TOOL else name
         invoke = tools.observe_skill_tool(
             workspace.activity, self.depth, workspace.tool_skills, tool_name, invoke
@@ -364,11 +373,14 @@ class _Run:
                 prediction = invoke_workspace(
                     program,
                     self.prompt,
+                    settings=workspace.settings,
+                    opened_files=None if self.depth else workspace.opened_files,
                     child_lm=workspace.sub_lm if self.depth else None,
                     files_manifest=workspace.inputs.files_manifest,
                     memories=workspace.inputs.memories,
                     active_skills=workspace.active_skills,
                     prior_turns=workspace.inputs.prior_turns,
+                    project_instructions=workspace.inputs.project_instructions,
                     history=workspace.inputs.history if self.depth == 0 else None,
                 )
             if span is not None and not bounded_capture():

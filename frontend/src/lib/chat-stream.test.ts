@@ -36,7 +36,9 @@ it('sends a turn and reads Fleet text and data frames through the SDK', async ()
     onComplete,
   })
 
-  await chat.sendMessage({ text: 'Write a report' }, { body: { pinned_skills: ['pdf'] } })
+  await chat.sendMessage({ text: 'Write a report' }, {
+    body: { pinned_skills: ['pdf'], selected_project_file_ids: ['version-1'] },
+  })
 
   expect(fetchMock).toHaveBeenCalledTimes(1)
   const [path, request] = fetchMock.mock.calls[0]
@@ -46,6 +48,7 @@ it('sends a turn and reads Fleet text and data frames through the SDK', async ()
   expect(JSON.parse(String(request?.body))).toEqual({
     messages: [{ role: 'user', parts: [{ type: 'text', text: 'Write a report' }] }],
     pinned_skills: ['pdf'],
+    selected_project_file_ids: ['version-1'],
   })
   expect(chat.status).toBe('ready')
   expect(chat.error).toBeUndefined()

@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import type { Session } from '@/lib/api'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -10,6 +10,9 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Ellipsis, Pencil, Trash2 } from 'lucide-react'
+import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
+import { errorMessage } from '@/lib/api'
 import { Input } from '@/components/ui/input'
 
 export function SessionActionDialogs({ action, finalFocus, closeAction, title, setTitle, changing, actionError, commitAction }: {
@@ -28,7 +31,7 @@ export function SessionActionDialogs({ action, finalFocus, closeAction, title, s
       <Dialog open={action?.kind === 'rename'} onOpenChange={closeAction}>
         <DialogContent finalFocus={finalFocus}>
           <DialogHeader>
-            <DialogTitle>Rename session</DialogTitle>
+            <DialogTitle>Rename thread</DialogTitle>
             <DialogDescription>Choose a title for this conversation.</DialogDescription>
           </DialogHeader>
           <form className="flex flex-col gap-4" onSubmit={(event) => {
@@ -37,7 +40,7 @@ export function SessionActionDialogs({ action, finalFocus, closeAction, title, s
           }}>
             <FieldGroup>
               <Field>
-                <FieldLabel htmlFor="session-title">Session title</FieldLabel>
+                <FieldLabel htmlFor="session-title">Thread title</FieldLabel>
                 <Input id="session-title" autoFocus maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
               </Field>
             </FieldGroup>
@@ -53,7 +56,7 @@ export function SessionActionDialogs({ action, finalFocus, closeAction, title, s
         <AlertDialogContent initialFocus={cancelDelete} finalFocus={finalFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{action?.session.title}”?</AlertDialogTitle>
-            <AlertDialogDescription>This permanently deletes the conversation and its workspace files.</AlertDialogDescription>
+            <AlertDialogDescription>This permanently deletes the conversation and its workspace files. {action?.session.project_id && 'Shared files, approved memories and project Skills remain in Context.'}</AlertDialogDescription>
           </AlertDialogHeader>
           {actionError && <Alert variant="destructive"><AlertDescription>{actionError}</AlertDescription></Alert>}
           <AlertDialogFooter>
@@ -62,6 +65,44 @@ export function SessionActionDialogs({ action, finalFocus, closeAction, title, s
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </>
+  )
+}
+
+export function ThreadMenu({ session, rename, remove, disabled }: {
+  session: Session
+  rename: (title: string) => Promise<Session>
+  remove: () => Promise<void>
+  disabled: boolean
+}) {
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [kind, setKind] = useState<'rename' | 'delete' | null>(null)
+  const [title, setTitle] = useState(session.title)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function commit() {
+    setBusy(true)
+    try {
+      if (kind === 'rename') await rename(title.trim())
+      else await remove()
+      setKind(null)
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally { setBusy(false) }
+  }
+  return (
+    <>
+      <DeferredDropdownMenu
+        modal={false}
+        trigger={<Button ref={trigger} disabled={disabled || busy} size="icon-sm" variant="ghost" aria-label="Thread options"><Ellipsis /></Button>}
+        items={[
+          { label: 'Rename thread', icon: <Pencil />, onSelect: () => { setError(''); setTitle(session.title); setKind('rename') } },
+          { label: 'Delete thread', variant: 'destructive', icon: <Trash2 />, onSelect: () => { setError(''); setKind('delete') } },
+        ]}
+      />
+      <SessionActionDialogs action={kind && { kind, session }} title={title} setTitle={setTitle}
+        changing={busy} actionError={error} commitAction={commit} finalFocus={() => trigger.current}
+        closeAction={(open) => { if (!open && !busy) setKind(null) }} />
     </>
   )
 }

@@ -52,7 +52,7 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
     }).catch((failure) => {
       if (request.signal.aborted) return
       const missing = failure instanceof ApiError && (failure.status === 404 || failure.status === 422)
-      setLookup({ id: requestedId, missing, error: missing ? 'This session could not be found.' : errorMessage(failure) })
+      setLookup({ id: requestedId, missing, error: missing ? 'This thread could not be found.' : errorMessage(failure) })
     })
     return () => request.abort()
   }, [api, lookupAttempt, needsLookup, requestedId])
@@ -65,7 +65,7 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
   }, [remembered])
 
   async function mutate<T>(request: () => Promise<T>) {
-    if (changingRef.current) throw new Error('A session change is already in progress.')
+    if (changingRef.current) throw new Error('A thread change is already in progress.')
     changingRef.current = true
     setChanging(true)
     try {
@@ -78,8 +78,8 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
     }
   }
 
-  async function create() {
-    const created = await mutate(api.createSession)
+  async function create(projectId?: string) {
+    const created = await mutate(() => api.createSession(undefined, projectId))
     setSessions((items) => [created, ...(items ?? []).filter(({ id }) => id !== created.id)])
     setListError('')
     refresh()

@@ -1,5 +1,5 @@
 import { Download, FileText, PackagePlus, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -55,13 +55,18 @@ async function readPrefix(response: Response, limit: number) {
   }
 }
 
-export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkillInstalled }: {
+export function FilePreview({ api, projectId, sessionId, path, onClose, onDownload, onSkillInstalled, load: loadFile, actions, notice }: {
   api: FleetApi
+  projectId?: string
   sessionId: string
   path: string
   onClose?: () => void
   onDownload: () => Promise<void>
   onSkillInstalled: (skill: Skill) => void
+  /** Reads bytes from another owner, such as a saved project version. */
+  load?: (signal: AbortSignal) => Promise<Response>
+  actions?: ReactNode
+  notice?: ReactNode
 }) {
   const [preview, setPreview] = useState<Preview>()
   const [downloadError, setDownloadError] = useState('')
@@ -76,6 +81,10 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
   // Review the exact instructions and YAML that will be installed.
   const isMarkdown = !isSkillArtifact && (extension === 'md' || extension === 'markdown')
 
+  // Callers often pass an inline loader. Reading it as an event keeps a re-render from refetching.
+  const read = useEffectEvent((signal: AbortSignal) =>
+    loadFile ? loadFile(signal) : api.getFile(sessionId, path, signal))
+
   useEffect(() => {
     const request = new AbortController()
     const mediaType = mediaTypes.get(extension)
@@ -87,7 +96,7 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
         setPreview({ kind: 'unavailable', message: 'Download this file to open it.' })
         return
       }
-      const response = await api.getFile(sessionId, path, request.signal)
+      const response = await read(request.signal)
       if (isInlineDocument(path)) {
         const content = await response.text()
         if (!request.signal.aborted) setPreview({ kind: 'inline', content })
@@ -165,9 +174,10 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{name}</h3>
         {skillDigest && !installed && (
           <Button size="xs" disabled={installing} onClick={() => void install(skillDigest)}>
-            <PackagePlus data-icon="inline-start" /> {installing ? 'Installing…' : 'Install skill'}
+            <PackagePlus data-icon="inline-start" /> {installing ? 'Installing…' : projectId ? 'Install in project' : 'Install skill'}
           </Button>
         )}
+        {actions}
         <Button variant="ghost" size="icon-sm" aria-label="Download file" title="Download file"
           disabled={downloading} onClick={() => void download()}>
           <Download />
@@ -178,11 +188,12 @@ export function FilePreview({ api, sessionId, path, onClose, onDownload, onSkill
           </Button>
         )}
       </header>
+      {notice}
       {downloadError && <Alert variant="destructive"><AlertDescription>{downloadError}</AlertDescription></Alert>}
       {installError && <Alert variant="destructive"><AlertDescription>{installError}</AlertDescription></Alert>}
       {installed && (
         <p role="status" className="shrink-0 border-b px-3 py-2 text-sm">
-          Installed @{installed.name}. It is available in Skills for all sessions.
+          Installed @{installed.name}. {projectId ? 'Available to threads in this project.' : 'Available in Skills for all sessions.'}
         </p>
       )}
       {preview?.kind === 'inline' ? <InlineMessagePages text={preview.content} /> : (

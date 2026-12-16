@@ -1,5 +1,6 @@
 """Postgres tables, type aliases and repository errors."""
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal, TypedDict
 from uuid import UUID
@@ -47,7 +48,7 @@ SESSION_WRITE_LOCK: dict[str, Any] = {"key_share": True}
 type SessionFactory = async_sessionmaker[AsyncSession]
 type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
-type MemoryScope = Literal["session", "global"]
+type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
 
 
@@ -59,10 +60,89 @@ class Base(DeclarativeBase):
     }
 
 
+class Project(Base):
+    __tablename__ = "projects"
+    __table_args__ = (
+        CheckConstraint("revision >= 0"),
+        CheckConstraint("octet_length(instructions) <= 2048"),
+        CheckConstraint("policy_version >= 0"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    name: Mapped[str]
+    revision: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    archived_at: Mapped[datetime | None]
+    instructions: Mapped[str] = mapped_column(server_default=text("''"))
+    # None inherits every available skill, including later installs. [] disables skills.
+    skill_allowlist: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    default_pins: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    policy_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class ProjectSkill(Base):
+    __tablename__ = "project_skills"
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    name: Mapped[str] = mapped_column(primary_key=True)
+    markdown: Mapped[str]
+
+
+class ProjectFile(Base):
+    search_text: Mapped[str | None] = mapped_column(deferred=True)
+    __tablename__ = "project_files"
+    __table_args__ = (
+        UniqueConstraint("project_id", "request_id"),
+        UniqueConstraint("project_id", "revision"),
+        CheckConstraint("size_bytes >= 0"),
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'"),
+        CheckConstraint(
+            "(state = 'committed' AND revision IS NOT NULL AND revision > 0) "
+            "OR (state IN ('staging','abandoned') AND revision IS NULL)"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="RESTRICT"))
+    path: Mapped[str]
+    request_id: Mapped[UUID]
+    request_digest: Mapped[str] = mapped_column(CHAR(64))
+    expected_file_id: Mapped[UUID | None]
+    object_key: Mapped[str] = mapped_column(unique=True)
+    sha256: Mapped[str] = mapped_column(CHAR(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    source_session_id: Mapped[UUID]
+    source_file_id: Mapped[UUID | None]
+    source_run_id: Mapped[UUID | None]
+    source_version: Mapped[str | None]
+    source_kind: Mapped[str]
+    dependency_ids: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
+    state: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    retry_at: Mapped[datetime]
+    revision: Mapped[int | None] = mapped_column(BigInteger)
+
+
+Index(
+    "idx_project_heads",
+    ProjectFile.project_id,
+    ProjectFile.path,
+    ProjectFile.revision.desc(),
+    postgresql_where=ProjectFile.state == "committed",
+)
+Index(
+    "idx_project_recovery", ProjectFile.retry_at, postgresql_where=ProjectFile.state != "committed"
+)
+
+
 class Session(Base):
     __tablename__ = "sessions"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    project_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), index=True
+    )
     title: Mapped[str]
     daytona_sandbox_id: Mapped[str | None] = mapped_column(Text, unique=True)
     pending_sandbox_name: Mapped[str | None]
@@ -102,6 +182,14 @@ class Run(Base):
     error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     finished_at: Mapped[datetime | None]
+    # A project root's frozen catalog view and the verified versions it staged.
+    project_revision: Mapped[int | None] = mapped_column(
+        BigInteger, CheckConstraint("project_revision IS NULL OR project_revision >= 0")
+    )
+    project_inputs: Mapped[list[JsonObject] | None] = mapped_column(JSONB(none_as_null=True))
+    # Nonsecret workspace overrides frozen at admission. Null on legacy rows.
+    settings_snapshot: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
+    project_policy: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
 
 
 Index(_ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)
@@ -135,6 +223,11 @@ class File(Base):
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     kind: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    origin_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
+
+    @property
+    def version(self) -> str:
+        return hashlib.sha256(self.object_key.encode()).hexdigest()
 
 
 class StagedFile(TypedDict):
@@ -159,8 +252,17 @@ class ObjectCleanup(Base):
 
 
 class Memory(Base):
+    project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    origin_session_id: Mapped[UUID | None]
+    origin_run_id: Mapped[UUID | None]
     __tablename__ = "memories"
-    __table_args__ = (UniqueConstraint("source_run_id", name="uq_memories_source_run_id"),)
+    __table_args__ = (
+        UniqueConstraint("source_run_id", name="uq_memories_source_run_id"),
+        CheckConstraint(
+            "procedure_scope IS NULL OR procedure_scope IN ('session', 'project', 'global')",
+            name="ck_memories_procedure_scope",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     session_id: Mapped[UUID | None] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
@@ -176,6 +278,13 @@ class Memory(Base):
         TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
     )
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+Index(
+    "idx_files_origin_run_id",
+    File.origin_run_id,
+    postgresql_where=File.origin_run_id.is_not(None),
+)
 
 
 Index("idx_memories_search_tsv", Memory.search_tsv, postgresql_using="gin")

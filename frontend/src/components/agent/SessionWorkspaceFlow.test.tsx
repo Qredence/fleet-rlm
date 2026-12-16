@@ -5,10 +5,10 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import type { FleetApi, Session, Skill, WorkspaceFile } from '@/lib/api'
+import { ApiError, type FleetApi, type Project, type ProjectFile, type Session, type Skill, type WorkspaceFile } from '@/lib/api'
 import type { ChatSnapshot, createStreamingChat } from '@/lib/chat-stream'
 import type { FleetMessage } from '@/lib/messages'
-import { SessionWorkspace } from './SessionWorkspace'
+import { SessionWorkspace, type Launch } from './SessionWorkspace'
 
 type FakeChat = ChatSnapshot & {
   subscribe: (listener: (snapshot: ChatSnapshot) => void) => () => void
@@ -16,6 +16,9 @@ type FakeChat = ChatSnapshot & {
   sendMessage: ReturnType<typeof vi.fn>
   stop: ReturnType<typeof vi.fn>
 }
+
+// Base UI waits for exit animations before it unmounts a closed dialog.
+Element.prototype.getAnimations ??= () => []
 
 const stream = vi.hoisted(() => ({ createStreamingChat: vi.fn() }))
 vi.mock('@/lib/chat-stream', async () => {
@@ -71,7 +74,7 @@ const transcript: FleetMessage[] = [
 
 function uploadedFile(name: string): WorkspaceFile {
   return {
-    id: name, session_id: 's1', path: `files/${name}`, kind: 'input', sha256: 'abc', size_bytes: 3,
+    id: name, session_id: 's1', path: `files/${name}`, kind: 'input', sha256: 'abc', version: 'abc', size_bytes: 3,
     created_at: '2026-11-01T00:00:00Z',
   }
 }
@@ -93,17 +96,20 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
   } as unknown as FleetApi
 }
 
-function renderWorkspace(api = fakeApi()) {
+function renderWorkspace(api = fakeApi(), scope: {
+  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; launch?: Launch; onLaunched?: () => void
+} = {}) {
   const user = userEvent.setup()
   const props = {
-    onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
+    onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
   }
   render(
     <MemoryRouter>
       <SidebarProvider>
         <SessionWorkspace
-          api={api} token="secret" session={session} skills={skills} skillsError="" visible
-          recentStops={{ current: new Map() }} preferFilesDock={false} setPreferFilesDock={vi.fn()}
+          api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible
+          projectThreads={scope.threads} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
+          recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
           onChatSettingsChange={vi.fn(async () => session)} {...props}
         />
@@ -162,7 +168,7 @@ describe('SessionWorkspace', () => {
 
     await user.type(composer(), 'Find the totals{Enter}')
 
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Find the totals' }, { body: { pinned_skills: [] } }))
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Find the totals' }, { body: { pinned_skills: [], selected_project_file_ids: [] } }))
     expect(composer().value).toBe('')
     expect(screen.getByText('Starting run…')).toBeTruthy()
     expect(onActivity).toHaveBeenCalledWith('s1')
@@ -194,7 +200,7 @@ describe('SessionWorkspace', () => {
     await user.keyboard('now{Enter}')
 
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-      { text: 'Use @pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'] } },
+      { text: 'Use @pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
     ))
   })
 
@@ -230,5 +236,172 @@ describe('SessionWorkspace', () => {
 
     await user.click(sendButton())
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Read the file' }, expect.anything()))
+  })
+
+  describe('in a project', () => {
+    const project: Project = { id: 'p1', name: 'Quarterly', revision: 3, archived_at: null, created_at: '2026-11-01T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 }
+    const projectSession = { ...session, project_id: 'p1' }
+    const saved = (changes: Partial<ProjectFile>): ProjectFile => ({
+      id: 'v1', project_id: 'p1', request_id: 'r1', state: 'committed', path: 'sources/data.csv', revision: 1,
+      sha256: 'a'.repeat(64), size_bytes: 12, source_kind: 'input', source_session_id: 's0', source_file_id: 'f0',
+      source_run_id: null, dependency_ids: null, created_at: '2026-11-01T00:00:00Z', freshness: 'source', ...changes,
+    })
+    const heads = [
+      saved({}),
+      saved({ id: 'v2', path: 'results/total.md', revision: 2, source_kind: 'artifact', freshness: 'stale', dependency_ids: ['v0'] }),
+    ]
+    const projectApi = (overrides: Partial<FleetApi> = {}) => fakeApi({
+      listSkills: vi.fn(async () => []),
+      projectSkills: vi.fn(async () => []),
+      searchProject: vi.fn(async () => []),
+      listMemories: vi.fn(async () => []),
+      listProjectFiles: vi.fn(async () => ({ revision: 3, files: heads })),
+      getProjectFile: vi.fn(async () => new Response('a,b')),
+      saveProjectFile: vi.fn(async (_id: string, save: { path: string }) => ({
+        file: saved({ id: 'v3', path: save.path, revision: 4 }), pending: false,
+      })),
+      ...overrides,
+    })
+
+    async function openProjectTab(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole('tab', { name: 'Context' }))
+    }
+
+    it('previews project files from the default Context view', async () => {
+      const { user, api } = renderWorkspace(projectApi(), { session: projectSession, project, dock: true })
+      await user.click(await screen.findByRole('button', { name: 'Preview sources/data.csv' }))
+      await waitFor(() => expect(api.getProjectFile).toHaveBeenCalledWith('p1', 'v1', expect.any(AbortSignal)))
+      const drafts = screen.getByRole('button', { name: 'Draft artifacts' })
+      drafts.focus()
+      await user.keyboard('{Enter}')
+      expect(document.activeElement).toBe(drafts)
+      expect(screen.queryByText(/Saved project file/)).toBeNull()
+    })
+
+    it('selects saved files for the next message and shows freshness', async () => {
+      const { user } = renderWorkspace(projectApi(), { session: projectSession, project, dock: true })
+      await screen.findByText('Summarize the report')
+      await openProjectTab(user)
+
+      expect(await screen.findByText('Source changed since this result')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Recompute' })).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: 'Use sources/data.csv in the next message' }))
+      expect(screen.getByRole('button', { name: 'Remove sources/data.csv from the next message' }).getAttribute('aria-pressed')).toBe('true')
+
+      const chips = await screen.findByRole('list', { name: 'Project files for the next message' })
+      expect(within(chips).getByText('sources/data.csv')).toBeTruthy()
+      // The resize group claims pointer presses in jsdom, so focus the composer directly.
+      composer().focus()
+      await user.type(composer(), 'Total the rows{Enter}', { skipClick: true })
+
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
+      ))
+      await waitFor(() => expect(screen.queryByRole('list', { name: 'Project files for the next message' })).toBeNull())
+    })
+
+    it('sends the task it was started with once, with the chosen project files', async () => {
+      const onLaunched = vi.fn()
+      renderWorkspace(projectApi({ getMessagePage: vi.fn(async () => page([])) }), {
+        session: projectSession, project, launch: { prompt: 'Total the rows', files: [heads[0]] }, onLaunched,
+      })
+
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
+      ))
+      expect(chat.sendMessage).toHaveBeenCalledTimes(1)
+      expect(onLaunched).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(composer().value).toBe(''))
+    })
+
+    it('publishes the project composer upload before sending the pinned task once', async () => {
+      const api = projectApi({ getMessagePage: vi.fn(async () => page([])) })
+      renderWorkspace(api, {
+        session: projectSession, project,
+        launch: { prompt: 'Check the file', files: [], uploads: [new File(['a'], 'a.csv')], pins: ['pdf-reader'] },
+      })
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        { text: 'Check the file' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
+      ))
+      expect(api.saveProjectFile).toHaveBeenCalledOnce()
+      expect(chat.sendMessage).toHaveBeenCalledOnce()
+    })
+
+    it('lists the project threads beside the chat, grouped by what they need', async () => {
+      const threads: Session[] = [
+        projectSession,
+        { ...session, id: 's2', project_id: 'p1', title: 'Broken import', last_run_status: 'failed' },
+      ]
+      const { user } = renderWorkspace(projectApi(), { session: projectSession, project, threads, dock: true })
+      await screen.findByText('Summarize the report')
+
+      await user.click(await screen.findByRole('tab', { name: 'Threads' }))
+      const attention = screen.getByRole('region', { name: 'Needs you' })
+      expect(within(attention).getByRole('link', { name: /Broken import/ }).getAttribute('href')).toBe('/sessions/s2')
+      expect(within(screen.getByRole('region', { name: 'Idle' })).getByRole('link', { name: /Research/ })).toBeTruthy()
+    })
+
+    it('saves an answer as a reviewed note with its exact digest', async () => {
+      const api = projectApi()
+      const { user } = renderWorkspace(api, { session: projectSession, project })
+      await screen.findByText('The report covers Q3.')
+
+      await user.click(screen.getByRole('button', { name: 'Save answer 1 to project as a note' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Save to project' })
+      expect(within(dialog).getByText('Final answer only. No prompt, trace or reasoning is saved.')).toBeTruthy()
+      await user.click(within(dialog).getByRole('button', { name: 'Save to project' }))
+
+      const digest = Array.from(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('The report covers Q3.'))),
+        (byte) => byte.toString(16).padStart(2, '0'),
+      ).join('')
+      await waitFor(() => expect(api.saveProjectFile).toHaveBeenCalledWith('p1', expect.objectContaining({
+        path: 'notes/answer-turn-1.md', expected_file_id: null,
+        source: { kind: 'answer', session_id: 's1', run_id: 'a1', sha256: digest },
+      })))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save to project' })).toBeNull())
+    })
+
+    it('keeps the draft and focus after a conflicting save', async () => {
+      const saveProjectFile = vi.fn()
+        .mockRejectedValueOnce(new ApiError(412, 'Target changed. Review the latest version.'))
+        .mockResolvedValueOnce({ file: saved({ id: 'v4', path: 'notes/answer-turn-1.md', revision: 5 }), pending: false })
+      const latest = saved({ id: 'v9', path: 'notes/answer-turn-1.md', revision: 4, source_kind: 'answer', freshness: 'unknown' })
+      const listProjectFiles = vi.fn()
+        .mockResolvedValueOnce({ revision: 3, files: heads })
+        .mockResolvedValue({ revision: 4, files: [...heads, latest] })
+      const api = projectApi({ saveProjectFile, listProjectFiles })
+      const { user } = renderWorkspace(api, { session: projectSession, project })
+      await screen.findByText('The report covers Q3.')
+
+      await user.click(screen.getByRole('button', { name: 'Save answer 1 to project as a note' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Save to project' })
+      await user.click(within(dialog).getByRole('button', { name: 'Save to project' }))
+
+      const alert = await within(dialog).findByRole('alert')
+      await waitFor(() => expect(document.activeElement).toBe(alert))
+      expect(within(alert).getByText('Not saved. Your draft is unchanged.')).toBeTruthy()
+      expect(within(dialog).getByRole('button', { name: 'Download draft' })).toBeTruthy()
+
+      await user.click(within(dialog).getByRole('button', { name: 'Review replacement' }))
+      await user.click(within(dialog).getByRole('button', { name: 'Save new version' }))
+      await waitFor(() => expect(saveProjectFile).toHaveBeenCalledTimes(2))
+      const [first, second] = saveProjectFile.mock.calls.map(([, save]) => save)
+      expect(second.request_id).not.toBe(first.request_id)
+      expect(second.expected_file_id).toBe('v9')
+    })
+
+    it('shares project uploads automatically', async () => {
+      const api = projectApi()
+      const { user, onPublished } = renderWorkspace(api, { session: projectSession, project })
+      await screen.findByText('Summarize the report')
+
+      await user.upload(screen.getByLabelText('Attach workspace files'), new File(['a'], 'a.csv'))
+      expect(await screen.findByText('In workspace · Saved to project as sources/a.csv')).toBeTruthy()
+      expect(onPublished).toHaveBeenCalledWith('p1', 4)
+      expect(api.saveProjectFile).toHaveBeenCalledWith('p1', expect.objectContaining({
+        path: 'sources/a.csv', source: { kind: 'file', session_id: 's1', file_id: 'a.csv', sha256: 'abc', version: 'abc' },
+      }))
+    })
   })
 })

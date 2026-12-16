@@ -1,6 +1,7 @@
 """Skill routing, dispatch selection, and memory retrieval and consolidation for a chat turn."""
 
 import asyncio
+import functools
 import logging
 import re
 from collections.abc import Sequence
@@ -61,6 +62,9 @@ async def _consolidate(
     trace_id: str | None,
     budget: ModelCallBudget | None = None,
 ) -> None:
+    if turn.sub_lm is None:
+        _LOG.info("Skipped memory consolidation for %s (no admitted submodel)", turn.run_id)
+        return
     try:
         async with asyncio.timeout(_MEMORY_ADMISSION_SECONDS):
             await runtime.memory_semaphore.acquire()
@@ -101,11 +105,32 @@ def _memory_context(records: Sequence[store.Memory]) -> list[dict]:
         {
             "id": str(record.id),
             "content": record.content,
-            "scope": "global" if record.session_id is None else "session",
+            "scope": "global"
+            if record.session_id is None and not getattr(record, "project_id", None)
+            else "session",
             "approved": bool(record.approved),
         }
         for record in records
     ]
+
+
+async def _save_memory(runtime: Runtime, turn: Turn, candidate: memory.MemoryCandidate) -> None:
+    if candidate.content is None:
+        return
+    project = turn.project_id is not None
+    try:
+        await store.save_or_update_memory(
+            runtime.sessionmaker,
+            project_id=turn.project_id,
+            session_id=turn.session_id if project or candidate.scope == "session" else None,
+            content=candidate.content,
+            approved=candidate.approved,
+            memory_id=UUID(candidate.supersedes_id) if candidate.supersedes_id else None,
+        )
+    except LookupError:
+        if not project:
+            raise
+        _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
 
 
 async def _consolidate_memory(
@@ -119,20 +144,9 @@ async def _consolidate_memory(
         _record_budget(active_span(), budget)
         return
     answer = store.transcript_value(answer)
-
-    async def save(candidate: memory.MemoryCandidate) -> None:
-        if candidate.content is None:
-            return
-        await store.save_or_update_memory(
-            runtime.sessionmaker,
-            session_id=turn.session_id if candidate.scope == "session" else None,
-            content=candidate.content,
-            approved=candidate.approved,
-            memory_id=UUID(candidate.supersedes_id) if candidate.supersedes_id else None,
-        )
-
+    project = turn.project_id is not None
     try:
-        effective = await _effective_settings(runtime)
+        effective = await _effective_settings(runtime, turn.settings_snapshot)
         active_artifacts = await opt_runner.resolve_active_artifacts(runtime, effective)
         effective = active_artifacts.settings
         decision_lm = active_artifacts.memory_decision_lm or await _request_decision_lm(
@@ -144,11 +158,14 @@ async def _consolidate_memory(
             f"{turn.prompt}\n{answer}",
             limit=3,
             include_unapproved=True,
+            include_global=not project,
+            project_id=turn.project_id,
         )
         merged = _memory_context(candidates)
         seen_ids = {item["id"] for item in merged}
         for item in memories:
-            if item["id"] not in seen_ids:
+            # Project turns only revise facts in this project.
+            if item["id"] not in seen_ids and (not project or item["scope"] == "session"):
                 merged.append(item)
                 seen_ids.add(item["id"])
         await memory.consolidate_memory(
@@ -156,7 +173,8 @@ async def _consolidate_memory(
             turn.prompt,
             answer,
             merged[:3],
-            on_save=save,
+            on_save=functools.partial(_save_memory, runtime, turn),
+            sub_lm=turn.sub_lm,
             decision_lm=decision_lm,
             budget=budget,
         )
@@ -179,7 +197,12 @@ async def _consolidate_memory(
 def _select_dispatch(
     turn: Turn, files: list[store.File], prior_turns: list[dict]
 ) -> DispatchRequest | None:
-    if files or prior_turns or set(turn.pinned_skills) - {DISPATCH_SKILL, f"@{DISPATCH_SKILL}"}:
+    if (
+        turn.project_id
+        or files
+        or prior_turns
+        or set(turn.pinned_skills) - {DISPATCH_SKILL, f"@{DISPATCH_SKILL}"}
+    ):
         return None
     return parse_dispatch_request(turn.prompt)
 
@@ -227,6 +250,7 @@ async def _route_turn_skills(
     files: list[store.File],
     budget: ModelCallBudget | None,
     promoted_decision_lm: dspy.BaseLM | None,
+    selected_inputs: Sequence[dict] = (),
 ) -> SkillSelection:
     registry = turn.skills
     if budget is not None:
@@ -250,7 +274,9 @@ async def _route_turn_skills(
                 turn.prompt,
                 turn.pinned_skills,
                 prior_turns=prior_turns,
-                files=[{"path": file.path, "kind": file.kind} for file in files],
+                project=turn.project_id is not None,
+                files=[{"path": file.path, "kind": file.kind} for file in files]
+                + [{"path": entry["project_path"], "kind": "input"} for entry in selected_inputs],
                 decision_lm=budgeted_model(lm, budget, "skill"),
                 deadline=deadline,
             )
@@ -276,7 +302,14 @@ def _record_memory_evidence(
             "Supplied sources": [
                 {
                     "memory_id": str(item.id),
-                    "scope": item.procedure_scope
+                    **(
+                        {"origin_session_id": str(item.origin_session_id)}
+                        if getattr(item, "origin_session_id", None)
+                        else {}
+                    ),
+                    "scope": "project"
+                    if getattr(item, "project_id", None)
+                    else item.procedure_scope
                     or ("global" if item.session_id is None else "session"),
                     "kind": kind,
                     "skill": item.skill_name,
@@ -295,7 +328,14 @@ async def _retrieve_turn_memories(
     with workspace_span("fleet.memory.retrieve", span_type="RETRIEVER") as retrieval:
         if retrieval is not None:
             record(retrieval.set_inputs, {"selected_skills": selected})
-        records = await store.search_memories(runtime.sessionmaker, turn.session_id, turn.prompt)
+        # Legacy global facts were never reviewed for sharing into a project.
+        records = await store.search_memories(
+            runtime.sessionmaker,
+            turn.session_id,
+            turn.prompt,
+            include_global=turn.project_id is None,
+            project_id=turn.project_id,
+        )
         procedure_query = turn.prompt
         for name in turn.pinned_skills:
             procedure_query = _skill_mention(name).sub(" ", procedure_query)
@@ -304,6 +344,7 @@ async def _retrieve_turn_memories(
             turn.session_id,
             procedure_query.strip(),
             [name for name, skill in turn.skills.pin_names().items() if skill.name in selected],
+            turn.project_id,
         )
         task_memories = records
         if "skill-creator" in selected:

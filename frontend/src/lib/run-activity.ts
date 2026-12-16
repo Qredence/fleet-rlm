@@ -7,6 +7,10 @@ const runtimeOperations = {
   skill_context: { running: 'Supplying skill instructions', label: 'Skill instructions' },
   skill_tool: { running: 'Running skill tool', label: 'Skill tool' },
   memory: { running: 'Checking Fleet memory', label: 'Fleet memory lookup' },
+  project_catalog: { running: 'Listing project files', label: 'Project catalog' },
+  project_search: { running: 'Searching project context', label: 'Project search' },
+  project_excerpt: { running: 'Reading conversation', label: 'Project conversation' },
+  project_file: { running: 'Opening project file', label: 'Project file' },
   predict: { running: 'Running DSPy Predict', label: 'DSPy Predict' },
   model: { running: 'Calling model', label: 'Model call' },
   output_parse: { running: 'Parsing structured output', label: 'Structured output parse' },
@@ -22,7 +26,10 @@ export function runActivityTitle(row: RunActivity): string {
   const operation = runtimeOperations[row.kind]
   const label = row.error === 'xml_output' ? 'XML output parse' : operation.label
   const model = row.role === 'decision' ? 'decision model' : row.role === 'submodel' ? 'submodel' : 'primary model'
-  if (row.status === 'running') return row.kind === 'model' ? `Calling ${model}` : operation.running
+  if (row.status === 'running') {
+    if (row.kind === 'project_file') return `Opening ${row.path} · revision ${row.revision}`
+    return row.kind === 'model' ? `Calling ${model}` : operation.running
+  }
   if (row.status === 'interrupted') return `${label} ${row.error === 'timeout' ? 'timed out' : 'interrupted'}`
   if (row.status === 'failed') return `${label} ${row.error === 'timeout' ? 'timed out' : 'failed'}`
   if (row.status === 'skipped') return `${operation.label} skipped`
@@ -48,7 +55,18 @@ function skillRouteTitle(row: RunActivity) {
   return groups.join(' | ')
 }
 
+function projectTitle(row: RunActivity) {
+  switch (row.kind) {
+    case 'project_catalog':
+    case 'project_search': return `${runtimeOperations[row.kind].label} · ${countLabel(row.count ?? 0, 'match', 'matches')}${row.reused ? ' · reused' : ''}`
+    case 'project_excerpt': return row.reused ? 'Reused conversation excerpt' : 'Read conversation excerpt'
+    case 'project_file': return `${row.reused ? 'Reused' : 'Opened'} ${row.path} · revision ${row.revision}${row.historical ? ' · earlier version' : ''}`
+  }
+}
+
 function completedTitle(row: RunActivity, model: string) {
+  const project = projectTitle(row)
+  if (project) return project
   const skills = row.skills?.join(', ')
   switch (row.kind) {
     case 'sandbox': return row.reused ? 'Reused Daytona sandbox' : 'Daytona sandbox ready'

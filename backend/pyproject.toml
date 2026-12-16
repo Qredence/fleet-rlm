@@ -124,6 +124,7 @@ type = "independence"
 modules = [
     "fleet_rlm.http.chat",
     "fleet_rlm.http.workspace",
+    "fleet_rlm.http.projects",
     "fleet_rlm.http.settings",
     "fleet_rlm.http.providers",
     "fleet_rlm.http.optimizations",

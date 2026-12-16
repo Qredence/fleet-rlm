@@ -52,9 +52,11 @@ def metrics(rows, arm):
 def apply_arm(select, settings, registry, ex, decision_lm, *, files=False):
     started = monotonic()
     try:
-        extra = {"files": ex.workspace_files} if files else {}
+        extra = {"files": ex.workspace_files, "project": ex.project} if files else {}
+        if ex.project and not files:
+            extra = {"files": ex.workspace_files}
         pins = list(ex.pinned_skills)
-        if not files:
+        if not files and not ex.project:
             pins.extend(
                 name
                 for name in registry.pin_names()
@@ -69,7 +71,7 @@ def apply_arm(select, settings, registry, ex, decision_lm, *, files=False):
             decision_lm=decision_lm,
             **extra,
         )
-        if files and not selection.automatic_available:
+        if (files or ex.project) and not selection.automatic_available:
             raise RuntimeError("Decision model unavailable")
         return (
             [skill.name for skill in selection.active_skills],
@@ -123,7 +125,7 @@ def evaluate(args):
         if args.calibration
         else None
     )
-    dataset = load_skills_dataset(DATASET, registry, settings=settings)
+    dataset = load_skills_dataset(args.dataset, registry, settings=settings)
     rows = [ex for ex in dataset if ex.split == "holdout"]
     dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
 
@@ -177,7 +179,7 @@ def evaluate(args):
         "decision_model": model,
         "incumbent_ref": args.incumbent,
         "dspy_version": dspy.__version__,
-        "dataset_sha256": hashlib.sha256(DATASET.read_bytes()).hexdigest(),
+        "dataset_sha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
         "calibration": str(args.calibration) if args.calibration else None,
         "calibration_sha256": calibration_sha256,
         "completed_pairs": len(complete),
@@ -205,6 +207,7 @@ if __name__ == "__main__":
         "--incumbent", required=True, help="Git ref with the serving selector"
     )
     parser.add_argument("--repeats", type=int, default=3, choices=range(1, 6))
+    parser.add_argument("--dataset", type=Path, default=DATASET)
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     raise SystemExit(0 if evaluate(parser.parse_args()) else 1)

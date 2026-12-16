@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+import dspy
 from mlflow.entities import LiveSpan
 
 from .. import chatgpt_plan
@@ -36,6 +37,13 @@ class Turn:
     skills: SkillRegistry
     deadline: float
     permit: _TurnPermit
+    sub_lm: dspy.BaseLM | None = None
+    project_id: UUID | None = None
+    project_revision: int | None = None
+    settings_snapshot: dict | None = None
+    # Instructions and Skill policy frozen at admission. None outside projects.
+    project_policy: dict | None = None
+    selected_project_files: tuple[UUID, ...] = ()
     worker: asyncio.Task[list[dict]] | None = None
     finalizing: bool = False
     finalized: bool = False

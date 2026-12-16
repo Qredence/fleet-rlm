@@ -27,7 +27,7 @@ function skillTitle(name: string) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, submitDisabled, modelSelector }: {
+export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, projectUpload, submitDisabled, modelSelector, context }: {
   skills: Skill[]
   pinned: string[]
   setPinned: Dispatch<SetStateAction<string[]>>
@@ -38,8 +38,10 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
   loading: boolean
   attachments: ReactNode
   onUpload?: (files: File[]) => void
+  projectUpload?: boolean
   submitDisabled: boolean
   modelSelector: ReactNode
+  context?: ReactNode
 }) {
   const [mention, setMention] = useState<Mention | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
@@ -140,7 +142,7 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
         onStop={onStop}
         loading={loading}
         submitDisabled={submitDisabled}
-        attachments={attachments}
+        attachments={context ? <>{context}{attachments}</> : attachments}
         onFileDrop={onUpload}
         textareaRef={textarea}
         textareaProps={{
@@ -181,7 +183,7 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
               side="top" align="start" sideOffset={6}
               className="max-h-[min(20rem,var(--available-height))] w-56 max-w-(--available-width)"
               items={[{
-                label: 'Files and attachments',
+                label: projectUpload ? 'Upload to project' : 'Files and attachments',
                 icon: <Paperclip aria-hidden="true" />,
                 disabled: !onUpload,
                 className: 'min-h-9 px-2',

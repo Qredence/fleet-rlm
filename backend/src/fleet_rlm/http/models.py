@@ -64,9 +64,11 @@ def _merge_settings(base: Settings, overrides: dict[str, Any]) -> Settings:
     return base.model_copy(update=clean) if clean else base
 
 
-async def _effective_settings(runtime: Runtime) -> Settings:
-    overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-    return _merge_settings(runtime.settings, overrides)
+async def _effective_settings(runtime: Runtime, snapshot: dict | None = None) -> Settings:
+    """Apply the overrides pinned at admission, or the current ones without a pin."""
+    if snapshot is None:
+        snapshot = await store.get_workspace_settings_overrides(runtime.sessionmaker)
+    return _merge_settings(runtime.settings, snapshot)
 
 
 def _request_root_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
