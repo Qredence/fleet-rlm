@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { ChatPlaceholder } from '@/components/agent/ChatPlaceholder'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
+import type { ThreadOptions } from '@/pages/ProjectPage'
 import { useProjects } from '@/hooks/use-projects'
 import { useSessions } from '@/hooks/use-sessions'
 import { useTheme } from '@/hooks/use-theme'
@@ -65,22 +66,27 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     currentRouteSessionId.current = routeSessionId
   }, [routeSessionId])
 
+  const skillProject = projectRoute?.params.id ?? (chatRoute ? session?.project_id ?? undefined : undefined)
   const refreshSkills = useCallback(() => {
     skillsRequest.current?.abort()
     const request = new AbortController()
     skillsRequest.current = request
-    void api.listSkills(request.signal).then((items) => {
+    void api.listSkills(request.signal, skillProject).then((items) => {
       if (request.signal.aborted) return
       setSkills(items)
       setSkillsError('')
     }).catch((failure) => {
       if (!request.signal.aborted) setSkillsError(errorMessage(failure))
     })
-  }, [api])
+  }, [api, skillProject])
 
   useEffect(() => {
     refreshSkills()
-    return () => skillsRequest.current?.abort()
+    window.addEventListener('fleet-skills-changed', refreshSkills)
+    return () => {
+      skillsRequest.current?.abort()
+      window.removeEventListener('fleet-skills-changed', refreshSkills)
+    }
   }, [refreshSkills])
 
   useEffect(() => {
@@ -110,9 +116,10 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     void navigate(`/projects/${project.id}`)
   }
 
-  async function startThread(project: Project, task: string, files: ProjectFile[]) {
+  async function startThread(project: Project, task: string, files: ProjectFile[], options: ThreadOptions) {
     const created = await sessions.create(project.id)
-    setLaunch({ sessionId: created.id, prompt: task, files })
+    if (Object.keys(options.settings).length) await sessions.update(created.id, options.settings)
+    setLaunch({ sessionId: created.id, prompt: task, files, pins: options.pins, uploads: options.uploads })
     void navigate(`/sessions/${created.id}`)
   }
 
@@ -148,6 +155,13 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   }
 
   const routedProject = projects.projects.find(({ id }) => id === projectRoute?.params.id?.toLowerCase())
+  const sessionProject = projects.projects.find(({ id }) => id === session?.project_id)
+  const allowedSkills = sessionProject?.skill_allowlist
+  // A project thread offers only the Skills its project allows.
+  const sessionSkills = useMemo(
+    () => allowedSkills ? (skills ?? []).filter(({ name }) => allowedSkills.includes(name)) : skills ?? [],
+    [skills, allowedSkills],
+  )
   const visibleSessions = session && !sessions.sessions.some(({ id }) => id === session.id)
     ? [session, ...sessions.sessions]
     : sessions.sessions
@@ -180,8 +194,13 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
         {session && !session.deleting && (chatRoute || hasOpenedChat) && (
           <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} chat /> : null}>
             <SessionWorkspace
-              api={api} token={token} session={session} skills={skills ?? []}
-              project={projects.projects.find(({ id }) => id === session.project_id)}
+              api={api} token={token} session={session} skills={sessionSkills}
+              project={sessionProject} onPublished={projects.published}
+              onDeleteThread={sessionProject && (async () => {
+                await sessions.remove(session.id)
+                recentStops.current.delete(session.id)
+                if (currentRouteSessionId.current === session.id) void navigate(`/projects/${sessionProject.id}`, { replace: true })
+              })}
               projectThreads={session.project_id ? visibleSessions.filter(({ project_id }) => project_id === session.project_id) : undefined}
               running={running} launch={launch?.sessionId === session.id ? launch : undefined}
               onLaunched={() => setLaunch(undefined)}
@@ -201,7 +220,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
           ) : (
             <ChatPlaceholder
               loading={sessions.loading} error={sessions.error || actionError}
-              actionLabel={sessions.error ? 'Retry' : 'New session'} disabled={sessions.changing}
+              actionLabel={sessions.error ? 'Retry' : 'New thread'} disabled={sessions.changing}
               onAction={sessions.error ? sessions.retry : () => void createSession()}
             />
           )} />
@@ -223,9 +242,10 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
             <Deferred key={routedProject.id} fallback={<PageLoading title={routedProject.name} />}>
               <ProjectPage
                 api={api} project={routedProject} sessions={visibleSessions} running={running} changing={sessions.changing}
-                onStart={(task, files) => startThread(routedProject, task, files)}
+                skills={skills ?? []} onStart={(task, files, options) => startThread(routedProject, task, files, options)}
                 onNewThread={() => void createSession(routedProject)}
                 onRename={async (project, name) => { await projects.rename(project, name) }}
+                onEditPolicy={async (project, policy) => { await projects.editPolicy(project, policy) }}
                 onArchive={async (project) => {
                   await projects.archive(project)
                   void navigate('/', { replace: true })

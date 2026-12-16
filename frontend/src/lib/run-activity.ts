@@ -7,6 +7,9 @@ const runtimeOperations = {
   skill_context: { running: 'Supplying skill instructions', label: 'Skill instructions' },
   skill_tool: { running: 'Running skill tool', label: 'Skill tool' },
   memory: { running: 'Checking Fleet memory', label: 'Fleet memory lookup' },
+  project_catalog: { running: 'Listing project files', label: 'Project catalog' },
+  project_search: { running: 'Searching project context', label: 'Project search' },
+  project_excerpt: { running: 'Reading conversation', label: 'Project conversation' },
   project_file: { running: 'Opening project file', label: 'Project file' },
   predict: { running: 'Running DSPy Predict', label: 'DSPy Predict' },
   model: { running: 'Calling model', label: 'Model call' },
@@ -52,7 +55,18 @@ function skillRouteTitle(row: RunActivity) {
   return groups.join(' | ')
 }
 
+function projectTitle(row: RunActivity) {
+  switch (row.kind) {
+    case 'project_catalog':
+    case 'project_search': return `${runtimeOperations[row.kind].label} · ${countLabel(row.count ?? 0, 'match', 'matches')}${row.reused ? ' · reused' : ''}`
+    case 'project_excerpt': return row.reused ? 'Reused conversation excerpt' : 'Read conversation excerpt'
+    case 'project_file': return `${row.reused ? 'Reused' : 'Opened'} ${row.path} · revision ${row.revision}${row.historical ? ' · earlier version' : ''}`
+  }
+}
+
 function completedTitle(row: RunActivity, model: string) {
+  const project = projectTitle(row)
+  if (project) return project
   const skills = row.skills?.join(', ')
   switch (row.kind) {
     case 'sandbox': return row.reused ? 'Reused Daytona sandbox' : 'Daytona sandbox ready'
@@ -61,7 +75,6 @@ function completedTitle(row: RunActivity, model: string) {
     case 'skill_context': return `Supplied skill instructions · ${skills}`
     case 'skill_tool': return `Ran ${row.tool} · ${skills}`
     case 'memory': return memoryTitle(row)
-    case 'project_file': return `Opened ${row.path} · revision ${row.revision}${row.historical ? ' · earlier version' : ''}`
     case 'model': return `${row.cached ? 'Cache hit for' : 'Called'} ${model}${row.model ? ` · ${row.model}` : ''}`
     case 'publish': return row.artifacts ? `Published ${countLabel(row.artifacts, 'artifact')}` : 'No new artifacts to publish'
     case 'omitted': return `${countLabel(row.omitted ?? 0, 'additional activity row')} omitted`

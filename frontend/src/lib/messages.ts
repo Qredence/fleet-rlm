@@ -39,9 +39,15 @@ export interface RunActivity {
   id: string
   parent_id: string | null
   kind: 'sandbox' | 'worker' | 'skill_route' | 'skill_context' | 'skill_tool' | 'memory'
-    | 'project_file' | 'predict' | 'model' | 'output_parse' | 'publish' | 'omitted'
+    | 'project_search' | 'project_catalog' | 'project_excerpt' | 'project_file' | 'predict' | 'model' | 'output_parse' | 'publish' | 'omitted'
   status: 'running' | 'completed' | 'failed' | 'interrupted' | 'skipped' | 'recovered'
   elapsed_ms: number | null
+  file_id?: string
+  project_id?: string
+  thread_id?: string
+  exchange_id?: string
+  freshness?: string
+  count?: number
   reused?: boolean
   pinned?: boolean
   pinned_skills?: string[]

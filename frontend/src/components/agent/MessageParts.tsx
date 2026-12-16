@@ -46,7 +46,62 @@ const spendingOutcomes = ['results', 'no_results', 'opened', 'truncated']
 
 const inlineMarkdownLimit = 16_384
 const inlineExcerptLength = 240
-export function MessageParts({ parts, live = false, openInline, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
+type SourceDownload = (id: string, path: string) => Promise<void>
+
+function addMemorySources(row: RunActivity, links: Map<string, React.ReactNode>) {
+  const outputs = row.evidence?.outputs as Record<string, unknown> | undefined
+  const supplied = outputs?.['Supplied sources']
+  if (Array.isArray(supplied)) for (const item of supplied) {
+    if (typeof item?.memory_id !== 'string') continue
+    links.set(item.memory_id, <a className="underline" href={`#/memories?memory_id=${encodeURIComponent(item.memory_id)}`}>Supplied {item.scope} {item.kind} · {item.memory_id.slice(-8)}</a>)
+  }
+}
+
+function TurnSources({ rows, download, answer }: { rows: RunActivity[]; download: SourceDownload; answer: string }) {
+  const [failed, setFailed] = useState(false)
+  const links = new Map<string, React.ReactNode>()
+  for (const row of rows) {
+    if (row.status !== 'completed') continue
+    if (row.kind === 'project_file' && row.file_id && row.path && !links.has(row.file_id)) {
+      const { file_id: id, path } = row
+      links.set(id, <button type="button" className="text-left underline underline-offset-2" onClick={() => {
+        setFailed(false)
+        void download(id, path).catch(() => setFailed(true))
+      }}>Download {path} · rev {row.revision} · {row.freshness}{row.selected ? ' · selected' : ' · discovered'}</button>)
+    }
+    if (row.kind === 'project_excerpt' && row.thread_id && row.exchange_id) {
+      const href = `#/sessions/${row.thread_id}?run=${row.exchange_id}`
+      if (!answer.includes(href)) links.set(href, <a className="underline" href={href}>Consulted thread · {row.thread_id.slice(-8)}</a>)
+    }
+    if (row.kind === 'memory') {
+      addMemorySources(row, links)
+    }
+  }
+  if (!links.size) return null
+  return <section aria-label="Sources" className="mt-2 space-y-1 text-xs text-muted-foreground">
+    <strong>Sources</strong>
+    {[...links].map(([key, link]) => <div key={key} className="wrap-anywhere">{link}</div>)}
+    {failed && <p role="alert">This version could not be downloaded.</p>}
+  </section>
+}
+
+function Usage({ rows, errors, elapsed }: { rows: RunActivity[]; errors: number; elapsed?: number | null }) {
+  const models = rows.filter(row => row.kind === 'model')
+  const tools = rows.filter(row => row.kind.startsWith('project_'))
+  return <div className="space-y-1 text-xs text-muted-foreground">
+    {(['primary', 'decision', 'submodel'] as const).map(role => {
+      const calls = models.filter(row => row.role === role)
+      if (!calls.length) return null
+      const tokens = (field: 'input_tokens' | 'output_tokens') => calls.some(row => row[field] == null) ? '—' : calls.reduce((n, row) => n + (row[field] ?? 0), 0).toLocaleString()
+      return <p key={role}>{role} · {calls.length} calls · {tokens('input_tokens')} tokens in · {tokens('output_tokens')} out</p>
+    })}
+    <p>{tools.length} project operations · {new Set(tools.map(row => row.file_id).filter(Boolean)).size} unique files · {errors} recovered errors{elapsed != null && ` · ${(elapsed / 1000).toFixed(1)} s`}</p>
+    {rows.some(row => row.kind === 'omitted') && <p>Some activity was omitted. Counts are partial.</p>}
+  </div>
+}
+
+export function MessageParts({ downloadSource, parts, live = false, openInline, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
+  downloadSource?: SourceDownload
   parts: FleetPart[]
   live?: boolean
   openInline?: (index: number, trigger: HTMLButtonElement) => void
@@ -235,7 +290,9 @@ export function MessageParts({ parts, live = false, openInline, preview, downloa
         )
         return (
           <div className="markdown min-w-0" key={index} onClick={followMarkdownFragment}>
-            <Markdown {...chatMarkdown} components={answerComponents}>{part.text}</Markdown>
+            <Markdown {...chatMarkdown} components={answerComponents}>
+              {part.text.replace(/(^|\s)(#\/sessions\/[a-f0-9-]{36}\?run=[a-f0-9-]{36})/gi, '$1[Source thread]($2)')}
+            </Markdown>
           </div>
         )
       default:
@@ -259,6 +316,7 @@ export function MessageParts({ parts, live = false, openInline, preview, downloa
             </TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
               <Trace>
+                {!live && runtime.size > 0 && <Usage rows={[...runtime.values()].map(part => part.data)} errors={recovered + runtimeRecoveries} elapsed={details?.data.elapsed_ms} />}
                 {activity.map(({ part, index }) => renderPart(part, index))}
                 {recordedTrace && <RecordedTrace load={recordedTrace} />}
               </Trace>
@@ -267,6 +325,7 @@ export function MessageParts({ parts, live = false, openInline, preview, downloa
         </Trace>
       )}
       {parts.map((part, index) => (part.type === 'text' || part.type === 'data-file-tree') && renderPart(part, index))}
+      {answered && !live && downloadSource && <TurnSources rows={[...runtime.values()].map(part => part.data)} download={downloadSource} answer={parts.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')} />}
       {(details || submissions.size > 0) && (
         <Trace>
           <TurnDetailsActivity details={details?.data} submissions={[...submissions.values()]} refine={live ? undefined : refine} resolveTraceLink={resolveTraceLink} />

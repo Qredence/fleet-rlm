@@ -28,7 +28,8 @@ const followUpDelays = [2500, 6000]
 const memoryLimit = 100
 
 const memoryKinds = { '': 'All kinds', fact: 'Facts', procedure: 'Procedures' }
-const memoryScopes = { '': 'All scopes', global: 'Global scope', session: 'Session scope' }
+const memoryScopes = { '': 'All scopes', global: 'Global scope', session: 'Session or project scope' }
+const scopeLabels = { global: 'Global scope', project: 'Project scope', session: 'Session scope' } as const
 
 function MemoryFilter({ label, value, options, onChange }: {
   label: string
@@ -196,7 +197,7 @@ function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll
       return
     }
     const global = changed && (changed.source_run_id
-      ? changed.approved && changed.procedure_scope === 'global' : !changed.session_id)
+      ? changed.approved && changed.procedure_scope === 'global' : !changed.session_id && !changed.project_id)
     const keep = changed && (approved === undefined || approved === changed.approved)
       && (!scope || global === (scope === 'global'))
     request.current?.abort()
@@ -270,7 +271,7 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
   const [deleting, setDeleting] = useState(false)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
-  const isProcedure = Boolean(memory.source_run_id)
+  const isProcedure = Boolean(memory.source_run_id || memory.origin_run_id)
   const evaluation = useMemoryEvaluation(api, memory.evaluation_job_id)
   const { testedArm, qualified } = evaluatedText(evaluation.job, memory.content)
 
@@ -301,14 +302,14 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
             <Link to={`/sessions/${memory.session_id}`} className="min-w-0 truncate text-xs text-muted-foreground underline-offset-4 hover:underline">
               {sessionTitle ?? 'Session memory'}
             </Link>
-          ) : <span className="text-xs text-muted-foreground">Global memory</span>}
+          ) : <span className="text-xs text-muted-foreground">{memory.project_id ? 'Project memory' : 'Global memory'}</span>}
           <Badge variant={memory.approved ? 'secondary' : 'outline'}>
             {memory.approved ? 'Approved' : 'Pending review'}
           </Badge>
           {isProcedure && (
             <>
               <Badge variant="outline">{memory.skill_name ? `Procedure · @${memory.skill_name}` : 'Procedure'}</Badge>
-              <Badge variant="outline">{memory.procedure_scope === 'global' ? 'Global scope' : 'Session scope'}</Badge>
+              <Badge variant="outline">{scopeLabels[memory.procedure_scope ?? 'session']}</Badge>
             </>
           )}
         </div>
@@ -376,10 +377,12 @@ function MemoryApproval({ memory, disabled, qualified, save }: {
   qualified: boolean
   save: (edit: MemoryEdit) => Promise<void>
 }) {
-  const isProcedure = Boolean(memory.source_run_id)
-  const canApproveGlobally = isProcedure && memory.procedure_scope !== 'global'
-  const edit: MemoryEdit = isProcedure && !memory.approved
-    ? { approved: true, procedure_scope: 'session' }
+  const scope = memory.source_run_id ? 'session' : memory.origin_run_id ? 'project' : undefined
+  const canApproveGlobally = Boolean(memory.source_run_id) && memory.procedure_scope !== 'global'
+  // Only a procedure from a project thread can be shared with the project's other threads.
+  const canShareWithProject = canApproveGlobally && Boolean(memory.project_id) && memory.procedure_scope !== 'project'
+  const edit: MemoryEdit = scope && !memory.approved
+    ? { approved: true, procedure_scope: scope }
     : { approved: !memory.approved }
 
   return (
@@ -387,13 +390,19 @@ function MemoryApproval({ memory, disabled, qualified, save }: {
       {canApproveGlobally && (
         <p className="mb-1 basis-full text-sm text-muted-foreground">
           {!memory.approved && <>Suggested scope is {memory.suggested_scope === 'global' ? 'Global' : 'Session'}. </>}
+          {canShareWithProject && <>Project approval offers it to relevant runs in this project&apos;s other threads. </>}
           Global approval makes this procedure available to relevant runs in any session on this Fleet instance.
         </p>
       )}
       <Button variant="outline" size="sm" disabled={disabled} onClick={() => void save(edit)}>
         {memory.approved ? <Undo2 data-icon="inline-start" /> : <Check data-icon="inline-start" />}
-        {memory.approved ? 'Revoke approval' : isProcedure ? 'Approve for this session' : 'Approve'}
+        {memory.approved ? 'Revoke approval' : scope ? `Approve for this ${scope}` : 'Approve'}
       </Button>
+      {canShareWithProject && (
+        <Button variant="outline" size="sm" disabled={disabled} onClick={() => void save({ approved: true, procedure_scope: 'project' })}>
+          Approve for this project
+        </Button>
+      )}
       {canApproveGlobally && (
         <Button variant="outline" size="sm" disabled={disabled || (memory.evaluation_available != null && !qualified)} onClick={() => void save({ approved: true, procedure_scope: 'global' })}>
           Approve globally

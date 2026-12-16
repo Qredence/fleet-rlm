@@ -33,12 +33,20 @@ export interface WorkspaceFile extends WorkspaceFileEntry {
   created_at: string
 }
 
-export interface Project {
+export interface Project extends ProjectPolicy {
   id: string
   name: string
   revision: number
   archived_at: string | null
   created_at: string
+  policy_version: number
+}
+
+/** Reviewed guidance for every turn in a project. A null allowlist allows every Skill, including later installs. */
+export interface ProjectPolicy {
+  instructions: string
+  skill_allowlist: string[] | null
+  default_pins: string[]
 }
 
 export type ProjectFolder = 'sources' | 'results' | 'notes'
@@ -78,21 +86,24 @@ export interface ProjectSave {
   source: ProjectSaveSource
 }
 
-export type MemoryScope = 'session' | 'global'
+export type MemoryScope = 'session' | 'project' | 'global'
 export type MemoryKind = 'fact' | 'procedure'
 
 export interface MemoryFilters {
+  project_id?: string
   session_id?: string
   memory_id?: string
   approved?: boolean
   kind?: MemoryKind
-  scope?: MemoryScope
+  scope?: Exclude<MemoryScope, 'project'>
   q?: string
   before_id?: string
   limit?: number
 }
 
 export interface Memory {
+  origin_session_id?: string | null
+  origin_run_id?: string | null
   id: string
   session_id: string | null
   source_run_id: string | null
@@ -104,6 +115,8 @@ export interface Memory {
   created_at: string
   evaluation_available?: boolean | null
   evaluation_job_id?: string | null
+  /** The source session's project. Only its procedures can be shared with that project. */
+  project_id?: string | null
 }
 
 export type MemoryEdit =
@@ -605,7 +618,7 @@ export function createApi(token?: string) {
     return (await request(path, init, authenticated)).json()
   }
 
-  function writeJson(method: 'POST' | 'PATCH', body: object): RequestInit {
+  function writeJson(method: 'POST' | 'PATCH' | 'PUT', body: object): RequestInit {
     return { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }
   }
 
@@ -628,22 +641,72 @@ export function createApi(token?: string) {
     readiness: (signal?: AbortSignal) => json<{ status: 'ok' }>('/readyz', { signal }, false),
     resolveTraceLink: (id: string, signal: AbortSignal) =>
       json<{ url: string | null }>(`/api/traces/${encodeURIComponent(id)}/link`, { signal }),
-    getRunTrace: (id: string, runId: string, signal: AbortSignal) =>
-      json<{ spans: RecordedSpan[] }>(`${sessionPath(id)}/runs/${encodeURIComponent(runId)}/trace`, { signal }),
-    listSessions: (signal?: AbortSignal) => json<Session[]>(sessionsPath, { signal }),
+    async getRunTrace(id: string, runId: string, signal: AbortSignal) {
+      const url = `${sessionPath(id)}/runs/${encodeURIComponent(runId)}/trace`
+      const spans: RecordedSpan[] = []
+      let offset = 0
+      for (let page = 0; page < 10; page++) {
+        const result = await json<{ spans: RecordedSpan[]; next_offset?: number }>(offset ? `${url}?offset=${offset}` : url, { signal })
+        const more = result.next_offset
+        if (!more || more <= offset || page === 9) {
+          spans.push(...result.spans)
+          break
+        }
+        spans.push(...result.spans.filter((span) => span.id !== 'omitted'))
+        offset = more
+      }
+      return { spans }
+    },
+    async listSessions(signal?: AbortSignal) {
+      const rows = await json<Session[]>(sessionsPath, { signal })
+      while (rows.length && rows.length % 100 === 0) {
+        const page = await json<Session[]>(`${sessionsPath}?offset=${rows.length}`, { signal })
+        if (!page.length) break
+        rows.push(...page)
+      }
+      return rows
+    },
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
+    previewChatModel: (model: string | null, signal?: AbortSignal) =>
+      json<ChatModel>(model ? `/api/chat-model?model=${encodeURIComponent(model)}` : '/api/chat-model', { signal }),
     getChatModel: (id: string, signal?: AbortSignal) =>
       json<ChatModel>(`${sessionPath(id)}/chat-model`, { signal }),
     createSession: (title?: string, projectId?: string) =>
       json<Session>(sessionsPath, writeJson('POST', { title, project_id: projectId })),
-    listProjects: (signal?: AbortSignal) => json<Project[]>(`${projectsPath}?limit=100`, { signal }),
+    async listProjects(signal?: AbortSignal) {
+      const rows = await json<Project[]>(`${projectsPath}?limit=100`, { signal })
+      while (rows.length && rows.length % 100 === 0) {
+        const page = await json<Project[]>(`${projectsPath}?limit=100&offset=${rows.length}`, { signal })
+        if (!page.length) break
+        rows.push(...page)
+      }
+      return rows
+    },
+    projectSkills: (id: string, signal?: AbortSignal) => json<string[]>(`${projectPath(id)}/skills`, { signal }),
+    async removeProjectSkill(id: string, name: string) {
+      await request(`${projectPath(id)}/skills/${encodeURIComponent(name)}`, { method: 'DELETE' })
+    },
+    searchProject: (id: string, q: string, signal?: AbortSignal) =>
+      json<{ id: string; kind: string; title: string; snippet: string; link: string | null }[]>(`${projectPath(id)}/search?q=${encodeURIComponent(q)}`, { signal }),
     createProject: (name: string) => json<Project>(projectsPath, writeJson('POST', { name })),
     editProject: (id: string, changes: { expected_revision: number; name?: string; archive?: boolean }) =>
       json<Project>(projectPath(id), writeJson('PATCH', changes)),
-    listProjectFiles(id: string, options: { path?: string; offset?: number } = {}, signal?: AbortSignal) {
+    getProject: (id: string) => json<Project>(projectPath(id)),
+    editProjectPolicy: (id: string, expected_version: number, policy: ProjectPolicy) =>
+      json<Project>(`${projectPath(id)}/policy`, writeJson('PUT', { expected_version, ...policy })),
+    async listProjectFiles(id: string, options: { path?: string; offset?: number } = {}, signal?: AbortSignal) {
       const params = new URLSearchParams({ limit: '100', offset: String(options.offset ?? 0) })
       if (options.path) params.set('path', options.path)
-      return json<ProjectFilePage>(`${projectPath(id)}/files?${params}`, { signal })
+      const read = () => json<ProjectFilePage>(`${projectPath(id)}/files?${params}`, { signal })
+      const page = await read()
+      params.set('revision', String(page.revision))
+      while (options.offset === undefined && page.files.length && page.files.length % 100 === 0) {
+        params.set('offset', String(page.files.length))
+        const next = await read()
+        if (!next.files.length) break
+        page.files.push(...next.files)
+      }
+      return page
     },
     async saveProjectFile(id: string, save: ProjectSave) {
       const response = await request(`${projectPath(id)}/files`, writeJson('POST', save))
@@ -704,7 +767,7 @@ export function createApi(token?: string) {
       )
       return result.memory
     },
-    listSkills: (signal?: AbortSignal) => json<Skill[]>('/api/skills', { signal }),
+    listSkills: (signal?: AbortSignal, projectId?: string) => json<Skill[]>(projectId ? `/api/skills?project_id=${encodeURIComponent(projectId)}` : '/api/skills', { signal }),
     getSkill: (name: string, signal?: AbortSignal) =>
       json<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`, { signal }),
     installSkill: (id: string, path: string, sha256: string) =>

@@ -1,4 +1,4 @@
-import { Check, FolderUp, Package, Paperclip, Plus } from 'lucide-react'
+import { Check, Package, Paperclip, Plus } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react'
 import { Button } from '@/components/ui/button'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
@@ -27,7 +27,7 @@ function skillTitle(name: string) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, onShareUpload, submitDisabled, modelSelector, context }: {
+export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, projectUpload, submitDisabled, modelSelector, context }: {
   skills: Skill[]
   pinned: string[]
   setPinned: Dispatch<SetStateAction<string[]>>
@@ -38,8 +38,7 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
   loading: boolean
   attachments: ReactNode
   onUpload?: (files: File[]) => void
-  /** Present in project sessions: upload, then review a save to the project. */
-  onShareUpload?: (files: File[]) => void
+  projectUpload?: boolean
   submitDisabled: boolean
   modelSelector: ReactNode
   context?: ReactNode
@@ -48,7 +47,6 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
   const [activeIndex, setActiveIndex] = useState(0)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
-  const sharePicker = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const pendingCaret = useRef<number | null>(null)
   const listId = useId()
@@ -176,14 +174,6 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
                 onUpload?.(files)
               }}
             />
-            <input
-              ref={sharePicker} type="file" multiple hidden aria-label="Add files to the project"
-              onChange={(event) => {
-                const files = Array.from(event.currentTarget.files ?? [])
-                event.currentTarget.value = ''
-                onShareUpload?.(files)
-              }}
-            />
             <DeferredDropdownMenu
               trigger={(
                 <Button variant="ghost" size="icon" aria-label="Add to chat" className="rounded-(--prompt-inner-radius)">
@@ -193,18 +183,12 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
               side="top" align="start" sideOffset={6}
               className="max-h-[min(20rem,var(--available-height))] w-56 max-w-(--available-width)"
               items={[{
-                label: onShareUpload ? 'This session' : 'Files and attachments',
+                label: projectUpload ? 'Upload to project' : 'Files and attachments',
                 icon: <Paperclip aria-hidden="true" />,
                 disabled: !onUpload,
                 className: 'min-h-9 px-2',
                 onSelect: () => filePicker.current?.click(),
-              }, ...onShareUpload ? [{
-                label: 'Add to project…',
-                icon: <FolderUp aria-hidden="true" />,
-                disabled: !onUpload,
-                className: 'min-h-9 px-2',
-                onSelect: () => sharePicker.current?.click(),
-              }] : []]}
+              }]}
               checkboxGroup={skills.length ? {
                 label: 'Skills',
                 options: skills.map(({ name, description }) => ({

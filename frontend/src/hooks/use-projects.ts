@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, errorMessage, type FleetApi, type Project, type ProjectFile, type ProjectFilePage, type ProjectSave } from '@/lib/api'
+import { ApiError, errorMessage, type FleetApi, type Project, type ProjectFile, type ProjectFilePage, type ProjectPolicy, type ProjectSave } from '@/lib/api'
 
 const saveRetryMs = 2000
 const saveAttempts = 30
@@ -16,7 +16,10 @@ export function useProjects(api: FleetApi) {
     listRequest.current = request
     void api.listProjects(request.signal).then((items) => {
       if (request.signal.aborted) return
-      setProjects(items)
+      setProjects((previous) => {
+        const revisions = new Map(previous?.map(({ id, revision }) => [id, revision]))
+        return items.map((item) => ({ ...item, revision: Math.max(item.revision, revisions.get(item.id) ?? 0) }))
+      })
       setEnabled(true)
       setError('')
     }).catch((failure) => {
@@ -48,11 +51,24 @@ export function useProjects(api: FleetApi) {
   return {
     projects: projects ?? [], loading: projects === null && !error, error, refresh,
     enabled,
+    published: (id: string, revision: number) => {
+      setProjects((items) => items?.map((item) => item.id === id && item.revision < revision
+        ? { ...item, revision } : item) ?? null)
+    },
     create: async (name: string) => replace(await api.createProject(name)),
     rename: async (project: Project, name: string) =>
       replace(await api.editProject(project.id, { expected_revision: project.revision, name })),
     archive: async (project: Project) =>
       replace(await api.editProject(project.id, { expected_revision: project.revision, archive: true })),
+    editPolicy: async (project: Project, policy: ProjectPolicy) => {
+      try {
+        return replace(await api.editProjectPolicy(project.id, project.policy_version, policy))
+      } catch (failure) {
+        // Load the newer version so the next edit starts from it.
+        if (failure instanceof ApiError && failure.status === 409) refresh()
+        throw failure
+      }
+    },
   }
 }
 

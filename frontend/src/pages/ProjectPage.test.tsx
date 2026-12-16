@@ -5,12 +5,13 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import type { FleetApi, Project, ProjectFile, Session } from '@/lib/api'
+import { ApiError } from '@/lib/api'
+import type { FleetApi, Project, ProjectFile, Session, Skill } from '@/lib/api'
 import { ProjectPage } from './ProjectPage'
 
 Element.prototype.getAnimations ??= () => []
 
-const project: Project = { id: 'p1', name: 'Quarterly', revision: 1, archived_at: null, created_at: '2026-12-01T00:00:00Z' }
+const project: Project = { id: 'p1', name: 'Quarterly', revision: 1, archived_at: null, created_at: '2026-12-01T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 }
 const file: ProjectFile = {
   id: 'v1', project_id: 'p1', request_id: 'r1', state: 'committed', path: 'sources/data.csv', revision: 1,
   sha256: 'a'.repeat(64), size_bytes: 12, source_kind: 'input', source_session_id: 's0', source_file_id: 'f0',
@@ -21,9 +22,23 @@ const thread = (id: string, title: string, changes: Partial<Session> = {}): Sess
   created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...changes,
 })
 
-function renderPage(onStart = vi.fn(async () => {}), running: string | null = null) {
+const skills: Skill[] = [
+  { name: 'report-writing', description: 'Write reports' },
+  { name: 'xlsx', description: 'Edit workbooks' },
+  { name: 'pdf', description: 'Read PDF files' },
+]
+
+function renderPage(onStart = vi.fn(async () => {}), running: string | null = null, onEditPolicy = vi.fn(async () => {})) {
   const user = userEvent.setup()
-  const api = { listProjectFiles: vi.fn(async () => ({ revision: 1, files: [file] })) } as unknown as FleetApi
+  const api = {
+    getProject: vi.fn(async () => ({ ...project, policy_version: 1, instructions: 'Latest', skill_allowlist: ['web-research'], default_pins: ['web-research'] })),
+    previewChatModel: vi.fn(async () => ({ id: 'm', label: 'Default', efforts: [] })),
+    projectSkills: vi.fn(async () => []),
+    searchProject: vi.fn(async () => []),
+    listMemories: vi.fn(async () => []),
+    listProjectFiles: vi.fn(async () => ({ revision: 1, files: [file] })),
+    listSkills: vi.fn(async () => skills),
+  } as unknown as FleetApi
   const sessions = [
     thread('s1', 'Draft totals', { updated_at: '2026-12-02T00:00:00Z' }),
     thread('s2', 'Broken import', { last_run_status: 'failed' }),
@@ -35,12 +50,13 @@ function renderPage(onStart = vi.fn(async () => {}), running: string | null = nu
       <SidebarProvider>
         <ProjectPage
           api={api} project={project} sessions={sessions} running={running} changing={false}
-          onStart={onStart} onNewThread={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()} onSkillInstalled={vi.fn()}
+          onStart={onStart} onNewThread={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()}
+          onEditPolicy={onEditPolicy} onSkillInstalled={vi.fn()}
         />
       </SidebarProvider>
     </MemoryRouter>,
   )
-  return { user, onStart }
+  return { user, onStart, onEditPolicy }
 }
 
 const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Task for the new thread' })
@@ -70,7 +86,49 @@ describe('ProjectPage', () => {
     expect(within(chips).getByText('sources/data.csv')).toBeTruthy()
 
     await user.type(task(), 'Total the rows{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows', [file])
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], pins: [], settings: {} })
+  })
+
+  it('edits the instructions and Skills every new turn starts with', async () => {
+    const { user, onEditPolicy } = renderPage()
+
+    await user.click(screen.getByRole('tab', { name: 'Context' }))
+    expect(screen.getByText(/None yet/)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Edit instructions and Skills' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Instructions and Skills' })
+    await user.type(within(dialog).getByRole('textbox', { name: 'Instructions' }), 'Report amounts in euros.')
+    await user.click(within(dialog).getByRole('switch', { name: 'Allow every Skill, including ones installed later' }))
+    const use = (name: string) => within(dialog).getByRole('group', { name: `Use of ${name}` })
+    await user.click(within(await waitFor(() => use('pdf'))).getByRole('button', { name: 'Off' }))
+    await user.click(within(use('report-writing')).getByRole('button', { name: 'Always' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    expect(onEditPolicy).toHaveBeenCalledWith(project, {
+      instructions: 'Report amounts in euros.',
+      skill_allowlist: ['report-writing', 'xlsx'],
+      default_pins: ['report-writing'],
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('requires a reload before saving a conflicting policy', async () => {
+    const save = vi.fn(async () => {}).mockRejectedValueOnce(new ApiError(409, 'changed'))
+    const { user } = renderPage(undefined, null, save)
+    await user.click(screen.getByRole('tab', { name: 'Context' }))
+    await user.click(screen.getByRole('button', { name: 'Edit instructions and Skills' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const input = dialog.getByRole<HTMLTextAreaElement>('textbox')
+    await user.type(input, 'Draft')
+    const submit = dialog.getByRole<HTMLButtonElement>('button', { name: 'Save' })
+    await user.click(submit)
+    expect(input.value).toBe('Draft')
+    expect(submit.disabled).toBe(true)
+    await user.click(dialog.getByRole('button', { name: 'Reload latest settings' }))
+    await waitFor(() => expect(submit.disabled).toBe(false))
+    expect(input.value).toBe('Latest')
+    await user.click(submit)
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ policy_version: 1 }),
+      { instructions: 'Latest', skill_allowlist: ['web-research'], default_pins: ['web-research'] })
   })
 
   it('keeps the task when the thread cannot start', async () => {

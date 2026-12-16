@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/fluid-tabs'
 import { errorMessage, type Freshness, type ProjectFile, type ProjectFilePage, type Session } from '@/lib/api'
@@ -32,6 +33,7 @@ const freshnessLabels: Record<Freshness, { label: string; variant: 'secondary' |
 }
 
 export interface ProjectPanel {
+  knowledge?: ReactNode
   name: string
   /** The project's threads, this one included, for the Threads tab inside a thread. */
   threads?: { sessions: Session[]; running: string | null }
@@ -90,6 +92,16 @@ function ProjectVersions({ file, project }: { file: ProjectFile; project: Projec
 
 export function ProjectFilesList({ project }: { project: ProjectPanel }) {
   const [expanded, setExpanded] = useState<string | null>(null)
+  const [filter, setFilter] = useState('')
+  const previewTrigger = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!project.previewId) {
+      // Back focuses the panel. Keep focus on any other control the user chose.
+      const active = document.activeElement
+      if (active === document.body || active?.role === 'tabpanel') previewTrigger.current?.focus()
+      previewTrigger.current = null
+    }
+  }, [project.previewId])
   const files = project.page?.files
   if (project.error) return <Alert variant="destructive"><AlertDescription>{project.error}</AlertDescription></Alert>
   if (!files) {
@@ -110,15 +122,20 @@ export function ProjectFilesList({ project }: { project: ProjectPanel }) {
     )
   }
   return (
+    <>
+    {files.length > 10 && <Input type="search" aria-label="Filter saved files" placeholder="Filter by path" value={filter} onChange={(event) => setFilter(event.target.value)} />}
     <ul aria-label="Saved project files" className="flex flex-col gap-1 px-1.5">
-      {files.map((file) => {
+      {files.filter((file) => files.length <= 10 || file.path.toLowerCase().includes(filter.toLowerCase())).map((file) => {
         const freshness = file.freshness ? freshnessLabels[file.freshness] : undefined
         const chosen = project.selected.has(file.id)
         return (
           <li key={file.id} className="flex flex-col gap-1 rounded-md px-1 py-1 data-[active=true]:bg-muted" data-active={project.previewId === file.id}>
             <div className="flex min-w-0 items-center gap-1">
-              <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start"
-                aria-label={`Preview ${file.path}`} onClick={() => project.onPreview(file)}>
+              <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start transition-colors"
+                aria-label={`Preview ${file.path}`} onClick={(event) => {
+                  previewTrigger.current = event.currentTarget
+                  project.onPreview(file)
+                }}>
                 <FileText data-icon="inline-start" />
                 <span className="min-w-0 truncate">{file.path}</span>
               </Button>
@@ -149,6 +166,7 @@ export function ProjectFilesList({ project }: { project: ProjectPanel }) {
         )
       })}
     </ul>
+    </>
   )
 }
 
@@ -185,13 +203,13 @@ export function WorkspaceSidePanel({
   const back = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const tabsId = useId()
-  const tabs = workspaceTabs.filter(({ value }) => value === 'project' ? project : value === 'threads' ? project?.threads : true)
-  const selectedIndex = Math.max(0, tabs.findIndex(({ value }) => value === tab))
-  const previewOnly = !wide && (Boolean(selectedPath) || inlinePreview)
+  const tabs = workspaceTabs.filter(({ value }) => value === 'project' ? project : value === 'threads' ? project?.threads : !project)
+  const selectedIndex = Math.max(0, tabs.findIndex(({ value }) => value === (project && tab !== 'threads' ? 'project' : tab)))
+  const previewOnly = !wide && (Boolean(selectedPath || project?.previewId) || inlinePreview)
   const showUpload = tab === 'workspace'
-  const projectView = tab === 'project' && project
+  const projectView = project && tab !== 'threads'
   const threads = tab === 'threads' && project?.threads
-  const visibleFiles = files && filesInWorkspaceTab(files, tab)
+  const visibleFiles = files && filesInWorkspaceTab(files, tab === 'project' ? 'workspace' : tab)
 
   useEffect(() => {
     if (previewOnly) back.current?.focus()
@@ -321,7 +339,19 @@ export function WorkspaceSidePanel({
           )}
           <ScrollArea className="min-h-0 flex-1">
             <div className="min-w-0 px-1.5 pb-3">
-              {projectView ? <ProjectFilesList project={project} /> : visibleFiles === null ? (
+              {project && (
+                <div className="flex flex-col gap-2 pb-3">
+                  <h3 className="px-2 font-medium">Project</h3>
+                  {project.knowledge}
+                  <ProjectFilesList project={project} />
+                  <h3 className="border-t px-2 pt-3 font-medium">This thread</h3>
+                  <div className="flex flex-wrap gap-1">
+                    <Button size="xs" variant={tab === 'artifacts' ? 'ghost' : 'secondary'} onClick={() => onTabChange('workspace')}>Workspace</Button>
+                    <Button size="xs" variant={tab === 'artifacts' ? 'secondary' : 'ghost'} onClick={() => onTabChange('artifacts')}>Draft artifacts</Button>
+                  </div>
+                </div>
+              )}
+              {visibleFiles === null ? (
                 <div className="flex flex-col gap-2 px-1.5" role="status" aria-label="Loading files">
                   <Skeleton className="h-7 w-full motion-reduce:animate-none" />
                   <Skeleton className="h-7 w-3/4 motion-reduce:animate-none" />
@@ -347,7 +377,7 @@ export function WorkspaceSidePanel({
               to={`/memories?session_id=${encodeURIComponent(session.id)}`}
               className={buttonVariants({ variant: 'ghost', size: 'sm' })}
             >
-              <Brain data-icon="inline-start" /> Session memories
+              <Brain data-icon="inline-start" /> Thread memories
             </Link>
           </div>
         </div>

@@ -207,3 +207,24 @@ it('counts a submission as a Python action when it has linked execution evidence
   } }
   expect(render([...parts, prediction])).toContain('Activity · 3 Python actions · 1 recovered error')
 })
+
+it('attributes only completed opens and supplied knowledge once on replay', () => {
+  const file: RunActivity = { id: '1', parent_id: null, status: 'completed', elapsed_ms: 10,
+    kind: 'project_file', file_id: 'src', path: 'input.csv', revision: 3, freshness: 'source' }
+  const rows: RunActivity[] = [
+    file, { ...file, id: '2', reused: true },
+    { ...file, id: '3', status: 'failed', file_id: 'bad', path: 'failed.csv' },
+    { id: '4', parent_id: null, status: 'completed', elapsed_ms: 2, kind: 'project_excerpt', thread_id: 't', exchange_id: 'x' },
+    { id: '5', parent_id: null, status: 'completed', elapsed_ms: 2, kind: 'memory',
+      evidence: { outputs: { 'Supplied sources': [{ memory_id: 'm', scope: 'project', kind: 'Memory' }] } } },
+  ]
+  const events: FleetPart[] = rows.map(data => ({ type: 'data-run-activity', data }))
+  const view = (live: boolean) => renderToStaticMarkup(<MessageParts live={live}
+    parts={[...events, { type: 'text', text: 'Done' }]} downloadSource={async () => {}} preview={() => {}} download={() => {}} />)
+  expect(view(true)).not.toContain('aria-label="Sources"')
+  const saved = view(false)
+  expect(saved.match(/Download input.csv/g)).toHaveLength(1)
+  expect(saved).not.toContain('Download failed.csv')
+  expect(saved).toContain('#/sessions/t?run=x')
+  expect(saved).toContain('#/memories?memory_id=m')
+})

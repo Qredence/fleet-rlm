@@ -8,7 +8,7 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import type { Project, Session } from '@/lib/api'
 import { AppSidebar } from './AppSidebar'
 
-const project = (id: string, name: string): Project => ({ id, name, revision: 0, archived_at: null, created_at: '2026-12-15T00:00:00Z' })
+const project = (id: string, name: string): Project => ({ id, name, revision: 0, archived_at: null, created_at: '2026-12-15T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 })
 const session = (id: string, title: string, projectId: string | null = null): Session => ({
   id, title, project_id: projectId, model_override: null, daytona_sandbox_id: null, deleting: false,
   created_at: '2026-12-15T00:00:00Z', updated_at: '2026-12-15T00:00:00Z',
@@ -51,7 +51,7 @@ describe('AppSidebar projects', () => {
     const alpha = within(projectsNav()).getByRole('link', { name: 'Alpha, 2 threads' })
     expect(alpha.getAttribute('href')).toBe('/projects/p1')
     expect(projectLinks()).toEqual(['/projects/p1', '/projects/p2'])
-    const standalone = screen.getByRole('navigation', { name: 'Sessions' })
+    const standalone = screen.getByRole('navigation', { name: 'Standalone threads' })
     expect(within(standalone).getAllByRole('link').map((link) => link.textContent)).toEqual(['Loose chat'])
   })
 
@@ -81,7 +81,7 @@ describe('AppSidebar projects', () => {
 
   it('filters projects by name or by their threads while searching', async () => {
     const { user } = renderSidebar()
-    const search = () => screen.getByRole('searchbox', { name: 'Filter sessions' })
+    const search = () => screen.getByRole('searchbox', { name: 'Filter threads' })
 
     await user.type(search(), 'review')
     expect(projectLinks()).toEqual(['/projects/p1'])

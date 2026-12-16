@@ -138,7 +138,7 @@ export function AppSidebar({
                         <SidebarMenuItem className="my-1">
                           <InputGroup>
                             <InputGroupInput
-                              type="search" aria-label="Filter sessions" placeholder="Search sessions…"
+                              type="search" aria-label="Filter threads" placeholder="Search threads…"
                               value={query} onChange={(event) => {
                                 const next = event.currentTarget.value
                                 setQuery(next)
@@ -176,10 +176,10 @@ export function AppSidebar({
                 }}
               />
             )}
-            <SidebarSection label="Sessions" open={sessionsOpen} onOpenChange={setSessionsOpen}>
+            <SidebarSection label="Standalone threads" open={sessionsOpen} onOpenChange={setSessionsOpen}>
               <SidebarGroupContent>
-                <nav aria-label="Sessions">
-                  <FluidMenu label="Session list">
+                <nav aria-label="Standalone threads">
+                  <FluidMenu label="Thread list">
                     {(register) => (
                       <>
                         {visibleSessions.map((session, index) => (
@@ -205,7 +205,7 @@ export function AppSidebar({
                     )}
                   </FluidMenu>
                   {loading && !sessions.length && (
-                    <div role="status" aria-label="Loading sessions">
+                    <div role="status" aria-label="Loading threads">
                       <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
                       <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
                       <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
@@ -213,7 +213,7 @@ export function AppSidebar({
                   )}
                   {!loading && !filtered.length && !error && (
                     <p className="px-2 py-3 text-xs text-muted-foreground">
-                      {search ? 'No matching sessions.' : 'No sessions yet.'}
+                      {search ? 'No matching threads.' : 'No threads yet.'}
                     </p>
                   )}
                 </nav>

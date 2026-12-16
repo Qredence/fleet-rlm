@@ -2,6 +2,7 @@ import { CircleAlert, LoaderCircle, MessageSquare, Plus } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { NavLink } from 'react-router'
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight'
+import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover'
@@ -94,7 +95,8 @@ export function ProjectThreads({ sessions, running, onNewThread, disabled, empty
 }) {
   // Ages are measured from when the list opened, so rows stay stable while it is shown.
   const [now] = useState(() => Date.now())
-  const sorted = [...sessions].sort((left, right) => right.updated_at.localeCompare(left.updated_at))
+  const [query, setQuery] = useState('')
+  const sorted = sessions.filter(({ title }) => title.toLowerCase().includes(query.trim().toLowerCase())).sort((left, right) => right.updated_at.localeCompare(left.updated_at))
   return (
     <div className="flex flex-col gap-4">
       {onNewThread && (
@@ -102,6 +104,8 @@ export function ProjectThreads({ sessions, running, onNewThread, disabled, empty
           <Plus data-icon="inline-start" /> New thread
         </Button>
       )}
+      {sessions.length > 5 && <Input type="search" aria-label="Filter threads" placeholder="Filter threads" value={query} onChange={(event) => setQuery(event.target.value)} />}
+      {sessions.length > 0 && !sorted.length && <p className="text-sm text-muted-foreground">No matching threads</p>}
       {groups.map(({ state, label }) => {
         const members = sorted.filter((session) => threadState(session, running) === state)
         return members.length ? <ThreadGroup key={state} label={label} state={state} sessions={members} now={now} /> : null
