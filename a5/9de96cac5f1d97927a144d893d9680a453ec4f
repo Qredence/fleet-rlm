@@ -1,0 +1,69 @@
+frontend/src/App.tsx
+  s_93624d4828ffc5::t_6d6d0624bdcf83 9,69,74,81,85-89,119,121-122,158-164,197-203,223,245,248
+frontend/src/components/AppSidebar.test.tsx
+  s_93624d4828ffc5::t_3491b4673e37cb 11,54,84
+frontend/src/components/AppSidebar.tsx
+  s_93624d4828ffc5::t_ddeeca0da97ea6 141,179,181-182,208,216
+frontend/src/components/ProjectKnowledge.tsx
+  s_93624d4828ffc5::t_fc68a10eaa82fa 1-109
+frontend/src/components/ProjectPolicyDialog.tsx
+  s_93624d4828ffc5::t_7ff4f778fb77de 1-215
+frontend/src/components/ProjectThreads.tsx
+  s_93624d4828ffc5::t_736e60b2da3cc1 5,98-99,107-108
+frontend/src/components/SessionActionDialogs.tsx
+  s_93624d4828ffc5::t_0db327a80d920c 1,13-15,34,43,59,71-108
+frontend/src/components/agent/ChatComposer.tsx
+  s_93624d4828ffc5::t_4e099d2311ed30 1,30,41,186,191
+frontend/src/components/agent/FilePreview.test.tsx
+  s_93624d4828ffc5::t_09cdf4b89af0a6 91
+frontend/src/components/agent/FilePreview.tsx
+  s_93624d4828ffc5::t_9af7e744dcbe24 58,60,174,193
+frontend/src/components/agent/MessageParts.test.tsx
+  s_93624d4828ffc5::t_972e0058df6429 210-230
+frontend/src/components/agent/MessageParts.tsx
+  s_93624d4828ffc5::t_79a547b3acc765 49-104,293-295,319,328
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_93624d4828ffc5::t_0a27f7ad94f946 22-23,40,54,75,80-81,101,124,137,168,171,176,212,231,269-282,297,302,314-350,356-361,414,416,419,438,445,448,543,548,556,562,587-590,627,667,723,725,802-803
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_93624d4828ffc5::t_e31ce5da3e8157 104,242,254-257,270-280,317-329,394,396,399,401
+frontend/src/components/agent/TurnActivity.tsx
+  s_93624d4828ffc5::t_8c0e6373f7bc91 54-56
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  s_93624d4828ffc5::t_2ea08f3812e0cb 12,36,95-104,125-126,128,134-138,169,206-208,210,212,342-354,380
+frontend/src/hooks/use-projects.ts
+  s_93624d4828ffc5::t_efc90892d88248 2,19-22,54-57,63-71
+frontend/src/hooks/use-sessions.ts
+  s_93624d4828ffc5::t_4a3dc12433da55 55,68
+frontend/src/lib/api.ts
+  s_93624d4828ffc5::t_6dfef9c4d4225e 36,42-49,89,93,98,105-106,118-119,621,644-668,670-671,676-690,694-697,700-709,770
+frontend/src/lib/markdown-fragments.ts
+  s_93624d4828ffc5::t_6cb5cabcb24638 6
+frontend/src/lib/messages.ts
+  s_93624d4828ffc5::t_b98047c4b52f96 42,45-50
+frontend/src/lib/run-activity.ts
+  s_93624d4828ffc5::t_352b4cece27169 10-12,58-66,68-69
+frontend/src/lib/workspace-browser.ts
+  s_93624d4828ffc5::t_00f0423b241d36 1,10,19,56,63-64,67
+frontend/src/pages/MemoriesPage.tsx
+  s_93624d4828ffc5::t_067aefae61a08d 31-32,200,274,305,312,380-385,393,399,401-405
+frontend/src/pages/ProjectPage.test.tsx
+  s_93624d4828ffc5::t_dbf13b93cea310 8-9,14,25-31,33-41,53-54,59,89-131
+frontend/src/pages/ProjectPage.tsx
+  s_93624d4828ffc5::t_0e0e7412ed2956 1-2,7,9-10,20,25,32-37,39,46,50,58,60-75,82,84,95-98,135-138,156,170-198,244-250,265-270,274-300
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a59de96cac5f1d97927a144d893d9680a453ec4f",
+  "prompts": {},
+  "sessions": {
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
