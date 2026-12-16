@@ -15,6 +15,7 @@ from time import monotonic
 import dspy
 from fleet_rlm import skills
 from fleet_rlm.config import Settings
+from fleet_rlm.opt_datasets import parse_skill_project, read_jsonl
 from fleet_rlm.optimize.datasets import load_skills_dataset
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -119,9 +120,11 @@ def evaluate(args):
     if not model.startswith("typesafe:jev-") or model.endswith(("latest", "preview")):
         raise ValueError("Set FLEET_DECISION_MODEL to an exact Jev version")
     catalog = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-    project = (
-        args.dataset.resolve() == (DATASET.parent / "project_routing.jsonl").resolve()
-    )
+    project_rows = [
+        parse_skill_project(row, location=f"{args.dataset}:{index}")
+        for index, row in read_jsonl(args.dataset)
+    ]
+    project = bool(project_rows) and all(project_rows)
     registry = catalog if project else catalog.with_installed([INSTALLED.read_bytes()])
     calibration_sha256 = (
         calibration_digest(args.calibration, registry, settings)

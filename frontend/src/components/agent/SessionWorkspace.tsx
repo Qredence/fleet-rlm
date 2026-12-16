@@ -583,7 +583,7 @@ export function SessionWorkspace({
       <ResizablePanelGroup elementRef={shell} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
         <ResizablePanel id="chat" minSize={dockFiles ? `${chatMinRem}rem` : undefined}>
           <section className={paneLayout} aria-label="Chat">
-            <PageHeader title={session.title} parent={project && projectId ? { label: project.name, to: `/projects/${project.id}` } : undefined}>
+            <PageHeader title={session.title} parent={project && projectId && !project.archived_at ? { label: project.name, to: `/projects/${project.id}` } : undefined}>
               {projectId && onDeleteThread && (
                 <Deferred fallback={null}><ThreadMenu session={session} disabled={active || files.uploading || sharing}
                   rename={(title) => onChatSettingsChange({ title })} remove={onDeleteThread} /></Deferred>

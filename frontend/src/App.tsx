@@ -156,6 +156,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
 
   const routedProject = projects.projects.find(({ id }) => id === projectRoute?.params.id?.toLowerCase())
   const sessionProject = projects.projects.find(({ id }) => id === session?.project_id)
+    ?? (projects.retained?.id === session?.project_id ? projects.retained : undefined)
   const missingProject = Boolean(session?.project_id && !sessionProject)
   const allowedSkills = sessionProject?.skill_allowlist
   // A project thread offers only the Skills its project allows.
@@ -200,7 +201,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
               onDeleteThread={sessionProject && (async () => {
                 await sessions.remove(session.id)
                 recentStops.current.delete(session.id)
-                if (currentRouteSessionId.current === session.id) void navigate(`/projects/${sessionProject.id}`, { replace: true })
+                if (currentRouteSessionId.current === session.id) void navigate(sessionProject.archived_at ? '/' : `/projects/${sessionProject.id}`, { replace: true })
               })}
               projectThreads={session.project_id ? visibleSessions.filter(({ project_id }) => project_id === session.project_id) : undefined}
               running={running} launch={launch?.sessionId === session.id ? launch : undefined}
@@ -234,8 +235,9 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
             />
           ) : missingProject ? (
             <ChatPlaceholder
-              loading={projects.loading} error={projects.error || 'This thread’s project is unavailable.'}
-              actionLabel="Retry" onAction={projects.refresh}
+              loading={projects.loading || projects.detailLoading}
+              error={projects.detailError || projects.error || 'This thread’s project is unavailable.'}
+              actionLabel="Retry" onAction={projects.retryDetail}
             />
           ) : session ? null : (
             <ChatPlaceholder

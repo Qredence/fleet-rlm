@@ -8,6 +8,9 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [enabled, setEnabled] = useState(false)
   const [error, setError] = useState('')
+  const [retained, setRetained] = useState<Project>()
+  const [detailFailure, setDetailFailure] = useState<{ id: string; error: string }>()
+  const [detailAttempt, retryDetail] = useState(0)
   const listRequest = useRef<AbortController | null>(null)
 
   const refresh = useCallback(() => {
@@ -45,6 +48,19 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
     if (missingId) refresh()
   }, [missingId, refresh])
 
+  const unresolvedId = missingId && retained?.id !== missingId ? missingId : undefined
+  useEffect(() => {
+    if (!unresolvedId) return
+    const request = new AbortController()
+    void api.getProject(unresolvedId, request.signal).then((project) => {
+      if (!request.signal.aborted) setRetained(project)
+    }).catch((failure) => {
+      if (!request.signal.aborted) setDetailFailure({ id: unresolvedId, error: errorMessage(failure) })
+    })
+    return () => request.abort()
+  }, [api, detailAttempt, unresolvedId])
+  const detailError = detailFailure?.id === unresolvedId ? detailFailure?.error : undefined
+
   // Dialogs keep the project they opened with. Edits send the newest revision this tab has loaded.
   const loaded = useRef(projects)
   useEffect(() => {
@@ -65,6 +81,7 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
 
   function replace(updated: Project) {
     listRequest.current?.abort()
+    if (updated.archived_at && updated.id === activeId) setRetained(updated)
     setProjects((items) => updated.archived_at
       ? items?.filter(({ id }) => id !== updated.id) ?? null
       : [updated, ...(items ?? []).filter(({ id }) => id !== updated.id)])
@@ -74,6 +91,14 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
 
   return {
     projects: projects ?? [], loading: projects === null && !error, error, refresh,
+    retained,
+    detailError,
+    detailLoading: Boolean(unresolvedId && !detailError),
+    retryDetail: () => {
+      setDetailFailure(undefined)
+      retryDetail((attempt) => attempt + 1)
+      refresh()
+    },
     enabled,
     published: (id: string, revision: number) => {
       setProjects((items) => items?.map((item) => item.id === id && item.revision < revision

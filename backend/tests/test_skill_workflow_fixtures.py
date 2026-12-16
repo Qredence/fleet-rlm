@@ -222,11 +222,19 @@ def test_project_pilot_requires_current_source_evidence(monkeypatch):
     row.update(pilot["metrics"]([event, event]))
     assert len(row["opened"]) == 1
     assert verdict(row) == "missing_evidence"
-    row.update(trace_verified=True, submitted=True)
+    row.update(
+        trace_verified=True,
+        submitted=True,
+        usage={"input_tokens": 10, "output_tokens": 2},
+        models=[{"cached": False}],
+    )
     assert verdict(row) == "awaiting_review"
     row["review"] = {"supported": True, "unsupported_claims": []}
     assert verdict(dict(row, review={"supported": False})) == "unsupported"
     assert verdict(row) == "verified"
+    assert verdict(dict(row, eligible=False)) == "ineligible"
+    assert verdict(dict(row, usage={"input_tokens": 10})) == "ineligible"
+    assert verdict(dict(row, models=[{"cached": True}])) == "ineligible"
     assert verdict(dict(row, project_id="other")) == "incorrect_evidence"
     assert verdict(dict(row, answer="wrong\n600")) == "incorrect_answer"
     assert verdict(dict(row, failed=True)) == "execution_failure"

@@ -10,6 +10,8 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -120,7 +122,21 @@ def verdict(row):
         return "awaiting_review"
     if review.get("supported") is not True or review.get("unsupported_claims") != []:
         return "unsupported"
+    qualifies = row["eligible"] if "eligible" in row else eligible(row)
+    if not qualifies:
+        return "ineligible"
     return "verified"
+
+
+def eligible(row):
+    usage = row.get("usage") or {}
+    models = row.get("models")
+    return (
+        bool(row.get("submitted"))
+        and all(usage.get(k) is not None for k in ("input_tokens", "output_tokens"))
+        and bool(models)
+        and not any(m["cached"] for m in models)
+    )
 
 
 def metrics(activity):
@@ -402,7 +418,8 @@ def run(args):
         raw, annotations = args.review
         report = json.loads(raw.read_text())
         rows = report["rows"]
-        prices = prices or report.get("prices")
+        prices = prices if prices is not None else report.get("prices")
+        report["prices"] = prices
         families = {r["family"]: None for r in rows}
         reviews = [json.loads(line) for line in annotations.read_text().splitlines()]
         by_run = {r["run_id"]: r for r in rows if r["verdict"] == "awaiting_review"}
@@ -417,9 +434,17 @@ def run(args):
             name: summarize([r for r in rows if r["family"] == name], prices)
             for name in families
         }
-        temp = args.output.with_suffix(args.output.suffix + ".tmp")
-        temp.write_text(json.dumps(report, indent=2) + "\n")
-        temp.replace(args.output)
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=args.output.parent, delete=False
+            ) as file:
+                temp = Path(file.name)
+                file.write(json.dumps(report, indent=2) + "\n")
+            temp.replace(args.output)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
 
     save()
     if not args.live:
@@ -447,6 +472,7 @@ async def execute(args, rows, families, save):
                 save()
                 try:
                     await pilot.follow_up(row, families[row["family"]])
+                    row["eligible"] = eligible(row)
                 except (Exception, asyncio.CancelledError) as error:
                     row["error"] = type(error).__name__
                     if row["verdict"] == "running":
@@ -454,22 +480,35 @@ async def execute(args, rows, families, save):
                     raise
                 finally:
                     save()
+                if row["verdict"] != "awaiting_review" or not row["eligible"]:
+                    raise RuntimeError(f"Pilot stopped for review at {row['attempt']}")
+                print(f"Review run {row['run_id']} in {args.output} before continuing.")
+                review = json.loads(input("Paste the independent review JSON: "))
                 if (
-                    row["verdict"] != "awaiting_review"
-                    or not row["usage"]
-                    or not row["submitted"]
-                    or not row["models"]
-                    or any(
-                        row["usage"].get(k) is None
-                        for k in ("input_tokens", "output_tokens")
-                    )
-                    or any(m["cached"] for m in row["models"])
+                    review["run_id"] != row["run_id"]
+                    or not isinstance(review.get("supported"), bool)
+                    or not isinstance(review.get("unsupported_claims"), list)
                 ):
+                    raise ValueError("Expected a support review for the current run")
+                row["review"] = review
+                row["verdict"] = verdict(row)
+                save()
+                if row["verdict"] != "verified":
                     raise RuntimeError(f"Pilot stopped for review at {row['attempt']}")
         finally:
             if not args.keep:
+                pilot_failed = sys.exc_info()[0] is not None
+                failures = []
                 for session_id in pilot.sessions:
-                    await pilot.call("DELETE", f"/api/sessions/{session_id}")
+                    try:
+                        await pilot.call("DELETE", f"/api/sessions/{session_id}")
+                    except Exception as error:
+                        failures.append(f"{session_id} ({type(error).__name__})")
+                if failures:
+                    message = "Pilot session cleanup failed for " + ", ".join(failures)
+                    if not pilot_failed:
+                        raise RuntimeError(message)
+                    print(message, file=sys.stderr)
 
 
 def main() -> None:
