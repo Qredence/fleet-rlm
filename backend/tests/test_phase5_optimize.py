@@ -1819,7 +1819,13 @@ async def test_load_rlm_examples_from_db_skips_runs_without_replayable_inputs(
             id="text",
             prompt="Quick math",
             answer="4",
-            ui_parts=[_file_tree([])],
+            ui_parts=[
+                _file_tree([]),
+                {
+                    "type": "data-run-activity",
+                    "data": dict(kind="project_catalog", preview=True, status="completed", count=0),
+                },
+            ],
             project_policy={"instructions": "Answer in euros.", "version": 2},
         ),
         *[
@@ -1842,6 +1848,16 @@ async def test_load_rlm_examples_from_db_skips_runs_without_replayable_inputs(
                 "omitted",
             )
         ],
+        _run(
+            id="reviewed-skill",
+            prompt="Apply the approved method",
+            answer="30",
+            project_policy={"version": 1},
+            ui_parts=[
+                _file_tree([]),
+                {"type": "data-skills", "data": {"skills": [{"name": "audit"}]}},
+            ],
+        ),
         # Project files are read by revision at admission; replay cannot restore those bytes.
         _run(
             id="project",
@@ -1886,7 +1902,7 @@ async def test_load_rlm_examples_from_db_skips_runs_without_replayable_inputs(
     assert skipped == {
         "malformed_file_provenance": 1,
         "missing_file_provenance": 1,
-        "project_context": 5,
+        "project_context": 6,
         "project_files": 1,
         "workspace_files": 1,
     }

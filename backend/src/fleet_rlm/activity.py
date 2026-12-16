@@ -331,6 +331,7 @@ class Fields(TypedDict, total=False):
     freshness: str
     reused: bool
     pinned: bool
+    preview: bool
     pinned_skills: list[str]
     routing_unavailable: bool
     skills: list[str]

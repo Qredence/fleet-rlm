@@ -16,6 +16,8 @@ The [catalog](../backend/src/fleet_rlm/db/projects.py) locks the project before 
 
 A project root can search file heads at its pinned revision, approved knowledge and completed sibling conversations. Search returns 20 leads at a time. Conversation excerpts are limited to 4,000 characters and link to the source turn. File opens verify the original bytes and record lineage. Selected versions are staged before Skill routing. The turn limit is 16 files and 256 MiB.
 
+When a project turn has no workspace files or selected inputs, the root sees up to five pinned catalog entries in `files_manifest`. These carry `project_path`, `file_id` and `revision`. Only `open_project_file` supplies a verified local path. Child runs omit remote entries.
+
 The RLM catalog and search tools return `items`, `revision` and `next_cursor`. A root turn retains at most 32 discovery pages and excerpts. It rechecks sibling visibility before reuse and skips caching pages with memory hits. Reopening an already verified file reuses its staged path. Activity records each invocation separately. Sources draws from completed file and excerpt opens and supplied knowledge. Search matches alone never become citations. Project ownership survives removal of the originating thread.
 
 Project-owned Skills are validated SKILL.md documents installed from a thread artifact. The host resolves them only for the owning project. Project policy can restrict the catalog and supply default pins. Standalone DSPy predictors still handle Skill selection and memory decisions. Search is a tool of the native RLM.
@@ -57,8 +59,7 @@ interpreter. Provider requests, delegations and GEPA metric calls have
 separate limits. Evaluation scopes tools per example and preserves predictor
 identity. Serving owns session history, cancellation and publication.
 
-The shared XML adapter retries one terminal action parse failure before any
-output streams. Explicit adapters take precedence. Offline evaluation retains
+The workspace adapter requests JSON objects for RLM actions on the DeepSeek V4.1 Flash chat route. It defaults the action temperature to zero and checks Python syntax after DSPy fence removal. Execution stays in Daytona. Other routes start with XML. An initial syntax failure or terminal action parse failure gets one corrective XML request only before output streams. Explicit adapters take precedence. Offline evaluation retains
 the failed predictor identity for GEPA. Keep the interpreter bridge because
 [DSPy 3.5.0](https://github.com/stanfordnlp/dspy/blob/3.5.0/dspy/predict/rlm.py)
 still executes synchronous interpreter calls in the async loop. Calling

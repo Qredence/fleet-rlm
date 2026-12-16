@@ -17,12 +17,39 @@
 The [rerun](#project-reuse-rerun--16-december-2026) resolved the observed terminal parsing failure. Shared reuse still took more tokens than manual attachment (259,712 versus 140,521). Six turns needed parsing fallback and four shared turns still used recursive searches. Exact billing remains unknown.
 
 - [x] Verify project navigation, explicit replacement confirmation and the two 24-turn runs. Local checks passed for 177 frontend tests, the production build, nine focused backend tests, backend static checks and repository hygiene.
-- [ ] Verify the full backend suite and CI on the final revision. Repeat the hosted release checks on a frozen build.
-- [ ] Investigate residual parsing retries and file searches before the 12-family, 144-attempt study. Keep holdouts separate. Production migration, method transfer and optimization remain pending.
+## Product verification · 16 December 2026
+
+The current product contract below supersedes the original sharing and retention proposals.
+The implementation started from `dc21b75b5`. All five GitHub statuses passed on that
+[baseline](https://github.com/Qredence/fleet-rlm/commit/dc21b75b5bddff0e8c0ea1d9bfaf9d180139ef83).
+CI for the working changes is pending.
+
+- [x] Record selected Skill digests and exclude historical project turns that need unavailable Skill bodies. Preserve the dedicated installed Skill snapshot.
+- [x] Rehearse 144 scheduled follow-ups offline, with independent scoring controls. Run a separate two-turn smoke check. The [runbook](../runbooks/operating-fleet-rlm.md#qualify-project-reuse) covers scheduling and review.
+- [x] Exercise Browser, Vite 5173 and FastAPI 8000 on Neon branch `fleet-readiness-889-dec16` with private storage, Daytona v2, DeepSeek V4.1 Flash and Jev 1.14.0. No local Postgres was used for this pass.
+- [x] Run `make check` with disposable Neon databases. 580 backend tests passed with four opt-in skips, 178 frontend tests passed and the build succeeded. Chrome passed the two-tab publication test. Later replay and runner edits received focused checks.
+- [x] Verify the DeepSeek parsing fix and Cedar efficiency targets in focused live retests.
+- [ ] Run the separate hosted qualification on a frozen build. Keep production migration, the live 144-attempt study, method transfer and optimization pending.
+
+### Application evidence
+
+| Check | Observation |
+| --- | --- |
+| [Cedar diagnostic](http://localhost:5173/#/sessions/01a27f41-3b28-7584-9cac-171552e82135) | Correct 35 versus 30, with EUR supported only by the report. Nine primary calls, nine actions, 50,614 primary input tokens, one Decision and one recovered Python syntax error. The call, action and error targets failed. |
+| [Cedar retest](http://localhost:5173/#/sessions/01a27f68-f6ba-7350-93da-c7a5586f15db) | With JSON mode and a pinned catalog preview, the [run](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-ca4ee113ea4661d43352aa713bddfc52) recomputed 10 + 25 from revision 3, attributed EUR to the revision 2 report and retained source links after reload. Four primary calls, four actions, 17,674 primary input tokens, one Decision, zero Python errors, 41.05 seconds. Revision 4 was available, so this is a diagnostic only. |
+| [Cross-thread reuse](http://localhost:5173/#/sessions/01a27f44-e966-7d8b-9bbf-6d97b9d3f863) | Saved the reconciliation JSON at revision 4 without changing either original. A fresh thread independently computed 35 from revision 3 and verified agreement with revision 4. Sources and trace links survived reload. |
+| [Stop and recovery](http://localhost:5173/#/sessions/01a27f45-b2c5-70f1-8020-6403fb49627e) | Stopped an active subagent. Reload showed Cancelled and the follow-up returned 42. A 390 px viewport had no horizontal overflow. |
+| [Publication cap](http://localhost:5173/#/sessions/01a27f4a-5bdb-760b-9990-29bae1231605) | Warm VM rejected 33 new artifacts. The original download matched its SHA-256 after reload. The file list and private session prefix held one file each. |
+| Unscored pair | Both answers were 43 from 12 + 31 with identical source hashes, matching trace ownership and verified Python calculations. Manual used 8,852 trace tokens and shared used 20,756. Shared still walked the filesystem twice. |
+| Runtime | Cold, warm and replaced VM checks passed with matching CSV and chart bytes. The separate [nested reconciliation](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-3766a6733512e20e436bc757d810861b) failed before the first action. XML, JSON and corrective XML rejected provider markup, fenced Python and provider markup. Both test sessions returned 204 on deletion. |
+| Runtime retest | Both Daytona cases passed and returned 204 on cleanup. [Nested reconciliation](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-69e45d0e65a453cb021882b9914f503c) returned `18&#124;approved&#124;rejected` with 14 JSON parses and no corrective XML retry. |
+
+The original checks, excluding retests, generated 190,551 input and 12,532 output
+tokens across 21 MLflow traces, including decision and background work. Applying
+[DeepSeek peak prices](https://commandcode.ai/docs/resources/pricing-limits) to all recorded
+tokens gives about $0.073. Billing for interrupted calls and other services is unknown.
 
 The sections below preserve earlier checkpoints and their original verification limits.
-
-The [implementation PRD](Fleet-RLM-Codex.md) describes the earlier publication contract. The follow-up decisions extend that contract with automatic sharing of browser uploads, reviewed procedures, retained knowledge and search of completed sibling conversations.
 
 ## Implemented
 
@@ -91,6 +118,18 @@ Based on Git main at `dd6f9a9b7`. The [experiment record](PROJECT-CONTEXT-EVALUA
 - [ ] Repeat the [hosted release checks](../daytona-v2-migration.md#release-gates) on a frozen build. Keep production migration, 144-attempt qualification, method transfer and optimization separate.
 
 ### Live Cedar checkpoint
+
+The final DSPy action signature was exercised in Browser on three separate Neon project copies through revision 3. Each had an empty thread history and no saved reconciliation. All three recomputed 35, compared it to 30 and attributed EUR only to the report. Both source links survived reload in every thread. DeepSeek calls were uncached. Each Jev routing decision was cached.
+
+| Trace | Calls / actions | Primary input tokens | Python errors | Corrective requests |
+| --- | ---: | ---: | ---: | ---: |
+| [1](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-367fc42f59947e7d20525c1421ed1e1b) | 5 / 5 | 24,111 | 0 | 0 |
+| [2](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-79b8995cbc6c6957c6a655719b39c46e) | 5 / 5 | 23,274 | 0 | 0 |
+| [3](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-a8eff107709e6eae6052547de5eeb541) | 3 / 3 | 13,433 | 0 | 0 |
+
+These are diagnostics only. Three earlier development batches recorded 3, 0 and 2 Python errors respectively. Two runs took nine actions. The syntax check detected all nine syntax failures replayed across the previous baseline and development batches. It cannot catch runtime errors such as undefined names.
+
+#### Earlier checkpoint
 
 - [x] [Project](http://localhost:5173/#/projects/01a27e01-f833-725d-8984-a31151172159) and [thread](http://localhost:5173/#/sessions/01a27e02-0f52-7ffb-8806-1b4969828228) on Neon branch `fleet-readiness-889-dec16`. Browser submitted through Vite 5173 and FastAPI 8000. Daytona was ready in 2.4 seconds. The thread opened the report at revision 2 and original at revision 3. The saved answer and downloaded JSON artifact agree on 35 versus 30. Only the report supplies EUR.
 - [x] Fix stale navigation when a project is created after a tab loads its project list. A thread with a project ID waits for project resolution. Browser confirmed the project breadcrumb, Threads, Context and two exact source links after reload and navigation from the project home.

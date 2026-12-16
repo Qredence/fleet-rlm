@@ -278,8 +278,9 @@ Historical replay never restores file bytes, and a run records only its final
 workspace tree. The loader therefore keeps only runs whose recorded tree is
 empty. It skips runs with workspace files, a missing tree or a malformed tree
 before any model call or sandbox allocation. It also excludes opened project
-files, project discovery calls and project turns with supplied memories or
-omitted activity. Text-only cases retain their frozen project instructions.
+files, explicit project discovery calls and project turns with selected Skills,
+supplied memories or omitted activity. An automatic catalog preview is replayable
+only when it completed with zero matches. Text-only cases retain their frozen project instructions.
 The report lists skipped counts by
 reason under `provenance.skipped_cases`, separately from evaluation failures.
 If nothing is eligible, the run stops with that breakdown before rollout.

@@ -594,7 +594,12 @@ async def _installed_skills_snapshot(
     registry = await asyncio.to_thread(
         runtime.skills.with_installed, [row.markdown.encode() for row in rows]
     )
-    revisions = {skill.name: skill.revision for skill in registry.skills if skill.revision}
+    bundled = runtime.skills.pin_names()
+    revisions = {
+        skill.name: skill.revision
+        for skill in registry.skills
+        if skill.name not in bundled and skill.revision
+    }
     documents = [row.markdown for row in rows if row.name in revisions]
     path = work_dir / "installed_skills.json"
     await asyncio.to_thread(write_private_file, path, json.dumps(documents).encode())

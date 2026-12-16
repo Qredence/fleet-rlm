@@ -1,6 +1,10 @@
 # Fleet-RLM · Codex implementation edition
 
-See [current release status](PROGRESS.md#current-release-status) for both 24-turn pilots, verification results and remaining qualification work.
+See [current release status](PROGRESS.md#current-release-status) for implementation and verification.
+The [current project contract](../architecture.md#project-storage) supersedes the original proposal
+where they differ. Browser uploads are shared automatically. Saving results and answers requires
+review. Threads can search completed sibling conversations. Approved project knowledge survives
+deletion of its source thread. The two implementation requests below are historical.
 
 15 December 2026 · Qredence/fleet-rlm · [main at 55d08ff](https://github.com/Qredence/fleet-rlm/tree/55d08ff626fd15e58ad04ab90c6bf55d0ea39408)
 

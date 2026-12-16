@@ -4,6 +4,10 @@ See [current release status](PROGRESS.md#current-release-status) for both 24-tur
 
 ## Protocol
 
+The [latest diagnostic and reuse check](PROGRESS.md#application-evidence) added a saved
+result at revision 4. Recreate the original three publications in isolation for a matched
+revision 3 comparison. A new thread in the existing project can now find the newer result.
+
 > What is the current Cedar sales total? Independently recompute it from the latest original source and reconcile any discrepancy with the saved report. Cite the revisions and the currency evidence.
 
 Use the Cedar project home at revision 3 on isolated Neon with the private verification bucket and Daytona. Start with an empty thread, no attachments, no selected context and no pinned Skills. Keep DeepSeek V4.1 Flash, the workspace reasoning default, Decision jev-1.14.0 and the existing limits of 20 iterations, 50 LM calls, depth 4 and 10,000 output characters.

@@ -236,6 +236,36 @@ Live execution needs separate budget approval. Use isolated Neon, private storag
 
 ## Qualify project reuse
 
+Use `backend/` for the following commands. They only write schedules. The default
+pilot still contains 24 attempts. Choose a new output file for every invocation.
+
+```sh
+uv run --locked python ../scripts/project_reuse_cases.py --study --output /tmp/study.json
+uv run --locked python ../scripts/project_reuse_cases.py --smoke --output /tmp/smoke.json
+uv run --locked python ../scripts/project_reuse_cases.py --method balance data-analysis --output /tmp/method.json
+uv run --locked pytest tests/test_skill_workflow_fixtures.py -k project
+```
+
+The study pairs 72 manual and 72 shared attempts across twelve families. Each has
+three tasks and two repeats. A attaches current files to the thread through the API.
+B publishes ordered versions and starts a clean thread. Both arms include the same
+current distractors. Never send the expected answer or review fields to the model.
+Keep Linden and Juniper separate. The smoke pair is unscored. The optional method
+pair uses the changed inputs of one family with Skills disabled in B and one reviewed
+bundled Skill pinned in C. Verify its digest before interpreting the result.
+
+For an approved live run, repeat the selected schedule command with `--live` and
+a fresh output path against the same frozen inputs. Use an isolated environment.
+The default cleanup deletes the runner's sessions and archives its projects.
+`--keep` retains both for review. Review source versions, Python work and artifacts
+independently. A missing-original case requires catalog evidence in B and a supported
+refusal. Treat missing billed VM seconds as unknown. Report bootstrap intervals over
+families only for a complete metered schedule. Require 65/72 supported shared answers,
+no net loss, no blocking failure, disclosure or overwrite, zero shared reuploads and
+at least 50% fewer manual file actions. Keep original setup separate.
+
+### Pilot and routing checks
+
 From the repository root, prepare a schedule and inspect the selector without inference. Use fresh output paths. The selector reads backend settings and requires an exact Decision model and the expected eligible catalog.
 
 ```sh

@@ -151,6 +151,26 @@ def _historical_skip_reason(ui_parts: Sequence[dict[str, Any]] | None) -> str | 
     return None
 
 
+def _uses_project_context(part: object) -> bool:
+    if not isinstance(part, dict) or part.get("type") not in {"data-run-activity", "data-skills"}:
+        return False
+    row = part.get("data")
+    # Replay cannot restore selected Skill bodies from their digests.
+    if not isinstance(row, dict) or row.get("skills"):
+        return True
+    kind = row.get("kind")
+    if kind == "project_catalog":
+        # Renaming an empty project can advance its revision without adding files.
+        return not (
+            row.get("preview") is True
+            and row.get("status") == "completed"
+            and row.get("count") == 0
+        )
+    if kind == "memory":
+        return bool(row.get("memories") or row.get("procedures"))
+    return kind in {"project_search", "project_excerpt", "project_file", "omitted"}
+
+
 async def load_rlm_examples_from_db(
     database_url: str | None,
     settings: Settings,
@@ -194,27 +214,8 @@ async def load_rlm_examples_from_db(
             continue
         reason = "project_files" if run.project_inputs else _historical_skip_reason(run.ui_parts)
         if not reason and run.project_policy is not None:
-            for part in run.ui_parts or ():
-                if not isinstance(part, dict) or part.get("type") != "data-run-activity":
-                    continue
-                row = part.get("data")
-                if (
-                    not isinstance(row, dict)
-                    or row.get("kind")
-                    in {
-                        "project_search",
-                        "project_catalog",
-                        "project_excerpt",
-                        "project_file",
-                        "omitted",
-                    }
-                    or (
-                        row.get("kind") == "memory"
-                        and (row.get("memories") or row.get("procedures"))
-                    )
-                ):
-                    reason = "project_context"
-                    break
+            if any(_uses_project_context(part) for part in run.ui_parts or ()):
+                reason = "project_context"
         if reason:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue

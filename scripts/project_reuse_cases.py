@@ -1,6 +1,6 @@
 """Plan paired Fleet follow-ups offline. --live uses an isolated server with tracing.
 
-Each attempt gets a fresh project. Only B publishes the source. Provisioning
+Each attempt gets a fresh project. Only A manually reattaches files. Provisioning
 is measured separately from the one user attachment per family.
 """
 
@@ -8,11 +8,14 @@ import argparse
 import asyncio
 import hashlib
 import json
+import random
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -80,6 +83,7 @@ def schedule(families, repeats, seed):
                             repeat=repeat,
                             arm=arm,
                             question=question,
+                            files=[(family.filename, family.content)],
                             expected=expected,
                             sha256=hashlib.sha256(family.content.encode()).hexdigest(),
                             verdict="scheduled",
@@ -88,33 +92,110 @@ def schedule(families, repeats, seed):
     return rows
 
 
+DATASET = Path(__file__).resolve().parents[1] / "backend/eval_datasets/project-reuse-v1"
+
+
+def study(repeats, seed, smoke=False):
+    if smoke:
+        cases = [
+            dict(
+                family="smoke",
+                variant="sum",
+                question="Sum the values in check.csv. Reply with the number only.",
+                expected="43",
+                files=[("check.csv", "value\n12\n31\n")],
+                required=["check.csv"],
+            )
+        ]
+    else:
+        cases = list(runpy.run_path(str(DATASET / "fixtures.py"))["cases"]())
+    rows = []
+    for case in cases:
+        for repeat in range(1, repeats + 1):
+            order = "AB" if (seed + len(rows) // 2) % 2 == 0 else "BA"
+            for arm in order:
+                rows.append(
+                    dict(
+                        case,
+                        repeat=repeat,
+                        arm=arm,
+                        verdict="scheduled",
+                        attempt=f"{case['family']}-{case['variant']}-{repeat}-{arm}",
+                    )
+                )
+    return rows
+
+
+def method_pair(family, skill, seed):
+    """Compare one reviewed bundled Skill with disabled Skills on changed inputs."""
+    path = DATASET.parents[1] / "skills" / skill / "SKILL.md"
+    if not re.fullmatch(r"[a-z0-9-]+", skill) or not path.is_file():
+        raise ValueError("Choose an existing bundled Skill")
+    pair = [
+        r for r in study(1, seed) if r["family"] == family and r["variant"] == "update"
+    ]
+    if not pair:
+        raise ValueError("Unknown study family")
+    for row in pair:
+        arm = "B" if row["arm"] == "A" else "C"
+        row.update(
+            arm=arm,
+            attempt=f"{family}-method-{arm}",
+            method=skill,
+            method_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+    return pair
+
+
 def verdict(row):
     if row["failed"]:
         return "execution_failure"
     if not row.get("project_id"):
         return "missing_evidence"
-    if row["arm"] == "B":
-        if row["source"]["project_id"] != row["project_id"]:
-            return "incorrect_evidence"
-        opened = row["opened"]
-        if not opened:
-            return "missing_evidence"
-        if any(
-            o.get("historical") is not False
-            or any(o.get(k) != v for k, v in row["source"].items())
-            for o in opened
+    if row.get("artifact") and not row.get("artifact_verified"):
+        return "incorrect_artifact"
+    if row["arm"] != "A":
+        sources = row.get("sources") or [dict(row["source"], sha256=row["sha256"])]
+        by_id = {src["file_id"]: src for src in sources}
+        missing = row.get("variant") == "missing"
+        if missing and not any(
+            d["kind"] == "project_catalog" and d["status"] == "completed"
+            for d in row.get("discovery", [])
         ):
-            return "incorrect_evidence"
-        if not any(o.get("sha256") for o in opened):
             return "missing_evidence"
-        if any(o.get("sha256", row["sha256"]) != row["sha256"] for o in opened):
-            return "incorrect_evidence"
+        verified = set()
+        for item in row["opened"]:
+            source = by_id.get(item.get("file_id"))
+            if (
+                not source
+                or source["project_id"] != row["project_id"]
+                or item.get("historical") is not False
+                or any(item.get(k) != v for k, v in source.items() if k != "sha256")
+            ):
+                return "incorrect_evidence"
+            if item.get("sha256"):
+                if item["sha256"] != source["sha256"]:
+                    return "incorrect_evidence"
+                verified.add(source["path"].removeprefix("sources/"))
+        if (not missing and not verified) or not set(
+            row.get("required", [])
+        ) <= verified:
+            return "missing_evidence"
     elif row["opened"] or row["upload_sha256"] != row["sha256"]:
         return "incorrect_evidence"
     if not row.get("run_id") or not row.get("trace_id") or not row.get("actions"):
         return "missing_evidence"
     if not row.get("trace_verified") or not row.get("submitted"):
         return "missing_evidence"
+    if "variant" in row and (
+        not row.get("prompt_verified")
+        or set(row.get("skills", [])) != set(row.get("skill_digests", {}))
+    ):
+        return "missing_evidence"
+    if "method" in row:
+        expected = {row["method"]: row["method_sha256"]} if row["arm"] == "C" else {}
+        if row.get("skill_digests") != expected:
+            return "incorrect_method"
     if row["answer"].strip().casefold() != row["expected"].casefold():
         return "incorrect_answer"
     review = row.get("review")
@@ -142,6 +223,15 @@ def eligible(row):
 def metrics(activity):
     # The stream sends multiple updates per id. Count only the last state.
     events = list({r["id"]: r for r in activity}.values())
+    # Each extra LM request within one prediction is a retry, including syntax corrections.
+    predictions = {
+        r["id"] for r in events if r["kind"] == "predict" and r.get("role") == "primary"
+    }
+    calls = Counter(
+        r["parent_id"]
+        for r in events
+        if r["kind"] == "model" and r.get("parent_id") in predictions
+    )
     opened = []
     for r in events:
         if r["kind"] == "project_file" and r["status"] == "completed":
@@ -162,6 +252,7 @@ def metrics(activity):
             opened.append(item)
     return dict(
         opened=opened,
+        recovery_calls=sum(n - 1 for n in calls.values()),
         discovery=[
             {k: r.get(k) for k in ("kind", "status", "reused", "elapsed_ms")}
             for r in events
@@ -193,6 +284,7 @@ class Pilot:
         self.client = client
         self.tracker = tracker
         self.sessions: list[str] = []
+        self.projects: list[str] = []
 
     async def call(self, method: str, path: str, **kwargs) -> httpx.Response:
         response = await self.client.request(method, path, **kwargs)
@@ -210,22 +302,23 @@ class Pilot:
         self.sessions.append(session_id)
         return session_id
 
-    async def upload(self, session_id: str, family: Family) -> dict:
-        files = {"file": (family.filename, family.content.encode())}
+    async def upload(self, session_id, filename, content):
+        files = {"file": (filename, content.encode())}
         record = (
             await self.call("POST", f"/api/sessions/{session_id}/files", files=files)
         ).json()
-        if record["sha256"] != hashlib.sha256(family.content.encode()).hexdigest():
+        if record["sha256"] != hashlib.sha256(content.encode()).hexdigest():
             raise ValueError("Fixture upload mismatch")
         return record
 
-    async def publish(self, family: Family, project_id: str) -> dict:
-        session_id = await self.session(f"Pilot {family.name} setup", project_id)
-        record = await self.upload(session_id, family)
+    async def publish(
+        self, session_id, project_id, filename, content, previous, revision
+    ):
+        record = await self.upload(session_id, filename, content)
         save = {
             "request_id": str(uuid4()),
-            "path": f"sources/{family.filename}",
-            "expected_file_id": None,
+            "path": f"sources/{filename}",
+            "expected_file_id": previous,
             "source": {
                 "kind": "file",
                 "session_id": session_id,
@@ -239,30 +332,65 @@ class Pilot:
         ).json()
         if (
             saved["project_id"] != project_id
-            or saved["revision"] != 1
+            or saved["revision"] != revision
             or saved["sha256"] != record["sha256"]
             or saved["path"] != save["path"]
         ):
             raise ValueError("Fixture publication mismatch")
         return dict(
-            project_id=project_id, file_id=saved["id"], revision=1, path=save["path"]
+            project_id=project_id,
+            file_id=saved["id"],
+            revision=revision,
+            path=save["path"],
+            sha256=record["sha256"],
         )
 
-    async def follow_up(self, row, family):
+    async def follow_up(self, row):
         started = time.monotonic()
-        shared = row["arm"] == "B"
+        shared = row["arm"] != "A"
         name = f"Pilot {row['attempt']}-{uuid4().hex[:8]}"
         project = (await self.call("POST", "/api/projects", json={"name": name})).json()
         row["project_id"] = project["id"]
+        self.projects.append(project["id"])
+        if "method" in row:
+            names = [row["method"]] if row["arm"] == "C" else []
+            await self.call(
+                "PUT",
+                f"/api/projects/{project['id']}/policy",
+                json={
+                    "expected_version": project["policy_version"],
+                    "skill_allowlist": names,
+                    "default_pins": names,
+                },
+            )
+        files = row["files"]
+        current = dict(files)
         if shared:
-            row["source"] = await self.publish(family, project["id"])
+            setup = await self.session("Source publications", project["id"])
+            heads = {}
+            for revision, (filename, content) in enumerate(files, 1):
+                previous = heads.get(filename, {}).get("file_id")
+                heads[filename] = await self.publish(
+                    setup, project["id"], filename, content, previous, revision
+                )
+            row.update(sources=list(heads.values()), pinned_revision=len(files))
         session_id = await self.session(row["attempt"], project["id"])
         row["session_id"] = session_id
         if not shared:
-            row["upload_sha256"] = (await self.upload(session_id, family))["sha256"]
-        row.update(setup_seconds=time.monotonic() - started, reuploads=int(not shared))
-        question = row["question"]
-        prompt = f"Use {family.filename}. {question}"
+            row["sha256"] = {
+                k: hashlib.sha256(v.encode()).hexdigest() for k, v in current.items()
+            }
+            row["upload_sha256"] = {
+                k: (await self.upload(session_id, k, v))["sha256"]
+                for k, v in current.items()
+            }
+        row.update(
+            setup_seconds=time.monotonic() - started,
+            reuploads=0 if shared else len(current),
+        )
+        prompt = row["question"]
+        if "variant" not in row:
+            prompt = f"Use {files[0][0]}. {prompt}"
         started = time.monotonic()
         response = await self.client.post(
             f"/api/sessions/{session_id}/chat", json=chat_payload(prompt), timeout=600
@@ -276,6 +404,11 @@ class Pilot:
         ).json()
         saved = messages[-1] if messages and messages[-1]["role"] == "assistant" else {}
         parts = saved.get("parts", [])
+        row["prompt_verified"] = (
+            len(messages) == 2
+            and messages[0]["role"] == "user"
+            and message_text(messages[0]) == prompt
+        )
         activity = [p["data"] for p in parts if p["type"] == "data-run-activity"]
         details = next(
             (p["data"] for p in parts if p["type"] == "data-turn-details"), {}
@@ -309,8 +442,47 @@ class Pilot:
             if p["type"] == "data-skills"
             for s in p["data"]["skills"]
         ]
-        row["source_bytes"] = len(family.content.encode())
+        row["source_bytes"] = sum(
+            len(v.encode()) for _, v in (files if shared else current.items())
+        )
+        row["skill_digests"] = next(
+            (
+                r["evidence"]["outputs"]["Selected skill revisions"]
+                for r in activity
+                if "Selected skill revisions"
+                in r.get("evidence", {}).get("outputs", {})
+            ),
+            {},
+        )
+        if row.get("artifact") and not row["failed"]:
+            download = await self.client.get(
+                f"/api/sessions/{session_id}/files/artifacts/value.txt"
+            )
+            row["artifact_verified"] = (
+                download.is_success and download.text.strip() == row["expected"]
+            )
         row["manual_actions"] = row["reuploads"]
+        row["sandbox_ready_ms"] = next(
+            (
+                event.get("elapsed_ms")
+                for event in activity
+                if event["kind"] == "sandbox"
+            ),
+            None,
+        )
+        row["billed_vm_seconds"] = (
+            None  # The API reports startup, not provider billing.
+        )
+        row["attachment_bytes"] = (
+            sum(len(v.encode()) for v in current.values()) if not shared else 0
+        )
+        row["opened_bytes"] = sum(
+            len(current[o["path"].removeprefix("sources/")].encode())
+            for o in row["opened"]
+            if o.get("sha256")
+            and not o.get("reused")
+            and o["path"].removeprefix("sources/") in current
+        )
         row["usage"] = await self.usage(row)
         row["verdict"] = verdict(row)
 
@@ -352,7 +524,7 @@ class Pilot:
 
 def summarize(rows, prices):
     summary = {}
-    for arm in ("A", "B"):
+    for arm in ("B", "C") if rows and "method" in rows[0] else ("A", "B"):
         chosen = [r for r in rows if r["arm"] == arm]
         complete = all(r["verdict"] not in ("scheduled", "running") for r in chosen)
         usages = [r.get("usage") or {} for r in chosen]
@@ -383,16 +555,57 @@ def summarize(rows, prices):
     return summary
 
 
+def comparison(rows, families, seed):
+    if any(
+        r["verdict"]
+        in {"scheduled", "running", "awaiting_review", "missing_evidence", "ineligible"}
+        or not r.get("trace_verified")
+        or not r.get("eligible")
+        for r in rows
+    ):
+        return None
+    if (
+        not all(
+            arm["metered"] and arm["scheduled"] == 6
+            for f in families.values()
+            for arm in f.values()
+        )
+        or len(families) != 12
+    ):
+        return None
+    differences = {
+        name: (f["B"]["verified"] - f["A"]["verified"]) / 6
+        for name, f in families.items()
+    }
+    rng = random.Random(seed)
+    values = list(differences.values())
+    samples = sorted(sum(rng.choices(values, k=12)) / 12 for _ in range(10000))
+    return dict(
+        by_family=differences,
+        paired_difference=sum(values) / 12,
+        interval_95=[samples[249], samples[9749]],
+    )
+
+
 def run(args):
-    families = {f.name: f for f in FAMILIES if not args.family or f.name in args.family}
-    rows = schedule(families.values(), args.repeats, args.seed)
     prices = (
         (args.input_price, args.output_price) if args.input_price is not None else None
     )
+    if args.method:
+        suite, rows = "method", method_pair(*args.method, args.seed)
+    elif args.study:
+        suite, rows = "study", study(2, args.seed)
+    elif args.smoke:
+        suite, rows = "smoke", study(1, args.seed, smoke=True)
+    else:
+        selected = [f for f in FAMILIES if not args.family or f.name in args.family]
+        suite, rows = "pilot", schedule(selected, args.repeats, args.seed)
+    families = sorted({r["family"] for r in rows})
     root = Path(__file__).resolve().parents[1]
     report = dict(
         rows=rows,
         live=args.live,
+        suite=suite,
         prices=prices,
         seed=args.seed,
         commit=subprocess.check_output(
@@ -402,10 +615,14 @@ def run(args):
             str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in [
                 Path(__file__).resolve(),
+                DATASET / "cases.jsonl",
+                DATASET / "fixtures.py",
                 root / "backend/uv.lock",
                 root / "scripts/diagnostics/project_cases.py",
                 root / "scripts/diagnostics/project_replay.py",
                 root / "backend/src/fleet_rlm/http/turn_workspace.py",
+                root / "backend/src/fleet_rlm/http/turn.py",
+                root / "backend/src/fleet_rlm/agent.py",
                 root / "backend/eval_datasets/project_routing.jsonl",
                 root / "backend/src/fleet_rlm/rlm.py",
                 root / "backend/src/fleet_rlm/skills.py",
@@ -414,13 +631,16 @@ def run(args):
         },
     )
 
+    report["program_sha256"] = hashlib.sha256(
+        json.dumps(report["digests"], sort_keys=True).encode()
+    ).hexdigest()
     if args.review:
         raw, annotations = args.review
         report = json.loads(raw.read_text())
         rows = report["rows"]
         prices = prices if prices is not None else report.get("prices")
         report["prices"] = prices
-        families = {r["family"]: None for r in rows}
+        families = sorted({r["family"] for r in rows})
         reviews = [json.loads(line) for line in annotations.read_text().splitlines()]
         by_run = {r["run_id"]: r for r in rows if r["verdict"] == "awaiting_review"}
         for review in reviews:
@@ -429,11 +649,16 @@ def run(args):
             row["verdict"] = verdict(row)
 
     def save():
+        report["cost_coverage"] = (
+            "blended token estimate only" if prices else "tokens only"
+        )
         report["summary"] = summarize(rows, prices)
         report["families"] = {
             name: summarize([r for r in rows if r["family"] == name], prices)
             for name in families
         }
+        if report.get("suite") == "study":
+            report["comparison"] = comparison(rows, report["families"], report["seed"])
         temp = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -449,11 +674,11 @@ def run(args):
     save()
     if not args.live:
         return report
-    asyncio.run(execute(args, rows, families, save))
+    asyncio.run(execute(args, rows, save))
     return report
 
 
-async def execute(args, rows, families, save):
+async def execute(args, rows, save):
     settings = Settings()
     headers = {}
     if settings.api_bearer_token:
@@ -471,7 +696,7 @@ async def execute(args, rows, families, save):
                 row["verdict"] = "running"
                 save()
                 try:
-                    await pilot.follow_up(row, families[row["family"]])
+                    await pilot.follow_up(row)
                     row["eligible"] = eligible(row)
                 except (Exception, asyncio.CancelledError) as error:
                     row["error"] = type(error).__name__
@@ -504,8 +729,19 @@ async def execute(args, rows, families, save):
                         await pilot.call("DELETE", f"/api/sessions/{session_id}")
                     except Exception as error:
                         failures.append(f"{session_id} ({type(error).__name__})")
+                for project_id in pilot.projects:
+                    path = f"/api/projects/{project_id}"
+                    try:
+                        revision = (await pilot.call("GET", path)).json()["revision"]
+                        await pilot.call(
+                            "PATCH",
+                            path,
+                            json={"archive": True, "expected_revision": revision},
+                        )
+                    except Exception as error:
+                        failures.append(f"{project_id} ({type(error).__name__})")
                 if failures:
-                    message = "Pilot session cleanup failed for " + ", ".join(failures)
+                    message = "Pilot cleanup failed for " + ", ".join(failures)
                     if not pilot_failed:
                         raise RuntimeError(message)
                     print(message, file=sys.stderr)
@@ -529,6 +765,19 @@ def main() -> None:
     parser.add_argument(
         "--keep", action="store_true", help="Keep pilot sessions for review"
     )
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument(
+        "--method",
+        nargs=2,
+        metavar=("FAMILY", "SKILL"),
+        help="Separate disabled versus pinned Skill comparison",
+    )
+    suite.add_argument(
+        "--study", action="store_true", help="Twelve-family qualification schedule"
+    )
+    suite.add_argument(
+        "--smoke", action="store_true", help="Separate unscored synthetic pair"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--review", nargs=2, type=Path, metavar=("REPORT", "ANNOTATIONS"))
     mode.add_argument(
@@ -537,6 +786,10 @@ def main() -> None:
         help="Execute an approved isolated run. Default only writes the schedule.",
     )
     args = parser.parse_args()
+    if (args.study or args.method or args.smoke) and (args.family or args.repeats != 2):
+        parser.error(
+            "--family and custom repeats are only available for the original pilot"
+        )
     if args.output.exists():
         parser.error("Choose a new report path to preserve earlier attempts")
     if (args.input_price is None) != (args.output_price is None):

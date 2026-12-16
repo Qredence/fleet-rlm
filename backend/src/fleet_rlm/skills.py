@@ -56,7 +56,7 @@ class SkillDefinition:
     path: Path
     allowed_tools: tuple[str, ...] = ()
     mcp_servers: tuple[str, ...] = ()
-    # SHA-256 of an installed skill's exact SKILL.md bytes. Bundled skills ship with the code.
+    # SHA-256 of the exact SKILL.md bytes at registry load time.
     revision: str | None = None
 
     def unavailable_reason(self, settings: Settings) -> str | None:
@@ -149,7 +149,6 @@ def parse_installed_skill(content: bytes) -> SkillDefinition:
     return replace(
         skill,
         path=Path("installed") / skill.name / "SKILL.md",
-        revision=hashlib.sha256(content).hexdigest(),
     )
 
 
@@ -276,6 +275,7 @@ def _parse_skill(content: bytes, path: Path, *, strict: bool) -> SkillDefinition
         path,
         names("allowed_tools" if "allowed_tools" in metadata else "allowed-tools"),
         names("mcp_servers"),
+        revision=hashlib.sha256(content).hexdigest(),
     )
 
 

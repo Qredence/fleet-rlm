@@ -616,8 +616,16 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     v2 = (await c.post(t.files, json=request(changed.json(), base=v1["id"]))).json()
     sandbox, view = _view(t, root)
     async with AsyncExitStack() as stack:
+        _, empty_view = _view(t, SimpleNamespace(project_revision=0))
+        activity = RunActivity()
+        assert await empty_view(stack, activity).catalog_preview() == []
+        assert not activity.rows()
         files = view(stack, RunActivity())
         tools = {tool.name: tool.func for tool in files.tools()}
+        assert await files.catalog_preview() == [
+            dict(project_path="sources/rows.csv", file_id=v1["id"], revision=1)
+        ]
+        assert not sandbox.files
         listed = await tools["list_project_files"]()
         assert [row["file_id"] for row in listed["items"]] == [v1["id"]]
         assert listed["revision"] == 1 and listed["items"][0]["freshness"] == "source"

@@ -263,7 +263,7 @@ class TurnExecution:
                         for name in selected_skill_names
                         if name not in self.selection.pins
                     },
-                    "Installed skill revisions": {
+                    "Selected skill revisions": {
                         skill.name: skill.revision
                         for skill in self.selection.active_skills
                         if skill.revision is not None
@@ -312,6 +312,8 @@ class TurnExecution:
                 await self.stream.files(run_id, self.manifest)
 
         inputs_manifest = [*self.manifest, *self.selected_inputs]
+        if self.project and not inputs_manifest:
+            inputs_manifest = await self.project.catalog_preview()
         project_tools = self.project.tools() if self.project else []
         self.stage = "rlm"
         (root_model, model_label), sub_lm = await _interactive_models(
