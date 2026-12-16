@@ -1,0 +1,16 @@
+backend/src/fleet_rlm/llm_registry.py
+  h_f276322eb5eb9f 808-810
+backend/tests/test_llm_registry.py
+  h_f276322eb5eb9f 478-490
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d65b5f5acc500d3bcb23f38d4b4cad3dc857a59d",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
