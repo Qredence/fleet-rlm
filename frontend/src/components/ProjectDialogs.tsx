@@ -257,7 +257,8 @@ export function SaveToProjectDialog({ api, projectId, draft, heads, onClose, onS
             )}
             <DialogClose render={<Button type="button" variant="outline" disabled={busy} />}>Cancel</DialogClose>
             {conflict ? (
-              <Button type="button" disabled={busy} onClick={() => {
+              <Button type="button" disabled={busy} onClick={(event) => {
+                event.preventDefault()
                 setBase(conflict.id)
                 setConflict(null)
                 setError('')

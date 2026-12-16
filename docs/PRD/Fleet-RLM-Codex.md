@@ -1,5 +1,7 @@
 # Fleet-RLM · Codex implementation edition
 
+See [current release status](PROGRESS.md#current-release-status) for both 24-turn pilots, verification results and remaining qualification work.
+
 15 December 2026 · Qredence/fleet-rlm · [main at 55d08ff](https://github.com/Qredence/fleet-rlm/tree/55d08ff626fd15e58ad04ab90c6bf55d0ea39408)
 
 ## H1 · Two passes for the first release

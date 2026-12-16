@@ -331,7 +331,8 @@ class ProjectFiles:
             if len(self.opened) >= PROJECT_OPENS_PER_TURN:
                 raise ValueError(
                     "This turn already opened 16 project files. "
-                    "Ask the user to narrow the selection."
+                    "Use verified copies. If a required input is missing, name the gap and "
+                    "ask for a narrower selection. Never infer unread values."
                 )
             try:
                 row, head = await project_store.pinned_version(
@@ -347,7 +348,8 @@ class ProjectFiles:
             if self.staged_bytes + row.size_bytes > PROJECT_BYTES_PER_TURN:
                 raise ValueError(
                     "Project files for this turn would exceed 256 MiB. "
-                    "Ask the user to narrow the selection."
+                    "Use verified copies. If a required input is missing, name the gap and "
+                    "ask for a narrower selection. Never infer unread values."
                 )
             # Meter the attempt, so a failed transfer still counts toward the turn budget.
             self.staged_bytes += row.size_bytes
@@ -510,17 +512,22 @@ class ProjectFiles:
 
     def tools(self) -> list[dspy.Tool]:
         async def list_project_files(query: str = "", cursor: str = "") -> dict:
-            """Find files by path once. page = list_project_files(); rows = page["items"].
+            """If a requested file is absent from files_manifest, start here, even when empty.
+            Project files are remote. Directory walks, glob and guessed paths cannot find them.
+            In one Python action, match the requested name and open a unique current result:
+            rows = list_project_files(query="filename")["items"]
+            if len(rows) == 1: src = open_project_file(rows[0]["file_id"])
+            Read src["path"] directly, compute and submit. Inspect ambiguous matches first.
 
             Each row has file_id, path, revision, size_bytes, source and freshness.
             Pages of 20 with revision and next_cursor (empty at end). Reuse Python variables.
             Inspect task, files_manifest and memories first. Memories may be outdated.
-            Open relevant files together and recompute stale results from current originals.
+            Open current originals and requested comparisons together. Skip unrelated archives.
             """
             return await self._discover("project_catalog", query, cursor)
 
         async def search_project_context(query: str = "", cursor: str = "") -> dict:
-            """Find files, approved memories and sibling exchanges when evidence is missing.
+            """Find missing evidence. A prior answer is a claim, not independent verification.
 
             hits = search_project_context("keyword")["items"] is a list of dicts with kind,
             id, title, snippet and link. Page has revision and next_cursor (empty at end).

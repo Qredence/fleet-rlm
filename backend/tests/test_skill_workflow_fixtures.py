@@ -188,3 +188,93 @@ def test_parcel_demo_requires_explicit_installation_in_the_evaluation_registry(t
     fixture = backend_dir / "eval_datasets" / "skill_candidates" / name / "SKILL.md"
     assert registry.validate_install(fixture.read_bytes()).name == name
     assert name in registry.with_installed([fixture.read_bytes()]).pin_names()
+
+
+def test_project_pilot_requires_current_source_evidence(monkeypatch):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+    rows = pilot["schedule"](pilot["FAMILIES"], 2, 0)
+    assert len({r["attempt"] for r in rows}) == len(rows) == 24
+    assert [r["arm"] for r in rows] == list("ABBA" * 6)
+    source = dict(project_id="p", file_id="f", path="sources/ledger.csv", revision=1)
+    row = dict(
+        rows[1],
+        project_id="p",
+        source=source,
+        failed=False,
+        answer="600",
+        actions=2,
+        trace_id="tr-1",
+        opened=[],
+        run_id="run",
+    )
+    verdict = pilot["verdict"]
+    assert verdict(row) == "missing_evidence"
+    event = dict(
+        source,
+        kind="project_file",
+        id="open",
+        status="completed",
+        historical=False,
+        evidence={"outputs": {"Verified SHA-256": row["sha256"]}},
+    )
+    row.update(pilot["metrics"]([event, event]))
+    assert len(row["opened"]) == 1
+    assert verdict(row) == "missing_evidence"
+    row.update(
+        trace_verified=True,
+        submitted=True,
+        usage={"input_tokens": 10, "output_tokens": 2},
+        models=[{"cached": False}],
+    )
+    assert verdict(row) == "awaiting_review"
+    row["review"] = {"supported": True, "unsupported_claims": []}
+    assert verdict(dict(row, review={"supported": False})) == "unsupported"
+    assert verdict(row) == "verified"
+    assert verdict(dict(row, eligible=False)) == "ineligible"
+    assert verdict(dict(row, usage={"input_tokens": 10})) == "ineligible"
+    assert verdict(dict(row, models=[{"cached": True}])) == "ineligible"
+    assert verdict(dict(row, project_id="other")) == "incorrect_evidence"
+    assert verdict(dict(row, answer="wrong\n600")) == "incorrect_answer"
+    assert verdict(dict(row, failed=True)) == "execution_failure"
+    for field in ("project_id", "file_id", "path", "revision", "historical", "sha256"):
+        assert (
+            verdict(dict(row, opened=[{**row["opened"][0], field: "wrong"}]))
+            == "incorrect_evidence"
+        )
+    manual = dict(row, arm="A", opened=[], upload_sha256=row["sha256"])
+    assert verdict(manual) == "verified"
+    assert verdict(dict(manual, upload_sha256="wrong")) == "incorrect_evidence"
+
+
+def test_project_fixture_split_and_evidence():
+    fixtures = run_path(
+        str(Path(__file__).resolve().parents[2] / "scripts/diagnostics/project_cases.py")
+    )
+    cases = dict(fixtures["cases"]())
+    assert {k for k, c in cases.items() if c["split"] == "holdout"} == {"multi", "clutter"}
+    assert [fixtures["truth"](c)["total"] for c in cases.values()] == [
+        35,
+        39,
+        32,
+        54,
+        37,
+        31,
+        12502500,
+        59,
+        81,
+        29,
+    ]
+    for case in cases.values():
+        review = dict(
+            fixtures["truth"](case),
+            fresh_calculation=True,
+            supported_attribution=True,
+            complete=True,
+            independent_recheck=True,
+            unsupported_claims=[],
+        )
+        assert not fixtures["score"](case, review)["grounding_failures"]
+        review["unsupported_claims"] = ["inferred unread subtotal"]
+        assert fixtures["score"](case, review)["grounding_failures"] == ["unsupported_claims"]

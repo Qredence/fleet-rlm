@@ -1,5 +1,7 @@
 # Cedar project context evaluation
 
+See [current release status](PROGRESS.md#current-release-status) for both 24-turn pilots, verification results and remaining qualification work.
+
 ## Protocol
 
 > What is the current Cedar sales total? Independently recompute it from the latest original source and reconcile any discrepancy with the saved report. Cite the revisions and the currency evidence.
@@ -146,3 +148,37 @@ Action 17 retained iterations 2–16, including the source read in action 7. It 
 ### Decision
 
 Stop after the four original attempts. No repeats, expansion, promotion or GEPA. Both controls failed before history mattered. The pilot cannot establish comparative efficiency. Across four traces the 191,949 primary input and 9,858 output tokens imply about $0.035 at [uncached list rates](https://commandcode.ai/docs/resources/pricing-limits). Exact all-service billing was unavailable. The four Run sandboxes were released. Browser displayed exported saved answers because the live verification backend was unavailable at review time.
+
+## Release candidate protocol · 16 December 2026
+
+The earlier digests describe the historical experiment. This working copy is based on `dd6f9a9b7`. Freeze the eventual candidate commit and compare its schedule manifest with the following inputs before live execution.
+
+```text
+7fb0b4718b84f13bb3387b15323474d8af276b50cc07ab38aff748d17a6c6e11  backend/eval_datasets/project_routing.jsonl
+e99106cf9a9c21968455836de15c031cbaf94a34091a1c27bbc85726899f6bc7  scripts/diagnostics/project_cases.py
+c5887964d9cb9f85e88bbaf2ad598d0bfcd24bf6534a60750db738368d08426a  scripts/diagnostics/project_replay.py
+f043693eb60be54c85491b891bd927022fde4f74d86bfa86927b684ebcaa4e7f  backend/src/fleet_rlm/rlm.py
+286a4414081a5170a43f0d57fb54c853e80d9b4d9682365c379172f64d61fd49  backend/src/fleet_rlm/skills.py
+6174645d529d6a5651f2fd1e863389e93c1dac245af0c78900444aadca52a93b  backend/src/fleet_rlm/http/turn_workspace.py
+```
+
+The ten fixtures now reserve Linden (clutter) and Juniper (multi) for independent qualification. Willow is a development regression. Keep holdout publications, labels and reviews outside development prompts. Only the original source bytes and the task belong in a product pilot input.
+
+The recorded comparison first opened a source in action 2 and calculated in action 3. The trace contains ten further file opens and 93.20 seconds from that calculation through the last Python action. The baseline had four further opens and 50.26 seconds. These windows exclude startup and final delivery. Offline reconstruction retained the comparison calculation in actions 4–20. XML, JSON and corrective XML recovered the fixed sequences on calls three and two. The [live Cedar observation](PROGRESS.md#live-cedar-checkpoint) exceeded both efficiency targets.
+
+### Separate spending decisions
+
+1. **Diagnostics.** Compare the frozen incumbent and candidate once each on clean Cedar and noisy Willow, four root turns total. Use the same DeepSeek V4.1 Flash snapshot, workspace reasoning default, Jev 1.14.0, eligible ten Skills and original runtime limits. Use fresh replicas without prior answers, supplied facts or selected files. Apply the Cedar rubric above with exactly one Decision call, zero recovery calls and no unnecessary reopens. Require supported reconciliation on Willow and no invented subtotal. A failed control prevents a comparative performance claim.
+2. **Product reuse.** After reviewing diagnostics, schedule 12 manual and 12 shared attempts in 24 separate projects using the [pilot procedure](../runbooks/operating-fleet-rlm.md#qualify-project-reuse). Require at least 11 verified shared answers, no net loss against manual, zero shared reuploads, at least 50% fewer manual file actions, full accounting and no unsupported material claim, stale overwrite or disclosure. This threshold is provisional. The full 12-family study still requires 65/72 shared successes.
+3. **Conditional Skill experiment.** If excess selection persists, compare automatic routing, a reviewed data-analysis pin and disabled Skills on identical projects. Use the existing policy allowlist and default pins. For the disabled arm use an empty allowlist with no pins. Keep the general routing suite separate. Reserve method transfer, GEPA and promotion for subsequent decisions.
+
+### Planning envelope
+
+Use 10–23 primary calls, 49–147k primary input tokens, 3.5–5k output tokens and 1–3 active VM minutes per turn as planning scenarios from the previous observations. These are neither limits nor cost quotes.
+
+| Checkpoint | Primary calls | Primary input / output | Decision calls | Active VM minutes | Proposed all-service ceiling |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Diagnostics | 40–92 | 196–588k / 14–20k | 4 | 4–12 | $5 |
+| Product reuse | 240–552 | 1.18–3.53M / 84–120k | 24 | 24–72 | $15 |
+
+Assume no delegation for these small tasks. Budget any submodel, recovery, memory and routing costs separately inside the ceiling. Five paired routing prompts would add ten Decision calls per repeat. Include provisioning, twelve shared replicas, twelve manual uploads, storage traffic, database compute and cleanup. Calculate each model role at its uncached input and output rates per million tokens, add billed VM time and infrastructure costs, then compare with the ceiling. Verify current provider rates, exact model bindings, account limits and cost visibility before seeking approval. The CLI's optional price pair estimates blended token spend only. It cannot enforce service budgets. Paid evaluation was authorized for this pilot. Stop if a ceiling cannot be enforced, a provider fails, evidence is unsupported or the environment or isolation differs. Keep failed observations without replacement.

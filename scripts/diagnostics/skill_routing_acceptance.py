@@ -3,11 +3,11 @@
 import argparse
 import hashlib
 import importlib.util
+import inspect
 import json
 import re
 import subprocess
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import monotonic
@@ -15,6 +15,7 @@ from time import monotonic
 import dspy
 from fleet_rlm import skills
 from fleet_rlm.config import Settings
+from fleet_rlm.opt_datasets import parse_skill_project, read_jsonl
 from fleet_rlm.optimize.datasets import load_skills_dataset
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +56,8 @@ def apply_arm(select, settings, registry, ex, decision_lm, *, files=False):
         extra = {"files": ex.workspace_files, "project": ex.project} if files else {}
         if ex.project and not files:
             extra = {"files": ex.workspace_files}
+            if "project" in inspect.signature(select).parameters:
+                extra["project"] = True
         pins = list(ex.pinned_skills)
         if not files and not ex.project:
             pins.extend(
@@ -117,9 +120,12 @@ def evaluate(args):
     if not model.startswith("typesafe:jev-") or model.endswith(("latest", "preview")):
         raise ValueError("Set FLEET_DECISION_MODEL to an exact Jev version")
     catalog = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-    with tempfile.TemporaryDirectory() as directory:
-        catalog.install(Path(directory), INSTALLED.read_bytes())
-        registry = catalog.with_installed(Path(directory))
+    project_rows = [
+        parse_skill_project(row, location=f"{args.dataset}:{index}")
+        for index, row in read_jsonl(args.dataset)
+    ]
+    project = bool(project_rows) and all(project_rows)
+    registry = catalog if project else catalog.with_installed([INSTALLED.read_bytes()])
     calibration_sha256 = (
         calibration_digest(args.calibration, registry, settings)
         if args.calibration
@@ -127,6 +133,19 @@ def evaluate(args):
     )
     dataset = load_skills_dataset(args.dataset, registry, settings=settings)
     rows = [ex for ex in dataset if ex.split == "holdout"]
+    if not rows:
+        raise ValueError("No holdout examples")
+    if args.dry_run:
+        print(
+            json.dumps(
+                {
+                    "pairs": len(rows) * args.repeats,
+                    "skills": [s.name for s in registry.available_skills(settings)],
+                    "model": model,
+                }
+            )
+        )
+        return True
     dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
 
     def paired(job):
@@ -177,6 +196,9 @@ def evaluate(args):
     extra_gain = candidate["extras"] - incumbent["extras"]
     summary = {
         "decision_model": model,
+        "eligible_skills": [
+            skill.name for skill in registry.available_skills(settings)
+        ],
         "incumbent_ref": args.incumbent,
         "dspy_version": dspy.__version__,
         "dataset_sha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
@@ -191,7 +213,7 @@ def evaluate(args):
         "new_exclusion_violations": exclusions,
         "qualified": (
             len(complete) == len(paired_rows)
-            and recall_gain >= 0.10 - 1e-9
+            and (candidate["exact"] == 1 if project else recall_gain >= 0.10 - 1e-9)
             and extra_gain <= 0.05 + 1e-9
             and not exclusions
         ),
@@ -208,6 +230,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--repeats", type=int, default=3, choices=range(1, 6))
     parser.add_argument("--dataset", type=Path, default=DATASET)
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     raise SystemExit(0 if evaluate(parser.parse_args()) else 1)

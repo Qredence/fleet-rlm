@@ -8,6 +8,34 @@ import { useProjects } from './use-projects'
 const project = { id: 'p1', name: 'Alpha', revision: 3, policy_version: 1 } as Project
 
 describe('useProjects edits', () => {
+  it('resolves a project added in another tab when opening its thread', async () => {
+    const listProjects = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([project])
+    const api = { listProjects, getProject: vi.fn().mockResolvedValue(project) } as unknown as FleetApi
+    const { result, rerender } = renderHook((id: string) => useProjects(api, id), { initialProps: '' })
+    await waitFor(() => expect(result.current.enabled).toBe(true))
+    rerender(project.id)
+    await waitFor(() => expect(result.current.projects).toEqual([project]))
+    expect(listProjects).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps archived thread metadata available after archive and on a fresh load', async () => {
+    const archived = { ...project, revision: 4, archived_at: '2026-12-16T00:00:00Z' }
+    const listProjects = vi.fn().mockResolvedValueOnce([project]).mockResolvedValue([])
+    const editProject = vi.fn().mockResolvedValue(archived)
+    const getProject = vi.fn().mockResolvedValue(archived)
+    const api = { listProjects, editProject, getProject } as unknown as FleetApi
+    const open = renderHook(() => useProjects(api, project.id))
+    await waitFor(() => expect(open.result.current.projects).toEqual([project]))
+    await act(() => open.result.current.archive(project))
+    expect(open.result.current.projects).toEqual([])
+    expect(open.result.current.retained).toEqual(archived)
+    open.unmount()
+
+    const { result } = renderHook(() => useProjects(api, project.id))
+    await waitFor(() => expect(result.current.retained).toEqual(archived))
+    expect(result.current.projects).toEqual([])
+  })
+
   it.each(['rename', 'archive'] as const)('reloads the revision after a %s conflict', async (edit) => {
     const listProjects = vi.fn()
       .mockResolvedValueOnce([project])

@@ -691,7 +691,7 @@ export function createApi(token?: string) {
     createProject: (name: string) => json<Project>(projectsPath, writeJson('POST', { name })),
     editProject: (id: string, changes: { expected_revision: number; name?: string; archive?: boolean }) =>
       json<Project>(projectPath(id), writeJson('PATCH', changes)),
-    getProject: (id: string) => json<Project>(projectPath(id)),
+    getProject: (id: string, signal?: AbortSignal) => json<Project>(projectPath(id), { signal }),
     editProjectPolicy: (id: string, expected_version: number, policy: ProjectPolicy) =>
       json<Project>(`${projectPath(id)}/policy`, writeJson('PUT', { expected_version, ...policy })),
     async listProjectFiles(id: string, options: { path?: string; offset?: number } = {}, signal?: AbortSignal) {

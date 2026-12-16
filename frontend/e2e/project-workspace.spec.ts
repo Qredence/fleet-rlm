@@ -16,14 +16,16 @@ async function openSession(page: Page, session: Created) {
   await expect(page.getByRole('textbox', { name: /message/i })).toBeVisible()
 }
 
-/** Upload through "Add to project" and return the review dialog, not yet saved. */
-async function reviewUpload(page: Page, name: string, text: string, as?: string): Promise<Locator> {
-  await page.getByLabel('Add files to the project').setInputFiles({
+async function upload(page: Page, name: string, text: string) {
+  await page.getByLabel('Attach workspace files').setInputFiles({
     name, mimeType: 'text/csv', buffer: Buffer.from(text),
   })
+}
+
+async function replacement(page: Page, text: string) {
+  await upload(page, 'data.csv', text)
   const dialog = page.getByRole('dialog', { name: 'Save to project' })
-  await expect(dialog).toBeVisible()
-  if (as) await dialog.getByRole('textbox', { name: 'Name' }).fill(as)
+  await expect(dialog).toContainText('Revision 1')
   return dialog
 }
 
@@ -47,21 +49,32 @@ test('two tabs race to one project path without losing the rejected draft', asyn
   await openSession(first, a)
   await openSession(second, b)
 
-  // Both review a new sources/data.csv from the same, empty base.
-  const winner = await reviewUpload(first, 'data.csv', 'row,value\nA,10\nB,20\n')
-  const loser = await reviewUpload(second, 'data.csv', 'row,value\nA,10\nB,25\n')
-  await winner.getByRole('button', { name: 'Save to project' }).click()
+  await upload(first, 'data.csv', 'row,value\nA,10\nB,15\n')
+  await expect(first.getByText(/Saved to project as sources\/data.csv/)).toBeVisible()
+  await Promise.all([first.reload(), second.reload()])
+  for (const page of [first, second]) await expect(await projectFiles(page)).toContainText('sources/data.csv')
+  const winner = await replacement(first, 'row,value\nA,10\nB,20\n')
+  const loser = await replacement(second, 'row,value\nA,10\nB,25\n')
+  await winner.getByRole('button', { name: 'Save new version' }).click()
   await expect(winner).toBeHidden()
-  await loser.getByRole('button', { name: 'Save to project' }).click()
+  const rejectedSave = second.waitForResponse(r => r.url().endsWith('/files') && r.request().method() === 'POST')
+  await loser.getByRole('button', { name: 'Save new version' }).click()
+  expect((await rejectedSave).status()).toBe(412)
 
   const rejected = loser.getByRole('alert')
   await expect(rejected).toContainText('Not saved. Your draft is unchanged.')
-  await expect(rejected).toContainText('Another session saved revision 1 of sources/data.csv')
+  await expect(rejected).toContainText('Another session saved revision 2 of sources/data.csv')
   await expect(rejected).toBeFocused()
   await expect(loser.getByRole('button', { name: 'Review replacement' })).toBeVisible()
   const download = second.waitForEvent('download')
   await loser.getByRole('button', { name: 'Download draft' }).click()
   expect(await readFile(await (await download).path(), 'utf8')).toBe('row,value\nA,10\nB,25\n')
+
+  await loser.getByRole('button', { name: 'Review replacement' }).press('Enter')
+  await expect(loser).toContainText('Revision 2')
+  await loser.getByRole('textbox', { name: 'Name' }).fill('alternative.csv')
+  await loser.getByRole('button', { name: 'Save to project' }).click()
+  await expect(loser).toBeHidden()
 
   // Reload: the losing upload stays in its session and the tab sees the winner's revision.
   const uploads = await (await request.get(`/api/sessions/${b.id}/files`)).json()
@@ -69,15 +82,12 @@ test('two tabs race to one project path without losing the rejected draft', asyn
   await second.reload()
   const files = await projectFiles(second)
   await expect(files).toContainText('sources/data.csv')
-  await expect(files).toContainText('Revision 1')
-
-  // Distinct targets from the same base both succeed.
-  const left = await reviewUpload(first, 'left.csv', 'row,value\nL,1\n')
-  const right = await reviewUpload(second, 'right.csv', 'row,value\nR,2\n')
-  await left.getByRole('button', { name: 'Save to project' }).click()
-  await right.getByRole('button', { name: 'Save to project' }).click()
-  await expect(left).toBeHidden()
-  await expect(right).toBeHidden()
+  await expect(files).toContainText('sources/alternative.csv')
+  await first.reload()
+  await expect(await projectFiles(first)).toContainText('sources/data.csv')
+  await Promise.all([upload(first, 'left.csv', 'row,value\nL,1\n'), upload(second, 'right.csv', 'row,value\nR,2\n')])
+  await expect(first.getByText(/Saved to project as sources\/left.csv/)).toBeVisible()
+  await expect(second.getByText(/Saved to project as sources\/right.csv/)).toBeVisible()
   await second.getByRole('button', { name: 'Refresh project files' }).click()
   await expect(files).toContainText('sources/left.csv')
   await expect(files).toContainText('sources/right.csv')
@@ -87,7 +97,17 @@ test('two tabs race to one project path without losing the rejected draft', asyn
   await second.reload()
   const after = await projectFiles(second)
   await after.getByRole('button', { name: 'Preview sources/data.csv' }).click()
-  await expect(second.getByText('Saved project file · revision 1')).toBeVisible()
+  await expect(second.getByText('Saved project file · revision 2')).toBeVisible()
   await expect(second.getByText('B,20')).toBeVisible()
+  await second.setViewportSize({ width: 390, height: 844 })
+  await second.reload()
+  await expect(second.getByRole('textbox', { name: /message/i })).toBeVisible()
+  await upload(second, 'data.csv', 'row,value\nA,10\nB,30\n')
+  const review = second.getByRole('dialog', { name: 'Save to project' })
+  await expect(review).toBeVisible()
+  const width = await second.locator('html').evaluate((root: { scrollWidth: number }) => root.scrollWidth)
+  expect(width).toBeLessThanOrEqual(390)
+  await second.keyboard.press('Escape')
+  await expect(review).toBeHidden()
   await context.close()
 })

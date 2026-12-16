@@ -383,7 +383,8 @@ def format_selector_task(
     if project:
         state["project"] = (
             "Local catalog, file reading and project search are available without a Skill. "
-            "Choose web research for external evidence and recursive synthesis for tasks "
+            "Simple local tasks need neither web research nor recursive synthesis. "
+            "Choose web research only for external evidence and recursive synthesis for tasks "
             "requiring decomposition across substantial inputs."
         )
     remaining = _ROUTING_STATE_BYTES - len(_json_text(state).encode())
