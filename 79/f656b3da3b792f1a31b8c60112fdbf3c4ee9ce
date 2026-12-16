@@ -1,0 +1,41 @@
+backend/src/fleet_rlm/cli.py
+  s_c47d1dfe1a58ff::t_5d79dad57dd418 20,210-219,233-243,248,262-264
+docs/runbooks/operating-fleet-rlm.md
+  s_93624d4828ffc5::t_455ba45430524c 28
+README.md
+  s_c473b530514d6f::t_a25c9ab0e1b895 30
+backend/tests/test_cli.py
+  s_c473b530514d6f::t_5ef77456f3e7d1 4,19,24-28,77,86-162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "79f656b3da3b792f1a31b8c60112fdbf3c4ee9ce",
+  "prompts": {},
+  "sessions": {
+    "s_93624d4828ffc5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27d3e-a620-7d22-a828-862264bc2da9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c473b530514d6f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ff68e8f6-60f2-4f57-af60-7cb788439f4e",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_c47d1dfe1a58ff": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a276e7-0f09-7e11-b616-f511e17ce6c9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
