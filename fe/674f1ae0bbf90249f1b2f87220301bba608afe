@@ -1,0 +1,31 @@
+frontend/e2e/project-workspace.spec.ts
+  s_6e48bacf77cebe::t_6248b3b02eaa39 1-93
+frontend/package.json
+  s_6e48bacf77cebe::t_a927191b951f60 12-13,40
+frontend/playwright.config.ts
+  s_6e48bacf77cebe::t_ec6b717629bbb2 1-16
+frontend/pnpm-lock.yaml
+  s_6e48bacf77cebe::t_c1601723a607d5 81-83,590-594,2094-2103,3094-3097,3497-3498,3605,4595-4600
+frontend/tsconfig.node.json
+  s_6e48bacf77cebe::t_7e0697d4de6070 23
+frontend/vite.config.ts
+  s_6e48bacf77cebe::t_fe60a0c39bdbcc 4,10-11
+scripts/project_reuse_cases.py
+  s_6e48bacf77cebe::t_3de11eb9054533 1-342
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fe674f1ae0bbf90249f1b2f87220301bba608afe",
+  "prompts": {},
+  "sessions": {
+    "s_6e48bacf77cebe": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4f1f740f-6c78-45cf-9ea8-816f0d4445b6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
