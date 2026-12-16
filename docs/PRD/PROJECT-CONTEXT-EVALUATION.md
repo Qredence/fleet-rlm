@@ -1,5 +1,7 @@
 # Cedar project context evaluation
 
+See [current release status](PROGRESS.md#current-release-status) for both 24-turn pilots, verification results and remaining qualification work.
+
 ## Protocol
 
 > What is the current Cedar sales total? Independently recompute it from the latest original source and reconcile any discrepancy with the saved report. Cite the revisions and the currency evidence.

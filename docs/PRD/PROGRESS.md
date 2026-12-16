@@ -1,6 +1,26 @@
 # Project threads and Context
 
-16 December 2026 · Implementation and verification on the isolated 0018 branch
+16 December 2026 · Projects pilot complete on isolated Neon schema 0019
+
+## Current release status
+
+**The two-family pilot met its accuracy and reupload targets. Release qualification remains open.** Both runs used fresh project threads, DeepSeek V4.1 Flash, Daytona and Neon through the local Browser UI. Each run contained 12 manual attachments and 12 shared-source attempts.
+
+| Result | First pilot | Rerun |
+| --- | ---: | ---: |
+| Verified manual answers | 12/12 | 12/12 |
+| Verified shared answers | 11/12 | 12/12 |
+| Shared reuploads | 0 | 0 |
+| Shared primary calls | 85 | 64 |
+| Shared Python actions | 72 | 56 |
+
+The [rerun](#project-reuse-rerun--16-december-2026) resolved the observed terminal parsing failure. Shared reuse still took more tokens than manual attachment (259,712 versus 140,521). Six turns needed parsing fallback and four shared turns still used recursive searches. Exact billing remains unknown.
+
+- [x] Verify project navigation, explicit replacement confirmation and the two 24-turn runs. Local checks passed for 177 frontend tests, the production build, nine focused backend tests, backend static checks and repository hygiene.
+- [ ] Verify the full backend suite and CI on the final revision. Repeat the hosted release checks on a frozen build.
+- [ ] Investigate residual parsing retries and file searches before the 12-family, 144-attempt study. Keep holdouts separate. Production migration, method transfer and optimization remain pending.
+
+The sections below preserve earlier checkpoints and their original verification limits.
 
 The [implementation PRD](Fleet-RLM-Codex.md) describes the earlier publication contract. The follow-up decisions extend that contract with automatic sharing of browser uploads, reviewed procedures, retained knowledge and search of completed sibling conversations.
 
@@ -30,7 +50,7 @@ The verification used local FastAPI and Vite, the isolated Neon branch migrated 
 
 - The local PostgreSQL fixture uses 206 threads and 1,000 file records representing 1,000 MiB. It checks late pages, revision exclusion, bounded results and content discovery. It does not transfer a gigabyte.
 - Search examines the first 64 KiB of newly published supported text files. Older versions and unsupported formats remain discoverable by path. The file revision is pinned. Knowledge and conversations are queried live.
-- The verification did not run the full A/B pilot, GEPA, promotion, production migration or CI. These examples establish workflow behavior only. The model and Daytona budget was $2. Exact invoiced spend was unavailable.
+- The initial workflow verification preceded the full A/B pilot and did not include it, GEPA, promotion, production migration or CI. These examples establish workflow behavior only. The model and Daytona budget was $2. Exact invoiced spend was unavailable.
 - For rollback, disable project chat and preserve a database and bucket snapshot. The 0019 downgrade removes project Skills, search previews and detached memories. Restore the snapshot to recover them.
 
 See the [verification runbook](../runbooks/operating-fleet-rlm.md#test-project-publication) and [ownership guide](../architecture.md#project-storage).
