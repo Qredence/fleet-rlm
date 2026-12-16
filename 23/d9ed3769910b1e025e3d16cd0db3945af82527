@@ -1,0 +1,31 @@
+backend/tests/test_skill_workflow_fixtures.py
+  s_4d61e08ed5c0be::t_438f7a070052f2 191-272
+docs/PRD/PROGRESS.md
+  s_4d61e08ed5c0be::t_11a7385a56d561 60-117
+docs/PRD/PROJECT-CONTEXT-EVALUATION.md
+  s_4d61e08ed5c0be::t_ecfd8a883e6694 149-182
+docs/runbooks/operating-fleet-rlm.md
+  s_4d61e08ed5c0be::t_8eb5d112f411a2 236-253
+scripts/diagnostics/project_replay.py
+  s_4d61e08ed5c0be::t_98bab07216b01f 110-112,115-122
+scripts/diagnostics/skill_routing_acceptance.py
+  s_4d61e08ed5c0be::t_a9e105a2609fc5 6,58-59,122-125,133-145,196-198,213,230
+scripts/project_reuse_cases.py
+  s_4d61e08ed5c0be::t_b341c39138620c 1,3-4,9,12,67-172,186-193,199,202-204,206-207,222,224-233,235-248,261-263,265,267-277,279-299,301,303,313-329,337-365,370-431,438-439,443,446-468,472,493-499,501-502,505
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "23d9ed3769910b1e025e3d16cd0db3945af82527",
+  "prompts": {},
+  "sessions": {
+    "s_4d61e08ed5c0be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27e09-c2f1-7cd2-ac18-a77f0d2836d6",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
