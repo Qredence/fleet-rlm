@@ -1,0 +1,45 @@
+backend/src/fleet_rlm/db/projects.py
+  s_d3b80d053d5f5d::t_ef89684f866f1f 46
+backend/src/fleet_rlm/http/projects.py
+  s_d3b80d053d5f5d::t_61979c44b0d1cf 12,33
+backend/src/fleet_rlm/http/workspace.py
+  s_d3b80d053d5f5d::t_f4b27301fb63ff 203,317,394,932
+backend/tests/test_phase3_api.py
+  s_d3b80d053d5f5d::t_6791129420b160 4976
+backend/tests/test_projects.py
+  s_d3b80d053d5f5d::t_88b3a915771a12 59
+frontend/e2e/project-workspace.spec.ts
+  s_d3b80d053d5f5d::t_73a5c3228eee67 4
+frontend/playwright.config.ts
+  s_d3b80d053d5f5d::t_d5f7b50c577649 3
+frontend/src/App.tsx
+  s_d3b80d053d5f5d::t_abb3733727aa6f 184,189-190
+frontend/src/components/AppSidebar.test.tsx
+  s_d3b80d053d5f5d::t_e98d61e1d3cdd1 25,34,48-54
+frontend/src/components/AppSidebar.tsx
+  s_d3b80d053d5f5d::t_dd38fb83f04b23 47-53,58,75,171-179,260-266
+frontend/src/components/SidebarProjects.tsx
+  s_d3b80d053d5f5d::t_33b313f971ff3c 105,107-108,141-143
+frontend/src/hooks/use-projects-edit.test.ts
+  s_d3b80d053d5f5d::t_a53068cc306113 15
+frontend/src/hooks/use-projects.ts
+  s_d3b80d053d5f5d::t_6f40d4989128ec 28,38
+frontend/src/pages/ProjectPage.test.tsx
+  s_d3b80d053d5f5d::t_82bf80068ea700 135,139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a9574c1b9c652ee35727c3655a3e2e0708d93593",
+  "prompts": {},
+  "sessions": {
+    "s_d3b80d053d5f5d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a284c6-4d18-7d01-b030-3b1c1ad1eec5",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
