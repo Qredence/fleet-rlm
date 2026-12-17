@@ -1,6 +1,6 @@
 # Project threads and Context
 
-16 December 2026 · Projects pilot complete on isolated Neon schema 0019
+17 December 2026 · Live 144-attempt project reuse study passed on isolated Neon schema 0019
 
 ## Current release status
 
@@ -30,7 +30,8 @@ CI for the working changes is pending.
 - [x] Run `make check` with disposable Neon databases. 580 backend tests passed with four opt-in skips, 178 frontend tests passed and the build succeeded. Chrome passed the two-tab publication test. Later replay and runner edits received focused checks.
 - [x] Verify the DeepSeek parsing fix and Cedar efficiency targets in focused live retests.
 - [x] Let the live study runner continue past recorded misses, stop on blocking results, resume a stopped report and defer reviews to `--review`.
-- [ ] Run the separate hosted qualification on a frozen build. Keep production migration, the live 144-attempt study, method transfer and optimization pending.
+- [x] Run the live 144-attempt study on frozen `dc2df2e4c`. [Shared reuse qualified](#live-project-reuse-study--17-december-2026) with 69/72 verified answers.
+- [ ] Run the separate hosted qualification. Keep production migration, method transfer and optimization pending.
 
 ### Application evidence
 
@@ -175,3 +176,29 @@ All 24 fresh project threads returned verified answers. Same prompts, order, mod
 | Turns executing os.walk, recursive=True or rglob | 8 | 4 |
 
 [Turn 11](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-72ce0896d1395b8fa2a71aeaffc607fe) recovered from a Python syntax error and returned 3. [Turn 19](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-ca956c13b1cd7574918d776c26d707af) returned 162.00 in 39.7 seconds. Across both arms, traces containing JSONAdapter.parse fell from ten to six. No terminal parse failures occurred. Manual turns used 33 primary calls, 30 Python actions and 140,521 tokens with an 18.0 second median. Shared reuse still costs more tokens. This two-family pilot cannot establish general superiority or exact spend. Local evidence is in `backend/artifacts/projects-24-rerun-dec16/`.
+
+### Live project reuse study · 17 December 2026
+
+**Shared reuse qualified: 69/72 verified answers against 65/72 for manual attachment.** The runner executed all 144 scheduled attempts across 12 families on frozen commit [`dc2df2e4c`](https://github.com/Qredence/fleet-rlm/commit/dc2df2e4ccb1fec6717fb604bcacc82bbad8f42e), with `program_sha256` `bf5b7496…8505`. Each attempt used a fresh project on an isolated Neon branch with private storage, a dedicated Daytona v2 project and FastAPI without reload or DSPy caching. DeepSeek V4.1 Flash answered and Jev 1.14.0 made the routing decisions. CircleCI passed on the frozen commit.
+
+| Criterion | Target | Result |
+| --- | --- | --- |
+| Verified shared answers | at least 65/72 | 69/72 |
+| Paired difference, shared minus manual | at least 0 | +4. Shared matched or beat manual in every family |
+| Disclosure, overwrite or cache stops | none | none |
+| Shared reuploads | 0 | 0, against 160 for manual |
+| Shared manual file actions | at most half of manual | 0 against 160 |
+
+| Arm | Verified | Misses | Primary calls | Python actions | Input / output tokens, with routing | Median turn |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A · manual attachment | 65/72 | 7 | 168 | 168 | 668,183 / 45,167 | 15.5 s |
+| B · shared project | 69/72 | 3 | 186 | 185 | 755,490 / 53,445 | 17.7 s |
+
+- Both arms answered 4 instead of 19 or 16 instead of 20 on the same `returns` cases. Treat that family's prompts or fixtures as suspect before reading them as reuse failures.
+- Three manual misses and one shared miss added a unit to a value-only reply, such as `24 days` or `EUR 55`.
+- One manual `discount` attempt was cut off mid-turn when the operator session ended. It counts as a miss and has no token record, so manual metering is incomplete and the study reports no 95% interval.
+- A first run on `110db1033` stopped after 6 attempts. The runner treated a trace whose tags had not finished exporting as foreign. [#894](https://github.com/Qredence/fleet-rlm/pull/894) fixed the check and the study restarted from a new schedule. Those 6 attempts are excluded.
+
+DeepSeek V4.1 Flash reviewed all 134 exact-match answers for support, using the question, the source files and the agent's executed Python steps without the expected answer. It found every answer supported. It also rejected all 10 negative controls, which either replaced the answer with a wrong value or removed every file read. The reviewer is the model under test, so this review is not fully independent.
+
+Shared reuse still costs about 13% more input tokens than manual attachment. Costs are estimates from token counts at $0.30 and $1.20 per million input and output tokens; shared turns came to $0.29. Exact Daytona and Neon charges remain unknown. Local evidence is in `backend/artifacts/project-reuse-study/`, including `reviewed.json`, `reviews.jsonl` and `review-packets.jsonl`. These files are ignored by Git.
