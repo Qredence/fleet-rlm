@@ -1,0 +1,18 @@
+backend/src/fleet_rlm/http/turn.py
+  h_f276322eb5eb9f 506-507
+backend/tests/test_phase3_api.py
+  h_f276322eb5eb9f 1996-2001,2017-2023,2036-2039
+scripts/project_reuse_cases.py
+  h_f276322eb5eb9f 512-513
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c04d7ff3331314742747b621af3267f38b312070",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
