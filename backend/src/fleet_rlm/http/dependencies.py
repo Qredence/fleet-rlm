@@ -95,8 +95,6 @@ async def _skill_registry(runtime: Runtime, project_id: UUID | None = None) -> S
     rows = await store.list_installed_skills(runtime.sessionmaker)
     documents: list[bytes] = []
     if project_id is not None:
-        if not runtime.settings.projects_enabled:
-            raise HTTPException(404, "Projects disabled")
         async with runtime.sessionmaker() as db:
             documents.extend(
                 body.encode()

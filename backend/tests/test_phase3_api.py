@@ -4973,9 +4973,7 @@ async def workspace_api(postgres, monkeypatch, settings):
     runtime = SimpleNamespace(
         sessionmaker=postgres,
         storage=OfflineStorage(None),
-        settings=settings.model_copy(
-            update={"api_bearer_token": SecretStr("offline-token"), "projects_enabled": False}
-        ),
+        settings=settings.model_copy(update={"api_bearer_token": SecretStr("offline-token")}),
         skills=SkillRegistry(()),
         turn_semaphore=asyncio.Semaphore(2),
     )

@@ -6,7 +6,6 @@ const saveAttempts = 30
 
 export function useProjects(api: FleetApi, activeId?: string | null) {
   const [projects, setProjects] = useState<Project[] | null>(null)
-  const [enabled, setEnabled] = useState(false)
   const [error, setError] = useState('')
   const [retained, setRetained] = useState<Project>()
   const [detailFailure, setDetailFailure] = useState<{ id: string; error: string }>()
@@ -23,17 +22,10 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
         const revisions = new Map(previous?.map(({ id, revision }) => [id, revision]))
         return items.map((item) => ({ ...item, revision: Math.max(item.revision, revisions.get(item.id) ?? 0) }))
       })
-      setEnabled(true)
       setError('')
     }).catch((failure) => {
       if (request.signal.aborted) return
-      // A deployment with projects disabled answers 404 and shows only standalone chats.
-      if (failure instanceof ApiError && failure.status === 404) {
-        setProjects([])
-        setEnabled(false)
-      } else {
-        setError(errorMessage(failure))
-      }
+      setError(errorMessage(failure))
     })
   }, [api])
 
@@ -43,7 +35,7 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
   }, [refresh])
 
   // A deep link can point to a project created in another tab after the list loaded.
-  const missingId = enabled && activeId && !projects?.some(({ id }) => id === activeId) ? activeId : undefined
+  const missingId = activeId && projects !== null && !projects?.some(({ id }) => id === activeId) ? activeId : undefined
   useEffect(() => {
     if (missingId) refresh()
   }, [missingId, refresh])
@@ -99,7 +91,6 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
       retryDetail((attempt) => attempt + 1)
       refresh()
     },
-    enabled,
     published: (id: string, revision: number) => {
       setProjects((items) => items?.map((item) => item.id === id && item.revision < revision
         ? { ...item, revision } : item) ?? null)

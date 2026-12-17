@@ -181,12 +181,13 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     >
       <AppSidebar
         sessions={visibleSessions} loading={sessions.listLoading} changing={sessions.changing}
-        error={actionError || sessions.listError || projects.error} running={running} theme={theme} onThemeChange={setTheme}
+        error={actionError || sessions.listError} running={running} theme={theme} onThemeChange={setTheme}
         onCreate={() => void createSession()}
         onRename={(id, title) => sessions.update(id, { title })}
         onDelete={deleteSession}
         onSettings={() => { setActionError(''); setSettingsOpen(true) }}
-        projects={projects.enabled ? projects.projects : undefined}
+        projects={projects.projects}
+        projectsLoading={projects.loading} projectsError={projects.error}
         onCreateProject={createProject}
         onRenameProject={async (project, name) => { await projects.rename(project, name) }}
         onArchiveProject={async (project) => { await projects.archive(project) }}

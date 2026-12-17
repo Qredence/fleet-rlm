@@ -132,11 +132,11 @@ describe('ProjectPage', () => {
   })
 
   it('keeps the task when the thread cannot start', async () => {
-    const { user } = renderPage(vi.fn(async () => { throw new Error('Projects are disabled') }))
+    const { user } = renderPage(vi.fn(async () => { throw new Error('Could not load projects') }))
 
     await user.type(task(), 'Total the rows')
     await user.click(screen.getByRole('button', { name: 'Start thread' }))
-    expect(await screen.findByText('Projects are disabled')).toBeTruthy()
+    expect(await screen.findByText('Could not load projects')).toBeTruthy()
     await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start thread' }).disabled).toBe(false))
     expect(task().value).toBe('Total the rows')
   })

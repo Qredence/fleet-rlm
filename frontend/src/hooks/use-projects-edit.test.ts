@@ -12,7 +12,7 @@ describe('useProjects edits', () => {
     const listProjects = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([project])
     const api = { listProjects, getProject: vi.fn().mockResolvedValue(project) } as unknown as FleetApi
     const { result, rerender } = renderHook((id: string) => useProjects(api, id), { initialProps: '' })
-    await waitFor(() => expect(result.current.enabled).toBe(true))
+    await waitFor(() => expect(result.current.loading).toBe(false))
     rerender(project.id)
     await waitFor(() => expect(result.current.projects).toEqual([project]))
     expect(listProjects).toHaveBeenCalledTimes(2)

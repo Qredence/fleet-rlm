@@ -8,7 +8,7 @@ The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers
 
 ## Project storage
 
-The [projects API](../backend/src/fleet_rlm/http/projects.py) shares the workspace bearer. A session can belong to one project from creation. Projects separate context inside a trusted workspace. The project feature flag controls project chat. The UI calls sessions threads and retains the existing session URLs.
+The [projects API](../backend/src/fleet_rlm/http/projects.py) shares the workspace bearer. A session can belong to one project from creation. Projects separate context inside a trusted workspace. Project chat is available in every workspace. The UI calls sessions threads and retains the existing session URLs.
 
 In the app, a project is one sidebar row that opens its [page](../frontend/src/pages/ProjectPage.tsx). Threads and Context are the main views. The browser publishes uploads as sources, prompts before replacing an existing path and keeps generated results in the thread until saved. A project task can start with no files selected. Session responses carry `last_run_status`, the latest root turn's status, so the Threads list can group threads that work or need attention.
 
