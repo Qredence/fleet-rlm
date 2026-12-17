@@ -1,0 +1,19 @@
+docs/PRD/PROGRESS.md
+  s_b896d2c0aed86a::t_a17fc9b3c74ffc 7,9-14,16,19-26,32,42,128
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "41f86cae27e109973b2c5898139b174f47bb5ca6",
+  "prompts": {},
+  "sessions": {
+    "s_b896d2c0aed86a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6282a1e5-94b8-437e-829d-d99c309ee76f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
