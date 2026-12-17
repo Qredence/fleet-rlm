@@ -247,6 +247,29 @@ def test_project_pilot_requires_current_source_evidence(monkeypatch):
     assert verdict(manual) == "verified"
     assert verdict(dict(manual, upload_sha256="wrong")) == "incorrect_evidence"
 
+    blocking = pilot["blocking"]
+    clean = dict(row, prompt_verified=True, heads_before=[], heads_after=[])
+    assert blocking(clean) is None
+    assert blocking(dict(clean, answer="wrong")) is None
+    assert blocking(dict(clean, failed=True, failure="model")) is None
+    assert blocking(dict(clean, error="ReadTimeout")) == "infrastructure"
+    assert blocking(dict(clean, failure="infrastructure")) == "infrastructure"
+    foreign = dict(clean["opened"][0], project_id="other")
+    assert blocking(dict(clean, opened=[foreign])) == "disclosure"
+    assert blocking(dict(clean, opened=[foreign], failure="infrastructure")) == "disclosure"
+    assert blocking(dict(row, heads_before=[], error="ReadTimeout")) == "infrastructure"
+    assert blocking(dict(manual, prompt_verified=True, opened=clean["opened"])) == "disclosure"
+    assert blocking(dict(clean, heads_after=[["sources/x", "f", 2, "s"]])) == "overwrite"
+    assert blocking(dict(clean, models=[{"cached": True}])) == "cache"
+    assert blocking(dict(clean, models=[{"cached": None}])) == "telemetry"
+    assert blocking(dict(clean, usage=None)) == "telemetry"
+    assert blocking(dict(clean, trace_verified=False)) == "telemetry"
+    assert blocking(dict(clean, prompt_verified=False)) == "telemetry"
+    assert blocking(dict(clean, skills=["data-analysis"])) == "telemetry"
+    for halt in ("disclosure", "overwrite", "cache"):
+        assert verdict(dict(row, halt=halt)) == "blocked"
+    assert verdict(dict(row, halt="telemetry")) == "verified"
+
 
 def test_project_fixture_split_and_evidence():
     fixtures = run_path(
@@ -346,6 +369,7 @@ def test_project_study_rehearsal(monkeypatch):
             trace_id="fixture",
             artifact_verified=True,
             usage={"input_tokens": 1, "output_tokens": 1},
+            models=[{"cached": False}],
             discovery=[dict(kind="project_catalog", status="completed")],
         )
         verdict = pilot["verdict"]
@@ -362,7 +386,225 @@ def test_project_study_rehearsal(monkeypatch):
             assert verdict(dict(row, opened=[wrong])) == "incorrect_evidence"
         if shared and row["variant"] == "missing":
             assert verdict(dict(row, discovery=[])) == "missing_evidence"
-    summaries = {
-        f: pilot["summarize"]([r for r in rows if r["family"] == f], None) for f in families
+
+    def compare(rows):
+        summaries = {
+            f: pilot["summarize"]([r for r in rows if r["family"] == f], None) for f in families
+        }
+        return pilot["comparison"](rows, summaries, 0)
+
+    assert compare(rows)["interval_95"] == [0, 0]
+    # Misses stay in the denominator instead of voiding the comparison.
+    missed = [
+        dict(r, answer="wrong", verdict="incorrect_answer")
+        if r["arm"] == "B" and r["family"] == "invoices"
+        else r
+        for r in rows
+    ]
+    assert compare(missed)["paired_difference"] == -1 / 12
+    for halt in ("overwrite", "disclosure", "telemetry", "infrastructure"):
+        assert compare([*rows[:-1], dict(rows[-1], verdict="incorrect_answer", halt=halt)]) is None
+    assert pilot["summarize"](missed, None)["B"]["verdicts"] == {
+        "verified": 66,
+        "incorrect_answer": 6,
     }
-    assert pilot["comparison"](rows, summaries, 0)["interval_95"] == [0, 0]
+    assert compare([dict(rows[0], usage=None), *rows[1:]]) is None
+    assert compare([dict(rows[0], verdict="awaiting_review"), *rows[1:]]) is None
+
+
+def test_project_live_run_continues_past_misses(monkeypatch, tmp_path):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+    execute = pilot["execute"]
+    settings = SimpleNamespace(
+        api_bearer_token=None,
+        mlflow_tracking_uri="http://mlflow",
+        daytona_image="img_study",
+        mlflow_experiment="study",
+    )
+    outcomes = {}
+
+    class FakePilot:
+        def __init__(self, client, tracker):
+            self.sessions, self.projects = [], []
+
+        async def call(self, method, path, **kwargs):
+            assert path == "/api/settings"
+            body = {
+                "status": {
+                    "daytona_image": "img_study",
+                    "mlflow_experiment": settings.mlflow_experiment,
+                }
+            }
+            return SimpleNamespace(json=lambda: body)
+
+        async def follow_up(self, row):
+            row.update(
+                project_id="p",
+                opened=[],
+                run_id=row["attempt"],
+                trace_id="tr",
+                prompt_verified=True,
+                trace_verified=True,
+                submitted=True,
+                usage={"input_tokens": 1, "output_tokens": 1},
+                models=[{"cached": False}],
+                heads_before=[],
+                heads_after=[],
+                verdict="awaiting_review",
+            )
+            row.update(outcomes.get(row["attempt"], {}))
+
+    for name, value in {
+        "Settings": lambda: settings,
+        "MlflowClient": lambda uri: None,
+        "Pilot": FakePilot,
+    }.items():
+        monkeypatch.setitem(execute.__globals__, name, value)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=AssertionError("prompted")))
+
+    def live(rows, limit=None):
+        report = {"rows": rows}
+        args = SimpleNamespace(url="http://fleet", keep=True, limit=limit, output=tmp_path)
+        asyncio.run(execute(args, report, lambda: None))
+        return report
+
+    rows = pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:4]
+    outcomes[rows[0]["attempt"]] = dict(verdict="incorrect_answer")
+    outcomes[rows[1]["attempt"]] = dict(verdict="execution_failure", failure="model")
+    report = live(rows, limit=3)
+    assert [r["verdict"] for r in rows] == [
+        "incorrect_answer",
+        "execution_failure",
+        "awaiting_review",
+        "scheduled",
+    ]
+    assert report["servers"][0]["status"]["daytona_image"] == "img_study"
+
+    rows = pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:4]
+    foreign = dict(project_id="other", file_id="f", historical=False)
+    outcomes[rows[0]["attempt"]] = dict(opened=[foreign])
+    with pytest.raises(RuntimeError, match="disclosure"):
+        live(rows)
+    assert rows[0]["halt"] == "disclosure"
+    assert rows[0]["verdict"] == "blocked"
+    assert {r["verdict"] for r in rows[1:]} == {"scheduled"}
+
+    settings.daytona_image = "img_dev"
+    with pytest.raises(ValueError, match="dedicated MLflow experiment"):
+        live(pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:1])
+    settings.daytona_image = "img_study"
+    for experiment in (pilot["DEFAULT_EXPERIMENT"], " Default ", " "):
+        settings.mlflow_experiment = experiment
+        with pytest.raises(ValueError, match="dedicated MLflow experiment"):
+            live(pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:1])
+
+
+def test_project_live_resume_keeps_interrupted_attempts(monkeypatch, tmp_path):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+
+    def args(output, **kwargs):
+        values = dict(
+            input_price=None,
+            output_price=None,
+            method=None,
+            study=False,
+            smoke=False,
+            family=["ledger"],
+            repeats=2,
+            seed=0,
+            review=None,
+            resume=None,
+            live=False,
+            output=output,
+        )
+        return SimpleNamespace(**{**values, **kwargs})
+
+    report = pilot["run"](args(tmp_path / "schedule.json"))
+    report.update(live=True)
+    report["rows"][0]["verdict"] = "running"
+    saved = tmp_path / "stopped.json"
+    saved.write_text(json.dumps(report))
+    resumed = pilot["run"](args(tmp_path / "resumed.json", resume=saved, family=["inventory"]))
+    assert resumed["families"] == {"ledger": resumed["summary"]}
+    assert resumed["rows"][0]["verdict"] == "execution_failure"
+    assert resumed["rows"][0]["error"] == "Interrupted"
+    assert resumed["rows"][1]["verdict"] == "scheduled"
+    assert resumed["resumed_from"] == [str(saved)]
+
+    report["rows"][0]["halt"] = "overwrite"
+    saved.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="cannot be resumed"):
+        pilot["run"](args(tmp_path / "halted.json", resume=saved))
+
+    saved.write_text(json.dumps(dict(report, program_sha256="other")))
+    with pytest.raises(ValueError, match="same program"):
+        pilot["run"](args(tmp_path / "other.json", resume=saved))
+
+
+@pytest.mark.parametrize(
+    ("error_type", "done", "halt"),
+    [
+        ("AdapterParseError", True, None),
+        ("TimeoutError", True, "infrastructure"),
+        ("AdapterParseError", False, "infrastructure"),
+    ],
+)
+async def test_project_failed_stream(monkeypatch, error_type, done, halt):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+    row = dict(arm="A", attempt="test", variant="test", files=[], question="question")
+    turn = SimpleNamespace(name="fleet.turn", parent_id=None, attributes={"error.type": error_type})
+    root = SimpleNamespace(
+        name="fleet.rlm.run",
+        parent_id="turn",
+        span_id="root",
+        attributes={"fleet.depth": 0, "fleet.run_id": "run"},
+        start_time_ns=1,
+        end_time_ns=2,
+    )
+    trace = SimpleNamespace(
+        info=SimpleNamespace(
+            tags={"fleet.run_id": "run", "fleet.error.stage": "rlm"},
+            trace_metadata={"mlflow.trace.session": "session"},
+            token_usage={"input_tokens": 1, "output_tokens": 1},
+        ),
+        data=SimpleNamespace(spans=[turn, root]),
+    )
+    parts = [
+        {
+            "type": "data-turn-details",
+            "data": {"completion": "failed", "trace_url": "traceId=tr-" + "a" * 32},
+        },
+        {"type": "data-run-activity", "data": {"kind": "model", "id": "m", "cached": False}},
+    ]
+    messages = [
+        *pilot["chat_payload"]("question")["messages"],
+        {"role": "assistant", "id": "run", "parts": parts},
+    ]
+
+    class FakePilot(pilot["Pilot"]):
+        async def call(self, method, path, **kwargs):
+            return SimpleNamespace(
+                json=lambda: messages if path.endswith("/messages") else {"id": "project"}
+            )
+
+        async def session(self, label, project_id):
+            return "session"
+
+        async def heads(self, project_id):
+            return []
+
+        async def post(self, *args, **kwargs):
+            text = 'data: {"type":"error","errorText":"failed"}\n\n'
+            return SimpleNamespace(is_success=True, text=text + ("data: [DONE]" if done else ""))
+
+    runner = FakePilot(None, SimpleNamespace(get_trace=lambda _: trace))
+    runner.client = runner
+    await runner.follow_up(row)
+    assert row["verdict"] == "execution_failure"
+    assert pilot["blocking"](row) == halt
