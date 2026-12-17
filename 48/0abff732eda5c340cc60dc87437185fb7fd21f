@@ -1,0 +1,21 @@
+backend/tests/test_skill_workflow_fixtures.py
+  s_0457ce60a04231::t_95592b397a1791 515-516,531-532
+scripts/project_reuse_cases.py
+  s_0457ce60a04231::t_2fd7f8f719ec8b 748-749
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "480abff732eda5c340cc60dc87437185fb7fd21f",
+  "prompts": {},
+  "sessions": {
+    "s_0457ce60a04231": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2846e-639a-79a0-981c-c84991b6153f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
