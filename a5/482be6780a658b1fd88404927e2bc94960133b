@@ -1,0 +1,27 @@
+backend/src/fleet_rlm/http/turn.py
+  s_0457ce60a04231::t_e2437ff5e30b88 12,577-579,589
+backend/tests/test_phase3_api.py
+  s_0457ce60a04231::t_ae4fc02a38e469 28,1996-1997,2004-2013,2024-2025,2027
+backend/tests/test_skill_workflow_fixtures.py
+  s_0457ce60a04231::t_3b0f8d9e986a61 259-260,405-406,434-439,491,498-501,545-609
+docs/runbooks/operating-fleet-rlm.md
+  s_0457ce60a04231::t_0aef7d9b0d1823 259-260,281,283
+scripts/project_reuse_cases.py
+  s_0457ce60a04231::t_27cf08d2f3b191 242,246-247,462-464,466,538-546,568-572,629-631,797,830-834,882-885
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a5482be6780a658b1fd88404927e2bc94960133b",
+  "prompts": {},
+  "sessions": {
+    "s_0457ce60a04231": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2846e-639a-79a0-981c-c84991b6153f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
