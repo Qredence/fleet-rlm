@@ -503,9 +503,8 @@ class TurnExecution:
                 ui_stream.error_frame(self.error_text or "Could not persist turn")
             )
         if persistence_error is not None:
-            if self.status == "completed":
-                self.stage = "turn.finalize"
-                self.error_type = type(persistence_error).__name__
+            self.stage = "turn.finalize"
+            self.error_type = type(persistence_error).__name__
             self.status = "failed"
         return _TurnCommit(fence_committed, committed)
 

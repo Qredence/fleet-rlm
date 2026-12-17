@@ -509,6 +509,8 @@ class Pilot:
             download = await self.client.get(
                 f"/api/sessions/{session_id}/files/artifacts/value.txt"
             )
+            if download.status_code != 404:
+                download.raise_for_status()
             row["artifact_verified"] = (
                 download.is_success and download.text.strip() == row["expected"]
             )

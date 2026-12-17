@@ -1993,8 +1993,12 @@ async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
         )
 
 
-@pytest.mark.parametrize("outcome", ["timeout", "failed"])
-async def test_turn_failure_is_searchable_in_mlflow(offline, monkeypatch, trace_uri, outcome):
+@pytest.mark.parametrize(
+    ("outcome", "stage"), [("timeout", "rlm"), ("failed", "rlm"), ("failed", "turn.finalize")]
+)
+async def test_turn_failure_is_searchable_in_mlflow(
+    offline, monkeypatch, trace_uri, outcome, stage
+):
     uri = trace_uri
     runtime = api.app.state.runtime
     api.app.state.runtime = replace(
@@ -2010,6 +2014,13 @@ async def test_turn_failure_is_searchable_in_mlflow(offline, monkeypatch, trace_
             message="Invalid action format",
         )
         error.__cause__ = ValueError("Invalid field")
+    if stage == "turn.finalize":
+
+        async def fail_once(*args, **kwargs):
+            offline.finish.side_effect = offline.store.finish
+            raise OSError("Commit failed")
+
+        offline.finish.side_effect = fail_once
     turn_worker = AsyncMock(side_effect=error)
     monkeypatch.setattr(agent, "run_workspace_task", turn_worker)
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
@@ -2022,9 +2033,10 @@ async def test_turn_failure_is_searchable_in_mlflow(offline, monkeypatch, trace_
     )
     trace = traces[0]
     assert trace.info.tags["fleet.outcome"] == outcome
-    assert trace.data.spans[0].attributes["error.type"] == type(error).__name__
-    assert trace.info.tags["fleet.error.stage"] == "rlm"
-    assert trace.info.response_preview == f"{outcome} during rlm"
+    expected_error = "OSError" if stage == "turn.finalize" else type(error).__name__
+    assert trace.data.spans[0].attributes["error.type"] == expected_error
+    assert trace.info.tags["fleet.error.stage"] == stage
+    assert trace.info.response_preview == f"{outcome} during {stage}"
     assert "Private provider timeout" not in trace.to_json()
 
 
