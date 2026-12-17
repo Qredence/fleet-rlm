@@ -1,6 +1,6 @@
 # Project threads and Context
 
-17 December 2026 · Live 144-attempt project reuse study passed on isolated Neon schema 0019
+17 December 2026 · Live 144-attempt project reuse study passed provisionally on isolated Neon schema 0019, pending independent review
 
 ## Current release status
 
@@ -30,7 +30,8 @@ CI for the working changes is pending.
 - [x] Run `make check` with disposable Neon databases. 580 backend tests passed with four opt-in skips, 178 frontend tests passed and the build succeeded. Chrome passed the two-tab publication test. Later replay and runner edits received focused checks.
 - [x] Verify the DeepSeek parsing fix and Cedar efficiency targets in focused live retests.
 - [x] Let the live study runner continue past recorded misses, stop on blocking results, resume a stopped report and defer reviews to `--review`.
-- [x] Run the live 144-attempt study on frozen `dc2df2e4c`. [Shared reuse qualified](#live-project-reuse-study--17-december-2026) with 69/72 verified answers.
+- [x] Run the live 144-attempt study on frozen `dc2df2e4c`. [Shared reuse passed provisionally](#live-project-reuse-study--17-december-2026) with 69/72 model-reviewed answers.
+- [ ] Have an independent reviewer check the study's support reviews before treating shared reuse as qualified.
 - [ ] Run the separate hosted qualification. Keep production migration, method transfer and optimization pending.
 
 ### Application evidence
@@ -179,7 +180,7 @@ All 24 fresh project threads returned verified answers. Same prompts, order, mod
 
 ### Live project reuse study · 17 December 2026
 
-**Shared reuse qualified: 69/72 verified answers against 65/72 for manual attachment.** The runner executed all 144 scheduled attempts across 12 families on frozen commit [`dc2df2e4c`](https://github.com/Qredence/fleet-rlm/commit/dc2df2e4ccb1fec6717fb604bcacc82bbad8f42e), with `program_sha256` `bf5b7496…8505`. Each attempt used a fresh project on an isolated Neon branch with private storage, a dedicated Daytona v2 project and FastAPI without reload or DSPy caching. DeepSeek V4.1 Flash answered and Jev 1.14.0 made the routing decisions. CircleCI passed on the frozen commit.
+**Shared reuse passed provisionally: 69/72 verified answers against 65/72 for manual attachment. Qualification awaits an independent review.** The runner executed all 144 scheduled attempts across 12 families on frozen commit [`dc2df2e4c`](https://github.com/Qredence/fleet-rlm/commit/dc2df2e4ccb1fec6717fb604bcacc82bbad8f42e), with `program_sha256` `bf5b7496…8505`. Each attempt used a fresh project on an isolated Neon branch with private storage, a dedicated Daytona v2 project and FastAPI without reload or DSPy caching. DeepSeek V4.1 Flash answered and Jev 1.14.0 made the routing decisions. CircleCI passed on the frozen commit.
 
 | Criterion | Target | Result |
 | --- | --- | --- |
@@ -196,9 +197,9 @@ All 24 fresh project threads returned verified answers. Same prompts, order, mod
 
 - Both arms answered 4 instead of 19 or 16 instead of 20 on the same `returns` cases. Treat that family's prompts or fixtures as suspect before reading them as reuse failures.
 - Three manual misses and one shared miss added a unit to a value-only reply, such as `24 days` or `EUR 55`.
-- One manual `discount` attempt was cut off mid-turn when the operator session ended. It counts as a miss and has no token record, so manual metering is incomplete and the study reports no 95% interval.
+- One manual `discount` attempt was cut off mid-turn when the operator session ended. It has no token record, so manual metering is incomplete and the study reports no 95% interval. The runner classifies the attempt as an infrastructure failure. A rule agreed before the run counts infrastructure stops as misses and treats only disclosure, overwrite or cache stops as disqualifying, so it is scored as a manual miss. Read strictly, the runbook's "no blocking failure" requirement would fail the study on this attempt.
 - A first run on `110db1033` stopped after 6 attempts. The runner treated a trace whose tags had not finished exporting as foreign. [#894](https://github.com/Qredence/fleet-rlm/pull/894) fixed the check and the study restarted from a new schedule. Those 6 attempts are excluded.
 
-DeepSeek V4.1 Flash reviewed all 134 exact-match answers for support, using the question, the source files and the agent's executed Python steps without the expected answer. It found every answer supported. It also rejected all 10 negative controls, which either replaced the answer with a wrong value or removed every file read. The reviewer is the model under test, so this review is not fully independent.
+DeepSeek V4.1 Flash reviewed all 134 exact-match answers for support, using the question, the source files and the agent's executed Python steps without the expected answer. It found every answer supported. It also rejected all 10 negative controls, which either replaced the answer with a wrong value or removed every file read. The reviewer is the model under test, so this review is not the independent review the [runbook](../runbooks/operating-fleet-rlm.md#qualify-project-reuse) requires. The result stays provisional until an independent reviewer checks the review packets.
 
 Shared reuse still costs about 13% more input tokens than manual attachment. Costs are estimates from token counts at $0.30 and $1.20 per million input and output tokens; shared turns came to $0.29. Exact Daytona and Neon charges remain unknown. Local evidence is in `backend/artifacts/project-reuse-study/`, including `reviewed.json`, `reviews.jsonl` and `review-packets.jsonl`. These files are ignored by Git.
