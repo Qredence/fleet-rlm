@@ -668,7 +668,6 @@ def run(args):
     else:
         selected = [f for f in FAMILIES if not args.family or f.name in args.family]
         suite, rows = "pilot", schedule(selected, args.repeats, args.seed)
-    families = sorted({r["family"] for r in rows})
     root = Path(__file__).resolve().parents[1]
     report = dict(
         rows=rows,
@@ -710,7 +709,6 @@ def run(args):
         rows = report["rows"]
         prices = prices if prices is not None else report.get("prices")
         report["prices"] = prices
-        families = sorted({r["family"] for r in rows})
         reviews = [json.loads(line) for line in annotations.read_text().splitlines()]
         by_run = {r["run_id"]: r for r in rows if r["verdict"] == "awaiting_review"}
         for review in reviews:
@@ -746,6 +744,8 @@ def run(args):
         report.setdefault("resumed_from", []).append(str(args.resume))
         prices = prices if prices is not None else report.get("prices")
         report["prices"] = prices
+
+    families = sorted({r["family"] for r in rows})
 
     def save():
         report["cost_coverage"] = (

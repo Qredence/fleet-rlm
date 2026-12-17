@@ -512,8 +512,8 @@ def test_project_live_resume_keeps_interrupted_attempts(monkeypatch, tmp_path):
             output_price=None,
             method=None,
             study=False,
-            smoke=True,
-            family=[],
+            smoke=False,
+            family=["ledger"],
             repeats=2,
             seed=0,
             review=None,
@@ -528,7 +528,8 @@ def test_project_live_resume_keeps_interrupted_attempts(monkeypatch, tmp_path):
     report["rows"][0]["verdict"] = "running"
     saved = tmp_path / "stopped.json"
     saved.write_text(json.dumps(report))
-    resumed = pilot["run"](args(tmp_path / "resumed.json", resume=saved))
+    resumed = pilot["run"](args(tmp_path / "resumed.json", resume=saved, family=["inventory"]))
+    assert resumed["families"] == {"ledger": resumed["summary"]}
     assert resumed["rows"][0]["verdict"] == "execution_failure"
     assert resumed["rows"][0]["error"] == "Interrupted"
     assert resumed["rows"][1]["verdict"] == "scheduled"
