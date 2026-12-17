@@ -13,7 +13,7 @@
 | Manual reuploads | 12 | 12 | 160 |
 | Shared reuploads | 0 | 0 | 0 |
 
-The study's qualification counts one interrupted manual attempt as a miss under a rule agreed before the run. Shared reuse still costs about 13% more input tokens than manual attachment, and exact billing remains unknown.
+Qualification rests on an [approved telemetry exception](#live-project-reuse-study--17-december-2026): one interrupted manual attempt has no token record, but shared reuse still leads 69 to 66 if that attempt counts as a manual success. Shared reuse still costs about 13% more input tokens than manual attachment, and exact billing remains unknown.
 
 - [x] Verify project navigation, explicit replacement confirmation and the two 24-turn runs. Local checks passed for 177 frontend tests, the production build, nine focused backend tests, backend static checks and repository hygiene.
 
@@ -209,6 +209,8 @@ All 24 fresh project threads returned verified answers. Same prompts, order, mod
 
 DeepSeek V4.1 Flash reviewed all 134 exact-match answers for support, using the question, the source files and the agent's executed Python steps without the expected answer. It found every answer supported. It also rejected all 10 negative controls, which either replaced the answer with a wrong value or removed every file read. That reviewer is the model under test, so it is not the independent review the [runbook](../runbooks/operating-fleet-rlm.md#qualify-project-reuse) requires.
 
-Qwen 3.8 Max then reviewed the same 134 packets with the same instructions. It took no part in the study and comes from a different lab. It found every answer supported, and scoring with its reviews gives the same 69/72 and 65/72. It rejected all 12 stricter negative controls: six with a wrong answer and six whose only step submitted without reading any file. Claude, GPT and Gemini 4 were unavailable to this account. The qualification still depends on the pre-agreed rule that counts the interrupted manual attempt as a miss rather than a blocking failure. The independent results are in `reviewed-independent.json` and `reviews-Qwen_Qwen3.8-Max.jsonl`.
+Qwen 3.8 Max then reviewed the same 134 packets with the same instructions. It took no part in the study and comes from a different lab. It found every answer supported, and scoring with its reviews gives the same 69/72 and 65/72. It rejected all 12 stricter negative controls: six with a wrong answer and six whose only step submitted without reading any file. Claude, GPT and Gemini 4 were unavailable to this account. The qualification still depends on the pre-agreed rule that counts the interrupted manual attempt as a miss rather than a blocking failure.
+
+**Approved telemetry exception · 17 December 2026.** The runbook withholds comparative conclusions when telemetry is missing. The interrupted manual attempt has no token record, and the user approved an exception because the outcome cannot change. Scored as a manual success, it leaves shared reuse ahead by 69 to 66. Manual file actions stay at 160 against 0. The shared-only criteria do not depend on the manual arm. Manual metering remains incomplete, so the study still reports no 95% interval. The independent results are in `reviewed-independent.json` and `reviews-Qwen_Qwen3.8-Max.jsonl`.
 
 Shared reuse still costs about 13% more input tokens than manual attachment. Costs are estimates from token counts at $0.30 and $1.20 per million input and output tokens; shared turns came to $0.29. Exact Daytona and Neon charges remain unknown. Local evidence is in `backend/artifacts/project-reuse-study/`, including `reviewed.json`, `reviews.jsonl` and `review-packets.jsonl`. These files are ignored by Git.
