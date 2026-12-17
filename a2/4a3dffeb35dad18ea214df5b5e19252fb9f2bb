@@ -1,0 +1,23 @@
+backend/tests/test_skill_workflow_fixtures.py
+  s_0457ce60a04231::t_b8f896497823ee 262,267-269,485-489,526-530
+docs/runbooks/operating-fleet-rlm.md
+  s_0457ce60a04231::t_e1836a221cb902 281
+scripts/project_reuse_cases.py
+  s_0457ce60a04231::t_2d3cec28f935eb 151-152,229-233,247,481,719-720,781-782,785-787
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a24a3dffeb35dad18ea214df5b5e19252fb9f2bb",
+  "prompts": {},
+  "sessions": {
+    "s_0457ce60a04231": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2846e-639a-79a0-981c-c84991b6153f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
