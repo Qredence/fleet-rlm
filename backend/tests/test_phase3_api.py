@@ -25,6 +25,7 @@ import pytest
 import test_phase1_locking
 from botocore.response import StreamingBody
 from dspy.utils.dummies import DummyLM
+from dspy.utils.exceptions import AdapterParseError
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine, delete
 from sqlalchemy.exc import DataError, OperationalError
@@ -1992,14 +1993,24 @@ async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
         )
 
 
-async def test_turn_timeout_is_searchable_in_mlflow(offline, monkeypatch, trace_uri):
+@pytest.mark.parametrize("outcome", ["timeout", "failed"])
+async def test_turn_failure_is_searchable_in_mlflow(offline, monkeypatch, trace_uri, outcome):
     uri = trace_uri
     runtime = api.app.state.runtime
     api.app.state.runtime = replace(
         runtime,
         settings=runtime.settings.model_copy(update={"mlflow_tracking_uri": uri}),
     )
-    turn_worker = AsyncMock(side_effect=TimeoutError("Private provider timeout"))
+    error: Exception = TimeoutError("Private provider timeout")
+    if outcome == "failed":
+        error = AdapterParseError(
+            adapter_name="XMLAdapter",
+            signature=dspy.Signature("task -> code"),
+            lm_response="",
+            message="Invalid action format",
+        )
+        error.__cause__ = ValueError("Invalid field")
+    turn_worker = AsyncMock(side_effect=error)
     monkeypatch.setattr(agent, "run_workspace_task", turn_worker)
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
     assert response.status_code == 200
@@ -2010,9 +2021,10 @@ async def test_turn_timeout_is_searchable_in_mlflow(offline, monkeypatch, trace_
         filter_string=f"tag.`fleet.run_id` = '{run_id}'",
     )
     trace = traces[0]
-    assert trace.info.tags["fleet.outcome"] == "timeout"
+    assert trace.info.tags["fleet.outcome"] == outcome
+    assert trace.data.spans[0].attributes["error.type"] == type(error).__name__
     assert trace.info.tags["fleet.error.stage"] == "rlm"
-    assert trace.info.response_preview == "timeout during rlm"
+    assert trace.info.response_preview == f"{outcome} during rlm"
     assert "Private provider timeout" not in trace.to_json()
 
 

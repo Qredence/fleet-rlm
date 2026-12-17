@@ -256,6 +256,8 @@ def test_project_pilot_requires_current_source_evidence(monkeypatch):
     assert blocking(dict(clean, failure="infrastructure")) == "infrastructure"
     foreign = dict(clean["opened"][0], project_id="other")
     assert blocking(dict(clean, opened=[foreign])) == "disclosure"
+    assert blocking(dict(clean, opened=[foreign], failure="infrastructure")) == "disclosure"
+    assert blocking(dict(row, heads_before=[], error="ReadTimeout")) == "infrastructure"
     assert blocking(dict(manual, prompt_verified=True, opened=clean["opened"])) == "disclosure"
     assert blocking(dict(clean, heads_after=[["sources/x", "f", 2, "s"]])) == "overwrite"
     assert blocking(dict(clean, models=[{"cached": True}])) == "cache"
@@ -400,6 +402,8 @@ def test_project_study_rehearsal(monkeypatch):
         for r in rows
     ]
     assert compare(missed)["paired_difference"] == -1 / 12
+    for halt in ("overwrite", "disclosure", "telemetry", "infrastructure"):
+        assert compare([*rows[:-1], dict(rows[-1], verdict="incorrect_answer", halt=halt)]) is None
     assert pilot["summarize"](missed, None)["B"]["verdicts"] == {
         "verified": 66,
         "incorrect_answer": 6,
@@ -427,7 +431,12 @@ def test_project_live_run_continues_past_misses(monkeypatch, tmp_path):
 
         async def call(self, method, path, **kwargs):
             assert path == "/api/settings"
-            body = {"status": {"daytona_image": "img_study", "mlflow_experiment": "study"}}
+            body = {
+                "status": {
+                    "daytona_image": "img_study",
+                    "mlflow_experiment": settings.mlflow_experiment,
+                }
+            }
             return SimpleNamespace(json=lambda: body)
 
         async def follow_up(self, row):
@@ -479,15 +488,17 @@ def test_project_live_run_continues_past_misses(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="disclosure"):
         live(rows)
     assert rows[0]["halt"] == "disclosure"
+    assert rows[0]["verdict"] == "blocked"
     assert {r["verdict"] for r in rows[1:]} == {"scheduled"}
 
     settings.daytona_image = "img_dev"
     with pytest.raises(ValueError, match="dedicated MLflow experiment"):
         live(pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:1])
     settings.daytona_image = "img_study"
-    settings.mlflow_experiment = pilot["DEFAULT_EXPERIMENT"]
-    with pytest.raises(ValueError, match="dedicated MLflow experiment"):
-        live(pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:1])
+    for experiment in (pilot["DEFAULT_EXPERIMENT"], " Default ", " "):
+        settings.mlflow_experiment = experiment
+        with pytest.raises(ValueError, match="dedicated MLflow experiment"):
+            live(pilot["schedule"](pilot["FAMILIES"][:1], 1, 0)[:1])
 
 
 def test_project_live_resume_keeps_interrupted_attempts(monkeypatch, tmp_path):
@@ -531,3 +542,68 @@ def test_project_live_resume_keeps_interrupted_attempts(monkeypatch, tmp_path):
     saved.write_text(json.dumps(dict(report, program_sha256="other")))
     with pytest.raises(ValueError, match="same program"):
         pilot["run"](args(tmp_path / "other.json", resume=saved))
+
+
+@pytest.mark.parametrize(
+    ("error_type", "done", "halt"),
+    [
+        ("AdapterParseError", True, None),
+        ("TimeoutError", True, "infrastructure"),
+        ("AdapterParseError", False, "infrastructure"),
+    ],
+)
+async def test_project_failed_stream(monkeypatch, error_type, done, halt):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+    row = dict(arm="A", attempt="test", variant="test", files=[], question="question")
+    turn = SimpleNamespace(name="fleet.turn", parent_id=None, attributes={"error.type": error_type})
+    root = SimpleNamespace(
+        name="fleet.rlm.run",
+        parent_id="turn",
+        span_id="root",
+        attributes={"fleet.depth": 0, "fleet.run_id": "run"},
+        start_time_ns=1,
+        end_time_ns=2,
+    )
+    trace = SimpleNamespace(
+        info=SimpleNamespace(
+            tags={"fleet.run_id": "run", "fleet.error.stage": "rlm"},
+            trace_metadata={"mlflow.trace.session": "session"},
+            token_usage={"input_tokens": 1, "output_tokens": 1},
+        ),
+        data=SimpleNamespace(spans=[turn, root]),
+    )
+    parts = [
+        {
+            "type": "data-turn-details",
+            "data": {"completion": "failed", "trace_url": "traceId=tr-" + "a" * 32},
+        },
+        {"type": "data-run-activity", "data": {"kind": "model", "id": "m", "cached": False}},
+    ]
+    messages = [
+        *pilot["chat_payload"]("question")["messages"],
+        {"role": "assistant", "id": "run", "parts": parts},
+    ]
+
+    class FakePilot(pilot["Pilot"]):
+        async def call(self, method, path, **kwargs):
+            return SimpleNamespace(
+                json=lambda: messages if path.endswith("/messages") else {"id": "project"}
+            )
+
+        async def session(self, label, project_id):
+            return "session"
+
+        async def heads(self, project_id):
+            return []
+
+        async def post(self, *args, **kwargs):
+            text = 'data: {"type":"error","errorText":"failed"}\n\n'
+            return SimpleNamespace(is_success=True, text=text + ("data: [DONE]" if done else ""))
+
+    runner = FakePilot(None, SimpleNamespace(get_trace=lambda _: trace))
+    runner.client = runner
+    await runner.follow_up(row)
+    assert row["verdict"] == "execution_failure"
+    assert pilot["blocking"](row) == halt

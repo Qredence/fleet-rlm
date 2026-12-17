@@ -9,6 +9,7 @@ from uuid import UUID
 
 import dspy
 import mlflow
+from dspy.utils.exceptions import AdapterParseError
 from fastapi import BackgroundTasks, Request
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
@@ -573,7 +574,9 @@ class TurnExecution:
             self.timed_out = isinstance(error, TimeoutError)
             if not self.timed_out and self.stage == "workspace.publish":
                 self.activity.finish(self.publication_id, "failed", error="operation_failed")
-            self.error_type = type(error.__cause__ or error).__name__
+            # DSPy chains XML and field validation errors under AdapterParseError.
+            failure = error if isinstance(error, AdapterParseError) else error.__cause__ or error
+            self.error_type = type(failure).__name__
             if self.sandbox is not None and (
                 not self.hydrated or self.timed_out or sandbox_cleanup_failed(error)
             ):
@@ -583,9 +586,7 @@ class TurnExecution:
                 self.status = "cancelled"
                 raise asyncio.CancelledError from error
             self.error_text = _turn_failure_message(error, self.billing_model)
-            _LOG.warning(
-                "Turn %s failed (%s)", self.turn.run_id, type(error.__cause__ or error).__name__
-            )
+            _LOG.warning("Turn %s failed (%s)", self.turn.run_id, self.error_type)
         finally:
             self.turn.finalizing = True
             publication = await self.finalize()

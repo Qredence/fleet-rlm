@@ -226,7 +226,6 @@ def eligible(row):
     return bool(row.get("submitted")) and metered(row)
 
 
-# A cleanly streamed turn that did not submit ended for model reasons.
 # Disqualifying halts are never scored and cannot be resumed.
 DISQUALIFYING = {"disclosure", "overwrite", "cache"}
 # Development servers use the default experiment. Live studies need their own.
@@ -235,17 +234,17 @@ DEFAULT_EXPERIMENT = Settings.model_fields["mlflow_experiment"].default
 
 def blocking(row):
     """Return why the live run must stop, or None when the attempt can be scored."""
-    if row.get("error") or row.get("failure") == "infrastructure":
-        return "infrastructure"
     opened = row.get("opened") or []
     if (row["arm"] == "A" and opened) or any(
         o.get("project_id") != row.get("project_id") for o in opened
     ):
         return "disclosure"
-    if row.get("heads_after") != row.get("heads_before"):
+    if "heads_after" in row and row["heads_after"] != row.get("heads_before"):
         return "overwrite"
     if any(m.get("cached") is True for m in row.get("models") or []):
         return "cache"
+    if row.get("error") or row.get("failure") == "infrastructure":
+        return "infrastructure"
     if (
         not (row.get("run_id") and row.get("trace_id") and row.get("prompt_verified"))
         or not metered(row)
@@ -460,15 +459,17 @@ class Pilot:
         )
         match = re.search(r"traceId=(tr-[a-f0-9]{32})", details.get("trace_url") or "")
         completion = details.get("completion")
+        complete_stream = response.is_success and response.text.rstrip().endswith(
+            "data: [DONE]"
+        )
         clean = (
-            response.is_success
+            complete_stream
             and any(
                 f["type"] == "finish" and f.get("finishReason") == "stop"
                 for f in frames
             )
             and not errors
             and bool(saved)
-            and response.text.rstrip().endswith("data: [DONE]")
         )
         failed = not clean or completion != "submit"
         row.update(
@@ -478,7 +479,6 @@ class Pilot:
             answer=message_text(saved) if saved else "",
             seconds=time.monotonic() - started,
             failed=failed,
-            failure=None if not failed else "model" if clean else "infrastructure",
             actions=details.get("root_actions"),
             completion=completion,
             trace_id=match[1] if match else None,
@@ -535,6 +535,15 @@ class Pilot:
             and o["path"].removeprefix("sources/") in current
         )
         row["usage"] = await self.usage(row)
+        row["failure"] = None
+        if failed:
+            parse_failure = (
+                complete_stream
+                and len(errors) == 1
+                and completion == "failed"
+                and row.get("rlm_error") == "AdapterParseError"
+            )
+            row["failure"] = "model" if clean or parse_failure else "infrastructure"
         row["verdict"] = verdict(row)
 
     async def usage(self, row: dict) -> dict | None:
@@ -556,6 +565,11 @@ class Pilot:
                 ):
                     raise ValueError("Trace does not belong to this turn")
                 row["trace_verified"] = True
+                if trace.info.tags.get("fleet.error.stage") == "rlm":
+                    for span in trace.data.spans:
+                        if span.parent_id is None and span.name == "fleet.turn":
+                            row["rlm_error"] = span.attributes.get("error.type")
+                            break
                 row["trace_seconds"] = (root.end_time_ns - root.start_time_ns) / 1e9
                 opens = [
                     s
@@ -612,7 +626,9 @@ def summarize(rows, prices):
 def comparison(rows, families, seed):
     # Misses count as unverified. Unfinished, unreviewed or unmetered rows void the interval.
     if any(
-        r["verdict"] in {"scheduled", "running", "awaiting_review"} or not metered(r)
+        r.get("halt")
+        or r["verdict"] in {"scheduled", "running", "awaiting_review", "blocked"}
+        or not metered(r)
         for r in rows
     ):
         return None
@@ -778,7 +794,7 @@ async def execute(args, report, save):
         server = (await pilot.call("GET", "/api/settings")).json()
         status = server["status"]
         if (
-            settings.mlflow_experiment == DEFAULT_EXPERIMENT
+            settings.mlflow_experiment.strip() in {"", "Default", DEFAULT_EXPERIMENT}
             or status["daytona_image"] != settings.daytona_image
             or status["mlflow_experiment"] != settings.mlflow_experiment
         ):
@@ -806,18 +822,19 @@ async def execute(args, report, save):
                     row.update(
                         error=type(error).__name__,
                         failure="infrastructure",
-                        halt="infrastructure",
                     )
                     if row["verdict"] == "running":
                         row["verdict"] = "execution_failure"
                     raise
                 finally:
+                    reason = blocking(row)
+                    if reason:
+                        row["halt"] = reason
+                        if reason in DISQUALIFYING:
+                            row["verdict"] = "blocked"
                     save()
                 # Ordinary misses stay in the denominator. Only blocking results stop the run.
-                reason = blocking(row)
                 if reason:
-                    row["halt"] = reason
-                    save()
                     raise RuntimeError(f"Run stopped ({reason}) at {row['attempt']}")
         finally:
             if not args.keep:
@@ -862,7 +879,10 @@ def main() -> None:
         "--output-price", type=float, help="USD per million output tokens"
     )
     parser.add_argument(
-        "--keep", action="store_true", help="Keep pilot sessions for review"
+        "--keep",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Keep sessions and projects for review (default). Use --no-keep for cleanup.",
     )
     suite = parser.add_mutually_exclusive_group()
     suite.add_argument(
