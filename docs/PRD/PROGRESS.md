@@ -4,25 +4,32 @@
 
 ## Current release status
 
-**The two-family pilot met its accuracy and reupload targets. Release qualification remains open.** Both runs used fresh project threads, DeepSeek V4.1 Flash, Daytona and Neon through the local Browser UI. Each run contained 12 manual attachments and 12 shared-source attempts.
+**Shared project reuse is qualified. The release itself remains open until the hosted checks pass.** The [live 144-attempt study](#live-project-reuse-study--17-december-2026) on frozen `dc2df2e4c` met every criterion, and an independent Qwen 3.8 Max review confirmed its answers. Every attempt used a fresh project with DeepSeek V4.1 Flash, Daytona v2 and isolated Neon storage.
 
-| Result | First pilot | Rerun |
-| --- | ---: | ---: |
-| Verified manual answers | 12/12 | 12/12 |
-| Verified shared answers | 11/12 | 12/12 |
-| Shared reuploads | 0 | 0 |
-| Shared primary calls | 85 | 64 |
-| Shared Python actions | 72 | 56 |
+| Result | First pilot | Pilot rerun | 144-attempt study |
+| --- | ---: | ---: | ---: |
+| Verified manual answers | 12/12 | 12/12 | 65/72 |
+| Verified shared answers | 11/12 | 12/12 | 69/72 |
+| Manual reuploads | 12 | 12 | 160 |
+| Shared reuploads | 0 | 0 | 0 |
 
-The [rerun](#project-reuse-rerun--16-december-2026) resolved the observed terminal parsing failure. Shared reuse still took more tokens than manual attachment (259,712 versus 140,521). Six turns needed parsing fallback and four shared turns still used recursive searches. Exact billing remains unknown.
+Qualification rests on an [approved telemetry exception](#live-project-reuse-study--17-december-2026): one interrupted manual attempt has no token record, but shared reuse still leads 69 to 66 if that attempt counts as a manual success. Shared reuse still costs about 13% more input tokens than manual attachment, and exact billing remains unknown.
 
 - [x] Verify project navigation, explicit replacement confirmation and the two 24-turn runs. Local checks passed for 177 frontend tests, the production build, nine focused backend tests, backend static checks and repository hygiene.
+
+Remaining before release:
+
+- [ ] Pass the [hosted release checks](../daytona-v2-migration.md#release-gates) on a frozen build.
+- [ ] Rehearse and run the production migration.
+- [ ] Meet the [Cedar efficiency targets](#live-cedar-checkpoint).
+- Keep slice 5, method transfer and optimization for after the first release.
+
 ## Product verification · 16 December 2026
 
 The current product contract below supersedes the original sharing and retention proposals.
 The implementation started from `dc21b75b5`. All five GitHub statuses passed on that
 [baseline](https://github.com/Qredence/fleet-rlm/commit/dc21b75b5bddff0e8c0ea1d9bfaf9d180139ef83).
-CI for the working changes is pending.
+CircleCI passed on main at the study's frozen commit `dc2df2e4c`, which contains these changes.
 
 - [x] Record selected Skill digests and exclude historical project turns that need unavailable Skill bodies. Preserve the dedicated installed Skill snapshot.
 - [x] Rehearse 144 scheduled follow-ups offline, with independent scoring controls. Run a separate two-turn smoke check. The [runbook](../runbooks/operating-fleet-rlm.md#qualify-project-reuse) covers scheduling and review.
@@ -32,7 +39,7 @@ CI for the working changes is pending.
 - [x] Let the live study runner continue past recorded misses, stop on blocking results, resume a stopped report and defer reviews to `--review`.
 - [x] Run the live 144-attempt study on frozen `dc2df2e4c`. [Shared reuse qualified](#live-project-reuse-study--17-december-2026) with 69/72 independently reviewed answers.
 - [x] Have an independent reviewer check the study's support reviews. Qwen 3.8 Max confirmed all 134.
-- [ ] Run the separate hosted qualification. Keep production migration, method transfer and optimization pending.
+- See [remaining before release](#current-release-status) for the hosted checks and production migration.
 
 ### Application evidence
 
@@ -118,7 +125,7 @@ Based on Git main at `dd6f9a9b7`. The [experiment record](PROJECT-CONTEXT-EVALUA
 - [x] Reproduce and correct an unintended overwrite when Review replacement changed into a submit button during the click. In-app Browser verified alert focus, explicit rename and reload with 20 at revision 2 and 25 under another name at revision 3. Chrome Playwright also checked HTTP 412, draft download, independent writes, deletion, Escape and 390 px overflow. These checks used an isolated local test stack before hosted verification.
 - [x] Migrate the isolated Neon branch from 0015 through 0019. Use pooled runtime and direct migration URLs, private Neon storage and Daytona v2. Both effective chat roles use DeepSeek V4.1 Flash. Keep Jev 1.14.0 for Decision.
 - [x] Complete the [24-turn rerun](#project-reuse-rerun--16-december-2026) and verify both arms. Exact billing remains unknown.
-- [ ] Repeat the [hosted release checks](../daytona-v2-migration.md#release-gates) on a frozen build. Keep production migration, 144-attempt qualification, method transfer and optimization separate.
+- The hosted release checks are tracked under [current release status](#current-release-status).
 
 ### Live Cedar checkpoint
 
@@ -202,6 +209,8 @@ All 24 fresh project threads returned verified answers. Same prompts, order, mod
 
 DeepSeek V4.1 Flash reviewed all 134 exact-match answers for support, using the question, the source files and the agent's executed Python steps without the expected answer. It found every answer supported. It also rejected all 10 negative controls, which either replaced the answer with a wrong value or removed every file read. That reviewer is the model under test, so it is not the independent review the [runbook](../runbooks/operating-fleet-rlm.md#qualify-project-reuse) requires.
 
-Qwen 3.8 Max then reviewed the same 134 packets with the same instructions. It took no part in the study and comes from a different lab. It found every answer supported, and scoring with its reviews gives the same 69/72 and 65/72. It rejected all 12 stricter negative controls: six with a wrong answer and six whose only step submitted without reading any file. Claude, GPT and Gemini 4 were unavailable to this account. The qualification still depends on the pre-agreed rule that counts the interrupted manual attempt as a miss rather than a blocking failure. The independent results are in `reviewed-independent.json` and `reviews-Qwen_Qwen3.8-Max.jsonl`.
+Qwen 3.8 Max then reviewed the same 134 packets with the same instructions. It took no part in the study and comes from a different lab. It found every answer supported, and scoring with its reviews gives the same 69/72 and 65/72. It rejected all 12 stricter negative controls: six with a wrong answer and six whose only step submitted without reading any file. Claude, GPT and Gemini 4 were unavailable to this account. The qualification still depends on the pre-agreed rule that counts the interrupted manual attempt as a miss rather than a blocking failure.
+
+**Approved telemetry exception · 17 December 2026.** The runbook withholds comparative conclusions when telemetry is missing. The interrupted manual attempt has no token record, and the user approved an exception because the outcome cannot change. Scored as a manual success, it leaves shared reuse ahead by 69 to 66. Manual file actions stay at 160 against 0. The shared-only criteria do not depend on the manual arm. Manual metering remains incomplete, so the study still reports no 95% interval. The independent results are in `reviewed-independent.json` and `reviews-Qwen_Qwen3.8-Max.jsonl`.
 
 Shared reuse still costs about 13% more input tokens than manual attachment. Costs are estimates from token counts at $0.30 and $1.20 per million input and output tokens; shared turns came to $0.29. Exact Daytona and Neon charges remain unknown. Local evidence is in `backend/artifacts/project-reuse-study/`, including `reviewed.json`, `reviews.jsonl` and `review-packets.jsonl`. These files are ignored by Git.
