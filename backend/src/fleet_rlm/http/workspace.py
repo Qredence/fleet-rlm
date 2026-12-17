@@ -200,12 +200,8 @@ async def _require_idle(db: AsyncSession, session_id: UUID) -> None:
 
 
 @router.post("/sessions", status_code=201)
-async def create_session(
-    db: DbDep, runtime: RuntimeDep, payload: SessionCreate | None = None
-) -> SessionView:
+async def create_session(db: DbDep, payload: SessionCreate | None = None) -> SessionView:
     payload = payload or SessionCreate()
-    if payload.project_id and not runtime.settings.projects_enabled:
-        raise HTTPException(404, "Projects are disabled")
     async with db.begin():
         session = await store.insert_session(db, title=payload.title, project_id=payload.project_id)
     return SessionView.model_validate(session)
@@ -214,7 +210,6 @@ async def create_session(
 @router.get("/sessions")
 async def list_sessions(
     db: DbDep,
-    runtime: RuntimeDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     project_id: UUID | None = None,
     standalone: bool = False,
@@ -224,8 +219,6 @@ async def list_sessions(
     if project_id:
         if standalone:
             raise HTTPException(422, "Choose either project_id or standalone")
-        if not runtime.settings.projects_enabled:
-            raise HTTPException(404, "Projects are disabled")
         query = query.where(store.Session.project_id == project_id)
     elif standalone:
         query = query.where(store.Session.project_id.is_(None))
@@ -321,7 +314,7 @@ async def edit_session(
             else_=store.Session.reasoning_override,
         )
     async with db.begin():
-        await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
+        await lock_member(db, session_id)
         try:
             await store.lock_model_providers(db, (changes.get("model_override"),))
         except store.OptimizationConflictError as error:
@@ -398,7 +391,7 @@ async def upload_file(
 
     key = ObjectStorage.new_key(session_id)
     async with runtime.sessionmaker() as db, db.begin():
-        session = await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
+        session = await lock_member(db, session_id)
         await _require_idle(db, session_id)
         if store.upload_is_active(session):
             raise HTTPException(409, "Session already has an upload in progress")
@@ -936,7 +929,7 @@ async def _install_project_skill(
     if name in registry.pin_names():
         raise HTTPException(409, "Skill already exists in the workspace")
     async with runtime.sessionmaker.begin() as db:
-        await lock_member(db, session_id, enabled=runtime.settings.projects_enabled)
+        await lock_member(db, session_id)
         body = content.decode()
         await db.execute(
             insert(ProjectSkill)

@@ -44,16 +44,18 @@ interface AppSidebarProps {
   onRename: (id: string, title: string) => Promise<Session>
   onDelete: (id: string) => Promise<void>
   onSettings: () => void
-  projects?: Project[]
-  onCreateProject?: (name: string) => Promise<void>
-  onRenameProject?: (project: Project, name: string) => Promise<void>
-  onArchiveProject?: (project: Project) => Promise<void>
-  onCreateInProject?: (project: Project) => void
+  projects: Project[]
+  projectsLoading?: boolean
+  projectsError?: string
+  onCreateProject: (name: string) => Promise<void>
+  onRenameProject: (project: Project, name: string) => Promise<void>
+  onArchiveProject: (project: Project) => Promise<void>
+  onCreateInProject: (project: Project) => void
 }
 
 export function AppSidebar({
   sessions, loading, changing, error, running, theme, onThemeChange, onCreate, onRename, onDelete, onSettings,
-  projects, onCreateProject, onRenameProject, onArchiveProject, onCreateInProject,
+  projects, projectsLoading, projectsError, onCreateProject, onRenameProject, onArchiveProject, onCreateInProject,
 }: AppSidebarProps) {
   const { state, isMobile, setOpenMobile } = useSidebar()
   const { pathname, key: locationKey } = useLocation()
@@ -70,7 +72,7 @@ export function AppSidebar({
   const projectTrigger = useRef<HTMLElement | null>(null)
   const search = query.trim().toLowerCase()
   // A project's threads live on its page. Only chats outside projects are listed as Sessions.
-  const filtered = sessions.filter(({ title, project_id }) => !(projects && project_id) && title.toLowerCase().includes(search))
+  const filtered = sessions.filter(({ title, project_id }) => !project_id && title.toLowerCase().includes(search))
   const visibleIds = new Set(filtered
     .filter(({ id }) => pathname === `/sessions/${id}` || running === id)
     .map(({ id }) => id))
@@ -166,16 +168,15 @@ export function AppSidebar({
 
           <SidebarContent>
             <SidebarSeparator className="mx-3" />
-            {projects && onCreateInProject && (
-              <ProjectsSection
-                projects={projects} sessions={sessions} search={search} onCreateIn={onCreateInProject}
-                rows={{ pathname, running, changing }}
-                onProjectAction={(next, trigger) => {
-                  projectTrigger.current = trigger ?? document.activeElement as HTMLElement | null
-                  setProjectAction(next)
-                }}
-              />
-            )}
+            <ProjectsSection
+              projects={projects} sessions={sessions} search={search} onCreateIn={onCreateInProject}
+              loading={projectsLoading} error={projectsError}
+              rows={{ pathname, running, changing }}
+              onProjectAction={(next, trigger) => {
+                projectTrigger.current = trigger ?? document.activeElement as HTMLElement | null
+                setProjectAction(next)
+              }}
+            />
             <SidebarSection label="Standalone threads" open={sessionsOpen} onOpenChange={setSessionsOpen}>
               <SidebarGroupContent>
                 <nav aria-label="Standalone threads">
@@ -256,15 +257,13 @@ export function AppSidebar({
           </SidebarFooter>
         </div>
       </Sidebar>
-      {projects && onCreateProject && onRenameProject && onArchiveProject && (
-        <DeferredOverlay open={Boolean(projectAction)}>
-          <ProjectActionDialogs
-            action={projectAction} onClose={() => setProjectAction(null)}
-            finalFocus={() => projectTrigger.current?.isConnected ? projectTrigger.current : newButton.current}
-            onCreate={onCreateProject} onRename={onRenameProject} onArchive={onArchiveProject}
-          />
-        </DeferredOverlay>
-      )}
+      <DeferredOverlay open={Boolean(projectAction)}>
+        <ProjectActionDialogs
+          action={projectAction} onClose={() => setProjectAction(null)}
+          finalFocus={() => projectTrigger.current?.isConnected ? projectTrigger.current : newButton.current}
+          onCreate={onCreateProject} onRename={onRenameProject} onArchive={onArchiveProject}
+        />
+      </DeferredOverlay>
       <DeferredOverlay open={Boolean(action)}>
         <SessionActionDialogs
           action={action} finalFocus={finalFocus} closeAction={closeAction} title={title} setTitle={setTitle}

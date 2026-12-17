@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test'
 
-// Runs against a live development stack: `make dev-backend` with projects enabled and
+// Runs against a live development stack: `make dev-backend` and
 // `make dev-frontend`. Set FLEET_E2E_URL to use another frontend address.
 export default defineConfig({
   testDir: 'e2e',

@@ -102,8 +102,10 @@ function ProjectRow({ entry, index, register, rows, onProjectAction, onCreateIn 
   )
 }
 
-export function ProjectsSection({ projects, sessions, search, rows, onProjectAction, onCreateIn }: {
+export function ProjectsSection({ projects, loading, error, sessions, search, rows, onProjectAction, onCreateIn }: {
   projects: Project[]
+  loading?: boolean
+  error?: string
   sessions: Session[]
   search: string
   rows: ProjectRows
@@ -136,7 +138,9 @@ export function ProjectsSection({ projects, sessions, search, rows, onProjectAct
             />
           ))}
         </FluidMenu>
-        {!entries.length && (
+        {loading && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">Loading projects…</p>}
+        {error && <p role="alert" className="px-2 py-3 text-xs text-muted-foreground">{error}</p>}
+        {!loading && !error && !entries.length && (
           <p className="px-2 py-3 text-xs text-muted-foreground">{search ? 'No matching projects.' : 'No projects yet.'}</p>
         )}
       </nav>

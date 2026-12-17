@@ -129,8 +129,6 @@ async def _prepare_turn(
 ) -> AsyncIterator[Turn]:
     prompt = payload.latest_prompt()
     member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-    if member.project_id and not runtime.settings.projects_enabled:
-        raise HTTPException(409, "Project chat is disabled")
     registry = await _skill_registry(runtime, member.project_id)
     skills_by_name = registry.pin_names()
     pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
@@ -219,8 +217,6 @@ async def _admit_root(
     sessionmaker = runtime.sessionmaker
     session = session or await store.get_session_or_raise(sessionmaker, session_id)
     project_id = session.project_id
-    if project_id is not None and not runtime.settings.projects_enabled:
-        raise HTTPException(409, "Project chat is disabled")
     if selected:
         if project_id is None:
             raise HTTPException(422, "Only project sessions can select project files")

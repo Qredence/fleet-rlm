@@ -43,11 +43,9 @@ async def lock_active_project(
     return project
 
 
-async def lock_member(db: AsyncSession, session_id: UUID, *, enabled: bool = True) -> Session:
+async def lock_member(db: AsyncSession, session_id: UUID) -> Session:
     project_id = await db.scalar(select(Session.project_id).where(Session.id == session_id))
     if project_id is not None:
-        if not enabled:
-            raise ProjectError("Projects are disabled", 404)
         await lock_active_project(db, project_id)
     session = await _lock_session(db, session_id)
     if session.project_id != project_id:

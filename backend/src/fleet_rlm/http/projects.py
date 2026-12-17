@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -27,16 +27,10 @@ from .dependencies import (
     _TemporaryFileResponse,
 )
 
-
-def enabled(runtime: RuntimeDep) -> None:
-    if not runtime.settings.projects_enabled:
-        raise HTTPException(404, "Projects are disabled")
-
-
 _TRANSFER_SECONDS = 240
 _transfers: set[asyncio.Task[None]] = set()
 
-router = APIRouter(prefix="/projects", dependencies=[Depends(enabled)])
+router = APIRouter(prefix="/projects")
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=2**63 - 1)]
 Revision = Annotated[int, Field(ge=0, le=2**63 - 1)]

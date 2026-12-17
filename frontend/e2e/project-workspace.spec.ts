@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 
-// Needs a live stack with FLEET_PROJECTS_ENABLED=1 and object storage. No model calls are made.
+// Needs a live stack with object storage. No model calls are made.
 
 interface Created { id: string }
 

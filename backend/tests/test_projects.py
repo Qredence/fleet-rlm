@@ -56,8 +56,7 @@ def request(file, path="sources/rows.csv", base=None):
 async def project(workspace_api):
     client, runtime = workspace_api
     storage = runtime.storage
-    assert (await client.get("/api/projects")).status_code == 404
-    runtime.settings.projects_enabled = True
+    assert (await client.get("/api/projects")).status_code == 200
     assert (await client.get("/api/projects", headers={"Authorization": ""})).status_code == 401
     ids = []
     for name in ("Test P", "Test Q"):
@@ -142,11 +141,7 @@ async def test_membership_and_archive_race(project):
         saved = await c.post(f"/api/projects/{t.q}/files", json=request(upload.json()))
         across = {**message, "selected_project_file_ids": [saved.json()["id"]]}
         assert (await c.post(t.session + "/chat", json=across)).status_code == 404
-        t.runtime.settings.projects_enabled = False
-        disabled = await c.post(t.session + "/chat", json=message)
-        assert disabled.status_code == 409 and "Project chat" in disabled.text
     finally:
-        t.runtime.settings.projects_enabled = True
         async with t.db.begin() as conn:
             await conn.execute(delete(db.Session).where(db.Session.id == standalone.id))
     peer = await db.create_session(t.db, project_id=UUID(t.p))

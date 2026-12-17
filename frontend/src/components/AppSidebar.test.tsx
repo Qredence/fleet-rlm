@@ -22,7 +22,7 @@ function GoTo({ to }: { to: string }) {
   return <button type="button" onClick={() => navigate(to)}>Go to {to}</button>
 }
 
-function renderSidebar() {
+function renderSidebar(projectRows = projects) {
   const user = userEvent.setup()
   const onCreateInProject = vi.fn()
   render(
@@ -31,7 +31,7 @@ function renderSidebar() {
         <AppSidebar
           sessions={sessions} loading={false} changing={false} error="" running={null} theme="system"
           onThemeChange={vi.fn()} onCreate={vi.fn()} onRename={vi.fn()} onDelete={vi.fn()} onSettings={vi.fn()}
-          projects={projects} onCreateProject={vi.fn()} onRenameProject={vi.fn()} onArchiveProject={vi.fn()}
+          projects={projectRows} onCreateProject={vi.fn()} onRenameProject={vi.fn()} onArchiveProject={vi.fn()}
           onCreateInProject={onCreateInProject}
         />
         <GoTo to="/sessions/s1" />
@@ -45,6 +45,13 @@ const projectsNav = () => screen.getByRole('navigation', { name: 'Projects' })
 const projectLinks = () => within(projectsNav()).queryAllByRole('link').map((link) => link.getAttribute('href'))
 
 describe('AppSidebar projects', () => {
+  it('shows Projects and its create action with an empty project list', () => {
+    renderSidebar([])
+
+    expect(within(projectsNav()).getByText('No projects yet.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'New project' })).toBeTruthy()
+  })
+
   it('lists each project as one row that opens its page, and keeps chats outside projects apart', () => {
     renderSidebar()
 
