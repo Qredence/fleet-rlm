@@ -1,0 +1,21 @@
+docs/PRD/PROGRESS.md
+  s_b896d2c0aed86a::t_5c3349922534c2 16,212-214
+docs/runbooks/operating-fleet-rlm.md
+  s_b896d2c0aed86a::t_b3e90560b26d65 283
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3d6e9324c5f6a4b59b6819cc7f1b7524cb1cc1c8",
+  "prompts": {},
+  "sessions": {
+    "s_b896d2c0aed86a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6282a1e5-94b8-437e-829d-d99c309ee76f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
