@@ -608,3 +608,46 @@ async def test_project_failed_stream(monkeypatch, error_type, done, halt):
     await runner.follow_up(row)
     assert row["verdict"] == "execution_failure"
     assert pilot["blocking"](row) == halt
+
+
+@pytest.mark.parametrize("settles", [True, False])
+async def test_project_usage_waits_for_trace_ownership(monkeypatch, settles):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+
+    async def no_wait(_):
+        return None
+
+    monkeypatch.setattr(pilot["asyncio"], "sleep", no_wait)
+    root = SimpleNamespace(
+        name="fleet.rlm.run",
+        parent_id="turn",
+        span_id="root",
+        attributes={"fleet.depth": 0, "fleet.run_id": "run"},
+        start_time_ns=1,
+        end_time_ns=2,
+    )
+
+    def trace(session):
+        return SimpleNamespace(
+            info=SimpleNamespace(
+                tags={"fleet.run_id": "run"},
+                trace_metadata={"mlflow.trace.session": session} if session else {},
+                token_usage={"input_tokens": 3, "output_tokens": 2},
+            ),
+            data=SimpleNamespace(spans=[root]),
+        )
+
+    # Async export can expose the spans before the session metadata.
+    reads = iter([trace(None), trace("session" if settles else "other")] + [trace("other")] * 8)
+    runner = pilot["Pilot"](None, SimpleNamespace(get_trace=lambda _: next(reads)))
+    row = dict(trace_id="tr-1", run_id="run", session_id="session")
+    if settles:
+        usage = await runner.usage(row)
+        assert usage["input_tokens"] == 3
+        assert row["trace_verified"] is True
+    else:
+        with pytest.raises(ValueError, match="does not belong"):
+            await runner.usage(row)
+        assert "trace_verified" not in row
