@@ -553,6 +553,7 @@ class Pilot:
         trace_id = row["trace_id"]
         if self.tracker is None or trace_id is None:
             return None
+        foreign = False
         for _ in range(10):
             try:
                 trace = await asyncio.to_thread(self.tracker.get_trace, trace_id)
@@ -560,12 +561,13 @@ class Pilot:
                 trace = None
             root = workspace_trace_root(trace) if trace is not None else None
             if root is not None:
-                if (
+                # Async export can expose spans before the turn's tags and session.
+                foreign = (
                     trace.info.tags.get("fleet.run_id") != row["run_id"]
                     or trace.info.trace_metadata.get("mlflow.trace.session")
                     != row["session_id"]
-                ):
-                    raise ValueError("Trace does not belong to this turn")
+                )
+            if root is not None and not foreign:
                 row["trace_verified"] = True
                 if trace.info.tags.get("fleet.error.stage") == "rlm":
                     for span in trace.data.spans:
@@ -586,6 +588,8 @@ class Pilot:
                 _, model_calls = workspace_trace_usage(trace, root)
                 return {**(trace.info.token_usage or {}), "model_calls": model_calls}
             await asyncio.sleep(3)
+        if foreign:
+            raise ValueError("Trace does not belong to this turn")
         return None
 
 
