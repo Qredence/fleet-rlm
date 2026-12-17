@@ -1,0 +1,35 @@
+backend/tests/test_skill_workflow_fixtures.py
+  s_0457ce60a04231::t_709284363a19d2 250-267,367,384-402,404-521
+docs/PRD/PROGRESS.md
+  s_213beba3b7a1ea::t_c5ab8a5790f5af 32
+docs/PRD/PROJECT-CONTEXT-EVALUATION.md
+  s_213beba3b7a1ea::t_1e767123fde9c1 187
+docs/runbooks/operating-fleet-rlm.md
+  s_0457ce60a04231::t_2eaba4cbdf993a 277,279,281,283
+scripts/project_reuse_cases.py
+  s_0457ce60a04231::t_d638fba85cd3de 212,216,219,223-252,378-385,408,433,457-468,475-480,482,485,593-595,612,614,680-681,700-708,711-729,757,761-762,775-783,786-793,800-804,810-815,881-889,891-894
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9a8a522e31fb58b9977582d7713892dd133184f1",
+  "prompts": {},
+  "sessions": {
+    "s_0457ce60a04231": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2846e-639a-79a0-981c-c84991b6153f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_213beba3b7a1ea": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f061b4b6-88c5-4f59-92f4-a22f81c5dc18",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
