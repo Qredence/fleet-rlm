@@ -6,6 +6,7 @@ is measured separately from the one user attachment per family.
 
 import argparse
 import asyncio
+import csv
 import hashlib
 import json
 import random
@@ -124,6 +125,91 @@ def study(repeats, seed, smoke=False):
                     )
                 )
     return rows
+
+
+TRANSFER_SKILL = "data-analysis"
+TRANSFER_DIGEST = "9b2452ee97d3139b7b3113bbaf80aaddfe09353a2980f2754020f7a61e3e1eeb"
+TRANSFER_TASKS = ("gross", "update", "net")
+# Development only. Never use these records for a held-out comparison.
+TRANSFER_PROJECTS = {
+    "Harbor": (
+        "order,shipped,returned\nH17,21,3\nH42,17,1\n",
+        "Saved gross shipments: 34 units.\n",
+        "order,shipped,returned\nH17,21,3\nH42,26,4\n",
+    ),
+    "Orchard": (
+        "returned,order,shipped\n2,O93,16\n5,O61,32\n1,O38,11\n",
+        "Saved gross shipments: 65 units.\n",
+        "returned,order,shipped\n2,O93,16\n6,O61,37\n1,O38,11\n",
+    ),
+}
+
+
+def transfer_case(family, task):
+    first, report, replacement = TRANSFER_PROJECTS[family]
+    files = [("shipments.csv", first), ("report.txt", report)]
+    if task != "gross":
+        files.append(("shipments.csv", replacement))
+    scope = "net" if task == "net" else "gross"
+    question = (
+        f"Reconcile current {scope} units against the saved gross report. "
+        "Gross means shipped. Net means shipped less returned. "
+        "Give the current total, saved total and signed difference (current minus saved). "
+        f"Save {task}.csv with columns order,shipped,returned,units using the requested scope."
+    )
+    return files, question
+
+
+def transfer_evidence(sources, opened, pinned, outputs):
+    """Both verified current files and the exact route must survive persistence."""
+    expected = {TRANSFER_SKILL: TRANSFER_DIGEST} if pinned else {}
+    if outputs != [expected] or set(sources) != {"shipments.csv", "report.txt"}:
+        return False
+    by_id = {src["file_id"]: src for src in sources.values()}
+    verified = set()
+    for item in opened:
+        source = by_id.get(item.get("file_id"))
+        if source is None or item.get("historical") is not False:
+            return False
+        # A reused open carries no digest. Accept it only after a verified open.
+        if "sha256" in item:
+            verified.add(item["file_id"])
+        elif not item.get("reused") or item["file_id"] not in verified:
+            return False
+        if any(
+            item.get(k) != v
+            for k, v in source.items()
+            if k != "sha256" or "sha256" in item
+        ):
+            return False
+    return verified == set(by_id)
+
+
+def check_reconciliation(files, task, answer, table):
+    """Check the downloaded rows and totals independently of the simulated worker."""
+    current = dict(files)
+    if set(current) != {"shipments.csv", "report.txt"}:
+        return False
+    rows = list(csv.DictReader(current["shipments.csv"].splitlines()))
+    expected = []
+    for row in rows:
+        units = int(row["shipped"])
+        if task == "net":
+            units -= int(row["returned"])
+        expected.append({**row, "units": str(units)})
+    reader = csv.DictReader(table.splitlines())
+    if reader.fieldnames != ["order", "shipped", "returned", "units"]:
+        return False
+    actual = list(reader)
+    if len(actual) != len(expected) or any(row not in actual for row in expected):
+        return False
+    total = sum(int(row["units"]) for row in expected)
+    saved = int(current["report.txt"].split()[-2])
+    scope = "net" if task == "net" else "gross"
+    return answer == (
+        f"Offline simulation · {scope} {total} units · saved gross {saved} units · "
+        f"difference {total - saved:+d} units"
+    )
 
 
 def method_pair(family, skill, seed):

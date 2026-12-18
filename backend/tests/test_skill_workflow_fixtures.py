@@ -303,6 +303,64 @@ def test_project_fixture_split_and_evidence():
         assert fixtures["score"](case, review)["grounding_failures"] == ["unsupported_claims"]
 
 
+def test_offline_method_transfer(monkeypatch):
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    pilot = run_path(str(scripts / "project_reuse_cases.py"))
+    skill = scripts.parent / "backend/skills/data-analysis/SKILL.md"
+    digest = hashlib.sha256(skill.read_bytes()).hexdigest()
+    assert digest == pilot["TRANSFER_DIGEST"]
+    files, prompt = pilot["transfer_case"]("Harbor", "net")
+    assert "current net" in prompt
+    check = pilot["check_reconciliation"]
+    answer = "Offline simulation · net 40 units · saved gross 34 units · difference +6 units"
+    table = "order,shipped,returned,units\nH42,26,4,22\nH17,21,3,18\n"
+    assert check(files, "net", answer, table)
+    assert not check(files, "net", answer.replace("40", "47"), table)
+    assert not check(files, "update", answer, table)
+    assert not check(files, "net", answer, table.replace("H42", "O93"))
+    assert not check(files, "net", answer, table.replace("22", "26"))
+    assert not check(files, "net", answer, "")
+    assert not check(files[:2], "net", answer, table)
+    assert not check(files[::2], "net", answer, table)
+    other, _ = pilot["transfer_case"]("Orchard", "net")
+    assert not check(other, "net", answer, table)
+
+    sources = {
+        name: dict(
+            project_id="harbor",
+            file_id=str(i),
+            path=name,
+            revision=i,
+            sha256=hashlib.sha256(body.encode()).hexdigest(),
+        )
+        for i, (name, body) in enumerate(files, 1)
+    }
+    opened = [dict(src, historical=False) for src in sources.values()]
+    route = [{"data-analysis": digest}]
+    verify = pilot["transfer_evidence"]
+    assert verify(sources, opened, True, route)
+    assert verify(sources, opened, False, [{}])
+    assert not verify(sources, opened, False, route)
+    assert not verify(sources, opened, True, [{"data-analysis": "0" * 64}])
+    assert not verify(sources, opened, True, [])
+    assert not verify(sources, opened[:1], True, route)
+    for change in (
+        dict(project_id="orchard"),
+        dict(historical=True),
+        dict(revision=1),
+        dict(file_id="1"),
+        dict(sha256="0" * 64),
+    ):
+        assert not verify(sources, [dict(opened[0], **change), opened[1]], True, route)
+    reopened = {k: v for k, v in opened[0].items() if k != "sha256"} | {"reused": True}
+    assert verify(sources, [*opened, reopened], True, route)
+    assert not verify(sources, [reopened, *opened], True, route)
+    assert not verify(sources, [reopened, opened[1]], True, route)
+    assert not verify(sources, [*opened, dict(reopened, reused=False)], True, route)
+    assert not verify(sources, [*opened, dict(reopened, revision=2)], True, route)
+
+
 def test_project_study_rehearsal(monkeypatch):
     scripts = Path(__file__).resolve().parents[2] / "scripts"
     monkeypatch.syspath_prepend(str(scripts))
@@ -651,3 +709,128 @@ async def test_project_usage_waits_for_trace_ownership(monkeypatch, settles):
         with pytest.raises(ValueError, match="does not belong"):
             await runner.usage(row)
         assert "trace_verified" not in row
+
+
+@pytest.fixture
+def migration(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    import daytona_migration_cases
+
+    return daytona_migration_cases
+
+
+def test_migration_trace_waits_for_owner_and_requires_usage(migration, monkeypatch):
+    turn = {"started_ms": 4000, "run_id": "ours"}
+    cases = [{"turns": [turn]}]
+    info = SimpleNamespace(tags={}, trace_id="matched", token_usage=None)
+    root = SimpleNamespace(attributes={"fleet.run_id": "ours"})
+    trace = SimpleNamespace(
+        info=info,
+        data=SimpleNamespace(
+            spans=[
+                SimpleNamespace(
+                    name="daytona.python.execute",
+                    span_id="a",
+                    parent_id=None,
+                    start_time_ns=1,
+                    end_time_ns=2,
+                    status=SimpleNamespace(status_code="OK"),
+                    attributes={},
+                )
+            ]
+        ),
+    )
+    tracker = Mock()
+    tracker.search_traces.return_value = [trace]
+    monkeypatch.setattr(migration, "workspace_trace_root", lambda _: root)
+    monkeypatch.setattr(migration, "workspace_trace_usage", lambda *_: (None, 1))
+    monkeypatch.setattr(migration, "_verify_trace", lambda *_: None)
+    for tags in ({}, {"fleet.run_id": "foreign"}, {"fleet.run_id": "ours"}):
+        info.tags = tags
+        assert "trace_id" not in turn
+        migration._attach_traces(tracker, "1", cases, final=False)
+    # Usage can arrive in a later span batch, so an early poll leaves the turn open.
+    assert "trace_id" not in turn
+    migration._attach_traces(tracker, "1", cases)
+    assert turn["trace_id"] == "matched"
+    assert turn["trace_error"] == "Missing model usage"
+    assert tracker.search_traces.call_count == 4
+
+
+def test_migration_trace_accepts_usage_from_a_later_batch(migration, monkeypatch):
+    turn = {"started_ms": 4000, "run_id": "ours"}
+    info = SimpleNamespace(tags={"fleet.run_id": "ours"}, trace_id="t", token_usage=None)
+    span = SimpleNamespace(
+        name="daytona.python.execute",
+        span_id="a",
+        parent_id=None,
+        start_time_ns=1,
+        end_time_ns=2,
+        status=SimpleNamespace(status_code="OK"),
+        attributes={},
+    )
+    trace = SimpleNamespace(info=info, data=SimpleNamespace(spans=[span]))
+    tracker = Mock()
+    tracker.search_traces.return_value = [trace]
+    root = SimpleNamespace(attributes={"fleet.run_id": "ours"})
+    monkeypatch.setattr(migration, "workspace_trace_root", lambda _: root)
+    monkeypatch.setattr(migration, "_verify_trace", lambda *_: None)
+    usage = iter([(None, 0), ({"input_tokens": 3, "output_tokens": 2}, 1)])
+    monkeypatch.setattr(migration, "workspace_trace_usage", lambda *_: next(usage))
+    migration._attach_traces(tracker, "1", [{"turns": [turn]}], final=False)
+    assert "trace_id" not in turn
+    migration._attach_traces(tracker, "1", [{"turns": [turn]}], final=False)
+    assert turn["trace_id"] == "t" and turn["model_calls"] == 1
+    assert "trace_error" not in turn
+
+
+async def test_migration_keeps_setup_and_cleanup_failures(migration, monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    import httpx
+
+    def reply(request):
+        if request.url.path == "/api/settings":
+            return httpx.Response(
+                200,
+                json={
+                    "effective": dict.fromkeys(
+                        (
+                            "llm_model",
+                            "sub_llm_model",
+                            "decision_model",
+                            "rlm_max_iters",
+                            "rlm_max_llm_calls",
+                            "rlm_max_depth",
+                            "rlm_max_output_chars",
+                        ),
+                        1,
+                    ),
+                    "status": {"mlflow_experiment": "test"},
+                },
+            )
+        if request.url.path == "/api/sessions":
+            if b"reconciliation" in request.content:
+                return httpx.Response(503)
+            return httpx.Response(201, json={"id": "created"})
+        return httpx.Response(500)
+
+    client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(reply))
+    monkeypatch.setattr(migration.httpx, "AsyncClient", lambda **_: client)
+    monkeypatch.setattr(
+        migration,
+        "Settings",
+        lambda: SimpleNamespace(mlflow_tracking_uri="test", api_bearer_token=None),
+    )
+    monkeypatch.setattr(migration, "make_daytona_client", lambda _: nullcontext())
+    monkeypatch.setattr(migration.mlflow, "set_tracking_uri", lambda _: None)
+    tracker = Mock()
+    tracker.get_experiment_by_name.return_value.experiment_id = "1"
+    monkeypatch.setattr(migration.mlflow, "MlflowClient", lambda: tracker)
+    assert not await migration.run_daytona_migration("http://test", tmp_path, 1)
+    report = json.loads((tmp_path / "daytona-v2.json").read_text())
+    assert report["complete"] is True
+    first, second = report["rows"]
+    assert first["error"] and first["cleanup_error"] and first["cleanup_http"] == 500
+    assert second["error"].startswith("Session creation") and second["cleanup_http"] is None
+    assert not first["passed"] and not second["passed"]
