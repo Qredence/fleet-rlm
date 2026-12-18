@@ -214,13 +214,15 @@ Use a disposable schema-only child of protected `main`. The migrator owns the Fl
 (cd backend && PGSSLROOTCERT=/etc/ssl/cert.pem uv run --locked python ../scripts/neon/rehearse_roles.py)
 ```
 
-The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour child, verifies branch metadata, both endpoint types and SQL identities, then runs [the provisioning transaction](../../scripts/neon/fleet_roles.sql), Alembic, permission probes and the contention test. Use your system CA bundle path if it differs. To rerun through existing loopback forwards, pass the child's ID and set `REHEARSAL_DIRECT_PORT=15433` and `REHEARSAL_POOL_PORT=15432`. A rerun reuses the provisioned credentials; a child already at head skips the migration and row-survival checks. Expect six `42501` results and `1 passed`. Production `main` uses `app_runtime` for the pooled URL and `app_migrator` for the direct URL. Capacity, latency and throughput remain unmeasured.
+The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour child, verifies branch metadata, both endpoint types and SQL identities, then runs [the provisioning transaction](../../scripts/neon/fleet_roles.sql), Alembic, permission probes and the contention test. Use your system CA bundle path if it differs. To rerun through existing loopback forwards, pass the child's ID and set `REHEARSAL_DIRECT_PORT=15433` and `REHEARSAL_POOL_PORT=15432`. A rerun reuses the provisioned credentials. A schema-only child has no revision row, so the runner records Alembic head and skips the migration and row-survival checks; it still exercises permissions and root contention. Expect six `42501` results and `1 passed`, which is not migration evidence. Production `main` uses `app_runtime` for the pooled URL and `app_migrator` for the direct URL. Capacity, latency and throughput remain unmeasured.
 
 ## Open operational checks
 
 - Verify production rollout and warm latency: repeat the [release gates](../daytona-v2-migration.md#release-gates) on a pinned hosted build with separate admission and stream timings, resolve the decision-model check, investigate replacement latency, and record the authorized production smoke and rollback assessment.
 - Canonical Neon dataset storage: new uploads use Neon. With separate approval, migrate both legacy datasets, verify identity, bytes, rows and evaluation, then retire Volume support after the rollback window.
-- Live contention, recovery and real-model checks for admission and supervision.
+- Pending live acceptance on the staged build: two workers contending for a session, retry after interrupted artifact publication, replay of the committed result after VM replacement, and optimizer ownership loss against the staging database. Record the deployed revision, case IDs, repeats and outcomes.
+- Real-model dispatch: run the workflow and verify the two downloaded artifacts and the model-call budget.
+- Binary-derived tool output: a NUL character once made PostgreSQL reject the `runs.ui_parts` update, leaving the run `running` and its VM needing manual cleanup. Verify finalization, terminal run state, automatic VM cleanup and page attribution with binary-derived output.
 - Reduce implementation size further: review duplication between optimizer result records, MLflow reporting and worker publication while keeping independent validation at the API, worker and storage boundaries.
 
 ## Resume interrupted session deletion

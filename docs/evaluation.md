@@ -197,8 +197,9 @@ or supplied memories. Skips are reported under `provenance.skipped_cases`.
 ## Diagnostic runners
 
 Run from `backend/` with `FLEET_EVAL_INCUMBENT` and a fresh private
-`FLEET_EVAL_OUTPUT`. Each runner reuses its output directory to recover
-unmeasured slots.
+`FLEET_EVAL_OUTPUT`. The ablation and audit reuse their output directory to
+recover unmeasured slots. The classification control rejects an existing
+directory and cannot resume, so rerun it from scratch in a fresh directory.
 
 - [Luna development ablation](../scripts/diagnostics/rlm_development_ablation.py):
   48 native outcomes and the paired gate. Pass `--resume` after interruption.
@@ -247,7 +248,9 @@ IDs and exact answers, separate from public OOLONG.
   select Luna at medium and submit
   `Benchmark case: CASE_ID. Use the supplied workspace files as the source.`, a
   blank line, then the manifest question.
-- Save `ui-sessions.json` (`id`, `repeat`, `session`) and run
+- Use a fresh session for every case and repeat. Save
+  `OUTPUT/ui-sessions.json` as an array of `{id, repeat, session}` objects
+  covering both repeats; a missing repeat leaves the verdict unset. Then run
   `scripts/long_context_report.py OUTPUT`.
 
 ## Results of record
