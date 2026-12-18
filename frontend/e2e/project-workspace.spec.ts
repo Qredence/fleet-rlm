@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test'
+import { expect, test, type APIRequestContext, type BrowserContext, type Locator, type Page } from '@playwright/test'
 
 // Needs a live stack with object storage. No model calls are made.
 
@@ -39,11 +39,42 @@ async function projectFiles(page: Page): Promise<Locator> {
   return list
 }
 
-test('two tabs race to one project path without losing the rejected draft', async ({ browser, request }) => {
+const token = process.env.FLEET_API_BEARER_TOKEN
+test.use({ extraHTTPHeaders: token ? { Authorization: `Bearer ${token}` } : {} })
+
+test('two tabs race to one project path without losing the rejected draft', async ({ browser, request, baseURL }) => {
+  const context = await browser.newContext({ baseURL, extraHTTPHeaders: {} })
+  const origin = new URL(baseURL!).origin
+  if (token) {
+    await context.addInitScript(({ origin, token }) => {
+      const page = globalThis as typeof globalThis & { location: { origin: string } }
+      if (page.location.origin === origin) sessionStorage.setItem('fleet-rlm.bearer-token', token)
+    }, { origin, token })
+  }
   const project = await created(request, '/api/projects', { name: `Race ${Date.now()}` })
-  const a = await created(request, '/api/sessions', { project_id: project.id, title: 'Tab A' })
-  const b = await created(request, '/api/sessions', { project_id: project.id, title: 'Tab B' })
-  const context = await browser.newContext({ acceptDownloads: true })
+  const sessions = new Set<string>()
+  const thread = async (title: string) => {
+    const session = await created(request, '/api/sessions', { project_id: project.id, title })
+    sessions.add(session.id)
+    return session
+  }
+  try {
+    await race(context, request, await thread('Tab A'), await thread('Tab B'), sessions)
+  } finally {
+    for (const id of sessions) {
+      const response = await request.delete(`/api/sessions/${id}`).catch(() => null)
+      expect.soft(response?.status()).toBe(204)
+    }
+    await context.close()
+    const url = `/api/projects/${project.id}`
+    const current = await request.get(url)
+    expect(current.ok()).toBeTruthy()
+    const archive = await request.patch(url, { data: { expected_revision: (await current.json()).revision, archive: true } })
+    expect(archive.ok()).toBeTruthy()
+  }
+})
+
+async function race(context: BrowserContext, request: APIRequestContext, a: Created, b: Created, sessions: Set<string>) {
   const first = await context.newPage()
   const second = await context.newPage()
   await openSession(first, a)
@@ -94,6 +125,7 @@ test('two tabs race to one project path without losing the rejected draft', asyn
 
   // Deleting the session that published a version keeps the project copy readable.
   expect((await request.delete(`/api/sessions/${a.id}`)).status()).toBe(204)
+  sessions.delete(a.id)
   await second.reload()
   const after = await projectFiles(second)
   await after.getByRole('button', { name: 'Preview sources/data.csv' }).click()
@@ -109,5 +141,4 @@ test('two tabs race to one project path without losing the rejected draft', asyn
   expect(width).toBeLessThanOrEqual(390)
   await second.keyboard.press('Escape')
   await expect(review).toBeHidden()
-  await context.close()
-})
+}

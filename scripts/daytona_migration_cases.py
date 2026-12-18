@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import re
 import time
 from collections import Counter
@@ -225,8 +226,12 @@ def _verify_trace(turn: dict, spans: list) -> None:
 
 
 def _attach_traces(
-    tracker: mlflow.MlflowClient, experiment_id: str, cases: list[dict]
+    tracker: mlflow.MlflowClient,
+    experiment_id: str,
+    cases: list[dict],
+    final: bool = True,
 ) -> None:
+    """Attach matching traces. Before the final poll, leave incomplete ones to settle."""
     turns = [turn for case in cases for turn in case["turns"]]
     if not turns:
         return
@@ -246,30 +251,52 @@ def _attach_traces(
                 span.name == "daytona.python.execute" for span in spans
             ):
                 continue
-            if trace.info.tags.get("fleet.run_id") != turn["run_id"]:
+            if (
+                trace.info.tags.get("fleet.run_id") != turn["run_id"]
+                or root.attributes.get("fleet.run_id") != turn["run_id"]
+            ):
                 continue
-            turn["trace_id"] = trace.info.trace_id
-            turn["tokens"], turn["model_calls"] = workspace_trace_usage(trace, root)
-            turn["spans"] = [
-                {
-                    "id": span.span_id,
-                    "start_ns": span.start_time_ns,
-                    "end_ns": span.end_time_ns,
-                    "parent_id": span.parent_id,
-                    "name": span.name,
-                    "status": str(span.status.status_code),
-                    "attributes": {
-                        key: value
-                        for key, value in span.attributes.items()
-                        if key.startswith(("daytona.", "fleet."))
-                    },
-                }
-                for span in spans
-            ]
-            try:
-                _verify_trace(turn, spans)
-            except (KeyError, ValueError) as error:
-                turn["trace_error"] = str(error)
+            tokens, model_calls = workspace_trace_usage(trace, root)
+            tokens = tokens or trace.info.token_usage
+            error = None
+            if not model_calls or any(
+                (tokens or {}).get(key) is None
+                for key in ("input_tokens", "output_tokens")
+            ):
+                error = "Missing model usage"
+            recorded = {
+                **turn,
+                "trace_id": trace.info.trace_id,
+                "tokens": tokens,
+                "model_calls": model_calls,
+                "spans": [
+                    {
+                        "id": span.span_id,
+                        "start_ns": span.start_time_ns,
+                        "end_ns": span.end_time_ns,
+                        "parent_id": span.parent_id,
+                        "name": span.name,
+                        "status": str(span.status.status_code),
+                        "attributes": {
+                            key: value
+                            for key, value in span.attributes.items()
+                            if key.startswith(("daytona.", "fleet."))
+                        },
+                    }
+                    for span in spans
+                ],
+            }
+            if error is None:
+                try:
+                    _verify_trace(recorded, spans)
+                except (KeyError, ValueError) as failure:
+                    error = str(failure)
+            # Spans and usage can arrive in later batches, so reject only on the last poll.
+            if error and not final:
+                break
+            turn.update(recorded)
+            if error:
+                turn["trace_error"] = error
             break
 
 
@@ -298,20 +325,17 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
             response.raise_for_status()
             return response
 
-        async def run_case(repeat: int, case: str):
-            created = await call(
-                "POST", "/api/sessions", json={"title": f"Daytona v2 {case}"}
-            )
-            session_id = created.json()["id"]
+        async def run_case(row):
+            repeat, case = row["repeat"], row["case"]
+            try:
+                created = await call(
+                    "POST", "/api/sessions", json={"title": f"Daytona v2 {case}"}
+                )
+                session_id = row["session_id"] = created.json()["id"]
+            except Exception as error:
+                row.update(error=f"Session creation: {type(error).__name__}")
+                return
             route = f"/api/sessions/{session_id}"
-            row = {
-                "case": case,
-                "repeat": repeat,
-                "session_id": session_id,
-                "fixtures": {},
-                "turns": [],
-            }
-            rows.append(row)
 
             async def upload(name: str, data: bytes) -> None:
                 file = await call(
@@ -510,13 +534,13 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                         )
                     row["artifacts"] = published
                 row["passed"] = True
-            except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as error:
+            except Exception as error:
                 row.update(passed=False, error=str(error))
             finally:
                 try:
                     row["cleanup_http"] = (await http.delete(route)).status_code
                     _require(row["cleanup_http"] == 204, "Session deletion failed")
-                except (httpx.HTTPError, ValueError) as error:
+                except Exception as error:
                     row.update(
                         passed=False, cleanup_error=str(error) or type(error).__name__
                     )
@@ -543,20 +567,49 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
         settings_evidence["image"] = status.get("daytona_image") or status.get(
             "daytona_snapshot"
         )
+        path = output / "daytona-v2.json"
+        payload = {
+            "arm": "v2",
+            "experiment": experiment.experiment_id,
+            "settings": settings_evidence,
+            "build": os.getenv("FLEET_STAGING_REVISION"),
+            # Checkpoints stay incomplete until traces are verified below.
+            "complete": False,
+            "rows": rows,
+        }
         for repeat in range(1, repeats + 1):
-            await asyncio.gather(
-                *(
-                    run_case(repeat, case)
-                    for case in ("csv-replacement", "reconciliation")
+            batch = [
+                dict(
+                    case=case,
+                    repeat=repeat,
+                    fixtures={},
+                    turns=[],
+                    passed=False,
+                    cleanup_http=None,
                 )
-            )
-            (output / "daytona-v2.json").write_text(json.dumps(rows, indent=2) + "\n")
+                for case in ("csv-replacement", "reconciliation")
+            ]
+            rows.extend(batch)
+            await asyncio.gather(*(run_case(row) for row in batch))
+            path.write_text(json.dumps(payload, indent=2) + "\n")
 
-    for _ in range(30):
-        await asyncio.to_thread(_attach_traces, tracker, experiment.experiment_id, rows)
-        if all(turn.get("trace_id") for row in rows for turn in row["turns"]):
-            break
-        await asyncio.sleep(2)
+    try:
+        polls = 30
+        for poll in range(polls):
+            await asyncio.to_thread(
+                _attach_traces,
+                tracker,
+                experiment.experiment_id,
+                rows,
+                poll == polls - 1,
+            )
+            if all(turn.get("trace_id") for row in rows for turn in row["turns"]):
+                break
+            await asyncio.sleep(2)
+    except Exception as error:
+        payload["trace_error"] = type(error).__name__
+        for row in rows:
+            row["passed"] = False
     for row in rows:
         if not all(turn.get("trace_id") for turn in row["turns"]):
             row.update(
@@ -567,13 +620,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                 passed=False,
                 trace_error="One or more trajectories failed trace verification",
             )
-    payload = {
-        "arm": "v2",
-        "experiment": experiment.experiment_id,
-        "settings": settings_evidence,
-        "rows": rows,
-    }
-    path = output / "daytona-v2.json"
+    payload["complete"] = True
     path.write_text(json.dumps(payload, indent=2) + "\n")
     print(path, Counter((row["case"], row["passed"]) for row in rows))
     return all(row["passed"] for row in rows)

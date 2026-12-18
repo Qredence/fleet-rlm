@@ -1,4 +1,4 @@
-"""Run from backend with uv. See docs/runbooks/neon-role-rehearsal.md."""
+"""Run from backend with uv. See docs/runbooks/operating-fleet-rlm.md#rehearse-neon-roles."""
 
 import argparse
 import json

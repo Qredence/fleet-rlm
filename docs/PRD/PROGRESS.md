@@ -1,28 +1,169 @@
-# Project threads and Context
-
-17 December 2026 · Live 144-attempt project reuse study qualified shared reuse on isolated Neon schema 0019
+# Project workspaces · First-release checklist
 
 ## Current release status
 
-**Shared project reuse is qualified. The release itself remains open until the hosted checks pass.** The [live 144-attempt study](#live-project-reuse-study--17-december-2026) on frozen `dc2df2e4c` met every criterion, and an independent Qwen 3.8 Max review confirmed its answers. Every attempt used a fresh project with DeepSeek V4.1 Flash, Daytona v2 and isolated Neon storage.
+**18 December 2026 · Workspace implemented through slices 0–4. Shared reuse qualified. Release verification remains open.** Production requires a separate decision. Cedar efficiency belongs to Milestone C. This checklist supersedes earlier dated gates.
 
-| Result | First pilot | Pilot rerun | 144-attempt study |
-| --- | ---: | ---: | ---: |
-| Verified manual answers | 12/12 | 12/12 | 65/72 |
-| Verified shared answers | 11/12 | 12/12 | 69/72 |
-| Manual reuploads | 12 | 12 | 160 |
-| Shared reuploads | 0 | 0 | 0 |
+## Milestone A · Close the workspace PRD
 
-Qualification rests on an [approved telemetry exception](#live-project-reuse-study--17-december-2026): one interrupted manual attempt has no token record, but shared reuse still leads 69 to 66 if that attempt counts as a manual success. Shared reuse still costs about 13% more input tokens than manual attachment, and exact billing remains unknown.
+The [tree](Fleet-RLM-Tree.html) maps the implementation. All 369 listed paths exist, including the 12 proposed additions. The [Codex brief](Fleet-RLM-Codex.pdf) also requires behavioral evidence. Keep the functional checks for current versus saved revisions, provenance after reload, stale or unknown dependencies, deleted sources, conflicting edits, draft recovery and project isolation.
 
-- [x] Verify project navigation, explicit replacement confirmation and the two 24-turn runs. Local checks passed for 177 frontend tests, the production build, nine focused backend tests, backend static checks and repository hygiene.
+| Gate | Decision and evidence |
+| --- | --- |
+| Standalone sessions, project ownership and publication | Implemented through migrations 0016–0019. [Local checks](#offline-rehearsal) cover isolation, races, verified bytes, retention and rollback. |
+| Chat and browser workflow | Implemented. [Browser evidence](#application-evidence) covers discovery, revisions, Stop and reload. Repeat on staging. |
+| Shared reuse | Qualified under the [approved telemetry exception](#live-project-reuse-study--17-december-2026). 69/72 shared vs 65/72 manual, zero vs 160 reuploads. No interval or exact cost claim. |
+| Hosted migration and recovery | Isolated migration and two-worker readiness passed. Full role drills and hosted rollback remain pending. |
+| Hosted runtime, browser and cleanup | Open. Complete [all hosted checks](../daytona-v2-migration.md#release-gates) including five repetitions per real-model workflow, trace ownership and worker cleanup. |
+| Production | Withheld. Review evidence, exceptions and costs before separately authorizing migration, deployment and monitoring. |
 
-Remaining before release:
+Use the [run sheet](../runbooks/project-release.md) to finish the two-worker lifecycle, concurrent admission, VM replacement, publication failure and recovery, browser and Skill controls, cleanup and schema-compatible rollback. Record the size variance below in the release decision. External deployment remains unverified.
 
-- [ ] Pass the [hosted release checks](../daytona-v2-migration.md#release-gates) on a frozen build.
-- [ ] Rehearse and run the production migration.
-- [ ] Meet the [Cedar efficiency targets](#live-cedar-checkpoint).
-- Keep slice 5, method transfer and optimization for after the first release.
+## Milestone B · Demonstrate method transfer
+
+**Can a reviewed Skill help a user reconcile unfamiliar records and follow a change of scope?** The [five measure errors](#audit-of-all-ten-misses) motivate this test. The 144 attempts established shared reuse. They did not compare methods.
+
+- [x] **Review the existing method.** Freeze [data-analysis](../../backend/skills/data-analysis/SKILL.md) unchanged at the digest below. Check slice 5 policy, stale pins, instruction versions, replay and procedure isolation. Hold the program, models, project instructions and memory settings constant. Only revise the Skill for a documented development failure, then freeze again before evaluation.
+- [x] **Show the workflow in the existing UI offline.** Give each project current shipment records and a stale report. Define gross as units shipped and net as shipped less returns. Ask for gross, replace records under the same name, then request net without changing the new data. Reconcile each answer against the saved report. After reload inspect the answer, source revisions, Activity → Outputs → Selected skill revisions and the downloaded reconciliation table. Fix evidence gaps in place.
+- [ ] **Check transfer independently.** Extend the [existing runner](../../scripts/project_reuse_cases.py) and [fixture tests](../../backend/tests/test_skill_workflow_fixtures.py). Its method pair currently reuses a study update. Create unrelated projects with new IDs, values and column order. Give each arm a fresh copy. Share only the reviewed method across projects. Independently recompute totals, differences and table rows from current bytes. Fail wrong revisions, copied answers, wrong scope, unsupported sources or missing artifacts.
+
+### B1 and B2 · Live development results · 18 December 2026
+
+**Hold before unseen cases.** The unchanged pinned `data-analysis` Skill lost two correct results in one Harbor thread. All 12 scheduled turns completed once through @Browser on Vite 5173 and FastAPI 8000 with isolated Neon, private storage, Daytona and DSPy caches disabled. Runtime matched `dc2df2e4c`. Both chat roles used DeepSeek V4.1 Flash. Jev 1.14.0 handled memory decisions. Default pins and empty allowlists bypassed automatic selection.
+
+| Development arm | Correct answer and CSV | Also opened both verified sources in that turn | Primary calls | Primary input tokens | Python actions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Disabled | 6/6 | 5/6 | 42 | 210,538 | 42 |
+| Pinned | 4/6 | 3/6 | 53 | 271,404 | 46 |
+
+- Both Harbor copies started at 38 gross against 34 saved. The [pinned update](http://127.0.0.1:5001/#/experiments/113/traces?traceId=tr-a8cd0d412883f731733e67d0534cb57d) reused gross.csv and returned 38 instead of 47. The [net override](http://127.0.0.1:5001/#/experiments/113/traces?traceId=tr-442fe7e9b947c20907c3c136f033dec4) used the same stale rows and returned 34 instead of 40. Both submitted tables contained H42 at 17 shipped and 1 returned instead of 26 and 4. PostgreSQL pinned revision 3 correctly. Neither turn opened a project source.
+- Both Orchard copies produced 59 → 64 → 55 against 65. The two net turns used update.csv without reopening the sources. Their numbers and tables match the inputs. Neither has direct turn-level source evidence. The first pinned Harbor response also speculated that the saved gross figure might be net. The report establishes only the figure and label.
+- All 12 submissions, file downloads, policies, trace owners, memory traces and usage records were checked. Three initial turns had repeated staged reads without a second digest. The offline helper flagged them. Retain those flags and accept a reuse only after an exact matching verified open in the same turn. Confirmed against committed project inputs. Seven recovered parsing errors and one Python error occurred in the pinned arm, none in the control. These are two development projects with dependent follow-ups.
+- The [turn builder](../../backend/src/fleet_rlm/http/turn.py) previews project heads only for an empty input manifest. In the failed update, the visible manifest listed the previous artifact alone. Test how to surface current heads beside derived files before revising the Skill. Keep the existing results and freeze any future candidate separately.
+- Local evidence in `backend/artifacts/method-transfer/fleet-b-g1gvltv/` includes reviewed.json, source lineage, CSVs, unmodified flags and metering. MLflow experiment 113. No unseen or automatic runs. The offline demo and live stack were stopped.
+- Estimated **$0.28** including cleanup under the $5 cap. Using peak rates from [Command Code](https://commandcode.ai/models) and [Jev](https://typesafe.ai/pricing), 484,328/33,698 DeepSeek input/output tokens and 9,185 Jev input tokens cost about $0.186. Allow $0.045 for [Daytona](https://www.daytona.io/pricing) compute, probes, image build and storage and $0.048 for [Neon](https://neon.com/pricing) compute, branch and data, assuming included transfer. Exact invoiced spend is unknown. The organization usage amount rose one cent by the last read and may lag.
+- The first preflight key lacked VM deletion permission. Removed the probe, revoked that key and verified creation and deletion with the new key before admission. Deleted eight sessions, archived four projects, confirmed empty VM and image inventories and removed the temporary Daytona project and Neon branch. Revoked trial credentials.
+
+### Milestone B checkpoints
+
+1. **Offline checkpoint completed.** Prepare two development projects, rehearse the three tasks above with simulated responses and exercise reload and download in @Browser on local Vite 5173 and FastAPI 8000. Include deliberately incorrect answers, stale sources, missing files, unrelated project namesakes and mismatched Skill digests. Preserve the four unseen projects for evaluation. Stop with the fixture manifest, check results, UI evidence and a costed live proposal including cleanup. The earlier release budget does not carry over. Simulated responses establish no model benefit.
+2. **Development completed. Independent comparison on hold.** Freeze the candidate, scorer, schedule and automatic routing policy before opening unseen cases. Compare Skills disabled against only the reviewed Skill pinned on four unseen projects × three tasks × two arms (24 attempts). Require more verified passes with no previously passing task lost. All isolation, override, missing-source and stale-policy checks must pass. A tie shows no gain. Retain every miss and stop on incomplete evidence. Never tune on these projects.
+3. **Only after a pinned gain.** Repeat the same 12 tasks on fresh copies with the normal bundled catalog and no pins. Require every pinned pass to survive and verify the reviewed digest on gained cases. Include unrelated tasks where data-analysis should stay inactive. Specify their count in the cost proposal. Report selection separately from supported answers, by project and task. This small pilot supports a workflow decision only.
+
+Keep approved procedure reuse as a separate follow-up within project scope. Do not mix procedure changes, program optimization or a repeat of the shared-reuse study into this comparison.
+
+### B1 and B2 · Offline checkpoint · 18 December 2026
+
+**12 simulated turns checked. No measured Skill benefit yet.** The [offline rehearsal](../../scripts/offline_transfer.py) used real FastAPI admission, policy, catalog, file opens, publication, chat streaming and PostgreSQL 18 persistence on schema 0019. Inference, VM execution and object storage used local doubles. Memory consolidation was disabled. The simulation computes from verified bytes with pandas. The [independent checks](../../scripts/project_reuse_cases.py) use the CSV reader and check each row, totals, source identities and route. Both arms deliberately return the same results.
+
+| Development project | Saved gross (rev 2) | Initial gross (rev 1) | Updated gross (rev 3) | Net on rev 3 | Net minus saved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Harbor | 34 | 38 | 47 | 40 | +6 |
+| Orchard | 65 | 59 | 64 | 55 | −10 |
+
+- **B1.** The unchanged Skill covers retrieval, units, grouping and totals. It gives no shipment-specific rule. The prompt defines the measures. Project policy pins names. The rehearsal checks the reviewed digest before starting and verifies the recorded digest after every pinned turn. The disabled arm requires an empty selection. [Project tests](../../backend/tests/test_projects.py) cover stale policy versions, disallowed and missing pins, instruction snapshots, approval, revocation and isolation. [Installation tests](../../backend/tests/test_phase3_api.py) reject changed bytes. [Historical replay](../../backend/src/fleet_rlm/optimize/datasets.py) preserves eligible instructions and excludes unreconstructable project inputs. Use fresh copies for evaluation.
+- **B2.** @Browser on localhost 5173 with FastAPI 8000 showed both pinned threads after reload. Sources moved from shipment revision 1 to 3 while the report stayed at 2. Activity → Pinned → Outputs retained the frozen SHA-256. Harbor disabled showed no Skill. A separate Orchard composer smoke submission persisted 55. One download event timed out after that repeat. Files panel and subsequent message downloads succeeded. Harbor gross and both net downloads matched recorded hashes. No UI change was needed.
+- **Verification.** Isolated `make check` passed with 595 backend tests, four opt-in live skips, 179 frontend tests and a production build. [Negative controls](../../backend/tests/test_skill_workflow_fixtures.py) reject stale, missing, foreign or mismatched evidence, wrong answers, scope and table errors. Local evidence under `backend/artifacts/method-transfer/` includes the fixture manifest, 12 JSONL records and downloaded CSVs. Manifest SHA-256 `39155c8ca59db1cd9a7d7b98c34b339fe512899016c3d0fe9e78538fc8ef2a0f`. No holdout cases were opened.
+
+### Reproduce the offline workflow
+
+Start with free ports, installed locked dependencies and the cached pgvector image. From the repository root use a disposable database. The dedicated launcher replaces the normal backend command to avoid loading hosted credentials. It restricts outbound Python socket connections to loopback and seeds four project copies before accepting browser requests. Use only the printed fixture prompts. Storage is in memory, so recreate the database on restart.
+
+```bash
+(
+  set -eu
+  db=$(docker run --pull=never --rm -d -p 127.0.0.1::5432 \
+    -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=fleet_b pgvector/pgvector:pg18)
+  trap 'docker stop "$db" >/dev/null' EXIT
+  until docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d fleet_b >/dev/null; do sleep 1; done
+  url="postgresql://postgres@$(docker port "$db" 5432/tcp)/fleet_b"
+  offline() {
+    env -i HOME="$HOME" PATH="$PATH" UV_OFFLINE=1 LITELLM_LOCAL_MODEL_COST_MAP=True \
+      FLEET_DATABASE_URL="$url" FLEET_DATABASE_DIRECT_URL="$url" \
+      FLEET_DAYTONA_API_KEY=offline FLEET_DAYTONA_IMAGE=offline FLEET_LLM_API_KEY=offline \
+      FLEET_LLM_MODEL=openai/offline FLEET_SUB_LLM_MODEL=openai/offline \
+      uv run --locked --project backend "$@"
+  }
+  offline alembic -c backend/alembic.ini upgrade head
+  offline python scripts/offline_transfer.py
+)
+```
+
+In another terminal run `make dev-frontend`. Open a printed session URL, reload, expand Activity and download the table. Stop both terminals after inspection. The database container is removed when the launcher exits.
+
+### Original live proposal · Development only approved and completed
+
+Propose **12 development turns only** on the local UI and API with isolated Neon, private storage, Daytona v2, local MLflow, uncached DeepSeek V4.1 Flash for both chat roles and Jev 1.14.0 for Decision. Use two projects × three tasks × disabled and pinned copies. Freeze the live rubric before running. Check evidence and arithmetic independently, allow equivalent wording and exclude the simulator from the live path. Retain every outcome. No paid judge or external host.
+
+| Planning estimate in USD | Development expected | Development conservative | Whole pilot expected | Whole pilot conservative |
+| --- | ---: | ---: | ---: | ---: |
+| Primary | 0.223 | 0.684 | 0.967 | 2.964 |
+| Children and background | 0.119 | 0.450 | 0.515 | 1.950 |
+| Decision | 0.003 | 0.013 | 0.011 | 0.055 |
+| Daytona including teardown | 0.267 | 0.802 | 1.069 | 3.208 |
+| Neon compute and branch | 0.110 | 0.326 | 0.330 | 1.296 |
+| Data, history and transfer | 0.032 | 1.058 | 0.032 | 1.058 |
+| **Total** | **0.75** | **3.33** | **2.92** | **10.53** |
+
+These projections reuse the [17 December rate assumptions](../runbooks/project-release.md#approval-envelope). Recheck pricing, image availability and metering before any approval is exercised. Per turn allow 50k/3k or 150k/10k primary input/output tokens, 25k/2k or 100k/6.25k background and 5k or 25k Decision input. Development allows 1 or 3 aggregate sandbox and CU hours and 2 or 4 branch hours. The full scenario uses the run sheet infrastructure allowances and includes development, 24 independent paired attempts, then 12 conditional automatic attempts plus four irrelevant routing controls. It assumes one window and an existing image. Reprice any new build, extra window or revision.
+
+Proposed development ceiling **$5 including $1 reserved for cleanup**. Stop admissions if paid plus outstanding and next-turn exposure could exceed $4, metering is unavailable, isolation fails or evidence is incomplete. Remove only trial resources, verify removal and reconcile cost before any next stage. No previous budget carries over.
+
+## Milestone C · Efficiency backlog
+
+Cedar is a diagnostic. Its efficiency thresholds do not block workspace release or Milestone B. Preserve the [three cached-routing diagnostics](#live-cedar-checkpoint) and the original stop below.
+
+- [Cedar 1 trace](http://127.0.0.1:5001/#/experiments/111/traces?traceId=tr-7c0a8161c6979b99c2f837f9a9fd8c55) matched run `01a28638-1fca-7345-99ca-b478ad598ed8`. Browser reload retained both source links. Worker 8001 returned the correct revision 3 CSV (10 + 25), revision 2 report (30 EUR) and two-row artifact. The answer reconciled 35 against 30 and expressly attributed EUR only to the report.
+- Five uncached primary calls, 23,365 input and 1,697 output tokens, five Python actions, one uncached routing decision, zero Python errors or corrective calls, 33.071 seconds. Nine file tool calls included seven staged reuses. Action 4 printed the complete comparison. Action 5 reopened both files and repeated the sum before submission. At least these two reopens were unnecessary. The zero-reopen target failed.
+- Attempts 2–5 were never run. If revisited, start a separate series of five fresh uncached projects with correct source revisions, report-only EUR attribution and verified reload. Target ≤8 primary calls, ≤8 Python actions including submission, ≤55,000 primary input tokens, exactly one Decision and zero errors, corrective requests, unnecessary reopens or cache hits per attempt.
+- Investigate repeated reads, the study’s roughly 13% input overhead, unnecessary Skill activation and recursive work. Consider ReAnchor or GEPA only for a repeatable failure with independent evaluation.
+
+## Release evidence
+
+### Phase 4 · 17 December 2026 · Historical stop
+
+Local Vite 5173 and uncached FastAPI 8000/8001 on dc2df2e4c used isolated hosted services. This supersedes the proposed external host. Both readiness probes passed with ten Skills, DeepSeek V4.1 Flash, Jev 1.14.0 and the same new image img_JJVbBZUTc1aLfRW7txxNtR built from the frozen context for us-east-ash-1. External deployment was not tested.
+
+- Fresh database on a temporary Neon branch with private uploads. Direct migration from 0015 to 0019 preserved the standalone fixture. The pooled runtime could read migration metadata and lacked UPDATE. Two-tab Playwright passed in 26 seconds after installing the missing local browser executable.
+- Both scripted Daytona checks initially failed in each SDK mode before execution with `network_policy_v2_capable_runner_unavailable`. An isolated probe succeeded with unchanged policy. A separate diagnostic rerun passed both tests in each mode. Keep all four initial failures. The full event-mode deployment drills remain pending.
+- The [first Cedar attempt](#milestone-c--efficiency-backlog) triggered the stop rule in force that day. Both source links survived reload and the reconciliation was correct. The five CSV and five recursive workflows, remaining manual drills and hosted rollback were not run.
+- The [memory trace](http://127.0.0.1:5001/#/experiments/111/traces?traceId=tr-7996e8be84a1f18598b4ee9a963a0d14) is separate. Estimated model usage including preflight and memory is about $0.0093 at the run sheet rates. The immediate organization billing delta was zero cents, subject to lag. Exact all-service spend is unverified.
+- Test sessions deleted, projects archived, test VM inventory empty, temporary credentials revoked, image, Daytona project and Neon branch removed and absence checked. Local app workers stopped. Private evidence in backend/artifacts/fleet4-dc2df2-2px/ and local MLflow experiment 111. Retain for 30 days.
+
+### Frozen inputs and product contract
+
+Application `dc2df2e4ccb1fec6717fb604bcacc82bbad8f42e`, Alembic `0019_project_context`. Only docs changed through `b2a84c756`. The 24 study file hashes and their combined SHA-256 `bf5b74966206ec612202756ed3f107987f29619ed0af79cb7aae5da342808505` matched the candidate archive. This is the study manifest digest, not a deployed image identifier. Record driver identity separately per the run sheet.
+
+DeepSeek V4.1 Flash served both chat roles, with Jev 1.14.0 for Decision. The study's effective iteration, call, depth and output limits were 20/79/4/101013. Cedar uses 20/50/4/10000. Keep the ten bundled Skills, automatic routing and no study intervention. Only `data-analysis` appears among recorded selections (SHA-256 `9b2452ee97d3139b7b3113bbaf80aaddfe09353a2980f2754020f7a61e3e1eeb`).
+
+Browser uploads publish project sources. Replacement requires confirmation. Artifacts and answers stay drafts until explicitly saved. Approved project knowledge survives thread deletion, while deleted exchanges leave search. Procedures require review. Projects ship enabled. The old flag only works on compatible older builds. Preserve schema and objects on rollback.
+
+Production Python grew by 2,200 net lines (2,404 additions, 204 removals under backend/src/fleet_rlm since 55d08ff), 1,400 over the proposed budget. The project catalog, HTTP router and workspace integration account for 1,313 net lines. Search, retention, project policies and replay extend the original scope. Defer simplification until after qualification.
+
+### Offline rehearsal
+
+- Local `make check` passed on the tooling diff in an isolated checkout with no development dotenv file, separate application and `fleet_incumbent_test` databases and `FLEET_TEST_ISOLATED_DB=1`. Backend 594 passed, four live-only skips. Frontend 179 passed across 23 files and the production build passed. Existing lint and MLflow deprecation warnings remain. Hygiene and diff checks passed. No fresh CI or hosted run.
+- New runner tests exercised delayed and foreign trace tags, missing usage, rejected session creation, failed upload and failed delete. The release driver and Playwright changes are identified by the [tooling fingerprint](../runbooks/project-release.md#freeze-and-isolate).
+
+- On disposable PostgreSQL 18 with pgvector, inserted a standalone session at 0015 and upgraded to 0019. Switched from the candidate to `1586b210e` with projects disabled. Project listing returned 404 and the legacy standalone session remained available with 200. Restoring the candidate reopened the control project. Five version IDs, paths and SHA-256 values matched across the switch. All five re-downloaded objects matched their recorded SHA-256. No downgrade.
+- Chrome against the candidate API, Vite and local Moto S3 passed with a workspace bearer and on unauthenticated loopback. The two tabs exercised 412, draft download, rename, disjoint writes, deletion, reload, keyboard and 390 px layout. SQL confirmed only the legacy session remained, race projects were archived and the unrelated control stayed active. An injected failure after thread creation also cleaned up both sessions and archived only its own project.
+- Offline Cedar scoring accepted the exact limits and rejected each of seven individual overruns. Cache status and persisted links still need live inspection.
+
+### Audit of all ten misses
+
+Compared the independent report with the frozen v1 cases. A means manual, B shared. These are unchanged scores. The failed answers alone cannot establish the model's internal reasoning.
+
+| Attempts | Independent check | Classification |
+| --- | --- | --- |
+| returns-repeat-1-A, returns-repeat-2-A/B | 10 + 9 = 19. All gave 4, equal to 3 + 1 in the returned column. | Wrong measure |
+| returns-update-2-A/B | 11 + 9 = 20. Both gave 16, the net kept amount after subtracting four returns. | Gross versus net |
+| leave-update-1-A, shipping-repeat-1-A | Employee allowance 24 and express delivery 2 match the numeric part of “24 days” and “2 days”. | Extra units |
+| travel-update-1-A, travel-update-2-B | Updated meal cap 55. Both returned “EUR 55”. | Extra currency |
+| discount-update-1-A | max(9 − 7, 0) = 2. Interrupted before an answer or metering. | Infrastructure miss |
+
+The CSV says “units” and “returned” while the task says “shipped”. The separate override explicitly asks for kept units. The keys are consistent with gross shipments. A future fixture can name gross shipments explicitly and contrast them with returned and kept counts. Both arms show these errors. Preserve the frozen prompts and rubric. No serving change follows from this audit.
+
+The recurring measure errors motivate Milestone B. Keep these cases out of the independent comparison.
 
 ## Product verification · 16 December 2026
 
@@ -35,11 +176,11 @@ CircleCI passed on main at the study's frozen commit `dc2df2e4c`, which contains
 - [x] Rehearse 144 scheduled follow-ups offline, with independent scoring controls. Run a separate two-turn smoke check. The [runbook](../runbooks/operating-fleet-rlm.md#qualify-project-reuse) covers scheduling and review.
 - [x] Exercise Browser, Vite 5173 and FastAPI 8000 on Neon branch `fleet-readiness-889-dec16` with private storage, Daytona v2, DeepSeek V4.1 Flash and Jev 1.14.0. No local Postgres was used for this pass.
 - [x] Run `make check` with disposable Neon databases. 580 backend tests passed with four opt-in skips, 178 frontend tests passed and the build succeeded. Chrome passed the two-tab publication test. Later replay and runner edits received focused checks.
-- [x] Verify the DeepSeek parsing fix and Cedar efficiency targets in focused live retests.
+- [x] Verify the DeepSeek parsing fix and record diagnostic Cedar results for the efficiency backlog.
 - [x] Let the live study runner continue past recorded misses, stop on blocking results, resume a stopped report and defer reviews to `--review`.
 - [x] Run the live 144-attempt study on frozen `dc2df2e4c`. [Shared reuse qualified](#live-project-reuse-study--17-december-2026) with 69/72 independently reviewed answers.
 - [x] Have an independent reviewer check the study's support reviews. Qwen 3.8 Max confirmed all 134.
-- See [remaining before release](#current-release-status) for the hosted checks and production migration.
+- See [release checklist](#current-release-status) for the hosted checks and production migration.
 
 ### Application evidence
 
@@ -88,7 +229,7 @@ The verification used local FastAPI and Vite, the isolated Neon branch migrated 
 - The local PostgreSQL fixture uses 206 threads and 1,000 file records representing 1,000 MiB. It checks late pages, revision exclusion, bounded results and content discovery. It does not transfer a gigabyte.
 - Search examines the first 64 KiB of newly published supported text files. Older versions and unsupported formats remain discoverable by path. The file revision is pinned. Knowledge and conversations are queried live.
 - The initial workflow verification preceded the full A/B pilot and did not include it, GEPA, promotion, production migration or CI. These examples establish workflow behavior only. The model and Daytona budget was $2. Exact invoiced spend was unavailable.
-- For rollback, disable project chat and preserve a database and bucket snapshot. The 0019 downgrade removes project Skills, search previews and detached memories. Restore the snapshot to recover them.
+- For rollback, use the rehearsed schema-compatible build and preserve a database and bucket snapshot. The 0019 downgrade removes project Skills, search previews and detached memories. Restore the snapshot to recover them.
 
 See the [verification runbook](../runbooks/operating-fleet-rlm.md#test-project-publication) and [ownership guide](../architecture.md#project-storage).
 
@@ -104,7 +245,7 @@ See the [verification runbook](../runbooks/operating-fleet-rlm.md#test-project-p
 - [x] P1 · Guide source verification and submission. Reuse bounded discovery pages and staged files within a turn. Revalidate cached exchanges after deletion.
 - [x] P1 · Record discovery, reuse and source metadata. Show deduplicated Sources, role usage and recovered errors on replay. Page through recorded spans.
 - [x] Verify in Chrome on isolated Neon and Daytona. Both downloads, knowledge links and paginated trace survived reload. The in-app Browser was unavailable. One earlier attempt was interrupted by development reload.
-- [ ] Meet efficiency and evidence targets. The completed run computed 35 and identified the stale 30 report, but misattributed EUR. Primary calls rose from 20 to 23 and input tokens rose 14.7%. See the [Cedar comparison](PROJECT-CONTEXT-EVALUATION.md) for traces, limitations and follow-up.
+- Historical target miss. The completed run computed 35 and identified the stale 30 report, but misattributed EUR. Primary calls rose from 20 to 23 and input tokens rose 14.7%. See the [Cedar comparison](PROJECT-CONTEXT-EVALUATION.md) for traces, limitations and follow-up.
 
 Local `make check` passed with 573 backend tests, four opt-in skips and 169 frontend tests. Focused project, trace pagination and MessageParts checks passed. No CI, GEPA, production migration or additional model experiment was run.
 
@@ -143,7 +284,7 @@ These are diagnostics only. Three earlier development batches recorded 3, 0 and 
 
 - [x] [Project](http://localhost:5173/#/projects/01a27e01-f833-725d-8984-a31151172159) and [thread](http://localhost:5173/#/sessions/01a27e02-0f52-7ffb-8806-1b4969828228) on Neon branch `fleet-readiness-889-dec16`. Browser submitted through Vite 5173 and FastAPI 8000. Daytona was ready in 2.4 seconds. The thread opened the report at revision 2 and original at revision 3. The saved answer and downloaded JSON artifact agree on 35 versus 30. Only the report supplies EUR.
 - [x] Fix stale navigation when a project is created after a tab loads its project list. A thread with a project ID waits for project resolution. Browser confirmed the project breadcrumb, Threads, Context and two exact source links after reload and navigation from the project home.
-- [ ] Efficiency remains open. [Trace](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-536aa026441dc3070d8e05eb6c9955fa) records nine primary calls, nine Python actions, 47,848 primary input tokens, one Decision call, no Python errors and 213.68 seconds elapsed. Two catalog calls, sixteen searches and two opens. Routing still selected recursive synthesis and web research alongside data analysis. Both eight-step targets failed. This single diagnostic cannot establish comparative improvement. No rerun, expansion or promotion.
+- Earlier efficiency miss. [Trace](http://127.0.0.1:5001/#/experiments/1/traces?traceId=tr-536aa026441dc3070d8e05eb6c9955fa) records nine primary calls, nine Python actions, 47,848 primary input tokens, one Decision call, no Python errors and 213.68 seconds elapsed. Two catalog calls, sixteen searches and two opens. Routing still selected recursive synthesis and web research alongside data analysis. Both eight-step targets failed. This single diagnostic cannot establish comparative improvement. No rerun, expansion or promotion.
 - Backend checks passed with 579 tests and four opt-in skips before switching to Neon. After transient frontend timeouts during the combined run, standalone `make check-frontend` passed with 177 tests and a production build. Hygiene and diff checks passed. CI on the working changes remains unverified.
 
 ### Project-only pilot setup

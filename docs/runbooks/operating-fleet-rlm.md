@@ -121,7 +121,7 @@ uv run python -m fleet_rlm.optimize --target skills --dataset skills.jsonl
 uv run python -m fleet_rlm.optimize --target memory --dataset memory.jsonl
 ```
 
-When deploying a ReAnchor-calibrated skill selector or memory gate from a local artifact, pin its exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. Promoting a Skill Selector job in Optimization pins the evaluated snapshot for skill routing. [Evaluation baseline](../evaluation-baseline.md)
+When deploying a ReAnchor-calibrated skill selector or memory gate from a local artifact, pin its exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. Promoting a Skill Selector job in Optimization pins the evaluated snapshot for skill routing. See the [evaluation guide](../evaluation.md).
 
 To calibrate skill selection, upload a labeled JSONL file under **Optimization → Datasets** and run it with **Skill Selector (ReAnchor)**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../backend/eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../backend/eval_datasets/skill_routing_implicit.jsonl). Review required-skill recall, turns with extra activations, and explicit exclusions under **Runs**.
 
@@ -205,6 +205,25 @@ After a disconnect or 503, repeat the same body and request ID. A new commit ret
 Run `uv run fleet-rlm cleanup-project-files --limit 20` periodically from the host. Transfers have a four-minute deadline and reservations expire after five minutes. Each pass claims up to the limit before deleting abandoned objects outside SQL. Retained receipts become eligible again after one hour to catch failed deletes and late copies. A receipt is retired only after its final delete succeeds, so a pass that stops early is retried after a ten-minute lease. Investigate nonzero exits. Keep cleanup running during rollback.
 
 For rollback, restart all workers on a build compatible with the installed schema revision. Retain the tables and bucket. Never downgrade across saved project data. Before wider use, verify hosted copy, readback and cleanup, and set a retention budget.
+
+## Rehearse Neon roles
+
+Use a disposable schema-only child of protected `main`. The migrator owns the Fleet schema and uses the direct endpoint. The runtime uses the pooled endpoint with table and sequence DML privileges, plus read-only access to migration metadata. With the Neon CLI authenticated to the Fleet project, run from the repository root:
+
+```sh
+(cd backend && PGSSLROOTCERT=/etc/ssl/cert.pem uv run --locked python ../scripts/neon/rehearse_roles.py)
+```
+
+The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour child, verifies branch metadata, both endpoint types and SQL identities, then runs [the provisioning transaction](../../scripts/neon/fleet_roles.sql), Alembic, permission probes and the contention test. Use your system CA bundle path if it differs. To rerun through existing loopback forwards, pass the child's ID and set `REHEARSAL_DIRECT_PORT=15433` and `REHEARSAL_POOL_PORT=15432`. A rerun reuses the provisioned credentials. A schema-only child has no revision row, so the runner records Alembic head and skips the migration and row-survival checks; it still exercises permissions and root contention. Expect six `42501` results and `1 passed`, which is not migration evidence. Production `main` uses `app_runtime` for the pooled URL and `app_migrator` for the direct URL. Capacity, latency and throughput remain unmeasured.
+
+## Open operational checks
+
+- Verify production rollout and warm latency: repeat the [release gates](../daytona-v2-migration.md#release-gates) on a pinned hosted build with separate admission and stream timings, resolve the decision-model check, investigate replacement latency, and record the authorized production smoke and rollback assessment.
+- Canonical Neon dataset storage: new uploads use Neon. With separate approval, migrate both legacy datasets, verify identity, bytes, rows and evaluation, then retire Volume support after the rollback window.
+- Pending live acceptance on the staged build: two workers contending for a session, retry after interrupted artifact publication, replay of the committed result after VM replacement, and optimizer ownership loss against the staging database. Record the deployed revision, case IDs, repeats and outcomes.
+- Real-model dispatch: run the workflow and verify the two downloaded artifacts and the model-call budget.
+- Binary-derived tool output: a NUL character once made PostgreSQL reject the `runs.ui_parts` update, leaving the run `running` and its VM needing manual cleanup. Verify finalization, terminal run state, automatic VM cleanup and page attribution with binary-derived output.
+- Reduce implementation size further: review duplication between optimizer result records, MLflow reporting and worker publication while keeping independent validation at the API, worker and storage boundaries.
 
 ## Resume interrupted session deletion
 
