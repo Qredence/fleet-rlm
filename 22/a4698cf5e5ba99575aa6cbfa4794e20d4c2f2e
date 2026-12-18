@@ -1,0 +1,49 @@
+frontend/src/App.tsx
+  s_98f8515c5fd9d0::t_a8d5a26d576a1e 209,258-259
+frontend/src/components/PanelList.tsx
+  s_98f8515c5fd9d0::t_95e79988bf86ee 175,227
+frontend/src/components/ProjectContext.tsx
+  s_98f8515c5fd9d0::t_691f6c8376a8b5 3,7-8,14,29,70-76,99-100,114,125,148,153-158,160,167,169-170,174,182-183,216-244,250,252-253,266-267,270,272-273,276,283,290,295-297,300-301,303,307-308
+frontend/src/components/ProjectContextLists.tsx
+  s_98f8515c5fd9d0::t_156d919a7ffad1 12,61-64,87,92,95,126,128-129,131,134,146-148,150,182-183,247,254-280,289-290,293-294,297
+frontend/src/components/ProjectFileView.tsx
+  s_98f8515c5fd9d0::t_3db4576015a6b4 90,94-96,124-129
+frontend/src/components/ProjectThreads.tsx
+  s_98f8515c5fd9d0::t_3ba4e5cb61ba5f 40,43-46,68-72,87
+frontend/src/components/agent/ChatComposer.tsx
+  s_98f8515c5fd9d0::t_9a322155623157 2,30,45,49-50,65
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_98f8515c5fd9d0::t_3592c389457d22 61,64,157,161-162,461,541-545,547,558-561,565,587,746,797-802
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_98f8515c5fd9d0::t_ab93b8ac442d86 5,100-105,116,274,332-402
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  s_98f8515c5fd9d0::t_7538a80b66606e 20-22,24,29-30,68-69,72,113,157
+frontend/src/components/ui/dropdown-menu-popup.tsx
+  s_98f8515c5fd9d0::t_0b21e25179b288 13-14,48,71-75,77,84-85
+frontend/src/hooks/use-project-knowledge.ts
+  s_98f8515c5fd9d0::t_a7b9c4bc7f88de 11-16,23,33,43-48,52
+frontend/src/lib/relative-time.test.ts
+  s_98f8515c5fd9d0::t_25e40383e3c767 1-15
+frontend/src/lib/relative-time.ts
+  s_98f8515c5fd9d0::t_6e887084e7ab5d 3,5
+frontend/src/lib/workspace-browser.ts
+  s_98f8515c5fd9d0::t_baf579c3558e94 4,56,59,65
+frontend/src/pages/ProjectPage.tsx
+  s_98f8515c5fd9d0::t_aae0524de62296 46-47,58,204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "22a4698cf5e5ba99575aa6cbfa4794e20d4c2f2e",
+  "prompts": {},
+  "sessions": {
+    "s_98f8515c5fd9d0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1021c8ad-9827-405d-9cff-7827bc0fb8f0",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
