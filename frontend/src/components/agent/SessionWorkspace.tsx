@@ -19,7 +19,8 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { DeferredSheet } from '@/components/ui/deferred-sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { ProjectKnowledge } from '@/components/ProjectKnowledge'
+import { ProjectContext } from '@/components/ProjectContext'
+import { ProjectThreads } from '@/components/ProjectThreads'
 import { saveToProject, useProjectFiles } from '@/hooks/use-projects'
 import { useSessionChat } from '@/hooks/use-session-chat'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
@@ -27,7 +28,9 @@ import {
   errorMessage, type ChatModel, type FleetApi, type Project, type ProjectFile, type ReasoningEffort, type Session,
   type SessionUpdate, type Skill, type WorkspaceFile,
 } from '@/lib/api'
+import { formatFileSize } from '@/lib/file-tree'
 import type { FleetMessage } from '@/lib/messages'
+import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import { toggleProjectChoice, withoutChoice } from '@/lib/project-choice'
 import { initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection } from '@/lib/workspace-browser'
 import { ChatComposer } from './ChatComposer'
@@ -35,7 +38,7 @@ import { ChatPlaceholder } from './ChatPlaceholder'
 import { InlineMessagePreview } from './InlineMessagePreview'
 import { ModelSelector } from './ModelSelector'
 import { WorkspaceAttachments } from './WorkspaceAttachments'
-import { WorkspaceSidePanel, type ProjectPanel } from './WorkspaceSidePanel'
+import { WorkspaceSidePanel } from './WorkspaceSidePanel'
 
 const ThreadMenu = lazy(() => import('@/components/SessionActionDialogs').then(({ ThreadMenu }) => ({ default: ThreadMenu })))
 const FilePreview = lazy(() => import('./FilePreview').then(({ FilePreview }) => ({ default: FilePreview })))
@@ -55,6 +58,12 @@ interface SessionWorkspaceProps {
   project?: Project
   /** The project's threads and the one running, for the Threads tab. */
   projectThreads?: Session[]
+  /** Creates a thread in this project, from the Threads tab. */
+  onNewThread?: () => void
+  creatingThread?: boolean
+  /** Opens a project thread on the Threads tab, so browsing threads keeps the list in place. */
+  threadsTab?: boolean
+  onThreadsTabChange?: (open: boolean) => void
   running?: string | null
   /** A task to send once, when the thread opens from the project page. */
   launch?: Launch
@@ -120,7 +129,7 @@ function isRegistered(file: unknown): file is WorkspaceFile {
 }
 
 export function SessionWorkspace({
-  api, token, session, project, projectThreads, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
+  api, token, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
   const [initialMessages, setInitialMessages] = useState<FleetMessage[] | null>(null)
@@ -145,7 +154,10 @@ export function SessionWorkspace({
   const [filesPanel, setFilesPanel] = useState({ canDock: false, drawerOpen: false })
   const { canDock, drawerOpen } = filesPanel
   const dockFiles = canDock && preferFilesDock && !drawerOpen
-  const [selection, selectWorkspace] = useReducer(workspaceSelection, initialWorkspaceSelection)
+  const [selection, selectWorkspace] = useReducer(
+    workspaceSelection, session.project_id && threadsTab ? { tab: 'threads' } : initialWorkspaceSelection,
+  )
+  const [contextPlace, setContextPlace] = useState<ContextPlace>(contextRoot)
   const onFocusRestored = useCallback((path: string) => selectWorkspace({ type: 'focus-restored', path }), [])
   const shell = useRef<HTMLDivElement>(null)
   const rem = useRef<HTMLSpanElement>(null)
@@ -433,24 +445,6 @@ export function SessionWorkspace({
       onRemove={(id) => setProjectChoice((current) => withoutChoice(current, id))}
     />
   )
-  const projectPanel: ProjectPanel | undefined = projectId && project ? {
-    name: project.name,
-    knowledge: <ProjectKnowledge api={api} project={project} threadId={session.id} />,
-    threads: projectThreads && { sessions: projectThreads, running: running ?? null },
-    page: projectFiles.page,
-    error: projectFiles.error,
-    selected: projectChoice,
-    previewId: projectPreview?.id,
-    onToggle: (file) => setProjectChoice((current) => toggleProjectChoice(current, file)),
-    onPreview: (file) => selectWorkspace({ type: 'open-project', file }),
-    onDownload: (file) => void api.downloadProjectFile(projectId, file).catch((failure) => setProjectError(errorMessage(failure))),
-    onRecompute: (file) => {
-      selectWorkspace({ type: 'close' })
-      setPrompt(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
-    },
-    onRefresh: projectFiles.refresh,
-    history: projectFiles.history,
-  } : undefined
   const filesOpen = dockFiles || drawerOpen
 
   function closeFilesDrawer() {
@@ -520,6 +514,54 @@ export function SessionWorkspace({
       <TooltipContent>Toggle Files panel</TooltipContent>
     </Tooltip>
   )
+  const filePreview = previewPath && (
+    <Deferred fallback={<Skeleton role="status" aria-label="Loading preview" className="m-3 h-32 motion-reduce:animate-none" />}>
+      <FilePreview
+        key={`${previewPath}:${previewFile?.sha256 ?? previewFile?.revision ?? ''}`} api={api} projectId={projectId} sessionId={session.id} path={previewPath}
+        heading={projectId && (previewFile ? `Thread file · ${formatFileSize(previewFile.size_bytes)}` : 'Thread file')}
+        onClose={dockFiles && !projectId ? closePreview : undefined}
+        onDownload={() => api.downloadFile(session.id, previewPath)}
+        onSkillInstalled={onSkillInstalled}
+        actions={projectId && previewFile && isRegistered(previewFile) && (
+          <Button variant="ghost" size="icon-sm" aria-label={`Save ${previewPath} to project`} title="Save to project"
+            onClick={(event) => reviewSave(fileDraft(session, previewFile, turnOf(previewFile.origin_run_id),
+              () => api.downloadFile(session.id, previewFile.path)), event.currentTarget)}>
+            <FolderUp />
+          </Button>
+        )}
+      />
+    </Deferred>
+  )
+  const openWorkspaceFile = (path: string) => {
+    inlineTrigger.current = null
+    selectWorkspace({ type: 'open', path })
+  }
+  const projectViews = projectId && project ? {
+    threads: (
+      <ProjectThreads sessions={projectThreads ?? []} running={running ?? null} disabled={creatingThread} onNewThread={() => onNewThread?.()} />
+    ),
+    context: (
+      <ProjectContext
+        api={api} project={project} files={projectFiles} place={contextPlace} onPlaceChange={setContextPlace}
+        file={projectPreview} onOpenFile={(file) => selectWorkspace({ type: 'open-project', file })}
+        onCloseFile={() => selectWorkspace({ type: 'close' })}
+        selected={projectChoice} onToggle={(file) => setProjectChoice((current) => toggleProjectChoice(current, file))}
+        onRecompute={(file) => {
+          selectWorkspace({ type: 'close' })
+          setPrompt(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
+        }}
+        onSkillInstalled={onSkillInstalled}
+        thread={{
+          id: session.id, files: files.files,
+          open: previewPath ? { path: previewPath, preview: filePreview } : undefined,
+          onOpen: openWorkspaceFile, onDownload: files.download,
+        }}
+      >
+        {!dockFiles && attachments}
+        {files.error && <Alert variant="destructive"><AlertDescription>{files.error}</AlertDescription></Alert>}
+      </ProjectContext>
+    ),
+  } : undefined
   const inspector = (
     <WorkspaceSidePanel
       session={session} files={files.files} error={files.error} canUpload={canUpload}
@@ -527,52 +569,23 @@ export function SessionWorkspace({
       wide={dockFiles} tab={selection.tab} selectedPath={previewPath}
       reveal={selection.reveal} focusPath={selection.focus} onFocusRestored={onFocusRestored}
       folderOverrides={folderOverrides[selection.tab]}
-      project={projectPanel}
+      project={projectViews}
       onFolderChange={(path, open) => {
         const { tab } = selection
         setFolderOverrides((current) => ({ ...current, [tab]: new Map(current[tab]).set(path, open) }))
       }}
-      onTabChange={(tab) => selectWorkspace({ type: 'tab', tab })}
+      onTabChange={(tab) => {
+        if (projectId) onThreadsTabChange?.(tab === 'threads')
+        selectWorkspace({ type: 'tab', tab })
+      }}
       onBack={closePreview}
       filesToggle={dockFiles ? filesToggle : undefined}
-      onUpload={upload} onPreview={(path) => {
-        inlineTrigger.current = null
-        selectWorkspace({ type: 'open', path })
-      }} onDownload={files.download}
+      onUpload={upload} onPreview={openWorkspaceFile} onDownload={files.download}
       inlinePreview={inlinePart?.type === 'text'}
-      preview={projectPreview && projectId ? (
-        <Deferred fallback={<Skeleton role="status" aria-label="Loading preview" className="m-3 h-32 motion-reduce:animate-none" />}>
-          <FilePreview
-            key={projectPreview.id} api={api} sessionId={session.id} path={projectPreview.path}
-            load={(signal) => api.getProjectFile(projectId, projectPreview.id, signal)}
-            onClose={closePreview}
-            onDownload={() => api.downloadProjectFile(projectId, projectPreview)}
-            onSkillInstalled={onSkillInstalled}
-            notice={<p className="shrink-0 border-b px-3 py-2 text-xs text-muted-foreground">
-              Saved project file · revision {projectPreview.revision}
-            </p>}
-          />
-        </Deferred>
-      ) : inline && inlinePart?.type === 'text' ? (
+      preview={inline && inlinePart?.type === 'text' ? (
         <InlineMessagePreview key={`${inline.messageId}:${inline.partIndex}`} text={inlinePart.text}
           onClose={dockFiles ? closePreview : undefined} />
-      ) : previewPath ? (
-        <Deferred fallback={<Skeleton role="status" aria-label="Loading preview" className="m-3 h-32 motion-reduce:animate-none" />}>
-          <FilePreview
-            key={`${previewPath}:${previewFile?.sha256 ?? previewFile?.revision ?? ''}`} api={api} projectId={projectId} sessionId={session.id} path={previewPath}
-            onClose={dockFiles ? closePreview : undefined}
-            onDownload={() => api.downloadFile(session.id, previewPath)}
-            onSkillInstalled={onSkillInstalled}
-            actions={projectId && previewFile && isRegistered(previewFile) && (
-              <Button variant="ghost" size="icon-sm" aria-label={`Save ${previewPath} to project`} title="Save to project"
-                onClick={(event) => reviewSave(fileDraft(session, previewFile, turnOf(previewFile.origin_run_id),
-                  () => api.downloadFile(session.id, previewFile.path)), event.currentTarget)}>
-                <FolderUp />
-              </Button>
-            )}
-          />
-        </Deferred>
-      ) : undefined}
+      ) : filePreview || undefined}
     />
   )
 

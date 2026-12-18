@@ -55,7 +55,7 @@ async function readPrefix(response: Response, limit: number) {
   }
 }
 
-export function FilePreview({ api, projectId, sessionId, path, onClose, onDownload, onSkillInstalled, load: loadFile, actions, notice }: {
+export function FilePreview({ api, projectId, sessionId, path, onClose, onDownload, onSkillInstalled, load: loadFile, heading, actions, notice }: {
   api: FleetApi
   projectId?: string
   sessionId: string
@@ -65,6 +65,8 @@ export function FilePreview({ api, projectId, sessionId, path, onClose, onDownlo
   onSkillInstalled: (skill: Skill) => void
   /** Reads bytes from another owner, such as a saved project version. */
   load?: (signal: AbortSignal) => Promise<Response>
+  /** Replaces the file name where the surrounding panel already shows it. */
+  heading?: string
   actions?: ReactNode
   notice?: ReactNode
 }) {
@@ -171,7 +173,7 @@ export function FilePreview({ api, projectId, sessionId, path, onClose, onDownlo
     <section aria-label="File preview" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <h3 className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{name}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{heading ?? name}</h3>
         {skillDigest && !installed && (
           <Button size="xs" disabled={installing} onClick={() => void install(skillDigest)}>
             <PackagePlus data-icon="inline-start" /> {installing ? 'Installing…' : projectId ? 'Install in project' : 'Install skill'}

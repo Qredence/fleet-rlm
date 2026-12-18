@@ -263,19 +263,63 @@ describe('SessionWorkspace', () => {
       ...overrides,
     })
 
+    // The resize group claims pointer presses in jsdom, so the keyboard opens rows.
+    async function openRow(user: ReturnType<typeof userEvent.setup>, name: string) {
+      (await screen.findByRole('button', { name })).focus()
+      await user.keyboard('{Enter}')
+    }
+
+    const trail = () => within(screen.getByRole('navigation', { name: 'Context path' })).getAllByRole('listitem').map((step) => step.textContent)
+
     async function openProjectTab(user: ReturnType<typeof userEvent.setup>) {
       await user.click(await screen.findByRole('tab', { name: 'Context' }))
     }
 
     it('previews project files from the default Context view', async () => {
       const { user, api } = renderWorkspace(projectApi(), { session: projectSession, project, dock: true })
-      await user.click(await screen.findByRole('button', { name: 'Preview sources/data.csv' }))
+      await openRow(user, 'sources')
+      await openRow(user, 'Preview sources/data.csv')
       await waitFor(() => expect(api.getProjectFile).toHaveBeenCalledWith('p1', 'v1', expect.any(AbortSignal)))
-      const drafts = screen.getByRole('button', { name: 'Draft artifacts' })
-      drafts.focus()
+      expect(await screen.findByRole('heading', { name: 'Revision 1 · 12 B' })).toBeTruthy()
+      expect(trail()).toEqual(['All files', 'sources', 'data.csv'])
+      expect(document.activeElement?.textContent).toBe('data.csv')
+
+      // Each step back returns focus to the row that led down.
+      await openRow(user, 'sources')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview sources/data.csv' }))
+      expect(screen.queryByRole('heading', { name: 'Revision 1 · 12 B' })).toBeNull()
+      await openRow(user, 'All files')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'sources' }))
+      expect(trail()).toEqual(['All files'])
+    })
+
+    it('browses the thread workspace below the project context', async () => {
+      const api = projectApi({
+        listFiles: vi.fn(async () => [{ ...uploadedFile('total.csv'), path: 'artifacts/total.csv', kind: 'artifact' as const }]),
+        getFile: vi.fn(async () => new Response('a,b')),
+      })
+      const { user } = renderWorkspace(api, { session: projectSession, project, dock: true })
+      await openRow(user, 'Draft artifacts')
+      await openRow(user, 'Preview artifacts/total.csv')
+      expect(trail()).toEqual(['All files', 'Workspace', 'artifacts', 'total.csv'])
+      expect(await screen.findByRole('button', { name: 'Save artifacts/total.csv to project' })).toBeTruthy()
+      await openRow(user, 'Workspace')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'artifacts' }))
+    })
+
+    it('searches the project from Context and opens a hit', async () => {
+      const searchProject = vi.fn(async (_id: string, query?: string) => query
+        ? [{ kind: 'file', id: 'v2', title: 'results/total.md', snippet: 'Total 30', link: null }] : [])
+      const { user } = renderWorkspace(projectApi({ searchProject } as unknown as Partial<FleetApi>), { session: projectSession, project, dock: true })
+      await openRow(user, 'Search project context')
+      const field = screen.getByRole('searchbox', { name: 'Search project context' })
+      field.focus()
+      await user.type(field, 'total', { skipClick: true })
+      const hits = await screen.findByRole('list', { name: 'Search results' })
+      within(hits).getByRole('button').focus()
       await user.keyboard('{Enter}')
-      expect(document.activeElement).toBe(drafts)
-      expect(screen.queryByText(/Saved project file/)).toBeNull()
+      expect(trail()).toEqual(['All files', 'results', 'total.md'])
+      expect(screen.queryByRole('searchbox', { name: 'Search project context' })).toBeNull()
     })
 
     it('selects saved files for the next message and shows freshness', async () => {
@@ -283,8 +327,14 @@ describe('SessionWorkspace', () => {
       await screen.findByText('Summarize the report')
       await openProjectTab(user)
 
+      expect(await screen.findByText('1 file · 1 with a changed source')).toBeTruthy()
+      await openRow(user, 'results')
+      expect(screen.getByText('Source changed')).toBeTruthy()
+      await openRow(user, 'Preview results/total.md')
       expect(await screen.findByText('Source changed since this result')).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Recompute' })).toBeTruthy()
+      await openRow(user, 'All files')
+      await openRow(user, 'sources')
       await user.click(screen.getByRole('button', { name: 'Use sources/data.csv in the next message' }))
       expect(screen.getByRole('button', { name: 'Remove sources/data.csv from the next message' }).getAttribute('aria-pressed')).toBe('true')
 

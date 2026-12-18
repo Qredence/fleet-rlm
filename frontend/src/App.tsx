@@ -58,6 +58,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   const [deleteError, setDeleteError] = useState<{ id: string; message: string }>()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [preferFilesDock, setPreferFilesDock] = useState(true)
+  const [threadsTab, setThreadsTab] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(() => !document.cookie.split('; ').includes('sidebar_state=false'))
   const skillsRequest = useRef<AbortController | null>(null)
   const recentStops = useRef(new Map<string, number>())
@@ -205,6 +206,8 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
                 if (currentRouteSessionId.current === session.id) void navigate(sessionProject.archived_at ? '/' : `/projects/${sessionProject.id}`, { replace: true })
               })}
               projectThreads={session.project_id ? visibleSessions.filter(({ project_id }) => project_id === session.project_id) : undefined}
+              onNewThread={sessionProject && (() => void createSession(sessionProject))} creatingThread={sessions.changing}
+              threadsTab={threadsTab} onThreadsTabChange={setThreadsTab}
               running={running} launch={launch?.sessionId === session.id ? launch : undefined}
               onLaunched={() => setLaunch(undefined)}
               skillsError={skillsError ? `Skills: ${skillsError}` : ''}

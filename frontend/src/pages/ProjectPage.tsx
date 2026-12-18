@@ -1,23 +1,21 @@
-import { Archive, ArrowUp, Paperclip, Plus, Ellipsis, Library, MessagesSquare, Pencil, RefreshCw, ScrollText } from 'lucide-react'
+import { Archive, ArrowUp, Paperclip, Plus, Ellipsis, Library, MessagesSquare, Pencil, ScrollText } from 'lucide-react'
 import { lazy, useEffect, useId, useRef, useState } from 'react'
 import { DeferredOverlay } from '@/components/Deferred'
 import { PageHeader, PaneHeader } from '@/components/PageHeader'
 import { ProjectChoiceChips } from '@/components/ProjectChoiceChips'
 import type { ProjectAction } from '@/components/ProjectDialogs'
-import { ProjectKnowledge } from '@/components/ProjectKnowledge'
+import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
 import { ModelSelector } from '@/components/agent/ModelSelector'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
-import { FilePreview } from '@/components/agent/FilePreview'
-import { ProjectFilesList, type ProjectPanel } from '@/components/agent/WorkspaceSidePanel'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/fluid-tabs'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Textarea } from '@/components/ui/textarea'
 import { useProjectFiles } from '@/hooks/use-projects'
 import { errorMessage, type ChatModel, type SessionUpdate, type FleetApi, type Project, type ProjectFile, type ProjectPolicy, type Session, type Skill } from '@/lib/api'
+import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import { toggleProjectChoice, withoutChoice, type ProjectChoice } from '@/lib/project-choice'
 import { typeClass } from '@/lib/type-scale'
 
@@ -53,7 +51,7 @@ export interface ProjectPageProps {
 
 /**
  * A project's home: start a thread from the main column, and follow the project in the overview beside it.
- * Threads groups the project's chats by what they need; Context holds the files saved to the project.
+ * Threads groups the project's chats by what they need. Context browses the files, memories and Skills they share.
  */
 export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onRename, onArchive, onEditPolicy, onSkillInstalled }: ProjectPageProps) {
   const files = useProjectFiles(api, project.id)
@@ -76,7 +74,8 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
   const [tab, setTab] = useState(0)
   const [task, setTask] = useState('')
   const [choice, setChoice] = useState<ProjectChoice>(new Map())
-  const [preview, setPreview] = useState<ProjectFile | null>(null)
+  const [place, setPlace] = useState<ContextPlace>(contextRoot)
+  const [preview, setPreview] = useState<ProjectFile>()
   const [starting, setStarting] = useState(false)
   const [action, setAction] = useState<ProjectAction | null>(null)
   const [editingPolicy, setEditingPolicy] = useState(false)
@@ -102,25 +101,6 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
     }
   }
 
-  const context: ProjectPanel = {
-    name: project.name,
-    page: files.page,
-    error: files.error,
-    selected: choice,
-    previewId: preview?.id,
-    onToggle: (file) => setChoice((current) => toggleProjectChoice(current, file)),
-    onPreview: setPreview,
-    onDownload: (file) => void api.downloadProjectFile(project.id, file).catch((failure) => setError(errorMessage(failure))),
-    onRecompute: (file) => {
-      setPreview(null)
-      setChoice((current) => current.has(file.id) ? current : toggleProjectChoice(current, file))
-      setTask(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
-      composer.current?.focus()
-    },
-    onRefresh: files.refresh,
-    history: files.history,
-  }
-
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <PageHeader title={project.name}>
@@ -141,7 +121,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
           ]}
         />
       </PageHeader>
-      <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_minmax(18rem,24rem)] lg:grid-rows-1">
+      <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_clamp(20rem,40%,36rem)] lg:grid-rows-1">
         <section aria-label="Start a thread" className="flex min-h-0 min-w-0 flex-col overflow-y-auto">
           <form
             className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 py-8 sm:py-14"
@@ -208,18 +188,6 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               </div>
             </div>
             {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-            {preview && (
-              <div className="flex h-96 min-h-0 flex-col overflow-hidden rounded-xl border">
-                <FilePreview
-                  key={preview.id} api={api} sessionId="" path={preview.path}
-                  load={(signal) => api.getProjectFile(project.id, preview.id, signal)}
-                  onClose={() => setPreview(null)}
-                  onDownload={() => api.downloadProjectFile(project.id, preview)}
-                  onSkillInstalled={onSkillInstalled}
-                  notice={<span className="text-xs text-muted-foreground">Saved project file · revision {preview.revision}</span>}
-                />
-              </div>
-            )}
           </form>
         </section>
         <aside aria-label="Project overview" className="flex min-h-0 min-w-0 flex-col border-t lg:border-t-0 lg:border-l">
@@ -227,29 +195,28 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
             <Tabs idPrefix={tabsId} selectedIndex={tab} onSelect={setTab} size="compact" className="workspace-fluid-tabs min-w-0" aria-label="Project views">
               {overviewTabs.map(({ label, icon }, index) => <TabsItem key={label} index={index} label={label} icon={icon} />)}
             </Tabs>
-            {tab === 1 && (
-              <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Refresh project files" title="Refresh project files" onClick={files.refresh}>
-                <RefreshCw />
-              </Button>
-            )}
           </PaneHeader>
           <TabsPanel index={tab} selectedIndex={tab} idPrefix={tabsId} className="min-h-0 flex-1">
-            <ScrollArea className="h-full">
-              <div className="min-w-0 p-1.5 pb-3">
-                {tab === 0 ? (
-                  <ProjectThreads
-                    sessions={threads} running={running} onNewThread={onNewThread} disabled={changing}
-                    empty="No threads yet. Describe a task to start the first one."
-                  />
-                ) : (
-                  <>
-                    <ProjectPolicySummary project={project} onEdit={(trigger) => { policyTrigger.current = trigger; setEditingPolicy(true) }} />
-                    <ProjectKnowledge api={api} project={project} />
-                    <ProjectFilesList project={context} />
-                  </>
-                )}
-              </div>
-            </ScrollArea>
+            {tab === 0 ? (
+              <ProjectThreads
+                sessions={threads} running={running} onNewThread={onNewThread} disabled={changing}
+                empty="No threads yet. Describe a task to start the first one."
+              />
+            ) : (
+              <ProjectContext
+                api={api} project={project} files={files} place={place} onPlaceChange={setPlace}
+                file={preview} onOpenFile={setPreview} onCloseFile={() => setPreview(undefined)}
+                selected={choice} onToggle={(file) => setChoice((current) => toggleProjectChoice(current, file))}
+                onRecompute={(file) => {
+                  setPreview(undefined)
+                  setChoice((current) => current.has(file.id) ? current : toggleProjectChoice(current, file))
+                  setTask(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
+                  composer.current?.focus()
+                }}
+                onSkillInstalled={onSkillInstalled}
+                onEditInstructions={(trigger) => { policyTrigger.current = trigger; setEditingPolicy(true) }}
+              />
+            )}
           </TabsPanel>
           {overviewTabs.map((_, index) => index === tab ? null : (
             <TabsPanel key={index} index={index} selectedIndex={tab} idPrefix={tabsId}>{null}</TabsPanel>
@@ -269,32 +236,5 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
         />
       </DeferredOverlay>
     </div>
-  )
-}
-
-/** The project's instructions and Skill policy, shown above its files in Context. */
-function ProjectPolicySummary({ project, onEdit }: { project: Project; onEdit: (trigger: HTMLElement) => void }) {
-  const headingId = useId()
-  const allowed = project.skill_allowlist
-  const skills = allowed === null ? 'Every Skill' : allowed.length ? `${allowed.length} ${allowed.length === 1 ? 'Skill' : 'Skills'}` : 'No Skills'
-  const always = project.default_pins.map((name) => `@${name}`).join(', ')
-  return (
-    <section aria-labelledby={headingId} className="mx-1 mb-2 flex flex-col gap-1 rounded-lg border p-3">
-      <div className="flex items-center gap-2">
-        <h3 id={headingId} className={`${typeClass('caption')} flex-1 text-muted-foreground`}>Instructions</h3>
-        <Button
-          variant="ghost" size="icon-sm" aria-label="Edit instructions and Skills" title="Edit instructions and Skills"
-          onClick={(event) => onEdit(event.currentTarget)}
-        >
-          <Pencil />
-        </Button>
-      </div>
-      <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm">
-        {project.instructions || <span className="text-muted-foreground">None yet. Add guidance every thread in this project should follow.</span>}
-      </p>
-      <p className={`${typeClass('caption')} text-muted-foreground`}>
-        {skills}{always && ` · Always ${always}`}
-      </p>
-    </section>
   )
 }

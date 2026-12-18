@@ -1,11 +1,9 @@
 import { CircleAlert, LoaderCircle, MessageSquare, Plus } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
-import { NavLink } from 'react-router'
-import { FluidHoverHighlight } from '@/components/fluid-hover-highlight'
-import { Input } from '@/components/ui/input'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { PanelList, PanelRow, PanelToolbar } from '@/components/PanelList'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
-import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import type { Session } from '@/lib/api'
 import { typeClass } from '@/lib/type-scale'
 
@@ -24,99 +22,81 @@ const groups: { state: ThreadState; label: string }[] = [
   { state: 'idle', label: 'Idle' },
 ]
 
-const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'narrow' })
-
-function ago(iso: string, now: number) {
-  const minutes = Math.round((new Date(iso).getTime() - now) / 60_000)
-  if (Math.abs(minutes) < 60) return relative.format(minutes, 'minute')
-  const hours = Math.round(minutes / 60)
-  if (Math.abs(hours) < 24) return relative.format(hours, 'hour')
-  const days = Math.round(hours / 24)
-  return Math.abs(days) < 30 ? relative.format(days, 'day') : new Date(iso).toLocaleDateString()
+function detail(session: Session, state: ThreadState) {
+  if (state === 'working') return 'Run in progress'
+  if (session.deleting) return 'Deletion pending'
+  if (session.last_run_status === 'failed') return 'Last turn failed'
+  if (session.last_run_status === 'cancelled') return 'Last turn stopped'
+  return session.last_run_status === 'completed' ? 'Last turn completed' : 'No turns yet'
 }
 
 function StateGlyph({ state }: { state: ThreadState }) {
-  if (state === 'working') return <LoaderCircle aria-hidden="true" className="size-4 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
-  if (state === 'attention') return <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" />
-  return <MessageSquare aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+  if (state === 'working') return <LoaderCircle className="animate-spin text-primary motion-reduce:animate-none" />
+  if (state === 'attention') return <CircleAlert className="text-destructive" />
+  return <MessageSquare />
 }
 
-function ThreadRow({ session, state, index, register, now }: {
-  session: Session
-  state: ThreadState
-  index: number
-  register: UseFluidHoverReturn['registerItem']
-  now: number
-}) {
-  const ref = useRef<HTMLLIElement>(null)
-  useRegisterFluidHoverItem(register, index, ref)
-  return (
-    <li ref={ref} className="relative">
-      <NavLink
-        to={`/sessions/${session.id}`} title={session.title}
-        className="group/thread flex h-9 min-w-0 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground outline-none transition-colors duration-80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-active aria-[current=page]:text-foreground pointer-coarse:h-11"
-      >
-        <StateGlyph state={state} />
-        <span className="min-w-0 flex-1 truncate">{session.title}</span>
-        <span className={`${typeClass('caption')} shrink-0 tabular-nums text-muted-foreground`}>
-          {session.deleting ? 'Deletion pending' : state === 'attention' ? 'Failed' : ago(session.updated_at, now)}
-        </span>
-      </NavLink>
-    </li>
-  )
-}
-
-/** One list per state, each with its own hover highlight, since a heading divides different kinds of rows. */
-function ThreadGroup({ label, state, sessions, now }: { label: string; state: ThreadState; sessions: Session[]; now: number }) {
-  const ref = useRef<HTMLUListElement>(null)
-  const hover = useFluidHover(ref, { axis: 'y' })
-  return (
-    <section aria-label={label} className="flex flex-col gap-1">
-      <h3 className={`${typeClass('caption')} px-2 text-muted-foreground`}>{label} <span className="tabular-nums">{sessions.length}</span></h3>
-      <ul ref={ref} {...hover.handlers} className="relative isolate flex flex-col">
-        <li role="presentation" aria-hidden="true" className="contents">
-          <FluidHoverHighlight hover={hover} className="rounded-md" />
-        </li>
-        {sessions.map((session, index) => (
-          <ThreadRow key={session.id} session={session} state={state} index={index} register={hover.registerItem} now={now} />
-        ))}
-      </ul>
-    </section>
-  )
-}
-
-/** A project's threads grouped by what they need, most urgent first, newest first within a group. */
+/** A project's threads as one panel: New thread and search on top, then a list for each state, most urgent first. */
 export function ProjectThreads({ sessions, running, onNewThread, disabled, empty }: {
   sessions: Session[]
   running: string | null
-  onNewThread?: () => void
+  onNewThread: () => void
   disabled?: boolean
   empty?: ReactNode
 }) {
   // Ages are measured from when the list opened, so rows stay stable while it is shown.
   const [now] = useState(() => Date.now())
-  const [query, setQuery] = useState('')
-  const sorted = sessions.filter(({ title }) => title.toLowerCase().includes(query.trim().toLowerCase())).sort((left, right) => right.updated_at.localeCompare(left.updated_at))
+  const [query, setQuery] = useState<string | null>(null)
+  const root = useRef<HTMLDivElement>(null)
+
+  // Opening a thread from this list replaces the whole view, so focus returns to the row that was followed.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) root.current?.querySelector<HTMLElement>('a[aria-current="page"]')?.focus()
+  }, [])
+
+  const wanted = (query ?? '').trim().toLowerCase()
+  const sorted = sessions.filter(({ title }) => title.toLowerCase().includes(wanted))
+    .toSorted((left, right) => right.updated_at.localeCompare(left.updated_at))
   return (
-    <div className="flex flex-col gap-4">
-      {onNewThread && (
-        <Button variant="ghost" size="sm" className="justify-start" disabled={disabled} onClick={onNewThread}>
+    <div ref={root} className="flex h-full min-h-0 flex-col">
+      <PanelToolbar search={sessions.length > 0 ? {
+        label: 'Search threads', placeholder: 'Search threads by title', query, onQuery: setQuery,
+      } : undefined}>
+        <Button variant="secondary" size="sm" className="pointer-coarse:h-11" disabled={disabled} onClick={onNewThread}>
           <Plus data-icon="inline-start" /> New thread
         </Button>
-      )}
-      {sessions.length > 5 && <Input type="search" aria-label="Filter threads" placeholder="Filter threads" value={query} onChange={(event) => setQuery(event.target.value)} />}
-      {sessions.length > 0 && !sorted.length && <p className="text-sm text-muted-foreground">No matching threads</p>}
-      {groups.map(({ state, label }) => {
-        const members = sorted.filter((session) => threadState(session, running) === state)
-        return members.length ? <ThreadGroup key={state} label={label} state={state} sessions={members} now={now} /> : null
-      })}
-      {!sessions.length && (
-        <Empty className="p-3">
-          <EmptyHeader>
-            <EmptyDescription>{empty ?? 'No threads yet.'}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      )}
+      </PanelToolbar>
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="@container flex min-w-0 flex-col gap-4 px-2 pt-3 pb-4">
+          {wanted && <p role="status" className={sorted.length ? 'sr-only' : 'p-3 text-center text-sm text-muted-foreground'}>
+            {sorted.length ? `${sorted.length} matching threads` : 'No matching threads'}
+          </p>}
+          {groups.map(({ state, label }) => {
+            const members = sorted.filter((session) => threadState(session, running) === state)
+            return members.length > 0 && (
+              <section key={state} aria-label={label} className="flex flex-col gap-1">
+                <h3 className={`${typeClass('caption')} px-2.5 text-muted-foreground`}>{label} <span className="tabular-nums">{members.length}</span></h3>
+                <PanelList label={`${label} threads`}>
+                  {(register) => members.map((session, index) => (
+                    <PanelRow
+                      key={session.id} index={index} register={register} to={`/sessions/${session.id}`}
+                      icon={<StateGlyph state={state} />} title={session.title} meta={detail(session, state)}
+                      edited={session.updated_at} now={now}
+                    />
+                  ))}
+                </PanelList>
+              </section>
+            )
+          })}
+          {!sessions.length && (
+            <Empty className="p-3">
+              <EmptyHeader>
+                <EmptyDescription>{empty ?? 'No threads yet.'}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+        </div>
+      </ScrollArea>
     </div>
   )
 }
