@@ -5,7 +5,7 @@ import { PanelError, PanelLoading } from '@/components/PanelStatus'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { errorMessage, type FleetApi, type ProjectFile, type Skill } from '@/lib/api'
+import { errorMessage, type FleetApi, type ProjectFile } from '@/lib/api'
 import { formatFileSize } from '@/lib/file-tree'
 import { typeClass } from '@/lib/type-scale'
 import { cn } from '@/lib/utils'
@@ -87,7 +87,7 @@ function Versions({ file, history, selected, onToggle, onDownload }: FileChoice 
 }
 
 /** One saved project file: its contents, its versions and what to do with it. */
-export function ProjectFileView({ api, projectId, file, newer, onOpenNewer, history, showVersions, onShowVersions, onDownload, onRecompute, onSkillInstalled, ...choice }: FileChoice & {
+export function ProjectFileView({ api, projectId, file, newer, onOpenNewer, history, showVersions, onShowVersions, onDownload, onRecompute, ...choice }: FileChoice & {
   api: FleetApi
   projectId: string
   file: ProjectFile
@@ -99,14 +99,13 @@ export function ProjectFileView({ api, projectId, file, newer, onOpenNewer, hist
   onShowVersions: (show: boolean) => void
   onDownload: (file: ProjectFile) => void
   onRecompute: (file: ProjectFile) => void
-  onSkillInstalled: (skill: Skill) => void
 }) {
   return (
     <Deferred fallback={<PanelLoading label="Loading preview" />}>
       <FilePreview
-        key={file.id} api={api} sessionId="" path={file.path}
+        key={file.id} api={api} path={file.path}
         load={(signal) => api.getProjectFile(projectId, file.id, signal)}
-        onDownload={() => api.downloadProjectFile(projectId, file)} onSkillInstalled={onSkillInstalled}
+        onDownload={() => api.downloadProjectFile(projectId, file)}
         heading={`Revision ${file.revision} · ${formatFileSize(file.size_bytes)}`}
         actions={(
           <>

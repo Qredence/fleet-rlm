@@ -1,5 +1,5 @@
 import { Brain, FolderUp, PanelRight, Terminal } from 'lucide-react'
-import { lazy, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
+import { lazy, useCallback, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Deferred, DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
@@ -175,7 +175,6 @@ export function SessionWorkspace({
   const filesTrigger = useRef<HTMLButtonElement>(null)
   const inlineTrigger = useRef<HTMLButtonElement>(null)
   const restoreFilesFocus = useRef(false)
-  const [openedFromThreads] = useState(Boolean(session.project_id && threadsTab))
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const { refresh } = files
   const projectFiles = useProjectFiles(api, session.project_id)
@@ -423,10 +422,13 @@ export function SessionWorkspace({
 
   // Following a thread from the drawer closes it, so focus goes to the button that reopens the list.
   // Docked, the list stays open and takes focus back itself.
-  useLayoutEffect(() => {
-    if (!openedFromThreads || document.activeElement !== document.body || !shell.current || !rem.current) return
+  const focusAfterFollowing = useEffectEvent(() => {
+    if (!session.project_id || !threadsTab || document.activeElement !== document.body || !shell.current || !rem.current) return
     if (!fitsDock(shell.current, rem.current)) filesTrigger.current?.focus({ preventScroll: true })
-  }, [openedFromThreads])
+  })
+  useLayoutEffect(() => {
+    if (visible) focusAfterFollowing()
+  }, [visible])
 
   useLayoutEffect(() => {
     if (!visible || !restoreFilesFocus.current) return
@@ -573,7 +575,6 @@ export function SessionWorkspace({
             closeFilesDrawer()
           } else composer.current?.focus()
         }}
-        onSkillInstalled={onSkillInstalled}
         thread={{
           id: session.id, files: files.files, failed: Boolean(files.error),
           open: previewPath ? { path: previewPath, preview: filePreview } : undefined,

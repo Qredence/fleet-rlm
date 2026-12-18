@@ -48,14 +48,13 @@ export interface ProjectPageProps {
   onRename: (project: Project, name: string) => Promise<void>
   onArchive: (project: Project) => Promise<void>
   onEditPolicy: (project: Project, policy: ProjectPolicy) => Promise<void>
-  onSkillInstalled: (skill: Skill) => void
 }
 
 /**
  * A project's home: start a thread from the main column, and follow the project in the overview beside it.
  * Threads groups the project's chats by what they need. Context browses the files, memories and Skills they share.
  */
-export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onOpenThread, onRename, onArchive, onEditPolicy, onSkillInstalled }: ProjectPageProps) {
+export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onOpenThread, onRename, onArchive, onEditPolicy }: ProjectPageProps) {
   const files = useProjectFiles(api, project.id)
   const [error, setError] = useState('')
   const [uploads, setUploads] = useState<File[]>([])
@@ -215,7 +214,6 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
                   setTask(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
                   composer.current?.focus()
                 }}
-                onSkillInstalled={onSkillInstalled}
                 onEditInstructions={(trigger) => { policyTrigger.current = trigger; setEditingPolicy(true) }}
               />
             )}

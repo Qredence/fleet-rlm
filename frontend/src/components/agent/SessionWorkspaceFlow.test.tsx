@@ -104,26 +104,27 @@ function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
 }
 
 function renderWorkspace(api = fakeApi(), scope: {
-  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; launch?: Launch; onLaunched?: () => void
+  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void
 } = {}) {
   const user = userEvent.setup()
   const props = {
     onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
   }
-  render(
+  const view = (visible: boolean) => (
     <MemoryRouter initialEntries={[`/sessions/${(scope.session ?? session).id}`]}>
       <SidebarProvider>
         <Workspace
-          api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible
+          api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible={visible}
           projectThreads={scope.threads} threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
           onChatSettingsChange={vi.fn(async () => session)} {...props}
         />
       </SidebarProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   )
-  return { user, api, ...props }
+  const { rerender } = render(view(scope.visible ?? true))
+  return { user, api, setVisible: (visible: boolean) => rerender(view(visible)), ...props }
 }
 
 const composer = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Fleet' })
@@ -341,6 +342,25 @@ describe('SessionWorkspace', () => {
       expect(trail()).toEqual(['All files', 'sources', 'data.csv'])
     })
 
+    it('reports a failed search without claiming there are no matches', async () => {
+      const searchProject = vi.fn(async (_id: string, query?: string) => {
+        if (query) throw new Error('Search is down')
+        return []
+      })
+      const { user } = renderWorkspace(projectApi({ searchProject }), { session: projectSession, project, dock: true })
+      await openRow(user, 'Search project context')
+      const field = screen.getByRole('searchbox', { name: 'Search project context' })
+      field.focus()
+      await user.type(field, 'zebra', { skipClick: true })
+      expect(await screen.findByText('Search is down')).toBeTruthy()
+      expect(screen.queryByText(/No matches/)).toBeNull()
+
+      await user.clear(field)
+      await user.type(field, 'total', { skipClick: true })
+      expect(within(await screen.findByRole('list', { name: 'Search results' })).getByRole('button', { name: 'results/total.md' })).toBeTruthy()
+      expect(screen.getByText('Search is down')).toBeTruthy()
+    })
+
     it('keeps memories and Skills when the conversations cannot load', async () => {
       const searchProject = vi.fn(async () => { throw new Error('Search is down') })
       const { user } = renderWorkspace(projectApi({ searchProject }), { session: projectSession, project, dock: true })
@@ -485,6 +505,13 @@ describe('SessionWorkspace', () => {
         await user.keyboard('{Enter}')
         const panel = await screen.findByRole('dialog', { name: 'Workspace' })
         await waitFor(() => expect(panel.contains(document.activeElement)).toBe(true))
+
+        cleanup()
+        // Following the open thread from its project page shows the workspace that stayed mounted.
+        const { setVisible } = renderWorkspace(projectApi(), { ...scope, visible: false })
+        expect(document.activeElement).toBe(document.body)
+        setVisible(true)
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Toggle Files panel' }))
       } finally {
         narrow.mockRestore()
       }

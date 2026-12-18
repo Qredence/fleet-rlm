@@ -13,7 +13,7 @@ import { buttonVariants } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useProjectKnowledge, useProjectSearch, type Conversations, type Knowledge } from '@/hooks/use-project-knowledge'
 import type { useProjectFiles } from '@/hooks/use-projects'
-import { errorMessage, type FleetApi, type Project, type ProjectFile, type Skill } from '@/lib/api'
+import { errorMessage, type FleetApi, type Project, type ProjectFile } from '@/lib/api'
 import { contextTrail, fileName, placeKey, projectFolder, threadFolder, type ContextPlace } from '@/lib/context-place'
 import type { WorkspaceFileEntry } from '@/lib/messages'
 import { memoryRun } from '@/lib/project-knowledge'
@@ -44,7 +44,6 @@ interface ProjectContextProps extends FileChoice {
   /** Closes the open file, whether it belongs to the project or the thread. */
   onCloseFile: () => void
   onRecompute: (file: ProjectFile) => void
-  onSkillInstalled: (skill: Skill) => void
   onEditInstructions?: (trigger: HTMLElement) => void
   /** The open thread's own workspace, when the panel sits beside a thread. */
   thread?: ThreadFiles
@@ -80,7 +79,7 @@ function latestOf(file?: ProjectFile, heads?: ProjectFile[]) {
  */
 export function ProjectContext({
   api, project, files, place, onPlaceChange, file, onOpenFile, onCloseFile, selected, onToggle, onRecompute,
-  onSkillInstalled, onEditInstructions, thread, children,
+  onEditInstructions, thread, children,
 }: ProjectContextProps) {
   // Ages are measured from when the panel opened, so rows stay stable while it is shown.
   const [now] = useState(() => Date.now())
@@ -169,7 +168,7 @@ export function ProjectContext({
             api={api} projectId={project.id} file={shown} newer={newer} onOpenNewer={openFile}
             history={files.history} selected={selected} onToggle={onToggle}
             showVersions={showVersions} onShowVersions={setShowVersions} onDownload={download}
-            onRecompute={onRecompute} onSkillInstalled={onSkillInstalled}
+            onRecompute={onRecompute}
           />
         ) : threadFile ? threadFile.preview : (
           <ScrollArea className="min-h-0 flex-1">

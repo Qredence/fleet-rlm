@@ -291,9 +291,11 @@ export function ContextResults({ query, results, heads, onOpen, onOpenFile }: {
   return (
     <>
       {results.error && <PanelError>{results.error}</PanelError>}
-      <p role="status" className={found || results.error ? 'sr-only' : 'p-3 text-center text-sm text-muted-foreground'}>
-        {found ? plural(found, 'result') : `No matches for “${query}”`}
-      </p>
+      {(found > 0 || !results.error) && (
+        <p role="status" className={found ? 'sr-only' : 'p-3 text-center text-sm text-muted-foreground'}>
+          {found ? plural(found, 'result') : `No matches for “${query}”`}
+        </p>
+      )}
       <ContextHits label="Search results" hits={hits} heads={heads} onOpen={onOpen} onOpenFile={onOpenFile} />
     </>
   )

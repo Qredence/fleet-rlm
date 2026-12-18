@@ -263,7 +263,6 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
                   await projects.archive(project)
                   void navigate('/', { replace: true })
                 }}
-                onSkillInstalled={addInstalledSkill}
               />
             </Deferred>
           ) : (

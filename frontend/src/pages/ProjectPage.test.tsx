@@ -52,7 +52,7 @@ function renderPage(onStart = vi.fn(async () => {}), running: string | null = nu
         <ProjectPage
           api={api} project={project} sessions={sessions} running={running} changing={false}
           onStart={onStart} onNewThread={onNewThread} onRename={vi.fn()} onArchive={vi.fn()}
-          onEditPolicy={onEditPolicy} onSkillInstalled={vi.fn()}
+          onEditPolicy={onEditPolicy}
         />
       </SidebarProvider>
     </MemoryRouter>,
