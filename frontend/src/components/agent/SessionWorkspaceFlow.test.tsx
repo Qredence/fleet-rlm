@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -99,23 +99,23 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
 
 /** The app keeps the open project tab, so it survives a change of thread. */
 function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
-  const [threadsTab, setThreadsTab] = useState(false)
+  const [threadsTab, setThreadsTab] = useState(props.threadsTab ?? false)
   return <SessionWorkspace {...props} threadsTab={threadsTab} onThreadsTabChange={setThreadsTab} />
 }
 
 function renderWorkspace(api = fakeApi(), scope: {
-  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; launch?: Launch; onLaunched?: () => void
+  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; launch?: Launch; onLaunched?: () => void
 } = {}) {
   const user = userEvent.setup()
   const props = {
     onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
   }
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[`/sessions/${(scope.session ?? session).id}`]}>
       <SidebarProvider>
         <Workspace
           api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible
-          projectThreads={scope.threads} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
+          projectThreads={scope.threads} threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
           onChatSettingsChange={vi.fn(async () => session)} {...props}
@@ -467,6 +467,27 @@ describe('SessionWorkspace', () => {
       const attention = screen.getByRole('region', { name: 'Needs you' })
       expect(within(attention).getByRole('link', { name: /Broken import/ }).getAttribute('href')).toBe('/sessions/s2')
       expect(within(screen.getByRole('region', { name: 'Idle' })).getByRole('link', { name: /Research/ })).toBeTruthy()
+    })
+
+    it('returns focus to the followed thread, or to the panel button when the panel closed', async () => {
+      const scope = { session: projectSession, project, threads: [projectSession], threadsTab: true, dock: true }
+      renderWorkspace(projectApi(), scope)
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: /Research/ })))
+
+      cleanup()
+      // Every box is one unit wide, so the panel cannot dock.
+      const narrow = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1, 1))
+      try {
+        const { user } = renderWorkspace(projectApi(), scope)
+        expect(screen.queryByRole('tab', { name: 'Threads' })).toBeNull()
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Toggle Files panel' }))
+
+        await user.keyboard('{Enter}')
+        const panel = await screen.findByRole('dialog', { name: 'Workspace' })
+        await waitFor(() => expect(panel.contains(document.activeElement)).toBe(true))
+      } finally {
+        narrow.mockRestore()
+      }
     })
 
     it('saves an answer as a reviewed note with its exact digest', async () => {

@@ -128,6 +128,11 @@ function isRegistered(file: unknown): file is WorkspaceFile {
   return typeof file === 'object' && file !== null && 'version' in file && 'id' in file
 }
 
+/** Whether the Files panel fits beside the chat, measured in rem so text zoom counts. */
+function fitsDock(shell: HTMLElement, rem: HTMLElement) {
+  return shell.getBoundingClientRect().width >= dockBudgetRem * rem.getBoundingClientRect().width
+}
+
 export function SessionWorkspace({
   api, token, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
@@ -165,11 +170,12 @@ export function SessionWorkspace({
   const drawer = useRef<HTMLDivElement>(null)
   const drawerFocus = useRef<string>(undefined)
   const [folderOverrides, setFolderOverrides] = useState(() => ({
-    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(), threads: new Map<string, boolean>(), project: new Map<string, boolean>(),
+    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(),
   }))
   const filesTrigger = useRef<HTMLButtonElement>(null)
   const inlineTrigger = useRef<HTMLButtonElement>(null)
   const restoreFilesFocus = useRef(false)
+  const [openedFromThreads] = useState(Boolean(session.project_id && threadsTab))
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const { refresh } = files
   const projectFiles = useProjectFiles(api, session.project_id)
@@ -399,7 +405,7 @@ export function SessionWorkspace({
     if (!element || !unit) return
     function measure() {
       if (!element || !unit) return
-      const fits = element.getBoundingClientRect().width >= dockBudgetRem * unit.getBoundingClientRect().width
+      const fits = fitsDock(element, unit)
       if (dockFiles && !fits) {
         const active = document.activeElement
         drawerFocus.current = active && dock.current?.contains(active)
@@ -414,6 +420,13 @@ export function SessionWorkspace({
     observer.observe(unit)
     return () => observer.disconnect()
   }, [dockFiles, preferFilesDock, visible])
+
+  // Following a thread from the drawer closes it, so focus goes to the button that reopens the list.
+  // Docked, the list stays open and takes focus back itself.
+  useLayoutEffect(() => {
+    if (!openedFromThreads || document.activeElement !== document.body || !shell.current || !rem.current) return
+    if (!fitsDock(shell.current, rem.current)) filesTrigger.current?.focus({ preventScroll: true })
+  }, [openedFromThreads])
 
   useLayoutEffect(() => {
     if (!visible || !restoreFilesFocus.current) return
@@ -803,10 +816,11 @@ export function SessionWorkspace({
           initialFocus: () => {
             const name = drawerFocus.current
             drawerFocus.current = undefined
-            if (!name || !drawer.current) return undefined
+            // Null starts at the first control. Undefined would leave focus behind the open drawer.
+            if (!name || !drawer.current) return null
             const escaped = CSS.escape(name)
             const match = drawer.current.querySelector<HTMLElement>(`[data-files-focus="${escaped}"], [aria-label="${escaped}"]`)
-            return match?.checkVisibility({ visibilityProperty: true }) ? match : undefined
+            return match?.checkVisibility({ visibilityProperty: true }) ? match : null
           },
           className: 'w-[min(100%,32rem)] gap-0 data-[side=right]:w-[min(100%,32rem)] data-[side=right]:sm:max-w-none [&>[data-slot=sheet-close]]:top-2',
         }}
