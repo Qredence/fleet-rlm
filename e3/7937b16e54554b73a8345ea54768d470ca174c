@@ -1,0 +1,21 @@
+docs/evaluation.md
+  s_4cab8068956177::t_18cb3cb523edac 200-202,251-253
+docs/runbooks/operating-fleet-rlm.md
+  s_4cab8068956177::t_6677249f93a029 217,223-225
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e37937b16e54554b73a8345ea54768d470ca174c",
+  "prompts": {},
+  "sessions": {
+    "s_4cab8068956177": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ec6083c-4723-450e-92ee-4c0022b7bd7f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
