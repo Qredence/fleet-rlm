@@ -1,0 +1,59 @@
+frontend/src/lib/context-place.ts
+  s_98f8515c5fd9d0::t_82f4d68fe2647c 1-76
+frontend/src/lib/relative-time.ts
+  s_98f8515c5fd9d0::t_93fcb23ab7860d 1-11
+frontend/e2e/project-workspace.spec.ts
+  s_98f8515c5fd9d0::t_3bd43322ebbcd3 38,87,116-117,119,124-125,133
+frontend/src/App.tsx
+  s_98f8515c5fd9d0::t_062b028ab55799 61,209-210
+frontend/src/components/PanelList.tsx
+  s_98f8515c5fd9d0::t_58028a7eb672e6 1-260
+frontend/src/components/PanelStatus.tsx
+  s_98f8515c5fd9d0::t_8a4f43dd6a3f65 1-20
+frontend/src/components/ProjectContext.tsx
+  s_98f8515c5fd9d0::t_70381b62737808 1-296
+frontend/src/components/ProjectContextLists.tsx
+  s_98f8515c5fd9d0::t_aa027240a6fcb5 1-267
+frontend/src/components/ProjectFileView.tsx
+  s_98f8515c5fd9d0::t_7aaa69ee3f1e65 1-133
+frontend/src/components/ProjectKnowledge.tsx
+  s_98f8515c5fd9d0::t_4b84f42f8c3ede 1-3,5-9,11-13,15,17-23,25-40,42-70,72-75
+frontend/src/components/ProjectThreads.tsx
+  s_98f8515c5fd9d0::t_bf131367d9177d 2-3,6,25-30,34-36,39,43,49-59,61-65,68-99
+frontend/src/components/RemoveKnowledgeDialog.tsx
+  s_98f8515c5fd9d0::t_bd19e7f526c583 1-56
+frontend/src/components/agent/FilePreview.tsx
+  s_98f8515c5fd9d0::t_b54e8d56391d70 58,68-69,176
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_98f8515c5fd9d0::t_2d1a87d932a6a3 22-23,31,33,41,61-66,132,157-160,517-564,572,577-580,583,585,588
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_98f8515c5fd9d0::t_44e591ddedbc54 266-273,280-281,283-319,321-322,330-333,336-337
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  s_98f8515c5fd9d0::t_5d7cc2b6da42fe 1-2,12,24-27,36,63,65-86,147,150-153,172,174,178-179
+frontend/src/hooks/use-project-knowledge.ts
+  s_98f8515c5fd9d0::t_3cfac6750a61f2 1-67
+frontend/src/lib/context-place.test.ts
+  s_98f8515c5fd9d0::t_b4278837a3eef8 1-43
+frontend/src/lib/project-knowledge.ts
+  s_98f8515c5fd9d0::t_7d0cfc6d3912a3 1-10
+frontend/src/pages/ProjectPage.test.tsx
+  s_98f8515c5fd9d0::t_8502484bf3e6b6 33,54,60,81-100,105-106,118,140
+frontend/src/pages/ProjectPage.tsx
+  s_98f8515c5fd9d0::t_3fb486ae7577c1 1,7,18,54,77-78,124,200-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "42e873848bded03a0aadac6ad80f99b48032d2da",
+  "prompts": {},
+  "sessions": {
+    "s_98f8515c5fd9d0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1021c8ad-9827-405d-9cff-7827bc0fb8f0",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
