@@ -1,0 +1,31 @@
+backend/tests/test_skill_workflow_fixtures.py
+  s_4cab8068956177::t_f281fba7f99611 306-363,712-836
+docs/PRD/PROGRESS.md
+  s_4cab8068956177::t_e0169eea37aad9 1,5-150,152,154,156-162,164,166,179,183,232,248,287
+frontend/e2e/project-workspace.spec.ts
+  s_4cab8068956177::t_bffbe553ede000 2,42-53,55-77,128,144
+scripts/daytona_migration_cases.py
+  s_4cab8068956177::t_5e993d4c0d7b94 6,229-232,234,254-257,259-299,328-337,537,543,570-579,581-588,590-604,606-612,623
+scripts/offline_transfer.py
+  s_4cab8068956177::t_328884d10d4354 1-228
+scripts/project_reuse_cases.py
+  s_4cab8068956177::t_4c60ba09c2ebac 9,130-214
+docs/runbooks/project-release.md
+  s_4cab8068956177::t_b4d0699fe301f6 1-97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3d7899e322324a119583a2c78d82894c65f05841",
+  "prompts": {},
+  "sessions": {
+    "s_4cab8068956177": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ec6083c-4723-450e-92ee-4c0022b7bd7f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
