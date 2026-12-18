@@ -60,7 +60,7 @@ The runner records a cold turn, a warm turn on the same VM and a turn after repl
 
 ## Release gates
 
-The [local two-worker comparison](evaluation-baseline.md#runtime-and-storage)
+The local two-worker comparison
 covered the SDK and serving components. Keep the release pending until the HTTP,
 browser, multi-worker and cleanup gates below pass on a matched hosted deployment.
 Check the [publication defaults](runbooks/operating-fleet-rlm.md#limit-artifact-publication)
