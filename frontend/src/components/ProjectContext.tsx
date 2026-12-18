@@ -1,17 +1,17 @@
 import { Brain, RefreshCw } from 'lucide-react'
 import { motion } from 'motion/react'
-import { lazy, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
 import { PanelAction, PanelToolbar, PanelTrail } from '@/components/PanelList'
-import { PanelError, PanelHint, PanelLoading } from '@/components/PanelStatus'
-import { ContextHits, ContextResults, ContextRoot, ProjectFolder, ThreadFolder } from '@/components/ProjectContextLists'
+import { PanelError, PanelLoading } from '@/components/PanelStatus'
+import { ContextConversations, ContextResults, ContextRoot, ProjectFolder, ThreadFolder } from '@/components/ProjectContextLists'
 import { ProjectFileView, type FileChoice } from '@/components/ProjectFileView'
 import { ProjectMemories, ProjectSkills } from '@/components/ProjectKnowledge'
 import type { Removal } from '@/components/RemoveKnowledgeDialog'
 import { buttonVariants } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useProjectKnowledge, useProjectSearch, type Knowledge } from '@/hooks/use-project-knowledge'
+import { useProjectKnowledge, useProjectSearch, type Conversations, type Knowledge } from '@/hooks/use-project-knowledge'
 import type { useProjectFiles } from '@/hooks/use-projects'
 import { errorMessage, type FleetApi, type Project, type ProjectFile, type Skill } from '@/lib/api'
 import { contextTrail, fileName, placeKey, projectFolder, threadFolder, type ContextPlace } from '@/lib/context-place'
@@ -26,6 +26,7 @@ const RemoveKnowledgeDialog = lazy(() => import('@/components/RemoveKnowledgeDia
 interface ThreadFiles {
   id: string
   files: WorkspaceFileEntry[] | null
+  failed: boolean
   open?: { path: string; preview: ReactNode }
   onOpen: (path: string) => void
   onDownload: (path: string) => void
@@ -66,6 +67,13 @@ function stepsTo(place: ContextPlace, file?: ProjectFile, threadPath?: string): 
   return to(place)
 }
 
+/** The open file as last loaded, so a changed source shows, and the newer revision when one replaced it. */
+function latestOf(file?: ProjectFile, heads?: ProjectFile[]) {
+  const head = file && heads?.find(({ path }) => path === file.path)
+  if (!head || head.id === file.id) return { shown: head ?? file }
+  return { shown: file, newer: (head.revision ?? 0) > (file.revision ?? 0) ? head : undefined }
+}
+
 /**
  * The Context tab. It opens on every folder the project shares and drills into one at a time,
  * with the path back on top. Opening a file adds it to the same path.
@@ -88,8 +96,8 @@ export function ProjectContext({
   const removeTrigger = useRef<HTMLElement | null>(null)
   const pendingFocus = useRef<string | null>(null)
 
-  const fileOpen = Boolean(file || thread?.open)
-  const steps = stepsTo(place, file, thread?.open?.path)
+  const threadFile = thread?.open
+  const steps = stepsTo(place, file, threadFile?.path)
   const viewKey = steps[steps.length - 1].key
 
   // A deeper view slides in from the right and a parent from the left.
@@ -103,7 +111,7 @@ export function ProjectContext({
     pendingFocus.current = null
     const row = body.current?.querySelector<HTMLElement>(`[data-files-focus="${CSS.escape(key)}"]`)
     ;(row ?? current.current)?.focus()
-  }, [viewKey, query])
+  }, [viewKey, query, file?.id])
 
   function leave(focus: string) {
     pendingFocus.current = focus
@@ -114,7 +122,7 @@ export function ProjectContext({
 
   function go(next: ContextPlace, focus = placeKey(next)) {
     leave(focus)
-    if (fileOpen) onCloseFile()
+    if (file || threadFile) onCloseFile()
     onPlaceChange(next)
   }
 
@@ -137,44 +145,33 @@ export function ProjectContext({
   const open = (next: ContextPlace) => go(next)
   const download = (item: ProjectFile) => act(api.downloadProjectFile(project.id, item))
   const heads = files.page?.files
+  const { shown, newer } = latestOf(file, heads)
   const error = actionError || files.error || shared.error
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-      <PanelToolbar
-        actions={!fileOpen && (
-          <PanelAction label="Refresh project files" onClick={() => {
-            setActionError('')
-            files.refresh()
-            shared.refresh()
-          }}><RefreshCw /></PanelAction>
-        )}
-        search={fileOpen ? undefined : {
-          label: 'Search project context', placeholder: 'Search files, memories and chats', query, onQuery: setQuery,
+      <ContextToolbar
+        steps={steps} current={current} open={threadFile ? 'thread' : file && 'project'} query={query} onQuery={setQuery} onGo={go}
+        onRefresh={() => {
+          setActionError('')
+          files.refresh()
+          shared.refresh()
         }}
-      >
-        <PanelTrail
-          current={current}
-          crumbs={steps.map((step, index) => ({
-            label: step.label,
-            // Going up returns focus to the row that led here.
-            onOpen: () => step.place && go(step.place, steps[index + 1]?.key),
-          }))}
-        />
-      </PanelToolbar>
+      />
       {error && <div className="shrink-0 p-2.5"><PanelError>{error}</PanelError></div>}
       <motion.div
         key={view.key} ref={body} className="flex min-h-0 min-w-0 flex-1 flex-col"
         initial={view.direction ? { opacity: 0, x: view.direction * 12 } : false}
         animate={{ opacity: 1, x: 0 }} transition={spring.moderate}
       >
-        {file ? (
+        {shown ? (
           <ProjectFileView
-            api={api} projectId={project.id} file={file} history={files.history} selected={selected} onToggle={onToggle}
+            api={api} projectId={project.id} file={shown} newer={newer} onOpenNewer={openFile}
+            history={files.history} selected={selected} onToggle={onToggle}
             showVersions={showVersions} onShowVersions={setShowVersions} onDownload={download}
             onRecompute={onRecompute} onSkillInstalled={onSkillInstalled}
           />
-        ) : thread?.open ? thread.open.preview : (
+        ) : threadFile ? threadFile.preview : (
           <ScrollArea className="min-h-0 flex-1">
             <div className="@container flex min-w-0 flex-col gap-2 px-2 pt-2.5 pb-4">
               {!searched && children}
@@ -182,7 +179,8 @@ export function ProjectContext({
                 <ContextResults query={searched} results={results} heads={heads ?? []} onOpen={open} onOpenFile={openFile} />
               ) : (
                 <ContextView
-                  project={project} place={place} heads={heads} failed={Boolean(error)} knowledge={shared.knowledge} thread={thread} now={now}
+                  project={project} place={place} heads={heads} filesFailed={Boolean(files.error)} thread={thread} now={now}
+                  knowledge={shared.knowledge} knowledgeFailed={Boolean(shared.error)} conversations={shared.conversations}
                   selected={selected} onToggle={onToggle} onOpen={open} onOpenFile={openFile} onDownload={download}
                   onRecompute={onRecompute} onEditInstructions={onEditInstructions}
                   onOpenThreadFile={(path) => {
@@ -215,13 +213,44 @@ export function ProjectContext({
   )
 }
 
+function ContextToolbar({ steps, current, open, query, onQuery, onGo, onRefresh }: {
+  steps: Step[]
+  current: RefObject<HTMLSpanElement | null>
+  /** Which kind of file is open. A thread file has its own toolbar, so it takes no refresh. */
+  open?: 'thread' | 'project'
+  query: string | null
+  onQuery: (query: string | null) => void
+  onGo: (place: ContextPlace, focus?: string) => void
+  onRefresh: () => void
+}) {
+  return (
+    <PanelToolbar
+      actions={open !== 'thread' && <PanelAction label="Refresh project files" onClick={onRefresh}><RefreshCw /></PanelAction>}
+      search={open ? undefined : {
+        label: 'Search project context', placeholder: 'Search files, memories and chats', query, onQuery,
+      }}
+    >
+      <PanelTrail
+        current={current}
+        crumbs={steps.map((step, index) => ({
+          label: step.label,
+          // Going up returns focus to the row that led here.
+          onOpen: () => step.place && onGo(step.place, steps[index + 1]?.key),
+        }))}
+      />
+    </PanelToolbar>
+  )
+}
+
 type RemovalText = Pick<Removal, 'title' | 'description'>
 
 interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'project' | 'place' | 'thread' | 'onRecompute' | 'onEditInstructions'> {
   heads?: ProjectFile[]
   /** A failed load shows its error above the list instead of loading forever. */
-  failed: boolean
+  filesFailed: boolean
   knowledge: Knowledge | null
+  knowledgeFailed: boolean
+  conversations: Conversations
   now: number
   onOpen: (place: ContextPlace) => void
   onOpenFile: (file: ProjectFile, versions?: boolean) => void
@@ -234,51 +263,51 @@ interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'projec
 
 /** What one place lists. */
 function ContextView(props: ContextViewProps) {
-  const { place, project, heads, failed, knowledge, thread, now, ...actions } = props
-  const loading = failed ? null : <PanelLoading label="Loading project context" />
+  const { place, project, heads, filesFailed, knowledge, knowledgeFailed, conversations, thread, now, ...actions } = props
+  const loading = (failed: boolean) => failed ? null : <PanelLoading label="Loading project context" />
   switch (place.kind) {
     case 'root':
-      return heads || failed ? (
+      return heads || filesFailed ? (
         <ContextRoot
-          project={project} heads={heads ?? []} knowledge={knowledge} threadFiles={thread?.files} now={now}
+          project={project} heads={heads} knowledge={knowledge} knowledgeFailed={knowledgeFailed}
+          threadFiles={thread?.files} threadFailed={thread?.failed} now={now}
           onOpen={actions.onOpen} onEditInstructions={actions.onEditInstructions}
         />
-      ) : loading
+      ) : loading(false)
     case 'folder':
       return heads ? (
         <ProjectFolder
           files={heads.filter(({ path }) => path.startsWith(`${place.folder}/`))} now={now} selected={actions.selected} onToggle={actions.onToggle}
           onOpen={actions.onOpenFile} onDownload={actions.onDownload} onRecompute={actions.onRecompute}
         />
-      ) : loading
+      ) : loading(filesFailed)
     case 'thread':
       return thread?.files ? (
         <ThreadFolder
           files={thread.files} path={place.path} now={now} onOpen={actions.onOpen}
           onOpenFile={actions.onOpenThreadFile} onDownload={thread.onDownload}
         />
-      ) : loading
+      ) : loading(Boolean(thread?.failed))
     case 'instructions':
       return (
         <div className="flex flex-col items-start gap-3 p-2.5">
           <p className={cn(typeClass('body'), 'whitespace-pre-wrap wrap-anywhere')}>{project.instructions || 'No project instructions yet.'}</p>
-          <Link to={`/projects/${project.id}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edit in project</Link>
+          {!project.archived_at && (
+            <Link to={`/projects/${project.id}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edit in project</Link>
+          )}
         </div>
       )
+    case 'conversations':
+      return <ContextConversations conversations={conversations} heads={heads ?? []} onOpen={actions.onOpen} onOpenFile={actions.onOpenFile} />
     default:
-      return knowledge ? <KnowledgeView {...props} knowledge={knowledge} /> : loading
+      return knowledge ? <KnowledgeView {...props} knowledge={knowledge} /> : loading(knowledgeFailed)
   }
 }
 
-/** Memories, Skills and past conversations, which load together. */
-function KnowledgeView({ place, project, heads = [], knowledge, thread, onOpen, onOpenFile, onApprove, onRemoveMemory, onRemoveSkill }: ContextViewProps & { knowledge: Knowledge }) {
+/** Memories and Skills, which load together. */
+function KnowledgeView({ place, project, knowledge, thread, onApprove, onRemoveMemory, onRemoveSkill }: ContextViewProps & { knowledge: Knowledge }) {
   if (place.kind === 'skills') {
     return <ProjectSkills skills={knowledge.skills} owned={knowledge.owned} project={project} onRemove={onRemoveSkill} />
-  }
-  if (place.kind === 'conversations') {
-    return knowledge.conversations.length
-      ? <ContextHits label="Recent conversations" hits={knowledge.conversations} heads={heads} onOpen={onOpen} onOpenFile={onOpenFile} />
-      : <PanelHint>No finished conversations in this project yet.</PanelHint>
   }
   return (
     <>

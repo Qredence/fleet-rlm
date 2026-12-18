@@ -206,7 +206,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
                 if (currentRouteSessionId.current === session.id) void navigate(sessionProject.archived_at ? '/' : `/projects/${sessionProject.id}`, { replace: true })
               })}
               projectThreads={session.project_id ? visibleSessions.filter(({ project_id }) => project_id === session.project_id) : undefined}
-              onNewThread={sessionProject && (() => void createSession(sessionProject))} creatingThread={sessions.changing}
+              onNewThread={sessionProject && !sessionProject.archived_at ? () => void createSession(sessionProject) : undefined} creatingThread={sessions.changing}
               threadsTab={threadsTab} onThreadsTabChange={setThreadsTab}
               running={running} launch={launch?.sessionId === session.id ? launch : undefined}
               onLaunched={() => setLaunch(undefined)}
@@ -255,7 +255,8 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
               <ProjectPage
                 api={api} project={routedProject} sessions={visibleSessions} running={running} changing={sessions.changing}
                 skills={skills ?? []} onStart={(task, files, options) => startThread(routedProject, task, files, options)}
-                onNewThread={() => void createSession(routedProject)}
+                onNewThread={() => { setThreadsTab(true); void createSession(routedProject) }}
+                onOpenThread={() => setThreadsTab(true)}
                 onRename={async (project, name) => { await projects.rename(project, name) }}
                 onEditPolicy={async (project, policy) => { await projects.editPolicy(project, policy) }}
                 onArchive={async (project) => {

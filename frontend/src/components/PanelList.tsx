@@ -172,6 +172,7 @@ export interface PanelRowProps {
   actions?: ReactNode
   trailing?: ReactNode
   to?: string
+  /** Opens the row, or runs beside the link when the row has one. */
   onOpen?: () => void
 }
 
@@ -223,7 +224,7 @@ export function PanelRow({ index, register, icon, title, note, meta, edited, now
         index > 0 && 'before:pointer-events-none before:absolute before:inset-x-2.5 before:top-0 before:h-px before:bg-border before:transition-opacity before:duration-80 data-fluid-hover-active:before:opacity-0 has-[[aria-current=page]]:before:opacity-0 [[data-fluid-hover-active]+&]:before:opacity-0 [:has([aria-current=page])+&]:before:opacity-0',
       )}
     >
-      {to ? <NavLink to={to} {...activator}>{content}</NavLink> : <button type="button" onClick={onOpen} {...activator}>{content}</button>}
+      {to ? <NavLink to={to} onClick={onOpen} {...activator}>{content}</NavLink> : <button type="button" onClick={onOpen} {...activator}>{content}</button>}
       {actions && <span className="flex w-16 shrink-0 items-center justify-end gap-0.5 pr-1.5 pointer-coarse:w-auto">{actions}</span>}
     </li>
   )

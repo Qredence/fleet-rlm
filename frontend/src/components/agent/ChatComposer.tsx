@@ -1,5 +1,5 @@
 import { Check, Package, Paperclip, Plus } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type SetStateAction } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent, type ReactNode, type RefObject, type SetStateAction } from 'react'
 import { Button } from '@/components/ui/button'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
 import { Popover, PopoverContent } from '@/components/ui/popover'
@@ -27,7 +27,7 @@ function skillTitle(name: string) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, projectUpload, submitDisabled, modelSelector, context }: {
+export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, projectUpload, submitDisabled, modelSelector, context, inputRef }: {
   skills: Skill[]
   pinned: string[]
   setPinned: Dispatch<SetStateAction<string[]>>
@@ -42,10 +42,12 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
   submitDisabled: boolean
   modelSelector: ReactNode
   context?: ReactNode
+  inputRef?: RefObject<HTMLTextAreaElement | null>
 }) {
   const [mention, setMention] = useState<Mention | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
-  const textarea = useRef<HTMLTextAreaElement>(null)
+  const ownTextarea = useRef<HTMLTextAreaElement>(null)
+  const textarea = inputRef ?? ownTextarea
   const filePicker = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const pendingCaret = useRef<number | null>(null)
@@ -60,7 +62,7 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
     pendingCaret.current = null
     textarea.current?.focus({ preventScroll: true })
     textarea.current?.setSelectionRange(caret, caret)
-  }, [value, mention])
+  }, [value, mention, textarea])
 
   useLayoutEffect(() => {
     if (!activeId) return

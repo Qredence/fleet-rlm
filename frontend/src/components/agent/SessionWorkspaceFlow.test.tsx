@@ -2,6 +2,7 @@
 import '@/test/dom'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState, type ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -96,6 +97,12 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
   } as unknown as FleetApi
 }
 
+/** The app keeps the open project tab, so it survives a change of thread. */
+function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
+  const [threadsTab, setThreadsTab] = useState(false)
+  return <SessionWorkspace {...props} threadsTab={threadsTab} onThreadsTabChange={setThreadsTab} />
+}
+
 function renderWorkspace(api = fakeApi(), scope: {
   session?: Session; project?: Project; dock?: boolean; threads?: Session[]; launch?: Launch; onLaunched?: () => void
 } = {}) {
@@ -106,7 +113,7 @@ function renderWorkspace(api = fakeApi(), scope: {
   render(
     <MemoryRouter>
       <SidebarProvider>
-        <SessionWorkspace
+        <Workspace
           api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible
           projectThreads={scope.threads} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
@@ -264,7 +271,7 @@ describe('SessionWorkspace', () => {
     })
 
     // The resize group claims pointer presses in jsdom, so the keyboard opens rows.
-    async function openRow(user: ReturnType<typeof userEvent.setup>, name: string) {
+    async function openRow(user: ReturnType<typeof userEvent.setup>, name: string | RegExp) {
       (await screen.findByRole('button', { name })).focus()
       await user.keyboard('{Enter}')
     }
@@ -320,6 +327,77 @@ describe('SessionWorkspace', () => {
       await user.keyboard('{Enter}')
       expect(trail()).toEqual(['All files', 'results', 'total.md'])
       expect(screen.queryByRole('searchbox', { name: 'Search project context' })).toBeNull()
+    })
+
+    it('finds files by part of their path, which project search does not match', async () => {
+      const { user } = renderWorkspace(projectApi(), { session: projectSession, project, dock: true })
+      await openRow(user, 'Search project context')
+      const field = screen.getByRole('searchbox', { name: 'Search project context' })
+      field.focus()
+      await user.type(field, 'dat', { skipClick: true })
+      const hits = await screen.findByRole('list', { name: 'Search results' })
+      within(hits).getByRole('button', { name: 'sources/data.csv' }).focus()
+      await user.keyboard('{Enter}')
+      expect(trail()).toEqual(['All files', 'sources', 'data.csv'])
+    })
+
+    it('keeps memories and Skills when the conversations cannot load', async () => {
+      const searchProject = vi.fn(async () => { throw new Error('Search is down') })
+      const { user } = renderWorkspace(projectApi({ searchProject }), { session: projectSession, project, dock: true })
+      await openRow(user, 'Memories')
+      expect(await screen.findByRole('link', { name: 'Thread memories' })).toBeTruthy()
+      expect(screen.queryByText('Search is down')).toBeNull()
+      await openRow(user, 'All files')
+      await openRow(user, 'Recent conversations')
+      expect(await screen.findByText('Search is down')).toBeTruthy()
+    })
+
+    it('does not call a project empty when its files cannot load', async () => {
+      const listProjectFiles = vi.fn(async () => { throw new Error('Files are down') })
+      const listMemories = vi.fn(async () => { throw new Error('Memories are down') })
+      renderWorkspace(projectApi({ listProjectFiles, listMemories }), { session: projectSession, project, dock: true })
+      expect(await screen.findByText('Files are down')).toBeTruthy()
+      expect(screen.queryByText(/Nothing saved yet/)).toBeNull()
+      expect(await screen.findAllByText('Unavailable')).toHaveLength(2)
+    })
+
+    it('offers the newer revision of the open file after a refresh', async () => {
+      const listProjectFiles = vi.fn(async () => ({ revision: 3, files: heads }))
+      const { user } = renderWorkspace(projectApi({ listProjectFiles }), { session: projectSession, project, dock: true })
+      await openRow(user, 'sources')
+      await openRow(user, 'Preview sources/data.csv')
+      expect(await screen.findByRole('heading', { name: 'Revision 1 · 12 B' })).toBeTruthy()
+
+      listProjectFiles.mockResolvedValue({ revision: 4, files: [saved({ id: 'v4', revision: 4 }), heads[1]] })
+      await openRow(user, 'Refresh project files')
+      expect(await screen.findByText('Revision 4 is available')).toBeTruthy()
+      await openRow(user, 'Show latest')
+      expect(await screen.findByRole('heading', { name: 'Revision 4 · 12 B' })).toBeTruthy()
+      expect(screen.queryByText('Revision 4 is available')).toBeNull()
+      expect(document.activeElement?.textContent).toBe('data.csv')
+    })
+
+    it('moves to the composer after Recompute from a row menu', async () => {
+      const { user } = renderWorkspace(projectApi(), { session: projectSession, project, dock: true })
+      await screen.findByText('Summarize the report')
+      await openRow(user, 'results')
+      await openRow(user, 'More options for results/total.md')
+      ;(await screen.findByRole('menuitem', { name: 'Recompute' })).focus()
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+      await waitFor(() => expect(document.activeElement).toBe(composer()))
+      expect(composer().value).toMatch(/^Recompute results\/total\.md/)
+    })
+
+    it('takes no new threads or instruction edits in an archived project', async () => {
+      const archived = { ...project, archived_at: '2026-12-01T00:00:00Z' }
+      const { user } = renderWorkspace(projectApi(), { session: projectSession, project: archived, threads: [projectSession], dock: true })
+      await openRow(user, /^Instructions/)
+      expect(screen.getByText('No project instructions yet.')).toBeTruthy()
+      expect(screen.queryByRole('link', { name: 'Edit in project' })).toBeNull()
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      expect(await screen.findByRole('link', { name: /Research/ })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'New thread' })).toBeNull()
     })
 
     it('selects saved files for the next message and shows freshness', async () => {

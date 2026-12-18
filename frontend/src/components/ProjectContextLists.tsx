@@ -9,7 +9,7 @@ import { ChooseFile, type FileChoice } from '@/components/ProjectFileView'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
-import type { Knowledge, ProjectHit, ProjectSearch } from '@/hooks/use-project-knowledge'
+import type { Conversations, Knowledge, ProjectHit, ProjectSearch } from '@/hooks/use-project-knowledge'
 import type { Freshness, Project, ProjectFile } from '@/lib/api'
 import { fileName, placeKey, projectFolder, sortEntries, workspaceEntries, type ContextPlace, type ContextSort } from '@/lib/context-place'
 import { formatFileSize } from '@/lib/file-tree'
@@ -58,8 +58,10 @@ function Entries({ label, entries }: { label: string; entries: Entry[] }) {
 const folderEntry = (place: ContextPlace, open: Open, entry: Omit<Entry, 'key' | 'onOpen' | 'trailing'>): Entry =>
   ({ key: placeKey(place), onOpen: () => open(place), trailing: chevron, ...entry })
 
-function threadRoots(files: WorkspaceFileEntry[] | null, open: Open): Entry[] {
-  const count = (items?: WorkspaceFileEntry[]) => items ? plural(items.length, 'file') : 'Loading…'
+const missing = (failed: boolean) => failed ? 'Unavailable' : 'Loading…'
+
+function threadRoots(files: WorkspaceFileEntry[] | null, failed: boolean, open: Open): Entry[] {
+  const count = (items?: WorkspaceFileEntry[]) => items ? plural(items.length, 'file') : missing(failed)
   return [
     folderEntry({ kind: 'thread', path: '' }, open, {
       rank: 0, icon: <FolderOpen />, title: 'Workspace', note: 'This thread', meta: count(files ?? undefined),
@@ -82,15 +84,15 @@ function projectRoots(heads: ProjectFile[], now: number, open: Open): Entry[] {
   })
 }
 
-function knowledgeRoots(knowledge: Knowledge | null, project: Project, now: number, open: Open): Entry[] {
+function knowledgeRoots(knowledge: Knowledge | null, failed: boolean, project: Project, now: number, open: Open): Entry[] {
   const review = knowledge?.memories.filter(needsReview).length
   const memories = knowledge && `${plural(knowledge.memories.length, 'memory', 'memories')}${review ? ` · ${review} to review` : ''}`
   return [
     folderEntry({ kind: 'memories' }, open, {
-      rank: 2, icon: <Brain />, title: 'Memories', meta: memories ?? 'Loading…', edited: latest(knowledge?.memories ?? []), now,
+      rank: 2, icon: <Brain />, title: 'Memories', meta: memories ?? missing(failed), edited: latest(knowledge?.memories ?? []), now,
     }),
     folderEntry({ kind: 'skills' }, open, {
-      rank: 2, icon: <Package />, title: 'Skills', meta: knowledge ? `${allowedSkills(knowledge.skills, project).length} available` : 'Loading…',
+      rank: 2, icon: <Package />, title: 'Skills', meta: knowledge ? `${allowedSkills(knowledge.skills, project).length} available` : missing(failed),
     }),
     folderEntry({ kind: 'conversations' }, open, {
       rank: 2, icon: <MessagesSquare />, title: 'Recent conversations', meta: 'Past answers from this project',
@@ -121,12 +123,15 @@ function InstructionsCard({ project, label, onOpen }: { project: Project; label?
   )
 }
 
-export function ContextRoot({ project, heads, knowledge, threadFiles, now, onOpen, onEditInstructions }: {
+export function ContextRoot({ project, heads, knowledge, knowledgeFailed, threadFiles, threadFailed = false, now, onOpen, onEditInstructions }: {
   project: Project
-  heads: ProjectFile[]
+  /** Missing when the project's files could not load, which is not an empty project. */
+  heads?: ProjectFile[]
   knowledge: Knowledge | null
+  knowledgeFailed: boolean
   /** The open thread's workspace, or undefined away from a thread. */
   threadFiles?: WorkspaceFileEntry[] | null
+  threadFailed?: boolean
   now: number
   onOpen: Open
   onEditInstructions?: (trigger: HTMLElement) => void
@@ -138,11 +143,11 @@ export function ContextRoot({ project, heads, knowledge, threadFiles, now, onOpe
         onOpen={(trigger) => onEditInstructions ? onEditInstructions(trigger) : onOpen({ kind: 'instructions' })}
       />
       <Entries label="Project context" entries={[
-        ...threadFiles === undefined ? [] : threadRoots(threadFiles, onOpen),
-        ...projectRoots(heads, now, onOpen),
-        ...knowledgeRoots(knowledge, project, now, onOpen),
+        ...threadFiles === undefined ? [] : threadRoots(threadFiles, threadFailed, onOpen),
+        ...projectRoots(heads ?? [], now, onOpen),
+        ...knowledgeRoots(knowledge, knowledgeFailed, project, now, onOpen),
       ]} />
-      {!heads.length && <PanelHint>Nothing saved yet. Save a file or an answer from a thread to share it with every thread in this project.</PanelHint>}
+      {heads?.length === 0 && <PanelHint>Nothing saved yet. Save a file or an answer from a thread to share it with every thread in this project.</PanelHint>}
     </>
   )
 }
@@ -174,8 +179,8 @@ export function ProjectFolder({ files, now, onOpen, onDownload, onRecompute, ...
               </Button>
             )}
             items={[
-              ...file.freshness === 'stale' ? [{ label: 'Recompute', icon: <RefreshCw />, onSelect: () => onRecompute(file) }] : [],
-              { label: 'Show versions', icon: <History />, onSelect: () => onOpen(file, true) },
+              ...file.freshness === 'stale' ? [{ label: 'Recompute', icon: <RefreshCw />, movesFocus: true, onSelect: () => onRecompute(file) }] : [],
+              { label: 'Show versions', icon: <History />, movesFocus: true, onSelect: () => onOpen(file, true) },
               { label: 'Download', icon: <Download />, onSelect: () => onDownload(file) },
             ]}
           />
@@ -239,11 +244,38 @@ export function ContextHits({ label, hits, heads, onOpen, onOpenFile }: {
         <PanelRow
           key={hit.id} index={index} register={register} icon={hitIcons[hit.kind] ?? <MessagesSquare />}
           title={hit.kind === 'memory' ? 'Memory' : hit.title} meta={hit.snippet}
-          to={hit.link?.replace(/^#/, '')} onOpen={() => open(hit)}
+          to={hit.link?.replace(/^#/, '')} onOpen={hit.link ? undefined : () => open(hit)}
         />
       ))}
     </PanelList>
   )
+}
+
+/** Past exchanges. The list covers the project's latest items only, so an empty one is not proof of none. */
+export function ContextConversations({ conversations: { hits, error }, ...actions }: {
+  conversations: Conversations
+  heads: ProjectFile[]
+  onOpen: Open
+  onOpenFile: (file: ProjectFile) => void
+}) {
+  if (!hits) return error ? <PanelError>{error}</PanelError> : <PanelLoading label="Loading conversations" />
+  return (
+    <>
+      {error && <PanelError>{error}</PanelError>}
+      {hits.length
+        ? <ContextHits label="Recent conversations" hits={hits} {...actions} />
+        : <PanelHint>No conversations among the project’s latest items. Search to find older ones.</PanelHint>}
+    </>
+  )
+}
+
+/** Files whose path contains the query come first, because project search matches whole words only. */
+function withPathMatches(query: string, heads: ProjectFile[], hits: ProjectHit[]): ProjectHit[] {
+  const wanted = query.toLowerCase()
+  const named = heads.filter(({ path }) => path.toLowerCase().includes(wanted)).map((head) => hits.find(({ id }) => id === head.id)
+    ?? { id: head.id, kind: 'file', title: head.path, snippet: `${formatFileSize(head.size_bytes)} · Revision ${head.revision}`, link: null })
+  const ids = new Set(named.map(({ id }) => id))
+  return [...named, ...hits.filter(({ id }) => !ids.has(id))]
 }
 
 export function ContextResults({ query, results, heads, onOpen, onOpenFile }: {
@@ -254,14 +286,15 @@ export function ContextResults({ query, results, heads, onOpen, onOpenFile }: {
   onOpenFile: (file: ProjectFile) => void
 }) {
   if (!results) return <PanelLoading label="Searching" />
-  if (results.error) return <PanelError>{results.error}</PanelError>
-  const found = results.hits.length
+  const hits = withPathMatches(query, heads, results.hits)
+  const found = hits.length
   return (
     <>
-      <p role="status" className={found ? 'sr-only' : 'p-3 text-center text-sm text-muted-foreground'}>
+      {results.error && <PanelError>{results.error}</PanelError>}
+      <p role="status" className={found || results.error ? 'sr-only' : 'p-3 text-center text-sm text-muted-foreground'}>
         {found ? plural(found, 'result') : `No matches for “${query}”`}
       </p>
-      <ContextHits label="Search results" hits={results.hits} heads={heads} onOpen={onOpen} onOpenFile={onOpenFile} />
+      <ContextHits label="Search results" hits={hits} heads={heads} onOpen={onOpen} onOpenFile={onOpenFile} />
     </>
   )
 }

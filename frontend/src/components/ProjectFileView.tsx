@@ -87,10 +87,13 @@ function Versions({ file, history, selected, onToggle, onDownload }: FileChoice 
 }
 
 /** One saved project file: its contents, its versions and what to do with it. */
-export function ProjectFileView({ api, projectId, file, history, showVersions, onShowVersions, onDownload, onRecompute, onSkillInstalled, ...choice }: FileChoice & {
+export function ProjectFileView({ api, projectId, file, newer, onOpenNewer, history, showVersions, onShowVersions, onDownload, onRecompute, onSkillInstalled, ...choice }: FileChoice & {
   api: FleetApi
   projectId: string
   file: ProjectFile
+  /** The latest revision, when it replaced the open one. */
+  newer?: ProjectFile
+  onOpenNewer: (file: ProjectFile) => void
   history: (path: string, signal: AbortSignal) => Promise<ProjectFile[]>
   showVersions: boolean
   onShowVersions: (show: boolean) => void
@@ -118,6 +121,12 @@ export function ProjectFileView({ api, projectId, file, history, showVersions, o
         )}
         notice={(
           <>
+            {newer && (
+              <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+                <Badge variant="secondary">Revision {newer.revision} is available</Badge>
+                <Button variant="outline" size="xs" className="pointer-coarse:h-11" onClick={() => onOpenNewer(newer)}>Show latest</Button>
+              </div>
+            )}
             {file.freshness === 'stale' && (
               <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
                 <Badge variant="destructive">Source changed since this result</Badge>

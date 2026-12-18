@@ -17,12 +17,17 @@ import { FileTree } from './FileTree'
 const workspaceTabs = [
   { value: 'workspace', label: 'Workspace', icon: FolderOpen },
   { value: 'artifacts', label: 'Artifacts', icon: Archive },
+] as const
+
+const projectTabs = [
   { value: 'threads', label: 'Threads', icon: MessagesSquare },
-  { value: 'project', label: 'Context', icon: Library },
+  { value: 'context', label: 'Context', icon: Library },
 ] as const
 
 /** A project thread swaps the workspace views for the project's own two. */
 export interface ProjectViews {
+  tab: 'threads' | 'context'
+  onTabChange: (tab: 'threads' | 'context') => void
   threads: ReactNode
   context: ReactNode
 }
@@ -60,11 +65,11 @@ export function WorkspaceSidePanel({
   const back = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const tabsId = useId()
-  const tabs = workspaceTabs.filter(({ value }) => (value === 'threads' || value === 'project') === Boolean(project))
-  const selectedIndex = Math.max(0, tabs.findIndex(({ value }) => value === (project && tab !== 'threads' ? 'project' : tab)))
+  const tabs = project ? projectTabs : workspaceTabs
+  const selectedIndex = tabs.findIndex(({ value }) => value === (project?.tab ?? tab))
   // Project views keep their own path back from a file. Only a chat message replaces the whole panel there.
   const previewOnly = !wide && (inlinePreview || (!project && Boolean(selectedPath)))
-  const showUpload = project ? tab !== 'threads' : tab === 'workspace'
+  const showUpload = project ? project.tab === 'context' : tab === 'workspace'
   const visibleFiles = files && filesInWorkspaceTab(files, tab)
   const dropZone = {
     onDragOver: (event: DragEvent) => {
@@ -105,7 +110,7 @@ export function WorkspaceSidePanel({
             <Tabs
               idPrefix={tabsId}
               selectedIndex={selectedIndex}
-              onSelect={(index) => onTabChange(tabs[index].value)}
+              onSelect={(index) => project ? project.onTabChange(projectTabs[index].value) : onTabChange(workspaceTabs[index].value)}
               size="compact"
               className="workspace-fluid-tabs min-w-0"
               aria-label="Workspace views"
@@ -149,7 +154,7 @@ export function WorkspaceSidePanel({
       >
         {project ? (
           <div className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden', dropClass)} {...dropZone}>
-            {inlinePreview ? preview : tab === 'threads' ? project.threads : project.context}
+            {inlinePreview ? preview : project[project.tab]}
           </div>
         ) : (
         <>

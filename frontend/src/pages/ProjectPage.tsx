@@ -43,6 +43,8 @@ export interface ProjectPageProps {
   /** Creates a thread in this project and sends it the task with the chosen context. */
   onStart: (task: string, context: ProjectFile[], options: ThreadOptions) => Promise<void>
   onNewThread: () => void
+  /** Runs as a thread in the Threads tab is followed. */
+  onOpenThread?: () => void
   onRename: (project: Project, name: string) => Promise<void>
   onArchive: (project: Project) => Promise<void>
   onEditPolicy: (project: Project, policy: ProjectPolicy) => Promise<void>
@@ -53,7 +55,7 @@ export interface ProjectPageProps {
  * A project's home: start a thread from the main column, and follow the project in the overview beside it.
  * Threads groups the project's chats by what they need. Context browses the files, memories and Skills they share.
  */
-export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onRename, onArchive, onEditPolicy, onSkillInstalled }: ProjectPageProps) {
+export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onOpenThread, onRename, onArchive, onEditPolicy, onSkillInstalled }: ProjectPageProps) {
   const files = useProjectFiles(api, project.id)
   const [error, setError] = useState('')
   const [uploads, setUploads] = useState<File[]>([])
@@ -199,7 +201,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
           <TabsPanel index={tab} selectedIndex={tab} idPrefix={tabsId} className="min-h-0 flex-1">
             {tab === 0 ? (
               <ProjectThreads
-                sessions={threads} running={running} onNewThread={onNewThread} disabled={changing}
+                sessions={threads} running={running} onNewThread={onNewThread} onOpenThread={onOpenThread} disabled={changing}
                 empty="No threads yet. Describe a task to start the first one."
               />
             ) : (

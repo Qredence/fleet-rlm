@@ -58,10 +58,10 @@ interface SessionWorkspaceProps {
   project?: Project
   /** The project's threads and the one running, for the Threads tab. */
   projectThreads?: Session[]
-  /** Creates a thread in this project, from the Threads tab. */
+  /** Creates a thread in this project, from the Threads tab. Missing when the project is archived. */
   onNewThread?: () => void
   creatingThread?: boolean
-  /** Opens a project thread on the Threads tab, so browsing threads keeps the list in place. */
+  /** Whether a project thread shows Threads instead of Context. Kept by the parent, so browsing threads keeps the list. */
   threadsTab?: boolean
   onThreadsTabChange?: (open: boolean) => void
   running?: string | null
@@ -154,12 +154,12 @@ export function SessionWorkspace({
   const [filesPanel, setFilesPanel] = useState({ canDock: false, drawerOpen: false })
   const { canDock, drawerOpen } = filesPanel
   const dockFiles = canDock && preferFilesDock && !drawerOpen
-  const [selection, selectWorkspace] = useReducer(
-    workspaceSelection, session.project_id && threadsTab ? { tab: 'threads' } : initialWorkspaceSelection,
-  )
+  const [selection, selectWorkspace] = useReducer(workspaceSelection, initialWorkspaceSelection)
   const [contextPlace, setContextPlace] = useState<ContextPlace>(contextRoot)
   const onFocusRestored = useCallback((path: string) => selectWorkspace({ type: 'focus-restored', path }), [])
   const shell = useRef<HTMLDivElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const leaveForComposer = useRef(false)
   const rem = useRef<HTMLSpanElement>(null)
   const dock = useRef<HTMLElement>(null)
   const drawer = useRef<HTMLDivElement>(null)
@@ -458,6 +458,7 @@ export function SessionWorkspace({
     const tab = tabForFile(path)
     setFolderOverrides((current) => ({ ...current, [tab]: revealFileFolders(current[tab], path) }))
     selectWorkspace({ type: 'open', path, fromChat: true })
+    onThreadsTabChange?.(false)
     showWorkspace()
   }
 
@@ -537,8 +538,13 @@ export function SessionWorkspace({
     selectWorkspace({ type: 'open', path })
   }
   const projectViews = projectId && project ? {
+    tab: threadsTab ? 'threads' as const : 'context' as const,
+    onTabChange: (tab: 'threads' | 'context') => {
+      if (selection.inline) selectWorkspace({ type: 'close' })
+      onThreadsTabChange?.(tab === 'threads')
+    },
     threads: (
-      <ProjectThreads sessions={projectThreads ?? []} running={running ?? null} disabled={creatingThread} onNewThread={() => onNewThread?.()} />
+      <ProjectThreads sessions={projectThreads ?? []} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />
     ),
     context: (
       <ProjectContext
@@ -549,10 +555,14 @@ export function SessionWorkspace({
         onRecompute={(file) => {
           selectWorkspace({ type: 'close' })
           setPrompt(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
+          if (drawerOpen) {
+            leaveForComposer.current = true
+            closeFilesDrawer()
+          } else composer.current?.focus()
         }}
         onSkillInstalled={onSkillInstalled}
         thread={{
-          id: session.id, files: files.files,
+          id: session.id, files: files.files, failed: Boolean(files.error),
           open: previewPath ? { path: previewPath, preview: filePreview } : undefined,
           onOpen: openWorkspaceFile, onDownload: files.download,
         }}
@@ -574,10 +584,7 @@ export function SessionWorkspace({
         const { tab } = selection
         setFolderOverrides((current) => ({ ...current, [tab]: new Map(current[tab]).set(path, open) }))
       }}
-      onTabChange={(tab) => {
-        if (projectId) onThreadsTabChange?.(tab === 'threads')
-        selectWorkspace({ type: 'tab', tab })
-      }}
+      onTabChange={(tab) => selectWorkspace({ type: 'tab', tab })}
       onBack={closePreview}
       filesToggle={dockFiles ? filesToggle : undefined}
       onUpload={upload} onPreview={openWorkspaceFile} onDownload={files.download}
@@ -736,7 +743,7 @@ export function SessionWorkspace({
                 submitDisabled={initialMessages === null || modelResolving || modelSaving || sharing || files.uploading || files.hasFailed}
                 attachments={attachments} onUpload={canUpload ? upload : undefined}
                 projectUpload={Boolean(projectId)}
-                context={projectContext || undefined}
+                context={projectContext || undefined} inputRef={composer}
                 modelSelector={<div className="flex min-w-0 items-center gap-1">
                   {modelInfo && !modelInfoError && modelInfo.efforts.length > 0 && (
                     <Select value={modelInfo.effort ?? 'default'} disabled={active || modelSaving} onValueChange={(value) => {
@@ -787,7 +794,12 @@ export function SessionWorkspace({
         open={drawerOpen} onOpenChange={(open) => { if (!open) closeFilesDrawer() }} title="Workspace"
         headerClassName="sr-only"
         content={{
-          ref: drawer, side: 'right', finalFocus: () => inlineTrigger.current?.isConnected ? inlineTrigger.current : filesTrigger.current,
+          ref: drawer, side: 'right', finalFocus: () => {
+            const toComposer = leaveForComposer.current
+            leaveForComposer.current = false
+            if (toComposer) return composer.current
+            return inlineTrigger.current?.isConnected ? inlineTrigger.current : filesTrigger.current
+          },
           initialFocus: () => {
             const name = drawerFocus.current
             drawerFocus.current = undefined

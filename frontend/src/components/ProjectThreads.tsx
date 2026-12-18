@@ -37,10 +37,13 @@ function StateGlyph({ state }: { state: ThreadState }) {
 }
 
 /** A project's threads as one panel: New thread and search on top, then a list for each state, most urgent first. */
-export function ProjectThreads({ sessions, running, onNewThread, disabled, empty }: {
+export function ProjectThreads({ sessions, running, onNewThread, onOpenThread, disabled, empty }: {
   sessions: Session[]
   running: string | null
-  onNewThread: () => void
+  /** Missing when the project takes no new threads. */
+  onNewThread?: () => void
+  /** Runs as a thread in the list is followed. */
+  onOpenThread?: () => void
   disabled?: boolean
   empty?: ReactNode
 }) {
@@ -62,9 +65,11 @@ export function ProjectThreads({ sessions, running, onNewThread, disabled, empty
       <PanelToolbar search={sessions.length > 0 ? {
         label: 'Search threads', placeholder: 'Search threads by title', query, onQuery: setQuery,
       } : undefined}>
-        <Button variant="secondary" size="sm" className="pointer-coarse:h-11" disabled={disabled} onClick={onNewThread}>
-          <Plus data-icon="inline-start" /> New thread
-        </Button>
+        {onNewThread ? (
+          <Button variant="secondary" size="sm" className="pointer-coarse:h-11" disabled={disabled} onClick={onNewThread}>
+            <Plus data-icon="inline-start" /> New thread
+          </Button>
+        ) : <span className={typeClass('body')}>All threads</span>}
       </PanelToolbar>
       <ScrollArea className="min-h-0 flex-1">
         <div className="@container flex min-w-0 flex-col gap-4 px-2 pt-3 pb-4">
@@ -79,7 +84,7 @@ export function ProjectThreads({ sessions, running, onNewThread, disabled, empty
                 <PanelList label={`${label} threads`}>
                   {(register) => members.map((session, index) => (
                     <PanelRow
-                      key={session.id} index={index} register={register} to={`/sessions/${session.id}`}
+                      key={session.id} index={index} register={register} to={`/sessions/${session.id}`} onOpen={onOpenThread}
                       icon={<StateGlyph state={state} />} title={session.title} meta={detail(session, state)}
                       edited={session.updated_at} now={now}
                     />

@@ -8,13 +8,19 @@ export interface Knowledge {
   skills: Skill[]
   /** Names of the Skills installed in this project only. */
   owned: string[]
-  conversations: ProjectHit[]
+}
+
+/** The project's latest finished exchanges. `hits` is null until the first load succeeds. */
+export interface Conversations {
+  hits: ProjectHit[] | null
+  error: string
 }
 
 /** The memories, Skills and past exchanges that a project's threads share. */
 export function useProjectKnowledge(api: FleetApi, project: Project) {
   const [knowledge, setKnowledge] = useState<Knowledge | null>(null)
   const [error, setError] = useState('')
+  const [conversations, setConversations] = useState<Conversations>({ hits: null, error: '' })
   const [attempt, refresh] = useReducer((count: number) => count + 1, 0)
 
   useEffect(() => {
@@ -24,22 +30,26 @@ export function useProjectKnowledge(api: FleetApi, project: Project) {
       api.listMemories({ project_id: project.id, limit: 500 }, signal),
       api.listSkills(signal, project.id),
       api.projectSkills(project.id, signal),
-      api.searchProject(project.id, '', signal),
-    ]).then(([memories, skills, owned, hits]) => {
+    ]).then(([memories, skills, owned]) => {
       if (signal.aborted) return
       setKnowledge({
         memories: memories.filter((item) => item.procedure_scope !== 'global'),
         skills, owned,
-        conversations: hits.filter(({ kind }) => kind === 'exchange'),
       })
       setError('')
     }).catch((failure) => {
       if (!signal.aborted) setError(errorMessage(failure))
     })
+    // Search can fail on its own, so it never hides memories or Skills.
+    void api.searchProject(project.id, '', signal).then((hits) => {
+      if (!signal.aborted) setConversations({ hits: hits.filter(({ kind }) => kind === 'exchange'), error: '' })
+    }).catch((failure) => {
+      if (!signal.aborted) setConversations(({ hits }) => ({ hits, error: errorMessage(failure) }))
+    })
     return () => request.abort()
   }, [api, project.id, project.policy_version, attempt])
 
-  return { knowledge, error, refresh }
+  return { knowledge, error, conversations, refresh }
 }
 
 export interface ProjectSearch {

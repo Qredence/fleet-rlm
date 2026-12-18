@@ -1,7 +1,7 @@
 import type { ProjectFile } from './api'
 import type { WorkspaceFileEntry } from './messages'
 
-export type WorkspaceTab = 'workspace' | 'artifacts' | 'threads' | 'project'
+export type WorkspaceTab = 'workspace' | 'artifacts'
 export const isInlineDocument = (path?: string) => path?.startsWith('files/inline-message-') === true
 export type InlineMessageSelection = { messageId: string; partIndex: number }
 
@@ -53,18 +53,16 @@ export function revealFileFolders(current: ReadonlyMap<string, boolean>, path: s
 export function workspaceSelection(state: WorkspaceSelection, action: WorkspaceAction): WorkspaceSelection {
   switch (action.type) {
     case 'tab':
-      if (state.tab === action.tab && !state.projectFile) return state
+      if (state.tab === action.tab) return state
       return {
         tab: action.tab,
-        // Project versions have their own selection. Session paths stay with session views.
-        path: action.tab === 'project' || action.tab === 'threads' || (action.tab === 'artifacts' && state.path && tabForFile(state.path) !== 'artifacts')
-          ? undefined : state.path,
+        path: action.tab === 'artifacts' && state.path && tabForFile(state.path) !== 'artifacts' ? undefined : state.path,
       }
     case 'open-project':
       return { tab: state.tab, projectFile: action.file }
     case 'open':
       return {
-        tab: action.fromChat || state.tab === 'project' ? tabForFile(action.path) : state.tab,
+        tab: action.fromChat ? tabForFile(action.path) : state.tab,
         path: action.path,
         reveal: action.fromChat ? { path: action.path } : undefined,
       }
