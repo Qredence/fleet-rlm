@@ -55,16 +55,27 @@ async function readPrefix(response: Response, limit: number) {
   }
 }
 
-export function FilePreview({ api, projectId, sessionId, path, onClose, onDownload, onSkillInstalled, load: loadFile, actions, notice }: {
+interface ThreadFile {
+  sessionId: string
+  onSkillInstalled: (skill: Skill) => void
+  load?: undefined
+}
+
+/** Bytes from another owner, such as a saved project version. Skills install from a thread's own artifact only. */
+interface LoadedFile {
+  sessionId?: undefined
+  onSkillInstalled?: undefined
+  load: (signal: AbortSignal) => Promise<Response>
+}
+
+export function FilePreview({ api, projectId, path, onClose, onDownload, heading, actions, notice, ...source }: (ThreadFile | LoadedFile) & {
   api: FleetApi
   projectId?: string
-  sessionId: string
   path: string
   onClose?: () => void
   onDownload: () => Promise<void>
-  onSkillInstalled: (skill: Skill) => void
-  /** Reads bytes from another owner, such as a saved project version. */
-  load?: (signal: AbortSignal) => Promise<Response>
+  /** Replaces the file name where the surrounding panel already shows it. */
+  heading?: string
   actions?: ReactNode
   notice?: ReactNode
 }) {
@@ -77,13 +88,14 @@ export function FilePreview({ api, projectId, sessionId, path, onClose, onDownlo
   const name = path.split('/').at(-1) ?? path
   const dot = name.lastIndexOf('.')
   const extension = dot < 0 ? '' : name.slice(dot + 1).toLowerCase()
-  const isSkillArtifact = path.startsWith('artifacts/') && name === 'SKILL.md'
+  const { sessionId } = source
+  const isSkillArtifact = sessionId !== undefined && path.startsWith('artifacts/') && name === 'SKILL.md'
   // Review the exact instructions and YAML that will be installed.
   const isMarkdown = !isSkillArtifact && (extension === 'md' || extension === 'markdown')
 
   // Callers often pass an inline loader. Reading it as an event keeps a re-render from refetching.
   const read = useEffectEvent((signal: AbortSignal) =>
-    loadFile ? loadFile(signal) : api.getFile(sessionId, path, signal))
+    source.load ? source.load(signal) : api.getFile(source.sessionId, path, signal))
 
   useEffect(() => {
     const request = new AbortController()
@@ -152,11 +164,12 @@ export function FilePreview({ api, projectId, sessionId, path, onClose, onDownlo
   }
 
   async function install(sha256: string) {
+    if (source.load) return
     setInstallError('')
     setInstalling(true)
     try {
-      const skill = await api.installSkill(sessionId, path, sha256)
-      onSkillInstalled(skill)
+      const skill = await api.installSkill(source.sessionId, path, sha256)
+      source.onSkillInstalled(skill)
       setInstalled(skill)
     } catch (failure) {
       setInstallError(errorMessage(failure))
@@ -171,7 +184,7 @@ export function FilePreview({ api, projectId, sessionId, path, onClose, onDownlo
     <section aria-label="File preview" className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <h3 className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{name}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{heading ?? name}</h3>
         {skillDigest && !installed && (
           <Button size="xs" disabled={installing} onClick={() => void install(skillDigest)}>
             <PackagePlus data-icon="inline-start" /> {installing ? 'Installing…' : projectId ? 'Install in project' : 'Install skill'}

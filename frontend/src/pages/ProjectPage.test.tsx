@@ -30,6 +30,7 @@ const skills: Skill[] = [
 
 function renderPage(onStart = vi.fn(async () => {}), running: string | null = null, onEditPolicy = vi.fn(async () => {})) {
   const user = userEvent.setup()
+  const onNewThread = vi.fn()
   const api = {
     getProject: vi.fn(async () => ({ ...project, policy_version: 1, instructions: 'Latest', skill_allowlist: ['web-research'], default_pins: ['web-research'] })),
     previewChatModel: vi.fn(async () => ({ id: 'm', label: 'Default', efforts: [] })),
@@ -50,13 +51,13 @@ function renderPage(onStart = vi.fn(async () => {}), running: string | null = nu
       <SidebarProvider>
         <ProjectPage
           api={api} project={project} sessions={sessions} running={running} changing={false}
-          onStart={onStart} onNewThread={vi.fn()} onRename={vi.fn()} onArchive={vi.fn()}
-          onEditPolicy={onEditPolicy} onSkillInstalled={vi.fn()}
+          onStart={onStart} onNewThread={onNewThread} onRename={vi.fn()} onArchive={vi.fn()}
+          onEditPolicy={onEditPolicy}
         />
       </SidebarProvider>
     </MemoryRouter>,
   )
-  return { user, onStart, onEditPolicy }
+  return { user, api, onStart, onNewThread, onEditPolicy }
 }
 
 const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Task for the new thread' })
@@ -77,11 +78,32 @@ describe('ProjectPage', () => {
     ])
   })
 
+  it('creates a thread and searches threads from the top of the list', async () => {
+    const { user, onNewThread } = renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'New thread' }))
+    expect(onNewThread).toHaveBeenCalledOnce()
+
+    const toggle = screen.getByRole('button', { name: 'Search threads' })
+    await user.click(toggle)
+    const links = () => screen.queryAllByRole('link').map((link) => link.getAttribute('href'))
+    await user.type(screen.getByRole('searchbox', { name: 'Search threads' }), 'import')
+    expect(links()).toEqual(['/sessions/s2'])
+    await user.type(screen.getByRole('searchbox', { name: 'Search threads' }), ' nothing')
+    expect(screen.getByRole('status').textContent).toBe('No matching threads')
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('searchbox', { name: 'Search threads' })).toBeNull()
+    expect(document.activeElement).toBe(toggle)
+    expect(links()).toHaveLength(3)
+  })
+
   it('starts a thread with the task and the files chosen from Context', async () => {
     const { user, onStart } = renderPage()
 
     await user.click(screen.getByRole('tab', { name: 'Context' }))
-    await user.click(await screen.findByRole('button', { name: 'Use sources/data.csv in the next message' }))
+    await user.click(await screen.findByRole('button', { name: 'sources' }))
+    await user.click(screen.getByRole('button', { name: 'Use sources/data.csv in the next message' }))
     const chips = screen.getByRole('list', { name: 'Project files for the new thread' })
     expect(within(chips).getByText('sources/data.csv')).toBeTruthy()
 
@@ -93,7 +115,7 @@ describe('ProjectPage', () => {
     const { user, onEditPolicy } = renderPage()
 
     await user.click(screen.getByRole('tab', { name: 'Context' }))
-    expect(screen.getByText(/None yet/)).toBeTruthy()
+    expect(await screen.findByText('Tell Fleet how to work in this project.')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Edit instructions and Skills' }))
     const dialog = await screen.findByRole('dialog', { name: 'Instructions and Skills' })
     await user.type(within(dialog).getByRole('textbox', { name: 'Instructions' }), 'Report amounts in euros.')
@@ -115,7 +137,7 @@ describe('ProjectPage', () => {
     const save = vi.fn(async () => {}).mockRejectedValueOnce(new ApiError(409, 'changed'))
     const { user } = renderPage(undefined, null, save)
     await user.click(screen.getByRole('tab', { name: 'Context' }))
-    await user.click(screen.getByRole('button', { name: 'Edit instructions and Skills' }))
+    await user.click(await screen.findByRole('button', { name: 'Edit instructions and Skills' }))
     const dialog = within(await screen.findByRole('dialog'))
     const input = dialog.getByRole<HTMLTextAreaElement>('textbox')
     await user.type(input, 'Draft')

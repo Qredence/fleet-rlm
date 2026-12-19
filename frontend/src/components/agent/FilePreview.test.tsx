@@ -29,8 +29,8 @@ describe('FilePreview', () => {
     const api = { getFile: vi.fn() } as unknown as FleetApi
     const load = vi.fn(async (signal: AbortSignal) => new Response(signal.aborted ? '' : 'saved rows'))
     const preview = (version: number) => (
-      <FilePreview api={api} sessionId="" path="results/rows.csv" load={(signal) => load(signal)}
-        onDownload={async () => {}} onSkillInstalled={() => {}} notice={<span>Revision {version}</span>} />
+      <FilePreview api={api} path="results/rows.csv" load={(signal) => load(signal)}
+        onDownload={async () => {}} notice={<span>Revision {version}</span>} />
     )
     const view = render(preview(1))
     expect((await screen.findByLabelText('File contents')).textContent).toBe('saved rows')
@@ -41,6 +41,14 @@ describe('FilePreview', () => {
     expect(await screen.findByText('Revision 3')).toBeTruthy()
     expect(screen.getByLabelText('File contents').textContent).toBe('saved rows')
     expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('does not offer install for a saved project file, which no thread owns', async () => {
+    const api = {} as unknown as FleetApi
+    render(<FilePreview api={api} path="artifacts/demo/SKILL.md" load={async () => new Response(skillSource)} onDownload={async () => {}} />)
+
+    expect((await screen.findByLabelText('File contents')).textContent).toContain('Say hi.')
+    expect(screen.queryByRole('button', { name: /Install/ })).toBeNull()
   })
 
   it('shows a loading state, then the text contents', async () => {

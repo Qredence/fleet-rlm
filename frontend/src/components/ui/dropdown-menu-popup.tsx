@@ -10,6 +10,8 @@ interface MenuItem {
   disabled?: boolean
   variant?: 'default' | 'destructive'
   className?: string
+  /** The item sends focus somewhere else, so it runs once the menu has closed and let go of focus. */
+  movesFocus?: boolean
   onSelect: () => void
 }
 
@@ -43,6 +45,7 @@ export function DropdownMenuPopup({
   anchor, triggerId, keyboardStart, open, onOpenChange, modal, items, choices, checkboxGroup, ...content
 }: DropdownMenuPopupProps) {
   const popup = useRef<HTMLDivElement>(null)
+  const afterClose = useRef<(() => void) | null>(null)
   useEffect(() => {
     if (!open || !keyboardStart) return
     // The trigger lives outside the lazy root, so forward its keyboard opening intent once the popup mounts.
@@ -65,16 +68,21 @@ export function DropdownMenuPopup({
         if (!next && event.target instanceof Node && anchor.current?.contains(event.target)) return
         onOpenChange(next)
       }}
+      onOpenChangeComplete={() => {
+        const select = afterClose.current
+        afterClose.current = null
+        select?.()
+      }}
     >
-      <DropdownMenuContent {...content} anchor={anchor} aria-labelledby={triggerId} finalFocus={anchor} render={<div ref={popup} />}>
+      <DropdownMenuContent {...content} anchor={anchor} aria-labelledby={triggerId} finalFocus={() => afterClose.current ? false : anchor.current} render={<div ref={popup} />}>
         {choices ? (
           <DropdownMenuRadioGroup value={choices.value}>
             {choices.options.map(({ label, value, icon, onSelect }) => (
               <DropdownMenuRadioItem key={value} value={value} onClick={onSelect}>{icon}{label}</DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
-        ) : items.map(({ label, icon, onSelect, ...props }) => (
-          <DropdownMenuItem key={label} {...props} onClick={onSelect}>{icon}{label}</DropdownMenuItem>
+        ) : items.map(({ label, icon, movesFocus = false, onSelect, ...props }) => (
+          <DropdownMenuItem key={label} {...props} onClick={movesFocus ? () => { afterClose.current = onSelect } : onSelect}>{icon}{label}</DropdownMenuItem>
         ))}
         {checkboxGroup && (
           <>
