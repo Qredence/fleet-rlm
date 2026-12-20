@@ -1,0 +1,18 @@
+frontend/src/components/agent/ChatTranscript.tsx
+  h_f276322eb5eb9f 29-34,58
+frontend/src/components/agent/ComposerArea.tsx
+  h_f276322eb5eb9f 37,42,58
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  h_f276322eb5eb9f 363-379,820-829
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9137eb086f1f4c75daf6e50cad99c9493f8e7832",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
