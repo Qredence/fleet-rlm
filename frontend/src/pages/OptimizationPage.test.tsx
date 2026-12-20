@@ -309,6 +309,7 @@ const MOCK_REANCHOR_JOB: OptimizationJobDetail = {
     },
   },
   log_tail: '[memory] ReAnchor CV completed cleanly.',
+  promotion_blocked_reason: null,
 }
 
 const MOCK_RUNNING_JOB: OptimizationJobDetail = {
@@ -439,6 +440,7 @@ const MOCK_RLM_JOB: OptimizationJobDetail = {
     },
   },
   log_tail: '[rlm] GEPA finished 24 metric calls.',
+  promotion_blocked_reason: 'No artifact was saved.',
 }
 
 describe('Optimization Control Plane API client', () => {
@@ -1040,7 +1042,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     const flexInspectorHtml = renderToStaticMarkup(
       <TooltipProvider>
         <RunInspectorPanel
-          job={{ ...MOCK_RLM_JOB, program_kind: 'flex', saved: true }}
+          job={{ ...MOCK_RLM_JOB, program_kind: 'flex', saved: true, promotion_blocked_reason: 'dspy.Flex runs are evaluation-only' }}
           loading={false}
           activePromotionJobId={null}
           onPromote={async () => {}}

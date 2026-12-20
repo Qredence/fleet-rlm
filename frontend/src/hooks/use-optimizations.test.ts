@@ -212,6 +212,7 @@ function makeJob(overrides: Partial<OptimizationJobDetail> = {}): OptimizationJo
     finished_at: null,
     report_json: null,
     log_tail: '[memory] cv tick 5/20',
+    promotion_blocked_reason: null,
     ...overrides,
   }
 }

@@ -2218,26 +2218,34 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     assert first.config_json["rlm_incumbent"]["source"] == "default"
     assert first.config_json["rlm_incumbent"] == competing.config_json["rlm_incumbent"]
 
-    incumbent = first.config_json.pop("rlm_incumbent")
-    legacy = await promote(first, confirm=True)
-    assert legacy.status_code == 409 and "lacks an incumbent snapshot" in legacy.text
-    first.config_json["rlm_incumbent"] = incumbent
+    async def blocked_reason(job):
+        detail = await opt_app.client.get(f"/api/optimizations/jobs/{job.id}")
+        assert detail.status_code == 200, detail.text
+        return detail.json()["promotion_blocked_reason"]
 
-    first.report_json["holdout_evidence"]["complete"] = False
-    incomplete = await promote(first, confirm=True)
-    assert incomplete.status_code == 409 and "lacks complete evidence" in incomplete.text
-    first.report_json["holdout_evidence"]["complete"] = True
-    first.report_json["verified_ground_truth"] = False
-    unverified = await promote(first, confirm=True)
-    assert unverified.status_code == 409 and "verified qualification evidence" in unverified.text
-    first.report_json["verified_ground_truth"] = True
-    first.report_json["evaluation_mode"] = "search"
-    experimental_search = await promote(first, confirm=True)
-    assert experimental_search.status_code == 409
-    first.report_json["evaluation_mode"] = "qualify"
-    first.report_json["candidate_sha256"] = "0" * 64
-    assert (await promote(first, confirm=True)).status_code == 409
-    first.report_json["candidate_sha256"] = first.artifact_sha256
+    complete_row = (first.config_json, first.report_json)
+    incumbent = first.config_json["rlm_incumbent"]
+    for config, report, saved, message in (
+        ({"rlm_incumbent": None}, {}, True, "lacks an incumbent snapshot"),
+        ({}, {"rlm_incumbent": {**incumbent, "state_sha256": "0" * 64}}, True, "complete evidence"),
+        ({}, {"holdout_evidence": {"complete": False}}, True, "complete evidence"),
+        ({}, {"holdout_evidence": None}, True, "complete evidence"),
+        ({}, {"candidate_sha256": "0" * 64}, True, "complete evidence"),
+        ({}, {}, False, "complete evidence"),
+        ({}, {"verified_ground_truth": False}, True, "verified qualification evidence"),
+        ({}, {"evaluation_mode": "search"}, True, "verified qualification evidence"),
+    ):
+        first.config_json = {**complete_row[0], **config}
+        first.report_json = {**complete_row[1], **report}
+        first.saved = saved
+        rejected = await promote(first, confirm=True)
+        assert rejected.status_code == 409 and message in rejected.json()["detail"]
+        assert await blocked_reason(first) == rejected.json()["detail"]
+    first.config_json, first.report_json = complete_row
+    first.saved = True
+    assert await blocked_reason(first) is None
+    # Failing the quality gate needs confirmation. It does not block promotion.
+    assert await blocked_reason(competing) is None
 
     unconfirmed = await promote(competing)
     assert unconfirmed.status_code == 409 and "confirm_non_qualifying" in unconfirmed.text
@@ -2256,6 +2264,53 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
     experimental = await promote(next_job, confirm=True)
     assert experimental.status_code == 200, experimental.text
     assert experimental.json()["activation_mode"] == "experimental"
+
+
+@pytest.mark.parametrize(
+    ("changes", "status_code", "message"),
+    [
+        ({"target": "rlm", "program_kind": "flex"}, 400, "evaluation-only"),
+        ({"target": "rlm", "program_kind": "flex", "status": "running"}, 400, "evaluation-only"),
+        ({"target": "skill_revision"}, 400, "cannot be promoted"),
+        ({"status": "queued"}, 409, "Wait for the run"),
+        ({"status": "running"}, 409, "Wait for the run"),
+        ({"status": "failed"}, 409, "Re-run this evaluation"),
+        ({"status": "cancelled"}, 409, "Re-run this evaluation"),
+        ({"artifact_object_key": None}, 409, "No artifact was saved"),
+        ({"artifact_sha256": None}, 409, "No artifact was saved"),
+        ({"artifact_size_bytes": None}, 409, "No artifact was saved"),
+    ],
+)
+async def test_job_detail_reports_the_reason_promotion_rejects(
+    opt_app, changes, status_code, message
+) -> None:
+    job = db.OptimizationJob(
+        **{
+            "id": uuid4(),
+            "target": "memory",
+            "config_json": {},
+            "progress_json": {},
+            "cancel_requested": False,
+            "status": "completed",
+            "stage": "completed",
+            "dataset_source": "builtin",
+            "saved": True,
+            "artifact_object_key": "optimizations/artifacts/blocked/memory.json",
+            "artifact_sha256": "0" * 64,
+            "artifact_size_bytes": 2,
+            "report_json": {"eligible": True},
+            "log_tail": "",
+            "created_at": datetime.now(UTC),
+            **changes,
+        }
+    )
+    opt_app.store.jobs[job.id] = job
+    url = f"/api/optimizations/jobs/{job.id}"
+    rejected = await opt_app.client.post(f"{url}/promote", json={"confirm_non_qualifying": True})
+    assert rejected.status_code == status_code, rejected.text
+    reason = rejected.json()["detail"]
+    assert message in reason
+    assert (await opt_app.client.get(url)).json()["promotion_blocked_reason"] == reason
 
 
 async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_rollback(
@@ -2763,6 +2818,13 @@ async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app
     assert [line for line in lines if line.startswith("id: ")] == [
         f"id: {job.id}:{index}" for index in range(3)
     ]
+    frames = [json.loads(line[6:]) for line in lines if line.startswith("data: ")]
+    assert ["Wait for the run" in frame["promotion_blocked_reason"] for frame in frames] == [
+        True,
+        True,
+        False,
+    ]
+    assert "No artifact was saved" in frames[-1]["promotion_blocked_reason"]
 
 
 async def test_skill_revision_is_report_only_and_runs_without_a_branch(

@@ -39,6 +39,7 @@ function toJobDetail(summary: OptimizationJobSummary): OptimizationJobDetail {
     ...summary,
     report_json: null,
     log_tail: '',
+    promotion_blocked_reason: null,
   }
 }
 

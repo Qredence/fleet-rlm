@@ -33,6 +33,7 @@ export function optimizationJob(changes: Partial<OptimizationJobDetail> = {}): O
     finished_at: '2026-11-26T00:01:00Z',
     report_json: { eligible: true },
     log_tail: '',
+    promotion_blocked_reason: null,
     ...changes,
   }
 }

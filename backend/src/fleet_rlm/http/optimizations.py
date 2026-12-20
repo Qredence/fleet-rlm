@@ -102,6 +102,7 @@ class OptimizationJobSummary(BaseModel):
 class OptimizationJobDetail(OptimizationJobSummary):
     report_json: dict[str, Any] | None = None
     log_tail: str = ""
+    promotion_blocked_reason: str | None = None
 
 
 class TargetStatusSummary(BaseModel):
@@ -228,12 +229,63 @@ def _job_summary(runtime: Runtime, job: store.OptimizationJob) -> OptimizationJo
     )
 
 
+def _report_only_reason(job: store.OptimizationJob) -> str | None:
+    if job.target == "skill_revision":
+        return "Skill revision evaluations cannot be promoted"
+    if job.program_kind == "flex":
+        return "dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts."
+    return None
+
+
+def _rlm_evidence_blocker(job: store.OptimizationJob) -> str | None:
+    report = job.report_json or {}
+    try:
+        identity = IncumbentIdentity.model_validate(job.config_json.get("rlm_incumbent"))
+    except ValidationError:
+        return "Candidate lacks an incumbent snapshot. Start a new optimization job."
+    evidence = report.get("holdout_evidence")
+    if (
+        report.get("rlm_incumbent") != identity.model_dump(mode="json")
+        or report.get("candidate_sha256") != job.artifact_sha256
+        or job.saved is not True
+        or not isinstance(evidence, dict)
+        or evidence.get("complete") is not True
+    ):
+        return "Candidate lacks complete evidence for this artifact. Start a new optimization job."
+    if (
+        report.get("verified_ground_truth") is not True
+        or report.get("evaluation_mode") != "qualify"
+    ):
+        return (
+            "Serving activation requires verified qualification evidence. "
+            "Run a qualification on a dataset with verified answers."
+        )
+    return None
+
+
+def _promotion_blocked_reason(job: store.OptimizationJob) -> str | None:
+    """Why this job cannot be promoted, even when the user confirms a failed quality gate."""
+    if reason := _report_only_reason(job):
+        return reason
+    if job.status in {"failed", "cancelled"}:
+        return "Re-run this evaluation to produce a candidate for promotion."
+    if job.status != "completed":
+        return "Wait for the run to complete before promoting."
+    if not job.artifact_object_key or not job.artifact_sha256 or job.artifact_size_bytes is None:
+        return (
+            "No artifact was saved because the automatic quality gate rejected this candidate "
+            "(re-run with --force to save non-qualifying artifacts)."
+        )
+    return _rlm_evidence_blocker(job) if job.target == "rlm" else None
+
+
 def _job_detail(runtime: Runtime, job: store.OptimizationJob) -> OptimizationJobDetail:
     summary = _job_summary(runtime, job)
     return OptimizationJobDetail(
         **summary.model_dump(),
         report_json=job.report_json,
         log_tail=job.log_tail,
+        promotion_blocked_reason=_promotion_blocked_reason(job),
     )
 
 
@@ -842,42 +894,6 @@ async def cancel_optimization_job(job_id: UUID, runtime: RuntimeDep) -> Optimiza
     return _job_detail(runtime, job)
 
 
-def _report_only_reason(job: store.OptimizationJob) -> str | None:
-    if job.target == "skill_revision":
-        return "Skill revision evaluations cannot be promoted"
-    if job.status == "completed" and job.program_kind == "flex":
-        return "dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts."
-    return None
-
-
-def _verified_promotion_incumbent(job: store.OptimizationJob) -> IncumbentIdentity:
-    report = job.report_json or {}
-    try:
-        identity = IncumbentIdentity.model_validate(job.config_json.get("rlm_incumbent"))
-    except ValidationError as error:
-        raise HTTPException(
-            409, "Candidate lacks an incumbent snapshot. Start a new optimization job."
-        ) from error
-    evidence = report.get("holdout_evidence")
-    if (
-        report.get("rlm_incumbent") != identity.model_dump(mode="json")
-        or report.get("candidate_sha256") != job.artifact_sha256
-        or job.saved is not True
-        or not isinstance(evidence, dict)
-        or evidence.get("complete") is not True
-    ):
-        raise HTTPException(
-            409,
-            "Candidate lacks complete evidence for this artifact. Start a new optimization job.",
-        )
-    if (
-        report.get("verified_ground_truth") is not True
-        or report.get("evaluation_mode") != "qualify"
-    ):
-        raise HTTPException(409, "Serving activation requires verified qualification evidence.")
-    return identity
-
-
 @router.post("/optimizations/jobs/{job_id}/promote")
 async def promote_optimization_job(
     job_id: UUID,
@@ -887,16 +903,18 @@ async def promote_optimization_job(
     job = await store.get_optimization_job(runtime.sessionmaker, job_id)
     if job is None:
         raise HTTPException(404, "Optimization job not found")
-    if reason := _report_only_reason(job):
-        raise HTTPException(400, reason)
-    if job.status != "completed":
-        raise HTTPException(409, "Only completed optimization jobs can be promoted")
-    if not job.artifact_object_key or not job.artifact_sha256 or job.artifact_size_bytes is None:
-        raise HTTPException(
-            409, "This run did not produce a saved artifact (gate discarded candidate)"
-        )
+    if reason := _promotion_blocked_reason(job):
+        raise HTTPException(400 if _report_only_reason(job) else 409, reason)
+    # A run without a blocked reason has a complete artifact.
+    assert job.artifact_object_key is not None
+    assert job.artifact_sha256 is not None
+    assert job.artifact_size_bytes is not None
 
-    rlm_incumbent = _verified_promotion_incumbent(job) if job.target == "rlm" else None
+    rlm_incumbent = (
+        IncumbentIdentity.model_validate(job.config_json["rlm_incumbent"])
+        if job.target == "rlm"
+        else None
+    )
     report_eligible = (
         job.report_json.get("eligible") is True if isinstance(job.report_json, dict) else False
     )

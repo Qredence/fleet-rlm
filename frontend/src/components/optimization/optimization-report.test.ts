@@ -11,6 +11,8 @@ import {
 
 type Changes = Partial<OptimizationJobDetail>
 
+const BLOCKED = 'Candidate lacks an incumbent snapshot. Start a new optimization job.'
+
 const verdict = (changes: Changes) => {
   const job = optimizationJob(changes)
   return runVerdict(job, reportSummary(job))
@@ -70,26 +72,17 @@ describe('promotionEligibility', () => {
     ['holdout comparison', comparison('compare', true, { report_json: { eligible: true } })],
     ['configured but unreported baseline', { target: 'rlm', config_json: { rlm_experiment: 'baseline' }, report_json: null }],
   ])('never promotes a %s run and offers no reason', (_, changes) => {
-    expect(eligibility(changes)).toMatchObject({ isBenchmark: true, canPromote: false, disabledReason: null })
+    expect(eligibility({ ...changes, promotion_blocked_reason: BLOCKED })).toMatchObject({ isBenchmark: true, canPromote: false, disabledReason: null })
   })
 
-  it.each<[string, Changes, RegExp]>([
-    ['Flex', { target: 'rlm', program_kind: 'flex' }, /evaluation-only/],
-    ['unfinished Flex', { target: 'rlm', program_kind: 'flex', status: 'running' }, /evaluation-only/],
-    ['queued', { status: 'queued' }, /^Wait for the run/],
-    ['running', { status: 'running' }, /^Wait for the run/],
-    ['failed', { status: 'failed' }, /^Re-run this evaluation/],
-    ['cancelled', { status: 'cancelled' }, /^Re-run this evaluation/],
-    ['keyless', { artifact_object_key: null }, /^No artifact was saved/],
-    ['digestless', { artifact_sha256: null }, /^No artifact was saved/],
-  ])('explains why a %s run cannot be promoted', (_, changes, reason) => {
-    const result = eligibility(changes)
-    expect(result.canPromote).toBe(false)
-    expect(result.disabledReason).toMatch(reason)
+  it('disables promotion with the reason from the server', () => {
+    expect(eligibility({ target: 'rlm', promotion_blocked_reason: BLOCKED })).toMatchObject({
+      canPromote: false, disabledReason: BLOCKED,
+    })
   })
 
   it('does not promote the active run again', () => {
-    expect(eligibility({}, 'job-1')).toMatchObject({
+    expect(eligibility({ promotion_blocked_reason: BLOCKED }, 'job-1')).toMatchObject({
       isCurrentlyPromoted: true, canPromote: false, disabledReason: null,
     })
     expect(eligibility({}, 'job-0').canPromote).toBe(true)
