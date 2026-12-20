@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
+- Opening and closing a folder in the file tree is now animated, unless reduced motion is on.
 - Update Daytona to 2.13.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
 
 ### Security

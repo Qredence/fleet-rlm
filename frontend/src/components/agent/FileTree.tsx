@@ -21,10 +21,15 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
   const [expanded, setExpanded] = useState(() => folderOverrides?.get(folderPath)
     ?? (!compact || !prefix || selectedPath?.startsWith(folderPath) === true))
 
+  // Animate only the user's own toggles: revealing a file scrolls to its row, which needs the final layout.
+  // An open folder stops clipping once settled, so focus rings stay visible.
+  const [toggling, setToggling] = useState(false)
+
   const [lastReveal, setLastReveal] = useState(reveal)
   if (node.type === 'folder' && lastReveal !== reveal && reveal?.path.startsWith(folderPath)) {
     setLastReveal(reveal)
     setExpanded(true)
+    setToggling(false)
   }
 
   if (node.type === 'file') {
@@ -65,6 +70,7 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
   return (
     <Collapsible open={expanded} onOpenChange={(open) => {
       setExpanded(open)
+      setToggling(true)
       onFolderChange?.(folderPath, open)
     }}>
       <CollapsibleTrigger
@@ -75,7 +81,15 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
         <Folder />
         <span className="truncate">{node.name}</span>
       </CollapsibleTrigger>
-      <CollapsibleContent className={compact ? 'ml-2.5 border-l pl-1' : 'ml-3 border-l pl-1.5'}>
+      <CollapsibleContent
+        className={cn(
+          compact ? 'ml-2.5 border-l pl-1' : 'ml-3 border-l pl-1.5',
+          toggling && 'motion-safe:overflow-hidden motion-safe:data-open:animate-collapsible-down motion-safe:data-closed:animate-collapsible-up',
+        )}
+        onAnimationEnd={(event) => {
+          if (expanded && event.target === event.currentTarget) setToggling(false)
+        }}
+      >
         {[...node.children].map(([name, child]) => (
           <FileTreeNode key={name} node={child} prefix={folderPath} compact={compact}
             selectedPath={selectedPath} reveal={reveal} preview={preview} download={download}
