@@ -1,0 +1,41 @@
+backend/tests/test_optimization_ui_api.py
+  s_1f29bb26d8edc9::t_edda96aee5b3cb 2221-2248,2269-2315,2821-2827
+frontend/src/components/optimization/optimization-report.ts
+  s_1f29bb26d8edc9::t_ef406289a0ba44 281
+docs/evaluation.md
+  s_1f29bb26d8edc9::t_80460a0fbd08f6 119-121
+frontend/src/lib/api.ts
+  s_1f29bb26d8edc9::t_86e77fd4b16a9d 451-452
+frontend/src/hooks/use-optimizations.ts
+  s_1f29bb26d8edc9::t_537fe7090c5c80 42
+frontend/src/components/optimization/MetricsSection.test.tsx
+  s_1f29bb26d8edc9::t_6e723b070d3df1 38
+frontend/src/test/optimization-job.ts
+  s_1f29bb26d8edc9::t_7c21452436c5e7 36
+frontend/src/pages/OptimizationPage.test.tsx
+  s_1f29bb26d8edc9::t_6b548b2fd22d2a 312,443,1045
+frontend/src/hooks/use-optimizations.test.ts
+  s_1f29bb26d8edc9::t_c2af063069cf87 215
+frontend/src/components/optimization/RunInspectorPanel.test.tsx
+  s_1f29bb26d8edc9::t_a42b7e5c391683 16,23-27,35-44
+frontend/src/components/optimization/optimization-report.test.ts
+  s_1f29bb26d8edc9::t_e7fcb26be8c698 14-15,75,78-81,85
+backend/src/fleet_rlm/http/optimizations.py
+  s_1f29bb26d8edc9::t_66e012d6d99bb4 105,232-281,288,906-917
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d1adf5eb643012e5d42d38098c6d23808a7608af",
+  "prompts": {},
+  "sessions": {
+    "s_1f29bb26d8edc9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dbd05b13-8efa-4da0-8a22-872cf56e042c",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
