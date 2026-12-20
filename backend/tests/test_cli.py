@@ -221,7 +221,7 @@ def test_sandbox_lock_satisfies_its_requirements() -> None:
 @pytest.mark.parametrize(
     ("last_build", "expected"),
     [
-        (SimpleNamespace(cause="image_too_large"), "the image is too large"),
+        (SimpleNamespace(cause="image_too_large"), "the image is too large: raw provider error"),
         (SimpleNamespace(cause="unknown"), "raw provider error"),
         (None, "raw provider error"),
     ],
