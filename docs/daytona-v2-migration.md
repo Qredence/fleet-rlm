@@ -2,7 +2,7 @@
 
 Verify backend and sandbox image changes on isolated staging resources before rollout.
 
-## SDK 2.13.0 readiness and deletion
+## SDK 2.15.0 readiness and deletion
 
 Daytona waits can reach `started` from a regional event or a batch read
 without returning the toolbox URL. Fleet refreshes the sandbox by ID before
@@ -14,6 +14,11 @@ deadline.
 The SDK sends only sandbox tokens to the toolbox, never the API key. If a
 token cannot be minted, the request fails. Verify that the project key can
 mint sandbox tokens before rolling out an SDK upgrade.
+
+A create retries Daytona capacity refusals (HTTP 503, and 429 except when an
+organization limit is reached) for up to 30 seconds with the same idempotency
+key. If a sandbox fails while it starts, the create raises an error and Fleet
+deletes that sandbox by ID.
 
 Run staging with events enabled and the backend's project credentials. Verify
 regional event ticket minting and WebSocket access. The ticket requires

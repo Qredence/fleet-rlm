@@ -36,6 +36,7 @@ from ..config import Settings
 from .sandbox import (
     SandboxStartupError,
     _prepare_toolbox,
+    create_sandbox,
     delete_sandbox_by_id,
     make_daytona_client,
     safe_workspace_component,
@@ -177,12 +178,10 @@ async def _create_volume_helper_sandbox(
     try:
         async with asyncio.timeout(120):
             create = partial(
-                daytona.v2.create,
-                settings.daytona_image,
+                create_sandbox,
+                daytona,
+                settings,
                 name=f"fleet-vol-{uuid4().hex[:16]}",
-                region=settings.daytona_region,
-                create_timeout_seconds=110,
-                wait_seconds=0,
                 lifecycle_policy=LifecyclePolicyOptions(
                     idle_expiry_seconds=idle_expiry_seconds,
                     on_idle_timeout="delete",
