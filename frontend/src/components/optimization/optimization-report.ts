@@ -173,7 +173,6 @@ export function buildModelsProvenance(
   return rows
 }
 
-
 export function reportSummary(job: OptimizationJobDetail) {
   const checks = parseGateChecks(job)
   const report = asRecord(job.report_json)
@@ -194,4 +193,139 @@ export function reportSummary(job: OptimizationJobDetail) {
     comparisonVerdict: comparison ? `${evaluationLabel} comparison ${passed ? 'passed' : 'failed'}` : null,
     deltaLabel: delta === null ? null : `${delta >= 0 ? '+' : ''}${holdoutPoints(delta, job.target)} pts`,
   }
+}
+
+export type ReportSummary = ReturnType<typeof reportSummary>
+
+export function targetTitle(target: OptimizationJobDetail['target']): string {
+  if (target === 'skills') return 'Skill Selector'
+  return target === 'memory' ? 'Memory Gate' : 'Root RLM'
+}
+
+function isFlexEvaluation(job: OptimizationJobDetail): boolean {
+  return job.target === 'rlm' && (job.program_kind ?? job.config_json?.program_kind) === 'flex'
+}
+
+export type VerdictKind = 'pass' | 'fail' | 'warn' | 'pending'
+
+interface RunVerdict {
+  kind: VerdictKind
+  title: string
+  subtitle: string | null
+}
+
+function unfinishedVerdict(job: OptimizationJobDetail): RunVerdict | null {
+  switch (job.status) {
+    case 'failed':
+      return {
+        kind: 'fail',
+        title: 'Run failed',
+        subtitle: job.error || 'The optimizer exited with an error before completing holdout eval.',
+      }
+    case 'cancelled':
+      return {
+        kind: 'warn',
+        title: 'Run cancelled',
+        subtitle: 'Stopped before promotion. No active runtime artifacts were changed.',
+      }
+    case 'queued':
+    case 'running':
+      return {
+        kind: 'pending',
+        title: job.status === 'queued' ? 'Run queued' : 'Optimization in progress',
+        subtitle: job.progress_json?.label || job.stage,
+      }
+    default:
+      return null
+  }
+}
+
+export function runVerdict(job: OptimizationJobDetail, summary: ReportSummary): RunVerdict {
+  const unfinished = unfinishedVerdict(job)
+  if (unfinished) return unfinished
+  const { comparisonVerdict, passed } = summary
+  if (comparisonVerdict) {
+    const forced = !passed && job.report_json?.force === true && job.saved === true
+    return {
+      kind: passed ? 'pass' : 'fail',
+      title: comparisonVerdict,
+      subtitle: forced ? 'Candidate saved via --force.' : null,
+    }
+  }
+  if (passed) {
+    return {
+      kind: 'pass',
+      title: 'Passed all promotion gates',
+      subtitle: isFlexEvaluation(job)
+        ? 'Passed holdout gates (dspy.Flex evaluation-only run).'
+        : 'Quality checks passed for this run.',
+    }
+  }
+  return {
+    kind: 'fail',
+    title: 'Gate rejected candidate',
+    subtitle: job.saved === true
+      ? 'Saved via --force even though one or more quality gates failed.'
+      : 'Candidate did not satisfy all promotion gates; live traffic remains unchanged.',
+  }
+}
+
+/** Why a run that is neither a benchmark nor already active cannot be promoted. */
+function promotionBlocker(job: OptimizationJobDetail): string | null {
+  if (isFlexEvaluation(job)) {
+    return 'dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts.'
+  }
+  if (job.status === 'cancelled' || job.status === 'failed') {
+    return 'Re-run this evaluation to produce a candidate for promotion.'
+  }
+  if (job.status !== 'completed') return 'Wait for the run to complete before promoting.'
+  if (!job.artifact_object_key || !job.artifact_sha256) {
+    return 'No artifact was saved because the automatic quality gate rejected this candidate (re-run with --force to save non-qualifying artifacts).'
+  }
+  return null
+}
+
+export function promotionEligibility(
+  job: OptimizationJobDetail,
+  summary: ReportSummary,
+  activePromotionJobId: string | null,
+) {
+  const isBenchmark = summary.phase === 'baseline' || summary.comparisonVerdict !== null
+  const isCurrentlyPromoted = activePromotionJobId === job.id
+  const promotable = !isBenchmark && !isCurrentlyPromoted
+  const disabledReason = promotable ? promotionBlocker(job) : null
+  return {
+    isBenchmark,
+    isCurrentlyPromoted,
+    isFlexEvaluationOnly: isFlexEvaluation(job),
+    canPromote: promotable && disabledReason === null,
+    disabledReason,
+    // A missing eligibility verdict counts as non-qualifying, as it does on the server.
+    requiresConfirmation: job.saved === false || job.report_json?.eligible !== true,
+  }
+}
+
+export type PromotionEligibility = ReturnType<typeof promotionEligibility>
+
+export function changedParameterCount(report: Record<string, unknown> | null): number {
+  if (Array.isArray(report?.parameter_diffs)) {
+    return report.parameter_diffs.filter((item) => {
+      const delta = asRecord(item)?.delta
+      return typeof delta === 'number' && Math.abs(delta) > 1e-6
+    }).length
+  }
+  return Object.keys(asRecord(report?.fitted_parameters) ?? {}).length
+}
+
+export function modifiedPredictorCount(report: Record<string, unknown> | null): number {
+  const diffs = asRecord(report?.instruction_diffs)
+  if (diffs) {
+    return Object.values(diffs).filter((diff) => typeof diff === 'string' && diff.trim().length > 0).length
+  }
+  const baseline = asRecord(report?.baseline_instructions)
+  const optimized = asRecord(report?.optimized_instructions)
+  if (!baseline || !optimized) return 0
+  return Object.entries(optimized).filter(
+    ([key, value]) => String(value ?? '') !== String(baseline[key] ?? ''),
+  ).length
 }
