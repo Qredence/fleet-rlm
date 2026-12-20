@@ -1,0 +1,27 @@
+frontend/src/components/ProjectDialogs.tsx
+  s_4c53cda54184d8::t_f4ef3d72b4cd9b 16,18
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_4c53cda54184d8::t_11b4f36333aab1 24-25,29,33,137-139,273,363,500,541-542,641,643-645
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_4c53cda54184d8::t_93eb7580b98ace 587-619
+frontend/src/hooks/use-project-sharing.ts
+  s_4c53cda54184d8::t_af281d9e94b290 1-77
+frontend/src/lib/save-draft.ts
+  s_4c53cda54184d8::t_47586b00354118 1-59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d9c99ff4f325ed79f02bc64be797cc01623a1669",
+  "prompts": {},
+  "sessions": {
+    "s_4c53cda54184d8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "15e765c7-2f14-461a-b02f-3d75d1b0fda9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
