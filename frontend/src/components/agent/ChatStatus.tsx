@@ -1,0 +1,50 @@
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import type { SessionChat } from '@/hooks/use-session-chat'
+import type { FleetMessage } from '@/lib/messages'
+
+/** The first failure that needs attention. A refused model also offers the request again. */
+export function ChatError({ chat, modelError, skillsError, projectError, retryDisabled, onRetry }: {
+  chat: SessionChat
+  modelError: string
+  skillsError: string
+  projectError: string
+  retryDisabled: boolean
+  /** Sends the last request again. Missing before the first one. */
+  onRetry?: () => void
+}) {
+  const { sendError, error } = chat
+  if (!modelError && !sendError && !error && !skillsError && !projectError) return null
+  const refusedModel = (sendError || error?.message)?.includes('Choose another model and retry')
+  return (
+    <Alert variant="destructive"><AlertDescription>{modelError || sendError || error?.message || skillsError || projectError}
+      {refusedModel && onRetry && (
+        <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>Retry last request with selected model</Button>
+      )}</AlertDescription></Alert>
+  )
+}
+
+function showsActivity(message?: FleetMessage) {
+  return message?.role === 'assistant' && message.parts.some((part) => part.type.startsWith('tool-')
+    || part.type === 'reasoning' || part.type === 'data-web-call' || part.type === 'data-run-activity'
+    || (part.type === 'text' && part.text.trim()))
+}
+
+function runLabel({ preparing, waitingForStop, status }: SessionChat, latestMessage?: FleetMessage) {
+  if (preparing) return 'Loading chat client…'
+  if (waitingForStop) return 'Stopping previous run…'
+  if (status === 'submitted') return 'Starting run…'
+  if (status === 'streaming' && !showsActivity(latestMessage)) return 'Request accepted. Waiting for first activity…'
+  return 'Run in progress…'
+}
+
+export function RunStatus({ chat, latestMessage }: { chat: SessionChat; latestMessage?: FleetMessage }) {
+  if (!chat.active) return null
+  return (
+    <p role="status" className="px-1 text-xs text-muted-foreground">
+      <span className={chat.preparing || chat.status === 'submitted' ? 'shimmer motion-reduce:shimmer-none' : undefined}>
+        {runLabel(chat, latestMessage)}
+      </span>
+    </p>
+  )
+}

@@ -117,13 +117,15 @@ function renderWorkspace(api = fakeApi(), scope: {
   const props = {
     onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
   }
+  // Stable across renders, as in the app. A new ref would stop the run.
+  const recentStops = { current: new Map<string, number>() }
   const view = (visible: boolean) => (
     <MemoryRouter initialEntries={[`/sessions/${(scope.session ?? session).id}${scope.search ?? ''}`]}>
       <SidebarProvider>
         <Workspace
           api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible={visible}
           projectThreads={scope.threads} threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
-          recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
+          recentStops={recentStops} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
           onChatSettingsChange={scope.onChatSettingsChange ?? vi.fn(async () => session)} {...props}
         />
@@ -255,6 +257,26 @@ describe('SessionWorkspace', () => {
     await waitFor(() => expect(onActivity).toHaveBeenLastCalledWith(null))
     expect(onTurnComplete).toHaveBeenCalledOnce()
     expect(api.listFiles).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps following a run while the workspace is hidden', async () => {
+    const { user, onActivity, setVisible } = renderWorkspace()
+    await screen.findByText('Summarize the report')
+    await user.type(composer(), 'Find the totals{Enter}')
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalled())
+
+    setVisible(false)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    act(() => chat.emit({
+      status: 'ready',
+      messages: [...chat.messages, { id: 'a2', role: 'assistant', parts: [{ type: 'text', text: 'Totals are 42.' }] }],
+    }))
+    expect(onActivity).toHaveBeenLastCalledWith(null)
+    expect(chat.stop).not.toHaveBeenCalled()
+
+    setVisible(true)
+    expect(await screen.findByText('Totals are 42.')).toBeTruthy()
+    expect(screen.queryByText('Run in progress…')).toBeNull()
   })
 
   it('sends pinned skills with the prompt', async () => {

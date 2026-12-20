@@ -60,7 +60,9 @@ export function useTranscript(api: FleetApi, sessionId: string) {
 
   return {
     initialMessages, error, retry,
-    olderMessages, hasOlder: Boolean(olderBefore), loadingOlder, olderError, loadOlder,
+    hasOlder: Boolean(olderBefore), loadingOlder, olderError, loadOlder,
+    /** Puts the older pages above the chat's current messages. */
+    withOlder: (current: FleetMessage[]) => olderMessages.length ? [...olderMessages, ...current] : current,
   }
 }
 
