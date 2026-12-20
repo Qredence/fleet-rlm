@@ -2,7 +2,7 @@
 
 Verify backend and sandbox image changes on isolated staging resources before rollout.
 
-## SDK 2.10.0 readiness and deletion
+## SDK 2.13.0 readiness and deletion
 
 Daytona waits can reach `started` from a regional event or a batch read
 without returning the toolbox URL. Fleet refreshes the sandbox by ID before
@@ -10,6 +10,10 @@ its first workspace or dataset operation. A normal warm Session already
 fetches its bound sandbox by ID. If the detail read still reports a
 provisioning state, Fleet retries the read within the existing startup
 deadline.
+
+The SDK sends only sandbox tokens to the toolbox, never the API key. If a
+token cannot be minted, the request fails. Verify that the project key can
+mint sandbox tokens before rolling out an SDK upgrade.
 
 Run staging with events enabled and the backend's project credentials. Verify
 regional event ticket minting and WebSocket access. The ticket requires

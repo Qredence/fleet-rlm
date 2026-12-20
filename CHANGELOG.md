@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
+- Update Daytona to 2.13.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
+
+### Security
+
+- Update pypdf and PyYAML in the sandbox image, and PyYAML in the backend. Rebuild the sandbox image to apply them.
+
 ## [0.16.0](https://github.com/Qredence/fleet-rlm/compare/v0.15.0...v0.16.0)
 
 ### Added

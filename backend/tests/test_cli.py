@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from dotenv import dotenv_values
+from packaging.requirements import Requirement
 from typer.testing import CliRunner
 
 from fleet_rlm import cli, interpreter, onboarding
@@ -198,6 +199,57 @@ def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
     assert (root / "backend/snapshot/requirements.lock").is_file()
     assert (root / "backend/skills/xlsx/SKILL.md").is_file()
     assert not list((root / "backend/skills").glob(".*"))
+
+
+def test_sandbox_lock_satisfies_its_requirements() -> None:
+    snapshot = Path(__file__).resolve().parents[1] / "snapshot"
+    pins = dict(
+        line.split(" ")[0].split("==")
+        for line in (snapshot / "requirements.lock").read_text().splitlines()
+        if "==" in line and not line.startswith((" ", "#"))
+    )
+    stale = [
+        line
+        for line in (snapshot / "requirements.in").read_text().splitlines()
+        if line and not line.startswith("#")
+        for requirement in [Requirement(line)]
+        if not requirement.specifier.contains(pins[requirement.name])
+    ]
+    assert not stale, "Refresh requirements.lock as described in the operating runbook"
+
+
+@pytest.mark.parametrize(
+    ("last_build", "expected"),
+    [
+        (SimpleNamespace(cause="image_too_large"), "the image is too large"),
+        (SimpleNamespace(cause="unknown"), "raw provider error"),
+        (None, "raw provider error"),
+    ],
+)
+async def test_failed_image_build_reports_its_cause(
+    workdir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    last_build: SimpleNamespace | None,
+    expected: str,
+) -> None:
+    class Images:
+        async def get(self, name: str, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                id="img_1", status="failed", error="raw provider error", last_build=last_build
+            )
+
+        async def build_from_context(self, *args: object, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(id="img_1")
+
+    @asynccontextmanager
+    async def client(settings: Settings):
+        yield SimpleNamespace(v2=SimpleNamespace(images=Images()))
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", client)
+    _configure()
+    settings = Settings(_env_file=workdir / ".env")
+    with pytest.raises(RuntimeError, match=expected):
+        await cli.setup_sandbox(settings, "fleet-rlm-test", lambda message: None)
 
 
 @pytest.mark.parametrize(
