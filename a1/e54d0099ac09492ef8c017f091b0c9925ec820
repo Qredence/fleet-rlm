@@ -1,13 +1,13 @@
 frontend/src/components/IconButton.tsx
-  s_4c53cda54184d8::t_ff34c695200d2a 1-16
+  s_cabe51ba195502::t_7225fb517e3dc2 1-16
 frontend/src/components/agent/ChatStatus.tsx
-  s_4c53cda54184d8::t_e9f6c01272d84a 1,6,43-57,60,62-65
-frontend/src/components/agent/FilesPanelToggle.tsx
-  s_4c53cda54184d8::t_e7bed7ab549518 2,9-15
-frontend/src/components/agent/WorkspaceInspector.tsx
-  s_4c53cda54184d8::t_f37f55079ddc5c 4,123,126
+  s_cabe51ba195502::t_d83a7ee132ce95 1,6,43-57,60,62-65
 frontend/src/components/agent/FilePreview.tsx
-  s_4c53cda54184d8::t_aaf466b2edcc02 3,194,196,198,200
+  s_cabe51ba195502::t_67b8abc530972e 3,194,196,198,200
+frontend/src/components/agent/FilesPanelToggle.tsx
+  s_cabe51ba195502::t_49129b7a17c712 2,9-15
+frontend/src/components/agent/WorkspaceInspector.tsx
+  s_cabe51ba195502::t_7b74a71071826b 4,123,126
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -15,11 +15,11 @@ frontend/src/components/agent/FilePreview.tsx
   "base_commit_sha": "a1e54d0099ac09492ef8c017f091b0c9925ec820",
   "prompts": {},
   "sessions": {
-    "s_4c53cda54184d8": {
+    "s_cabe51ba195502": {
       "agent_id": {
-        "tool": "claude",
-        "id": "15e765c7-2f14-461a-b02f-3d75d1b0fda9",
-        "model": "unknown"
+        "tool": "droid",
+        "id": "30ed9818-d421-4321-915f-b56f1f5e0639",
+        "model": "custom:Deepseek-V4.1-Flash-1017---Command-0"
       },
       "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
     }
