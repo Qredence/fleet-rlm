@@ -13,6 +13,8 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   server: {
+    // Also check files that plugins load, not only direct requests.
+    fs: { strict: 'extended' },
     proxy: {
       '/api': {
         target: backend,
