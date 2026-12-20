@@ -1,0 +1,27 @@
+frontend/src/components/IconButton.tsx
+  s_4c53cda54184d8::t_ff34c695200d2a 1-16
+frontend/src/components/agent/ChatStatus.tsx
+  s_4c53cda54184d8::t_e9f6c01272d84a 1,6,43-57,60,62-65
+frontend/src/components/agent/FilesPanelToggle.tsx
+  s_4c53cda54184d8::t_e7bed7ab549518 2,9-15
+frontend/src/components/agent/WorkspaceInspector.tsx
+  s_4c53cda54184d8::t_f37f55079ddc5c 4,123,126
+frontend/src/components/agent/FilePreview.tsx
+  s_4c53cda54184d8::t_aaf466b2edcc02 3,194,196,198,200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a1e54d0099ac09492ef8c017f091b0c9925ec820",
+  "prompts": {},
+  "sessions": {
+    "s_4c53cda54184d8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "15e765c7-2f14-461a-b02f-3d75d1b0fda9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
