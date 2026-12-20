@@ -9,19 +9,16 @@ import {
   Scale,
   Terminal,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
 import { ActiveRunBanner } from '@/components/optimization/ActiveRunBanner'
 import { CliReferenceSection } from '@/components/optimization/CliReferenceSection'
 import { DatasetsSection } from '@/components/optimization/DatasetsSection'
-import {
-  FLEET_CHALLENGE_DATASET,
-  LaunchOptimizationDialog,
-  type LaunchDefaults,
-} from '@/components/optimization/LaunchOptimizationDialog'
+import type { LaunchDefaults } from '@/components/optimization/LaunchOptimizationDialog'
+import { FLEET_CHALLENGE_DATASET } from '@/components/optimization/metrics-catalog'
 import { MetricsSection } from '@/components/optimization/MetricsSection'
 import { ProvidersSection } from '@/components/optimization/ProvidersSection'
-import { RunFullDiffSheet } from '@/components/optimization/RunFullDiffSheet'
 import { RunHistorySection } from '@/components/optimization/RunHistorySection'
 import { TargetSummaryGrid } from '@/components/optimization/TargetSummaryGrid'
 import { asNumber, asRecord } from '@/components/optimization/optimization-report'
@@ -42,6 +39,9 @@ import {
 } from '@/lib/api'
 import { fontWeights } from '@/lib/font-weight'
 import { typeClass } from '@/lib/type-scale'
+
+const LaunchOptimizationDialog = lazy(() => import('@/components/optimization/LaunchOptimizationDialog').then((module) => ({ default: module.LaunchOptimizationDialog })))
+const RunFullDiffSheet = lazy(() => import('@/components/optimization/RunFullDiffSheet').then((module) => ({ default: module.RunFullDiffSheet })))
 
 const TAB_INDEX = {
   runs: 0,
@@ -507,30 +507,34 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
         </section>
       </ScrollArea>
 
-      <LaunchOptimizationDialog
-        open={launchOpen}
-        onOpenChange={setLaunchOpen}
-        api={api}
-        capabilities={overview?.capabilities ?? null}
-        datasets={datasets ?? []}
-        providers={providers ?? []}
-        defaults={launchDefaults}
-        onStarted={trackStartedJob}
-        onManageProviders={() => setActiveTab(TAB_INDEX.providers)}
-        onProviderRefreshed={(updated) => {
-          setProviders((current) =>
-            current ? current.map((item) => (item.id === updated.id ? updated : item)) : [updated],
-          )
-        }}
-      />
+      <DeferredOverlay open={launchOpen}>
+        <LaunchOptimizationDialog
+          open={launchOpen}
+          onOpenChange={setLaunchOpen}
+          api={api}
+          capabilities={overview?.capabilities ?? null}
+          datasets={datasets ?? []}
+          providers={providers ?? []}
+          defaults={launchDefaults}
+          onStarted={trackStartedJob}
+          onManageProviders={() => setActiveTab(TAB_INDEX.providers)}
+          onProviderRefreshed={(updated) => {
+            setProviders((current) =>
+              current ? current.map((item) => (item.id === updated.id ? updated : item)) : [updated],
+            )
+          }}
+        />
+      </DeferredOverlay>
 
-      <RunFullDiffSheet
-        job={diffJob}
-        open={Boolean(diffJob)}
-        onOpenChange={(open) => {
-          if (!open) setDiffJob(null)
-        }}
-      />
+      <DeferredOverlay open={Boolean(diffJob)}>
+        <RunFullDiffSheet
+          job={diffJob}
+          open={Boolean(diffJob)}
+          onOpenChange={(open) => {
+            if (!open) setDiffJob(null)
+          }}
+        />
+      </DeferredOverlay>
     </>
   )
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { Markdown } from './Markdown'
 
@@ -37,9 +37,24 @@ describe('Markdown', () => {
     expect(document.activeElement?.textContent).toContain('The evidence')
   })
 
-  it('renders display math and leaves dollar amounts as text', () => {
+  it('renders display math and leaves dollar amounts as text', async () => {
     const { container } = render(<Markdown>{'$$\nx^2\n$$\n\nBetween $5 and $10'}</Markdown>)
-    expect(container.querySelectorAll('[class*="katex-display"]')).toHaveLength(1)
+    await waitFor(() => expect(container.querySelectorAll('[class*="katex-display"]')).toHaveLength(1))
     expect(container.textContent).toContain('Between $5 and $10')
+  })
+
+  it.each(['$$x^2$$', '```math\nx^2\n```'])('renders math that arrives in a later update: %j', async (formula) => {
+    const { container, rerender } = render(<Markdown streaming>{'The area is'}</Markdown>)
+    expect(container.querySelector('.katex')).toBeNull()
+    rerender(<Markdown>{`The area is\n\n${formula}`}</Markdown>)
+    await waitFor(() => expect(container.querySelector('.katex')).not.toBeNull())
+  })
+
+  it('shows code at once and colors it when the highlighter is ready', async () => {
+    const { container } = render(<Markdown>{'```python\nx = 1\nreturn x\n```'}</Markdown>)
+    const block = () => container.querySelector('[data-streamdown="code-block-body"]')
+    await waitFor(() => expect(block()?.textContent).toContain('return x'))
+    await waitFor(() => expect(block()?.querySelectorAll('[style*="--shiki-dark"]').length).toBeGreaterThan(1))
+    expect(block()?.textContent).toContain('return x')
   })
 })

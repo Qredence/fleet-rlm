@@ -46,7 +46,6 @@ function AnswerLink({ href, children, ...attributes }: ComponentProps<'a'> & Ext
   )
 }
 
-
 type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' | 'tool-python_exec' }>
 
 // Saved turns from before `requested` was recorded spend a request on these outcomes.

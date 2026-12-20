@@ -74,9 +74,6 @@ importers:
       shadcn:
         specifier: ^4.24.1
         version: 4.24.1
-      shiki:
-        specifier: ^4.6.1
-        version: 4.6.1
       streamdown:
         specifier: ^2.8.3
         version: 2.8.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

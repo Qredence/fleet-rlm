@@ -618,6 +618,16 @@ export function createApi(token?: string) {
     return (await request(path, init, authenticated)).json()
   }
 
+  /** Reads a list to its end. `limit` must not exceed the endpoint's maximum, or a full page looks like the last one. */
+  async function allPages<T>(path: string, limit: number, signal?: AbortSignal) {
+    const rows: T[] = []
+    for (;;) {
+      const page = await json<T[]>(`${path}?limit=${limit}&offset=${rows.length}`, { signal })
+      rows.push(...page)
+      if (page.length < limit) return rows
+    }
+  }
+
   function writeJson(method: 'POST' | 'PATCH' | 'PUT', body: object): RequestInit {
     return { method, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }
   }
@@ -657,15 +667,7 @@ export function createApi(token?: string) {
       }
       return { spans }
     },
-    async listSessions(signal?: AbortSignal) {
-      const rows = await json<Session[]>(sessionsPath, { signal })
-      while (rows.length && rows.length % 100 === 0) {
-        const page = await json<Session[]>(`${sessionsPath}?offset=${rows.length}`, { signal })
-        if (!page.length) break
-        rows.push(...page)
-      }
-      return rows
-    },
+    listSessions: (signal?: AbortSignal) => allPages<Session>(sessionsPath, 500, signal),
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     previewChatModel: (model: string | null, signal?: AbortSignal) =>
       json<ChatModel>(model ? `/api/chat-model?model=${encodeURIComponent(model)}` : '/api/chat-model', { signal }),
@@ -673,15 +675,7 @@ export function createApi(token?: string) {
       json<ChatModel>(`${sessionPath(id)}/chat-model`, { signal }),
     createSession: (title?: string, projectId?: string) =>
       json<Session>(sessionsPath, writeJson('POST', { title, project_id: projectId })),
-    async listProjects(signal?: AbortSignal) {
-      const rows = await json<Project[]>(`${projectsPath}?limit=100`, { signal })
-      while (rows.length && rows.length % 100 === 0) {
-        const page = await json<Project[]>(`${projectsPath}?limit=100&offset=${rows.length}`, { signal })
-        if (!page.length) break
-        rows.push(...page)
-      }
-      return rows
-    },
+    listProjects: (signal?: AbortSignal) => allPages<Project>(projectsPath, 100, signal),
     projectSkills: (id: string, signal?: AbortSignal) => json<string[]>(`${projectPath(id)}/skills`, { signal }),
     async removeProjectSkill(id: string, name: string) {
       await request(`${projectPath(id)}/skills/${encodeURIComponent(name)}`, { method: 'DELETE' })

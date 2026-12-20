@@ -24,6 +24,7 @@ import {
 import { Elevated } from '@/lib/elevated'
 import { fontWeights } from '@/lib/font-weight'
 import { typeClass } from '@/lib/type-scale'
+import { formatTimestamp } from '@/lib/relative-time'
 
 const TARGET_META: Record<
   OptimizationTarget,
@@ -79,18 +80,6 @@ function formatDelta(
   const delta = optimized - baseline
   const sign = delta >= 0 ? '+' : ''
   return `${sign}${holdoutPoints(delta, target)} pts`
-}
-
-function formatTimestamp(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date)
 }
 
 export function TargetSummaryGrid({
