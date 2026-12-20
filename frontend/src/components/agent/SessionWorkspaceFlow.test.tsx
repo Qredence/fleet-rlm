@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { ApiError, type ChatModel, type FleetApi, type Project, type ProjectFile, type Session, type Skill, type WorkspaceFile } from '@/lib/api'
 import type { ChatSnapshot, createStreamingChat } from '@/lib/chat-stream'
@@ -97,10 +97,16 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
   } as unknown as FleetApi
 }
 
-/** The app keeps the open project tab, so it survives a change of thread. */
+/** The app keeps the open project tab and the dock preference, so they survive a change of thread. */
 function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
   const [threadsTab, setThreadsTab] = useState(props.threadsTab ?? false)
-  return <SessionWorkspace {...props} threadsTab={threadsTab} onThreadsTabChange={setThreadsTab} />
+  const [preferFilesDock, setPreferFilesDock] = useState(props.preferFilesDock)
+  return (
+    <SessionWorkspace
+      {...props} threadsTab={threadsTab} onThreadsTabChange={setThreadsTab}
+      preferFilesDock={preferFilesDock} setPreferFilesDock={setPreferFilesDock}
+    />
+  )
 }
 
 function renderWorkspace(api = fakeApi(), scope: {
@@ -355,6 +361,100 @@ describe('SessionWorkspace', () => {
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Read the file' }, expect.anything()))
   })
 
+  describe('Files panel', () => {
+    const longMessage: FleetMessage = { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'long '.repeat(20_000) }] }
+    const artifact = { ...uploadedFile('total.csv'), path: 'artifacts/total.csv', kind: 'artifact' as const }
+    const panelToggle = () => screen.getByRole('button', { name: 'Toggle Files panel' })
+    const press = async (user: ReturnType<typeof userEvent.setup>, element: HTMLElement) => {
+      element.focus()
+      await user.keyboard('{Enter}')
+    }
+    let resize = () => {}
+
+    /** Every box is one unit wide, so the panel cannot dock. */
+    const makeNarrow = () => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1, 1))
+
+    beforeEach(() => {
+      const observers = new Set<(entries: []) => void>()
+      resize = () => act(() => observers.forEach((notify) => notify([])))
+      vi.stubGlobal('ResizeObserver', class {
+        notify: (entries: []) => void
+        constructor(callback: (entries: []) => void) {
+          this.notify = callback
+        }
+        observe() { observers.add(this.notify) }
+        unobserve() {}
+        disconnect() { observers.delete(this.notify) }
+      })
+      // jsdom has no layout, so it does not implement this.
+      Element.prototype.checkVisibility ??= () => true
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    it('returns focus to the panel button when the docked panel closes and opens', async () => {
+      const { user } = renderWorkspace(fakeApi(), { dock: true })
+      await screen.findByText('Summarize the report')
+      expect(screen.getByRole('complementary', { name: 'Workspace files' })).toBeTruthy()
+
+      await press(user, panelToggle())
+      expect(screen.queryByRole('complementary', { name: 'Workspace files' })).toBeNull()
+      expect(document.activeElement).toBe(panelToggle())
+      await press(user, panelToggle())
+      expect(screen.getByRole('complementary', { name: 'Workspace files' })).toBeTruthy()
+      expect(document.activeElement).toBe(panelToggle())
+    })
+
+    it('returns to the message after its docked preview closes', async () => {
+      const { user } = renderWorkspace(fakeApi({ getMessagePage: vi.fn(async () => page([longMessage])) }), { dock: true })
+      await press(user, await screen.findByRole('button', { name: 'Open in Workspace' }))
+      await press(user, await screen.findByRole('button', { name: 'Close inline message preview' }))
+
+      expect(screen.queryByRole('region', { name: 'Inline message preview' })).toBeNull()
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open in Workspace' }))
+    })
+
+    it('returns to the message after its drawer preview closes', async () => {
+      makeNarrow()
+      const { user } = renderWorkspace(fakeApi({ getMessagePage: vi.fn(async () => page([longMessage])) }))
+      await press(user, await screen.findByRole('button', { name: 'Open in Workspace' }))
+      const drawer = await screen.findByRole('dialog', { name: 'Workspace' })
+      await press(user, within(drawer).getByRole('button', { name: 'Back to chat' }))
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull())
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open in Workspace' })))
+    })
+
+    it('keeps an open file when the window narrows, with the way back focused', async () => {
+      const { user } = renderWorkspace(fakeApi({
+        listFiles: vi.fn(async () => [artifact]), getFile: vi.fn(async () => new Response('a,b')),
+      }), { dock: true })
+      await user.click(await screen.findByRole('tab', { name: 'Artifacts' }))
+      await press(user, await screen.findByRole('button', { name: /^Preview artifacts\/total\.csv/ }))
+      await screen.findByRole('region', { name: 'File preview' })
+
+      makeNarrow()
+      resize()
+      const drawer = await screen.findByRole('dialog', { name: 'Workspace' })
+      expect(await within(drawer).findByRole('region', { name: 'File preview' })).toBeTruthy()
+      await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Back to files' })))
+    })
+
+    it('keeps focus on the same control when the window narrows', async () => {
+      const { user } = renderWorkspace(fakeApi(), { dock: true })
+      await press(user, await screen.findByRole('tab', { name: 'Artifacts' }))
+      expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Artifacts' }))
+
+      makeNarrow()
+      resize()
+      const drawer = await screen.findByRole('dialog', { name: 'Workspace' })
+      await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByRole('tab', { name: 'Artifacts' })))
+    })
+  })
+
   describe('in a project', () => {
     const project: Project = { id: 'p1', name: 'Quarterly', revision: 3, archived_at: null, created_at: '2026-11-01T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 }
     const projectSession = { ...session, project_id: 'p1' }
@@ -516,6 +616,25 @@ describe('SessionWorkspace', () => {
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
       await waitFor(() => expect(document.activeElement).toBe(composer()))
       expect(composer().value).toMatch(/^Recompute results\/total\.md/)
+    })
+
+    it('closes the drawer and moves to the composer after Recompute', async () => {
+      const narrow = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1, 1))
+      try {
+        const { user } = renderWorkspace(projectApi(), { session: projectSession, project })
+        await screen.findByText('Summarize the report')
+        await openRow(user, 'Toggle Files panel')
+        await screen.findByRole('dialog', { name: 'Workspace' })
+        await openRow(user, 'results')
+        await openRow(user, 'Preview results/total.md')
+        await openRow(user, 'Recompute')
+
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull())
+        await waitFor(() => expect(document.activeElement).toBe(composer()))
+        expect(composer().value).toMatch(/^Recompute results\/total\.md/)
+      } finally {
+        narrow.mockRestore()
+      }
     })
 
     it('takes no new threads or instruction edits in an archived project', async () => {

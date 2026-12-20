@@ -1,5 +1,5 @@
 import { Brain, FolderUp, PanelRight, Terminal } from 'lucide-react'
-import { lazy, useCallback, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
+import { lazy, useEffect, useRef, useState, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { Deferred, DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
@@ -21,6 +21,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
 import { useChatModel } from '@/hooks/use-chat-model'
+import { chatMinSize, filesMinSize, useFilesPanel } from '@/hooks/use-files-panel'
 import { useProjectSharing } from '@/hooks/use-project-sharing'
 import { useProjectFiles } from '@/hooks/use-projects'
 import { useSessionChat } from '@/hooks/use-session-chat'
@@ -31,7 +32,6 @@ import { formatFileSize } from '@/lib/file-tree'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import { toggleProjectChoice, withoutChoice } from '@/lib/project-choice'
 import { answerDraft, answerText, fileDraft, isRegistered } from '@/lib/save-draft'
-import { initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection } from '@/lib/workspace-browser'
 import { ChatComposer } from './ChatComposer'
 import { ChatPlaceholder } from './ChatPlaceholder'
 import { InlineMessagePreview } from './InlineMessagePreview'
@@ -44,10 +44,6 @@ const FilePreview = lazy(() => import('./FilePreview').then(({ FilePreview }) =>
 const SaveToProjectDialog = lazy(() => import('@/components/ProjectDialogs').then(({ SaveToProjectDialog }) => ({ default: SaveToProjectDialog })))
 const MessageParts = lazy(() => import('./MessageParts').then(({ MessageParts }) => ({ default: MessageParts })))
 const paneLayout = 'flex size-full min-h-0 min-w-0 flex-col overflow-hidden'
-const chatMinRem = 22
-const filesMinRem = 32
-const dockBudgetRem = chatMinRem + filesMinRem + 1 // Separator and resize slack.
-const filesMinSize = `${filesMinRem}rem`
 
 interface SessionWorkspaceProps {
   api: FleetApi
@@ -96,11 +92,6 @@ const effortLabels: Record<ReasoningEffort | 'default', string> = {
   high: 'High', xhigh: 'Extra high', max: 'Max',
 }
 
-/** Whether the Files panel fits beside the chat, measured in rem so text zoom counts. */
-function fitsDock(shell: HTMLElement, rem: HTMLElement) {
-  return shell.getBoundingClientRect().width >= dockBudgetRem * rem.getBoundingClientRect().width
-}
-
 export function SessionWorkspace({
   api, token, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
@@ -112,25 +103,13 @@ export function SessionWorkspace({
   const [receivedDraftKey, setReceivedDraftKey] = useState<string | null>(null)
   const [pinned, setPinned] = useState<string[]>(launch?.pins ?? [])
   const lastAcceptedPins = useRef<string[]>([])
-  const [filesPanel, setFilesPanel] = useState({ canDock: false, drawerOpen: false })
-  const { canDock, drawerOpen } = filesPanel
-  const dockFiles = canDock && preferFilesDock && !drawerOpen
-  const [selection, selectWorkspace] = useReducer(workspaceSelection, initialWorkspaceSelection)
-  const [contextPlace, setContextPlace] = useState<ContextPlace>(contextRoot)
-  const onFocusRestored = useCallback((path: string) => selectWorkspace({ type: 'focus-restored', path }), [])
-  const shell = useRef<HTMLDivElement>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
-  const leaveForComposer = useRef(false)
-  const rem = useRef<HTMLSpanElement>(null)
-  const dock = useRef<HTMLElement>(null)
-  const drawer = useRef<HTMLDivElement>(null)
-  const drawerFocus = useRef<string>(undefined)
-  const [folderOverrides, setFolderOverrides] = useState(() => ({
-    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(),
-  }))
-  const filesTrigger = useRef<HTMLButtonElement>(null)
-  const inlineTrigger = useRef<HTMLButtonElement>(null)
-  const restoreFilesFocus = useRef(false)
+  const panel = useFilesPanel({
+    visible, preferDock: preferFilesDock, setPreferDock: setPreferFilesDock,
+    listsThreads: Boolean(session.project_id && threadsTab), composer,
+  })
+  const { canDock, docked: dockFiles, drawerOpen, selection } = panel
+  const [contextPlace, setContextPlace] = useState<ContextPlace>(contextRoot)
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const { refresh } = files
   const projectFiles = useProjectFiles(api, session.project_id)
@@ -141,7 +120,6 @@ export function SessionWorkspace({
     () => new Map(launch?.files.map((file) => [file.id, file])),
   )
   const launched = useRef(!launch)
-  const projectPreview = selection.projectFile
   const location = useLocation()
   const navigate = useNavigate()
   const targetRun = new URLSearchParams(location.search).get('run')
@@ -186,9 +164,6 @@ export function SessionWorkspace({
     return () => onActivity(null)
   }, [active, onActivity, session.id])
 
-  if (!visible && (canDock || drawerOpen)) setFilesPanel({ canDock: false, drawerOpen: false })
-  if (!visible && (selection.path || selection.inline || projectPreview)) selectWorkspace({ type: 'close' })
-
   async function submit(text: string, requestPins = pinned) {
     if (!text || active || sharing || model.resolving || model.isSaving() || files.isUploading() || files.hasFailed) return
     const chosen = [...projectChoice.keys()]
@@ -218,44 +193,6 @@ export function SessionWorkspace({
     })
   })
 
-  useLayoutEffect(() => {
-    const element = shell.current
-    const unit = rem.current
-    if (!element || !unit) return
-    function measure() {
-      if (!element || !unit) return
-      const fits = fitsDock(element, unit)
-      if (dockFiles && !fits) {
-        const active = document.activeElement
-        drawerFocus.current = active && dock.current?.contains(active)
-          ? active.getAttribute('data-files-focus') ?? active.getAttribute('aria-label') ?? undefined
-          : undefined
-      }
-      setFilesPanel((current) => resizeFilesPanel(current, fits, preferFilesDock))
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    observer.observe(unit)
-    return () => observer.disconnect()
-  }, [dockFiles, preferFilesDock, visible])
-
-  // Following a thread from the drawer closes it, so focus goes to the button that reopens the list.
-  // Docked, the list stays open and takes focus back itself.
-  const focusAfterFollowing = useEffectEvent(() => {
-    if (!session.project_id || !threadsTab || document.activeElement !== document.body || !shell.current || !rem.current) return
-    if (!fitsDock(shell.current, rem.current)) filesTrigger.current?.focus({ preventScroll: true })
-  })
-  useLayoutEffect(() => {
-    if (visible) focusAfterFollowing()
-  }, [visible])
-
-  useLayoutEffect(() => {
-    if (!visible || !restoreFilesFocus.current) return
-    restoreFilesFocus.current = false
-    filesTrigger.current?.focus({ preventScroll: true })
-  }, [dockFiles, visible])
-
   if (!visible) return <>{observer}</>
 
   const canUpload = !active && !files.uploading && !sharing
@@ -282,40 +219,9 @@ export function SessionWorkspace({
   )
   const filesOpen = dockFiles || drawerOpen
 
-  function closeFilesDrawer() {
-    if (selection.inline) selectWorkspace({ type: 'close' })
-    setPreferFilesDock(false)
-    setFilesPanel((current) => ({ ...current, drawerOpen: false }))
-  }
-
   function openFromChat(path: string) {
-    inlineTrigger.current = null
-    const tab = tabForFile(path)
-    setFolderOverrides((current) => ({ ...current, [tab]: revealFileFolders(current[tab], path) }))
-    selectWorkspace({ type: 'open', path, fromChat: true })
+    panel.openFromChat(path)
     onThreadsTabChange?.(false)
-    showWorkspace()
-  }
-
-  function showWorkspace() {
-    if (canDock && !drawerOpen) {
-      setPreferFilesDock(true)
-    } else {
-      setFilesPanel((current) => ({ ...current, drawerOpen: true }))
-    }
-  }
-
-  function closePreview() {
-    if (selection.inline) {
-      if (drawerOpen) {
-        closeFilesDrawer()
-      } else {
-        selectWorkspace({ type: 'close' })
-        inlineTrigger.current?.focus({ preventScroll: true })
-      }
-      return
-    }
-    selectWorkspace({ type: 'close', restoreFocus: true })
   }
 
   const inline = selection.inline
@@ -328,22 +234,9 @@ export function SessionWorkspace({
   const filesToggle = (
     <Tooltip>
       <TooltipTrigger render={<Button
-        ref={filesTrigger} variant={filesOpen ? 'secondary' : 'ghost'} size="icon-sm"
+        ref={panel.toggleButton} variant={filesOpen ? 'secondary' : 'ghost'} size="icon-sm"
         aria-label="Toggle Files panel" aria-expanded={filesOpen} aria-haspopup={canDock && !drawerOpen ? undefined : 'dialog'}
-        onClick={() => {
-          if (!selection.inline) inlineTrigger.current = null
-          if (drawerOpen) {
-            closeFilesDrawer()
-          } else if (dockFiles && selection.inline) {
-            closePreview()
-            setPreferFilesDock(false)
-          } else if (canDock) {
-            restoreFilesFocus.current = true
-            setPreferFilesDock(!dockFiles)
-          } else {
-            setFilesPanel((current) => ({ ...current, drawerOpen: true }))
-          }
-        }}
+        onClick={panel.toggle}
       />}>
         <PanelRight aria-hidden="true" />
       </TooltipTrigger>
@@ -355,7 +248,7 @@ export function SessionWorkspace({
       <FilePreview
         key={`${previewPath}:${previewFile?.sha256 ?? previewFile?.revision ?? ''}`} api={api} projectId={projectId} sessionId={session.id} path={previewPath}
         heading={projectId && (previewFile ? `Thread file · ${formatFileSize(previewFile.size_bytes)}` : 'Thread file')}
-        onClose={dockFiles && !projectId ? closePreview : undefined}
+        onClose={dockFiles && !projectId ? panel.closePreview : undefined}
         onDownload={() => api.downloadFile(session.id, previewPath)}
         onSkillInstalled={onSkillInstalled}
         actions={projectId && previewFile && isRegistered(previewFile) && (
@@ -367,14 +260,10 @@ export function SessionWorkspace({
       />
     </Deferred>
   )
-  const openWorkspaceFile = (path: string) => {
-    inlineTrigger.current = null
-    selectWorkspace({ type: 'open', path })
-  }
   const projectViews = projectId && project ? {
     tab: threadsTab ? 'threads' as const : 'context' as const,
     onTabChange: (tab: 'threads' | 'context') => {
-      if (selection.inline) selectWorkspace({ type: 'close' })
+      if (selection.inline) panel.close()
       onThreadsTabChange?.(tab === 'threads')
     },
     threads: (
@@ -383,21 +272,16 @@ export function SessionWorkspace({
     context: (
       <ProjectContext
         api={api} project={project} files={projectFiles} place={contextPlace} onPlaceChange={setContextPlace}
-        file={projectPreview} onOpenFile={(file) => selectWorkspace({ type: 'open-project', file })}
-        onCloseFile={() => selectWorkspace({ type: 'close' })}
+        file={selection.projectFile} onOpenFile={panel.openProjectFile} onCloseFile={panel.close}
         selected={projectChoice} onToggle={(file) => setProjectChoice((current) => toggleProjectChoice(current, file))}
         onRecompute={(file) => {
-          selectWorkspace({ type: 'close' })
           setPrompt(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
-          if (drawerOpen) {
-            leaveForComposer.current = true
-            closeFilesDrawer()
-          } else composer.current?.focus()
+          panel.leaveToComposer()
         }}
         thread={{
           id: session.id, files: files.files, failed: Boolean(files.error),
           open: previewPath ? { path: previewPath, preview: filePreview } : undefined,
-          onOpen: openWorkspaceFile, onDownload: files.download,
+          onOpen: panel.openFile, onDownload: files.download,
         }}
       >
         {!dockFiles && attachments}
@@ -410,21 +294,18 @@ export function SessionWorkspace({
       session={session} files={files.files} error={files.error} canUpload={canUpload}
       attachments={dockFiles ? undefined : attachments}
       wide={dockFiles} tab={selection.tab} selectedPath={previewPath}
-      reveal={selection.reveal} focusPath={selection.focus} onFocusRestored={onFocusRestored}
-      folderOverrides={folderOverrides[selection.tab]}
+      reveal={selection.reveal} focusPath={selection.focus} onFocusRestored={panel.onFocusRestored}
+      folderOverrides={panel.folders}
       project={projectViews}
-      onFolderChange={(path, open) => {
-        const { tab } = selection
-        setFolderOverrides((current) => ({ ...current, [tab]: new Map(current[tab]).set(path, open) }))
-      }}
-      onTabChange={(tab) => selectWorkspace({ type: 'tab', tab })}
-      onBack={closePreview}
+      onFolderChange={panel.setFolder}
+      onTabChange={panel.showTab}
+      onBack={panel.closePreview}
       filesToggle={dockFiles ? filesToggle : undefined}
-      onUpload={upload} onPreview={openWorkspaceFile} onDownload={files.download}
+      onUpload={upload} onPreview={panel.openFile} onDownload={files.download}
       inlinePreview={inlinePart?.type === 'text'}
       preview={inline && inlinePart?.type === 'text' ? (
         <InlineMessagePreview key={`${inline.messageId}:${inline.partIndex}`} text={inlinePart.text}
-          onClose={dockFiles ? closePreview : undefined} />
+          onClose={dockFiles ? panel.closePreview : undefined} />
       ) : filePreview || undefined}
     />
   )
@@ -432,9 +313,9 @@ export function SessionWorkspace({
   return (
     <>
       {observer}
-      <span ref={rem} aria-hidden="true" className="invisible absolute h-px w-[1rem]" />
-      <ResizablePanelGroup elementRef={shell} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
-        <ResizablePanel id="chat" minSize={dockFiles ? `${chatMinRem}rem` : undefined}>
+      <span ref={panel.rem} aria-hidden="true" className="invisible absolute h-px w-[1rem]" />
+      <ResizablePanelGroup elementRef={panel.shell} orientation="horizontal" className="min-h-0 min-w-0 flex-1">
+        <ResizablePanel id="chat" minSize={dockFiles ? chatMinSize : undefined}>
           <section className={paneLayout} aria-label="Chat">
             <PageHeader title={session.title} parent={project && projectId && !project.archived_at ? { label: project.name, to: `/projects/${project.id}` } : undefined}>
               {projectId && onDeleteThread && (
@@ -480,11 +361,7 @@ export function SessionWorkspace({
                                   <Bubble variant="muted" align="end" className="max-w-[90%] sm:max-w-[80%]">
                                     <BubbleContent>
                                       <MessageParts parts={message.parts} preview={openFromChat} download={files.download}
-                                        openInline={(partIndex, trigger) => {
-                                          inlineTrigger.current = trigger
-                                          selectWorkspace({ type: 'open-inline', inline: { messageId: message.id, partIndex } })
-                                          showWorkspace()
-                                        }} />
+                                        openInline={(partIndex, trigger) => panel.openInline({ messageId: message.id, partIndex }, trigger)} />
                                     </BubbleContent>
                                   </Bubble>
                                 ) : (
@@ -606,7 +483,7 @@ export function SessionWorkspace({
           <>
             <ResizableHandle withHandle aria-label="Resize Files panel" />
             <ResizablePanel id="files" defaultSize="48%" minSize={filesMinSize} maxSize="64%" snapSizes={[filesMinSize, "48%", "64%"]}>
-              <aside ref={dock} aria-label="Workspace files" className={paneLayout}>
+              <aside ref={panel.dock} aria-label="Workspace files" className={paneLayout}>
                 {inspector}
               </aside>
             </ResizablePanel>
@@ -614,24 +491,10 @@ export function SessionWorkspace({
         )}
       </ResizablePanelGroup>
       <DeferredSheet
-        open={drawerOpen} onOpenChange={(open) => { if (!open) closeFilesDrawer() }} title="Workspace"
+        open={drawerOpen} onOpenChange={(open) => { if (!open) panel.closeDrawer() }} title="Workspace"
         headerClassName="sr-only"
         content={{
-          ref: drawer, side: 'right', finalFocus: () => {
-            const toComposer = leaveForComposer.current
-            leaveForComposer.current = false
-            if (toComposer) return composer.current
-            return inlineTrigger.current?.isConnected ? inlineTrigger.current : filesTrigger.current
-          },
-          initialFocus: () => {
-            const name = drawerFocus.current
-            drawerFocus.current = undefined
-            // Null starts at the first control. Undefined would leave focus behind the open drawer.
-            if (!name || !drawer.current) return null
-            const escaped = CSS.escape(name)
-            const match = drawer.current.querySelector<HTMLElement>(`[data-files-focus="${escaped}"], [aria-label="${escaped}"]`)
-            return match?.checkVisibility({ visibilityProperty: true }) ? match : null
-          },
+          ref: panel.drawer, side: 'right', initialFocus: panel.drawerInitialFocus, finalFocus: panel.drawerFinalFocus,
           className: 'w-[min(100%,32rem)] gap-0 data-[side=right]:w-[min(100%,32rem)] data-[side=right]:sm:max-w-none [&>[data-slot=sheet-close]]:top-2',
         }}
       >
