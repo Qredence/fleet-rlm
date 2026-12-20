@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { ApiError, type FleetApi, type Project, type ProjectFile, type Session, type Skill, type WorkspaceFile } from '@/lib/api'
+import { ApiError, type ChatModel, type FleetApi, type Project, type ProjectFile, type Session, type Skill, type WorkspaceFile } from '@/lib/api'
 import type { ChatSnapshot, createStreamingChat } from '@/lib/chat-stream'
 import type { FleetMessage } from '@/lib/messages'
 import { SessionWorkspace, type Launch } from './SessionWorkspace'
@@ -105,6 +105,7 @@ function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
 
 function renderWorkspace(api = fakeApi(), scope: {
   session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void; search?: string
+  onChatSettingsChange?: ComponentProps<typeof SessionWorkspace>['onChatSettingsChange']
 } = {}) {
   const user = userEvent.setup()
   const props = {
@@ -118,7 +119,7 @@ function renderWorkspace(api = fakeApi(), scope: {
           projectThreads={scope.threads} threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
-          onChatSettingsChange={vi.fn(async () => session)} {...props}
+          onChatSettingsChange={scope.onChatSettingsChange ?? vi.fn(async () => session)} {...props}
         />
       </SidebarProvider>
     </MemoryRouter>
@@ -261,6 +262,63 @@ describe('SessionWorkspace', () => {
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
       { text: 'Use @pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
     ))
+  })
+
+  describe('with model settings', () => {
+    const model = (changes: Partial<ChatModel> = {}) => ({
+      id: 'openai/gpt-5', label: 'GPT-5', efforts: ['low', 'high'], effort: 'low', ...changes,
+    }) as ChatModel
+
+    async function chooseHighEffort(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole('combobox', { name: 'Thinking effort: Low' }))
+      await user.click(await screen.findByRole('option', { name: 'High' }))
+    }
+
+    it('holds sending until the model loads, and reads it again when the window regains focus', async () => {
+      let resolveModel!: (value: ChatModel) => void
+      const getChatModel = vi.fn()
+        .mockImplementationOnce(() => new Promise<ChatModel>((resolve) => { resolveModel = resolve }))
+        .mockResolvedValue(model({ label: 'GPT-5 mini' }))
+      const { user } = renderWorkspace(fakeApi({ getChatModel }))
+      await screen.findByText('Summarize the report')
+      await user.type(composer(), 'Hello')
+      expect(sendButton().disabled).toBe(true)
+
+      resolveModel(model())
+      await waitFor(() => expect(sendButton().disabled).toBe(false))
+      expect(screen.getByRole('combobox', { name: 'Model: GPT-5' })).toBeTruthy()
+
+      fireEvent.focus(window)
+      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5 mini' })).toBeTruthy()
+    })
+
+    it('saves the thinking effort and holds sending until the save finishes', async () => {
+      let finishSave!: (value: Session) => void
+      const onChatSettingsChange = vi.fn(() => new Promise<Session>((resolve) => { finishSave = resolve }))
+      const getChatModel = vi.fn().mockResolvedValueOnce(model()).mockResolvedValue(model({ effort: 'high' }))
+      const { user } = renderWorkspace(fakeApi({ getChatModel }), { onChatSettingsChange })
+      await screen.findByText('Summarize the report')
+      await user.type(composer(), 'Hello')
+      await chooseHighEffort(user)
+
+      expect(onChatSettingsChange).toHaveBeenCalledWith({ reasoning_override: { model: 'openai/gpt-5', effort: 'high' } })
+      await waitFor(() => expect(sendButton().disabled).toBe(true))
+
+      finishSave(session)
+      await waitFor(() => expect(sendButton().disabled).toBe(false))
+      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+    })
+
+    it('reports a failed save and reads the stored model again', async () => {
+      const getChatModel = vi.fn().mockResolvedValueOnce(model()).mockResolvedValue(model({ effort: 'high' }))
+      const onChatSettingsChange = vi.fn(async () => { throw new Error('Settings unavailable') })
+      const { user } = renderWorkspace(fakeApi({ getChatModel }), { onChatSettingsChange })
+      await chooseHighEffort(user)
+
+      expect(await screen.findByText('Settings unavailable')).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+      expect(getChatModel).toHaveBeenCalledTimes(2)
+    })
   })
 
   it('ignores uploads while a turn is active', async () => {
