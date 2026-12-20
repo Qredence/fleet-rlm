@@ -151,8 +151,9 @@ async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None
         image = await images.get(image.id, wait="ready", timeout=3600)
         if image.status != "ready":
             cause = _BUILD_FAILURES.get(image.last_build.cause or "") if image.last_build else None
+            detail = ": ".join(filter(None, (cause, image.error))) or "no reason given"
             raise RuntimeError(
-                f"Image {name} is {image.status}: {cause or image.error}. "
+                f"Image {name} is {image.status}: {detail}. "
                 "Read its build logs in the Daytona dashboard."
             )
         log(f"Image {name} ready. Preparing the dataset volume…")
