@@ -1,0 +1,23 @@
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_4c53cda54184d8::t_2d647e5b7066ec 24,30,206-209,228,279,618-619,621,643,648-649,651-652,671-674
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_4c53cda54184d8::t_d93b83e7cb5e76 3,9,108,122,267-323
+frontend/src/hooks/use-chat-model.ts
+  s_4c53cda54184d8::t_73beda834e5ada 1-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4c73b5e7630772632b74dde6a497ad1cb8c789f8",
+  "prompts": {},
+  "sessions": {
+    "s_4c53cda54184d8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "15e765c7-2f14-461a-b02f-3d75d1b0fda9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
