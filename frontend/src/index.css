@@ -4,6 +4,12 @@
 @import "@fontsource-variable/inter/opsz.css";
 @import "@fontsource-variable/inter/opsz-italic.css";
 
+@source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/cjk/dist/*.js";
+@source "../node_modules/@streamdown/code/dist/*.js";
+@source "../node_modules/@streamdown/math/dist/*.js";
+@source "../node_modules/@streamdown/mermaid/dist/*.js";
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -401,50 +407,6 @@
 
     [data-slot="prompt-input"] {
         --prompt-inner-radius: max(0px, calc(var(--radius-2xl) - (var(--spacing) * 2) - 1px));
-    }
-
-    .markdown {
-        @apply flex min-w-0 flex-col gap-2 text-sm leading-relaxed wrap-break-word;
-    }
-
-    .markdown :is(h1, h2, h3, h4) {
-        @apply font-semibold tracking-tight;
-    }
-
-    .markdown :is(h1, h2) {
-        @apply mt-3 text-base;
-    }
-
-    .markdown a {
-        @apply text-foreground underline decoration-muted-foreground/60 underline-offset-3 hover:decoration-foreground;
-    }
-
-    .markdown ul {
-        @apply list-disc pl-5;
-    }
-
-    .markdown ol {
-        @apply list-decimal pl-5;
-    }
-
-    .markdown blockquote {
-        @apply border-l-2 pl-3 text-muted-foreground;
-    }
-
-    .markdown pre {
-        @apply overflow-x-auto rounded-xl border bg-muted/60 p-3 text-xs;
-    }
-
-    .markdown :not(pre) > code {
-        @apply rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs;
-    }
-
-    .markdown table {
-        @apply block max-w-full overflow-x-auto;
-    }
-
-    .markdown :is(th, td) {
-        @apply border px-2.5 py-1.5 text-left;
     }
 
     /* Optimization Control Plane: container-aware CSS Subgrid with explicit fallback */

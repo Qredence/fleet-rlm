@@ -22,6 +22,14 @@ Use `pnpm typecheck` to check the application and Vite configuration, and `pnpm 
 
 The check uses Vite's TSX parser, not a source-text search. It does not evaluate arbitrary class helpers, follow imported style data, or infer UI behavior from classes. Use browser checks for layout, appearance and focus changes. Run the policy fixtures with `pnpm test check-design.test.mjs`.
 
+## Markdown
+
+Render Markdown through `src/components/Markdown.tsx`, which configures [Streamdown](https://streamdown.ai) for model output. It drops raw HTML and shows image descriptions instead of loading images. It also leaves out Streamdown's `harden` step, which blocks workspace links such as `artifacts/report.csv`; sanitizing still removes unsafe URL schemes.
+
+Mermaid diagrams can reference remote images and styles in their own syntax. The Content Security Policy in `index.html` blocks those requests, so keep it when you change how images, fonts or styles load.
+
+Shiki, KaTeX and Mermaid load with the first code block, formula or diagram. Import `@streamdown/code`, `@streamdown/math` and `@streamdown/mermaid` dynamically, because a static import adds them to every chat. Python traces color their source through the same highlighter, `src/lib/code-highlighter.ts`.
+
 ## DOM tests
 
 Vitest runs in Node by default. A test that renders interactive components opts into jsdom with a `// @vitest-environment jsdom` comment on its first line and imports `@/test/dom`, which cleans up after each test and stubs the layout APIs jsdom lacks. Use Testing Library queries by role and label, assert what the user sees, and stub `fetch` so the test runs offline.

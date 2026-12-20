@@ -9,3 +9,12 @@ export function ago(iso: string, now: number) {
   const days = Math.round(hours / 24)
   return Math.abs(days) < 30 ? relative.format(days, 'day') : new Date(iso).toLocaleDateString()
 }
+
+const timestamp = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+/** A date and time such as "Mar 4, 09:30 AM". Text that is not a date is returned unchanged. */
+export function formatTimestamp(iso: string | null | undefined, empty = '—') {
+  if (!iso) return empty
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime()) ? iso : timestamp.format(date)
+}

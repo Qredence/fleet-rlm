@@ -1,15 +1,14 @@
 import { Activity, Brain, FolderDown } from 'lucide-react'
-import { useState, type ComponentProps } from 'react'
-import Markdown, { type Components, type ExtraProps, type Options } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { createContext, useContext, useState, type ComponentProps } from 'react'
+import type { ExtraProps } from 'streamdown/core'
+import { Markdown } from '@/components/Markdown'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle,
 } from '@/components/ui/trace'
-import { followMarkdownFragment } from '@/lib/markdown-fragments'
 import type { Memory } from '@/lib/api'
-import type { FleetPart, RecordedSpan, RunActivity } from '@/lib/messages'
+import type { FleetPart, RecordedSpan, RunActivity, WorkspaceFileEntry } from '@/lib/messages'
 import { runActivityTitle } from '@/lib/run-activity'
 import { isInlineDocument } from '@/lib/workspace-browser'
 import { FileTree } from './FileTree'
@@ -29,15 +28,23 @@ function ChatMarkdownLink({ node: _node, href, children, ...props }: ComponentPr
   )
 }
 
-const chatMarkdown = {
-  skipHtml: true,
-  remarkPlugins: [remarkGfm],
-  components: {
-    a: ChatMarkdownLink,
-    // Keep descriptions readable without loading resources from message content.
-    img: ({ alt }) => alt || null,
-  },
-} satisfies Options
+/** Links read the latest files from here, so a new file tree updates them without parsing the answer again. */
+const AnswerFiles = createContext<{ files: WorkspaceFileEntry[]; preview: (path: string) => void }>({ files: [], preview: () => {} })
+
+function AnswerLink({ href, children, ...attributes }: ComponentProps<'a'> & ExtraProps) {
+  const { files, preview } = useContext(AnswerFiles)
+  const path = href?.replace(/^\/workspace\//, '')
+  const source = isInlineDocument(path)
+  if (!source && !path?.startsWith('artifacts/')) return <ChatMarkdownLink {...attributes} href={href}>{children}</ChatMarkdownLink>
+  const file = files.find((candidate) => (source || candidate.kind === 'artifact') && (
+    candidate.path === path || candidate.path.split('/').map(encodeURIComponent).join('/') === path
+  ))
+  if (!file) return <span>{children}</span>
+  return (
+    <button type="button" className="inline cursor-pointer text-left text-primary underline underline-offset-4"
+      onClick={() => preview(file.path)}>{children}</button>
+  )
+}
 
 type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' | 'tool-python_exec' }>
 
@@ -122,23 +129,7 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
   ))
   const latestTree = parts.findLast((part) => part.type === 'data-file-tree')
   const publishedArtifacts = latestTree?.data.files.filter(file => file.kind === 'artifact') ?? []
-  const answerComponents: Components = {
-    ...chatMarkdown.components,
-    a: ({ href, children, ...attributes }) => {
-      const path = href?.replace(/^\/workspace\//, '')
-      const source = isInlineDocument(path)
-      if (!source && !path?.startsWith('artifacts/')) return <ChatMarkdownLink {...attributes} href={href}>{children}</ChatMarkdownLink>
-      const candidates = source ? latestTree?.data.files : publishedArtifacts
-      const artifact = candidates?.find(file => (
-        file.path === path || file.path.split('/').map(encodeURIComponent).join('/') === path
-      ))
-      if (!artifact) return <span>{children}</span>
-      return (
-        <button type="button" className="inline cursor-pointer text-left text-primary underline underline-offset-4"
-          onClick={() => preview(artifact.path)}>{children}</button>
-      )
-    },
-  }
+  const answerFiles = { files: latestTree?.data.files ?? [], preview }
   const submittedPaths = new Set<string>()
   let hasArtifactList = false
   for (const output of submissions.values()) {
@@ -246,7 +237,7 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
               </TraceLine>
             </TraceCollapsibleTrigger>
             <TraceCollapsibleContent>
-              <div className="markdown text-sm" onClick={followMarkdownFragment}><Markdown {...chatMarkdown}>{part.text}</Markdown></div>
+              <Markdown link={ChatMarkdownLink} streaming={streaming}>{part.text}</Markdown>
             </TraceCollapsibleContent>
           </TraceCollapsible>
         )
@@ -289,11 +280,11 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
           </div>
         )
         return (
-          <div className="markdown min-w-0" key={index} onClick={followMarkdownFragment}>
-            <Markdown {...chatMarkdown} components={answerComponents}>
+          <AnswerFiles key={index} value={answerFiles}>
+            <Markdown link={AnswerLink} streaming={live && part.state === 'streaming'}>
               {part.text.replace(/(^|\s)(#\/sessions\/[a-f0-9-]{36}\?run=[a-f0-9-]{36})/gi, '$1[Source thread]($2)')}
             </Markdown>
-          </div>
+          </AnswerFiles>
         )
       default:
         return null

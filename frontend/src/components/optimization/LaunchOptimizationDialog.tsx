@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronDown, Eye, EyeOff, KeyRound, Play } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
 import { ModelCombobox } from '@/components/optimization/ModelCombobox'
+import { FLEET_CHALLENGE_DATASET } from '@/components/optimization/metrics-catalog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -62,8 +63,6 @@ export interface LaunchDefaults {
   judgeLm?: LMRoleSelection | null
   decisionLm?: LMRoleSelection | null
 }
-
-export const FLEET_CHALLENGE_DATASET = 'builtin:rlm:challenge-v1'
 
 const WORKSPACE_PROVIDER_VALUE = '__workspace__'
 

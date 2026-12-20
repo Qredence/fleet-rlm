@@ -1,76 +1,35 @@
-import * as React from "react"
+import { createElement, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import type { HighlightResult } from 'streamdown/core'
+import { codeHighlighter } from '@/lib/code-highlighter'
 
-import type { loadHighlighter } from "@/lib/highlighter"
+function renderTokens(tokens: HighlightResult['tokens'][number]) {
+  return tokens.map(({ content, htmlStyle }, index) => createElement('span', {
+    key: index,
+    // Shiki sets the light color inline, where it would override the dark theme.
+    style: { '--shiki-light': htmlStyle?.color, '--shiki-dark': htmlStyle?.['--shiki-dark'] } as CSSProperties,
+    className: 'text-(--shiki-light) dark:text-(--shiki-dark)',
+  }, content))
+}
 
-export function useHighlightedCode(value: string, language: string) {
+/** Returns one node per line. A line is plain text until its colors are ready. */
+export function useHighlightedCode(value: string, language: string): ReactNode[] {
   // A trailing newline would render as an extra empty line.
-  const code = value.endsWith("\n") ? value.slice(0, -1) : value
-  const [loaded, setLoaded] = React.useState<{
-    language: string
-    highlighter: Awaited<ReturnType<typeof loadHighlighter>>
-  } | null>(null)
-  const highlighter = loaded?.language === language ? loaded.highlighter : null
+  const code = value.endsWith('\n') ? value.slice(0, -1) : value
+  const [tokens, setTokens] = useState<HighlightResult['tokens']>([])
 
-  React.useEffect(() => {
-    let cancelled = false
-
-    import("@/lib/highlighter")
-      .then((module) => module.loadHighlighter(language))
-      .then((next) => {
-        if (!cancelled) {
-          setLoaded({ language, highlighter: next })
-        }
-      })
-      .catch(() => {})
-
-    return () => {
-      cancelled = true
+  useEffect(() => {
+    let current = true
+    const show = (result: HighlightResult) => {
+      if (current) setTokens(result.tokens)
     }
-  }, [language])
+    const cached = codeHighlighter.highlight({ code, language, themes: codeHighlighter.getThemes() }, show)
+    if (cached) show(cached)
+    return () => { current = false }
+  }, [code, language])
 
-  // The complete lines, highlighted. While the code streams, only the new
-  // lines are tokenized, starting from the grammar state of the last one.
-  const [done, setDone] = React.useState<{
-    highlighter: typeof highlighter
-    text: string
-    lines: React.ReactNode[]
-    state?: Parameters<NonNullable<typeof highlighter>["highlight"]>[1]
-  }>({ highlighter: null, text: "", lines: [] })
-
-  let next = done
-
-  if (next.highlighter !== highlighter || !code.startsWith(next.text)) {
-    next = { highlighter, text: "", lines: [] }
-  }
-
-  const end = code.lastIndexOf("\n") + 1
-
-  if (highlighter && end > next.text.length) {
-    const result = highlighter.highlight(
-      code.slice(next.text.length, end - 1),
-      next.state
-    )
-
-    next = {
-      highlighter,
-      text: code.slice(0, end),
-      lines: [...next.lines, ...result.lines],
-      state: result.state,
-    }
-  }
-
-  if (next !== done) {
-    setDone(next)
-  }
-
-  // The last line is still being written, so it is tokenized on every render.
-  const tail = code.slice(end)
-
-  return React.useMemo(() => {
-    if (!highlighter) {
-      return code.split("\n")
-    }
-
-    return [...next.lines, highlighter.highlight(tail, next.state).lines[0]]
-  }, [code, highlighter, next, tail])
+  return useMemo(() => code.split('\n').map((line, index) => {
+    // While code streams, the tokens can be one update behind the text.
+    const row = tokens[index]
+    return row?.map(({ content }) => content).join('') === line ? renderTokens(row) : line
+  }), [code, tokens])
 }

@@ -71,6 +71,7 @@ import {
 import { Elevated } from '@/lib/elevated'
 import { fontWeights } from '@/lib/font-weight'
 import { typeClass } from '@/lib/type-scale'
+import { formatTimestamp } from '@/lib/relative-time'
 
 const API_MODE_LABEL: Record<LLMProviderApiMode, string> = {
   auto: 'Auto',
@@ -80,18 +81,6 @@ const API_MODE_LABEL: Record<LLMProviderApiMode, string> = {
 
 const FERNET_KEY_SNIPPET =
   'uv run python -c "from cryptography.fernet import Fernet; print(\'FLEET_CREDENTIALS_ENCRYPTION_KEY=\' + Fernet.generate_key().decode())"'
-
-function formatTimestamp(iso: string | null | undefined): string {
-  if (!iso) return 'Never tested'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date)
-}
 
 interface ProviderFormBodyProps {
   dialects: ProviderDialectView[]
@@ -822,7 +811,7 @@ export function ProvidersSection({
                     <p className={`${typeClass('caption')} tabular-nums text-muted-foreground`}>
                       {provider.cached_models.length} cached model
                       {provider.cached_models.length === 1 ? '' : 's'} ·{' '}
-                      {formatTimestamp(provider.last_tested_at)}
+                      {formatTimestamp(provider.last_tested_at, 'Never tested')}
                     </p>
                     {notice && (
                       <p

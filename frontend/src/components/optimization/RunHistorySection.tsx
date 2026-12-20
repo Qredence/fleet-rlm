@@ -33,6 +33,7 @@ import type {
   OptimizationOverview,
 } from '@/lib/api'
 import { fontWeights } from '@/lib/font-weight'
+import { formatTimestamp } from '@/lib/relative-time'
 import { typeClass } from '@/lib/type-scale'
 import { RunInspectorPanel } from './RunInspectorPanel'
 
@@ -52,17 +53,6 @@ const STATUS_BADGE: Record<
   completed: { label: 'Completed', variant: 'secondary' },
   failed: { label: 'Failed', variant: 'destructive' },
   cancelled: { label: 'Cancelled', variant: 'outline' },
-}
-
-function formatTime(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date)
 }
 
 export function RunHistorySection({
@@ -308,7 +298,7 @@ export function RunHistorySection({
                           )}
                         </TableCell>
                         <TableCell data-label="Started" className="text-right tabular-nums">
-                          {formatTime(job.started_at ?? job.created_at)}
+                          {formatTimestamp(job.started_at ?? job.created_at)}
                         </TableCell>
                       </TableRow>
                     )
