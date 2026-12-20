@@ -14,6 +14,10 @@
 
 /* The `fontWeights` presets as classes, for text whose weight does not change. Keep the values in
    step with lib/font-weight.ts. */
+@utility weight-normal {
+  font-variation-settings: 'wght' 400, 'opsz' 14;
+}
+
 @utility weight-semibold {
   font-variation-settings: 'wght' 550, 'opsz' 18;
 }

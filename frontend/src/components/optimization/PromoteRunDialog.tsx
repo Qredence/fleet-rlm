@@ -13,8 +13,10 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { errorMessage, type OptimizationJobDetail, type TargetStatusSummary } from '@/lib/api'
 import { typeClass } from '@/lib/type-scale'
+import { cn } from '@/lib/utils'
 import { formatRate, formatScore } from './holdout-score'
 import { asRecord, buildModelsProvenance, targetTitle, type PromotionEligibility } from './optimization-report'
 
@@ -78,27 +80,26 @@ function comparisonRows(job: OptimizationJobDetail, active: TargetStatusSummary 
 }
 
 function PromotionComparisonTable({ rows }: { rows: ComparisonRow[] }) {
-  const cell = `${typeClass('caption')} px-2.5 py-1.5`
   return (
     <div className="overflow-x-auto rounded-lg border" data-testid="promote-comparison-table">
-      <table className="w-full border-collapse text-left">
-        <thead>
-          <tr className="border-b bg-muted/40">
-            <th className={`${cell} font-medium text-muted-foreground`}>Attribute</th>
-            <th className={`${cell} font-medium text-muted-foreground`}>Currently active</th>
-            <th className={`${cell} font-medium text-foreground`}>Candidate</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y">
+      <Table size="compact">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Attribute</TableHead>
+            <TableHead>Currently active</TableHead>
+            <TableHead>Candidate</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.map(({ label, active, candidate, valueClass }) => (
-            <tr key={label}>
-              <td className={`${cell} text-muted-foreground`}>{label}</td>
-              <td className={`${cell} ${valueClass ?? ''} text-muted-foreground`}>{active}</td>
-              <td className={`${cell} ${valueClass ?? 'font-medium'} text-foreground`}>{candidate}</td>
-            </tr>
+            <TableRow key={label} className="last:*:border-b-0">
+              <TableCell className="weight-normal">{label}</TableCell>
+              <TableCell className={cn('weight-normal', valueClass)}>{active}</TableCell>
+              <TableCell className={cn('weight-normal text-foreground', valueClass)}>{candidate}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   )
 }
@@ -151,7 +152,7 @@ export function PromoteRunDialog({
   return (
     <>
       <Button size="sm" disabled={!canPromote} onClick={start} data-testid="promote-run-button">
-        <Sparkles className="size-3.5" aria-hidden="true" />
+        <Sparkles data-icon="inline-start" aria-hidden="true" />
         {isCurrentlyPromoted ? 'Promoted' : 'Promote'}
       </Button>
       <AlertDialog
@@ -224,7 +225,7 @@ export function PromoteRunDialog({
               disabled={promoting || (requiresConfirmation && !confirmNonQualifying)}
               onClick={promote}
             >
-              <Play className="size-3.5" aria-hidden="true" />
+              <Play data-icon="inline-start" aria-hidden="true" />
               {promoting ? 'Promoting…' : 'Promote live'}
             </AlertDialogAction>
           </AlertDialogFooter>

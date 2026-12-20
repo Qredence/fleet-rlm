@@ -1,6 +1,7 @@
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { OptimizationJobDetail, OptimizationJobSummary, TargetStatusSummary } from '@/lib/api'
 import { typeClass } from '@/lib/type-scale'
@@ -187,16 +188,19 @@ export function RunInspectorPanel({ job, loading, ...actions }: RunInspectorPane
 
   if (!job) {
     return (
-      <div className="flex flex-col items-start gap-2 rounded-xl border bg-card p-5">
-        <h3 className={`${typeClass('subtitle')} weight-semibold`}>Run Inspector</h3>
-        <p className={`${typeClass('body')} text-muted-foreground`}>
-          Select an optimization run from the table to inspect gate verdicts, holdout deltas,
-          parameter or prompt diffs, logs, and promotion controls.
-        </p>
-      </div>
+      <Empty className="border border-solid bg-card">
+        <EmptyHeader>
+          <EmptyTitle role="heading" aria-level={3}>Run Inspector</EmptyTitle>
+          <EmptyDescription>
+            Select an optimization run from the table to inspect gate verdicts, holdout deltas,
+            parameter or prompt diffs, logs, and promotion controls.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
     )
   }
 
   if (job.target === 'skill_revision') return <SkillRevisionReport job={job} onRerun={actions.onRerun} />
-  return <RunReport job={job} {...actions} />
+  // Keyed by run, so a confirmation or an icon transition never carries over to another run.
+  return <RunReport key={job.id} job={job} {...actions} />
 }

@@ -1,6 +1,6 @@
 import { ArrowUpRight, FileDiff, RotateCcw } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,10 +11,12 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
 } from '@/components/ui/code-block'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { OptimizationJobDetail } from '@/lib/api'
 import { formatTimestamp } from '@/lib/relative-time'
 import { typeClass } from '@/lib/type-scale'
+import { cn } from '@/lib/utils'
 import { formatRate, formatScore } from './holdout-score'
 import {
   asRecord,
@@ -106,12 +108,12 @@ export function RunHeader({ job, summary, eligibility, promoteAction, onRerun, o
             nativeButton={false}
             render={<a href={mlflowUrl} target="_blank" rel="noreferrer" />}
           >
-            <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            <ArrowUpRight data-icon="inline-start" aria-hidden="true" />
             MLflow
           </Button>
         )}
         <Button size="sm" variant="outline" onClick={() => onRerun(job)}>
-          <RotateCcw className="size-3.5" aria-hidden="true" />
+          <RotateCcw data-icon="inline-start" aria-hidden="true" />
           Re-run
         </Button>
         {comparable && onCompare && (
@@ -129,18 +131,21 @@ export function VerdictBanner({ job, summary }: SectionProps) {
   if (summary.phase === 'baseline') return null
   const { kind, title, subtitle } = runVerdict(job, summary)
   return (
-    <div
-      className={`flex items-start gap-2.5 rounded-lg border p-3 ${
-        kind === 'fail' ? 'border-destructive/30 bg-destructive/5' : 'border-border bg-muted/20'
-      }`}
+    // Not a live region: the page announces run progress itself.
+    <Alert
+      role={undefined}
+      className={cn(
+        'flex items-start gap-2.5 p-3',
+        kind === 'fail' ? 'border-destructive/30 bg-destructive/5' : 'border-border bg-muted/20',
+      )}
       data-testid="run-verdict-banner"
     >
       <VerdictIcon kind={kind} className="mt-0.5 size-4" />
       <div className="min-w-0 flex-1">
-        <p className={`${typeClass('body')} text-foreground weight-semibold`}>{title}</p>
-        {subtitle && <p className={`${typeClass('caption')} mt-0.5 text-muted-foreground`}>{subtitle}</p>}
+        <AlertTitle className={cn(typeClass('body'), 'text-foreground weight-semibold')}>{title}</AlertTitle>
+        {subtitle && <AlertDescription className={cn(typeClass('caption'), 'mt-0.5')}>{subtitle}</AlertDescription>}
       </div>
-    </div>
+    </Alert>
   )
 }
 
@@ -206,18 +211,21 @@ export function MetricCards({ job, summary }: SectionProps) {
   )
 }
 
+// Lines the table up with the cards around it, and keeps it inside a phone-width panel.
+const FLUSH_ROW = '*:first:pl-0 *:last:pr-0'
+
 function BaselineRow({ family, value }: { family: string; value: unknown }) {
   const row = asRecord(value)
   const measured = Number(row?.measured ?? 0)
   const passed = Math.round(Number(row?.pass_rate ?? 0) * measured)
   return (
-    <tr className="border-b">
-      <th scope="row" className="py-2 pr-3 text-left">{family.replace('.', ' · ')}</th>
-      <td className="py-2 pr-3 tabular-nums">
+    <TableRow className={FLUSH_ROW}>
+      <TableHead scope="row">{family.replace('.', ' · ')}</TableHead>
+      <TableCell className="tabular-nums weight-normal">
         {passed}/{measured} scored{measured !== row?.expected ? ` (${row?.expected} expected)` : ''}
-      </td>
-      <td className="py-2 tabular-nums">{formatRate(row?.correctness)}</td>
-    </tr>
+      </TableCell>
+      <TableCell className="tabular-nums weight-normal">{formatRate(row?.correctness)}</TableCell>
+    </TableRow>
   )
 }
 
@@ -236,19 +244,19 @@ export function BaselineResults({ job, summary }: SectionProps) {
       )}
       {families.length > 0 && (
         <div className="overflow-x-auto">
-          <table className={`w-full text-left ${typeClass('caption')}`}>
+          <Table size="compact">
             <caption className="sr-only">Development results by split and family</caption>
-            <thead>
-              <tr className="border-b">
-                <th scope="col" className="py-2 pr-3">Split and family</th>
-                <th scope="col" className="py-2 pr-3">Exact passes</th>
-                <th scope="col" className="py-2">Mean correctness</th>
-              </tr>
-            </thead>
-            <tbody>
+            <TableHeader>
+              <TableRow className={FLUSH_ROW}>
+                <TableHead scope="col">Split and family</TableHead>
+                <TableHead scope="col">Exact passes</TableHead>
+                <TableHead scope="col">Mean correctness</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {families.map(([family, value]) => <BaselineRow key={family} family={family} value={value} />)}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       )}
     </>
@@ -265,7 +273,7 @@ export function FullDiffButton({ onClick }: { onClick: () => void }) {
       className="w-full justify-center"
       data-testid="open-full-diff-button"
     >
-      <FileDiff className="size-3.5" aria-hidden="true" />
+      <FileDiff data-icon="inline-start" aria-hidden="true" />
       Open Full Diff &amp; Diagnostics
     </Button>
   )
@@ -283,7 +291,7 @@ export function GateChecklist({ summary: { checks, comparisonVerdict } }: { summ
           <li key={check.name} className="flex items-start gap-2">
             <VerdictIcon kind={check.passed ? 'pass' : 'fail'} className="mt-0.5 size-3.5" />
             <div className="min-w-0 flex-1">
-              <p className={`${typeClass('caption')} ${check.passed ? 'text-foreground' : 'text-destructive'} weight-semibold`}>
+              <p className={cn(typeClass('caption'), 'weight-semibold', check.passed ? 'text-foreground' : 'text-destructive')}>
                 {check.label}
               </p>
               {check.reason && <p className={captionClass}>{check.reason}</p>}
@@ -324,7 +332,7 @@ function SkillRoutingCalibration({ before, after }: {
     ['exclusion_violations', 'Explicit exclusion violations'],
   ] as const
   return (
-    <section className="space-y-2 rounded-lg border p-3">
+    <section className="flex flex-col gap-2 rounded-lg border p-3">
       <h4 className={typeClass('body')}>Skill routing calibration</h4>
       <dl className="grid grid-cols-2 gap-2">
         {metrics.map(([key, label]) => {
@@ -415,7 +423,7 @@ function CopyableBlock({ title, copyLabel, value, heightClass }: {
       </CodeBlockHeader>
       <CodeBlockContent
         wrap
-        className={`${heightClass} overflow-y-auto overscroll-contain [scrollbar-gutter:stable]`}
+        className={cn('overflow-y-auto overscroll-contain [scrollbar-gutter:stable]', heightClass)}
       >
         {value}
       </CodeBlockContent>
