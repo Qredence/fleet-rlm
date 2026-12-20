@@ -11,7 +11,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type { SessionChat } from '@/hooks/use-session-chat'
 import type { Transcript } from '@/hooks/use-transcript'
 import type { FleetMessage } from '@/lib/messages'
-import { answerTurn } from '@/lib/save-draft'
 import { ChatMessage, type MessageContext } from './ChatMessage'
 import { ChatPlaceholder } from './ChatPlaceholder'
 
@@ -27,6 +26,12 @@ export function ChatTranscript({ transcript, messages, status, linkedRun, hasSki
     <ChatPlaceholder showHeader={false} loading={!transcript.error} error={transcript.error} actionLabel="Retry" onAction={transcript.retry} />
   )
   const latestPromptIndex = messages.findLastIndex((message) => message.role === 'user')
+  const turns = new Map<string, number>()
+  if (context.projectId) {
+    for (const message of messages) {
+      if (message.role === 'assistant') turns.set(message.id, turns.size + 1)
+    }
+  }
   return (
     <Deferred fallback={(
       <div role="status" aria-label="Loading transcript" className="chat-content-rail min-h-0 flex-1 pt-5 sm:pt-7">
@@ -50,7 +55,7 @@ export function ChatTranscript({ transcript, messages, status, linkedRun, hasSki
                   >
                     <ChatMessage
                       message={message} linked={linkedRun === message.id} context={context}
-                      turn={context.projectId ? answerTurn(messages, message.id) : 0}
+                      turn={turns.get(message.id) ?? 0}
                       live={latest && status === 'streaming'} pending={latest && status !== 'ready'}
                     />
                   </MessageScrollerItem>

@@ -34,11 +34,12 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
   onSubmit: (text: string, pins?: string[]) => Promise<void>
 }) {
   const modelLocked = chat.active || model.saving
+  const submitDisabled = !loaded || model.resolving || model.saving || sharing.sharing || files.uploading || files.hasFailed
   const latestPrompt = messages.findLast((message) => message.role === 'user')
   return (
     <div className="chat-content-rail flex shrink-0 flex-col gap-2 pb-3 sm:pb-5">
       <ChatError
-        chat={chat} modelError={model.error} skillsError={skillsError} projectError={sharing.error} retryDisabled={modelLocked}
+        chat={chat} modelError={model.error} skillsError={skillsError} projectError={sharing.error} retryDisabled={chat.active || submitDisabled}
         onRetry={latestPrompt && (() => {
           const text = latestPrompt.parts.flatMap((part) => part.type === 'text' ? [part.text] : []).join(' ')
           void onSubmit(text, draft.lastPins())
@@ -54,7 +55,7 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
         skills={skills} pinned={draft.pinned} setPinned={draft.setPinned} value={draft.text}
         onValueChange={draft.setText}
         onSubmit={onSubmit} onStop={chat.stop} loading={chat.active}
-        submitDisabled={!loaded || model.resolving || model.saving || sharing.sharing || files.uploading || files.hasFailed}
+        submitDisabled={submitDisabled}
         attachments={attachments} onUpload={onUpload}
         projectUpload={inProject}
         context={inProject && draft.choice.size > 0 ? (

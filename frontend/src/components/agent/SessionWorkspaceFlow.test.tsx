@@ -360,6 +360,23 @@ describe('SessionWorkspace', () => {
     expect(api.uploadFile).not.toHaveBeenCalled()
   })
 
+  it('disables model retry until a failed upload is dismissed', async () => {
+    chat = fakeChat(transcript)
+    chat.sendMessage.mockRejectedValueOnce(new Error('Choose another model and retry'))
+    stream.createStreamingChat.mockReturnValueOnce(chat)
+    const { user } = renderWorkspace(fakeApi({ uploadFile: vi.fn().mockRejectedValue(new Error('Upload failed')) }))
+    await screen.findByText('Summarize the report')
+    await user.type(composer(), 'Hello{Enter}')
+    const retry = await screen.findByRole<HTMLButtonElement>('button', { name: 'Retry last request with selected model' })
+    expect(retry.disabled).toBe(false)
+
+    await user.upload(screen.getByLabelText('Attach workspace files'), new File(['a'], 'a.csv'))
+    const dismiss = await screen.findByRole('button', { name: 'Dismiss a.csv' })
+    expect(retry.disabled).toBe(true)
+    await user.click(dismiss)
+    expect(retry.disabled).toBe(false)
+  })
+
   it('blocks sending until an upload finishes', async () => {
     let finishUpload!: (file: WorkspaceFile) => void
     const uploadFile = vi.fn(() => new Promise<WorkspaceFile>((resolve) => {
@@ -798,6 +815,16 @@ describe('SessionWorkspace', () => {
       } finally {
         narrow.mockRestore()
       }
+    })
+
+    it('numbers project answers independently of user messages', async () => {
+      const messages = [...transcript, { ...transcript[0], id: 'u2' }, { ...transcript[1], id: 'a2' }]
+      const api = projectApi({ getMessagePage: vi.fn(async () => page(messages)) })
+      renderWorkspace(api, { session: projectSession, project })
+      const buttons = await screen.findAllByRole('button', { name: /Save answer/ })
+      expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Save answer 1 to project as a note', 'Save answer 2 to project as a note',
+      ])
     })
 
     it('saves an answer as a reviewed note with its exact digest', async () => {
