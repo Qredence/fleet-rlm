@@ -1,0 +1,58 @@
+frontend/src/pages/OptimizationPage.test.tsx
+  s_622a5722f2acde::t_03761d743b08e7 312,443,1045
+frontend/src/components/optimization/MetricsSection.test.tsx
+  s_622a5722f2acde::t_03761d743b08e7 38
+backend/src/fleet_rlm/http/optimizations.py
+  s_622a5722f2acde::t_03761d743b08e7 908-911
+  s_622a5722f2acde::t_df5076391ecb62 105,232-281,288,906-907,912-917
+backend/tests/test_optimization_ui_api.py
+  s_cabe51ba195502::t_a7f4ccb3113a47 2221-2248,2269-2315,2821-2827
+docs/evaluation.md
+  s_cabe51ba195502::t_760e9a1ad0f7ec 119-121
+frontend/src/components/optimization/optimization-report.ts
+  s_cabe51ba195502::t_3d8c369cc98d71 281
+frontend/src/hooks/use-optimizations.test.ts
+  s_cabe51ba195502::t_1ce2cc53f3ffed 215
+frontend/src/hooks/use-optimizations.ts
+  s_cabe51ba195502::t_4ee0556180bf0a 42
+frontend/src/lib/api.ts
+  s_cabe51ba195502::t_081e7cfa1dad2a 451-452
+frontend/src/test/optimization-job.ts
+  s_cabe51ba195502::t_0231246f9860ec 36
+frontend/src/components/optimization/RunInspectorPanel.test.tsx
+  s_561953f5a61491::t_fc40fb4e55dc82 16,23-27,35-44
+frontend/src/components/optimization/optimization-report.test.ts
+  s_561953f5a61491::t_269f28101b93b5 14-15,75,78-81,85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "01eaef180e4ed9e428d163e64038f2439ac82d2e",
+  "prompts": {},
+  "sessions": {
+    "s_561953f5a61491": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "7f2fe9ca-9a31-4a16-88f4-f405e3fbc686",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_622a5722f2acde": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "b8550eff-ac7c-4d27-8de8-0f2d3c3878a0",
+        "model": "custom:Deepseek-V4.1-Flash-1017---Command-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_cabe51ba195502": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "30ed9818-d421-4321-915f-b56f1f5e0639",
+        "model": "custom:Deepseek-V4.1-Flash-1017---Command-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
