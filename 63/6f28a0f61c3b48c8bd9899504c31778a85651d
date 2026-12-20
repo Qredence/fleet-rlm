@@ -1,0 +1,32 @@
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_cabe51ba195502::t_9116e8a246a6b8 107,114,126-127,173-220
+  s_cabe51ba195502::t_984775641b108c 221-222
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_1f29bb26d8edc9::t_d31020abe1bc0f 26,140-141,240,569,578,580-581
+frontend/src/hooks/use-transcript.ts
+  s_1f29bb26d8edc9::t_40af1ab1b6d11b 1-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "636f28a0f61c3b48c8bd9899504c31778a85651d",
+  "prompts": {},
+  "sessions": {
+    "s_1f29bb26d8edc9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dbd05b13-8efa-4da0-8a22-872cf56e042c",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
+    "s_cabe51ba195502": {
+      "agent_id": {
+        "tool": "droid",
+        "id": "30ed9818-d421-4321-915f-b56f1f5e0639",
+        "model": "custom:Deepseek-V4.1-Flash-1017---Command-0"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
