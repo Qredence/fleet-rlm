@@ -21,12 +21,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
+import { useChatModel } from '@/hooks/use-chat-model'
 import { saveToProject, useProjectFiles } from '@/hooks/use-projects'
 import { useSessionChat } from '@/hooks/use-session-chat'
 import { useRunTarget, useTranscript } from '@/hooks/use-transcript'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
 import {
-  errorMessage, type ChatModel, type FleetApi, type Project, type ProjectFile, type ReasoningEffort, type Session,
+  errorMessage, type FleetApi, type Project, type ProjectFile, type ReasoningEffort, type Session,
   type SessionUpdate, type Skill, type WorkspaceFile,
 } from '@/lib/api'
 import { formatFileSize } from '@/lib/file-tree'
@@ -144,12 +145,6 @@ export function SessionWorkspace({
   const [receivedDraftKey, setReceivedDraftKey] = useState<string | null>(null)
   const [pinned, setPinned] = useState<string[]>(launch?.pins ?? [])
   const lastAcceptedPins = useRef<string[]>([])
-  const [modelSaving, setModelSaving] = useState(false)
-  const [modelError, setModelError] = useState('')
-  const [modelInfo, setModelInfo] = useState<ChatModel>()
-  const [modelReload, reloadModel] = useState(0)
-  const [modelInfoError, setModelInfoError] = useState(false)
-  const modelSavePending = useRef(false)
   const [filesPanel, setFilesPanel] = useState({ canDock: false, drawerOpen: false })
   const { canDock, drawerOpen } = filesPanel
   const dockFiles = canDock && preferFilesDock && !drawerOpen
@@ -190,41 +185,12 @@ export function SessionWorkspace({
     setReceivedDraftKey(location.key)
     setSkillDraft(incomingDraft)
   }
-  if (settingsOpen && (modelInfo || modelInfoError)) {
-    setModelInfo(undefined)
-    setModelInfoError(false)
-  }
 
   useEffect(() => {
     if (!visible || typeof incomingDraft !== 'string') return
     const { pathname, search, hash } = location
     void navigate({ pathname, search, hash }, { replace: true, state: null })
   }, [incomingDraft, location, navigate, visible])
-
-  useEffect(() => {
-    if (!visible || settingsOpen) return
-    let request: AbortController
-    function refreshModel() {
-      request?.abort()
-      const next = new AbortController()
-      request = next
-      void api.getChatModel(session.id, next.signal).then((model) => {
-        if (next.signal.aborted) return
-        setModelInfo(model)
-        setModelInfoError(false)
-      }).catch(() => {
-        if (next.signal.aborted) return
-        setModelInfo(undefined)
-        setModelInfoError(true)
-      })
-    }
-    refreshModel()
-    window.addEventListener('focus', refreshModel)
-    return () => {
-      window.removeEventListener('focus', refreshModel)
-      request?.abort()
-    }
-  }, [api, session.id, session.model_override, session.reasoning_override?.effort, visible, settingsOpen, modelReload])
 
   const chat = useSessionChat({
     id: session.id, token, initialMessages, recentStops,
@@ -237,6 +203,10 @@ export function SessionWorkspace({
   })
   const { messages: currentMessages, status, error, preparing, waitingForStop, sendError, active, stream } = chat
   const messages = olderMessages.length ? [...olderMessages, ...currentMessages] : currentMessages
+  const model = useChatModel({
+    api, session, visible, settingsOpen, isBusy: chat.isBusy, onChange: onChatSettingsChange,
+  })
+  const { info: modelInfo } = model
   useRunTarget({ runId: targetRun, messages, visible, transcript })
   const observer = stream && <stream.Observer chat={stream.chat} onChange={chat.setSnapshot} />
   const latestMessage = messages.at(-1)
@@ -254,10 +224,8 @@ export function SessionWorkspace({
   if (!visible && (canDock || drawerOpen)) setFilesPanel({ canDock: false, drawerOpen: false })
   if (!visible && (selection.path || selection.inline || projectPreview)) selectWorkspace({ type: 'close' })
 
-  const modelResolving = !modelInfo && !modelInfoError
-
   async function submit(text: string, requestPins = pinned) {
-    if (!text || active || sharing || modelResolving || modelSavePending.current || files.isUploading() || files.hasFailed) return
+    if (!text || active || sharing || model.resolving || model.isSaving() || files.isUploading() || files.hasFailed) return
     const chosen = [...projectChoice.keys()]
     await chat.send(text, requestPins, () => {
       lastAcceptedPins.current = requestPins
@@ -308,7 +276,7 @@ export function SessionWorkspace({
 
   // Send the task from the project page once the thread can accept it. A refusal leaves it in the composer.
   useEffect(() => {
-    if (launched.current || !launch || initialMessages === null || modelResolving || active) return
+    if (launched.current || !launch || initialMessages === null || model.resolving || active) return
     launched.current = true
     onLaunched?.()
     const text = launch.prompt.trim()
@@ -318,26 +286,6 @@ export function SessionWorkspace({
       if (shared && entries.length === launch.uploads?.length) await submit(text)
     })
   })
-
-  async function saveChatSettings(changes: SessionUpdate) {
-    if (modelSavePending.current || chat.isBusy()) return
-    modelSavePending.current = true
-    setModelSaving(true)
-    setModelError('')
-    try {
-      await onChatSettingsChange(changes)
-      if ('model_override' in changes) {
-        setModelInfo(undefined)
-        setModelInfoError(false)
-      }
-    } catch (failure) {
-      setModelError(errorMessage(failure))
-    } finally {
-      reloadModel((previous) => previous + 1)
-      modelSavePending.current = false
-      setModelSaving(false)
-    }
-  }
 
   useLayoutEffect(() => {
     const element = shell.current
@@ -667,10 +615,10 @@ export function SessionWorkspace({
               </MessageScrollerProvider>
             </Deferred>}
             <div className="chat-content-rail flex shrink-0 flex-col gap-2 pb-3 sm:pb-5">
-              {(modelError || sendError || error || skillsError || projectError) && (
-                <Alert variant="destructive"><AlertDescription>{modelError || sendError || error?.message || skillsError || projectError}
+              {(model.error || sendError || error || skillsError || projectError) && (
+                <Alert variant="destructive"><AlertDescription>{model.error || sendError || error?.message || skillsError || projectError}
                   {(sendError || error?.message)?.includes('Choose another model and retry') && latestPromptIndex >= 0 && (
-                    <Button variant="outline" size="sm" disabled={active || modelSaving} onClick={() => {
+                    <Button variant="outline" size="sm" disabled={active || model.saving} onClick={() => {
                       const text = messages[latestPromptIndex].parts.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')
                       void submit(text, lastAcceptedPins.current)
                     }}>Retry last request with selected model</Button>
@@ -692,16 +640,16 @@ export function SessionWorkspace({
                 skills={skills} pinned={pinned} setPinned={setPinned} value={skillDraft ?? prompt}
                 onValueChange={skillDraft === null ? setPrompt : setSkillDraft}
                 onSubmit={submit} onStop={chat.stop} loading={active}
-                submitDisabled={initialMessages === null || modelResolving || modelSaving || sharing || files.uploading || files.hasFailed}
+                submitDisabled={initialMessages === null || model.resolving || model.saving || sharing || files.uploading || files.hasFailed}
                 attachments={attachments} onUpload={canUpload ? upload : undefined}
                 projectUpload={Boolean(projectId)}
                 context={projectContext || undefined} inputRef={composer}
                 modelSelector={<div className="flex min-w-0 items-center gap-1">
-                  {modelInfo && !modelInfoError && modelInfo.efforts.length > 0 && (
-                    <Select value={modelInfo.effort ?? 'default'} disabled={active || modelSaving} onValueChange={(value) => {
+                  {modelInfo && !model.unavailable && modelInfo.efforts.length > 0 && (
+                    <Select value={modelInfo.effort ?? 'default'} disabled={active || model.saving} onValueChange={(value) => {
                       const effort = modelInfo.efforts.find((item) => item === value)
-                      if (value === 'default') void saveChatSettings({ reasoning_override: null })
-                      else if (effort) void saveChatSettings({ reasoning_override: { model: modelInfo.id, effort } })
+                      if (value === 'default') void model.save({ reasoning_override: null })
+                      else if (effort) void model.save({ reasoning_override: { model: modelInfo.id, effort } })
                     }}>
                       <SelectTrigger
                         icon={Brain}
@@ -720,10 +668,10 @@ export function SessionWorkspace({
                     </Select>
                   )}
                   <ModelSelector
-                    api={api} model={session.model_override} disabled={active || modelSaving} saving={modelSaving}
-                    resolvedLabel={modelInfo?.label ?? (session.model_override ? undefined : modelInfoError ? 'Model unavailable' : 'Loading model…')}
-                    onChange={(model) => {
-                      if (model !== session.model_override) void saveChatSettings({ model_override: model })
+                    api={api} model={session.model_override} disabled={active || model.saving} saving={model.saving}
+                    resolvedLabel={modelInfo?.label ?? (session.model_override ? undefined : model.unavailable ? 'Model unavailable' : 'Loading model…')}
+                    onChange={(choice) => {
+                      if (choice !== session.model_override) void model.save({ model_override: choice })
                     }}
                   />
                 </div>}
