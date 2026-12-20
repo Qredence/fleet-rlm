@@ -310,14 +310,14 @@ describe('SessionWorkspace', () => {
     })
 
     it('reports a failed save and reads the stored model again', async () => {
-      const getChatModel = vi.fn(async () => model())
+      const getChatModel = vi.fn().mockResolvedValueOnce(model()).mockResolvedValue(model({ effort: 'high' }))
       const onChatSettingsChange = vi.fn(async () => { throw new Error('Settings unavailable') })
       const { user } = renderWorkspace(fakeApi({ getChatModel }), { onChatSettingsChange })
       await chooseHighEffort(user)
 
       expect(await screen.findByText('Settings unavailable')).toBeTruthy()
-      await waitFor(() => expect(getChatModel).toHaveBeenCalledTimes(2))
-      expect(screen.getByRole('combobox', { name: 'Thinking effort: Low' })).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+      expect(getChatModel).toHaveBeenCalledTimes(2)
     })
   })
 
