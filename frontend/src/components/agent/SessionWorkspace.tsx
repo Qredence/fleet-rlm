@@ -23,13 +23,13 @@ import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
 import { saveToProject, useProjectFiles } from '@/hooks/use-projects'
 import { useSessionChat } from '@/hooks/use-session-chat'
+import { useRunTarget, useTranscript } from '@/hooks/use-transcript'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
 import {
   errorMessage, type ChatModel, type FleetApi, type Project, type ProjectFile, type ReasoningEffort, type Session,
   type SessionUpdate, type Skill, type WorkspaceFile,
 } from '@/lib/api'
 import { formatFileSize } from '@/lib/file-tree'
-import type { FleetMessage } from '@/lib/messages'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import { toggleProjectChoice, withoutChoice } from '@/lib/project-choice'
 import { initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection } from '@/lib/workspace-browser'
@@ -137,14 +137,8 @@ export function SessionWorkspace({
   api, token, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
-  const [initialMessages, setInitialMessages] = useState<FleetMessage[] | null>(null)
-  const [transcriptError, setTranscriptError] = useState('')
-  const [olderMessages, setOlderMessages] = useState<FleetMessage[]>([])
-  const [olderBefore, setOlderBefore] = useState<string | null>(null)
-  const [loadingOlder, setLoadingOlder] = useState(false)
-  const [olderError, setOlderError] = useState('')
-  const olderRequest = useRef<AbortController | null>(null)
-  const [attempt, retry] = useState(0)
+  const transcript = useTranscript(api, session.id)
+  const { initialMessages, olderMessages, olderError, loadingOlder, hasOlder } = transcript
   const [prompt, setPrompt] = useState(launch?.prompt ?? '')
   const [skillDraft, setSkillDraft] = useState<string | null>(null)
   const [receivedDraftKey, setReceivedDraftKey] = useState<string | null>(null)
@@ -208,46 +202,6 @@ export function SessionWorkspace({
   }, [incomingDraft, location, navigate, visible])
 
   useEffect(() => {
-    const request = new AbortController()
-    void api.getMessagePage(session.id, null, request.signal).then((page) => {
-      if (request.signal.aborted) return
-      setInitialMessages(page.messages)
-      setOlderMessages([])
-      setOlderBefore(page.before)
-      setLoadingOlder(false)
-      setOlderError('')
-    }).catch((failure) => {
-      if (!request.signal.aborted) setTranscriptError(errorMessage(failure))
-    })
-    return () => {
-      request.abort()
-      olderRequest.current?.abort()
-      olderRequest.current = null
-    }
-  }, [api, session.id, attempt])
-
-  const loadOlderMessages = useCallback(async () => {
-    if (!olderBefore || olderRequest.current) return
-    const request = new AbortController()
-    olderRequest.current = request
-    setLoadingOlder(true)
-    setOlderError('')
-    try {
-      const page = await api.getMessagePage(session.id, olderBefore, request.signal)
-      if (request.signal.aborted) return
-      setOlderMessages((messages) => [...page.messages, ...messages])
-      setOlderBefore(page.before)
-    } catch (failure) {
-      if (!request.signal.aborted) setOlderError(errorMessage(failure))
-    } finally {
-      if (olderRequest.current === request) {
-        olderRequest.current = null
-        setLoadingOlder(false)
-      }
-    }
-  }, [api, olderBefore, session.id])
-
-  useEffect(() => {
     if (!visible || settingsOpen) return
     let request: AbortController
     function refreshModel() {
@@ -283,20 +237,7 @@ export function SessionWorkspace({
   })
   const { messages: currentMessages, status, error, preparing, waitingForStop, sendError, active, stream } = chat
   const messages = olderMessages.length ? [...olderMessages, ...currentMessages] : currentMessages
-  const targetLoaded = messages.some((message) => message.id === targetRun)
-  useEffect(() => {
-    if (!targetRun || !visible || !initialMessages || olderError || loadingOlder) return
-    const timer = setTimeout(() => {
-      if (!targetLoaded && olderBefore) {
-        void loadOlderMessages()
-        return
-      }
-      const target = document.getElementById(`exchange-${targetRun}`)
-      target?.scrollIntoView({ block: 'center' })
-      target?.focus({ preventScroll: true })
-    }, targetLoaded ? 200 : 0)
-    return () => clearTimeout(timer)
-  }, [targetRun, targetLoaded, visible, initialMessages, olderBefore, olderError, loadingOlder, loadOlderMessages])
+  useRunTarget({ runId: targetRun, messages, visible, transcript })
   const observer = stream && <stream.Observer chat={stream.chat} onChange={chat.setSnapshot} />
   const latestMessage = messages.at(-1)
   const waitingForActivity = status === 'streaming' && (latestMessage?.role !== 'assistant'
@@ -625,10 +566,7 @@ export function SessionWorkspace({
               {!dockFiles && filesToggle}
             </PageHeader>
             {initialMessages === null ? (
-              <ChatPlaceholder showHeader={false} loading={!transcriptError} error={transcriptError} actionLabel="Retry" onAction={() => {
-                setTranscriptError('')
-                retry((current) => current + 1)
-              }} />
+              <ChatPlaceholder showHeader={false} loading={!transcript.error} error={transcript.error} actionLabel="Retry" onAction={transcript.retry} />
             ) : <Deferred fallback={(
               <div role="status" aria-label="Loading transcript" className="chat-content-rail min-h-0 flex-1 pt-5 sm:pt-7">
                 <Skeleton className="h-24 w-full motion-reduce:animate-none" />
@@ -637,10 +575,10 @@ export function SessionWorkspace({
               <MessageScrollerProvider autoScroll defaultScrollPosition="last-anchor">
                 <MessageScroller className="flex-1">
                   <MessageScrollerViewport>
-                    {(olderBefore || olderError) && (
+                    {(hasOlder || olderError) && (
                       <div className="chat-content-rail flex flex-col gap-2 pt-5 sm:pt-7">
-                        {olderBefore && (
-                          <Button variant="ghost" size="sm" className="self-center" disabled={loadingOlder} onClick={() => void loadOlderMessages()}>
+                        {hasOlder && (
+                          <Button variant="ghost" size="sm" className="self-center" disabled={loadingOlder} onClick={() => void transcript.loadOlder()}>
                             {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
                           </Button>
                         )}

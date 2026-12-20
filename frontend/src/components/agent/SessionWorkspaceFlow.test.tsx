@@ -104,14 +104,14 @@ function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
 }
 
 function renderWorkspace(api = fakeApi(), scope: {
-  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void
+  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void; search?: string
 } = {}) {
   const user = userEvent.setup()
   const props = {
     onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
   }
   const view = (visible: boolean) => (
-    <MemoryRouter initialEntries={[`/sessions/${(scope.session ?? session).id}`]}>
+    <MemoryRouter initialEntries={[`/sessions/${(scope.session ?? session).id}${scope.search ?? ''}`]}>
       <SidebarProvider>
         <Workspace
           api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible={visible}
@@ -123,8 +123,8 @@ function renderWorkspace(api = fakeApi(), scope: {
       </SidebarProvider>
     </MemoryRouter>
   )
-  const { rerender } = render(view(scope.visible ?? true))
-  return { user, api, setVisible: (visible: boolean) => rerender(view(visible)), ...props }
+  const { rerender, unmount } = render(view(scope.visible ?? true))
+  return { user, api, unmount, setVisible: (visible: boolean) => rerender(view(visible)), ...props }
 }
 
 const composer = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Fleet' })
@@ -168,6 +168,56 @@ describe('SessionWorkspace', () => {
 
     expect(await screen.findByText('Summarize the report')).toBeTruthy()
     expect(getMessagePage).toHaveBeenCalledTimes(2)
+  })
+
+  describe('with older messages', () => {
+    const older: FleetMessage[] = [
+      { id: 'u0', role: 'user', parts: [{ type: 'text', text: 'Open the first report' }] },
+      { id: 'a0', role: 'assistant', parts: [{ type: 'text', text: 'It is open.' }] },
+    ]
+    const pagedApi = (loadOlder: () => Promise<{ messages: FleetMessage[]; before: string | null }>) => fakeApi({
+      getMessagePage: vi.fn((_id: string, before: string | null) => before
+        ? loadOlder() : Promise.resolve({ messages: transcript, before: 'cursor' })) as FleetApi['getMessagePage'],
+    })
+
+    it('adds an older page above the transcript', async () => {
+      const { user, api } = renderWorkspace(pagedApi(async () => page(older)))
+      await user.click(await screen.findByRole('button', { name: 'Load older messages' }))
+
+      await screen.findByText('Open the first report')
+      expect(api.getMessagePage).toHaveBeenLastCalledWith('s1', 'cursor', expect.any(AbortSignal))
+      expect(screen.getAllByRole('article').map(({ id }) => id)).toEqual(['exchange-u0', 'exchange-a0', 'exchange-u1', 'exchange-a1'])
+      expect(screen.queryByRole('button', { name: 'Load older messages' })).toBeNull()
+    })
+
+    it('keeps the transcript when an older page fails, and loads it on the next try', async () => {
+      const loadOlder = vi.fn().mockRejectedValueOnce(new Error('Older page unavailable')).mockResolvedValueOnce(page(older))
+      const { user } = renderWorkspace(pagedApi(loadOlder))
+      await user.click(await screen.findByRole('button', { name: 'Load older messages' }))
+
+      expect(await screen.findByText('Older page unavailable')).toBeTruthy()
+      expect(screen.getByText('Summarize the report')).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: 'Load older messages' }))
+      expect(await screen.findByText('Open the first report')).toBeTruthy()
+      expect(screen.queryByText('Older page unavailable')).toBeNull()
+    })
+
+    it('loads older pages until it reaches the linked run, then moves there', async () => {
+      renderWorkspace(pagedApi(async () => page(older)), { search: '?run=a0' })
+
+      await screen.findByText('Open the first report')
+      await waitFor(() => expect(document.activeElement?.id).toBe('exchange-a0'))
+    })
+
+    it('cancels the first and older page requests when the thread closes', async () => {
+      const { user, api, unmount } = renderWorkspace(pagedApi(() => new Promise(() => {})))
+      await user.click(await screen.findByRole('button', { name: 'Load older messages' }))
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Loading older messages…' }).disabled).toBe(true)
+
+      unmount()
+      const signals = vi.mocked(api.getMessagePage).mock.calls.map(([, , signal]) => signal?.aborted)
+      expect(signals).toEqual([true, true])
+    })
   })
 
   it('sends a prompt, shows run progress, and stops the run', async () => {
