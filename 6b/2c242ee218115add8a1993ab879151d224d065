@@ -1,35 +1,51 @@
 frontend/src/components/agent/ChatHeader.tsx
   s_cabe51ba195502::t_612e16f4c1553b 1-29
+  s_cabe51ba195502::t_5f6b626cee2a4e 1-29
 frontend/src/components/agent/ChatMessage.tsx
   s_cabe51ba195502::t_ad05d58b928749 1-86
+  s_cabe51ba195502::t_9f2e3bcd70a26b 1-86
 frontend/src/components/agent/ChatStatus.tsx
   s_cabe51ba195502::t_592ad993479975 1-50
+  s_cabe51ba195502::t_16a7dc380d69d8 1-50
 frontend/src/components/agent/ChatTranscript.tsx
   s_cabe51ba195502::t_97bb916ce68c79 1-94
+  s_cabe51ba195502::t_a7ca9d44b84f25 1-94
 frontend/src/components/agent/ComposerArea.tsx
   s_cabe51ba195502::t_30ab65e8202f4a 1-68
+  s_4c53cda54184d8::t_79111b8f0feab6 1-68
 frontend/src/components/agent/FilesPanelToggle.tsx
   s_cabe51ba195502::t_70d7a177249543 1-21
+  s_cabe51ba195502::t_5e1233a8bc708c 1-21
 frontend/src/components/agent/ModelControls.tsx
   s_cabe51ba195502::t_d8e216fdc22c84 1-64
+  s_cabe51ba195502::t_a76c2db53431af 1-64
 frontend/src/components/agent/SessionWorkspace.tsx
   s_cabe51ba195502::t_2a75370a1bdce1 2-3,5-7,15,17-19,21,69,72-74,76-80,87,89,92,100-102,110-114,116,121,127,132-133,136-141,143-145,149-150,154-159,168,170-188,191,203,210,213,215-217
+  s_4c53cda54184d8::t_f9f0637410f380 2-3,5-7,15,17-19,21,69,72-74,76-80,87,89,92,100-102,110-114,116,121,127,132-133,136-141,143-145,149-150,154-159,168,170-188,191,203,210,213,215-217
 frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
   s_cabe51ba195502::t_02169ec253ecb6 120-121,128,262-281
+  s_4c53cda54184d8::t_39ba1c003c9586 120-121,128,262-281
 frontend/src/components/agent/WorkspaceInspector.tsx
   s_cabe51ba195502::t_605e3dfb0bf154 1-131
+  s_cabe51ba195502::t_920ad6f98f4452 1-131
 frontend/src/hooks/use-chat-draft.ts
   s_cabe51ba195502::t_b8619fb5f04f69 1-56
+  s_cabe51ba195502::t_4675d3a77d9292 1-56
 frontend/src/hooks/use-chat-model.ts
   s_cabe51ba195502::t_1a89922acfb621 77-78
+  s_cabe51ba195502::t_3d833e02d7be60 77-78
 frontend/src/hooks/use-project-sharing.ts
   s_cabe51ba195502::t_a1e3faf7afca88 78-79
+  s_cabe51ba195502::t_c8cb908c5d2c68 78-79
 frontend/src/hooks/use-session-chat.ts
   s_cabe51ba195502::t_41b3f34ccae3cc 115-116
+  s_cabe51ba195502::t_5d1358f20cedaf 115-116
 frontend/src/hooks/use-transcript.ts
   s_cabe51ba195502::t_297bf304da2c3d 63-65
+  s_4c53cda54184d8::t_edafb07069f6b8 63-65
 frontend/src/lib/save-draft.ts
   s_cabe51ba195502::t_0b000e99e2e367 37-41
+  s_4c53cda54184d8::t_6ce2730cdad1cf 37-41
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -37,6 +53,14 @@ frontend/src/lib/save-draft.ts
   "base_commit_sha": "6b2c242ee218115add8a1993ab879151d224d065",
   "prompts": {},
   "sessions": {
+    "s_4c53cda54184d8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "15e765c7-2f14-461a-b02f-3d75d1b0fda9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    },
     "s_cabe51ba195502": {
       "agent_id": {
         "tool": "droid",
