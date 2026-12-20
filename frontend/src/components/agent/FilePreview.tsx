@@ -1,5 +1,6 @@
 import { Download, FileText, PackagePlus, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useState, type ReactNode } from 'react'
+import { IconButton } from '@/components/IconButton'
 import { Markdown } from '@/components/Markdown'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { AspectRatio } from '@/components/ui/aspect-ratio'
@@ -190,14 +191,13 @@ export function FilePreview({ api, projectId, path, onClose, onDownload, heading
           </Button>
         )}
         {actions}
-        <Button variant="ghost" size="icon-sm" aria-label="Download file" title="Download file"
-          disabled={downloading} onClick={() => void download()}>
+        <IconButton label="Download file" disabled={downloading} onClick={() => void download()}>
           <Download />
-        </Button>
+        </IconButton>
         {onClose && (
-          <Button variant="ghost" size="icon-sm" aria-label="Close file preview" title="Close file preview" onClick={onClose}>
+          <IconButton label="Close file preview" onClick={onClose}>
             <X />
-          </Button>
+          </IconButton>
         )}
       </header>
       {notice}

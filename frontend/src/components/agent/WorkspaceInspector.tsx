@@ -1,9 +1,9 @@
 import { FolderUp } from 'lucide-react'
 import { lazy, type ReactNode } from 'react'
 import { Deferred } from '@/components/Deferred'
+import { IconButton } from '@/components/IconButton'
 import { ProjectContext } from '@/components/ProjectContext'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ChatDraft } from '@/hooks/use-chat-draft'
 import type { FilesPanel } from '@/hooks/use-files-panel'
@@ -120,10 +120,10 @@ function ThreadFilePreview({ api, session, project, panel, files, messages, onRe
         onDownload={() => api.downloadFile(session.id, path)}
         onSkillInstalled={onSkillInstalled}
         actions={project && isRegistered(file) && (
-          <Button variant="ghost" size="icon-sm" aria-label={`Save ${path} to project`} title="Save to project"
+          <IconButton label={`Save ${path} to project`} tooltip="Save to project"
             onClick={(event) => onReview(fileDraft(api, session, file, answerTurn(messages, file.origin_run_id)), event.currentTarget)}>
             <FolderUp />
-          </Button>
+          </IconButton>
         )}
       />
     </Deferred>
