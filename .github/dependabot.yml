@@ -4,7 +4,13 @@ updates:
     directory: "/backend"
     schedule:
       interval: "weekly"
+    groups:
+      backend-minor-and-patch:
+        update-types: ["minor", "patch"]
   - package-ecosystem: "npm"
     directory: "/frontend"
     schedule:
       interval: "weekly"
+    groups:
+      frontend-minor-and-patch:
+        update-types: ["minor", "patch"]

@@ -94,6 +94,14 @@ def init() -> None:
         )
 
 
+_BUILD_FAILURES = {
+    "build_command": "a Dockerfile command failed",
+    "build_deadline": "the build ran out of time",
+    "image_too_large": "the image is too large",
+    "platform": "Daytona had a platform failure, so run this command again",
+}
+
+
 def image_context(root: Path) -> Path:
     """Lay out the build inputs at the repository paths the Dockerfile copies from."""
     from .skills import bundled_skills_dir
@@ -142,8 +150,9 @@ async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None
             log(f"Reusing image {name}…")
         image = await images.get(image.id, wait="ready", timeout=3600)
         if image.status != "ready":
+            cause = _BUILD_FAILURES.get(image.last_build.cause or "") if image.last_build else None
             raise RuntimeError(
-                f"Image {name} is {image.status}: {image.error}. "
+                f"Image {name} is {image.status}: {cause or image.error}. "
                 "Read its build logs in the Daytona dashboard."
             )
         log(f"Image {name} ready. Preparing the dataset volume…")
