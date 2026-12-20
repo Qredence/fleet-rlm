@@ -1,9 +1,8 @@
 import { ArrowLeft, ChevronRight, Package, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import Markdown from 'react-markdown'
 import { Link, NavLink, useParams } from 'react-router'
-import remarkGfm from 'remark-gfm'
 import { cn } from 'cn'
+import { Markdown } from '@/components/Markdown'
 import { PageHeader } from '@/components/PageHeader'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -13,7 +12,6 @@ import { Item, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } f
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { errorMessage, type FleetApi, type Skill, type SkillDetail } from '@/lib/api'
-import { followMarkdownFragment } from '@/lib/markdown-fragments'
 
 export function CapabilitiesPage({ api, skills, loading, error, onRetry }: {
   api: FleetApi
@@ -129,11 +127,9 @@ function SkillPreview({ api, name }: { api: FleetApi; name: string }) {
               <h2 className="wrap-anywhere text-xl font-semibold">@{skill.name}</h2>
               <p className="text-sm text-muted-foreground">{skill.description}</p>
             </div>
-            <div className="markdown" onClick={followMarkdownFragment}>
-              <Markdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={['img']} unwrapDisallowed>
-                {skill.body || 'This skill has no instructions.'}
-              </Markdown>
-            </div>
+            <Markdown mode="static" disallowedElements={['img']}>
+              {skill.body || 'This skill has no instructions.'}
+            </Markdown>
           </>
         ) : (
           <div role="status" aria-label="Loading skill preview" className="grid gap-3">

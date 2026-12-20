@@ -1,7 +1,6 @@
 import { Download, FileText, PackagePlus, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useState, type ReactNode } from 'react'
-import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
+import { Markdown } from '@/components/Markdown'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { AspectRatio } from '@/components/ui/aspect-ratio'
 import { Button } from '@/components/ui/button'
@@ -220,11 +219,7 @@ export function FilePreview({ api, projectId, path, onClose, onDownload, heading
                 {preview.truncated && <p className="border-b px-4 py-2 text-xs text-muted-foreground">Showing the first 128 KiB.</p>}
                 {isMarkdown && preview.content ? (
                   <div aria-label="File contents" tabIndex={0} className="min-w-0 wrap-anywhere p-4">
-                    <div className="markdown min-w-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
-                      <Markdown remarkPlugins={[remarkGfm]} skipHtml disallowedElements={['a', 'img']} unwrapDisallowed>
-                        {preview.content}
-                      </Markdown>
-                    </div>
+                    <Markdown mode="static" disallowedElements={['a', 'img']}>{preview.content}</Markdown>
                   </div>
                 ) : (
                   <pre aria-label="File contents" tabIndex={0} className="whitespace-pre-wrap wrap-anywhere p-4 font-mono text-xs leading-relaxed">
