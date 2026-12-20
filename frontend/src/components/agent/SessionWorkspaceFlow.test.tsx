@@ -194,7 +194,8 @@ describe('SessionWorkspace', () => {
     chat.emit({ status: 'ready' })
     stream.createStreamingChat.mock.calls[0][0].onComplete()
     await waitFor(() => expect(screen.queryByText('Run in progress…')).toBeNull())
-    expect(onActivity).toHaveBeenLastCalledWith(null)
+    // The effect cleanup that reports this can run just after the text is removed.
+    await waitFor(() => expect(onActivity).toHaveBeenLastCalledWith(null))
     expect(onTurnComplete).toHaveBeenCalledOnce()
     expect(api.listFiles).toHaveBeenCalledTimes(2)
   })
