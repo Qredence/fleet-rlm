@@ -19,6 +19,7 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp(null)).toBe('—')
     expect(formatTimestamp(undefined, 'Never tested')).toBe('Never tested')
     expect(formatTimestamp('not a date')).toBe('not a date')
-    expect(formatTimestamp('2026-12-18T12:00:00Z')).toMatch(/18/)
+    // Built from local time, so the day is the same in every timezone.
+    expect(formatTimestamp(new Date(2026, 11, 18, 12).toISOString())).toMatch(/18/)
   })
 })
