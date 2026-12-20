@@ -4,7 +4,6 @@ import { useLocation, useNavigate } from 'react-router'
 import { Deferred, DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
 import { ProjectChoiceChips } from '@/components/ProjectChoiceChips'
-import type { SaveDraft } from '@/components/ProjectDialogs'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
@@ -22,17 +21,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
 import { useChatModel } from '@/hooks/use-chat-model'
-import { saveToProject, useProjectFiles } from '@/hooks/use-projects'
+import { useProjectSharing } from '@/hooks/use-project-sharing'
+import { useProjectFiles } from '@/hooks/use-projects'
 import { useSessionChat } from '@/hooks/use-session-chat'
 import { useRunTarget, useTranscript } from '@/hooks/use-transcript'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
-import {
-  errorMessage, type FleetApi, type Project, type ProjectFile, type ReasoningEffort, type Session,
-  type SessionUpdate, type Skill, type WorkspaceFile,
-} from '@/lib/api'
+import type { FleetApi, Project, ProjectFile, ReasoningEffort, Session, SessionUpdate, Skill } from '@/lib/api'
 import { formatFileSize } from '@/lib/file-tree'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import { toggleProjectChoice, withoutChoice } from '@/lib/project-choice'
+import { answerDraft, answerText, fileDraft, isRegistered } from '@/lib/save-draft'
 import { initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection } from '@/lib/workspace-browser'
 import { ChatComposer } from './ChatComposer'
 import { ChatPlaceholder } from './ChatPlaceholder'
@@ -98,37 +96,6 @@ const effortLabels: Record<ReasoningEffort | 'default', string> = {
   high: 'High', xhigh: 'Extra high', max: 'Max',
 }
 
-async function sha256(text: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
-function fileDraft(session: Session, file: WorkspaceFile, turn: number, download: () => Promise<void>): SaveDraft {
-  const name = file.path.split('/').at(-1) ?? file.path
-  const artifact = file.kind === 'artifact'
-  return {
-    label: file.path, sizeBytes: file.size_bytes, download, name,
-    origin: artifact ? (turn > 0 ? `Artifact from turn ${turn}` : 'Artifact from this thread') : 'Uploaded to this thread',
-    folder: artifact ? 'results' : 'sources',
-    source: { kind: 'file', session_id: session.id, file_id: file.id, sha256: file.sha256, version: file.version },
-  }
-}
-
-function answerText(message: { parts: { type: string; text?: string }[] }) {
-  return message.parts.findLast((part) => part.type === 'text')?.text
-}
-
-function saveBlob(text: string, name: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
-  const link = Object.assign(document.createElement('a'), { href: url, download: name })
-  link.click()
-  URL.revokeObjectURL(url)
-}
-
-function isRegistered(file: unknown): file is WorkspaceFile {
-  return typeof file === 'object' && file !== null && 'version' in file && 'id' in file
-}
-
 /** Whether the Files panel fits beside the chat, measured in rem so text zoom counts. */
 function fitsDock(shell: HTMLElement, rem: HTMLElement) {
   return shell.getBoundingClientRect().width >= dockBudgetRem * rem.getBoundingClientRect().width
@@ -167,16 +134,14 @@ export function SessionWorkspace({
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const { refresh } = files
   const projectFiles = useProjectFiles(api, session.project_id)
+  const projectId = project && session.project_id === project.id ? project.id : undefined
+  const projectSave = useProjectSharing({ api, session, projectId, files, projectFiles, onPublished })
+  const { sharing, publishUploads } = projectSave
   const [projectChoice, setProjectChoice] = useState<ReadonlyMap<string, ProjectFile>>(
     () => new Map(launch?.files.map((file) => [file.id, file])),
   )
   const launched = useRef(!launch)
   const projectPreview = selection.projectFile
-  const [saveDraft, setSaveDraft] = useState<SaveDraft | null>(null)
-  const [shareAttachment, setShareAttachment] = useState<number | null>(null)
-  const [sharing, setSharing] = useState(false)
-  const [projectError, setProjectError] = useState('')
-  const saveTrigger = useRef<HTMLElement | null>(null)
   const location = useLocation()
   const navigate = useNavigate()
   const targetRun = new URLSearchParams(location.search).get('run')
@@ -237,42 +202,8 @@ export function SessionWorkspace({
     }, chosen)
   }
 
-  const projectId = project && session.project_id === project.id ? project.id : undefined
   const turnOf = (runId?: string | null) => runId
     ? messages.filter(({ role }) => role === 'assistant').findIndex(({ id }) => id === runId) + 1 : 0
-  const reviewSave = (draft: SaveDraft, trigger?: HTMLElement | null) => {
-    saveTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
-    setSaveDraft(draft)
-  }
-  const reviewUpload = (entry: { id: number; record?: WorkspaceFile }) => {
-    if (!entry.record || !isRegistered(entry.record)) return
-    const { record } = entry
-    setShareAttachment(entry.id)
-    reviewSave(fileDraft(session, record, 0, () => api.downloadFile(session.id, record.path)))
-  }
-  const publishUploads = async (entries: Awaited<ReturnType<typeof files.add>>) => {
-    if (!projectId) return false
-    setSharing(true)
-    let needsReview = false
-    for (const entry of entries) {
-      if (!entry.record || !isRegistered(entry.record)) continue
-      const draft = fileDraft(session, entry.record, 0, () => api.downloadFile(session.id, entry.record!.path))
-      try {
-        const saved = await saveToProject(api, projectId, {
-          request_id: crypto.randomUUID(), path: `sources/${draft.name}`, expected_file_id: null, source: draft.source,
-        })
-        if (saved.revision != null) onPublished?.(projectId, saved.revision)
-        files.markSaved(entry.id, saved.path)
-      } catch (failure) {
-        if (!needsReview) reviewUpload(entry)
-        needsReview = true
-        setProjectError(`Uploaded to this thread. Review before sharing. ${errorMessage(failure)}`)
-      }
-    }
-    if (entries.length) projectFiles.refresh()
-    setSharing(false)
-    return !needsReview
-  }
 
   // Send the task from the project page once the thread can accept it. A refusal leaves it in the composer.
   useEffect(() => {
@@ -339,7 +270,7 @@ export function SessionWorkspace({
       attachments={files.attachments} canUpload={canUpload} onRetry={retryUpload} onDismiss={files.dismiss}
       onShare={projectId ? (id) => {
         const entry = files.attachments.find((item) => item.id === id)
-        if (entry) reviewUpload(entry)
+        if (entry) projectSave.reviewUpload(entry)
       } : undefined}
     />
   )
@@ -429,8 +360,7 @@ export function SessionWorkspace({
         onSkillInstalled={onSkillInstalled}
         actions={projectId && previewFile && isRegistered(previewFile) && (
           <Button variant="ghost" size="icon-sm" aria-label={`Save ${previewPath} to project`} title="Save to project"
-            onClick={(event) => reviewSave(fileDraft(session, previewFile, turnOf(previewFile.origin_run_id),
-              () => api.downloadFile(session.id, previewFile.path)), event.currentTarget)}>
+            onClick={(event) => projectSave.review(fileDraft(api, session, previewFile, turnOf(previewFile.origin_run_id)), event.currentTarget)}>
             <FolderUp />
           </Button>
         )}
@@ -567,14 +497,7 @@ export function SessionWorkspace({
                                           onClick={(event) => {
                                             const text = answerText(message) ?? ''
                                             const trigger = event.currentTarget
-                                            void sha256(text).then((digest) => reviewSave({
-                                              label: `Answer from turn ${turnOf(message.id)}`,
-                                              sizeBytes: new TextEncoder().encode(text).length,
-                                              origin: 'Final answer only. No prompt, trace or reasoning is saved.',
-                                              folder: 'notes', name: `answer-turn-${turnOf(message.id)}.md`,
-                                              source: { kind: 'answer', session_id: session.id, run_id: message.id, sha256: digest },
-                                              download: async () => saveBlob(text, `answer-turn-${turnOf(message.id)}.md`),
-                                            }, trigger))
+                                            void answerDraft(session, message.id, turnOf(message.id), text).then((draft) => projectSave.review(draft, trigger))
                                           }}>
                                           <FolderUp data-icon="inline-start" /> Save to project
                                         </Button>
@@ -615,8 +538,8 @@ export function SessionWorkspace({
               </MessageScrollerProvider>
             </Deferred>}
             <div className="chat-content-rail flex shrink-0 flex-col gap-2 pb-3 sm:pb-5">
-              {(model.error || sendError || error || skillsError || projectError) && (
-                <Alert variant="destructive"><AlertDescription>{model.error || sendError || error?.message || skillsError || projectError}
+              {(model.error || sendError || error || skillsError || projectSave.error) && (
+                <Alert variant="destructive"><AlertDescription>{model.error || sendError || error?.message || skillsError || projectSave.error}
                   {(sendError || error?.message)?.includes('Choose another model and retry') && latestPromptIndex >= 0 && (
                     <Button variant="outline" size="sm" disabled={active || model.saving} onClick={() => {
                       const text = messages[latestPromptIndex].parts.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')
@@ -715,21 +638,11 @@ export function SessionWorkspace({
         {drawerOpen && inspector}
       </DeferredSheet>
       {projectId && (
-        <DeferredOverlay open={Boolean(saveDraft)}>
+        <DeferredOverlay open={Boolean(projectSave.draft)}>
           <SaveToProjectDialog
-            api={api} projectId={projectId} draft={saveDraft} heads={projectFiles.page?.files ?? []}
-            onRefresh={projectFiles.reload}
-            finalFocus={() => saveTrigger.current?.isConnected ? saveTrigger.current : null}
-            onClose={() => {
-              setSaveDraft(null)
-              setShareAttachment(null)
-            }}
-            onSaved={(file) => {
-              setProjectError('')
-              if (file.revision != null) onPublished?.(projectId, file.revision)
-              if (shareAttachment !== null) files.markSaved(shareAttachment, file.path)
-              projectFiles.refresh()
-            }}
+            api={api} projectId={projectId} draft={projectSave.draft} heads={projectFiles.page?.files ?? []}
+            onRefresh={projectFiles.reload} finalFocus={projectSave.reviewTrigger}
+            onClose={projectSave.closeReview} onSaved={projectSave.onSaved}
           />
         </DeferredOverlay>
       )}

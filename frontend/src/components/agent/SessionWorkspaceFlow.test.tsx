@@ -584,6 +584,39 @@ describe('SessionWorkspace', () => {
       expect(chat.sendMessage).toHaveBeenCalledOnce()
     })
 
+    it('keeps the task in the composer when its upload cannot be shared, and opens the review', async () => {
+      const api = projectApi({
+        getMessagePage: vi.fn(async () => page([])),
+        saveProjectFile: vi.fn(async () => { throw new ApiError(412, 'Target changed.') }),
+      })
+      const { user } = renderWorkspace(api, {
+        session: projectSession, project, launch: { prompt: 'Check the file', files: [], uploads: [new File(['a'], 'a.csv')] },
+      })
+
+      const dialog = await screen.findByRole('dialog', { name: 'Save to project' })
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save to project' })).toBeNull())
+      expect(screen.getByText('Uploaded to this thread. Review before sharing. Target changed.')).toBeTruthy()
+      expect(composer().value).toBe('Check the file')
+      expect(stream.createStreamingChat).not.toHaveBeenCalled()
+    })
+
+    it('keeps the task in the composer when its upload fails', async () => {
+      const api = projectApi({
+        getMessagePage: vi.fn(async () => page([])),
+        uploadFile: vi.fn(async () => { throw new Error('Upload refused') }),
+      })
+      renderWorkspace(api, {
+        session: projectSession, project, launch: { prompt: 'Check the file', files: [], uploads: [new File(['a'], 'a.csv')] },
+      })
+
+      expect(await screen.findByText(/Upload refused/)).toBeTruthy()
+      expect(composer().value).toBe('Check the file')
+      expect(sendButton().disabled).toBe(true)
+      expect(api.saveProjectFile).not.toHaveBeenCalled()
+      expect(stream.createStreamingChat).not.toHaveBeenCalled()
+    })
+
     it('lists the project threads beside the chat, grouped by what they need', async () => {
       const threads: Session[] = [
         projectSession,

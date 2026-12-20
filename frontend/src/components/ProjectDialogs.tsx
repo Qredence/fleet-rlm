@@ -13,8 +13,9 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { isSaveConflict, saveToProject } from '@/hooks/use-projects'
 import { formatFileSize } from '@/lib/file-tree'
+import type { SaveDraft } from '@/lib/save-draft'
 import {
-  errorMessage, type FleetApi, type Project, type ProjectFile, type ProjectFolder, type ProjectSaveSource,
+  errorMessage, type FleetApi, type Project, type ProjectFile, type ProjectFolder,
 } from '@/lib/api'
 
 export type ProjectAction =
@@ -106,17 +107,6 @@ export function ProjectActionDialogs({ action, onClose, finalFocus, onCreate, on
       </AlertDialog>
     </>
   )
-}
-
-export interface SaveDraft {
-  /** Display name of the session item under review. */
-  label: string
-  sizeBytes: number
-  origin: string
-  folder: ProjectFolder
-  name: string
-  source: ProjectSaveSource
-  download?: () => Promise<void>
 }
 
 const folderLabels: Record<ProjectFolder, string> = { sources: 'Sources', results: 'Results', notes: 'Notes' }
