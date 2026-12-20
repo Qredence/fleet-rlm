@@ -10,6 +10,7 @@ from contextlib import (
     asynccontextmanager,
     suppress,
 )
+from typing import Any
 from uuid import uuid4
 
 from daytona import AsyncDaytona, DaytonaConfig
@@ -19,6 +20,7 @@ from daytona.v2.errors import (
     NotFoundError,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
+    SandboxTerminalStateError,
 )
 from dspy.primitives.code_interpreter import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
@@ -112,16 +114,39 @@ async def _provision_sandbox(
         raise
 
 
+async def create_sandbox(daytona: AsyncDaytona, settings: Settings, **options: Any) -> AsyncSandbox:
+    """Create a sandbox, retrying capacity refusals and deleting one that fails to start."""
+    try:
+        return await daytona.v2.create(
+            settings.daytona_image,
+            region=settings.daytona_region,
+            create_timeout_seconds=110,
+            # Covers retries while Daytona is out of capacity. Zero would disable them.
+            wait_seconds=30,
+            **options,
+        )
+    except SandboxTerminalStateError as error:
+        # No handle is returned, and the failed sandbox holds its name's key until deleted.
+        try:
+            async with asyncio.timeout(20):
+                await delete_sandbox_by_id(daytona, error.sandbox_id)
+        except (DaytonaError, TimeoutError) as cleanup_error:
+            _LOG.warning(
+                "Could not delete failed Daytona sandbox %s (%s)",
+                error.sandbox_id,
+                type(cleanup_error).__name__,
+            )
+        raise
+
+
 async def _create_sandbox(
     daytona: AsyncDaytona, settings: Settings, name: str, *, spot: bool = False
 ) -> AsyncSandbox:
-    return await daytona.v2.create(
-        settings.daytona_image,
+    return await create_sandbox(
+        daytona,
+        settings,
         name=name,
-        region=settings.daytona_region,
         spot=spot,
-        create_timeout_seconds=110,
-        wait_seconds=0,
         lifecycle_policy={
             "idle_expiry_seconds": settings.daytona_idle_timeout_minutes * 60,
             "on_idle_timeout": "delete",
