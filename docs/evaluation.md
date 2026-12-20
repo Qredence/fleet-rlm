@@ -116,7 +116,9 @@ digests, model roles, skill and fixture digests, and execution settings.
 PostgreSQL serializes promotion and rollback, and promotion requires the
 evaluated incumbent to still be current. A candidate that failed the gate can be
 activated experimentally with explicit confirmation. Jobs created before
-incumbent snapshots need a rerun. During a rolling upgrade, route RLM admission,
+incumbent snapshots need a rerun. The job detail returns
+`promotion_blocked_reason` when its own record rules out promotion, and the run
+inspector shows it. During a rolling upgrade, route RLM admission,
 promotion and rollback to upgraded workers together.
 
 ### Replay a frozen search

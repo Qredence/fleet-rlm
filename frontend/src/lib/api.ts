@@ -448,6 +448,8 @@ export interface OptimizationJobSummary {
 export interface OptimizationJobDetail extends OptimizationJobSummary {
   report_json: Record<string, unknown> | null
   log_tail: string
+  /** Why the server would reject promotion, even with confirmation. */
+  promotion_blocked_reason: string | null
 }
 
 export interface TargetStatusSummary {

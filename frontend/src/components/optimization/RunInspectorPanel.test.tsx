@@ -13,14 +13,18 @@ Element.prototype.getAnimations ??= () => []
 const CONFIRM = 'I understand and confirm promoting a non-qualifying candidate'
 const PIN = 'Pin decision model to typesafe:jev-1.14.0'
 
-async function openDialog(changes: Partial<OptimizationJobDetail> = {}, onPromote = vi.fn(async () => {})) {
-  const user = userEvent.setup()
+function renderPanel(changes: Partial<OptimizationJobDetail> = {}, onPromote = vi.fn(async () => {})) {
   render(
     <TooltipProvider>
       <RunInspectorPanel job={optimizationJob(changes)} loading={false} activePromotionJobId={null}
         onPromote={onPromote} onRerun={() => {}} />
     </TooltipProvider>,
   )
+  return { user: userEvent.setup(), onPromote }
+}
+
+async function openDialog(...args: Parameters<typeof renderPanel>) {
+  const { user, onPromote } = renderPanel(...args)
   await user.click(screen.getByTestId('promote-run-button'))
   return { user, onPromote, dialog: within(await screen.findByRole('alertdialog')) }
 }
@@ -28,6 +32,16 @@ async function openDialog(changes: Partial<OptimizationJobDetail> = {}, onPromot
 const closed = () => waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
 
 describe('Promoting from the run inspector', () => {
+  it('says why a run cannot be promoted instead of opening the dialog', async () => {
+    const reason = 'Candidate lacks an incumbent snapshot. Start a new optimization job.'
+    const { user } = renderPanel({ target: 'rlm', promotion_blocked_reason: reason })
+    screen.getByText(reason)
+    const promote = screen.getByTestId<HTMLButtonElement>('promote-run-button')
+    expect(promote.disabled).toBe(true)
+    await user.click(promote)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
   it('promotes a qualifying candidate without asking for confirmation, then closes', async () => {
     const { user, onPromote, dialog } = await openDialog()
     expect(dialog.queryByRole('switch', { name: CONFIRM })).toBeNull()

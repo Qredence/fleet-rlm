@@ -270,21 +270,6 @@ export function runVerdict(job: OptimizationJobDetail, summary: ReportSummary): 
   }
 }
 
-/** Why a run that is neither a benchmark nor already active cannot be promoted. */
-function promotionBlocker(job: OptimizationJobDetail): string | null {
-  if (isFlexEvaluation(job)) {
-    return 'dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts.'
-  }
-  if (job.status === 'cancelled' || job.status === 'failed') {
-    return 'Re-run this evaluation to produce a candidate for promotion.'
-  }
-  if (job.status !== 'completed') return 'Wait for the run to complete before promoting.'
-  if (!job.artifact_object_key || !job.artifact_sha256) {
-    return 'No artifact was saved because the automatic quality gate rejected this candidate (re-run with --force to save non-qualifying artifacts).'
-  }
-  return null
-}
-
 export function promotionEligibility(
   job: OptimizationJobDetail,
   summary: ReportSummary,
@@ -293,7 +278,7 @@ export function promotionEligibility(
   const isBenchmark = summary.phase === 'baseline' || summary.comparisonVerdict !== null
   const isCurrentlyPromoted = activePromotionJobId === job.id
   const promotable = !isBenchmark && !isCurrentlyPromoted
-  const disabledReason = promotable ? promotionBlocker(job) : null
+  const disabledReason = promotable ? (job.promotion_blocked_reason ?? null) : null
   return {
     isBenchmark,
     isCurrentlyPromoted,

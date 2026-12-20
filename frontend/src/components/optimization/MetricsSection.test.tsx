@@ -35,6 +35,7 @@ function job(overrides: Partial<OptimizationJobDetail>): OptimizationJobDetail {
     started_at: '2026-12-03T13:07:00Z',
     finished_at: '2026-12-03T13:08:00Z',
     log_tail: '',
+    promotion_blocked_reason: null,
     report_json: null,
     ...overrides,
   }
