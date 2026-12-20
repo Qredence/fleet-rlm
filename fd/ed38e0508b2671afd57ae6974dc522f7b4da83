@@ -1,0 +1,19 @@
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  s_4c53cda54184d8::t_62f4ba647a73d1 313,319-320
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fded38e0508b2671afd57ae6974dc522f7b4da83",
+  "prompts": {},
+  "sessions": {
+    "s_4c53cda54184d8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "15e765c7-2f14-461a-b02f-3d75d1b0fda9",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
