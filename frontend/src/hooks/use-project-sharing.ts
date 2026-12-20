@@ -75,3 +75,5 @@ export function useProjectSharing({ api, session, projectId, files, projectFiles
     reviewTrigger: () => trigger.current?.isConnected ? trigger.current : null,
   }
 }
+
+export type ProjectSharing = ReturnType<typeof useProjectSharing>

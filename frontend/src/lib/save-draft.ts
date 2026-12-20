@@ -34,6 +34,11 @@ export function answerText(message: { parts: { type: string; text?: string }[] }
   return message.parts.findLast((part) => part.type === 'text')?.text
 }
 
+/** The number of a run's answer among the loaded messages, counted from 1, or 0 when it is not there. */
+export function answerTurn(messages: { id: string; role: string }[], runId?: string | null) {
+  return runId ? messages.filter(({ role }) => role === 'assistant').findIndex(({ id }) => id === runId) + 1 : 0
+}
+
 export async function answerDraft(session: Session, runId: string, turn: number, text: string): Promise<SaveDraft> {
   const name = `answer-turn-${turn}.md`
   return {

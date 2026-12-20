@@ -112,3 +112,5 @@ export function useSessionChat({ id, token, initialMessages, recentStops, onAcce
     isBusy: () => pending.current !== null,
   }
 }
+
+export type SessionChat = ReturnType<typeof useSessionChat>

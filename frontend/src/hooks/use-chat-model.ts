@@ -74,3 +74,5 @@ export function useChatModel({ api, session, visible, settingsOpen, isBusy, onCh
     isSaving: () => savePending.current,
   }
 }
+
+export type ChatModelSettings = ReturnType<typeof useChatModel>

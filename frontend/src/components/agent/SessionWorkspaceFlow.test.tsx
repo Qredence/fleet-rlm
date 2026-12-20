@@ -117,13 +117,15 @@ function renderWorkspace(api = fakeApi(), scope: {
   const props = {
     onPublished: vi.fn(), onActivity: vi.fn(), onTurnComplete: vi.fn(), onFilesUploaded: vi.fn(), onSkillInstalled: vi.fn(),
   }
+  // Stable across renders, as in the app. A new ref would stop the run.
+  const recentStops = { current: new Map<string, number>() }
   const view = (visible: boolean) => (
     <MemoryRouter initialEntries={[`/sessions/${(scope.session ?? session).id}${scope.search ?? ''}`]}>
       <SidebarProvider>
         <Workspace
           api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible={visible}
           projectThreads={scope.threads} threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
-          recentStops={{ current: new Map() }} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
+          recentStops={recentStops} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
           onChatSettingsChange={scope.onChatSettingsChange ?? vi.fn(async () => session)} {...props}
         />
@@ -257,6 +259,26 @@ describe('SessionWorkspace', () => {
     expect(api.listFiles).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps following a run while the workspace is hidden', async () => {
+    const { user, onActivity, setVisible } = renderWorkspace()
+    await screen.findByText('Summarize the report')
+    await user.type(composer(), 'Find the totals{Enter}')
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalled())
+
+    setVisible(false)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    act(() => chat.emit({
+      status: 'ready',
+      messages: [...chat.messages, { id: 'a2', role: 'assistant', parts: [{ type: 'text', text: 'Totals are 42.' }] }],
+    }))
+    expect(onActivity).toHaveBeenLastCalledWith(null)
+    expect(chat.stop).not.toHaveBeenCalled()
+
+    setVisible(true)
+    expect(await screen.findByText('Totals are 42.')).toBeTruthy()
+    expect(screen.queryByText('Run in progress…')).toBeNull()
+  })
+
   it('sends pinned skills with the prompt', async () => {
     const { user } = renderWorkspace()
     await screen.findByText('Summarize the report')
@@ -336,6 +358,23 @@ describe('SessionWorkspace', () => {
     await user.upload(screen.getByLabelText('Attach workspace files'), new File(['a'], 'a.csv'))
 
     expect(api.uploadFile).not.toHaveBeenCalled()
+  })
+
+  it('disables model retry until a failed upload is dismissed', async () => {
+    chat = fakeChat(transcript)
+    chat.sendMessage.mockRejectedValueOnce(new Error('Choose another model and retry'))
+    stream.createStreamingChat.mockReturnValueOnce(chat)
+    const { user } = renderWorkspace(fakeApi({ uploadFile: vi.fn().mockRejectedValue(new Error('Upload failed')) }))
+    await screen.findByText('Summarize the report')
+    await user.type(composer(), 'Hello{Enter}')
+    const retry = await screen.findByRole<HTMLButtonElement>('button', { name: 'Retry last request with selected model' })
+    expect(retry.disabled).toBe(false)
+
+    await user.upload(screen.getByLabelText('Attach workspace files'), new File(['a'], 'a.csv'))
+    const dismiss = await screen.findByRole('button', { name: 'Dismiss a.csv' })
+    expect(retry.disabled).toBe(true)
+    await user.click(dismiss)
+    expect(retry.disabled).toBe(false)
   })
 
   it('blocks sending until an upload finishes', async () => {
@@ -776,6 +815,16 @@ describe('SessionWorkspace', () => {
       } finally {
         narrow.mockRestore()
       }
+    })
+
+    it('numbers project answers independently of user messages', async () => {
+      const messages = [...transcript, { ...transcript[0], id: 'u2' }, { ...transcript[1], id: 'a2' }]
+      const api = projectApi({ getMessagePage: vi.fn(async () => page(messages)) })
+      renderWorkspace(api, { session: projectSession, project })
+      const buttons = await screen.findAllByRole('button', { name: /Save answer/ })
+      expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Save answer 1 to project as a note', 'Save answer 2 to project as a note',
+      ])
     })
 
     it('saves an answer as a reviewed note with its exact digest', async () => {
