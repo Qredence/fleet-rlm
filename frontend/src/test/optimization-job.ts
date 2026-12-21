@@ -23,6 +23,7 @@ export function optimizationJob(changes: Partial<OptimizationJobDetail> = {}): O
     artifact_sha256: '0123456789abcdef'.repeat(4),
     artifact_size_bytes: 1024,
     resolved_decision_model: 'typesafe:jev-1.14.0',
+    decision_provider_id: 'prov-typesafe',
     mlflow_run_id: null,
     mlflow_experiment: null,
     mlflow_run_url: null,

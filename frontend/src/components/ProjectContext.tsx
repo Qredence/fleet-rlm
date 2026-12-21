@@ -36,6 +36,7 @@ interface ProjectContextProps extends FileChoice {
   api: FleetApi
   project: Project
   files: Pick<ReturnType<typeof useProjectFiles>, 'page' | 'error' | 'refresh' | 'history'>
+  threadTitles?: ReadonlyMap<string, string>
   place: ContextPlace
   onPlaceChange: (place: ContextPlace) => void
   /** The saved project file open in the panel. */
@@ -78,7 +79,7 @@ function latestOf(file?: ProjectFile, heads?: ProjectFile[]) {
  * with the path back on top. Opening a file adds it to the same path.
  */
 export function ProjectContext({
-  api, project, files, place, onPlaceChange, file, onOpenFile, onCloseFile, selected, onToggle, onRecompute,
+  api, project, files, threadTitles, place, onPlaceChange, file, onOpenFile, onCloseFile, selected, onToggle, onRecompute,
   onEditInstructions, thread, children,
 }: ProjectContextProps) {
   // Ages are measured from when the panel opened, so rows stay stable while it is shown.
@@ -178,7 +179,7 @@ export function ProjectContext({
                 <ContextResults query={searched} results={results} heads={heads ?? []} onOpen={open} onOpenFile={openFile} />
               ) : (
                 <ContextView
-                  project={project} place={place} heads={heads} filesFailed={Boolean(files.error)} thread={thread} now={now}
+                  project={project} place={place} heads={heads} threadTitles={threadTitles} filesFailed={Boolean(files.error)} thread={thread} now={now}
                   knowledge={shared.knowledge} knowledgeFailed={Boolean(shared.error)} conversations={shared.conversations}
                   selected={selected} onToggle={onToggle} onOpen={open} onOpenFile={openFile} onDownload={download}
                   onRecompute={onRecompute} onEditInstructions={onEditInstructions}
@@ -243,7 +244,7 @@ function ContextToolbar({ steps, current, open, query, onQuery, onGo, onRefresh 
 
 type RemovalText = Pick<Removal, 'title' | 'description'>
 
-interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'project' | 'place' | 'thread' | 'onRecompute' | 'onEditInstructions'> {
+interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'project' | 'place' | 'thread' | 'threadTitles' | 'onRecompute' | 'onEditInstructions'> {
   heads?: ProjectFile[]
   /** A failed load shows its error above the list instead of loading forever. */
   filesFailed: boolean
@@ -262,7 +263,7 @@ interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'projec
 
 /** What one place lists. */
 function ContextView(props: ContextViewProps) {
-  const { place, project, heads, filesFailed, knowledge, knowledgeFailed, conversations, thread, now, ...actions } = props
+  const { place, project, heads, threadTitles, filesFailed, knowledge, knowledgeFailed, conversations, thread, now, ...actions } = props
   const loading = (failed: boolean) => failed ? null : <PanelLoading label="Loading project context" />
   switch (place.kind) {
     case 'root':
@@ -276,7 +277,7 @@ function ContextView(props: ContextViewProps) {
     case 'folder':
       return heads ? (
         <ProjectFolder
-          files={heads.filter(({ path }) => path.startsWith(`${place.folder}/`))} now={now} selected={actions.selected} onToggle={actions.onToggle}
+          files={heads.filter(({ path }) => path.startsWith(`${place.folder}/`))} now={now} threadTitles={threadTitles} selected={actions.selected} onToggle={actions.onToggle}
           onOpen={actions.onOpenFile} onDownload={actions.onDownload} onRecompute={actions.onRecompute}
         />
       ) : loading(filesFailed)

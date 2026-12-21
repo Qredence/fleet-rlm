@@ -85,7 +85,7 @@ const MOCK_OVERVIEW: OptimizationOverview = {
         artifact_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         artifact_size_bytes: 1024,
         resolved_decision_model: 'typesafe:jev-1.14.0',
-        decision_provider_id: null,
+        decision_provider_id: 'prov-typesafe',
         decision_provider_name: 'Workspace TypeSafe',
         program_kind: null,
         optimized_score: 0.8286,
@@ -102,7 +102,7 @@ const MOCK_OVERVIEW: OptimizationOverview = {
         artifact_sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
         artifact_size_bytes: 980,
         resolved_decision_model: 'typesafe:jev-1.13.0',
-        decision_provider_id: null,
+        decision_provider_id: 'prov-typesafe',
         decision_provider_name: null,
         program_kind: null,
         optimized_score: 0.79,
@@ -134,7 +134,7 @@ const MOCK_OVERVIEW: OptimizationOverview = {
         artifact_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         artifact_size_bytes: 1024,
         resolved_decision_model: 'typesafe:jev-1.14.0',
-        decision_provider_id: null,
+        decision_provider_id: 'prov-typesafe',
         mlflow_run_id: 'run-123',
         mlflow_experiment: 'fleet-rlm',
         mlflow_run_url: 'http://127.0.0.1:5001/#/experiments/41/runs/run-123',
@@ -813,6 +813,46 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(nonJevReanchorHtml).toContain('Decision model')
     expect(nonJevReanchorHtml).toContain('Calibration notice')
     expect(nonJevReanchorHtml).toContain('TypeSafe Jev System One')
+    expect(nonJevReanchorHtml).not.toContain('Not promotable:')
+
+    const workspaceDefaultHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <Dialog open>
+          <LaunchOptimizationFormBody
+            api={api}
+            capabilities={MOCK_OVERVIEW.capabilities}
+            datasets={MOCK_DATASETS}
+            providers={MOCK_PROVIDERS}
+            defaults={{ target: 'skills' }}
+            onClose={() => {}}
+            onStarted={() => {}}
+          />
+        </Dialog>
+      </TooltipProvider>,
+    )
+    expect(workspaceDefaultHtml).toContain('Not promotable:')
+    expect(workspaceDefaultHtml).toContain('Select a registered provider and an exact model snapshot to promote.')
+
+    const floatingReanchorHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <Dialog open>
+          <LaunchOptimizationFormBody
+            api={api}
+            capabilities={MOCK_OVERVIEW.capabilities}
+            datasets={MOCK_DATASETS}
+            providers={MOCK_PROVIDERS}
+            defaults={{
+              target: 'memory',
+              decisionLm: { provider_id: 'prov-openai', model: 'typesafe:jev-latest' },
+            }}
+            onClose={() => {}}
+            onStarted={() => {}}
+          />
+        </Dialog>
+      </TooltipProvider>,
+    )
+    expect(floatingReanchorHtml).toContain('Not promotable:')
+    expect(floatingReanchorHtml).toContain('floating model alias')
   })
 
   it('renders the skill revision evaluation form and report without optimization controls', () => {

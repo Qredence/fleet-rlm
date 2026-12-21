@@ -18,7 +18,13 @@ import { errorMessage, type OptimizationJobDetail, type TargetStatusSummary } fr
 import { typeClass } from '@/lib/type-scale'
 import { cn } from '@/lib/utils'
 import { formatRate, formatScore } from './holdout-score'
-import { asRecord, buildModelsProvenance, targetTitle, type PromotionEligibility } from './optimization-report'
+import {
+  asRecord,
+  buildModelsProvenance,
+  reanchorPinningBlocker,
+  targetTitle,
+  type PromotionEligibility,
+} from './optimization-report'
 
 const SOURCE_LABEL = {
   promoted: 'Promoted artifact',
@@ -46,14 +52,15 @@ function reanchorRows(job: OptimizationJobDetail, active: TargetStatusSummary | 
   }
   const promotion = active?.active_promotion
   const evaluated = buildModelsProvenance(job).find((item) => item.role === 'Decision LM')
+  const candidateModel = job.resolved_decision_model?.trim() || evaluated?.model || null
   rows.push({
     label: 'Pinned model',
     active: promotion?.decision_provider_name
       ? `${promotion.decision_provider_name} · ${promotion.resolved_decision_model ?? 'default'}`
-      : (promotion?.resolved_decision_model ?? 'Workspace default'),
-    candidate: evaluated?.providerName
-      ? `${evaluated.providerName} · ${job.resolved_decision_model ?? evaluated.model}`
-      : (job.resolved_decision_model ?? 'Workspace default'),
+      : (promotion?.resolved_decision_model ?? 'Unpinned'),
+    candidate: job.decision_provider_id && candidateModel
+      ? (evaluated?.providerName ? `${evaluated.providerName} · ${candidateModel}` : candidateModel)
+      : 'Missing registered provider or exact model',
     valueClass: 'font-mono',
   })
   return rows
@@ -124,6 +131,8 @@ export function PromoteRunDialog({
   const [promoting, setPromoting] = useState(false)
   const [promoteError, setPromoteError] = useState('')
   const title = targetTitle(job.target)
+  const pinningBlocker = reanchorPinningBlocker(job)
+  const decisionProvenance = buildModelsProvenance(job).find((item) => item.role === 'Decision LM')
 
   function start() {
     setConfirmNonQualifying(false)
@@ -137,7 +146,7 @@ export function PromoteRunDialog({
     try {
       await onPromote(job.id, {
         confirm_non_qualifying: requiresConfirmation && confirmNonQualifying,
-        pin_decision_model: true,
+        pin_decision_model: job.target !== 'rlm',
       })
       setOpen(false)
     } catch (failure) {
@@ -190,11 +199,18 @@ export function PromoteRunDialog({
               </Alert>
             )}
 
-            {job.target !== 'rlm' && job.resolved_decision_model && (
+            {job.target !== 'rlm' && (pinningBlocker ? (
+              <Alert variant="destructive">
+                <AlertDescription>{pinningBlocker}</AlertDescription>
+              </Alert>
+            ) : (
               <p className={`${typeClass('body')} rounded-lg border p-3`}>
-                {title} requires its evaluated decision model · {job.resolved_decision_model}
+                {title} pins its evaluated decision provider and model ·{' '}
+                {decisionProvenance?.providerName
+                  ? `${decisionProvenance.providerName} · ${job.resolved_decision_model}`
+                  : job.resolved_decision_model}
               </p>
-            )}
+            ))}
 
             {promoteError && (
               <Alert variant="destructive">
@@ -206,7 +222,7 @@ export function PromoteRunDialog({
           <AlertDialogFooter>
             <AlertDialogCancel disabled={promoting}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              disabled={promoting || (requiresConfirmation && !confirmNonQualifying)}
+              disabled={promoting || Boolean(pinningBlocker) || (requiresConfirmation && !confirmNonQualifying)}
               onClick={promote}
             >
               <Play data-icon="inline-start" aria-hidden="true" />

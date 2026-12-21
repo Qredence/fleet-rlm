@@ -28,6 +28,7 @@ interface WorkspaceInspectorProps {
   panel: FilesPanel
   files: WorkspaceFiles
   projectFiles: ReturnType<typeof useProjectFiles>
+  threadTitles?: ReadonlyMap<string, string>
   messages: FleetMessage[]
   draft: ChatDraft
   /** Kept by the parent, because this content remounts when the panel moves between the dock and the drawer. */
@@ -73,7 +74,7 @@ export function WorkspaceInspector(props: WorkspaceInspectorProps) {
 }
 
 function projectViews(
-  { api, session, panel, files, projectFiles, draft, place, onPlaceChange, tab, onTabChange, threads, attachments }: WorkspaceInspectorProps,
+  { api, session, panel, files, projectFiles, threadTitles, draft, place, onPlaceChange, tab, onTabChange, threads, attachments }: WorkspaceInspectorProps,
   project: Project, filePreview: ReactNode,
 ): ProjectViews {
   const { docked, selection } = panel
@@ -85,7 +86,7 @@ function projectViews(
     },
     context: (
       <ProjectContext
-        api={api} project={project} files={projectFiles} place={place} onPlaceChange={onPlaceChange}
+        api={api} project={project} files={projectFiles} threadTitles={threadTitles} place={place} onPlaceChange={onPlaceChange}
         file={selection.projectFile} onOpenFile={panel.openProjectFile} onCloseFile={panel.close}
         selected={draft.choice} onToggle={draft.toggleFile}
         onRecompute={(file) => {

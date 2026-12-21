@@ -713,8 +713,13 @@ export function createApi(token?: string) {
     },
     threadResults: (id: string, session: string, signal?: AbortSignal) =>
       json<ThreadResult[]>(`${projectPath(id)}/threads/${encodeURIComponent(session)}/results`, { signal }),
-    retryResult: (id: string, session: string, item: string) =>
-      json<ProjectFile>(`${projectPath(id)}/threads/${encodeURIComponent(session)}/results/${encodeURIComponent(item)}/retry`, { method: 'POST' }),
+    async retryResult(id: string, session: string, item: string, signal?: AbortSignal) {
+      const response = await request(
+        `${projectPath(id)}/threads/${encodeURIComponent(session)}/results/${encodeURIComponent(item)}/retry`,
+        { method: 'POST', signal },
+      )
+      return { file: await response.json() as ProjectFile, pending: response.status === 202 }
+    },
     async saveProjectFile(id: string, save: ProjectSave) {
       const response = await request(`${projectPath(id)}/files`, writeJson('POST', save))
       return { file: await response.json() as ProjectFile, pending: response.status === 202 }

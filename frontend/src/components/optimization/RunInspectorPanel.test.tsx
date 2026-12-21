@@ -11,7 +11,6 @@ import { RunInspectorPanel } from './RunInspectorPanel'
 Element.prototype.getAnimations ??= () => []
 
 const CONFIRM = 'I understand and confirm promoting a non-qualifying candidate'
-const PIN = 'Pin decision model to typesafe:jev-1.14.0'
 
 function renderPanel(changes: Partial<OptimizationJobDetail> = {}, onPromote = vi.fn(async () => {})) {
   render(
@@ -67,19 +66,59 @@ describe('Promoting from the run inspector', () => {
     })
   })
 
-  it('always pins the Skill Selector decision model', async () => {
-    const { user, onPromote, dialog } = await openDialog({ target: 'skills' })
+  it('always pins the Skill Selector decision provider and model', async () => {
+    const { user, onPromote, dialog } = await openDialog({
+      target: 'skills',
+      report_json: {
+        eligible: true,
+        models: { decision_lm: { model: 'typesafe:jev-1.14.0', provider_name: 'Workspace TypeSafe' } },
+      },
+    })
     expect(dialog.queryByRole('switch')).toBeNull()
-    dialog.getByText(/Skill Selector requires its evaluated decision model/)
+    dialog.getByText(/Skill Selector pins its evaluated decision provider and model · Workspace TypeSafe · typesafe:jev-1\.14\.0/)
     await user.click(dialog.getByRole('button', { name: 'Promote live' }))
     expect(onPromote).toHaveBeenCalledWith('job-1', expect.objectContaining({ pin_decision_model: true }))
   })
 
-  it('always pins the Memory Gate decision model', async () => {
-    const { user, onPromote, dialog } = await openDialog()
-    expect(dialog.queryByRole('switch', { name: PIN })).toBeNull()
+  it('always pins the Memory Gate decision provider and model', async () => {
+    const { user, onPromote, dialog } = await openDialog({
+      report_json: {
+        eligible: true,
+        models: { decision_lm: { model: 'typesafe:jev-1.14.0', provider_name: 'Workspace TypeSafe' } },
+      },
+    })
+    expect(dialog.queryByRole('switch')).toBeNull()
+    dialog.getByText(/Memory Gate pins its evaluated decision provider and model · Workspace TypeSafe · typesafe:jev-1\.14\.0/)
     await user.click(dialog.getByRole('button', { name: 'Promote live' }))
     expect(onPromote).toHaveBeenCalledWith('job-1', expect.objectContaining({ pin_decision_model: true }))
+  })
+
+  it.each<[string, Partial<OptimizationJobDetail>, string]>([
+    ['missing provider', { decision_provider_id: null },
+      'Promotion requires a registered decision provider. Re-run with a registered provider.'],
+    ['floating model', { resolved_decision_model: 'typesafe:jev-latest' },
+      'Promotion requires an exact decision model snapshot, not a floating alias.'],
+  ])('disables Promote for ReAnchor candidate with %s even when server reason is null', async (_, changes, reason) => {
+    const { user } = renderPanel({ target: 'skills', promotion_blocked_reason: null, ...changes })
+    screen.getByText(reason)
+    const promote = screen.getByTestId<HTMLButtonElement>('promote-run-button')
+    expect(promote.disabled).toBe(true)
+    await user.click(promote)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('sends pin_decision_model false and omits the ReAnchor notice for Root RLM', async () => {
+    const { user, onPromote, dialog } = await openDialog({
+      target: 'rlm',
+      decision_provider_id: null,
+      resolved_decision_model: null,
+    })
+    expect(dialog.queryByText(/pins its evaluated decision provider/)).toBeNull()
+    expect(dialog.queryByText(/Missing registered provider/)).toBeNull()
+    await user.click(dialog.getByRole('button', { name: 'Promote live' }))
+    expect(onPromote).toHaveBeenCalledExactlyOnceWith('job-1', {
+      confirm_non_qualifying: false, pin_decision_model: false,
+    })
   })
 
   it('stays open while the request runs', async () => {
@@ -100,7 +139,7 @@ describe('Promoting from the run inspector', () => {
       vi.fn(async () => { throw new Error('Artifact validation failed') }),
     )
     await user.click(dialog.getByRole('switch', { name: CONFIRM }))
-    expect(dialog.queryByRole('switch', { name: PIN })).toBeNull()
+    expect(dialog.queryByRole('switch', { name: /Pin decision model/ })).toBeNull()
     await user.click(dialog.getByRole('button', { name: 'Promote live' }))
     await dialog.findByText('Artifact validation failed')
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Promote live' }).disabled).toBe(false)
@@ -111,6 +150,6 @@ describe('Promoting from the run inspector', () => {
     const reopened = within(await screen.findByRole('alertdialog'))
     expect(reopened.queryByText('Artifact validation failed')).toBeNull()
     expect(reopened.getByRole('switch', { name: CONFIRM }).getAttribute('aria-checked')).toBe('false')
-    expect(reopened.queryByRole('switch', { name: PIN })).toBeNull()
+    expect(reopened.queryByRole('switch', { name: /Pin decision model/ })).toBeNull()
   })
 })

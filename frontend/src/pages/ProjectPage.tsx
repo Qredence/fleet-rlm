@@ -1,5 +1,5 @@
 import { Archive, ArrowUp, Paperclip, Plus, Ellipsis, Library, MessagesSquare, Pencil, ScrollText } from 'lucide-react'
-import { lazy, useEffect, useId, useRef, useState } from 'react'
+import { lazy, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { DeferredOverlay } from '@/components/Deferred'
 import { PageHeader, PaneHeader } from '@/components/PageHeader'
 import { ProjectChoiceChips } from '@/components/ProjectChoiceChips'
@@ -48,14 +48,15 @@ export interface ProjectPageProps {
   onRename: (project: Project, name: string) => Promise<void>
   onArchive: (project: Project) => Promise<void>
   onEditPolicy: (project: Project, policy: ProjectPolicy) => Promise<void>
+  onPublished?: (id: string, revision: number) => void
 }
 
 /**
  * A project's home: start a thread from the main column, and follow the project in the overview beside it.
  * Threads groups the project's chats by what they need. Context browses the files, memories and Skills they share.
  */
-export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onOpenThread, onRename, onArchive, onEditPolicy }: ProjectPageProps) {
-  const files = useProjectFiles(api, project.id)
+export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onOpenThread, onRename, onArchive, onEditPolicy, onPublished }: ProjectPageProps) {
+  const files = useProjectFiles(api, project.id, onPublished)
   const [error, setError] = useState('')
   const [uploads, setUploads] = useState<File[]>([])
   const [pins, setPins] = useState<string[]>([])
@@ -84,7 +85,8 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
   const policyTrigger = useRef<HTMLElement | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const tabsId = useId()
-  const threads = sessions.filter((session) => session.project_id === project.id)
+  const threads = useMemo(() => sessions.filter((session) => session.project_id === project.id), [sessions, project.id])
+  const threadTitles = useMemo(() => new Map(threads.map(({ id, title }) => [id, title])), [threads])
 
   async function start() {
     const text = task.trim()
@@ -134,7 +136,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
             <div className="flex flex-col gap-1">
               <h2 className={typeClass('title')}>Start a thread</h2>
               <p className="text-sm text-muted-foreground">
-                Threads can search project files, memories and past conversations. Uploads are shared automatically. Results stay in the thread until you save them.
+                Threads can search project files, memories and past conversations. Uploads and declared results are shared automatically; draft artifacts and answers stay in the thread until you save them.
               </p>
             </div>
             <div className="flex flex-col gap-2 rounded-xl border bg-background p-2 focus-within:border-ring">
@@ -205,7 +207,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               />
             ) : (
               <ProjectContext
-                api={api} project={project} files={files} place={place} onPlaceChange={setPlace}
+                api={api} project={project} files={files} threadTitles={threadTitles} place={place} onPlaceChange={setPlace}
                 file={preview} onOpenFile={setPreview} onCloseFile={() => setPreview(undefined)}
                 selected={choice} onToggle={(file) => setChoice((current) => toggleProjectChoice(current, file))}
                 onRecompute={(file) => {
