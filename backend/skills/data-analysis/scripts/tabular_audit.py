@@ -107,11 +107,15 @@ def deduplicate_latest(
         sort_key = pd.to_datetime(work[order_col], errors="coerce")
         work["_sort_key"] = sort_key if sort_key.notna().any() else work[order_col]
         work = work.sort_values(
-            ["_sort_key", "_orig_pos"], ascending=[True, True], kind="mergesort"
+            ["_sort_key", "_orig_pos"],
+            ascending=[True, True],
+            na_position="first",
+            kind="mergesort",
         )
-    keep_idx = work.drop_duplicates(subset=list(key_cols), keep="last").index
-    removed_mask = ~df.index.isin(keep_idx)
-    return df.loc[~removed_mask].copy(), pd.Series(removed_mask, index=df.index, dtype=bool)
+    keep_pos = set(work.drop_duplicates(subset=list(key_cols), keep="last")["_orig_pos"].tolist())
+    removed_values = np.array([pos not in keep_pos for pos in range(len(df))], dtype=bool)
+    removed_mask = pd.Series(removed_values, index=df.index, dtype=bool)
+    return df.iloc[~removed_values].copy(), removed_mask
 
 
 def _validate_bool_mask(mask: pd.Series, index: pd.Index, name: str) -> pd.Series:

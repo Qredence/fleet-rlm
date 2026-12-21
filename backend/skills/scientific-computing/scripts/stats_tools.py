@@ -157,7 +157,8 @@ def ols_with_diagnostics(
     beta, *_ = np.linalg.lstsq(design, y_clean, rcond=None)
     residuals = y_clean - design @ beta
     residual_sum = float(residuals.sum())
-    if abs(residual_sum) >= 1e-8:
+    resid_tol = max(1e-8, 1e-10 * float(np.sum(np.abs(y_clean))))
+    if abs(residual_sum) >= resid_tol:
         raise AssertionError(f"OLS residual sum invariant failed: {residual_sum}")
 
     df_resid = n_used - k
@@ -186,7 +187,7 @@ def ols_with_diagnostics(
         "r_squared": float(r_squared),
         "adj_r_squared": float(adj_r_squared),
         "residual_sum": residual_sum,
-        "residuals_sum_zero": bool(abs(residual_sum) < 1e-8),
+        "residuals_sum_zero": bool(abs(residual_sum) < resid_tol),
         "rmse": float(math.sqrt(sse / n_used)),
     }
 

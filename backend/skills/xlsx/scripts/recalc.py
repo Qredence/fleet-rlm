@@ -271,9 +271,8 @@ def _convert_copy_to_xlsx(
     return str(converted), None
 
 
-def recalc(filename: str | Path, timeout: int = 30, force: bool = False) -> dict:
+def recalc(filename: str | Path, timeout: int = 30) -> dict:
     """Recalculate all formulas in an Excel workbook and return structured JSON diagnostics."""
-    del force
     file_path = Path(filename)
     if not file_path.exists():
         return {"error": f"File {filename} does not exist"}
@@ -995,11 +994,10 @@ def _write_values(path: str | Path, copy_path: str | Path) -> dict[str, list[str
 
 def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    args = [arg for arg in sys.argv[1:] if arg != "--force"]
-    force = "--force" in sys.argv[1:]
+    args = sys.argv[1:]
 
     if not args:
-        print("Usage: python recalc.py <excel_file> [timeout_seconds] [--force]")
+        print("Usage: python recalc.py <excel_file> [timeout_seconds]")
         sys.exit(1)
 
     filename = args[0]
@@ -1010,7 +1008,7 @@ def main() -> None:
         print(json.dumps(result, indent=2))
         sys.exit(1)
 
-    result = recalc(filename, timeout, force=force)
+    result = recalc(filename, timeout)
     print(json.dumps(result, indent=2))
     sys.exit(1 if "error" in result else 0)
 

@@ -371,6 +371,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
     ) -> str:
         if spec is None or not spec.skill_names or self._pool is None:
             return active_skills
+        # Align with optimize/datasets.py so settings.skills_dir overrides are preserved.
         by_name = skills.SkillRegistry.discover(self._settings).pin_names()
         resolved = [by_name[name] for name in spec.skill_names if name in by_name]
         if not resolved:
@@ -382,11 +383,9 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 timeout=self._settings.daytona_exec_timeout_seconds,
             )
         )
-        return (
-            skills.render_active_skills(resolved, skill_dirs=skill_dirs)
-            if skill_dirs
-            else active_skills
-        )
+        if not skill_dirs or len(resolved) != len(spec.skill_names):
+            return active_skills
+        return skills.render_active_skills(resolved, skill_dirs=skill_dirs)
 
     def forward(
         self,

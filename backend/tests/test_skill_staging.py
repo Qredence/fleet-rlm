@@ -364,6 +364,28 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         assert new_digest != expected_digest
         assert (expected_staged / ".fleet_digest").read_text(encoding="utf-8") == new_digest
         assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
+
+        # 6. Stale symlink and stale regular file at staged target are replaced safely.
+        _unlock_tree(expected_staged)
+        shutil.rmtree(expected_staged)
+        outside_dir = tmp_path / "outside-target"
+        outside_dir.mkdir()
+        canary = outside_dir / "canary.txt"
+        canary.write_text("keep", encoding="utf-8")
+        expected_staged.symlink_to(outside_dir)
+        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        assert dirs == {"demo-skill": str(expected_staged)}
+        assert not expected_staged.is_symlink() and expected_staged.is_dir()
+        assert canary.read_text(encoding="utf-8") == "keep"
+        assert (expected_staged / "scripts" / "recalc.py").read_bytes() == b"print(2)\n"
+
+        _unlock_tree(expected_staged)
+        shutil.rmtree(expected_staged)
+        expected_staged.write_text("stale file", encoding="utf-8")
+        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        assert dirs == {"demo-skill": str(expected_staged)}
+        assert expected_staged.is_dir()
+        assert (expected_staged / "scripts" / "recalc.py").read_bytes() == b"print(2)\n"
     finally:
         _unlock_tree(staged_root)
         _unlock_tree(opt_root)
@@ -465,6 +487,52 @@ def test_workspace_case_provenance_and_offline_wiring(
     assert pred.answer == "ok"
     assert len(seen_active_skills) == 1
     assert expected_demo_section in seen_active_skills[0]
+
+    # Partially unresolved skill_names must still stage resolved skills without dropping text.
+    mixed_spec = opt_datasets.CaseSpec(
+        case_id="case-mixed",
+        skill_names=("demo-skill", "missing-skill"),
+    )
+    mixed_program = offline_module._OfflineWorkspaceProgram(
+        settings,
+        sub_lm=lm,
+        pool=pool,
+        case_specs={"case-mixed": mixed_spec},
+    )
+    mixed_active = "## demo-skill\nUse recalc.\n\n## missing-skill\nCustom body."
+    staged_names: list[list[str]] = []
+
+    async def record_stage_skills(_sandbox, active, *, timeout):
+        staged_names.append([s.name for s in active])
+        return {"demo-skill": "/opt/skills/demo-skill"}
+
+    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", record_stage_skills)
+    preserved = mixed_program._stage_case_skills(slot, mixed_spec, mixed_active)
+    assert staged_names == [["demo-skill"]]
+    assert preserved == mixed_active
+
+    # settings.skills_dir override without support files must not be replaced by bundled copy.
+    override_dir = tmp_path / "override-skills"
+    _create_bundled_demo_skill(override_dir, "demo-skill", body="Override body.")
+    override_spec = opt_datasets.CaseSpec(case_id="case-override", skill_names=("demo-skill",))
+    override_program = offline_module._OfflineWorkspaceProgram(
+        _test_settings(override_dir),
+        sub_lm=lm,
+        pool=pool,
+        case_specs={"case-override": override_spec},
+    )
+    override_active = "## demo-skill\nOverride body."
+    staged_names.clear()
+
+    async def empty_stage_skills(_sandbox, active, *, timeout):
+        staged_names.append([s.name for s in active])
+        return {}
+
+    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", empty_stage_skills)
+    assert override_program._stage_case_skills(slot, override_spec, override_active) == (
+        override_active
+    )
+    assert staged_names == [["demo-skill"]]
 
 
 async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(

@@ -245,6 +245,22 @@ def test_tabular_audit_dedup_and_conservation_failures(tmp_path: Path, capsys) -
     assert json.loads(capsys.readouterr().out)["row_count"] == 4
 
 
+def test_tabular_audit_dedup_nat_and_duplicate_index() -> None:
+    mod = _load_script("data-analysis", "tabular_audit.py")
+    df = pd.DataFrame(
+        {
+            "key": ["A", "A", "B", "B"],
+            "updated_at": ["2025-05-01", "not-a-date", "2025-05-01", None],
+            "val": [10, 99, 20, 88],
+        },
+        index=[0, 0, 1, 1],
+    )
+    deduped, removed = mod.deduplicate_latest(df, ["key"], "updated_at")
+    assert removed.tolist() == [False, True, False, True]
+    assert deduped["val"].tolist() == [10, 20]
+    assert deduped.index.tolist() == [0, 1]
+
+
 # ---------------------------------------------------------------------------
 # chart-visualization/scripts/verify_chart.py
 # ---------------------------------------------------------------------------
@@ -318,6 +334,24 @@ def test_verify_chart_svg_valid_and_swapped_bars(tmp_path: Path, capsys) -> None
     )
     assert mod.verify_svg(rect_svg, expected_bars={"EU": 80, "US": 120})["valid"] is True
     assert mod.verify_svg(rect_svg, expected_bars={"EU": 120, "US": 80})["valid"] is False
+
+    # Zero-value bars omit SVG patches and must still validate accurately
+    def _make_zero_bar_svg(filename: str, heights: list[int]) -> Path:
+        fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
+        ax.bar(["A", "B", "C"], heights)
+        out = tmp_path / filename
+        fig.savefig(out, format="svg")
+        plt.close(fig)
+        return out
+
+    zero_svg = _make_zero_bar_svg("zero.svg", [10, 0, 20])
+    assert mod.verify_svg(zero_svg, expected_bars={"A": 10, "B": 0, "C": 20})["valid"] is True
+    assert mod.verify_svg(zero_svg, expected_bars=[10, 0, 20])["valid"] is True
+    assert mod.verify_svg(zero_svg, expected_bars={"A": 20, "B": 0, "C": 10})["valid"] is False
+    assert mod.verify_svg(zero_svg, expected_bars={"A": 10, "B": 5, "C": 20})["valid"] is False
+
+    all_zero_svg = _make_zero_bar_svg("all_zero.svg", [0, 0, 0])
+    assert mod.verify_svg(all_zero_svg, expected_bars=[0, 0, 0])["valid"] is True
 
 
 def test_verify_chart_png_nonblank_and_blank_detection(tmp_path: Path) -> None:
@@ -427,6 +461,14 @@ def test_stats_tools_ols_and_root_residual(tmp_path: Path, capsys) -> None:
     # Rank-deficient / insufficient df
     bad_ols = mod.ols_with_diagnostics([[1.0, 2.0], [1.0, 2.0]], [3.0, 4.0], ["a", "b"])
     assert bad_ols["valid"] is False
+
+    # Large-magnitude targets scale the residual-sum tolerance with y
+    big_x = np.arange(1, 13, dtype=float).reshape(-1, 1)
+    big_y = 1e9 + np.array([2, 5, 6, 9, 10, 13, 15, 16, 19, 21, 22, 25], dtype=float) * 1e6
+    big_ols = mod.ols_with_diagnostics(big_x, big_y, ["x"])
+    assert big_ols["valid"] is True
+    assert big_ols["residuals_sum_zero"] is True
+    assert big_ols["r_squared"] > 0.99
 
     # Root residual checks (scalar, vector, failed)
     scalar_ok = mod.check_root_residual(lambda x: x**2 - 2.0, math.sqrt(2.0), tol=1e-9)

@@ -261,6 +261,10 @@ def render_pptx_slides(
     if not pdf_path.is_file():
         raise RuntimeError(f"LibreOffice did not produce expected PDF: {pdf_path}")
 
+    for stale_png in destination.glob("slide-*.png"):
+        if stale_png.is_file() or stale_png.is_symlink():
+            stale_png.unlink()
+
     prefix = destination / "slide"
     subprocess.run(
         ["pdftoppm", "-png", "-r", str(dpi), str(pdf_path), str(prefix)],

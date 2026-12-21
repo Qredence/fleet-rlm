@@ -283,7 +283,7 @@ def _load_sheets_stdlib(path: Path) -> tuple[list[str], dict[str, dict[str, Any]
     with zipfile.ZipFile(path) as archive:
         wb_root = ET.fromstring(archive.read("xl/workbook.xml"))
         rels_root = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
-        rels = {rel.get("Id"): rel.get("Target", "") for rel in rels_root}
+        rels = {rel.get("Id"): rel for rel in rels_root}
 
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in archive.namelist():
@@ -300,7 +300,10 @@ def _load_sheets_stdlib(path: Path) -> tuple[list[str], dict[str, dict[str, Any]
                 (val for key, val in sheet_el.attrib.items() if key.endswith("}id")),
                 None,
             )
-            target = rels.get(rel_id, "")
+            rel = rels.get(rel_id)
+            if rel is None or not rel.get("Type", "").endswith("/worksheet"):
+                continue
+            target = rel.get("Target", "")
             part = (
                 target.lstrip("/")
                 if target.startswith("/")
@@ -310,6 +313,7 @@ def _load_sheets_stdlib(path: Path) -> tuple[list[str], dict[str, dict[str, Any]
             raw_cells: dict[str, Any] = {}
             cached_cells: dict[str, Any] = {}
             formula_cells: dict[str, str] = {}
+            shared_formulas: dict[str, tuple[str, str]] = {}
             hidden_rows: list[int] = []
             max_row = 0
             max_col = 0
@@ -349,7 +353,22 @@ def _load_sheets_stdlib(path: Path) -> tuple[list[str], dict[str, dict[str, Any]
 
                         if f_el is not None:
                             f_text = (f_el.text or "").strip()
-                            formula = f_text if f_text.startswith("=") else f"={f_text}"
+                            f_type = f_el.get("t")
+                            f_si = f_el.get("si")
+                            if f_text:
+                                formula = f_text if f_text.startswith("=") else f"={f_text}"
+                                if f_type == "shared" and f_si is not None:
+                                    shared_formulas[f_si] = (coord, formula)
+                            elif f_type == "shared" and f_si is not None:
+                                if f_si in shared_formulas:
+                                    master_coord, master_formula = shared_formulas[f_si]
+                                    formula = (
+                                        f"{master_formula} [shared si={f_si} from {master_coord}]"
+                                    )
+                                else:
+                                    formula = f"=[shared si={f_si}]"
+                            else:
+                                formula = "="
                             formula_cells[coord] = formula
                             raw_cells[coord] = formula
                             cached_cells[coord] = cached_val

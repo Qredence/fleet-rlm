@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 import sys
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -390,6 +391,106 @@ def test_audit_workbook_openpyxl_matches_stdlib(tmp_path):
     assert res_openpyxl["missing_cache_cells"] == res_stdlib["missing_cache_cells"]
 
 
+def test_audit_workbook_stdlib_shared_formulas_and_skips_non_worksheet_rels(tmp_path):
+    audit_mod = _load_module("audit_workbook", SKILLS_DIR / "xlsx/scripts/audit_workbook.py")
+
+    wb_path = tmp_path / "shared_and_chartsheet.xlsx"
+    with zipfile.ZipFile(wb_path, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            "<sheets>"
+            '<sheet name="Data" sheetId="1" r:id="rId1"/>'
+            '<sheet name="ChartTab" sheetId="2" r:id="rId2"/>'
+            "</sheets>"
+            "</workbook>",
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            'Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" '
+            'Target="chartsheets/sheet1.xml"/>'
+            "</Relationships>",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            "<sheetData>"
+            '<row r="2">'
+            '<c r="A2"><v>10</v></c>'
+            '<c r="B2"><v>5</v></c>'
+            '<c r="C2"><f t="shared" ref="C2:C3" si="0">A2+B2</f><v>15</v></c>'
+            "</row>"
+            '<row r="3">'
+            '<c r="A3"><v>20</v></c>'
+            '<c r="B3"><v>8</v></c>'
+            '<c r="C3"><f t="shared" si="0"/><v>28</v></c>'
+            "</row>"
+            '<row r="4">'
+            '<c r="C4"><f t="shared" si="9"/></c>'
+            "</row>"
+            "</sheetData>"
+            "</worksheet>",
+        )
+
+    report = audit_mod.audit_workbook(wb_path, prefer_openpyxl=False)
+    assert report["engine"] == "stdlib"
+    assert report["sheet_names"] == ["Data"]
+    formulas = {entry["cell"]: entry["formula"] for entry in report["sheets"]["Data"]["formulas"]}
+    assert formulas == {
+        "C2": "=A2+B2",
+        "C3": "=A2+B2 [shared si=0 from C2]",
+        "C4": "=[shared si=9]",
+    }
+
+
+def test_docx_and_pptx_render_unlink_stale_pngs(tmp_path, monkeypatch):
+    docx_tools = _load_module("docx_tools", SKILLS_DIR / "docx/scripts/docx_tools.py")
+    pptx_tools = _load_module("pptx_tools", SKILLS_DIR / "pptx/scripts/pptx_tools.py")
+
+    def _write_nonblank_png(path: Path) -> None:
+        img = Image.new("RGB", (120, 120), "white")
+        ImageDraw.Draw(img).rectangle([10, 10, 50, 50], fill="black")
+        img.save(path)
+
+    for mod, ext, prefix, fn_name in (
+        (docx_tools, ".docx", "page", "render_docx_pages"),
+        (pptx_tools, ".pptx", "slide", "render_pptx_slides"),
+    ):
+        src = tmp_path / f"short{ext}"
+        src.write_bytes(b"placeholder")
+        out_dir = tmp_path / f"{prefix}-out"
+        out_dir.mkdir()
+        _write_nonblank_png(out_dir / f"{prefix}-1.png")
+        _write_nonblank_png(out_dir / f"{prefix}-2.png")
+
+        def _fake_run(cmd, *, _ext=ext, _prefix=prefix, _out_dir=out_dir, **_kwargs):
+            if cmd[0] == "soffice":
+                (_out_dir / "short.pdf").write_bytes(b"%PDF-1.4")
+            elif cmd[0] == "pdftoppm":
+                assert not (_out_dir / f"{_prefix}-1.png").exists()
+                assert not (_out_dir / f"{_prefix}-2.png").exists()
+                _write_nonblank_png(_out_dir / f"{_prefix}-1.png")
+            else:
+                raise AssertionError(f"Unexpected command: {cmd!r}")
+            return subprocess.CompletedProcess(cmd, 0)
+
+        monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+        result = getattr(mod, fn_name)(src, out_dir, dpi=120)
+        count_key = "page_count" if prefix == "page" else "slide_count"
+        assert result[count_key] == 1
+        assert result["all_nonblank"] is True
+        assert not (out_dir / f"{prefix}-2.png").exists()
+
+
 def test_recalc_xml_injection_and_error_reporting(tmp_path):
     recalc_mod = _load_module("recalc", SKILLS_DIR / "xlsx/scripts/recalc.py")
     audit_mod = _load_module("audit_workbook", SKILLS_DIR / "xlsx/scripts/audit_workbook.py")
@@ -547,6 +648,25 @@ def test_docx_tools_run_preservation_and_nonblank_png(tmp_path):
     frag_runs = [_FakeRun("Draft "), _FakeRun("count: 9"), _FakeRun(" crates")]
     docx_tools.apply_run_replacements(frag_runs, [("9 crates", "42 crates")])
     assert "".join(r.text for r in frag_runs) == "Draft count: 42 crates"
+
+    # Single-pass replacement must not double-replace when `old in new`:
+    grow_runs = [_FakeRun("40", bold=True), _FakeRun(" crates", italic=True)]
+    grow_counts = docx_tools.apply_run_replacements(grow_runs, [("40", "400")])
+    assert grow_counts == {"40": 1}
+    assert grow_runs[0].text == "400" and grow_runs[0].bold is True
+    assert grow_runs[1].text == " crates" and grow_runs[1].italic is True
+
+    ver_runs = [_FakeRun("v1"), _FakeRun(" draft")]
+    assert docx_tools.apply_run_replacements(ver_runs, [("v1", "v10")]) == {"v1": 1}
+    assert [r.text for r in ver_runs] == ["v10", " draft"]
+
+    multi_runs = [_FakeRun("40"), _FakeRun(" and 40")]
+    assert docx_tools.apply_run_replacements(multi_runs, [("40", "400")]) == {"40": 2}
+    assert [r.text for r in multi_runs] == ["400", " and 400"]
+
+    prefix_runs = [_FakeRun("40", bold=True)]
+    assert docx_tools.apply_run_replacements(prefix_runs, [("40", "x40")]) == {"40": 1}
+    assert prefix_runs[0].text == "x40" and prefix_runs[0].bold is True
 
     # Nonblank PNG verification helper + isolated soffice command check.
     blank_png = tmp_path / "blank.png"

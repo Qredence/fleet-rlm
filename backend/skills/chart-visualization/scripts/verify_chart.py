@@ -140,20 +140,29 @@ def _extract_rect_bars(root: ElementTree.Element) -> list[tuple[float, float]]:
     svg_w = _optional_float(root.get("width"))
     svg_h = _optional_float(root.get("height"))
     bars: list[tuple[float, float]] = []
-    for rect in root.findall(".//{*}rect"):
-        fill = rect.get("fill", "black").strip().lower()
-        if fill in {"none", "transparent"}:
+    stack: list[ElementTree.Element] = [root]
+    while stack:
+        node = stack.pop()
+        tag = node.tag.rsplit("}", 1)[-1]
+        if tag in {"defs", "clipPath", "mask", "pattern"}:
             continue
-        try:
-            x = float(rect.attrib["x"])
-            width = float(rect.attrib["width"])
-            height = float(rect.attrib["height"])
-        except (KeyError, ValueError):
+        if tag == "rect":
+            fill = node.get("fill", "black").strip().lower()
+            if fill not in {"none", "transparent"}:
+                try:
+                    x = float(node.attrib["x"])
+                    width = float(node.attrib["width"])
+                    height = float(node.attrib["height"])
+                except (KeyError, ValueError):
+                    pass
+                else:
+                    is_bg = bool(
+                        svg_w and svg_h and width >= svg_w * 0.98 and height >= svg_h * 0.98
+                    )
+                    if not is_bg and width > 0 and height > 0:
+                        bars.append((x + width / 2.0, height))
             continue
-        if svg_w and svg_h and width >= svg_w * 0.98 and height >= svg_h * 0.98:
-            continue
-        if width > 0 and height > 0:
-            bars.append((x + width / 2.0, height))
+        stack.extend(reversed(list(node)))
     return sorted(bars, key=lambda bar: bar[0])
 
 
@@ -181,21 +190,31 @@ def _check_height_ratios(paired: Sequence[tuple[str, float, float]], rel_tol: fl
     return errors
 
 
+def _check_bar_count(found: int, expected_nonzero: int, expected_total: int) -> list[str]:
+    if found == expected_nonzero:
+        return []
+    kind = "non-zero plotted bars" if expected_nonzero != expected_total else "plotted bars"
+    return [f"Expected {expected_nonzero} {kind}, found {found}"]
+
+
 def _match_bars_mapping(
     bars: Sequence[tuple[float, float]],
     labels: Sequence[tuple[str, float | None]],
     expected_bars: Mapping[str, float],
     rel_tol: float,
 ) -> list[str]:
-    if len(bars) != len(expected_bars):
-        return [f"Expected {len(expected_bars)} plotted bars, found {len(bars)}"]
+    nonzero_expected = {cat: float(val) for cat, val in expected_bars.items() if float(val) != 0.0}
+    if errors := _check_bar_count(len(bars), len(nonzero_expected), len(expected_bars)):
+        return errors
+    if not nonzero_expected:
+        return []
     label_x: dict[str, float] = {}
     for text, x_pos in labels:
         if x_pos is not None:
             label_x.setdefault(text, x_pos)
     paired: list[tuple[str, float, float]] = []
     used: set[int] = set()
-    for category, value in expected_bars.items():
+    for category, value in nonzero_expected.items():
         x_pos = _lookup_category_x(category, label_x)
         if x_pos is None:
             return [f"Cannot locate x-position for bar category {category!r}"]
@@ -204,7 +223,7 @@ def _match_bars_mapping(
             key=lambda i: abs(bars[i][0] - x_pos),
         )
         used.add(best_idx)
-        paired.append((str(category), bars[best_idx][1], float(value)))
+        paired.append((str(category), bars[best_idx][1], value))
     return _check_height_ratios(paired, rel_tol)
 
 
@@ -223,9 +242,15 @@ def _match_bars_sequence(
     expected_bars: Sequence[float],
     rel_tol: float,
 ) -> list[str]:
-    if len(bars) != len(expected_bars):
-        return [f"Expected {len(expected_bars)} plotted bars, found {len(bars)}"]
-    paired = [(f"bar[{idx}]", bars[idx][1], float(val)) for idx, val in enumerate(expected_bars)]
+    nonzero_expected = [
+        (idx, float(val)) for idx, val in enumerate(expected_bars) if float(val) != 0.0
+    ]
+    if errors := _check_bar_count(len(bars), len(nonzero_expected), len(expected_bars)):
+        return errors
+    paired = [
+        (f"bar[{orig_idx}]", bar[1], val)
+        for bar, (orig_idx, val) in zip(bars, nonzero_expected, strict=True)
+    ]
     return _check_height_ratios(paired, rel_tol)
 
 
@@ -256,7 +281,14 @@ def verify_svg(
     if missing_labels:
         errors.append(f"Missing expected SVG <text> labels: {missing_labels}")
 
-    bars = _extract_matplotlib_bar_patches(root) or _extract_rect_bars(root)
+    is_matplotlib = any(
+        group.get("id", "").startswith("axes_") for group in root.findall(".//{*}g")
+    )
+    bars = (
+        _extract_matplotlib_bar_patches(root)
+        if is_matplotlib
+        else (_extract_matplotlib_bar_patches(root) or _extract_rect_bars(root))
+    )
     if expected_bars is not None:
         if isinstance(expected_bars, Mapping):
             errors.extend(_match_bars_mapping(bars, labels, expected_bars, rel_tol))

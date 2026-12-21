@@ -52,17 +52,7 @@ def apply_run_replacements(
         if not old or old == new:
             continue
 
-        # Fast path: single-run exact match keeps run formatting 100% untouched.
-        single_hits = 0
-        for run in runs:
-            text = run.text
-            if old in text:
-                hit_count = text.count(old)
-                run.text = text.replace(old, new)
-                single_hits += hit_count
-        counts[old] += single_hits
-
-        # Cross-run pass for matches split across run boundaries (e.g., styled numbers or rsids).
+        # Single pass over the text advances past newly inserted text to prevent double-replace.
         prefix_len, suffix_len, minimal_new = _minimal_diff_span(old, new)
         search_from = 0
         while True:
@@ -80,15 +70,16 @@ def apply_run_replacements(
                     char_map.append((run_idx, char_idx))
 
             if edit_start == edit_end:
-                # Pure insertion inside `old`.
-                if edit_start < len(char_map):
-                    target_run, target_offset = char_map[edit_start]
-                    text = runs[target_run].text
-                    runs[target_run].text = (
-                        text[:target_offset] + minimal_new + text[target_offset:]
-                    )
+                # Pure insertion inside `old`; prefer the preceding run when past match start.
+                if edit_start > idx:
+                    target_run, target_offset = char_map[edit_start - 1]
+                    insert_at = target_offset + 1
+                elif edit_start < len(char_map):
+                    target_run, insert_at = char_map[edit_start]
                 else:
-                    runs[-1].text += minimal_new
+                    target_run, insert_at = len(runs) - 1, len(runs[-1].text)
+                text = runs[target_run].text
+                runs[target_run].text = text[:insert_at] + minimal_new + text[insert_at:]
             else:
                 first_run, first_offset = char_map[edit_start]
                 last_run, last_offset = char_map[edit_end - 1]
@@ -289,6 +280,10 @@ def render_docx_pages(
     pdf_path = destination / f"{source.stem}.pdf"
     if not pdf_path.is_file():
         raise RuntimeError(f"LibreOffice did not produce expected PDF: {pdf_path}")
+
+    for stale_png in destination.glob("page-*.png"):
+        if stale_png.is_file() or stale_png.is_symlink():
+            stale_png.unlink()
 
     prefix = destination / "page"
     subprocess.run(
