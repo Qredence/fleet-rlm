@@ -1,4 +1,4 @@
-dspy==3.5.0
+dspy==3.5.1
 gmpy2>=2.3.2
 matplotlib>=3.10.0
 mpmath>=1.4.1

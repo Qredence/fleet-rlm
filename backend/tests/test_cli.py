@@ -296,13 +296,14 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
     result = runner.invoke(cli.app, ["sandbox"])
     assert result.exit_code == 0, result.output
     assert calls == [
-        "get fleet-rlm-0.16.0",
-        *(["build fleet-rlm-0.16.0"] if built else []),
+        "get fleet-rlm-0.16.0-dspy-3.5.1",
+        *(["build fleet-rlm-0.16.0-dspy-3.5.1"] if built else []),
         "get img_1",
-        "volume with fleet-rlm-0.16.0",
-        "python -c import dspy",
+        "volume with fleet-rlm-0.16.0-dspy-3.5.1",
+        "python -c from dspy import RLM, Predict; from importlib.metadata import version; "
+        "assert version('dspy') == '3.5.1'",
     ]
-    assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == "fleet-rlm-0.16.0"
+    assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == "fleet-rlm-0.16.0-dspy-3.5.1"
 
 
 def test_commands_without_configuration_point_to_init(workdir: Path) -> None:

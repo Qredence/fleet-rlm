@@ -29,7 +29,7 @@ for proxy setup and credential handling.
 
 ## DSPy response cache
 
-The backend and sandbox image pin DSPy 3.5.0, which uses a restricted
+The backend and sandbox image pin DSPy 3.5.1, which uses a restricted
 deserializer for its default on-disk response cache. Do not opt out with
 `restrict_pickle=False` or load untrusted cache files. If configuring
 `DSPY_CACHEDIR`, use a directory writable only by the service account and

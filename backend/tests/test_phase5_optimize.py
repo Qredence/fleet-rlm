@@ -401,32 +401,33 @@ def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, mon
     assert len(outcome.report["baseline_cases"]) == 12
 
 
-def test_slow_evaluation_resubmissions_share_only_the_same_arm_and_repeat(settings, monkeypatch):
-    from dspy.utils.parallelizer import ParallelExecutor
-
+def test_direct_evaluation_runs_each_repeat_once_per_arm(settings, monkeypatch):
     program = optimize.offline._OfflineWorkspaceProgram(settings, sub_lm=MagicMock())
     forward = MagicMock(return_value=dspy.Prediction(answer="ok"))
     monkeypatch.setattr(program, "forward", forward)
     examples = optimize.rlm_cases._repeat_holdout_examples(
-        [dspy.Example(task="Say ok", case_id="slow", answer="ok", verifier={"type": "exact"})],
+        [
+            dspy.Example(task=task, case_id=case, answer="ok", verifier={"type": "exact"})
+            for case, task in (("first", "Say ok"), ("second", "Reply ok"))
+        ],
         repeats=2,
         include_case_id=True,
     )
-    execute = ParallelExecutor.execute
-
-    def resubmit(executor, fn, cases):
-        # A speculative copy runs on a second real DSPy worker. Only one result wins.
-        results = execute(executor, fn, [cases[0], cases[0], cases[1]])
-        return [results[0], results[2]]
-
-    monkeypatch.setattr(ParallelExecutor, "execute", resubmit)
-    evaluator = dspy.Evaluate(devset=examples, metric=eval_metrics.rlm_metric, num_threads=2)
-    for arm in (1, 2):
-        evidence = optimize.offline._evaluate_arm(evaluator, program, examples)
+    metric = MagicMock(wraps=eval_metrics.rlm_metric)
+    evaluate = optimize.rlm_search._arm_evaluator(
+        examples, metric, MagicMock(), "holdout", 2, "qualify"
+    )
+    for count, arm in enumerate(("baseline", "candidate"), 1):
+        evidence = evaluate(program, arm)
         assert evidence.complete
-        assert forward.call_count == 2 * arm
+        assert forward.call_count == metric.call_count == 4 * count
+        assert sorted(call.kwargs["case_id"] for call in forward.call_args_list[-4:]) == [
+            "first",
+            "first",
+            "second",
+            "second",
+        ]
         assert "eval_repeat" not in forward.call_args.kwargs
-    assert dspy.settings.get("fleet_evaluation") is None
 
 
 def test_challenge_baseline_keeps_scored_results_after_parse_errors(

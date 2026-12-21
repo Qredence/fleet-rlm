@@ -119,9 +119,7 @@ def _repeat_holdout_examples(
     experimental: bool = False,
 ) -> list[dspy.Example]:
     repeated: list[dspy.Example] = []
-    input_keys = (
-        (*rlm.INPUT_NAMES, "case_id", "eval_repeat") if include_case_id else rlm.INPUT_NAMES
-    )
+    input_keys = (*rlm.INPUT_NAMES, "case_id") if include_case_id else rlm.INPUT_NAMES
     for index, ex in enumerate(holdout, 1):
         case_id = str(getattr(ex, "case_id", None) or f"row-{index}")
         for repeat in range(1, repeats + 1):

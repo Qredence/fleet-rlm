@@ -595,6 +595,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
+    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
     monkeypatch.setattr(
         turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
@@ -3344,7 +3345,8 @@ async def test_memories_bounds_ranked_search_without_affecting_browse(offline, m
         assert query.await_args.kwargs["limit"] == limit
 
 
-async def test_chat_retries_workspace_preparation_before_binding(offline, monkeypatch):
+@pytest.mark.parametrize("stale", [False, True])
+async def test_chat_retries_workspace_preparation_before_binding(offline, monkeypatch, stale):
     session = offline.store.session
     session.daytona_sandbox_id = None
     offline.storage.seed(offline.store, "files/sales.csv", b"a,b\n1,2\n")
@@ -3365,6 +3367,8 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
         assert session.daytona_sandbox_id is None
         assert session.pending_sandbox_name == name
         if probe.await_count == 1:
+            if stale:
+                raise interpreter.StaleImageError("Wrong DSPy version")
             raise interpreter.SandboxStartupError("Workspace probe failed")
 
     probe = AsyncMock(side_effect=prepare)
@@ -3379,6 +3383,10 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
     assert first.status_code == 200 and first.text.endswith("data: [DONE]\n\n")
     assert offline.finish.await_args.kwargs["status"] == "failed"
     assert name and session.pending_sandbox_name == name
+    if stale:
+        offline.daytona.v2.delete.assert_awaited_once_with(offline.sandbox.id, timeout=30)
+    else:
+        offline.daytona.v2.delete.assert_not_awaited()
     assert session.daytona_sandbox_id is None
     assert not offline.store.active_by_session
     offline.bind_sandbox.assert_not_awaited()
@@ -3949,6 +3957,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
 
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
+    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
     monkeypatch.setattr(
         turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
@@ -4661,6 +4670,7 @@ async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
         active.remove(path)
         restored.add(destination)
 
+    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
     monkeypatch.setattr(turn_workspace, "upload_workspace_file", upload)
     files = [

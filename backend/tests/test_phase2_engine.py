@@ -554,13 +554,17 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     daytona.v2.find_by_name.assert_awaited_once_with(name, region=settings.daytona_region)
     daytona.v2.get.assert_awaited_once_with(sandbox.id)
     sandbox.wait.assert_not_awaited()
-    sandbox.process.run.assert_awaited_once()
+    assert sandbox.process.run.await_count == 2
     sandbox.process.run.reset_mock()
     sandbox.state = "starting"
     sandbox.refresh_data.side_effect = lambda: setattr(sandbox, "state", "started")
     assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
     sandbox.wait.assert_awaited_once_with(until="started", timeout=110)
     sandbox.process.run.assert_awaited_once()
+    sandbox.process.run.return_value = SimpleNamespace(exit_code=42)
+    assert await reusable_session_sandbox(daytona, sandbox.id) is None
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+    daytona.v2.delete.reset_mock()
     sandbox.state = "destroyed"
     assert await reusable_session_sandbox(daytona, sandbox.id) is None
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
@@ -679,12 +683,10 @@ async def test_daytona_prepares_sparse_create_handle(
             }
         else:
             assert path == "/test-sandbox/processes" and request.method == "POST"
-            assert json.loads(request.content)["argv"] == [
-                "mkdir",
-                "-p",
-                "/workspace/files",
-                "/workspace/artifacts",
-            ]
+            argv = json.loads(request.content)["argv"]
+            assert argv[:3] == ["python", "-I", "-c"]
+            assert "version('dspy')" in argv[3]
+            assert argv[4:] == ["3.5.1", "/workspace/files", "/workspace/artifacts"]
             body = {
                 "id": "probe",
                 "kind": "exec",

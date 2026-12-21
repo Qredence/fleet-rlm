@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from rich_toolkit import RichToolkit
 
 from . import onboarding
-from .config import Settings
+from .config import Settings, image_name
 from .onboarding import ENV_FILE, toolkit, write_env
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
@@ -36,10 +36,6 @@ app = typer.Typer(help="Fleet RLM backend", no_args_is_help=True, add_completion
 
 def _version() -> str:
     return installed_version("fleet-rlm")
-
-
-def image_name() -> str:
-    return f"fleet-rlm-{_version()}"
 
 
 def _show_version(value: bool) -> None:
@@ -164,10 +160,17 @@ async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None
         )
         async with ephemeral_sandbox(daytona, ready) as box:
             result = await box.process.run(
-                argv=["python", "-c", "import dspy"], timeout=60, execution_timeout=60
+                argv=[
+                    "python",
+                    "-c",
+                    "from dspy import RLM, Predict; from importlib.metadata import version; "
+                    f"assert version('dspy') == {installed_version('dspy')!r}",
+                ],
+                timeout=60,
+                execution_timeout=60,
             )
         if result.exit_code != 0:
-            raise RuntimeError("A sandbox from the image could not import dspy")
+            raise RuntimeError("A sandbox from the image could not load the expected DSPy version")
 
 
 def _sandbox(tk: RichToolkit) -> None:
@@ -277,7 +280,10 @@ def _serve(tk: RichToolkit, host: str, port: int, reload: bool) -> None:
     tk.print(f"Serving at [link=http://{host}:{port}]http://{host}:{port}[/]")
     tk.print(f"[dim]API docs at http://{host}:{port}/docs · stop with Ctrl+C[/]")
     # `fleet-rlm sandbox` names images by release; other names and img_ IDs are operator-managed.
-    if re.fullmatch(r"fleet-rlm-\d+\.\d+\.\d+", configured) and configured != expected:
+    if (
+        re.fullmatch(r"fleet-rlm-\d+\.\d+\.\d+(?:-dspy-\d+\.\d+\.\d+)?", configured)
+        and configured != expected
+    ):
         tk.print(
             f"Sandboxes use {configured}. Run [bold]fleet-rlm sandbox[/] for {expected}.",
             tag="sandbox",

@@ -30,7 +30,7 @@ classifiers = [
 dependencies = [
     "fastapi[standard]>=0.165.0",
     "httpx>=0.28.0",
-    "dspy==3.5.0",
+    "dspy==3.5.1",
     "gepa>=0.1.4,<0.2",
     "pillow>=13.0.0,<14",
     "daytona[otel]==2.15.0",

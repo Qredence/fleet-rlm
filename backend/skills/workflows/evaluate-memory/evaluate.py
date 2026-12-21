@@ -296,6 +296,7 @@ def holdout(cases, variants, run):
         devset=examples,
         metric=feedback,
         num_threads=THREADS,
+        timeout=0,
         max_errors=len(examples) + 1,
     )(predict)
     return [

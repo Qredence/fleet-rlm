@@ -10,6 +10,7 @@ from contextlib import (
     asynccontextmanager,
     suppress,
 )
+from importlib.metadata import version
 from typing import Any
 from uuid import uuid4
 
@@ -174,15 +175,31 @@ async def _prepare_toolbox(sandbox: AsyncSandbox) -> None:
         await asyncio.sleep(0.5)
 
 
+class StaleImageError(SandboxStartupError):
+    """The guest environment predates the current dependency lock."""
+
+
 async def prepare_sandbox(sandbox: AsyncSandbox) -> None:
     try:
         async with asyncio.timeout(120):
             await _prepare_toolbox(sandbox)
             result = await sandbox.process.run(
-                argv=["mkdir", "-p", f"{WORKSPACE}/files", ARTIFACTS],
+                argv=[
+                    "python",
+                    "-I",
+                    "-c",
+                    "from importlib.metadata import version; import os, sys; "
+                    "version('dspy') == sys.argv[1] or sys.exit(42); "
+                    "os.makedirs(sys.argv[2],exist_ok=True);os.makedirs(sys.argv[3],exist_ok=True)",
+                    version("dspy"),
+                    f"{WORKSPACE}/files",
+                    ARTIFACTS,
+                ],
                 timeout=10,
                 execution_timeout=10,
             )
+            if result.exit_code == 42:
+                raise StaleImageError("Rebuild the Daytona image with the host DSPy version")
             if result.exit_code != 0:
                 raise SandboxStartupError("Could not initialize the Daytona workspace")
     except (DaytonaError, TimeoutError) as error:
@@ -234,10 +251,12 @@ async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSa
 async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
     try:
         sandbox = await daytona.v2.get(sandbox_id)
-        if sandbox.state == "started":
-            return sandbox
-        if sandbox.state in _STARTING_SANDBOX_STATES:
-            await prepare_sandbox(sandbox)
+        if sandbox.state == "started" or sandbox.state in _STARTING_SANDBOX_STATES:
+            try:
+                await prepare_sandbox(sandbox)
+            except StaleImageError:
+                await delete_sandbox_by_id(daytona, sandbox.id)
+                return None
             return sandbox
         if sandbox.state not in _TERMINAL_SANDBOX_STATES:
             raise SandboxStartupError("Daytona workspace is in an unexpected state")

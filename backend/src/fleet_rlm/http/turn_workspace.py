@@ -20,6 +20,7 @@ from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
+    StaleImageError,
     allocate_session_sandbox,
     delete_sandbox_by_id,
     prepare_sandbox,
@@ -70,7 +71,12 @@ async def _chat_sandbox(
     )
     sandbox = await allocate_session_sandbox(runtime.daytona, settings, name, recovering=recovering)
     # The pending name stays recoverable until the workspace itself is ready.
-    await prepare_sandbox(sandbox)
+    try:
+        await prepare_sandbox(sandbox)
+    except StaleImageError:
+        # Release the pending name so the next turn can create from the corrected image.
+        await delete_sandbox_by_id(runtime.daytona, sandbox.id)
+        raise
     # A stale worker leaves the reservation for the next owner to reconcile.
     _, won = await store.rebind_session_sandbox(
         runtime.sessionmaker,

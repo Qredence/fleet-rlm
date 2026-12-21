@@ -28,10 +28,6 @@ from .. import (
 )
 from .. import tools as tool_api
 from ..config import Settings
-from ..eval_qualification import (
-    HoldoutEvidence,
-    holdout_evidence,
-)
 from ..opt_spec import (
     ProgramKind,
 )
@@ -318,33 +314,6 @@ def _build_offline_tools(
     return tools
 
 
-def _scheduled_call(key: tuple, call: Callable[[], Any]) -> Any:
-    """Share a scheduled invocation if DSPy resubmits a slow item in the same arm."""
-    schedule = dspy.settings.get("fleet_evaluation")
-    if schedule is None:
-        return call()
-    lock, results = schedule
-    own = Future()
-    with lock:
-        result = results.setdefault(key, own)
-    if result is own:
-        try:
-            own.set_result(call())
-        except BaseException as error:
-            own.set_exception(error)
-            raise
-    return result.result()
-
-
-def _evaluate_arm(evaluator, program, cases: list[dspy.Example]) -> HoldoutEvidence:
-    # Evaluate 3.5.0 resubmits stragglers after 120s without exposing a disable switch.
-    # Its parallel executor propagates DSPy settings into each worker.
-    if not isinstance(program, _OfflineWorkspaceProgram):
-        return holdout_evidence(cases, evaluator(program))
-    with dspy.context(fleet_evaluation=(threading.Lock(), {})):
-        return holdout_evidence(cases, evaluator(program))
-
-
 class _OfflineWorkspaceProgram(dspy.Module):
     """Full-fidelity offline RLM wrapper preserving GEPA signature.equals invariants."""
 
@@ -380,14 +349,6 @@ class _OfflineWorkspaceProgram(dspy.Module):
     @property
     def generate_action(self) -> dspy.Predict:
         return self.rlm.generate_action
-
-    def __call__(self, *args, eval_repeat: int | None = None, **kwargs):
-        invoke = super().__call__
-        if eval_repeat is None:
-            return invoke(*args, **kwargs)
-        return _scheduled_call(
-            ("predict", kwargs["case_id"], eval_repeat), lambda: invoke(*args, **kwargs)
-        )
 
     @property
     def extract(self) -> dspy.Predict:
@@ -572,7 +533,7 @@ class _CorrectiveActionXMLAdapter(rlm.WorkspaceAdapter):
         state = _ROLLOUT_STATE.get()
         if state is not None and state.depth == 0 and error.lm_response.strip():
             state.telemetry.completion = "action_format_error"
-            state.telemetry.root_actions = len(inputs["history"].messages)
+            state.telemetry.root_actions = max(0, int(inputs["iteration"].split("/")[0]) - 1)
         declared_signature = state.rlm.generate_action.signature if state is not None else signature
         # AdapterParseError's annotation describes an instance, but DSPy stores a class.
         error.signature = cast(dspy.Signature, declared_signature)
