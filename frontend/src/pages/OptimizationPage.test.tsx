@@ -851,8 +851,8 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
         </Dialog>
       </TooltipProvider>,
     )
-    expect(floatingReanchorHtml).toContain('Not promotable:')
-    expect(floatingReanchorHtml).toContain('floating model alias')
+    expect(floatingReanchorHtml).toContain('Exact snapshot required:')
+    expect(floatingReanchorHtml).toContain('resolve a floating model alias to an exact snapshot')
   })
 
   it('renders the skill revision evaluation form and report without optimization controls', () => {

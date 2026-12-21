@@ -246,7 +246,7 @@ async def test_create_optimization_job_locks_dataset_and_provider_for_key_share(
     assert job.decision_provider_id == prov_id
     assert get_calls == [
         (db.OptimizationDataset, ds_id, {"key_share": True}),
-        (db.LLMProvider, prov_id, {"key_share": True}),
+        (db.LLMProvider, prov_id, {"read": True, "key_share": True}),
     ]
 
     dataset.summary_json["deletion_pending"] = True
@@ -336,6 +336,7 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
     promos = [p1, p2_ineligible, p3, p4]
     providers = {provider.id: provider}
     seen_rollback_sql: list[str] = []
+    lock_events: list[str] = []
 
     class RollbackConn:
         def __init__(self) -> None:
@@ -353,10 +354,12 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
             populate_existing: bool = False,
         ) -> Any:
             if model is db.LLMProvider:
-                assert with_for_update == {"key_share": True}
+                assert with_for_update == {"read": True, "key_share": True}
+                lock_events.append("provider")
                 return providers.get(pk)
             if model is db.OptimizationPromotion:
                 assert with_for_update is True and populate_existing is True
+                lock_events.append("previous")
                 return next((p for p in promos if p.id == pk), None)
             return None
 
@@ -364,6 +367,8 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
             sql = _compile_pg(stmt)
             seen_rollback_sql.append(sql)
             if "active IS true" in sql or "active = true" in sql:
+                if "FOR UPDATE" in sql:
+                    lock_events.append("active")
                 self._current = next((p for p in promos if p.active), None)
                 return self._current
             assert "(optimization_promotions.promoted_at, optimization_promotions.id) <" in sql
@@ -371,6 +376,7 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
                 "ORDER BY optimization_promotions.promoted_at DESC, optimization_promotions.id DESC"
             ) in sql
             assert "EXISTS (SELECT llm_providers.id" in sql
+            assert "regexp_replace(" in sql
             assert self._current is not None
             earlier = [
                 p
@@ -387,8 +393,11 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
     # P4 -> P3 -> P1 -> None (skips ineligible P2 and never toggles back!)
     first = await db.rollback_optimization_target(factory, "skills")  # type: ignore[arg-type]
     assert first is p3 and p3.active and not p4.active
+    assert lock_events == ["provider", "active", "previous"]
+    lock_events.clear()
     second = await db.rollback_optimization_target(factory, "skills")  # type: ignore[arg-type]
     assert second is p1 and p1.active and not p2_ineligible.active and not p3.active
+    assert lock_events == ["provider", "active", "previous"]
     third = await db.rollback_optimization_target(factory, "skills")  # type: ignore[arg-type]
     assert third is None and all(not p.active for p in promos)
 

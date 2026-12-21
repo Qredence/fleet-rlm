@@ -1466,3 +1466,44 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
     await draft_exec.execute()
     await draft_bg()
     share_spy.assert_not_awaited()
+
+
+async def test_thread_results_keeps_older_pending_deliverables_beyond_published_limit(project):
+    t = project
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+    root, _ = await _finish_artifact(t, "artifacts/pending.csv", b"pending")
+    published = await t.client.post(t.files, json=request(t.file, path="results/shared.csv"))
+    assert published.status_code == 201
+    published_id = UUID(published.json()["id"])
+    pending_id = UUID("018f0000-0000-7000-8000-000000000001")
+    digest = hashlib.sha256(b"done").hexdigest()
+
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(Deliverable)
+            .where(Deliverable.run_id == root.id, Deliverable.path == "artifacts/pending.csv")
+            .values(id=pending_id)
+        )
+        conn.add_all(
+            Deliverable(
+                id=UUID(int=int(pending_id) + i + 1),
+                run_id=root.id,
+                file_id=uuid4(),
+                path=f"artifacts/published-{i:03d}.csv",
+                object_key=f"test/{t.a}/published-{i:03d}",
+                sha256=digest,
+                size_bytes=4,
+                published_id=published_id,
+            )
+            for i in range(101)
+        )
+
+    rows = (await t.client.get(f"{endpoint}?limit=100")).json()
+    assert len(rows) == 101
+    assert rows[-1]["id"] == str(pending_id)
+    assert rows[-1]["published_id"] is None
+    assert sum(1 for row in rows if row["published_id"] is not None) == 100
+    assert rows[0]["path"] == "artifacts/published-100.csv"
+    assert all(row["path"] != "artifacts/published-000.csv" for row in rows)
+    ids = [UUID(row["id"]) for row in rows]
+    assert ids == sorted(ids, reverse=True)

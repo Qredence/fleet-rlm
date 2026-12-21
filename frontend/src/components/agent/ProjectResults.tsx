@@ -126,6 +126,7 @@ function Results({
   const [confirmedIds, setConfirmedIds] = useState<string[]>([])
   const [sharingIds, setSharingIds] = useState<string[]>([])
   const [graceActive, setGraceActive] = useState(afterTurn)
+  const [pollFailed, setPollFailed] = useState(false)
   const [retrying, setRetrying] = useState('')
   const [error, setError] = useState('')
 
@@ -191,6 +192,7 @@ function Results({
         if (signal.aborted || !mountedRef.current) return
         if (lostFocusedRetry(rows)) pendingFocusRef.current = true
         setResults(rows)
+        setPollFailed(false)
         setError('')
         applyPolledRows(rows)
         const hasPending = rows.some((row) => !row.published_id)
@@ -202,7 +204,12 @@ function Results({
           setSharingIds([])
         }
       } catch (failure) {
-        if (!signal.aborted && mountedRef.current) setError(errorMessage(failure))
+        if (!signal.aborted && mountedRef.current) {
+          setGraceActive(false)
+          setSharingIds([])
+          setPollFailed(true)
+          setError(errorMessage(failure))
+        }
       }
     }
 
@@ -304,13 +311,14 @@ function Results({
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center gap-2">
             <span>{error}</span>
-            {!visibleRows.length && (
+            {(!visibleRows.length || pollFailed) && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 className="pointer-coarse:h-11"
                 onClick={() => {
+                  setPollFailed(false)
                   setError('')
                   setRevision((value) => value + 1)
                 }}

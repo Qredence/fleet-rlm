@@ -811,10 +811,14 @@ export function LaunchOptimizationFormBody({
                         aria-hidden="true"
                       />
                       <span>
-                        <strong>Not promotable:</strong>{' '}
+                        <strong>
+                          {!hasRegisteredDecisionProvider
+                            ? 'Not promotable:'
+                            : 'Exact snapshot required:'}
+                        </strong>{' '}
                         {!hasRegisteredDecisionProvider
                           ? 'Runs using the workspace default decision model are exploratory and cannot be promoted. Select a registered provider and an exact model snapshot to promote.'
-                          : 'Runs using a floating model alias are exploratory and cannot be promoted. Select an exact pinned model snapshot to promote.'}
+                          : 'Promotion requires calibration to resolve a floating model alias to an exact snapshot. Unresolved aliases remain exploratory and cannot be promoted.'}
                       </span>
                     </AlertDescription>
                   </Alert>

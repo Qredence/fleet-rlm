@@ -836,6 +836,28 @@ describe('SessionWorkspace', () => {
       expect(screen.queryByRole('button', { name: /Retry sharing/ })).toBeNull()
     })
 
+    it('clears sharing state and exposes Retry when a status poll fails after 202', async () => {
+      const pending = { id: 'r1', path: 'artifacts/book.xlsx', run_id: 'a1', published_id: null }
+      const threadResults = vi.fn<FleetApi['threadResults']>()
+        .mockResolvedValueOnce([pending])
+        .mockRejectedValueOnce(new Error('Status temporarily unavailable'))
+        .mockResolvedValueOnce([pending])
+      const retryResult = vi.fn<FleetApi['retryResult']>(async () => ({
+        file: { ...heads[0], id: 'pf-pending', revision: null, state: 'staging' } as unknown as ProjectFile,
+        pending: true,
+      }))
+      const { user } = renderWorkspace(projectApi({ threadResults, retryResult }), { session: projectSession, project })
+
+      await user.click(await screen.findByRole('button', { name: 'Retry sharing artifacts/book.xlsx' }))
+      expect(await screen.findByText('Status temporarily unavailable')).toBeTruthy()
+      expect(screen.queryByText('Sharing with project…')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Retry sharing artifacts/book.xlsx' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(screen.queryByText('Status temporarily unavailable')).toBeNull())
+    })
+
     it('forwards ProjectFilePage revision to onPublished and puts thread title after revision and freshness', async () => {
       const sourceThread: Session = { ...projectSession, id: 's0', title: 'Quarterly import' }
       const { user, onPublished } = renderWorkspace(projectApi(), {

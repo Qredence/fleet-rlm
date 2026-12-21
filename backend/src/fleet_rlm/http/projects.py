@@ -230,18 +230,20 @@ class ThreadResultView(BaseModel):
 async def thread_results(
     project_id: UUID, session_id: UUID, db: DbDep, limit: Limit = 100
 ) -> list[ThreadResultView]:
-    rows = await db.execute(
-        _results(
-            project_id,
-            session_id,
-            Deliverable.id,
-            Deliverable.path,
-            Deliverable.run_id,
-            Deliverable.published_id,
-        )
+    columns = (Deliverable.id, Deliverable.path, Deliverable.run_id, Deliverable.published_id)
+    pending = await db.execute(
+        _results(project_id, session_id, *columns)
+        .where(Deliverable.published_id.is_(None))
+        .order_by(Deliverable.id.desc())
+        .limit(100)
+    )
+    published = await db.execute(
+        _results(project_id, session_id, *columns)
+        .where(Deliverable.published_id.is_not(None))
         .order_by(Deliverable.id.desc())
         .limit(limit)
     )
+    rows = sorted([*pending, *published], key=lambda row: row.id, reverse=True)
     return [
         ThreadResultView(id=row.id, path=row.path, run_id=row.run_id, published_id=row.published_id)
         for row in rows
