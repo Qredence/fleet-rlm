@@ -89,7 +89,7 @@ def test_core_skill_frontmatter_and_body_budget(skill_name: str) -> None:
     parsed = _parse_skill(skill_path.read_bytes(), skill_path, strict=True)
     assert parsed.name == skill_name
     assert 1 <= len(parsed.description) <= 300
-    assert 1100 <= len(parsed.body) <= 1950
+    assert 1100 <= len(parsed.body) <= 1800
     if skill_name == "web-research":
         assert parsed.allowed_tools == ("web_search", "web_open")
     else:
@@ -106,7 +106,11 @@ def test_all_core_skill_pairs_fit_preview_budget_with_skill_dir_headers() -> Non
         support = _support_relpaths(skill_dir)
         header = f"## {parsed.name}\n"
         if support:
-            header += f"Skill dir: /tmp/fleet-skills/{parsed.name} ({', '.join(support)})\n"
+            header += (
+                f"Skill dir: /tmp/fleet-skills/{parsed.name} "
+                f"({', '.join(support)}; run scripts directly, "
+                "do not dump source/refs unless stuck)\n"
+            )
         sections[skill_name] = header + parsed.body
 
     for first, second in combinations(CORE_SKILLS, 2):
@@ -455,7 +459,7 @@ def test_validate_skill_valid_invalid_and_token_rules(tmp_path: Path, capsys) ->
 
     # Every core bundled skill passes strict validation
     for name in CORE_SKILLS:
-        res = mod.validate_skill_file(SKILLS_DIR / name / "SKILL.md", max_body_chars=1950)
+        res = mod.validate_skill_file(SKILLS_DIR / name / "SKILL.md", max_body_chars=1800)
         assert res["valid"] is True, f"{name}: {res['errors']}"
         assert res["fits_single_preview"] is True
         assert res["fits_pair_budget"] is True

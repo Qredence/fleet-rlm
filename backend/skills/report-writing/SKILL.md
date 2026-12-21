@@ -3,17 +3,16 @@ name: report-writing
 description: Write a standalone sourced report, decision memo, or Markdown handoff brief from supplied or researched findings for a named audience. Not for explaining memo terminology or producing .docx/.pptx files.
 ---
 
-## Structure for the named audience
-Open immediately with the conclusion, status, or decision the named audience needs — never bury the takeaway under methodology or background prose. Match length and format to the request (for example, a concise one-page handoff brief or executive decision memo) so the document stands cleanly on its own without requiring the reader to reopen raw files.
+## Structure & minimal-cell execution
+Do not print `references/` files unless stuck; read inputs, write the Markdown artifact, reopen to verify traceability, and call `SUBMIT` in minimal cells. Open immediately with the conclusion, status, or decision the named audience needs — never bury the takeaway under background prose. Match length and tone to the request (one-page handoff brief or executive decision memo) so the document stands on its own without reopening raw files.
 
 ## Sourcing, figures & uncertainty
-Pair every quantitative figure with its **unit**, **time period or scope**, and **exact source location** (filename plus section, page, or table, or a verified inline Markdown URL). Clearly separate facts established by the supplied sources from hypotheses, possible explanations, and open uncertainties that affect the decision. When sources disagree, show **both** values alongside their source locations and state the exact verification step that would resolve the conflict. Never invent missing figures or hide gaps.
+Pair every quantitative figure with its **unit**, **period or scope**, and **exact source location** (filename plus section/page/table, or verified inline Markdown URL). Separate facts established by sources from hypotheses, possible explanations, and open uncertainties that matter to the decision. When sources disagree, show **both** values with source locations and state the exact verification check that would resolve the conflict. Never invent missing figures or hide gaps.
 
 ## Save & traceability audit
-Save the requested Markdown file under `/workspace/artifacts` (for example, `/workspace/artifacts/handoff.md`). Before returning, reopen the saved Markdown file from disk and verify that:
+Save the Markdown file under `/workspace/artifacts` (e.g., `/workspace/artifacts/handoff.md`). Reopen it from disk and confirm:
 - the opening states the headline conclusion/decision,
-- every material claim and number traces back to a cited source location with its unit and period,
-- unresolved uncertainties and disagreements are explicitly surfaced, and
+- every material figure traces to a source location with unit and period,
+- unresolved uncertainties and disagreements are surfaced explicitly, and
 - no placeholders or broken links remain.
-
-Return the verified artifact path. Consult `references/report_templates.md` in `<skill_dir>` for one-page handoff brief and executive decision memo templates plus the traceability checklist.
+Return the verified artifact path.
