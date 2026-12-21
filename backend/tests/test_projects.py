@@ -652,6 +652,13 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
         sandbox.files[opened["path"]] = b"changed"
         with pytest.raises(turn_workspace.SandboxStartupError, match="integrity"):
             await files.open(UUID(v1["id"]))
+        failed = files.activity.rows()[-1]
+        assert failed["kind"] == "project_file" and failed["status"] == "failed"
+        assert failed["reused"] is True
+        assert failed["path"] == "sources/rows.csv"
+        assert failed["file_id"] == v1["id"]
+        assert failed["revision"] == 1
+        assert failed["freshness"] == "source"
     assert sandbox.removed == [opened["path"].rsplit("/", 1)[0]]
     assert inputs == [
         {
@@ -1415,3 +1422,46 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
     assert shared["path"].startswith("results/total-")
     assert shared["dependency_ids"] == [source["id"]]
     assert shared["freshness"] == "current"
+
+    # Draft-only project turn (artifact_paths=[]) skips scheduling share_completed.
+    draft_root = await db.acquire_root_run(t.db, t.a, "draft")
+    draft_key = t.storage.new_key(t.a)
+    t.storage.objects[draft_key] = b"scratch"
+    draft_permit = turn_common._TurnPermit(asyncio.Semaphore(1))
+    await draft_permit.semaphore.acquire()
+    draft_turn = turn_common.Turn(
+        run_id=draft_root.id,
+        session_id=t.a,
+        prompt="draft",
+        pinned_skills=[],
+        skills=SkillRegistry(()),
+        deadline=asyncio.get_running_loop().time() + 30,
+        permit=draft_permit,
+        project_id=UUID(t.p),
+        project_revision=1,
+    )
+    draft_bg = BackgroundTasks()
+    draft_exec = turn.TurnExecution(
+        SimpleNamespace(), t.runtime, draft_turn, asyncio.Queue(), draft_bg, trace=None
+    )
+    draft_exec.prepare = AsyncMock()
+    draft_exec.stage_and_route = AsyncMock()
+    draft_exec.invoke = AsyncMock()
+    draft_exec.publish = AsyncMock()
+    draft_exec.artifacts = [
+        {
+            "path": "artifacts/draft.csv",
+            "kind": "artifact",
+            "object_key": draft_key,
+            "sha256": hashlib.sha256(b"scratch").hexdigest(),
+            "size_bytes": 7,
+        }
+    ]
+    draft_exec.result = SimpleNamespace(answer="scratch", artifact_paths=[])
+    draft_exec.failure_parts = draft_exec.stream.snapshot(draft_exec.root_id)
+    share_spy = AsyncMock()
+    monkeypatch.setattr(turn, "share_completed", share_spy)
+
+    await draft_exec.execute()
+    await draft_bg()
+    share_spy.assert_not_awaited()

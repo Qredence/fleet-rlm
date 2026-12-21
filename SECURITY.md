@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| 0.15.x | Current maintenance line |
-| < 0.15 | Upgrade to the current line |
+| 0.16.x | Current maintenance line |
+| < 0.16 | Upgrade to the current line |
 
 The source version is defined in [backend/pyproject.toml](backend/pyproject.toml).
 This table identifies the maintenance line, not a claim that a particular

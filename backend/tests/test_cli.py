@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from daytona.v2.errors import ImageNameTakenError
 from dotenv import dotenv_values
 from packaging.requirements import Requirement
 from typer.testing import CliRunner
@@ -161,13 +162,17 @@ def test_serve_exports_provider_keys_from_the_env_file(
     assert os.environ["TAVILY_API_KEY"] == "from-shell"
 
 
+@pytest.mark.parametrize(
+    "configured",
+    ["fleet-rlm-0.15.0", "fleet-rlm-py313-dspy35-v2", "fleet-rlm-0.16.0rc1-dspy-3.5.0"],
+)
 def test_serve_starts_uvicorn_when_no_update_is_taken(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, configured: str
 ) -> None:
     import uvicorn
 
     served: list[dict] = []
-    _configure(FLEET_DAYTONA_IMAGE="fleet-rlm-0.15.0")
+    _configure(FLEET_DAYTONA_IMAGE=configured)
     monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
     monkeypatch.setattr(cli, "offer_update", lambda tk: False)
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: served.append(kwargs))
@@ -176,7 +181,7 @@ def test_serve_starts_uvicorn_when_no_update_is_taken(
 
     assert result.exit_code == 0, result.output
     assert served[0]["port"] == 9000
-    assert "Sandboxes use fleet-rlm-0.15.0" in result.output
+    assert f"Sandboxes use {configured}" in result.output
     assert "http://127.0.0.1:9000" in result.output
 
 
@@ -238,6 +243,9 @@ async def test_failed_image_build_reports_its_cause(
                 id="img_1", status="failed", error="raw provider error", last_build=last_build
             )
 
+        async def delete(self, image_id: str) -> None:
+            assert image_id == "img_1"
+
         async def build_from_context(self, *args: object, **kwargs: object) -> SimpleNamespace:
             return SimpleNamespace(id="img_1")
 
@@ -260,6 +268,7 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
     workdir: Path, monkeypatch: pytest.MonkeyPatch, status: str, built: bool
 ) -> None:
     calls: list[str] = []
+    deleted: set[str] = set()
 
     class Images:
         async def get(self, name: str, **kwargs: object) -> SimpleNamespace:
@@ -267,7 +276,15 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
             first = len(calls) == 1
             return SimpleNamespace(id="img_1", status=status if first else "ready", error=None)
 
+        async def delete(self, image_id: str) -> None:
+            calls.append(f"delete {image_id}")
+            deleted.add(image_id)
+
         async def build_from_context(self, *args: object, **kwargs: object) -> SimpleNamespace:
+            if status in {"failed", "error"} and "img_1" not in deleted:
+                raise ImageNameTakenError(
+                    "Image name already exists", status_code=409, code="IMAGE_NAME_TAKEN"
+                )
             calls.append(f"build {kwargs['name']}")
             return SimpleNamespace(id="img_1")
 
@@ -297,7 +314,7 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
     assert result.exit_code == 0, result.output
     assert calls == [
         "get fleet-rlm-0.16.0-dspy-3.5.1",
-        *(["build fleet-rlm-0.16.0-dspy-3.5.1"] if built else []),
+        *(["delete img_1", "build fleet-rlm-0.16.0-dspy-3.5.1"] if built else []),
         "get img_1",
         "volume with fleet-rlm-0.16.0-dspy-3.5.1",
         "python -c from dspy import RLM, Predict; from importlib.metadata import version; "

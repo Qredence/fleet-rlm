@@ -217,6 +217,10 @@ _CORRECTIVE_XML_INSTRUCTIONS = (
 )
 
 
+def _is_deepseek_v41_flash(model: str) -> bool:
+    return model.rsplit(":", 1)[-1].rsplit("/", 1)[-1] == "deepseek-v4.1-flash"
+
+
 class WorkspaceAdapter(dspy.XMLAdapter):
     """Keep normal DSPy fallback and correct only terminal native action parse failures."""
 
@@ -241,11 +245,9 @@ class WorkspaceAdapter(dspy.XMLAdapter):
                 # DeepSeek can emit DSML even after the ordinary JSON fallback.
                 # Request constrained JSON only on that observed terminal failure.
                 dsml = (
-                    lm.model
-                    in {
-                        "openai/deepseek/deepseek-v4.1-flash",
-                        "openai-chat:deepseek/deepseek-v4.1-flash",
-                    }
+                    _is_deepseek_v41_flash(lm.model)
+                    and "response_format" not in (getattr(lm, "supported_params", None) or ())
+                    and isinstance(failure.lm_response, str)
                     and "<｜DSML｜" in failure.lm_response
                 )
                 span = mlflow.get_current_active_span()
@@ -335,6 +337,8 @@ def invoke_workspace(
     The parent delegates only the context a child needs, so children get neither the saved
     conversation nor the project's instructions.
     """
+    if "history" in inputs:
+        raise TypeError("invoke_workspace manages task-scoped history internally")
     child = child_lm is not None
     trim = program.history_processor
     assert trim is not None
@@ -346,6 +350,10 @@ def invoke_workspace(
         if not history.messages:
             return history
         latest = history.messages[-1]
+        if REPL_ENTRY_KEY not in latest:
+            active = trim(history)
+            assert active is not None
+            return active
         budget = settings.history_max_chars
         messages = working_events(history, step, budget, opened_files)
         active = trim(dspy.History(messages=messages))

@@ -5,6 +5,7 @@ import logging
 import os
 from collections.abc import (
     AsyncGenerator,
+    Mapping,
 )
 from contextlib import (
     asynccontextmanager,
@@ -155,16 +156,19 @@ async def _create_sandbox(
             "on_timeout": "delete",
         },
         network_policy={"block_all": True, "allow_domains": settings.daytona_network_allow_domains},
-        labels={"fleet-runtime": "v2"},
+        labels={"fleet-runtime": "v2", "fleet-dspy": version("dspy")},
     )
 
 
 _STARTING_SANDBOX_STATES = frozenset({"queued", "creating", "starting"})
 
 
-async def _prepare_toolbox(sandbox: AsyncSandbox) -> None:
+async def _prepare_toolbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
     if sandbox.state != "started":
         await sandbox.wait(until="started", timeout=110)
+        refresh = True
+    if not refresh:
+        return
     # A wait can finish before a detail read supplies current state and the toolbox URL.
     while True:
         await sandbox.refresh_data()
@@ -179,18 +183,24 @@ class StaleImageError(SandboxStartupError):
     """The guest environment predates the current dependency lock."""
 
 
-async def prepare_sandbox(sandbox: AsyncSandbox) -> None:
+async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
     try:
         async with asyncio.timeout(120):
-            await _prepare_toolbox(sandbox)
+            await _prepare_toolbox(sandbox, refresh=refresh)
             result = await sandbox.process.run(
                 argv=[
                     "python",
                     "-I",
                     "-c",
-                    "from importlib.metadata import version; import os, sys; "
-                    "version('dspy') == sys.argv[1] or sys.exit(42); "
-                    "os.makedirs(sys.argv[2],exist_ok=True);os.makedirs(sys.argv[3],exist_ok=True)",
+                    "from importlib.metadata import PackageNotFoundError, version; import os, sys\n"
+                    "try:\n"
+                    "    ok = version('dspy') == sys.argv[1]\n"
+                    "except PackageNotFoundError:\n"
+                    "    ok = False\n"
+                    "if not ok:\n"
+                    "    sys.exit(42)\n"
+                    "os.makedirs(sys.argv[2], exist_ok=True)\n"
+                    "os.makedirs(sys.argv[3], exist_ok=True)\n",
                     version("dspy"),
                     f"{WORKSPACE}/files",
                     ARTIFACTS,
@@ -251,7 +261,21 @@ async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSa
 async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
     try:
         sandbox = await daytona.v2.get(sandbox_id)
-        if sandbox.state == "started" or sandbox.state in _STARTING_SANDBOX_STATES:
+        if sandbox.state == "started":
+            labels = getattr(sandbox, "labels", None)
+            stamped = labels.get("fleet-dspy") if isinstance(labels, Mapping) else None
+            if stamped == version("dspy"):
+                return sandbox
+            if stamped is not None:
+                await delete_sandbox_by_id(daytona, sandbox.id)
+                return None
+            try:
+                await prepare_sandbox(sandbox, refresh=False)
+            except StaleImageError:
+                await delete_sandbox_by_id(daytona, sandbox.id)
+                return None
+            return sandbox
+        if sandbox.state in _STARTING_SANDBOX_STATES:
             try:
                 await prepare_sandbox(sandbox)
             except StaleImageError:

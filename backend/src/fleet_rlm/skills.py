@@ -21,7 +21,13 @@ from dspy.experimental import Noul
 from pydantic import BaseModel, Field
 
 from .config import Settings
-from .llm_registry import resolve_decision_lm
+from .llm_registry import (
+    FLOATING_DECISION_MODELS as FLOATING_DECISION_MODELS,
+)
+from .llm_registry import (
+    is_floating_decision_model,
+    resolve_decision_lm,
+)
 
 MAX_SKILL_BYTES = 64 * 1024
 DEFAULT_SELECTION_THRESHOLD = 0.50
@@ -146,6 +152,7 @@ def skill_read_tools(registry: SkillRegistry, settings: Settings, activity) -> l
     available = {s.name: s for s in registry.available_skills(settings)}
     if not available:
         return []
+    protected: set[str] = set()
 
     def list_skills(offset: int = 0) -> list[dict]:
         """List permitted skill instructions, 20 per page. Use read_skill for the body."""
@@ -161,6 +168,9 @@ def skill_read_tools(registry: SkillRegistry, settings: Settings, activity) -> l
         skill = available.get(name)
         if skill is None or not 0 <= offset <= len(skill.body):
             raise ValueError("Use a permitted skill name and valid offset")
+        if name not in protected:
+            activity.protect_text(skill.body)
+            protected.add(name)
         end = offset + 8000
         with activity.step("skill_context", skills=[name], tool="read_skill") as (row, _):
             activity.evidence(row, outputs={"Skill revision": skill.revision})
@@ -469,9 +479,6 @@ def _criteria_digest(skill: SkillDefinition) -> str:
     return hashlib.sha256(criteria.encode()).hexdigest()
 
 
-FLOATING_DECISION_MODELS = frozenset({"typesafe:jev-latest", "typesafe:jev-preview"})
-
-
 class SkillThreshold(BaseModel):
     criteria_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     threshold: float = Field(ge=0, le=1, strict=True)
@@ -483,7 +490,7 @@ class SkillCalibration(BaseModel):
     thresholds: dict[str, SkillThreshold]
 
     def validate_decision_model(self, model: str | None) -> None:
-        if not model or model != model.strip() or model in FLOATING_DECISION_MODELS:
+        if not model or model != model.strip() or is_floating_decision_model(model):
             raise ValueError("Skill calibration requires an exact decision model snapshot")
         if self.decision_model != model:
             raise ValueError("Skill calibration model does not match the evaluated model")

@@ -7,6 +7,7 @@ import json
 import os
 import sys
 from contextlib import aclosing
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -54,6 +55,7 @@ from fleet_rlm.interpreter import (
     NotSupportedError,
     SandboxCleanupError,
     SandboxStartupError,
+    StaleImageError,
     allocate_session_sandbox,
     delete_pending_sandbox,
     delete_sandbox_by_id,
@@ -63,6 +65,7 @@ from fleet_rlm.interpreter import (
     prepare_sandbox,
     reusable_session_sandbox,
 )
+from fleet_rlm.interpreter.sandbox import _provision_sandbox
 from fleet_rlm.interpreter.volumes import _create_volume_helper_sandbox
 from fleet_rlm.memory import DistillMemory, MemoryGate, consolidate_memory
 from fleet_rlm.rlm import (
@@ -82,6 +85,7 @@ from fleet_rlm.rlm import (
 )
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
+    SkillCalibration,
     SkillRegistry,
     build_skill_selector,
     format_selector_task,
@@ -110,6 +114,7 @@ from fleet_rlm.workspace_files import (
     reconcile_managed_workspace,
     stage_workspace_bytes,
     upload_workspace_file,
+    verify_staged_file,
 )
 
 
@@ -160,17 +165,91 @@ def _skill_decisions(predictor, scores):
 async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_path):
     _skill(tmp_path, "allowed")
     _skill(tmp_path, "denied")
-    registry = SkillRegistry.load(tmp_path).only(["allowed"])
+    long_path = tmp_path / "long-skill" / "SKILL.md"
+    long_path.parent.mkdir()
+    long_body = ("Alpha secret instruction line.\n" * 300).strip()
+    long_path.write_text(
+        f"---\nname: long-skill\ndescription: Long instructions\n---\n{long_body}\n",
+        encoding="utf-8",
+    )
+    registry = SkillRegistry.load(tmp_path).only(["allowed", "long-skill"])
     activity = RunActivity()
     listing, read = skill_read_tools(registry, settings, activity)
-    assert [row["name"] for row in await listing.acall()] == ["allowed"]
+    assert [row["name"] for row in await listing.acall()] == ["allowed", "long-skill"]
     with pytest.raises(ValueError, match="permitted skill"):
         await read.acall(name="denied")
     result = await read.acall(name="allowed")
-    assert result["body"] == registry.skills[0].body
+    expected_body = next(s.body for s in registry.skills if s.name == "allowed")
+    assert result["body"] == expected_body
     assert result["revision"] and result["revision"] in str(activity.rows())
     assert result["body"] not in str(activity.rows())
+    # Printing a read_skill body inside a Python cell must be redacted from activity evidence.
+    cell_row = activity.start("predict", model="primary")
+    activity.evidence(cell_row, python={"code": "print(body)", "result": result["body"]})
+    activity.finish(cell_row)
+    assert expected_body not in str(activity.rows())
+    assert "[REDACTED]" in str(activity.rows())
+
+    # Paging read_skill (>8000 chars) and validating offset bounds/types.
+    page1 = await read.acall(name="long-skill")
+    assert len(page1["body"]) == 8000 and page1["next_offset"] == 8000
+    page2 = await read.acall(name="long-skill", offset=page1["next_offset"])
+    assert page2["next_offset"] is None and page1["body"] + page2["body"] == long_body
+    with pytest.raises(ValueError, match="permitted skill"):
+        await read.acall(name="allowed", offset=-1)
+    with pytest.raises(ValueError, match="permitted skill"):
+        await read.acall(name="allowed", offset=len(expected_body) + 1)
+    with pytest.raises(ValueError, match="not of type 'integer'"):
+        await read.acall(name="allowed", offset=True)
+    with pytest.raises(ValueError, match="Invalid offset"):
+        await listing.acall(offset=-1)
+
+    # list_skills pagination (>20 skills) and unavailable web-research exclusion.
+    many_root = tmp_path / "many"
+    many_root.mkdir()
+    for index in range(25):
+        _skill(many_root, f"skill-{index:02}")
+    many_listing, _ = skill_read_tools(SkillRegistry.load(many_root), settings, RunActivity())
+    assert len(await many_listing.acall()) == 20
+    assert len(await many_listing.acall(offset=20)) == 5
+    bundled = SkillRegistry.load(skills.bundled_skills_dir())
+    no_tavily = settings.model_copy(update={"tavily_api_key": None})
+    bundled_listing, bundled_read = skill_read_tools(bundled, no_tavily, RunActivity())
+    listed_names = [row["name"] for row in await bundled_listing.acall()]
+    assert "web-research" not in listed_names
+    with pytest.raises(ValueError, match="permitted skill"):
+        await bundled_read.acall(name="web-research")
+
+    # Repeated read_skill rows obey _DIAGNOSTIC_LIMIT while preserving routed skill_context.
+    capped = RunActivity()
+    milestone = capped.start("skill_context", skills=["allowed"])
+    capped.finish(milestone)
+    _, capped_read = skill_read_tools(registry, settings, capped)
+    for _ in range(105):
+        await capped_read.acall(name="allowed")
+    rows = capped.close(timed_out=False)
+    assert rows[0]["kind"] == "skill_context" and "tool" not in rows[0]
+    assert sum(1 for row in rows if row.get("tool") == "read_skill") == 100
+    assert rows[-1]["kind"] == "omitted" and rows[-1]["omitted"] == 5
     assert skill_read_tools(registry.only([]), settings, activity) == []
+
+
+def test_skill_calibration_rejects_floating_and_padded_decision_model_aliases():
+    calibration = SkillCalibration(version=2, decision_model="typesafe:jev-1.14.0", thresholds={})
+    calibration.validate_decision_model("typesafe:jev-1.14.0")
+    for rejected in (
+        "jev-latest",
+        "jev-preview",
+        "typesafe/jev-latest",
+        "typesafe/jev-preview",
+        "typesafe:jev-latest",
+        "  typesafe:jev-latest  ",
+        "  typesafe:jev-1.14.0  ",
+        "",
+        None,
+    ):
+        with pytest.raises(ValueError, match="exact decision model snapshot"):
+            calibration.validate_decision_model(rejected)
 
 
 def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_path, monkeypatch):
@@ -409,7 +488,6 @@ def test_action_replay_retains_calculation_after_error(settings, adapter):
     assert (
         "Use markdown code block" not in signature.output_fields["code"].json_schema_extra["desc"]
     )
-    original = dspy.History(messages=[])
     opened = {
         "id": dict(
             file_id="id",
@@ -421,8 +499,8 @@ def test_action_replay_retains_calculation_after_error(settings, adapter):
         ),
     }
 
-    def run(*, history_processor, history, **kwargs):
-        replay = history_processor(history).model_copy(deep=True)
+    def run(*, history_processor, **kwargs):
+        replay = history_processor(dspy.History(messages=[])).model_copy(deep=True)
         for i, output in enumerate(["total: 35", "[Error] SyntaxError", "x" * 20000], 1):
             replay.messages.append(
                 {
@@ -450,10 +528,11 @@ def test_action_replay_retains_calculation_after_error(settings, adapter):
         return dspy.Prediction(history=replay, answer="35")
 
     mock = Mock(side_effect=run, history_processor=program.history_processor)
-    result = invoke_workspace(mock, "compute", settings=conf, opened_files=opened, history=original)
-    assert not original.messages
+    result = invoke_workspace(mock, "compute", settings=conf, opened_files=opened)
     assert result.history.messages[-1]["answer"] == "35"
     assert "total: 35" in result.history.model_dump_json()
+    with pytest.raises(TypeError, match="task-scoped history"):
+        invoke_workspace(mock, "compute", settings=conf, history=dspy.History(messages=[]))
 
 
 class _LocalWorker:
@@ -564,7 +643,11 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     assert "env" not in args and "volumes" not in args
     assert args["network_policy"] == {"block_all": True, "allow_domains": []}
     assert args["lifecycle_policy"]["on_idle_timeout"] == "delete"
+    assert args["labels"] == {"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")}
+    sandbox.refresh_data.reset_mock()
     assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
+    # Legacy unlabeled started sandboxes skip redundant refresh_data() and run the guest probe once.
+    sandbox.refresh_data.assert_not_awaited()
     daytona.v2.get.reset_mock()
     assert await allocate_session_sandbox(daytona, settings, name, recovering=True) is sandbox
     create.assert_awaited_once()
@@ -573,6 +656,18 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     sandbox.wait.assert_not_awaited()
     assert sandbox.process.run.await_count == 2
     sandbox.process.run.reset_mock()
+    # Matching fleet-dspy label fast-paths started sandboxes with 0 refresh_data and 0 process.run.
+    sandbox.labels = {"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")}
+    assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
+    sandbox.refresh_data.assert_not_awaited()
+    sandbox.process.run.assert_not_awaited()
+    # Mismatched fleet-dspy label immediately retires without spawning a probe process.
+    sandbox.labels = {"fleet-runtime": "v2", "fleet-dspy": "3.5.0"}
+    assert await reusable_session_sandbox(daytona, sandbox.id) is None
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+    sandbox.process.run.assert_not_awaited()
+    daytona.v2.delete.reset_mock()
+    sandbox.labels = None
     sandbox.state = "starting"
     sandbox.refresh_data.side_effect = lambda: setattr(sandbox, "state", "started")
     assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
@@ -584,6 +679,44 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     daytona.v2.delete.reset_mock()
     sandbox.state = "destroyed"
     assert await reusable_session_sandbox(daytona, sandbox.id) is None
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+
+async def test_prepare_sandbox_missing_dspy_raises_stale_and_provision_cleans_up(
+    settings, tmp_path
+):
+    sandbox = _LocalSandbox(tmp_path)
+
+    async def run_missing_dspy(*, argv, timeout, execution_timeout):
+        assert argv[:3] == ["python", "-I", "-c"]
+        harness = (
+            "import importlib.metadata, sys\n"
+            "def _missing(pkg):\n"
+            "    raise importlib.metadata.PackageNotFoundError(pkg)\n"
+            "importlib.metadata.version = _missing\n"
+            f"sys.argv = ['probe', {argv[4]!r}, {str(tmp_path / 'files')!r}, "
+            f"{str(tmp_path / 'artifacts')!r}]\n"
+            f"exec(compile({argv[3]!r}, '<probe>', 'exec'))\n"
+        )
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", harness, stdout=asyncio.subprocess.PIPE
+        )
+        stdout, _ = await process.communicate()
+        return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode())
+
+    sandbox.process = SimpleNamespace(run=run_missing_dspy)
+    with pytest.raises(StaleImageError, match="host DSPy version"):
+        await prepare_sandbox(sandbox)
+
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            create=AsyncMock(return_value=sandbox),
+            delete=AsyncMock(),
+            find_by_name=AsyncMock(return_value=[]),
+        )
+    )
+    with pytest.raises(StaleImageError, match="host DSPy version"):
+        await _provision_sandbox(daytona, settings)
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
 
@@ -1029,6 +1162,9 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
     [
         ("deepseek_native", 2),
         ("deepseek_dsml", 3),
+        ("deepseek_native_route_dsml", 3),
+        ("deepseek_openrouter_dsml", 3),
+        ("deepseek_openai_slash_dsml", 3),
         ("corrected", 3),
         ("still_malformed", 3),
         ("ordinary_fallback", 2),
@@ -1037,8 +1173,13 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
         ("visible_output", 1),
     ],
 )
-def test_workspace_corrective_xml_retry(scenario, call_count):
+def test_workspace_corrective_xml_retry(scenario, call_count, monkeypatch):
     deepseek = scenario.startswith("deepseek_")
+    dsml_json_retry = scenario in {
+        "deepseek_dsml",
+        "deepseek_native_route_dsml",
+        "deepseek_openrouter_dsml",
+    }
     correction = 3
     dsml = (
         '<｜DSML｜function_calls><｜DSML｜invoke name="SUBMIT">'
@@ -1055,8 +1196,10 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
                 raise RuntimeError("provider failed")
             if scenario == "visible_output":
                 stream_emitted()
-            if scenario == "deepseek_dsml":
+            if dsml_json_retry:
                 body = dsml if len(requests) < 3 else json.dumps({"plan": "Finish.", "code": code})
+            elif scenario == "deepseek_openai_slash_dsml":
+                body = dsml if len(requests) < 3 else f"<code>{code}</code>"
             elif scenario == "deepseek_native" and len(requests) == 2:
                 body = json.dumps({"plan": "Finish the task.", "code": code})
             elif len(requests) == 1 or (scenario == "still_malformed" and len(requests) == 3):
@@ -1075,8 +1218,16 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
                 usage=Usage(),
             )
 
-    model = "openai-chat:deepseek/deepseek-v4.1-flash" if deepseek else "fixture/model"
-    lm = dspy.LM(model, engine=Engine(), cache=False)
+    model = {
+        "deepseek_native_route_dsml": "deepseek:deepseek-v4.1-flash",
+        "deepseek_openrouter_dsml": "openrouter:deepseek/deepseek-v4.1-flash",
+        "deepseek_openai_slash_dsml": "openai/deepseek/deepseek-v4.1-flash",
+    }.get(scenario, "openai-chat:deepseek/deepseek-v4.1-flash" if deepseek else "fixture/model")
+    if deepseek:
+        lm = dspy.LM(model, api_key="test", cache=False)
+        monkeypatch.setattr("dspy.clients.execution._engine", lambda *_: (Engine(), "openai"))
+    else:
+        lm = dspy.LM(model, engine=Engine(), cache=False)
     if scenario == "non_action":
         predict = dspy.Predict("task -> answer")
         inputs = {"task": "Return JSON only."}
@@ -1088,11 +1239,11 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
             "iteration": "1",
         }
     with dspy.context(lm=lm, adapter=WorkspaceAdapter()):
-        if scenario.endswith("corrected") or scenario in {
-            "ordinary_fallback",
-            "deepseek_native",
-            "deepseek_dsml",
-        }:
+        if (
+            scenario.endswith("corrected")
+            or dsml_json_retry
+            or scenario in {"ordinary_fallback", "deepseek_native", "deepseek_openai_slash_dsml"}
+        ):
             assert predict(**inputs).code == code
         elif scenario == "provider_error":
             with pytest.raises(LMUnexpectedError, match="provider failed"):
@@ -1104,10 +1255,14 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
     assert len(requests) == call_count
     for index, request in enumerate(requests):
         assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (
-            index + 1 == correction and scenario != "deepseek_dsml"
+            index + 1 == correction and not dsml_json_retry
         )
-        if scenario == "deepseek_dsml" and index == 2:
+        if dsml_json_retry and index == 2:
             assert request.config.response_format == {"type": "json_object"}
+        if scenario == "deepseek_openai_slash_dsml" and index == 1:
+            assert request.config.response_format == {"type": "json_object"}
+        if scenario == "deepseek_openai_slash_dsml" and index == 2:
+            assert request.config.response_format != {"type": "json_object"}
         if deepseek and index == 0:
             assert request.config.response_format != {"type": "json_object"}
         assert dsml not in repr(request)
@@ -3676,6 +3831,39 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
     assert await stage_workspace_bytes(sandbox, {}, timeout=20) == []
     assert list((tmp_path / "files").iterdir()) == []
     assert list((tmp_path / "artifacts").iterdir()) == []
+
+
+async def test_verify_staged_file_rejects_tampered_symlink_fifo_and_size_mismatch(tmp_path):
+    sandbox = _LocalSandbox(tmp_path)
+    regular = tmp_path / "verified.csv"
+    content = b"col\n42\n"
+    regular.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+
+    await verify_staged_file(sandbox, str(regular), digest, len(content), timeout=10)
+
+    # Modified bytes with identical length fail SHA-256 verification.
+    regular.write_bytes(b"col\n99\n")
+    with pytest.raises(SandboxStartupError, match="integrity"):
+        await verify_staged_file(sandbox, str(regular), digest, len(content), timeout=10)
+
+    # Size mismatch fails before hashing.
+    regular.write_bytes(content + b"extra")
+    with pytest.raises(SandboxStartupError, match="integrity"):
+        await verify_staged_file(sandbox, str(regular), digest, len(content), timeout=10)
+
+    # Symlink to a valid regular file is refused by O_NOFOLLOW.
+    regular.write_bytes(content)
+    link = tmp_path / "linked.csv"
+    link.symlink_to(regular)
+    with pytest.raises(SandboxStartupError, match="integrity"):
+        await verify_staged_file(sandbox, str(link), digest, len(content), timeout=10)
+
+    # FIFO is refused immediately by O_NONBLOCK + S_ISREG without blocking.
+    fifo = tmp_path / "pipe.csv"
+    os.mkfifo(fifo)
+    with pytest.raises(SandboxStartupError, match="integrity"):
+        await verify_staged_file(sandbox, str(fifo), digest, 0, timeout=5)
 
 
 @pytest.mark.parametrize("case", ["single_cell", "disagreement", "xml_fallback", "file_backed"])

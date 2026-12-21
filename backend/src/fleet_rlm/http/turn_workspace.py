@@ -75,7 +75,14 @@ async def _chat_sandbox(
         await prepare_sandbox(sandbox)
     except StaleImageError:
         # Release the pending name so the next turn can create from the corrected image.
-        await delete_sandbox_by_id(runtime.daytona, sandbox.id)
+        try:
+            await delete_sandbox_by_id(runtime.daytona, sandbox.id)
+        except (DaytonaError, TimeoutError) as cleanup_error:
+            _LOG.warning(
+                "Could not delete stale Daytona sandbox %s (%s)",
+                sandbox.id,
+                type(cleanup_error).__name__,
+            )
         raise
     # A stale worker leaves the reservation for the next owner to reconcile.
     _, won = await store.rebind_session_sandbox(
@@ -324,22 +331,23 @@ class ProjectFiles:
     async def open(self, file_id: UUID, *, selected: bool = False, versions=None) -> dict:
         async with self._lock:
             if entry := self.opened.get(file_id):
-                with self._step("project_file", reused=True) as (_, info):
+                with self._step(
+                    "project_file",
+                    reused=True,
+                    selected=file_id in self.turn.selected_project_files,
+                    historical=entry["historical"],
+                    file_id=str(file_id),
+                    project_id=str(self.project_id),
+                    path=entry["project_path"],
+                    revision=entry["revision"] or 0,
+                    freshness=entry["freshness"],
+                ):
                     await verify_staged_file(
                         self.sandbox,
                         entry["path"],
                         entry["sha256"],
                         entry["size_bytes"],
                         self.timeout,
-                    )
-                    info.update(
-                        selected=file_id in self.turn.selected_project_files,
-                        historical=entry["historical"],
-                        file_id=str(file_id),
-                        project_id=str(self.project_id),
-                        path=entry["project_path"],
-                        revision=entry["revision"],
-                        freshness=entry["freshness"],
                     )
                 return entry
             if len(self.opened) >= PROJECT_OPENS_PER_TURN:

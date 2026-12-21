@@ -3404,6 +3404,26 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
     assert not offline.store.active_by_session and offline.store.checkouts == 0
 
 
+async def test_stale_image_delete_error_preserves_workspace_startup_help(offline, monkeypatch):
+    session = offline.store.session
+    session.daytona_sandbox_id = None
+    monkeypatch.setattr(
+        turn_workspace, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
+    )
+    monkeypatch.setattr(
+        turn_workspace,
+        "prepare_sandbox",
+        AsyncMock(side_effect=interpreter.StaleImageError("Wrong DSPy version")),
+    )
+    offline.daytona.v2.delete.side_effect = DaytonaError("transient delete error")
+
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert response.status_code == 200 and response.text.endswith("data: [DONE]\n\n")
+    assert offline.finish.await_args.kwargs["status"] == "failed"
+    assert dependencies._WORKSPACE_STARTUP_HELP in response.text
+    assert offline.daytona.v2.delete.await_count == 1
+
+
 async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monkeypatch):
     session = offline.store.session
     session.daytona_sandbox_id = None
@@ -3601,6 +3621,34 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
     assert resp1.status_code == 200 and "First done" in resp1.text
     assert resp2.status_code == 200 and "Second done" in resp2.text
     assert events_order == ["turn1:start", "turn1:end", "turn2:start"]
+
+
+async def test_prepare_turn_releases_semaphore_on_404_and_422(offline, monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
+
+    missing = await offline.client.post(f"/api/sessions/{uuid4()}/chat", json=_PAYLOAD)
+    assert missing.status_code == 404
+    assert semaphore._value == 1
+
+    unknown_skill = await offline.client.post(
+        f"{offline.base}/chat",
+        json={
+            "pinned_skills": ["nonexistent-skill"],
+            "messages": [{"role": "user", "parts": [{"type": "text", "text": "Hello"}]}],
+        },
+    )
+    assert unknown_skill.status_code == 422
+    assert semaphore._value == 1
+
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(return_value=dspy.Prediction(answer="Ready", history=dspy.History(messages=[]))),
+    )
+    ok = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert ok.status_code == 200 and "Ready" in ok.text
+    assert semaphore._value == 1
 
 
 @pytest.mark.parametrize("slot_available_at_disconnect", [False, True])
@@ -4200,6 +4248,13 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         payload = {
             "messages": [{"role": "user", "parts": [{"type": "text", "text": f"Open {url}"}]}],
         }
+    if scenario == "reuse":
+        prior_spy = AsyncMock(
+            side_effect=lambda _db, _sid, *, max_turns, max_chars: (
+                [] if max_turns <= 0 else [{"user": "Prior turn sentinel", "assistant": "Earlier"}]
+            )
+        )
+        monkeypatch.setattr(db, "get_session_prior_turns", prior_spy)
     monkeypatch.setattr(turns, "_chat_sandbox", AsyncMock(return_value=_LocalSandbox(tmp_path)))
     response = await offline.client.post(route, json=payload)
     expected = {
@@ -4258,6 +4313,10 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         )
         assert trimmed["inputs"]["Prior history entries"] == 2
         first_prompt = model.get_convo(0)[0][0]["content"]
+        assert prior_spy.await_args.kwargs["max_turns"] == (
+            0 if disabled else offline.settings.history_max_turns
+        )
+        assert ("Prior turn sentinel" in json.dumps(model.get_convo(0)[0])) is (not disabled)
         trimmed_prompt = model.get_convo(2)[0][0]["content"]
         final_prompt = model.get_convo(3)[0][0]["content"]
         assert "Current-turn web progress" not in first_prompt

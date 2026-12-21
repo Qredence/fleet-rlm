@@ -446,15 +446,20 @@ class RunActivity:
         with self._lock:
             if self._closed:
                 return None
-            if fields.get("reused") or kind in {
-                "project_search",
-                "project_catalog",
-                "project_excerpt",
-                "predict",
-                "model",
-                "output_parse",
-                "skill_tool",
-            }:
+            if (
+                fields.get("reused")
+                or (kind == "skill_context" and fields.get("tool") is not None)
+                or kind
+                in {
+                    "project_search",
+                    "project_catalog",
+                    "project_excerpt",
+                    "predict",
+                    "model",
+                    "output_parse",
+                    "skill_tool",
+                }
+            ):
                 if self._diagnostic_count == _DIAGNOSTIC_LIMIT:
                     self._omitted += 1
                     self._queue(

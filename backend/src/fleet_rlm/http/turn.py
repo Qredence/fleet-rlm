@@ -367,7 +367,11 @@ class TurnExecution:
                         self.effective.daytona_exec_timeout_seconds,
                     ),
                     *project_tools,
-                    *skill_read_tools(self.turn.skills, self.effective, self.activity),
+                    *(
+                        []
+                        if self.dispatch is not None
+                        else skill_read_tools(self.turn.skills, self.effective, self.activity)
+                    ),
                 ],
                 selection=self.selection,
                 host_tools=load_host_tools(
@@ -601,7 +605,11 @@ class TurnExecution:
 
         self.turn.permit.release()
         if publication.committed and self.status == "completed" and self.result is not None:
-            if self.turn.project_id and self.artifacts:
+            if (
+                self.turn.project_id
+                and self.artifacts
+                and getattr(self.result, "artifact_paths", None)
+            ):
                 self.background.add_task(
                     share_completed,
                     self.runtime,

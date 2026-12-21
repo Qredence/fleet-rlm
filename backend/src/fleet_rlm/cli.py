@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from contextlib import suppress
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import Annotated
@@ -133,6 +134,9 @@ async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None
         except NotFoundError:
             image = None
         if image is None or image.status in {"failed", "error"}:
+            if image is not None:
+                with suppress(NotFoundError):
+                    await images.delete(image.id)
             log(f"Building image {name}. This takes several minutes the first time…")
             with tempfile.TemporaryDirectory() as tmp:
                 image = await images.build_from_context(
@@ -281,9 +285,13 @@ def _serve(tk: RichToolkit, host: str, port: int, reload: bool) -> None:
     tk.print(f"[dim]API docs at http://{host}:{port}/docs · stop with Ctrl+C[/]")
     # `fleet-rlm sandbox` names images by release; other names and img_ IDs are operator-managed.
     if (
-        re.fullmatch(r"fleet-rlm-\d+\.\d+\.\d+(?:-dspy-\d+\.\d+\.\d+)?", configured)
-        and configured != expected
-    ):
+        configured == "fleet-rlm-py313-dspy35-v2"
+        or re.fullmatch(
+            r"fleet-rlm-\d+\.\d+\.\d+(?:(?:a|b|rc|dev|post)\d+)?"
+            r"(?:-dspy-\d+\.\d+\.\d+(?:(?:a|b|rc|dev|post)\d+)?)?",
+            configured,
+        )
+    ) and configured != expected:
         tk.print(
             f"Sandboxes use {configured}. Run [bold]fleet-rlm sandbox[/] for {expected}.",
             tag="sandbox",
