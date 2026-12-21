@@ -2395,7 +2395,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         f"/api/optimizations/jobs/{forced_id}/promote",
         json={"confirm_non_qualifying": True, "pin_decision_model": False},
     )
-    assert allowed.status_code == 200
+    assert allowed.status_code == 422
 
     # 3. Per-target ReAnchor pinning: skills uses Provider A, memory uses Provider B,
     #    and NEITHER clobbers workspace_settings.decision_model!
@@ -2474,6 +2474,14 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         created_at=datetime.now(UTC),
     )
 
+    forced = mem_store.jobs[forced_id]
+    forced.decision_provider_id = UUID(prov_b["id"])
+    forced.resolved_decision_model = "typesafe:jev-1.15.0"
+    allowed = await client.post(
+        f"/api/optimizations/jobs/{forced_id}/promote",
+        json={"confirm_non_qualifying": True},
+    )
+    assert allowed.status_code == 200
     skills_promotion_url = f"/api/optimizations/jobs/{skills_job_id}/promote"
     downloads = storage.download_calls
     unpinned = await client.post(skills_promotion_url, json={"pin_decision_model": False})
@@ -2561,6 +2569,8 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         saved=True,
         baseline_score=0.80,
         optimized_score=0.95,
+        decision_provider_id=UUID(prov_b["id"]),
+        resolved_decision_model="typesafe:jev-1.15.0",
         artifact_object_key=mem_key_3,
         artifact_sha256=gate_sha,
         artifact_size_bytes=len(gate_bytes),
@@ -2684,6 +2694,8 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
             id=uuid4(),
             target="memory",
             job_id=uuid4(),
+            decision_provider_id=uuid4(),
+            resolved_decision_model="jev-1.14.0",
             artifact_object_key="optimizations/artifacts/missing/memory.json",
             artifact_sha256="f" * 64,
             artifact_size_bytes=99,
@@ -2691,11 +2703,16 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
             promoted_at=datetime.now(UTC),
         )
     )
-    monkeypatch.setattr(opt_app.storage, "download", AsyncMock(side_effect=StorageError("S3 down")))
+    monkeypatch.setattr(
+        opt_runner.artifacts, "_resolve_promotion_decision_lm", AsyncMock(return_value=object())
+    )
+    download = AsyncMock(side_effect=StorageError("S3 down"))
+    monkeypatch.setattr(opt_app.storage, "download", download)
     with caplog.at_level(logging.WARNING, logger="fleet_rlm.opt_runner"):
         active = await opt_runner.resolve_active_artifacts(api.app.state.runtime, opt_app.settings)
+    download.assert_awaited_once()
     assert active.settings.memory_gate_path is None
-    assert any("falling back to env/default" in rec.message for rec in caplog.records)
+    assert any("falling back to defaults" in rec.message for rec in caplog.records)
 
 
 async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app, monkeypatch):

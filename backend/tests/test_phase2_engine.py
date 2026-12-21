@@ -3467,7 +3467,7 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
 
 
 def test_format_selector_task_bounds_context_and_prioritizes_the_current_request(settings):
-    assert DEFAULT_SELECTION_THRESHOLD == 0.70
+    assert DEFAULT_SELECTION_THRESHOLD == 0.50
     turns = [{"user": "Café", "assistant": "Résumé", "runtime": "not routing evidence"}]
     state = json.loads(
         format_selector_task(

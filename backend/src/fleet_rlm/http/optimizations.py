@@ -927,8 +927,19 @@ async def promote_optimization_job(
         )
 
     target = opt_runner.coerce_target(job.target)
-    if target == "skills" and not payload.pin_decision_model:
-        raise HTTPException(422, "Skill Selector promotion requires a pinned decision model")
+    if target in {"skills", "memory"}:
+        from ..skills import FLOATING_DECISION_MODELS
+
+        if (
+            not payload.pin_decision_model
+            or not job.resolved_decision_model
+            or job.resolved_decision_model in FLOATING_DECISION_MODELS
+            or not job.decision_provider_id
+        ):
+            raise HTTPException(
+                422,
+                "A pinned decision model and provider require an exact decision model snapshot",
+            )
     try:
         await opt_runner.validate_artifact_before_promote(
             runtime,

@@ -21,7 +21,7 @@ from ..opt_spec import (
     RlmIncumbent,
     snapshot,
 )
-from ..skills import read_skill_calibration
+from ..skills import FLOATING_DECISION_MODELS, read_skill_calibration
 from .cache import materialize_artifact
 from .common import OptimizationRuntimeLike
 
@@ -153,49 +153,34 @@ async def validate_artifact_before_promote(
 async def _resolve_promotion_decision_lm(
     runtime: OptimizationRuntimeLike,
     promo: store.OptimizationPromotion,
-    effective: Settings,
-) -> dspy.BaseLM | None:
+) -> dspy.BaseLM:
     """Resolve a ReAnchor promotion's pinned (decision_provider_id, resolved_decision_model)."""
-    if promo.decision_provider_id is not None:
-        provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
-        if provider is not None:
-            api_key = (
-                llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
-                if provider.api_key_ciphertext
-                else llm_registry.KEYLESS_API_KEY
-            )
-            model_id = (
-                (promo.resolved_decision_model or "").strip()
-                or (provider.default_model or "").strip()
-                or effective.decision_model
-            )
-            return llm_registry.build_dspy_lm(
-                cast(llm_registry.ProviderDialect, provider.dialect),
-                cast(llm_registry.ProviderApiMode, provider.api_mode),
-                model_id,
-                api_key=api_key,
-                base_url=provider.base_url,
-            )
-        _LOG.warning(
-            "Active %s promotion %s references missing provider %s; falling back to model ID",
-            promo.target,
-            promo.id,
-            promo.decision_provider_id,
-        )
-
-    pinned_model = (promo.resolved_decision_model or "").strip()
-    if not pinned_model or pinned_model == effective.decision_model:
-        return None
-    if pinned_model == runtime.settings.decision_model:
-        return runtime.decision_lm
-    return dspy.LM(pinned_model)
+    model = (promo.resolved_decision_model or "").strip()
+    if not promo.decision_provider_id or not model or model in FLOATING_DECISION_MODELS:
+        raise ValueError("Calibration requires a pinned provider and model")
+    provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
+    if provider is None:
+        raise ValueError("Missing calibration provider")
+    return llm_registry.build_dspy_lm(
+        cast(llm_registry.ProviderDialect, provider.dialect),
+        cast(llm_registry.ProviderApiMode, provider.api_mode),
+        model,
+        api_key=llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+        if provider.api_key_ciphertext
+        else llm_registry.KEYLESS_API_KEY,
+        base_url=provider.base_url,
+    )
 
 
 async def resolve_active_artifacts(
     runtime: OptimizationRuntimeLike,
     effective: Settings,
+    *,
+    targets: tuple[str, ...] = ("skills", "memory", "rlm"),
 ) -> ActiveArtifacts:
     """Overlay live promoted artifacts & per-target ReAnchor LMs without blocking or crashing."""
+    # Local gate files lack verified provider provenance.
+    effective = effective.model_copy(update={"skill_selector_path": None, "memory_gate_path": None})
     try:
         promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
     except Exception as error:
@@ -208,7 +193,7 @@ async def resolve_active_artifacts(
     updated = effective
     rlm_state = runtime.optimized_program_state
     decisions: dict[str, dspy.BaseLM | None] = {}
-    for target in ("skills", "memory", "rlm"):
+    for target in targets:
         promo = promotions.get(target)
         if promo is None:
             continue
@@ -220,6 +205,7 @@ async def resolve_active_artifacts(
                     rlm_state = await _promoted_rlm_state(runtime, updated, promo)
                 continue
 
+            decision = await _resolve_promotion_decision_lm(runtime, promo)
             path = await materialize_artifact(
                 runtime,
                 object_key=promo.artifact_object_key,
@@ -230,12 +216,11 @@ async def resolve_active_artifacts(
                 calibration = await asyncio.to_thread(read_skill_calibration, path)
                 calibration.validate_decision_model(promo.resolved_decision_model)
             field = "skill_selector_path" if target == "skills" else "memory_gate_path"
-            decision = await _resolve_promotion_decision_lm(runtime, promo, updated)
             updated = updated.model_copy(update={field: path})
             decisions[target] = decision
         except Exception as error:
             _LOG.warning(
-                "Could not materialize promoted %s artifact %s (%s); falling back to env/default",
+                "Could not materialize promoted %s artifact %s (%s); falling back to defaults",
                 target,
                 promo.artifact_sha256[:12],
                 type(error).__name__,

@@ -75,11 +75,11 @@ describe('Promoting from the run inspector', () => {
     expect(onPromote).toHaveBeenCalledWith('job-1', expect.objectContaining({ pin_decision_model: true }))
   })
 
-  it('lets Memory Gate promote without pinning its decision model', async () => {
+  it('always pins the Memory Gate decision model', async () => {
     const { user, onPromote, dialog } = await openDialog()
-    await user.click(dialog.getByRole('switch', { name: PIN }))
+    expect(dialog.queryByRole('switch', { name: PIN })).toBeNull()
     await user.click(dialog.getByRole('button', { name: 'Promote live' }))
-    expect(onPromote).toHaveBeenCalledWith('job-1', expect.objectContaining({ pin_decision_model: false }))
+    expect(onPromote).toHaveBeenCalledWith('job-1', expect.objectContaining({ pin_decision_model: true }))
   })
 
   it('stays open while the request runs', async () => {
@@ -100,7 +100,7 @@ describe('Promoting from the run inspector', () => {
       vi.fn(async () => { throw new Error('Artifact validation failed') }),
     )
     await user.click(dialog.getByRole('switch', { name: CONFIRM }))
-    await user.click(dialog.getByRole('switch', { name: PIN }))
+    expect(dialog.queryByRole('switch', { name: PIN })).toBeNull()
     await user.click(dialog.getByRole('button', { name: 'Promote live' }))
     await dialog.findByText('Artifact validation failed')
     expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Promote live' }).disabled).toBe(false)
@@ -111,6 +111,6 @@ describe('Promoting from the run inspector', () => {
     const reopened = within(await screen.findByRole('alertdialog'))
     expect(reopened.queryByText('Artifact validation failed')).toBeNull()
     expect(reopened.getByRole('switch', { name: CONFIRM }).getAttribute('aria-checked')).toBe('false')
-    expect(reopened.getByRole('switch', { name: PIN }).getAttribute('aria-checked')).toBe('true')
+    expect(reopened.queryByRole('switch', { name: PIN })).toBeNull()
   })
 })

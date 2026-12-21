@@ -155,7 +155,7 @@ async def _promoted_gate(
         calibrated_provider=calibrated.provider_name,
         active_model=active.model,
         active_provider=active.provider_name,
-        detail=detail,
+        detail=detail if state == "verified" else f"{detail} Using native DSPy defaults.",
     )
 
 
@@ -181,7 +181,7 @@ async def _local_gate(target: str, path: Path, effective: Settings) -> GateCalib
         calibrated_model=model,
         active_model=active.model,
         active_provider=active.provider_name,
-        detail=detail,
+        detail=detail if state == "verified" else f"{detail} Using native DSPy defaults.",
     )
 
 

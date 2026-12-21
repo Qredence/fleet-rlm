@@ -1,7 +1,7 @@
 import type { FleetApi, OptimizationJobDetail, OptimizationJobTarget } from '@/lib/api'
 
-/** DSPy 3.5 metric contract: https://dspy.ai/3.5.0/learn/evaluation/metrics/ */
-export const DSPY_METRICS_URL = 'https://dspy.ai/3.5.0/learn/evaluation/metrics/'
+/** DSPy 3.5 metric contract: https://dspy.ai/3.5.1/learn/evaluation/metrics/ */
+export const DSPY_METRICS_URL = 'https://dspy.ai/3.5.1/learn/evaluation/metrics/'
 
 export const FLEET_CHALLENGE_DATASET = 'builtin:rlm:challenge-v1'
 

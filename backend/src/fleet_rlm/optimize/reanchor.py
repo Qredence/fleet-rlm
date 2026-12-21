@@ -547,8 +547,7 @@ def _run_reanchor(
         dspy.context(lm=decision_lm),
     ):
         mlflow_run_id = _active_mlflow_run_id()
-        baseline_predictor = predictor.deepcopy()
-        baseline_parameters = _extract_reanchor_parameters(baseline_predictor)
+        baseline_parameters = _extract_reanchor_parameters(predictor)
         if progress.enabled:
             progress.emit(
                 "reanchor_cv",
@@ -582,7 +581,7 @@ def _run_reanchor(
                 baseline_score=baseline_score_num,
                 best_score=optimized_score_num,
             )
-            diag_before, before_records = _diagnose(target, baseline_predictor, holdout)
+            diag_before, before_records = _diagnose(target, predictor, holdout)
             diag_after, after_records = _diagnose(target, compiled, holdout)
         else:
             diag_before, before_records = {}, []

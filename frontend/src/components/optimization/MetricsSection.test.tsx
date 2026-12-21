@@ -115,7 +115,7 @@ describe('MetricsGuide', () => {
     )
 
     expect(html).toContain('DSPy 3.5 metrics')
-    expect(html).toContain('https://dspy.ai/3.5.0/learn/evaluation/metrics/')
+    expect(html).toContain('https://dspy.ai/3.5.1/learn/evaluation/metrics/')
     expect(html).toContain('full-set F1')
     expect(html).not.toContain('Legacy primary-skill score')
     expect(html).toContain('96.7% → 96.7%')

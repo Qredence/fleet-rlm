@@ -2048,7 +2048,9 @@ def test_optimize_single_skill_real_reanchor(
     assert not skills.select_skills(runtime, registry, "chat-6", decision_lm=lm).active_skills
     different_model = lm.copy(model="typesafe:jev-1.13.0")
     selection = skills.select_skills(runtime, registry, "csv-6", decision_lm=different_model)
-    assert selection.automatic_available and not selection.active_skills
+    assert selection.automatic_available and [s.name for s in selection.active_skills] == [
+        "data-analysis"
+    ]
 
 
 def test_optimize_memory_reanchor_and_cli_reminder(
@@ -4360,9 +4362,9 @@ def test_reanchor_telemetry_eligible_gate_checks_param_diffs_case_deltas_and_for
         {
             "gate": "data-analysis",
             "parameter": "threshold",
-            "baseline": 0.70,
+            "baseline": 0.50,
             "fitted": 0.80,
-            "delta": 0.10,
+            "delta": 0.30,
         },
     ]
     assert qual_res.report["diagnostics_before"]["extra_activation_rate"] == 0.5

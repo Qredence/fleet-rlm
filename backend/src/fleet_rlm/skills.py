@@ -24,7 +24,7 @@ from .config import Settings
 from .llm_registry import resolve_decision_lm
 
 MAX_SKILL_BYTES = 64 * 1024
-DEFAULT_SELECTION_THRESHOLD = 0.70
+DEFAULT_SELECTION_THRESHOLD = 0.50
 # Leave room for DSPy's wire schema and Jev's request and per-question token limits.
 _ROUTING_STATE_BYTES = 16 * 1024
 _ROUTING_QUESTIONS_BYTES = 32 * 1024

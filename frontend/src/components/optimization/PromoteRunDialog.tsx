@@ -121,14 +121,12 @@ export function PromoteRunDialog({
 }) {
   const [open, setOpen] = useState(false)
   const [confirmNonQualifying, setConfirmNonQualifying] = useState(false)
-  const [pinDecisionModel, setPinDecisionModel] = useState(true)
   const [promoting, setPromoting] = useState(false)
   const [promoteError, setPromoteError] = useState('')
   const title = targetTitle(job.target)
 
   function start() {
     setConfirmNonQualifying(false)
-    setPinDecisionModel(true)
     setPromoteError('')
     setOpen(true)
   }
@@ -139,7 +137,7 @@ export function PromoteRunDialog({
     try {
       await onPromote(job.id, {
         confirm_non_qualifying: requiresConfirmation && confirmNonQualifying,
-        pin_decision_model: job.target === 'skills' || pinDecisionModel,
+        pin_decision_model: true,
       })
       setOpen(false)
     } catch (failure) {
@@ -192,24 +190,10 @@ export function PromoteRunDialog({
               </Alert>
             )}
 
-            {job.target === 'skills' && job.resolved_decision_model && (
+            {job.target !== 'rlm' && job.resolved_decision_model && (
               <p className={`${typeClass('body')} rounded-lg border p-3`}>
-                Skill Selector requires its evaluated decision model · {job.resolved_decision_model}
+                {title} requires its evaluated decision model · {job.resolved_decision_model}
               </p>
-            )}
-
-            {job.target === 'memory' && job.resolved_decision_model && (
-              <div className="rounded-lg border p-3">
-                <Switch
-                  label={`Pin decision model to ${job.resolved_decision_model}`}
-                  checked={pinDecisionModel}
-                  onToggle={() => setPinDecisionModel((prev) => !prev)}
-                />
-                <p className={`${typeClass('caption')} mt-1 text-muted-foreground`}>
-                  Applies <strong>only to {title}</strong> — it does not change global
-                  workspace settings or overwrite the other ReAnchor target&apos;s pinned model.
-                </p>
-              </div>
             )}
 
             {promoteError && (
