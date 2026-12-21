@@ -252,7 +252,6 @@ async def finish_run(
     answer: str | None = None,
     ui_parts: list[JsonObject] | None = None,
     error: str | None = None,
-    history_json: JsonObject | None = None,
     files: list[StagedFile] | None = None,
     declared_paths: tuple[str, ...] = (),
     retire_sandbox_id: str | None = None,
@@ -306,11 +305,9 @@ async def finish_run(
                     ui_parts=case(snapshots, value=Run.id, else_=Run.ui_parts)
                 )
             await connection.execute(running_children)
-        if row.parent_run_id is None and history_json is not None:
+        if row.parent_run_id is None and status == "completed":
             await connection.execute(
-                update(Session)
-                .where(Session.id == row.session_id)
-                .values(history_json=transcript_value(history_json))
+                update(Session).where(Session.id == row.session_id).values(updated_at=func.now())
             )
         if row.parent_run_id is None and retire_sandbox_id is not None:
             await connection.execute(

@@ -86,6 +86,7 @@ from fleet_rlm.skills import (
     build_skill_selector,
     format_selector_task,
     select_skills,
+    skill_read_tools,
 )
 from fleet_rlm.tools import (
     ChildCallbacks,
@@ -154,6 +155,22 @@ def _skill_decisions(predictor, scores):
             confidence=0.9,
         )
     return dspy.Prediction(**decisions)
+
+
+async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_path):
+    _skill(tmp_path, "allowed")
+    _skill(tmp_path, "denied")
+    registry = SkillRegistry.load(tmp_path).only(["allowed"])
+    activity = RunActivity()
+    listing, read = skill_read_tools(registry, settings, activity)
+    assert [row["name"] for row in await listing.acall()] == ["allowed"]
+    with pytest.raises(ValueError, match="permitted skill"):
+        await read.acall(name="denied")
+    result = await read.acall(name="allowed")
+    assert result["body"] == registry.skills[0].body
+    assert result["revision"] and result["revision"] in str(activity.rows())
+    assert result["body"] not in str(activity.rows())
+    assert skill_read_tools(registry.only([]), settings, activity) == []
 
 
 def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_path, monkeypatch):
@@ -386,13 +403,13 @@ def test_bounded_history_and_optimized_state(settings, tmp_path):
 
 @pytest.mark.parametrize("adapter", [dspy.XMLAdapter(), dspy.JSONAdapter()])
 def test_action_replay_retains_calculation_after_error(settings, adapter):
-    conf = settings.model_copy(update={"history_max_chars": 1600})
+    conf = settings.model_copy(update={"history_max_chars": 1600, "history_max_turns": 0})
     program = build_program(conf, [])
     signature = program.generate_action.signature
     assert (
         "Use markdown code block" not in signature.output_fields["code"].json_schema_extra["desc"]
     )
-    original = dspy.History(messages=[{"task": "previous", "answer": "old"}])
+    original = dspy.History(messages=[])
     opened = {
         "id": dict(
             file_id="id",
@@ -434,9 +451,9 @@ def test_action_replay_retains_calculation_after_error(settings, adapter):
 
     mock = Mock(side_effect=run, history_processor=program.history_processor)
     result = invoke_workspace(mock, "compute", settings=conf, opened_files=opened, history=original)
-    assert len(original.messages) == 1
-    assert len(result.history.messages) == 1
-    assert "staged.csv" not in result.history.model_dump_json()
+    assert not original.messages
+    assert result.history.messages[-1]["answer"] == "35"
+    assert "total: 35" in result.history.model_dump_json()
 
 
 class _LocalWorker:
@@ -1010,9 +1027,8 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
 @pytest.mark.parametrize(
     ("scenario", "call_count"),
     [
-        ("deepseek_json", 1),
-        ("deepseek_corrected", 2),
-        ("deepseek_syntax_corrected", 2),
+        ("deepseek_native", 2),
+        ("deepseek_dsml", 3),
         ("corrected", 3),
         ("still_malformed", 3),
         ("ordinary_fallback", 2),
@@ -1023,7 +1039,7 @@ async def test_activity_redacts_model_and_call_credentials_before_a_parse_failur
 )
 def test_workspace_corrective_xml_retry(scenario, call_count):
     deepseek = scenario.startswith("deepseek_")
-    correction = 2 if deepseek else 3
+    correction = 3
     dsml = (
         '<｜DSML｜function_calls><｜DSML｜invoke name="SUBMIT">'
         "</｜DSML｜invoke></｜DSML｜function_calls>"
@@ -1039,10 +1055,10 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
                 raise RuntimeError("provider failed")
             if scenario == "visible_output":
                 stream_emitted()
-            if scenario == "deepseek_json":
+            if scenario == "deepseek_dsml":
+                body = dsml if len(requests) < 3 else json.dumps({"plan": "Finish.", "code": code})
+            elif scenario == "deepseek_native" and len(requests) == 2:
                 body = json.dumps({"plan": "Finish the task.", "code": code})
-            elif scenario == "deepseek_syntax_corrected" and len(requests) == 1:
-                body = json.dumps({"plan": "Read both files.", "code": "for f in files:\nprint(f)"})
             elif len(requests) == 1 or (scenario == "still_malformed" and len(requests) == 3):
                 body = dsml
             elif scenario == "ordinary_fallback":
@@ -1072,7 +1088,11 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
             "iteration": "1",
         }
     with dspy.context(lm=lm, adapter=WorkspaceAdapter()):
-        if scenario.endswith("corrected") or scenario in {"ordinary_fallback", "deepseek_json"}:
+        if scenario.endswith("corrected") or scenario in {
+            "ordinary_fallback",
+            "deepseek_native",
+            "deepseek_dsml",
+        }:
             assert predict(**inputs).code == code
         elif scenario == "provider_error":
             with pytest.raises(LMUnexpectedError, match="provider failed"):
@@ -1083,13 +1103,13 @@ def test_workspace_corrective_xml_retry(scenario, call_count):
 
     assert len(requests) == call_count
     for index, request in enumerate(requests):
-        assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (index + 1 == correction)
-        if deepseek and index == 0:
+        assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (
+            index + 1 == correction and scenario != "deepseek_dsml"
+        )
+        if scenario == "deepseek_dsml" and index == 2:
             assert request.config.response_format == {"type": "json_object"}
-            assert request.config.temperature == 0.0
-        elif scenario != "non_action" and index in (0, correction - 1):
-            assert "literal <code>" in str(request.messages)
-            assert "No DSML or fences" in str(request.messages)
+        if deepseek and index == 0:
+            assert request.config.response_format != {"type": "json_object"}
         assert dsml not in repr(request)
         assert fenced not in repr(request)
 
@@ -1640,7 +1660,6 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
             settings,
             inputs=WorkspaceInputs(
                 task="Recall the result",
-                history=history,
                 prior_turns=[{"user": "Delegate CSV arithmetic", "assistant": "7"}],
                 files_manifest=[{"path": "/workspace/files/sales.csv"}],
                 memories=[],
@@ -1653,7 +1672,7 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     assert len(sandbox.contexts) == 3 and set(sandbox.contexts) == set(sandbox.deleted)
     root_timeout, child_timeout, followup_timeout = sandbox.worker_timeouts
     assert 0 < followup_timeout < child_timeout < root_timeout <= 60
-    assert len(history.messages) == 1 and len(second.history.messages) == 2
+    assert len(history.messages) == 1 and len(second.history.messages) == 1
     assert "Delegate CSV arithmetic" in json.dumps(root_lm.get_convo(1)[0])
     assert callbacks.on_child_start.await_count == callbacks.on_child_finish.await_count == 2
     child, status, answer, error = callbacks.on_child_finish.await_args.args
@@ -2547,7 +2566,7 @@ async def test_live_two_turn_csv(tmp_path):
                         settings,
                         run_id="second",
                         inputs=WorkspaceInputs(
-                            history=history,
+                            prior_turns=[{"user": "Sum the CSV", "assistant": first.answer}],
                             files_manifest=[{"path": path}],
                             memories=[],
                             task="Use Python to verify phase2_sentinel is absent from globals(). "
@@ -2570,7 +2589,7 @@ async def test_live_two_turn_csv(tmp_path):
                 assert ("first", SubagentStartedEvent(child)) in events
                 assert (child.id, RunStartedEvent("workspace")) in events
                 assert ("first", SubagentCompletedEvent(child.id)) in events
-                assert len(second.history.messages) > len(history.messages)
+                assert second.history.messages and history.messages != second.history.messages
                 assert any("phase2_sentinel" in step["code"] for step in first.trajectory)
                 assert any("phase2_sentinel" in step["code"] for step in second.trajectory)
                 gate = await consolidate_memory(settings, "Summarize the CSV", first.answer, [])
@@ -3285,7 +3304,7 @@ async def test_turn_telemetry_detects_real_iteration_limit(settings, tmp_path):
             telemetry=telemetry,
         )
     )
-    assert result.answer == "Partial" and result.history.messages == []
+    assert result.answer == "Partial" and result.history.messages
     assert telemetry.completion == "iteration_limit"
     assert telemetry.root_actions == 1 and telemetry.elapsed_ms is not None
 
@@ -3308,6 +3327,9 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings,
     assert strip_dynamic_tool_docs("Plain optimized prompt") == "Plain optimized prompt"
     with_docs = f"Plain optimized prompt{_TOOL_DOCS_HEADER}\n- `stale_tool(value: string)` - Old."
     assert strip_dynamic_tool_docs(with_docs) == "Plain optimized prompt"
+    assert "- Always verify units." in strip_dynamic_tool_docs(
+        with_docs + "\n- Always verify units."
+    )
     trailing_gepa = "GEPA instruction: verify units.\n- keep trailing markdown bullets"
     with_trailing = f"{with_docs}\n\n{_SUBMISSION_GUIDANCE}\n\n{trailing_gepa}"
     stripped_with_trailing = strip_dynamic_tool_docs(with_trailing)
@@ -3461,7 +3483,14 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     prompt = json.dumps(root_lm.get_convo(0)[0])
     assert prompt.count("On the penultimate") == 1
     assert prompt.count("Return the action signature's code field") == 1
+    assert prompt.count("SUBMIT(answer, [])") == 1
+    assert "Do not copy or regenerate source files" in prompt
     assert prompt.count("Follow the adapter's response format") == 1
+    assert "the code string" in prompt
+    assert prompt.count("Aim for two Python actions") == 1
+    assert "Take more steps when evidence is missing" in prompt
+    assert "resolve independent lookups together" in prompt
+    assert "submit from computed variables" in prompt
     assert "applies to the answer string" in prompt
     assert "spawn_agent(task: string)" in prompt
 

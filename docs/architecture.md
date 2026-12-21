@@ -32,7 +32,7 @@ The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through D
 
 During an invocation Fleet gives DSPy compact replay events. The live request already previews the original inputs, so replay carries the iteration, Python and observed output. Older code and output use marked head and tail excerpts. The latest replay includes a bounded list of verified project copies from this root. These paths identify staged versions. They do not prove a calculation or claim. The web progress hook still runs before each action. Python variables remain available in the same interpreter even when replay drops an event.
 
-Fleet retains original events separately for session persistence. Compact replay and its file snapshot stay local to the invocation. DSPy retains the full trajectory and controls submission and extraction. Session history_json holds bounded DSPy history. The agent retains whole replayable events. The database reads bounded prior prompt and answer pairs from completed roots. Browser replay reads run ui_parts. Paging older UI messages does not extend model history. Root finalization commits history and artifact references before the client receives a successful completion.
+Each task starts with fresh Python history. A zero conversation limit still permits bounded observations within the task. Earlier exchanges come from completed roots, and browser replay uses run ui_parts. Root-only list_skills and read_skill expose admitted instructions without changing tool permissions. Root finalization commits the answer and artifact references before the client receives a successful completion.
 
 The [skill router](../backend/src/fleet_rlm/skills.py) evaluates eligible bundled and installed skills once per turn. Its standalone DSPy predictors ask an independent Noul question for each skill using the request, recent completed exchanges, workspace filenames and types, and explicit pins. Project turns also identify the available local discovery tools. Selected project filenames use the existing file budget. The selector performs no catalog query. Skill evaluation rows opt into the same context with `"project": true`. Picker choices, API `pinned_skills`, and leading `@skill` tokens are additive. The solver-backed microgrid dispatch workflow considers only `scientific-computing` and uses at most one routing call. Fleet loads the selected instructions for the turn and records the sources and decision model in Activity. If routing fails or runs out of its budget, Fleet proceeds with the explicit pins.
 
@@ -59,9 +59,9 @@ interpreter. Provider requests, delegations and GEPA metric calls have
 separate limits. Evaluation scopes tools per example and preserves predictor
 identity. Serving owns session history, cancellation and publication.
 
-The workspace adapter requests JSON objects for RLM actions on the DeepSeek V4.1 Flash chat route. It defaults the action temperature to zero and checks Python syntax after DSPy fence removal. Execution stays in Daytona. Other routes start with XML. An initial syntax failure or terminal action parse failure gets one corrective XML request only before output streams. Explicit adapters take precedence. Offline evaluation retains
+The workspace uses DSPy’s XML adapter for every model. Fleet allows one corrective request for a terminal action parse failure before any visible output streams. DeepSeek V4.1 Flash can return DSML markup even after the native JSON fallback. Only that failure requests constrained JSON. Python execution stays in Daytona. Explicit adapters take precedence. Offline evaluation retains
 the failed predictor identity for GEPA. Keep the interpreter bridge because
-[DSPy 3.5.0](https://github.com/stanfordnlp/dspy/blob/3.5.0/dspy/predict/rlm.py)
+[DSPy 3.5.1](https://github.com/stanfordnlp/dspy/blob/3.5.1/dspy/predict/rlm.py)
 still executes synchronous interpreter calls in the async loop. Calling
 `aforward()` directly would block the event loop.
 

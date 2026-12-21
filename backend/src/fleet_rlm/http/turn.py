@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 from uuid import UUID
 
-import dspy
 import mlflow
 from dspy.utils.exceptions import AdapterParseError
 from fastapi import BackgroundTasks, Request
@@ -19,7 +18,7 @@ from .. import db as store
 from ..activity import RunActivity, evidence_secrets
 from ..dispatch import ModelCallBudget, action_options
 from ..interpreter import AsyncSandbox, make_interpreter_factory, sandbox_cleanup_failed
-from ..skills import load_host_tools
+from ..skills import load_host_tools, skill_read_tools
 from ..tracing import preview, record
 from ..tracing import span as workspace_span
 from .dependencies import Runtime, _session, _try_object_cleanup
@@ -344,7 +343,6 @@ class TurnExecution:
                             if (fact := memory.memory_fact(record.content))
                         ),
                     ],
-                    history=dspy.History.model_validate(self.session.history_json),
                     prior_turns=self.prior_turns,
                     project_instructions=(self.turn.project_policy or {}).get("instructions", ""),
                 ),
@@ -369,6 +367,7 @@ class TurnExecution:
                         self.effective.daytona_exec_timeout_seconds,
                     ),
                     *project_tools,
+                    *skill_read_tools(self.turn.skills, self.effective, self.activity),
                 ],
                 selection=self.selection,
                 host_tools=load_host_tools(
@@ -447,7 +446,6 @@ class TurnExecution:
             assert self.result is not None
             payload = {
                 "answer": self.result.answer,
-                "history_json": self.result.history.model_dump(mode="json"),
                 "files": self.artifacts,
             }
         else:

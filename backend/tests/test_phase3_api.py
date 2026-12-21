@@ -347,7 +347,7 @@ class OfflineStore:
                     ):
                         session.sandbox_needs_cleanup = True
                     if status == "completed":
-                        self.sessions[session_id].history_json = details["history_json"]
+                        assert "history_json" not in details
                         paths = [path for owner, path in self.files if owner == session_id]
                         for path in db.replaced_file_paths(
                             paths, (file["path"] for file in details["files"])
@@ -2248,7 +2248,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     assert offline.store.statements == []
     assert offline.finish.await_args.kwargs["answer"] == "Verified"
     assert offline.finish.await_args.kwargs["ui_parts"][-1]["text"] == "Verified"
-    assert offline.store.session.history_json == {"messages": [{"task": "Analyze @table"}]}
+    assert offline.store.session.history_json == {"messages": []}
     assert not offline.store.active and offline.store.checkouts == 0
     offline.memory.assert_awaited_once()
 
@@ -4256,7 +4256,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
             if part["type"] == "data-run-activity"
             and part["data"].get("evidence", {}).get("python", {}).get("action") == 3
         )
-        assert trimmed["inputs"]["Prior history entries"] == (0 if disabled else 2)
+        assert trimmed["inputs"]["Prior history entries"] == 2
         first_prompt = model.get_convo(0)[0][0]["content"]
         trimmed_prompt = model.get_convo(2)[0][0]["content"]
         final_prompt = model.get_convo(3)[0][0]["content"]

@@ -343,8 +343,7 @@ class DaytonaCodeInterpreter:
         "prefer gmpy2 (MPFR) or mpmath when available. Prefer preinstalled packages: the "
         "network is usually blocked. To install a package, run "
         "'uv pip install --system <package>'; never use pip or python -m pip. "
-        "Use spawn_agent for recursive RLM "
-        "delegation through the host's depth limit. Keep each Python cell well within the "
+        "Keep each Python cell well within the "
         "execution timeout; once an answer is verified with a trusted library or two independent "
         "checks, call SUBMIT rather than re-implementing heavy algorithms from scratch."
     )
@@ -594,7 +593,9 @@ class DaytonaCodeInterpreter:
 
         async def invoke() -> Any:
             if name == INTERPRETER_TOOL:
-                raise CodeExecutionError("Use spawn_agent for recursive workspace RLM calls")
+                raise CodeExecutionError(
+                    "Nested interpreters are unavailable. Use only listed tools."
+                )
             function = tools[name]
             if inspect.iscoroutinefunction(function):
                 return await function(*args, **kwargs)

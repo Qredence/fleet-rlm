@@ -141,6 +141,39 @@ class SkillRegistry:
         return skill
 
 
+def skill_read_tools(registry: SkillRegistry, settings: Settings, activity) -> list[dspy.Tool]:
+    """Expose the admitted catalog as read-only data. Never load new host tools."""
+    available = {s.name: s for s in registry.available_skills(settings)}
+    if not available:
+        return []
+
+    def list_skills(offset: int = 0) -> list[dict]:
+        """List permitted skill instructions, 20 per page. Use read_skill for the body."""
+        if offset < 0:
+            raise ValueError("Invalid offset")
+        return [
+            {"name": s.name, "description": s.description[:300], "revision": s.revision}
+            for s in list(available.values())[offset : offset + 20]
+        ]
+
+    def read_skill(name: str, offset: int = 0) -> dict:
+        """Read instructions without enabling tools. Continue at next_offset if present."""
+        skill = available.get(name)
+        if skill is None or not 0 <= offset <= len(skill.body):
+            raise ValueError("Use a permitted skill name and valid offset")
+        end = offset + 8000
+        with activity.step("skill_context", skills=[name], tool="read_skill") as (row, _):
+            activity.evidence(row, outputs={"Skill revision": skill.revision})
+        return {
+            "name": name,
+            "revision": skill.revision,
+            "body": skill.body[offset:end],
+            "next_offset": end if end < len(skill.body) else None,
+        }
+
+    return [dspy.Tool(list_skills), dspy.Tool(read_skill)]
+
+
 def parse_installed_skill(content: bytes) -> SkillDefinition:
     """Installed skills are data only, so their path never names a shipped skill directory."""
     if b"\x00" in content:
