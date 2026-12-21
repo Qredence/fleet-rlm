@@ -117,8 +117,8 @@ def test_office_skills_frontmatter_budget_and_deleted_document_extraction():
         assert name in by_name, f"Missing office skill: {name}"
         skill = by_name[name]
         assert len(skill.description) <= 300, f"{name} description exceeds 300 chars"
-        assert 1100 <= len(skill.body) <= 1900, f"{name} body is {len(skill.body)} chars"
-        assert len(skill.body) <= 1950
+        assert 1100 <= len(skill.body) <= 1800, f"{name} body is {len(skill.body)} chars"
+        assert "do not print" in skill.body.lower()
 
         support = sorted(
             p.relative_to(SKILLS_DIR / name).as_posix()
@@ -128,7 +128,10 @@ def test_office_skills_frontmatter_budget_and_deleted_document_extraction():
             if p.is_file() and "__pycache__" not in p.parts
         )
         assert support, f"{name} must include scripts/ and references/"
-        header = f"## {name}\nSkill dir: /tmp/fleet-skills/{name} ({', '.join(support)})\n"
+        header = (
+            f"## {name}\nSkill dir: /tmp/fleet-skills/{name} "
+            f"({', '.join(support)}; run scripts directly, do not dump source/refs unless stuck)\n"
+        )
         rendered_sections[name] = header + skill.body
 
     for idx, left in enumerate(OFFICE_SKILLS):
