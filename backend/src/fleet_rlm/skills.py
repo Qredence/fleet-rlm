@@ -735,6 +735,9 @@ class _ActiveSkills(str, dspy.SandboxSerializable):
         return self._preview
 
 
+_SKILL_DIR_NOTE = "run scripts directly, do not dump source/refs unless stuck"
+
+
 def _render_skill_section(
     skill: SkillDefinition,
     skill_dirs: Mapping[str, str] | None,
@@ -744,7 +747,7 @@ def _render_skill_section(
     if skill_dir:
         files = skill_support_files(skill)
         if files:
-            header += f"Skill dir: {skill_dir} ({', '.join(sorted(files))})\n"
+            header += f"Skill dir: {skill_dir} ({', '.join(sorted(files))}; {_SKILL_DIR_NOTE})\n"
     return f"{header}{skill.body}"
 
 

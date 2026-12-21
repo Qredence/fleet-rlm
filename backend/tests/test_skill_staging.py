@@ -220,7 +220,8 @@ def test_render_active_skills_header_injection_and_preview_logic(
     )
     assert rendered == (
         "## alpha\n"
-        "Skill dir: /opt/skills/alpha (references/recipes.md, scripts/recalc.py)\n"
+        "Skill dir: /opt/skills/alpha (references/recipes.md, scripts/recalc.py; "
+        "run scripts directly, do not dump source/refs unless stuck)\n"
         "Alpha body.\n\n"
         "## beta\n"
         "Beta body."
@@ -236,8 +237,12 @@ def test_render_active_skills_header_injection_and_preview_logic(
         [large_skill, without_files],
         skill_dirs={"large-alpha": "/opt/skills/large-alpha"},
     )
+    expected_large_header = (
+        "Skill dir: /opt/skills/large-alpha (scripts/tool.py; "
+        "run scripts directly, do not dump source/refs unless stuck)\n"
+    )
     assert isinstance(long_rendered, skills._ActiveSkills)
-    assert "Skill dir: /opt/skills/large-alpha (scripts/tool.py)\n" in long_rendered
+    assert expected_large_header in long_rendered
     preview = long_rendered.rlm_preview()
     assert len(preview) <= 4000
     assert "## beta\nBeta body." in preview
@@ -245,9 +250,7 @@ def test_render_active_skills_header_injection_and_preview_logic(
     assert match is not None
     start, end = int(match.group(1)), int(match.group(2))
     sliced = long_rendered[start:end]
-    assert sliced.startswith(
-        "## large-alpha\nSkill dir: /opt/skills/large-alpha (scripts/tool.py)\n"
-    )
+    assert sliced.startswith(f"## large-alpha\n{expected_large_header}")
     assert sliced.endswith("A" * 50)
 
 
@@ -396,9 +399,11 @@ def test_workspace_case_provenance_and_offline_wiring(
         selection=selection,
         skill_dirs={"demo-skill": "/opt/skills/demo-skill"},
     )
-    assert "Skill dir: /opt/skills/demo-skill (scripts/recalc.py)\nUse recalc." in (
-        workspace.active_skills
+    expected_demo_section = (
+        "Skill dir: /opt/skills/demo-skill (scripts/recalc.py; "
+        "run scripts directly, do not dump source/refs unless stuck)\nUse recalc."
     )
+    assert expected_demo_section in workspace.active_skills
 
     example = dspy.Example(
         case_id="case-1",
@@ -459,10 +464,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     pred = program(task="Run demo", active_skills=example.active_skills, case_id="case-1")
     assert pred.answer == "ok"
     assert len(seen_active_skills) == 1
-    assert (
-        "Skill dir: /opt/skills/demo-skill (scripts/recalc.py)\nUse recalc."
-        in (seen_active_skills[0])
-    )
+    assert expected_demo_section in seen_active_skills[0]
 
 
 async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
@@ -553,9 +555,10 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         timeout=settings.daytona_exec_timeout_seconds,
     )
     assert captured_workspaces[0].skill_dirs == {"skill-creator": "/opt/skills/skill-creator"}
-    assert "Skill dir: /opt/skills/skill-creator (scripts/check.py)\n" in (
-        captured_workspaces[0].active_skills
-    )
+    assert (
+        "Skill dir: /opt/skills/skill-creator (scripts/check.py; "
+        "run scripts directly, do not dump source/refs unless stuck)\n"
+    ) in captured_workspaces[0].active_skills
 
     # 2. skill_revision_eval.evaluate stages skills inside turn() and passes skill_dirs.
     captured_workspaces.clear()
@@ -583,6 +586,7 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
     assert report["routing"]["passed"] is True
     assert stage_mock.await_count == 1
     assert captured_workspaces[0].skill_dirs == {"skill-creator": "/opt/skills/skill-creator"}
-    assert "Skill dir: /opt/skills/skill-creator (scripts/check.py)\n" in (
-        captured_workspaces[0].active_skills
-    )
+    assert (
+        "Skill dir: /opt/skills/skill-creator (scripts/check.py; "
+        "run scripts directly, do not dump source/refs unless stuck)\n"
+    ) in captured_workspaces[0].active_skills
