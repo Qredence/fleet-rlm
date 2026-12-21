@@ -716,7 +716,10 @@ def normalize_decision_model(
     if not cleaned:
         return None
     if dialect:
-        normalized, _ = _format_model_and_type(dialect, api_mode, cleaned)
+        try:
+            normalized, _ = _format_model_and_type(dialect, api_mode, cleaned)
+        except ValueError:
+            return None
         return normalized
     lower = cleaned.lower()
     if lower.startswith(("typesafe:", "typesafe/")):
@@ -735,7 +738,8 @@ def is_floating_decision_model(model: str | None, *, dialect: str | None = None)
         return len(parts) == 3 and is_floating_decision_model(parts[2])
     if lower in FLOATING_DECISION_MODELS or lower in _FLOATING_JEV_ALIASES:
         return True
-    return lower.startswith(("typesafe:", "typesafe/")) and lower[9:] in _FLOATING_JEV_ALIASES
+    tail = lower.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
+    return tail in _FLOATING_JEV_ALIASES
 
 
 def build_dspy_lm(

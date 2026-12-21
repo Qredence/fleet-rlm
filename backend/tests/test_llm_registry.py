@@ -537,6 +537,7 @@ def test_normalize_and_floating_decision_models() -> None:
 
     assert normalize_decision_model(None) is None
     assert normalize_decision_model("   ") is None
+    assert normalize_decision_model("typesafe:", dialect="typesafe") is None
     assert normalize_decision_model(" typesafe/jev-1.14.0 ") == "typesafe:jev-1.14.0"
     assert normalize_decision_model("jev-1.14.0", dialect="typesafe") == "typesafe:jev-1.14.0"
     assert (
@@ -549,6 +550,7 @@ def test_normalize_and_floating_decision_models() -> None:
         ("typesafe/jev-preview", None),
         ("jev-latest", None),
         ("jev-preview", "typesafe"),
+        ("jev-latest", "openai_compatible"),
         (f"provider/{uuid4()}/jev-latest", None),
         (f"provider/{uuid4()}/typesafe/jev-preview", None),
     ):
@@ -556,6 +558,7 @@ def test_normalize_and_floating_decision_models() -> None:
     for model, dialect in (
         ("typesafe:jev-1.14.0", None),
         ("jev-1.14.0", "typesafe"),
+        ("typesafe:", "typesafe"),
         (f"provider/{uuid4()}/jev-1.14.0", None),
         (None, None),
         ("   ", None),

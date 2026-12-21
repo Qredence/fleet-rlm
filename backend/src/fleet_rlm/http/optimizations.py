@@ -913,6 +913,41 @@ async def cancel_optimization_job(job_id: UUID, runtime: RuntimeDep) -> Optimiza
     return _job_detail(runtime, job)
 
 
+async def _resolve_promotion_pinning(
+    runtime: Runtime,
+    target: OptimizationTarget,
+    job: store.OptimizationJob,
+    payload: PromoteJobRequest,
+) -> tuple[UUID | None, str | None]:
+    if target not in {"skills", "memory"}:
+        return None, None
+    if not payload.pin_decision_model:
+        raise HTTPException(
+            422,
+            "Skill Selector and MemoryGate promotion require a pinned decision model and provider",
+        )
+    assert job.decision_provider_id is not None
+    provider = await store.get_llm_provider(runtime.sessionmaker, job.decision_provider_id)
+    if provider is None:
+        raise HTTPException(
+            422,
+            "The decision provider used for this run no longer exists. "
+            "Re-run this job with an active registered provider.",
+        )
+    normalized = llm_registry.normalize_decision_model(
+        job.resolved_decision_model,
+        dialect=provider.dialect,
+        api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
+    )
+    if not normalized or llm_registry.is_floating_decision_model(normalized):
+        raise HTTPException(
+            422,
+            "Promotion requires an exact decision model snapshot "
+            "(floating models such as typesafe:jev-latest cannot be pinned).",
+        )
+    return job.decision_provider_id, normalized
+
+
 @router.post("/optimizations/jobs/{job_id}/promote")
 async def promote_optimization_job(
     job_id: UUID,
@@ -957,36 +992,9 @@ async def promote_optimization_job(
         )
 
     target = opt_runner.coerce_target(job.target)
-    decision_provider_id: UUID | None = None
-    resolved_decision_model: str | None = None
-    if target in {"skills", "memory"}:
-        if not payload.pin_decision_model:
-            raise HTTPException(
-                422,
-                "Skill Selector and MemoryGate promotion require a pinned decision model "
-                "and provider",
-            )
-        assert job.decision_provider_id is not None
-        provider = await store.get_llm_provider(runtime.sessionmaker, job.decision_provider_id)
-        if provider is None:
-            raise HTTPException(
-                422,
-                "The decision provider used for this run no longer exists. "
-                "Re-run this job with an active registered provider.",
-            )
-        normalized = llm_registry.normalize_decision_model(
-            job.resolved_decision_model,
-            dialect=provider.dialect,
-            api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
-        )
-        if not normalized or llm_registry.is_floating_decision_model(normalized):
-            raise HTTPException(
-                422,
-                "Promotion requires an exact decision model snapshot "
-                "(floating models such as typesafe:jev-latest cannot be pinned).",
-            )
-        decision_provider_id = job.decision_provider_id
-        resolved_decision_model = normalized
+    decision_provider_id, resolved_decision_model = await _resolve_promotion_pinning(
+        runtime, target, job, payload
+    )
     try:
         await opt_runner.validate_artifact_before_promote(
             runtime,
