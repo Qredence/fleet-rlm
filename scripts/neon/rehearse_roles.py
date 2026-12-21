@@ -135,14 +135,27 @@ def provision(owner):
         require(
             not roles or len(roles) == 2, "Incomplete role pair on rehearsal branch"
         )
-        owns_sessions = bool(
+        owns_all_tables = bool(
             roles
             and owner.execute(
-                "SELECT pg_get_userbyid(relowner) = 'app_migrator' "
-                "FROM pg_class WHERE oid = 'public.sessions'::regclass"
+                """
+                SELECT NOT EXISTS (
+                    SELECT 1
+                    FROM pg_class c
+                    WHERE c.relnamespace = 'public'::regnamespace
+                      AND c.relkind IN ('r', 'p')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM pg_depend d
+                          WHERE d.classid = 'pg_class'::regclass
+                            AND d.objid = c.oid
+                            AND d.deptype = 'e'
+                      )
+                      AND pg_get_userbyid(c.relowner) <> 'app_migrator'
+                )
+                """
             ).fetchone()[0]
         )
-        if not owns_sessions:
+        if not owns_all_tables:
             require(
                 before in {head, "0003_fk_and_query_indexes"},
                 "Expected the current head or the archived 0003 reference revision",
@@ -204,6 +217,62 @@ def verify_runtime(conn, existing_id):
         > 1,
         "Sequence grant failed",
     )
+    table_checks = conn.execute(
+        """
+        SELECT
+            c.relname,
+            pg_get_userbyid(c.relowner),
+            has_table_privilege(current_user, c.oid, 'SELECT'),
+            has_table_privilege(current_user, c.oid, 'INSERT'),
+            has_table_privilege(current_user, c.oid, 'UPDATE'),
+            has_table_privilege(current_user, c.oid, 'DELETE')
+        FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace
+          AND c.relkind IN ('r', 'p')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_class'::regclass
+                AND d.objid = c.oid
+                AND d.deptype = 'e'
+          )
+        ORDER BY c.relname
+        """
+    ).fetchall()
+    checked_tables = {row[0] for row in table_checks}
+    require(
+        {
+            "alembic_version",
+            "deliverables",
+            "installed_skills",
+            "project_files",
+            "project_skills",
+            "projects",
+            "sessions",
+        }.issubset(checked_tables),
+        f"Expected Fleet tables missing from public schema: {sorted(checked_tables)}",
+    )
+    for (
+        name,
+        table_owner,
+        can_select,
+        can_insert,
+        can_update,
+        can_delete,
+    ) in table_checks:
+        require(
+            table_owner == "app_migrator", f"Unexpected owner for {name}: {table_owner}"
+        )
+        require(can_select, f"Runtime missing SELECT on {name}")
+        if name == "alembic_version":
+            require(
+                not (can_insert or can_update or can_delete),
+                "Runtime unexpectedly granted write privileges on alembic_version",
+            )
+        else:
+            require(
+                can_insert and can_update and can_delete,
+                f"Runtime missing DML privileges on {name}",
+            )
     for statement in (
         "CREATE TABLE public.forbidden (id int)",
         "ALTER TABLE public.sessions ADD COLUMN forbidden int",

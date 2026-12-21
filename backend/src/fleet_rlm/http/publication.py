@@ -21,6 +21,7 @@ from ..storage import StorageError, StorageIntegrityError, StorageObjectMissing
 from .dependencies import (
     Runtime,
     _safe_component,
+    _try_object_cleanup,
 )
 
 _TRANSFER_SECONDS = 240
@@ -131,14 +132,15 @@ async def _save(
     return await _committed(factory, committed)
 
 
-def _results(project_id: UUID, session_id: UUID):
+def _results(project_id: UUID, session_id: UUID, *columns):
     return (
-        select(Deliverable)
+        select(*(columns or (Deliverable,)))
         .join(Run)
         .join(Session, Session.id == Run.session_id)
         .where(
             Session.project_id == project_id,
             Session.id == session_id,
+            Session.deleting.is_(False),
             Run.status == "completed",
             Run.kind == "root",
         )
@@ -146,7 +148,12 @@ def _results(project_id: UUID, session_id: UUID):
 
 
 async def retry_result(
-    project_id: UUID, session_id: UUID, item_id: UUID, runtime: Runtime
+    project_id: UUID,
+    session_id: UUID,
+    item_id: UUID,
+    runtime: Runtime,
+    *,
+    response: Response | None = None,
 ) -> Version:
     async with runtime.sessionmaker() as db:
         item = await db.scalar(_results(project_id, session_id).where(Deliverable.id == item_id))
@@ -155,11 +162,16 @@ async def retry_result(
         if item.published_id:
             saved = await db.get(ProjectFile, item.published_id)
             if saved is not None:
-                return _version(saved)
+                verdicts = (
+                    await catalog.freshness(db, saved.project_id, saved.revision, [saved])
+                    if saved.revision is not None
+                    else {}
+                )
+                return _version(saved, verdicts.get(saved.id))
         name = Path(item.path)
         suffix = hashlib.sha256(f"{session_id}/{item.path}".encode()).hexdigest()[:20]
         stem = name.stem.encode()[:140].decode(errors="ignore")
-        filename = f"{stem}-{suffix}{name.suffix[:16].rstrip()}"
+        filename = unicodedata.normalize("NFC", f"{stem}-{suffix}{name.suffix[:16].rstrip()}")
         if filename.startswith("inline-message-"):
             filename = f"result-{filename}"
         if not _safe_component(filename):
@@ -193,7 +205,10 @@ async def retry_result(
                 sha256=item.sha256,
             ),
         )
-    return await _save(project_id, payload, Response(), runtime, item.id)
+    saved = await _save(project_id, payload, response or Response(), runtime, item.id)
+    if saved.state == "committed":
+        await _try_object_cleanup(runtime, session_id)
+    return saved
 
 
 async def share_completed(runtime: Runtime, project_id: UUID, session_id: UUID, run_id: UUID):

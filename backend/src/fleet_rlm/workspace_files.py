@@ -286,10 +286,12 @@ import stat
 with open(sys.argv[1], 'rb', opener=lambda path, flags: os.open(
     path, flags | os.O_NOFOLLOW | os.O_NONBLOCK
 )) as file:
-    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+    info = os.fstat(file.fileno())
+    expected_size = int(sys.argv[3])
+    if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
         raise SystemExit(1)
     digest = hashlib.file_digest(file, 'sha256').hexdigest()
-    if (digest, file.tell()) != (sys.argv[2], int(sys.argv[3])):
+    if (digest, file.tell()) != (sys.argv[2], expected_size):
         raise SystemExit(1)
 """,
                 destination,

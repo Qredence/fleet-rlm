@@ -219,17 +219,37 @@ async def remove_skill(project_id: UUID, name: str, db: DbDep) -> None:
         await db.delete(skill)
 
 
+class ThreadResultView(BaseModel):
+    id: UUID
+    path: str
+    run_id: UUID
+    published_id: UUID | None
+
+
 @router.get("/{project_id}/threads/{session_id}/results")
-async def thread_results(project_id: UUID, session_id: UUID, db: DbDep):
-    rows = await db.scalars(_results(project_id, session_id).order_by(Deliverable.id.desc()))
+async def thread_results(
+    project_id: UUID, session_id: UUID, db: DbDep, limit: Limit = 100
+) -> list[ThreadResultView]:
+    rows = await db.execute(
+        _results(
+            project_id,
+            session_id,
+            Deliverable.id,
+            Deliverable.path,
+            Deliverable.run_id,
+            Deliverable.published_id,
+        )
+        .order_by(Deliverable.id.desc())
+        .limit(limit)
+    )
     return [
-        {"id": item.id, "path": item.path, "run_id": item.run_id, "published_id": item.published_id}
-        for item in rows
+        ThreadResultView(id=row.id, path=row.path, run_id=row.run_id, published_id=row.published_id)
+        for row in rows
     ]
 
 
 @router.post("/{project_id}/threads/{session_id}/results/{item_id}/retry")
 async def retry_share(
-    project_id: UUID, session_id: UUID, item_id: UUID, runtime: RuntimeDep
+    project_id: UUID, session_id: UUID, item_id: UUID, response: Response, runtime: RuntimeDep
 ) -> Version:
-    return await retry_result(project_id, session_id, item_id, runtime)
+    return await retry_result(project_id, session_id, item_id, runtime, response=response)

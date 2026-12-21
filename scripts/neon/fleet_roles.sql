@@ -29,11 +29,16 @@ BEGIN
 
     -- Transfer Fleet relations only. Extension-owned objects retain their owner.
     FOR relation IN
-        SELECT c.oid::regclass FROM pg_class c
-        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
-          AND c.relname IN ('sessions', 'runs', 'files', 'memories', 'workspace_settings',
-              'workspace_object_cleanup', 'llm_providers', 'optimization_datasets',
-              'optimization_jobs', 'optimization_promotions', 'alembic_version')
+        SELECT c.oid::regclass
+        FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace
+          AND c.relkind IN ('r', 'p')
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_class'::regclass
+                AND d.objid = c.oid
+                AND d.deptype = 'e'
+          )
     LOOP
         EXECUTE format('ALTER TABLE %s OWNER TO app_migrator', relation);
         EXECUTE format('GRANT SELECT ON %s TO app_runtime', relation);
