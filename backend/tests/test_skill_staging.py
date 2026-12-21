@@ -7,6 +7,7 @@ import shutil
 import stat
 import sys
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from itertools import combinations
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -133,7 +134,9 @@ def test_skill_support_files_filters_exclusions_and_ignores_installed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real_registry = skills.SkillRegistry.load(skills.bundled_skills_dir())
-    assert skills.skill_support_files(real_registry.pin_names()["web-research"]) == {}
+    web_support = skills.skill_support_files(real_registry.pin_names()["web-research"])
+    assert "scripts/host_tools.py" not in web_support
+    assert list(web_support) == ["references/research_protocol.md"]
 
     bundled_root = tmp_path / "bundled"
     skill = _create_bundled_demo_skill(
@@ -246,6 +249,26 @@ def test_render_active_skills_header_injection_and_preview_logic(
         "## large-alpha\nSkill dir: /opt/skills/large-alpha (scripts/tool.py)\n"
     )
     assert sliced.endswith("A" * 50)
+
+
+def test_all_bundled_skill_pairs_fit_preview_budget_without_omission() -> None:
+    registry = skills.SkillRegistry.load(skills.bundled_skills_dir())
+    bundled = tuple(registry.pin_names().values())
+    assert len(bundled) == 11
+
+    skill_dirs = {
+        skill.name: f"{workspace_files.STAGED_SKILLS_ROOT}/{skill.name}" for skill in bundled
+    }
+    for first, second in combinations(bundled, 2):
+        rendered = skills.render_active_skills([first, second], skill_dirs=skill_dirs)
+        assert isinstance(rendered, skills._ActiveSkills)
+        assert len(rendered) <= skills._SKILL_PREVIEW_CHARS, (
+            f"Pair ({first.name}, {second.name}) exceeded "
+            f"{skills._SKILL_PREVIEW_CHARS} chars: {len(rendered)}"
+        )
+        preview = rendered.rlm_preview()
+        assert preview == rendered
+        assert "Omitted." not in preview
 
 
 async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(

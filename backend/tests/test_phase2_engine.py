@@ -614,9 +614,9 @@ class _LocalSandbox:
                 await worker.process.wait()
 
     async def run(self, *, argv, timeout, execution_timeout):
+        executable = [sys.executable, *argv[1:]] if argv[0] == "python" else list(argv)
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            *argv[1:],
+            *executable,
             stdout=asyncio.subprocess.PIPE,
         )
         stdout, _ = await process.communicate()
@@ -3945,8 +3945,8 @@ SUBMIT(str(dp), ["artifacts/dispatch.csv", "artifacts/summary.md"])
 
     assert len(lm.history) == len(responses)
     prompt = json.dumps(lm.get_convo(0)[0], ensure_ascii=False)
-    assert "compare the full validated action sequences in Python" in prompt
-    assert "Use that sentence in both the report and SUBMIT" in prompt
+    assert "compare full validated action sequences in Python" in prompt
+    assert "use that exact sentence in both report and `SUBMIT`" in prompt
     if case == "disagreement":
         assert prediction.answer == "Solvers disagree"
         assert prediction.artifact_paths == []
