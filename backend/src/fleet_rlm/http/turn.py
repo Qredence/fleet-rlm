@@ -13,7 +13,7 @@ from fastapi import BackgroundTasks, Request
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from .. import agent, memory, opt_runner, rlm, tools, ui_stream
+from .. import agent, memory, opt_runner, rlm, tools, ui_stream, workspace_files
 from .. import db as store
 from ..activity import RunActivity, evidence_secrets
 from ..dispatch import ModelCallBudget, action_options
@@ -318,6 +318,13 @@ class TurnExecution:
         if self.project and not inputs_manifest:
             inputs_manifest = await self.project.catalog_preview()
         project_tools = self.project.tools() if self.project else []
+        self.stage = "skills.stage"
+        with workspace_span("fleet.skills.stage"):
+            skill_dirs = await workspace_files.stage_bundled_skill_files(
+                self.sandbox,
+                self.selection.active_skills,
+                timeout=self.effective.daytona_exec_timeout_seconds,
+            )
         self.stage = "rlm"
         (root_model, model_label), sub_lm = await _interactive_models(
             self.request,
@@ -374,6 +381,7 @@ class TurnExecution:
                     ),
                 ],
                 selection=self.selection,
+                skill_dirs=skill_dirs,
                 host_tools=load_host_tools(
                     self.runtime.skills, self.selection, self.effective, owners=tool_skills
                 ),

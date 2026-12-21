@@ -7,6 +7,7 @@ import json
 from collections.abc import (
     AsyncGenerator,
     Mapping,
+    Sequence,
 )
 from contextlib import (
     asynccontextmanager,
@@ -27,7 +28,12 @@ from .interpreter import (
     TransferCancelledError,
     safe_workspace_component,
 )
+from .skills import SkillDefinition, skill_support_digest, skill_support_files
 from .tracing import span as workspace_span
+
+OPT_SKILLS_ROOT = "/opt/skills"
+STAGED_SKILLS_ROOT = "/tmp/fleet-skills"
+_SKILL_DIGEST_FILENAME = ".fleet_digest"
 
 
 async def reset_managed_workspace(sandbox: AsyncSandbox, *, timeout: int) -> None:
@@ -164,6 +170,114 @@ async def stage_workspace_bytes(
                 }
             )
     return manifest
+
+
+def _collect_skill_manifests(
+    active_skills: Sequence[SkillDefinition],
+) -> dict[str, tuple[dict[str, bytes], str]]:
+    manifests: dict[str, tuple[dict[str, bytes], str]] = {}
+    for skill in active_skills:
+        if skill.name in manifests or not safe_workspace_component(skill.name):
+            continue
+        files = skill_support_files(skill)
+        if files:
+            manifests[skill.name] = (files, skill_support_digest(files))
+    return manifests
+
+
+async def _probe_staged_skills(
+    sandbox: AsyncSandbox,
+    manifests: Mapping[str, tuple[dict[str, bytes], str]],
+    *,
+    timeout: int,
+) -> dict[str, str]:
+    expected = {
+        name: {
+            "digest": digest,
+            "files": {
+                relpath: hashlib.sha256(content).hexdigest() for relpath, content in files.items()
+            },
+        }
+        for name, (files, digest) in manifests.items()
+    }
+    async with asyncio.timeout(timeout):
+        result = await sandbox.process.run(
+            argv=[
+                "python",
+                "-c",
+                _PROBE_SKILLS,
+                OPT_SKILLS_ROOT,
+                STAGED_SKILLS_ROOT,
+                json.dumps(expected, separators=(",", ":")),
+            ],
+            timeout=timeout,
+            execution_timeout=timeout,
+        )
+    if result.exit_code != 0:
+        raise SandboxStartupError("Could not probe bundled skill files in the Daytona workspace")
+    parsed = json.loads(result.stdout)
+    if not isinstance(parsed, dict):
+        raise SandboxStartupError("Invalid bundled skill probe result from Daytona workspace")
+    return {str(name): str(path) for name, path in parsed.items()}
+
+
+async def _stage_single_skill(
+    sandbox: AsyncSandbox,
+    name: str,
+    files: Mapping[str, bytes],
+    digest: str,
+    *,
+    timeout: int,
+) -> str:
+    target = f"{STAGED_SKILLS_ROOT.rstrip('/')}/{name}"
+    subdirs = sorted({parent for rel in files if (parent := str(PurePosixPath(rel).parent)) != "."})
+    async with asyncio.timeout(timeout):
+        prepared = await sandbox.process.run(
+            argv=[
+                "python",
+                "-c",
+                _PREPARE_STAGED_SKILL,
+                STAGED_SKILLS_ROOT,
+                name,
+                json.dumps(subdirs, separators=(",", ":")),
+            ],
+            timeout=timeout,
+            execution_timeout=timeout,
+        )
+        if prepared.exit_code != 0:
+            raise SandboxStartupError(f"Could not prepare staged skill directory for {name}")
+        for relpath in sorted(files):
+            await sandbox.fs.write_bytes(f"{target}/{relpath}", files[relpath], atomic=True)
+        await sandbox.fs.write_bytes(
+            f"{target}/{_SKILL_DIGEST_FILENAME}", digest.encode("utf-8"), atomic=True
+        )
+        locked = await sandbox.process.run(
+            argv=["chmod", "-R", "a-w", target],
+            timeout=timeout,
+            execution_timeout=timeout,
+        )
+        if locked.exit_code != 0:
+            raise SandboxStartupError(f"Could not lock staged skill directory for {name}")
+    return target
+
+
+async def stage_bundled_skill_files(
+    sandbox: AsyncSandbox,
+    active_skills: Sequence[SkillDefinition],
+    *,
+    timeout: int,
+) -> dict[str, str]:
+    """Ensure bundled skill support files exist in /opt/skills or /tmp/fleet-skills."""
+    manifests = _collect_skill_manifests(active_skills)
+    if not manifests:
+        return {}
+    resolved = await _probe_staged_skills(sandbox, manifests, timeout=timeout)
+    for name, (files, digest) in manifests.items():
+        if name not in resolved:
+            resolved[name] = await _stage_single_skill(
+                sandbox, name, files, digest, timeout=timeout
+            )
+    return resolved
 
 
 async def upload_workspace_file(
@@ -638,4 +752,136 @@ except ScanLimit as error:
     print(json.dumps(str(error)))
 else:
     print(json.dumps(sorted(files, key=lambda item: item["path"])))
+"""
+
+
+_PROBE_SKILLS = """\
+import hashlib
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+
+opt_root_str = sys.argv[1].rstrip("/")
+staged_root_str = sys.argv[2].rstrip("/")
+opt_root = Path(opt_root_str)
+staged_root = Path(staged_root_str)
+expected = json.loads(sys.argv[3])
+file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def hash_regular(path: Path) -> str | None:
+    try:
+        fd = os.open(path, file_flags)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def read_small_text(path: Path) -> str | None:
+    try:
+        fd = os.open(path, file_flags)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 256:
+            return None
+        try:
+            return handle.read().decode("utf-8", errors="strict").strip()
+        except UnicodeDecodeError:
+            return None
+
+
+def scan_support_tree(skill_dir: Path) -> dict[str, str] | None:
+    try:
+        info = skill_dir.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode):
+        return None
+    found: dict[str, str] = {}
+    for folder in ("references", "scripts"):
+        sub = skill_dir / folder
+        try:
+            sub_info = sub.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if not stat.S_ISDIR(sub_info.st_mode):
+            return None
+        for dirpath, dirnames, filenames in os.walk(sub, followlinks=False):
+            current = Path(dirpath)
+            kept = []
+            for entry in sorted(dirnames):
+                if entry == "__pycache__":
+                    continue
+                if (current / entry).is_symlink():
+                    return None
+                kept.append(entry)
+            dirnames[:] = kept
+            for name in sorted(filenames):
+                if name.endswith((".pyc", ".pyo")):
+                    continue
+                file_path = current / name
+                digest = hash_regular(file_path)
+                if digest is None:
+                    return None
+                found[file_path.relative_to(skill_dir).as_posix()] = digest
+    return found
+
+
+resolved: dict[str, str] = {}
+for name, spec in expected.items():
+    files = spec["files"]
+    if scan_support_tree(opt_root / name) == files:
+        resolved[name] = f"{opt_root_str}/{name}"
+        continue
+    staged_dir = staged_root / name
+    if (
+        read_small_text(staged_dir / ".fleet_digest") == spec["digest"]
+        and scan_support_tree(staged_dir) == files
+    ):
+        resolved[name] = f"{staged_root_str}/{name}"
+
+print(json.dumps(resolved, separators=(",", ":")))
+"""
+
+
+_PREPARE_STAGED_SKILL = """\
+import json
+import os
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+target = root / sys.argv[2]
+subdirs = json.loads(sys.argv[3])
+
+if root.is_symlink() or (root.exists() and not root.is_dir()):
+    root.unlink()
+root.mkdir(parents=True, exist_ok=True)
+
+if target.is_symlink() or target.is_file():
+    target.unlink()
+elif target.exists():
+    for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+        os.chmod(dirpath, stat.S_IRWXU)
+        for entry in (*dirnames, *filenames):
+            path = Path(dirpath) / entry
+            if not path.is_symlink():
+                os.chmod(path, stat.S_IRWXU)
+    shutil.rmtree(target)
+
+target.mkdir(parents=True, exist_ok=True)
+for rel_dir in subdirs:
+    (target / rel_dir).mkdir(parents=True, exist_ok=True)
 """

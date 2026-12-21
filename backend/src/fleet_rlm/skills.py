@@ -4,7 +4,9 @@ import hashlib
 import importlib.util
 import json
 import logging
+import os
 import re
+import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -98,11 +100,7 @@ class SkillRegistry:
         return registry.with_installed(read_installed_snapshot(settings.installed_skills_file))
 
     def pin_names(self) -> dict[str, SkillDefinition]:
-        by_name = {skill.name: skill for skill in self.skills}
-        workbook = by_name.get("xlsx")
-        if workbook and workbook.path.parent.parent.resolve() == bundled_skills_dir().resolve():
-            by_name.setdefault("spreadsheet-audit", workbook)
-        return by_name
+        return {skill.name: skill for skill in self.skills}
 
     def label_names(self, settings: Settings | None) -> SkillLabelNames:
         return {
@@ -137,7 +135,7 @@ class SkillRegistry:
         return SkillRegistry(tuple(sorted(skills.values(), key=lambda skill: skill.name)))
 
     def validate_install(self, content: bytes) -> SkillDefinition:
-        """Parse a candidate install. Bundled names and their aliases stay reserved."""
+        """Parse a candidate install. Bundled names stay reserved."""
         skill = parse_installed_skill(content)
         if skill.name in self.pin_names():
             raise FileExistsError(f"Skill '{skill.name}' already exists")
@@ -217,9 +215,68 @@ class SkillSelection:
     decision_model: str | None = None
 
 
-def _host_tools_path(skill: SkillDefinition) -> Path | None:
+_EXCLUDED_SUPPORT_SUFFIXES = frozenset({".pyc", ".pyo"})
+
+
+def _bundled_skill_dir(skill: SkillDefinition) -> Path | None:
+    if skill.path.parent.name != skill.name:
+        return None
+    bundled_root = bundled_skills_dir().resolve()
+    if skill.path.parent.parent.resolve() != bundled_root:
+        return None
     directory = skill.path.parent.resolve()
-    if directory.parent != bundled_skills_dir().resolve() or directory.name != skill.name:
+    if directory.parent != bundled_root or directory.name != skill.name or not directory.is_dir():
+        return None
+    return directory
+
+
+def _is_excluded_support_path(relative: PurePosixPath) -> bool:
+    if relative.as_posix() == "scripts/host_tools.py":
+        return True
+    if relative.suffix in _EXCLUDED_SUPPORT_SUFFIXES:
+        return True
+    return any(part.startswith(".") or part == "__pycache__" for part in relative.parts)
+
+
+def _is_allowed_support_dir(current: Path, name: str) -> bool:
+    return not name.startswith(".") and name != "__pycache__" and not (current / name).is_symlink()
+
+
+def _collect_support_tree(root: Path, folder: str, out: dict[str, bytes]) -> None:
+    subdir = root / folder
+    if subdir.is_symlink() or not subdir.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(subdir, followlinks=False):
+        current = Path(dirpath)
+        dirnames[:] = sorted(name for name in dirnames if _is_allowed_support_dir(current, name))
+        for name in sorted(filenames):
+            path = current / name
+            rel = PurePosixPath(path.relative_to(root).as_posix())
+            if _is_excluded_support_path(rel) or not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            out[rel.as_posix()] = path.read_bytes()
+
+
+def skill_support_files(skill: SkillDefinition) -> dict[str, bytes]:
+    """Return bundled support files under scripts/ and references/ as sorted POSIX relpaths."""
+    directory = _bundled_skill_dir(skill)
+    if directory is None:
+        return {}
+    collected: dict[str, bytes] = {}
+    for folder in ("references", "scripts"):
+        _collect_support_tree(directory, folder, collected)
+    return dict(sorted(collected.items()))
+
+
+def skill_support_digest(files: Mapping[str, bytes]) -> str:
+    """Deterministic SHA-256 over sorted (relpath, sha256(content)) pairs."""
+    pairs = [[relpath, hashlib.sha256(files[relpath]).hexdigest()] for relpath in sorted(files)]
+    return hashlib.sha256(_json_text(pairs).encode("utf-8")).hexdigest()
+
+
+def _host_tools_path(skill: SkillDefinition) -> Path | None:
+    directory = _bundled_skill_dir(skill)
+    if directory is None:
         return None
     path = directory / "scripts" / "host_tools.py"
     return path if path.is_file() else None
@@ -678,10 +735,27 @@ class _ActiveSkills(str, dspy.SandboxSerializable):
         return self._preview
 
 
-def render_active_skills(skills: Sequence[SkillDefinition]) -> str:
+def _render_skill_section(
+    skill: SkillDefinition,
+    skill_dirs: Mapping[str, str] | None,
+) -> str:
+    header = f"## {skill.name}\n"
+    skill_dir = skill_dirs.get(skill.name) if skill_dirs else None
+    if skill_dir:
+        files = skill_support_files(skill)
+        if files:
+            header += f"Skill dir: {skill_dir} ({', '.join(sorted(files))})\n"
+    return f"{header}{skill.body}"
+
+
+def render_active_skills(
+    skills: Sequence[SkillDefinition],
+    *,
+    skill_dirs: Mapping[str, str] | None = None,
+) -> str:
     if not skills:
         return ""
-    sections = [f"## {skill.name}\n{skill.body}" for skill in skills]
+    sections = [_render_skill_section(skill, skill_dirs) for skill in skills]
     full_text = "\n\n".join(sections)
     if len(full_text) <= _SKILL_PREVIEW_CHARS:
         return _ActiveSkills(full_text)

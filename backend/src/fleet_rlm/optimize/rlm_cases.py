@@ -9,9 +9,16 @@ from typing import Any, Literal
 
 import dspy
 
-from .. import opt_datasets, rlm
+from .. import opt_datasets, rlm, skills
 from ..opt_spec import ProgramKind, RlmIncumbent, canonical_json_sha256
 from .offline import _OfflineWorkspaceProgram
+
+
+def _example_skill_names(example: dspy.Example) -> tuple[str, ...]:
+    raw = getattr(example, "skill_names", None) or ()
+    return tuple(
+        dict.fromkeys(cleaned for name in raw if (cleaned := str(name).removeprefix("@").strip()))
+    )
 
 
 def _build_case_specs(
@@ -38,6 +45,7 @@ def _build_case_specs(
             web_fixtures=getattr(example, "web_fixtures", None),
             enable_web_tools=enable_web,
             enable_spawn_agent=bool(getattr(example, "enable_spawn_agent", True)),
+            skill_names=_example_skill_names(example),
         )
         if freeze_fixtures and spec.fixture_id is not None:
             files, web = opt_datasets.resolve_case_fixtures(spec)
@@ -56,6 +64,44 @@ def _with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]
     return wrapped
 
 
+def _bundled_support_digests() -> dict[str, str]:
+    bundled = skills.SkillRegistry.load(skills.bundled_skills_dir()).pin_names()
+    return {
+        name: skills.skill_support_digest(files)
+        for name, skill in bundled.items()
+        if (files := skills.skill_support_files(skill))
+    }
+
+
+def _skill_support_digests(specs: Mapping[str, opt_datasets.CaseSpec]) -> dict[str, str]:
+    if not any(spec.skill_names for spec in specs.values()):
+        return {}
+    by_skill = _bundled_support_digests()
+    support: dict[str, str] = {}
+    for case_id, spec in specs.items():
+        case_digests = {name: by_skill[name] for name in spec.skill_names if name in by_skill}
+        if case_digests:
+            support[case_id] = canonical_json_sha256(case_digests)
+    return support
+
+
+def _case_provenance_sha256(
+    fields: Mapping[str, Any],
+    *,
+    instructions_sha256: str | None,
+    fixtures_sha256: str | None,
+    skill_support_sha256: str | None,
+) -> str:
+    payload: dict[str, Any] = {
+        "example": fields,
+        "instructions_sha256": instructions_sha256,
+        "fixtures_sha256": fixtures_sha256,
+    }
+    if skill_support_sha256 is not None:
+        payload["skill_support_sha256"] = skill_support_sha256
+    return canonical_json_sha256(payload, allow_nan=True)
+
+
 def _dataset_provenance(
     examples: Sequence[dspy.Example],
     splits: Mapping[str, Sequence[dspy.Example]],
@@ -64,6 +110,7 @@ def _dataset_provenance(
     cases: dict[str, str] = {}
     fixtures: dict[str, str] = {}
     instructions: dict[str, str] = {}
+    support = _skill_support_digests(specs)
     for example in examples:
         case_id = str(example.case_id)
         spec = specs[case_id]
@@ -92,13 +139,11 @@ def _dataset_provenance(
                 },
                 allow_nan=True,
             )
-        cases[case_id] = canonical_json_sha256(
-            {
-                "example": fields,
-                "instructions_sha256": instructions.get(case_id),
-                "fixtures_sha256": fixtures.get(case_id),
-            },
-            allow_nan=True,
+        cases[case_id] = _case_provenance_sha256(
+            fields,
+            instructions_sha256=instructions.get(case_id),
+            fixtures_sha256=fixtures.get(case_id),
+            skill_support_sha256=support.get(case_id),
         )
     return {
         "dataset_sha256": canonical_json_sha256({"cases": list(cases.values())}),
@@ -107,6 +152,7 @@ def _dataset_provenance(
             for name, split in splits.items()
         },
         "skill_instructions_sha256": instructions,
+        "skill_support_sha256": support,
         "fixtures_sha256": fixtures,
     }
 

@@ -114,6 +114,7 @@ class Workspace:
     budget: ModelCallBudget | None = None
     host_tools: Mapping[str, Callable | dspy.Tool] = field(default_factory=dict)
     selection: SkillSelection | None = None
+    skill_dirs: Mapping[str, str] = field(default_factory=dict)
     session_tools: Sequence[dspy.Tool] = ()
     opened_files: Mapping | None = None
     optimized_state: dict[str, Any] | None = None
@@ -134,7 +135,9 @@ class Workspace:
         if self.adapter is None:
             self.adapter = dspy.settings.adapter or WorkspaceAdapter()
         if self.selection:
-            self.active_skills = render_active_skills(self.selection.active_skills)
+            self.active_skills = render_active_skills(
+                self.selection.active_skills, skill_dirs=self.skill_dirs
+            )
             self.tools_for_run = tools.bind(self.selection.allowed_tools, self.host_tools)
 
 
