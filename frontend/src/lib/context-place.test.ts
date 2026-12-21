@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextTrail, projectFolder, sortEntries, threadFolder, workspaceEntries, type ContextPlace } from './context-place'
+import { contextTrail, placeKey, projectFolder, sortEntries, threadFolder, workspaceEntries, type ContextPlace } from './context-place'
 import type { WorkspaceFileEntry } from './messages'
 
 const labels = (place: ContextPlace) => contextTrail(place).map(({ label }) => label)
@@ -10,6 +10,8 @@ describe('contextTrail', () => {
     expect(labels(projectFolder('sources/data.csv'))).toEqual(['All files', 'sources'])
     expect(labels(threadFolder('files/raw/a.csv'))).toEqual(['All files', 'Workspace', 'files', 'raw'])
     expect(labels(threadFolder('a.csv'))).toEqual(['All files', 'Workspace'])
+    expect(labels({ kind: 'skill', name: 'data-analysis' })).toEqual(['All files', 'Skills', 'data-analysis'])
+    expect(placeKey({ kind: 'skill', name: 'data-analysis' })).toBe('skill:data-analysis')
   })
 })
 

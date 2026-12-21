@@ -6,6 +6,7 @@ export type ContextPlace =
   | { kind: 'root' | 'instructions' | 'memories' | 'skills' | 'conversations' }
   | { kind: 'folder'; folder: string }
   | { kind: 'thread'; path: string }
+  | { kind: 'skill'; name: string }
 
 export interface Crumb {
   label: string
@@ -26,6 +27,7 @@ export const fileName = (path: string) => segments(path).at(-1) ?? path
 export function placeKey(place: ContextPlace) {
   if (place.kind === 'folder') return `folder:${place.folder}`
   if (place.kind === 'thread') return `thread:${segments(place.path).join('/')}/`
+  if (place.kind === 'skill') return `skill:${place.name}`
   return place.kind
 }
 
@@ -39,6 +41,13 @@ export function contextTrail(place: ContextPlace): Crumb[] {
   const trail: Crumb[] = [{ label: 'All files', place: contextRoot }]
   if (place.kind === 'root') return trail
   if (place.kind === 'folder') return [...trail, { label: place.folder, place }]
+  if (place.kind === 'skill') {
+    return [
+      ...trail,
+      { label: labels.skills, place: { kind: 'skills' } },
+      { label: place.name, place },
+    ]
+  }
   if (place.kind !== 'thread') return [...trail, { label: labels[place.kind], place }]
   trail.push({ label: 'Workspace', place: { kind: 'thread', path: '' } })
   const names = segments(place.path)

@@ -51,3 +51,29 @@ describe('thread result endpoints', () => {
     )
   })
 })
+
+describe('skill endpoints', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('fetches skill detail with optional project_id and AbortSignal', async () => {
+    const detail = { name: 'data-analysis', description: 'Analyze data', body: '# Steps' }
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(detail))
+    vi.stubGlobal('fetch', fetch)
+    const { signal } = new AbortController()
+    const api = createApi('tok')
+
+    await expect(api.getSkill('data-analysis', signal)).resolves.toEqual(detail)
+    await expect(api.getSkill('custom-skill', signal, 'p1')).resolves.toEqual(detail)
+
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      '/api/skills/data-analysis',
+      { headers: { Authorization: 'Bearer tok' }, signal },
+    )
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      '/api/skills/custom-skill?project_id=p1',
+      { headers: { Authorization: 'Bearer tok' }, signal },
+    )
+  })
+})

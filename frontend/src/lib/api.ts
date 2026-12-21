@@ -780,8 +780,13 @@ export function createApi(token?: string) {
       return result.memory
     },
     listSkills: (signal?: AbortSignal, projectId?: string) => json<Skill[]>(projectId ? `/api/skills?project_id=${encodeURIComponent(projectId)}` : '/api/skills', { signal }),
-    getSkill: (name: string, signal?: AbortSignal) =>
-      json<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`, { signal }),
+    getSkill: (name: string, signal?: AbortSignal, projectId?: string) =>
+      json<SkillDetail>(
+        projectId
+          ? `/api/skills/${encodeURIComponent(name)}?project_id=${encodeURIComponent(projectId)}`
+          : `/api/skills/${encodeURIComponent(name)}`,
+        { signal },
+      ),
     installSkill: (id: string, path: string, sha256: string) =>
       json<Skill>(`${sessionPath(id)}/skills`, writeJson('POST', { path, sha256 })),
     listModels: (signal?: AbortSignal) => json<ModelCatalog>('/api/models', { signal }),
