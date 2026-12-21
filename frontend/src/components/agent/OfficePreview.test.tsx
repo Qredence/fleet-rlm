@@ -194,16 +194,102 @@ describe('PptxPreview', () => {
 
     expect(await screen.findByText('Invalid deck')).toBeTruthy()
   })
+
+  it('serializes overlapping slide renders and preserves inline dimensions for the newer render', async () => {
+    const user = userEvent.setup()
+    const resolvers: Array<() => void> = []
+    const events: string[] = []
+    pptxState.renderSlide.mockImplementation((slideIndex, canvas) => {
+      events.push(`start:${slideIndex}`)
+      canvas.style.width = '1280px'
+      canvas.style.height = '720px'
+      return new Promise<void>((resolve) => {
+        resolvers.push(() => {
+          events.push(`end:${slideIndex}`)
+          resolve()
+        })
+      })
+    })
+
+    render(<PptxPreview bytes={new Uint8Array([4, 5, 6])} />)
+    await waitFor(() => expect(events).toEqual(['start:0']))
+
+    const canvas = document.querySelector('canvas')!
+    expect(canvas).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Next slide' }))
+
+    // Slide 1 must wait for slide 0 to finish before calling renderSlide.
+    expect(events).toEqual(['start:0'])
+    resolvers[0]()
+    await waitFor(() => expect(events).toEqual(['start:0', 'end:0', 'start:1']))
+    expect(canvas.style.width).toBe('1280px')
+    expect(canvas.style.height).toBe('720px')
+
+    resolvers[1]()
+    await waitFor(() => expect(canvas.hidden).toBe(false))
+    expect(canvas.style.width).toBe('')
+    expect(canvas.style.height).toBe('')
+  })
 })
 
+function assertSanitizedShadow(shadow: ShadowRoot) {
+  expect(shadow.querySelector('script')).toBeNull()
+  expect(shadow.querySelector('iframe')).toBeNull()
+  expect(shadow.querySelector('foreignObject')).toBeNull()
+  expect(shadow.querySelector('p')?.getAttribute('onclick')).toBeNull()
+  expect(shadow.querySelector('button')?.getAttribute('formaction')).toBeNull()
+  expect(shadow.querySelector('#bad-svg')?.getAttribute('src')).toBeNull()
+  expect(shadow.querySelector('#svg-bad')?.getAttribute('xlink:href')).toBeNull()
+  expect(shadow.querySelector('#svg-img-bad')?.getAttribute('href')).toBeNull()
+  expect(shadow.querySelector('#svg-img-ok')?.getAttribute('href')).toBe('data:image/png;base64,iVBORw0KGgo=')
+  const injectedStyle = shadow.querySelector('.docx-preview-styles style')?.textContent ?? ''
+  expect(injectedStyle).not.toContain('@import')
+  expect(injectedStyle).not.toContain('expression(')
+  expect(injectedStyle).not.toContain('https://evil.example/track.png')
+  expect(injectedStyle).toContain('.ok')
+  expect(shadow.querySelector('#bad')?.getAttribute('href')).toBeNull()
+  expect(shadow.querySelector('#ext')?.getAttribute('target')).toBe('_blank')
+  expect(shadow.querySelector('#ext')?.getAttribute('rel')).toBe('noopener noreferrer')
+  expect(shadow.querySelector('#mail')?.getAttribute('href')).toBe('mailto:test@example.com')
+  expect(shadow.querySelector('#hash')?.getAttribute('href')).toBe('#section')
+}
+
 describe('DocxPreview', () => {
-  it('renders into a ShadowRoot and sanitizes active content and unsafe links', async () => {
-    renderDocxAsyncMock.mockImplementation(async (_data, bodyContainer) => {
+  it('renders detached with altChunks disabled, sanitizes styles/SVG/attrs, and revokes blob URLs', async () => {
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { revokeObjectURL }))
+    let bodyConnectedDuringRender: boolean | undefined
+    let styleConnectedDuringRender: boolean | undefined
+    let capturedOptions: Record<string, unknown> | undefined
+
+    renderDocxAsyncMock.mockImplementation(async (_data, bodyContainer, styleContainer, options) => {
+      bodyConnectedDuringRender = bodyContainer.isConnected
+      styleConnectedDuringRender = styleContainer?.isConnected
+      capturedOptions = options as Record<string, unknown>
+      if (styleContainer) {
+        styleContainer.innerHTML = [
+          '<style>',
+          '@import url("https://evil.example/x.css");',
+          '.bad { background: url("https://evil.example/track.png"); color: expression(alert(1)); }',
+          '.ok { font-family: "Demo"; }',
+          '</style>',
+          '<script>window.__styleXss = true</script>',
+        ].join('')
+      }
       bodyContainer.innerHTML = [
         '<section class="docx">',
         '<p onclick="alert(1)">Hello Word</p>',
         '<script>window.__xss = true</script>',
         '<iframe src="https://evil.example"></iframe>',
+        '<form><button formaction="javascript:alert(1)">Go</button></form>',
+        '<img id="bad-svg" src="data:image/svg+xml;base64,PHN2Zz4=" alt="bad" />',
+        '<img id="blob-img" src="blob:https://app.test/123" alt="blob" />',
+        '<svg xmlns="http://www.w3.org/2000/svg">',
+        '<foreignObject><div>Bad</div></foreignObject>',
+        '<a id="svg-bad" xlink:href="javascript:alert(1)">x</a>',
+        '<image id="svg-img-bad" href="https://evil.example/a.png" />',
+        '<image id="svg-img-ok" href="data:image/png;base64,iVBORw0KGgo=" />',
+        '</svg>',
         '<a id="bad" href="javascript:alert(1)">Bad</a>',
         '<a id="ext" href="https://example.com">External</a>',
         '<a id="mail" href="mailto:test@example.com">Mail</a>',
@@ -212,22 +298,21 @@ describe('DocxPreview', () => {
       ].join('')
     })
 
-    render(<DocxPreview bytes={new Uint8Array([7, 8, 9])} />)
+    const { unmount } = render(<DocxPreview bytes={new Uint8Array([7, 8, 9])} />)
     const host = await waitFor(() => {
       const element = screen.getByRole('document', { name: 'Word document preview' })
       expect(element.hidden).toBe(false)
       return element
     })
-    const shadow = host.shadowRoot
-    expect(shadow).toBeTruthy()
-    expect(shadow?.querySelector('script')).toBeNull()
-    expect(shadow?.querySelector('iframe')).toBeNull()
-    expect(shadow?.querySelector('p')?.getAttribute('onclick')).toBeNull()
-    expect(shadow?.querySelector('#bad')?.getAttribute('href')).toBeNull()
-    expect(shadow?.querySelector('#ext')?.getAttribute('target')).toBe('_blank')
-    expect(shadow?.querySelector('#ext')?.getAttribute('rel')).toBe('noopener noreferrer')
-    expect(shadow?.querySelector('#mail')?.getAttribute('href')).toBe('mailto:test@example.com')
-    expect(shadow?.querySelector('#hash')?.getAttribute('href')).toBe('#section')
+    expect(bodyConnectedDuringRender).toBe(false)
+    expect(styleConnectedDuringRender).toBe(false)
+    expect(capturedOptions?.renderAltChunks).toBe(false)
+    expect(capturedOptions?.useBase64URL).toBe(true)
+    assertSanitizedShadow(host.shadowRoot!)
+
+    unmount()
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:https://app.test/123')
+    vi.unstubAllGlobals()
   })
 
   it('shows an alert when rendering a document fails', async () => {

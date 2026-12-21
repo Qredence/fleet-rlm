@@ -8,6 +8,7 @@ import { errorMessage } from '@/lib/api'
 export function PptxPreview({ bytes }: { bytes: Uint8Array }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewerRef = useRef<PPTXViewer | null>(null)
+  const renderChainRef = useRef<Promise<void>>(Promise.resolve())
   const [loaded, setLoaded] = useState(false)
   const [slideCount, setSlideCount] = useState(0)
   const [slideIndex, setSlideIndex] = useState(0)
@@ -58,24 +59,27 @@ export function PptxPreview({ bytes }: { bytes: Uint8Array }) {
     if (!loaded || !activeViewer || slideCount === 0 || !canvas) return
     let closed = false
 
-    async function draw(target: HTMLCanvasElement, deck: PPTXViewer) {
+    const run = renderChainRef.current.then(async () => {
+      if (closed || viewerRef.current !== activeViewer) return
       setReady(false)
       setError('')
       // PptxViewJS reads inline logical dimensions during render and persists them onto style.width/height,
       // which overrides Tailwind's h-auto and stretches the slide vertically in narrow panes.
-      target.style.width = '1280px'
-      target.style.height = '720px'
+      canvas.style.width = '1280px'
+      canvas.style.height = '720px'
       try {
-        await deck.renderSlide(slideIndex, target)
+        await activeViewer.renderSlide(slideIndex, canvas)
       } finally {
-        target.style.width = ''
-        target.style.height = ''
+        if (!closed && viewerRef.current === activeViewer) {
+          canvas.style.width = ''
+          canvas.style.height = ''
+        }
       }
-      if (!closed) setReady(true)
-    }
-
-    void draw(canvas, activeViewer).catch((failure) => {
-      if (!closed) setError(errorMessage(failure))
+      if (!closed && viewerRef.current === activeViewer) setReady(true)
+    })
+    renderChainRef.current = run.catch(() => {})
+    void run.catch((failure) => {
+      if (!closed && viewerRef.current === activeViewer) setError(errorMessage(failure))
     })
     return () => {
       closed = true

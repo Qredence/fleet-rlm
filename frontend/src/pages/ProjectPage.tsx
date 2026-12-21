@@ -9,6 +9,17 @@ import { ProjectThreads } from '@/components/ProjectThreads'
 import { ModelSelector } from '@/components/agent/ModelSelector'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { useEditorDrafts } from '@/hooks/use-editor-drafts'
 import { Button } from '@/components/ui/button'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/fluid-tabs'
@@ -81,6 +92,13 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
   const [starting, setStarting] = useState(false)
   const [action, setAction] = useState<ProjectAction | null>(null)
   const [editingPolicy, setEditingPolicy] = useState(false)
+  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null)
+  const editorDrafts = useEditorDrafts()
+  const activeEditKey = preview ? `project:${preview.id}` : null
+  function guardNavigation(actionFn: () => void) {
+    if (editorDrafts.isDirty(activeEditKey) || editorDrafts.isSaving(activeEditKey)) setPendingNav(() => actionFn)
+    else actionFn()
+  }
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const policyTrigger = useRef<HTMLElement | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -195,7 +213,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
         </section>
         <aside aria-label="Project overview" className="flex min-h-0 min-w-0 flex-col border-t lg:border-t-0 lg:border-l">
           <PaneHeader className="px-2.5 sm:px-2.5">
-            <Tabs idPrefix={tabsId} selectedIndex={tab} onSelect={setTab} size="compact" className="workspace-fluid-tabs min-w-0" aria-label="Project views">
+            <Tabs idPrefix={tabsId} selectedIndex={tab} onSelect={(next) => guardNavigation(() => setTab(next))} size="compact" className="workspace-fluid-tabs min-w-0" aria-label="Project views">
               {overviewTabs.map(({ label, icon }, index) => <TabsItem key={label} index={index} label={label} icon={icon} />)}
             </Tabs>
           </PaneHeader>
@@ -208,14 +226,27 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
             ) : (
               <ProjectContext
                 api={api} project={project} files={files} threadTitles={threadTitles} place={place} onPlaceChange={setPlace}
-                file={preview} onOpenFile={setPreview} onCloseFile={() => setPreview(undefined)}
+                file={preview}
+                onOpenFile={(next) => guardNavigation(() => setPreview(next))}
+                onCloseFile={() => guardNavigation(() => setPreview(undefined))}
                 selected={choice} onToggle={(file) => setChoice((current) => toggleProjectChoice(current, file))}
-                onRecompute={(file) => {
+                editorDrafts={editorDrafts}
+                guardNavigation={guardNavigation}
+                onProjectFileSaved={(previous, saved) => {
+                  setChoice((current) => {
+                    if (!current.has(previous.id)) return current
+                    const next = withoutChoice(current, previous.id)
+                    return toggleProjectChoice(next, saved)
+                  })
+                  files.refresh()
+                  setPreview(saved)
+                }}
+                onRecompute={(file) => guardNavigation(() => {
                   setPreview(undefined)
                   setChoice((current) => current.has(file.id) ? current : toggleProjectChoice(current, file))
                   setTask(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
                   composer.current?.focus()
-                }}
+                })}
                 onEditInstructions={(trigger) => { policyTrigger.current = trigger; setEditingPolicy(true) }}
               />
             )}
@@ -231,6 +262,32 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
           onCreate={async () => {}} onRename={onRename} onArchive={onArchive}
         />
       </DeferredOverlay>
+      <AlertDialog open={pendingNav !== null} onOpenChange={(open) => { if (!open) setPendingNav(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Leaving this file will discard your unsaved edits.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={editorDrafts.isSaving()}
+              onClick={() => {
+                if (editorDrafts.isSaving()) return
+                const next = pendingNav
+                setPendingNav(null)
+                if (activeEditKey) editorDrafts.clearKey(activeEditKey)
+                next?.()
+              }}
+            >
+              Discard
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <DeferredOverlay open={editingPolicy}>
         <ProjectPolicyDialog
           api={api} project={project} open={editingPolicy} onClose={() => setEditingPolicy(false)}

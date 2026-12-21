@@ -26,6 +26,8 @@ from .models import (
     SessionNotFoundError,
 )
 
+MAX_EDIT_BYTES = 20 * 1024 * 1024
+
 
 class ProjectError(Exception):
     def __init__(self, message: str, status: int = 409):
@@ -255,22 +257,28 @@ async def _lineage(db: AsyncSession, source: File | _Answer) -> list[str] | None
     return sorted({str(item["id"]) for item in inputs}) if inputs else None
 
 
-async def _check_head(db: AsyncSession, project_id: UUID, save: Save) -> None:
+async def _check_head_path(
+    db: AsyncSession, project_id: UUID, path: str, expected_file_id: UUID | None
+) -> None:
     head = await db.scalar(
         select(ProjectFile.id)
         .where(
             ProjectFile.project_id == project_id,
-            ProjectFile.path == save.path,
+            ProjectFile.path == path,
             ProjectFile.state == "committed",
         )
         .order_by(ProjectFile.revision.desc())
         .limit(1)
     )
-    if head != save.expected_file_id:
+    if head != expected_file_id:
         # 412 alone means the head moved. The client reviews it before a new attempt.
         raise ProjectError(
             "Target changed. Review the current version or choose another path.", 412
         )
+
+
+async def _check_head(db: AsyncSession, project_id: UUID, save: Save) -> None:
+    await _check_head_path(db, project_id, save.path, save.expected_file_id)
 
 
 async def _existing_receipt(
@@ -455,6 +463,78 @@ async def publish(
     return receipt
 
 
+async def reserve_edit(
+    factory: SessionFactory,
+    project_id: UUID,
+    *,
+    file_id: UUID,
+    request_id: UUID,
+    sha256: str,
+    size_bytes: int,
+) -> tuple[ProjectFile, bool]:
+    digest = hashlib.sha256(f"edit:{file_id}:{sha256}:{size_bytes}".encode()).hexdigest()
+    async with factory.begin() as db:
+        project = await db.get(Project, project_id, with_for_update=True)
+        if project is None:
+            raise ProjectError("Project not found", 404)
+        if existing := await _existing_receipt(db, project_id, request_id, digest):
+            return existing, False
+        if project.archived_at:
+            raise ProjectError("Project is archived")
+        if size_bytes > MAX_EDIT_BYTES:
+            raise ProjectError("File exceeds 20 MiB", 413)
+        base = await db.scalar(
+            select(ProjectFile).where(
+                ProjectFile.id == file_id,
+                ProjectFile.project_id == project_id,
+                ProjectFile.state == "committed",
+            )
+        )
+        if base is None:
+            raise ProjectError("File not found", 404)
+        await _check_head_path(db, project_id, base.path, file_id)
+        new_id = uuid4()
+        receipt = ProjectFile(
+            id=new_id,
+            project_id=project_id,
+            path=base.path,
+            request_id=request_id,
+            request_digest=digest,
+            expected_file_id=file_id,
+            object_key=f"projects/{project_id}/objects/{new_id}",
+            sha256=sha256,
+            size_bytes=size_bytes,
+            source_session_id=None,
+            source_file_id=file_id,
+            source_version=base.sha256,
+            source_kind="edit",
+            source_run_id=None,
+            dependency_ids=[] if base.path.startswith("sources/") else None,
+            state="staging",
+            retry_at=func.clock_timestamp() + timedelta(minutes=5),
+        )
+        db.add(receipt)
+        return receipt, True
+
+
+async def publish_edit(factory: SessionFactory, row: ProjectFile) -> ProjectFile:
+    async with factory.begin() as db:
+        project = await lock_active_project(db, row.project_id, exclusive=True)
+        receipt = await db.get(ProjectFile, row.id, with_for_update=True)
+        await _check_head_path(db, project.id, row.path, row.expected_file_id)
+        if (
+            receipt is None
+            or receipt.state != "staging"
+            or await db.scalar(select(func.clock_timestamp() >= receipt.retry_at))
+        ):
+            raise ProjectError("Save expired. Retry with a new request ID.", 410)
+        project.revision += 1
+        receipt.revision = project.revision
+        receipt.search_text = row.search_text if "search_text" in vars(row) else None
+        receipt.state = "committed"
+    return receipt
+
+
 async def abandon(factory: SessionFactory, file_id: UUID) -> None:
     async with factory.begin() as db:
         await db.execute(
@@ -619,7 +699,7 @@ class _Verdicts:
         row = self.known.get(file_id)
         if row is None or file_id in trail:
             return "unknown"
-        if row.source_kind == "input" and row.dependency_ids == []:
+        if row.source_kind in ("input", "edit") and row.dependency_ids == []:
             verdict: Freshness = "source"
         elif not row.dependency_ids:
             verdict = "unknown"

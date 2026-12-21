@@ -135,6 +135,31 @@ export async function saveToProject(api: FleetApi, projectId: string, save: Proj
   throw new Error('The save is still in progress. Retry to check its status.')
 }
 
+export async function saveEditedProjectFile(
+  api: FleetApi,
+  projectId: string,
+  fileId: string,
+  content: Blob,
+  filename: string,
+): Promise<ProjectFile> {
+  let requestId = crypto.randomUUID()
+  for (let tries = 0; tries < saveAttempts; tries++) {
+    try {
+      const { file, pending } = await api.saveProjectFileVersion(projectId, fileId, content, filename, requestId)
+      if (!pending) return file
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 410) {
+        requestId = crypto.randomUUID()
+        continue
+      }
+      const retryable = failure instanceof TypeError || (failure instanceof ApiError && failure.status === 503)
+      if (!retryable) throw failure
+    }
+    await wait(saveRetryMs)
+  }
+  throw new Error('The save is still in progress. Retry to check its status.')
+}
+
 /** Only 412 means another session moved the target. Other 409s carry their own reason. */
 export function isSaveConflict(failure: unknown) {
   return failure instanceof ApiError && failure.status === 412

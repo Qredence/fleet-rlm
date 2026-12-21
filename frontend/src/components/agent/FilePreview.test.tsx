@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { FleetApi, Skill } from '@/lib/api'
+import { ApiError, type FleetApi, type Skill } from '@/lib/api'
 import { FilePreview } from './FilePreview'
 
 vi.mock('./XlsxPreview', () => ({
@@ -15,6 +15,36 @@ vi.mock('./DocxPreview', () => ({
 vi.mock('./PptxPreview', () => ({
   PptxPreview: ({ bytes }: { bytes: Uint8Array }) => <div data-testid="pptx-preview">pptx:{bytes.length}</div>,
 }))
+vi.mock('./RichDocumentEditor', async () => {
+  const { forwardRef, useImperativeHandle } = await import('react')
+  const MockEditor = forwardRef(function MockEditor(
+    { format, initialMarkdown, onDraftChange }: {
+      format: string
+      initialMarkdown?: string
+      onDraftChange: (draft: { format: string; mode: string; frontmatter: string; dirty: boolean; source?: string }) => void
+    },
+    ref,
+  ) {
+    useImperativeHandle(ref, () => ({
+      buildBlob: async () => ({
+        blob: new Blob(['edited'], { type: 'text/markdown' }),
+        draft: { format, mode: 'rich', frontmatter: '', dirty: true, source: 'edited' },
+      }),
+    }))
+    return (
+      <div data-testid="mock-rich-editor">
+        <span>{format}:{initialMarkdown?.length ?? 0}</span>
+        <button
+          type="button"
+          onClick={() => onDraftChange({ format, mode: 'rich', frontmatter: '', dirty: true, source: 'dirty' })}
+        >
+          Mark dirty
+        </button>
+      </div>
+    )
+  })
+  return { default: MockEditor, RichDocumentEditor: MockEditor }
+})
 
 const skillSource = '---\nname: demo\ndescription: Demo skill\n---\nSay hi.\n'
 const skillDigest = 'cdd77c8dd9c2456b89c492f0006a38077a442824343f0e4ffd0341118f5d8d24'
@@ -192,5 +222,191 @@ describe('FilePreview', () => {
     await user.click(screen.getByRole('button', { name: 'Download file' }))
 
     expect(await screen.findByText('Download failed')).toBeTruthy()
+  })
+
+  it('never offers Edit for SKILL.md artifacts even when editing is enabled', async () => {
+    const api = { getFile: vi.fn(async () => new Response(skillSource)) } as unknown as FleetApi
+    render(
+      <FilePreview
+        api={api}
+        sessionId="s1"
+        path="artifacts/demo/SKILL.md"
+        canEdit
+        onSaveEdit={async () => {}}
+        onDownload={async () => {}}
+        onSkillInstalled={() => {}}
+      />,
+    )
+    await screen.findByLabelText('File contents')
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+  })
+
+  it('fetches full markdown when editing a truncated file and confirms discarding dirty changes', async () => {
+    const user = userEvent.setup()
+    const full = 'x'.repeat(128 * 1024 + 50)
+    const getFile = vi.fn(async () => new Response(full))
+    const onSaveEdit = vi.fn(async () => {})
+    const api = { getFile } as unknown as FleetApi
+    render(
+      <FilePreview
+        api={api}
+        sessionId="s1"
+        path="files/large.md"
+        canEdit
+        onSaveEdit={onSaveEdit}
+        onDownload={async () => {}}
+        onSkillInstalled={() => {}}
+      />,
+    )
+
+    expect(await screen.findByText('Showing the first 128 KiB.')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByTestId('mock-rich-editor')).toBeTruthy()
+    expect(screen.getByTestId('mock-rich-editor').textContent).toContain(`md:${full.length}`)
+    expect(getFile).toHaveBeenCalledTimes(2)
+
+    await user.click(screen.getByRole('button', { name: 'Mark dirty' }))
+    expect(screen.getByText('Unsaved')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByText('Discard unsaved changes?')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByTestId('mock-rich-editor')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSaveEdit).toHaveBeenCalledOnce()
+    await waitFor(() => expect(getFile).toHaveBeenCalledTimes(3))
+  })
+
+  it('offers Edit for .docx files when editable', async () => {
+    const user = userEvent.setup()
+    const api = { getFile: vi.fn(async () => new Response('docx')) } as unknown as FleetApi
+    render(
+      <FilePreview
+        api={api}
+        sessionId="s1"
+        path="artifacts/brief.docx"
+        canEdit
+        onSaveEdit={async () => {}}
+        onDownload={async () => {}}
+        onSkillInstalled={() => {}}
+      />,
+    )
+
+    await screen.findByTestId('docx-preview')
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByTestId('mock-rich-editor')).toBeTruthy()
+    expect(screen.getByTestId('mock-rich-editor').textContent).toContain('docx:0')
+  })
+
+  it('pins expectedSha256 when entering Edit mode, warns on drift, and handles 409 conflicts', async () => {
+    const user = userEvent.setup()
+    const onSaveEdit = vi.fn(async () => {
+      throw new ApiError(409, 'File was modified on the server')
+    })
+    const api = { getFile: vi.fn(async () => new Response('# Draft')) } as unknown as FleetApi
+    const view = render(
+      <FilePreview
+        api={api}
+        sessionId="s1"
+        path="files/note.md"
+        canEdit
+        expectedSha256="sha-1"
+        onSaveEdit={onSaveEdit}
+        onDownload={async () => {}}
+        onSkillInstalled={() => {}}
+      />,
+    )
+
+    await screen.findByRole('heading', { name: 'Draft', level: 1 })
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await screen.findByTestId('mock-rich-editor')
+
+    view.rerender(
+      <FilePreview
+        api={api}
+        sessionId="s1"
+        path="files/note.md"
+        canEdit
+        expectedSha256="sha-2"
+        onSaveEdit={onSaveEdit}
+        onDownload={async () => {}}
+        onSkillInstalled={() => {}}
+      />,
+    )
+
+    expect(await screen.findByText(/This file changed since you started editing/i)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSaveEdit).toHaveBeenCalledWith(expect.any(Blob), 'sha-1')
+    expect(await screen.findByText('File was modified on the server')).toBeTruthy()
+    expect(screen.getByTestId('mock-rich-editor')).toBeTruthy()
+  })
+
+  it('aborts an in-flight truncated markdown fetch on unmount without entering Edit mode', async () => {
+    const user = userEvent.setup()
+    let secondSignal: AbortSignal | undefined
+    const getFile = vi.fn(async (_sid: string, _path: string, signal?: AbortSignal) => {
+      if (getFile.mock.calls.length === 1) {
+        return new Response('x'.repeat(128 * 1024 + 50))
+      }
+      secondSignal = signal
+      return new Promise<Response>(() => {})
+    })
+    const onEditingChange = vi.fn()
+    const api = { getFile } as unknown as FleetApi
+    const { unmount } = render(
+      <FilePreview
+        api={api}
+        sessionId="s1"
+        path="files/large.md"
+        canEdit
+        onEditingChange={onEditingChange}
+        onSaveEdit={async () => {}}
+        onDownload={async () => {}}
+        onSkillInstalled={() => {}}
+      />,
+    )
+
+    await screen.findByText('Showing the first 128 KiB.')
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await waitFor(() => expect(getFile).toHaveBeenCalledTimes(2))
+    expect(secondSignal?.aborted).toBe(false)
+
+    unmount()
+    expect(secondSignal?.aborted).toBe(true)
+    expect(onEditingChange).not.toHaveBeenCalled()
+  })
+
+  it('wraps header controls and disables Cancel/Close/Download while saving', async () => {
+    const user = userEvent.setup()
+    let resolveSave!: () => void
+    const onSaveEdit = vi.fn(() => new Promise<void>((resolve) => { resolveSave = resolve }))
+    const api = { getFile: vi.fn(async () => new Response('# Draft')) } as unknown as FleetApi
+    render(
+      <FilePreview
+        api={api}
+        sessionId="s1"
+        path="files/note.md"
+        canEdit
+        onClose={() => {}}
+        onSaveEdit={onSaveEdit}
+        onDownload={async () => {}}
+        onSkillInstalled={() => {}}
+      />,
+    )
+
+    await screen.findByRole('heading', { name: 'Draft', level: 1 })
+    const header = screen.getByRole('region', { name: 'File preview' }).querySelector('header')
+    expect(header?.className).toContain('flex-wrap')
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.click(screen.getByRole('button', { name: 'Mark dirty' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Download file' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Close file preview' }) as HTMLButtonElement).disabled).toBe(true)
+
+    resolveSave()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull())
   })
 })
