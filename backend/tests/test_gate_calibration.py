@@ -68,7 +68,8 @@ async def test_local_skill_calibration_refreshes_with_decision_model_overrides(
     mismatch = await _gate_calibration(runtime, changed, "skills", None, path)
     assert mismatch.state == "mismatch"
     assert (mismatch.calibrated_model, mismatch.active_model) == (PINNED, OTHER)
-    assert "ignores its thresholds" in mismatch.detail
+    assert "not loaded by chat serving" in mismatch.detail
+    assert "Using native DSPy defaults." in mismatch.detail
 
     floating = _merge_settings(base, {"decision_model": "typesafe:jev-latest"})
     assert (await _gate_calibration(runtime, floating, "skills", None, path)).state == "floating"
@@ -89,7 +90,9 @@ async def test_local_gates_without_metadata_are_unknown(runtime, base, tmp_path:
 async def test_promoted_gate_pinned_to_existing_provider_is_verified(
     runtime, base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provider = SimpleNamespace(id=uuid4(), name="Decision A", default_model=None)
+    provider = SimpleNamespace(
+        id=uuid4(), name="Decision A", dialect="typesafe", api_mode="auto", default_model=None
+    )
     monkeypatch.setattr(db, "get_llm_provider", AsyncMock(return_value=provider))
     gate = await _gate_calibration(
         runtime, base, "memory", _promotion(OTHER, provider.id), Path("ignored")
@@ -99,6 +102,58 @@ async def test_promoted_gate_pinned_to_existing_provider_is_verified(
     assert gate.calibrated_provider == gate.active_provider == "Decision A"
     # A pinned promotion runs on its own model even when the workspace model differs.
     assert gate.active_model == OTHER
+
+
+async def test_promoted_gate_mirrors_runtime_fallback_and_floating_provider_refs(
+    runtime, base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = SimpleNamespace(
+        id=uuid4(), name="Decision A", dialect="typesafe", api_mode="auto", default_model=OTHER
+    )
+    monkeypatch.setattr(db, "get_llm_provider", AsyncMock(return_value=provider))
+
+    unpinned_with_provider = await _gate_calibration(
+        runtime, base, "memory", _promotion(None, provider.id), None
+    )
+    assert unpinned_with_provider.state == "unknown"
+    assert unpinned_with_provider.active_provider == WORKSPACE_DECISION_PROVIDER
+    assert unpinned_with_provider.active_model == PINNED
+    assert "Using native DSPy defaults." in unpinned_with_provider.detail
+
+    monkeypatch.setattr(db, "get_llm_provider", AsyncMock(return_value=None))
+    mismatch_workspace = await _gate_calibration(runtime, base, "skills", _promotion(OTHER), None)
+    assert mismatch_workspace.state == "mismatch"
+    assert mismatch_workspace.calibrated_model == OTHER
+    assert mismatch_workspace.active_model == PINNED
+
+    floating_workspace = _merge_settings(base, {"decision_model": "typesafe:jev-latest"})
+    floating_legacy = await _gate_calibration(
+        runtime, floating_workspace, "skills", _promotion(OTHER), None
+    )
+    assert floating_legacy.state == "floating"
+    assert floating_legacy.active_model == "typesafe:jev-latest"
+
+    provider_id = uuid4()
+    provider_ref = _merge_settings(base, {"decision_model": f"provider/{provider_id}/jev-latest"})
+    monkeypatch.setattr(
+        db,
+        "get_llm_provider",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                id=provider_id,
+                name="TS Provider",
+                dialect="typesafe",
+                api_mode="auto",
+                default_model=None,
+            )
+        ),
+    )
+    floating_provider = await _gate_calibration(
+        runtime, provider_ref, "skills", _promotion(OTHER), None
+    )
+    assert floating_provider.state == "floating"
+    assert floating_provider.active_model == "typesafe:jev-latest"
+    assert floating_provider.active_provider == "TS Provider"
 
 
 async def test_promoted_gate_states(runtime, base, monkeypatch: pytest.MonkeyPatch) -> None:

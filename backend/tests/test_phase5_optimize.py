@@ -402,6 +402,15 @@ def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, mon
 
 
 def test_direct_evaluation_runs_each_repeat_once_per_arm(settings, monkeypatch):
+    timeouts: list[float] = []
+    real_evaluate = dspy.Evaluate
+
+    class RecordingEvaluate(real_evaluate):
+        def __init__(self, **kwargs):
+            timeouts.append(kwargs.get("timeout"))
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(dspy, "Evaluate", RecordingEvaluate)
     program = optimize.offline._OfflineWorkspaceProgram(settings, sub_lm=MagicMock())
     forward = MagicMock(return_value=dspy.Prediction(answer="ok"))
     monkeypatch.setattr(program, "forward", forward)
@@ -417,6 +426,7 @@ def test_direct_evaluation_runs_each_repeat_once_per_arm(settings, monkeypatch):
     evaluate = optimize.rlm_search._arm_evaluator(
         examples, metric, MagicMock(), "holdout", 2, "qualify"
     )
+    assert timeouts == [0]
     for count, arm in enumerate(("baseline", "candidate"), 1):
         evidence = evaluate(program, arm)
         assert evidence.complete
@@ -2047,10 +2057,88 @@ def test_optimize_single_skill_real_reanchor(
     )
     assert not skills.select_skills(runtime, registry, "chat-6", decision_lm=lm).active_skills
     different_model = lm.copy(model="typesafe:jev-1.13.0")
-    selection = skills.select_skills(runtime, registry, "csv-6", decision_lm=different_model)
+    selection = skills.select_skills(runtime, registry, "chat-6", decision_lm=different_model)
     assert selection.automatic_available and [s.name for s in selection.active_skills] == [
         "data-analysis"
     ]
+
+
+def test_resolved_reanchor_model_preserves_provider_prefixes() -> None:
+    resolve = optimize.reanchor._resolved_reanchor_model
+    assert (
+        resolve("openai-chat:gateway-model", {"resolved_model": "gateway-model-2026"})
+        == "openai-chat:gateway-model-2026"
+    )
+    assert (
+        resolve("typesafe:jev-latest", {"resolved_model": "typesafe/jev-1.14.0"})
+        == "typesafe:jev-1.14.0"
+    )
+    assert (
+        resolve(
+            "typesafe:jev-latest",
+            {"resolved_model": "jev-1.14.0"},
+            dialect="typesafe",
+            api_mode="auto",
+        )
+        == "typesafe:jev-1.14.0"
+    )
+    assert (
+        resolve(
+            "openai/gpt-4o-mini",
+            {"resolved_model": "gpt-4o-mini-2024-07-18"},
+            dialect="openai_compatible",
+            api_mode="chat",
+        )
+        == "openai-chat:gpt-4o-mini-2024-07-18"
+    )
+
+
+def test_optimize_rlm_validates_zero_and_large_valset_budgets(
+    settings: Settings, tmp_path: Path
+) -> None:
+    dataset = _write_jsonl(
+        tmp_path / "rlm_budget.jsonl",
+        [
+            {"task": f"Q{i}", "answer": str(i), "verifier": {"type": "exact"}, "split": split}
+            for split, count in (("train", 1), ("val", 2), ("holdout", 1))
+            for i in range(count)
+        ],
+    )
+    with pytest.raises(ValueError, match="max_metric_calls must be at least 2"):
+        optimize.rlm_search.optimize_rlm(
+            settings,
+            database_url=_BRANCH_URL,
+            dataset=dataset,
+            output_path=tmp_path / "zero.json",
+            local_interpreter=True,
+            max_metric_calls=0,
+        )
+    large_val_dataset = _write_jsonl(
+        tmp_path / "rlm_large_val.jsonl",
+        [
+            {
+                "task": f"Q{split}-{i}",
+                "answer": str(i),
+                "verifier": {"type": "exact"},
+                "split": split,
+            }
+            for split, count in (
+                ("train", 1),
+                ("val", optimize.common.DEFAULT_MAX_METRIC_CALLS + 1),
+                ("holdout", 1),
+            )
+            for i in range(count)
+        ],
+    )
+    expected = optimize.common.DEFAULT_MAX_METRIC_CALLS + 1
+    with pytest.raises(ValueError, match=f"max_metric_calls must be at least {expected}"):
+        optimize.rlm_search.optimize_rlm(
+            settings,
+            database_url=_BRANCH_URL,
+            dataset=large_val_dataset,
+            output_path=tmp_path / "large.json",
+            local_interpreter=True,
+        )
 
 
 def test_optimize_memory_reanchor_and_cli_reminder(
@@ -4732,9 +4820,20 @@ def test_memory_recipe_native_gepa_keeps_holdout_out_of_search(memory_recipe):
     paired = memory_recipe.CounterLimit(
         90, "evaluating", optimize.common._ProgressEmitter(None), run
     )
-    rows = memory_recipe.holdout(
-        cases, {"baseline": "", "current": "bad", "proposal": selected}, paired
-    )
+    timeouts: list[float] = []
+    real_evaluate = dspy.Evaluate
+
+    class RecordingEvaluate(real_evaluate):
+        def __init__(self, **kwargs):
+            timeouts.append(kwargs.get("timeout"))
+            super().__init__(**kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(dspy, "Evaluate", RecordingEvaluate)
+        rows = memory_recipe.holdout(
+            cases, {"baseline": "", "current": "bad", "proposal": selected}, paired
+        )
+    assert timeouts == [0]
     assert len(rows) == 90 and set(observed) == {"holdout"}
 
 

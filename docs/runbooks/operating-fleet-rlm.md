@@ -72,7 +72,7 @@ uv pip compile backend/snapshot/requirements.in --python-version 3.13 \
   --only-binary :all: -o backend/snapshot/requirements.lock
 ```
 
-Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
+Record the source revision, image ID, region, and architecture. Set the ready `img_…` ID as `FLEET_DAYTONA_IMAGE` in staging and verify a fresh session. Check `daytona org limits` and the current sandbox inventory against expected concurrent cold sessions across workers. Reduce `FLEET_MAX_CONCURRENT_TURNS_PER_WORKER` if capacity is tight. Existing workspaces whose guest DSPy version mismatches the host are automatically deleted and replaced on reuse (`StaleImageError`); other workspaces age out under the configured lifecycle. Follow the [Daytona v2 staging and rollout checks](../daytona-v2-migration.md) to promote the tested backend and image together.
 
 ## Limit artifact publication
 
@@ -121,7 +121,7 @@ uv run python -m fleet_rlm.optimize --target skills --dataset skills.jsonl
 uv run python -m fleet_rlm.optimize --target memory --dataset memory.jsonl
 ```
 
-When deploying a ReAnchor-calibrated skill selector or memory gate from a local artifact, pin its exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. Promoting a Skill Selector job in Optimization pins the evaluated snapshot for skill routing. See the [evaluation guide](../evaluation.md).
+Chat serving ignores local `FLEET_SKILL_SELECTOR_PATH` and `FLEET_MEMORY_GATE_PATH` files because they lack verified provider provenance. To serve a ReAnchor-calibrated **Skill Selector** or **MemoryGate**, promote the completed run in **Optimization**; promotion pins both the registered provider and exact non-floating decision model snapshot. For offline CLI or acceptance checks with local artifacts, pin the same exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. See the [evaluation guide](../evaluation.md).
 
 To calibrate skill selection, upload a labeled JSONL file under **Optimization → Datasets** and run it with **Skill Selector (ReAnchor)**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../backend/eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../backend/eval_datasets/skill_routing_implicit.jsonl). Review required-skill recall, turns with extra activations, and explicit exclusions under **Runs**.
 
@@ -170,7 +170,7 @@ The command reads the files in name order and never changes them. It reports eac
 
 ## Test project publication
 
-Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0019_project_context`, then confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
+Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0020_deliverables`, then confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
 
 1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions`. Omit it for a standalone session. Filter sessions by either `project_id` or `standalone=true`. Membership is permanent.
 2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID, SHA-256 and opaque `version`. A replacement can keep the same ID and digest while changing the version.
@@ -196,7 +196,8 @@ Use one filename under `sources/`, `results/` or `notes/`. The save limit is 256
 4. List heads with `GET /api/projects/{id}/files`. Keep the returned `revision` on subsequent pages with `offset` and `limit` (default 20, maximum 100). Supply an exact `path` for newest-first history. Read verified bytes with `GET /api/projects/{id}/files/{file_id}`. Delete the source session and compare the download again. An unknown dependency list gives no freshness guarantee.
 5. Open a second thread without selecting files. Ask for the total and the currency from the first thread. Check Activity for a verified project file and follow the citation. Replace the source, confirm the prior result becomes stale and recompute. In Context approve a procedure. Delete its source thread and verify shared knowledge and files remain available while the exchange disappears. Search a separate project for the same terms to check isolation.
 6. Reload the answer. Follow Sources to the exact file revision, sibling exchange and supplied memory. Compare Activity with the stored transcript. Count model rows once per ID and separate roles. Count Python submissions once. For long traces follow `next_offset` with `?offset=N` on the same run trace endpoint. Exclude the omitted placeholder from span totals. A reused file still counts as a tool call. See the [Cedar comparison](../PRD/PROJECT-CONTEXT-EVALUATION.md).
-6. To rename or archive, send `expected_revision` and `name` or `archive: true` to `PATCH /api/projects/{id}`. Active roots, uploads and staging receipts block archive. Archived versions remain readable.
+7. On a project turn that declares a newly staged artifact, confirm `GET /api/projects/{id}/threads/{session_id}/results` lists the deliverable and auto-publishes it under `results/`. If publication is interrupted, call `POST /api/projects/{id}/threads/{session_id}/results/{item_id}/retry` to publish from the retained snapshot without invoking the model.
+8. To rename or archive, send `expected_revision` and `name` or `archive: true` to `PATCH /api/projects/{id}`. Active roots, uploads and staging receipts block archive. Archived versions remain readable.
 
 ### Recover a save
 
@@ -249,7 +250,7 @@ The second command prints only the fixture setup. Publish each pair in order usi
 
 For offline review, supply `project_cases.py --review reviews.jsonl`. Each row includes `case`, observed values for the reference fields (null means no unit or incomparable currencies), booleans `fresh_calculation`, `supported_attribution`, `complete`, and an array `unsupported_claims`. For recheck include `independent_recheck`. Inspect the actual source revisions, computation and answer. For Cedar record `calls`, `actions`, `input_tokens`, `decisions`, `python_errors`, `unnecessary_reopens` and `recovery_calls`. Keep justified verification separate from repeated discovery.
 
-Inspect `fleet.history.N` on the active RLM span for history sizes and retained and discarded iteration labels before action N. Multiple turns can share labels. Match model calls to predictor spans and count individual completed project tool calls inside each Python action.
+Inspect `fleet.history.N` on the active RLM span for history sizes and retained and discarded iteration labels before action N. Each task starts with fresh Python history. Match model calls to predictor spans and count individual completed project tool calls inside each Python action.
 
 Live execution needs separate budget approval. Use isolated Neon, private storage and Daytona. For the Decision comparison use `scripts/diagnostics/skill_routing_acceptance.py` with `--dataset backend/eval_datasets/project_routing.jsonl` from the root, a compatible incumbent ref, exact Decision snapshot and matching calibration. Include the existing policy restriction tests. Retain the general routing suite as a separate regression gate.
 

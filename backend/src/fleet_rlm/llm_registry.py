@@ -698,6 +698,46 @@ def _format_model_and_type(
     return f"{prefix}:{bare}", mode
 
 
+FLOATING_DECISION_MODELS: frozenset[str] = frozenset(
+    {"typesafe:jev-latest", "typesafe:jev-preview"}
+)
+_FLOATING_JEV_ALIASES: frozenset[str] = frozenset({"jev-latest", "jev-preview"})
+
+
+def normalize_decision_model(
+    model: str | None,
+    *,
+    dialect: str | None = None,
+    api_mode: ProviderApiMode = "auto",
+) -> str | None:
+    if not isinstance(model, str):
+        return None
+    cleaned = model.strip()
+    if not cleaned:
+        return None
+    if dialect:
+        normalized, _ = _format_model_and_type(dialect, api_mode, cleaned)
+        return normalized
+    lower = cleaned.lower()
+    if lower.startswith(("typesafe:", "typesafe/")):
+        bare = cleaned[9:].strip()
+        return f"typesafe:{bare}" if bare else None
+    return cleaned
+
+
+def is_floating_decision_model(model: str | None, *, dialect: str | None = None) -> bool:
+    cleaned = normalize_decision_model(model, dialect=dialect)
+    if cleaned is None:
+        return False
+    lower = cleaned.lower()
+    if lower.startswith("provider/"):
+        parts = cleaned.split("/", 2)
+        return len(parts) == 3 and is_floating_decision_model(parts[2])
+    if lower in FLOATING_DECISION_MODELS or lower in _FLOATING_JEV_ALIASES:
+        return True
+    return lower.startswith(("typesafe:", "typesafe/")) and lower[9:] in _FLOATING_JEV_ALIASES
+
+
 def build_dspy_lm(
     dialect: str | None,
     api_mode: ProviderApiMode,

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
+from fleet_rlm import llm_registry
 from fleet_rlm.opt_spec import IncumbentIdentity, OptimizationTarget
 
 from .core import _on_conflict
@@ -413,6 +414,28 @@ async def promote_optimization_artifact(
             return promotion
 
 
+_FLOATING_SQL_VALUES = tuple(
+    sorted(
+        llm_registry.FLOATING_DECISION_MODELS
+        | {"jev-latest", "jev-preview", "typesafe/jev-latest", "typesafe/jev-preview"}
+    )
+)
+
+
+def eligible_reanchor_promotion_clause():
+    """SQL predicate matching ReAnchor promotions pinned to an existing exact model snapshot."""
+    trimmed = func.lower(func.btrim(OptimizationPromotion.resolved_decision_model, " \t\r\n"))
+    return (
+        OptimizationPromotion.decision_provider_id.is_not(None)
+        & OptimizationPromotion.resolved_decision_model.is_not(None)
+        & (trimmed != "")
+        & trimmed.not_in(_FLOATING_SQL_VALUES)
+        & select(LLMProvider.id)
+        .where(LLMProvider.id == OptimizationPromotion.decision_provider_id)
+        .exists()
+    )
+
+
 async def rollback_optimization_target(
     db: SessionFactory,
     target: OptimizationTarget,
@@ -434,7 +457,7 @@ async def rollback_optimization_target(
             await connection.flush()
             if mode != "previous":
                 return None
-            previous = await connection.scalar(
+            query = (
                 select(OptimizationPromotion)
                 .where(
                     OptimizationPromotion.target == target,
@@ -444,10 +467,49 @@ async def rollback_optimization_target(
                 )
                 .order_by(OptimizationPromotion.promoted_at.desc(), OptimizationPromotion.id.desc())
                 .limit(1)
-                .with_for_update()
             )
-            if previous is None:
-                return None
+            if target in {"skills", "memory"}:
+                query = query.where(eligible_reanchor_promotion_clause())
+                candidate = await connection.scalar(query)
+                if candidate is None:
+                    return None
+                provider_id = candidate.decision_provider_id
+                if provider_id is None:
+                    raise OptimizationConflictError(
+                        "Previous promotion is missing its decision provider"
+                    )
+                # Lock provider before promotion row to match delete_llm_provider's lock order.
+                provider = await connection.get(
+                    LLMProvider, provider_id, with_for_update={"key_share": True}
+                )
+                if provider is None or llm_registry.is_floating_decision_model(
+                    candidate.resolved_decision_model, dialect=provider.dialect
+                ):
+                    raise OptimizationConflictError(
+                        "Previous promotion's decision provider or model is no longer eligible "
+                        "for rollback"
+                    )
+                previous = await connection.get(
+                    OptimizationPromotion,
+                    candidate.id,
+                    with_for_update=True,
+                    populate_existing=True,
+                )
+                if (
+                    previous is None
+                    or previous.active
+                    or previous.decision_provider_id != provider.id
+                    or llm_registry.is_floating_decision_model(
+                        previous.resolved_decision_model, dialect=provider.dialect
+                    )
+                ):
+                    raise OptimizationConflictError(
+                        "Previous promotion changed during rollback; retry"
+                    )
+            else:
+                previous = await connection.scalar(query.with_for_update())
+                if previous is None:
+                    return None
             previous.active = True
             previous.rolled_back_at = None
             return previous

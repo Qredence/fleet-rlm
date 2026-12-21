@@ -177,6 +177,7 @@ def replay(
                 devset=examples,
                 metric=metric,
                 num_threads=3,
+                timeout=0,
                 max_errors=6,
             )(predict)
             mlflow.flush_trace_async_logging()

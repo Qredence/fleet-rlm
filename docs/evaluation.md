@@ -99,7 +99,7 @@ example, prediction, score = result.results[0]
 
 ## How RLM candidates qualify
 
-Direct evaluations use DSPy 3.5.1 with `timeout=0` to disable speculative
+Direct optimizer and procedure-memory evaluations use DSPy 3.5.1 with `timeout=0` to disable speculative
 resubmission. Intentional repeats remain separate, and each arm checks its own
 evidence for completeness. Provider retries and GEPA's internal evaluation are independent.
 
