@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import case, func, literal_column, select, text, update
+from sqlalchemy import case, delete, func, literal_column, select, text, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -16,6 +16,7 @@ from .core import _lock_session
 from .models import (
     _UPLOAD_LEASE,
     INLINE_DOCUMENT_PREFIX,
+    Deliverable,
     File,
     Project,
     ProjectFile,
@@ -163,12 +164,45 @@ class _Answer:
     inputs: list[dict] | None
 
 
+async def _retained_file(db: AsyncSession, session_id: UUID, deliverable: UUID) -> File:
+    query = (
+        select(Deliverable)
+        .join(Run)
+        .where(
+            Deliverable.id == deliverable,
+            Deliverable.published_id.is_(None),
+            Run.session_id == session_id,
+            Run.status == "completed",
+            Run.kind == "root",
+        )
+        .with_for_update(of=Deliverable)
+    )
+    item = (await db.scalars(query)).one_or_none()
+    if item is None:
+        raise ProjectError("Result unavailable or already shared")
+    return File(
+        id=item.file_id,
+        session_id=session_id,
+        path=item.path,
+        kind="artifact",
+        origin_run_id=item.run_id,
+        object_key=item.object_key,
+        size_bytes=item.size_bytes,
+        sha256=item.sha256,
+    )
+
+
 async def _source(
-    db: AsyncSession, project_id: UUID, source: FileSource | AnswerSource
+    db: AsyncSession,
+    project_id: UUID,
+    source: FileSource | AnswerSource,
+    deliverable: UUID | None = None,
 ) -> File | _Answer:
     member = await _lock_session(db, source.session_id)
     if member.project_id != project_id:
         raise ProjectError("Source not found", 404)
+    if deliverable is not None:
+        return await _retained_file(db, member.id, deliverable)
     if isinstance(source, FileSource):
         file = await db.scalar(
             select(File)
@@ -231,7 +265,7 @@ async def _check_head(db: AsyncSession, project_id: UUID, save: Save) -> None:
 
 
 async def reserve(
-    factory: SessionFactory, project_id: UUID, save: Save
+    factory: SessionFactory, project_id: UUID, save: Save, *, deliverable: UUID | None = None
 ) -> tuple[ProjectFile, str | bytes | None]:
     digest = hashlib.sha256(save.model_dump_json().encode()).hexdigest()
     async with factory.begin() as db:
@@ -257,7 +291,7 @@ async def reserve(
             return receipt, None
         if project.archived_at:
             raise ProjectError("Project is archived")
-        source = await _source(db, project_id, save.source)
+        source = await _source(db, project_id, save.source, deliverable)
         await _check_head(db, project_id, save)
         size = source.size_bytes if isinstance(source, File) else len(source.content)
         if size > 256 * 1024**2:
@@ -287,11 +321,13 @@ async def reserve(
         return receipt, source.object_key if isinstance(source, File) else source.content
 
 
-async def publish(factory: SessionFactory, row: ProjectFile, save: Save) -> ProjectFile:
+async def publish(
+    factory: SessionFactory, row: ProjectFile, save: Save, *, deliverable: UUID | None = None
+) -> ProjectFile:
     async with factory.begin() as db:
         project = await lock_active_project(db, row.project_id, exclusive=True)
         try:
-            await _source(db, project.id, save.source)
+            source = await _source(db, project.id, save.source, deliverable)
         except (SessionNotFoundError, ProjectError) as error:
             raise ProjectError("Source changed during save") from error
         receipt = await db.get(ProjectFile, row.id, with_for_update=True)
@@ -306,6 +342,22 @@ async def publish(factory: SessionFactory, row: ProjectFile, save: Save) -> Proj
         receipt.revision = project.revision
         receipt.search_text = row.search_text if "search_text" in vars(row) else None
         receipt.state = "committed"
+        if deliverable is not None:
+            await db.execute(
+                update(Deliverable).where(Deliverable.id == deliverable).values(published_id=row.id)
+            )
+            # A newer head makes older retries for this thread path impossible.
+            assert isinstance(source, File) and source.origin_run_id is not None
+            older = select(Run.id).where(
+                Run.session_id == source.session_id, Run.id < source.origin_run_id
+            )
+            await db.execute(
+                delete(Deliverable).where(
+                    Deliverable.run_id.in_(older),
+                    Deliverable.path == source.path,
+                    Deliverable.published_id.is_(None),
+                )
+            )
     return receipt
 
 
@@ -415,6 +467,13 @@ async def freshness(
     db: AsyncSession, project_id: UUID, pin: int, rows: list[ProjectFile]
 ) -> dict[UUID, Freshness]:
     """Compare each recorded dependency, transitively, with its path's head at the pin."""
+    verdicts = await _file_verdicts(db, project_id, pin, rows)
+    return {row.id: verdicts.judge(row.id) for row in rows}
+
+
+async def _file_verdicts(
+    db: AsyncSession, project_id: UUID, pin: int, rows: list[ProjectFile]
+) -> "_Verdicts":
     known = await _ancestors(db, project_id, rows)
     heads = dict(
         (
@@ -430,8 +489,7 @@ async def freshness(
             )
         ).all()
     )
-    verdicts = _Verdicts(known, heads)
-    return {row.id: verdicts.judge(row.id) for row in rows}
+    return _Verdicts(known, heads)
 
 
 async def _ancestors(
@@ -509,30 +567,27 @@ async def require_versions(factory: SessionFactory, project_id: UUID, ids: list[
         raise ProjectError("Project file not found", 404)
 
 
-async def pinned_version(
-    factory: SessionFactory, project_id: UUID, pin: int, file_id: UUID
-) -> tuple[ProjectFile, bool]:
-    """Return a committed version visible at the pin and whether it is its path's head."""
+async def pinned_versions(
+    factory: SessionFactory, project_id: UUID, pin: int, ids: tuple[UUID, ...]
+) -> dict[UUID, tuple[ProjectFile, bool, Freshness]]:
     async with factory() as db:
-        row = await db.scalar(
-            select(ProjectFile).where(
-                ProjectFile.id == file_id,
-                ProjectFile.project_id == project_id,
-                ProjectFile.state == "committed",
-                ProjectFile.revision <= pin,
+        rows = list(
+            await db.scalars(
+                select(ProjectFile).where(
+                    ProjectFile.id.in_(ids),
+                    ProjectFile.project_id == project_id,
+                    ProjectFile.state == "committed",
+                    ProjectFile.revision <= pin,
+                )
             )
         )
-        if row is None:
+        if len(rows) != len(set(ids)):
             raise ProjectError("Project file not found", 404)
-        head = await db.scalar(
-            select(func.max(ProjectFile.revision)).where(
-                ProjectFile.project_id == project_id,
-                ProjectFile.path == row.path,
-                ProjectFile.state == "committed",
-                ProjectFile.revision <= pin,
-            )
-        )
-    return row, head == row.revision
+        verdicts = await _file_verdicts(db, project_id, pin, rows)
+    return {
+        row.id: (row, verdicts.heads[row.path] == row.revision, verdicts.judge(row.id))
+        for row in rows
+    }
 
 
 async def pinned_heads(

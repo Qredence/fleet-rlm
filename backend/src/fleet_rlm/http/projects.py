@@ -1,34 +1,26 @@
 """Workspace-authorized projects and explicit publication."""
 
 import asyncio
-import unicodedata
-from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
 
 from ..db import projects as catalog
-from ..db.models import Project, ProjectFile, ProjectSkill
-from ..storage import StorageError, StorageIntegrityError, StorageObjectMissing
+from ..db.models import Deliverable, Project, ProjectFile, ProjectSkill
 from .dependencies import (
     DbDep,
-    Runtime,
     RuntimeDep,
     _clean_display_name,
-    _safe_component,
     _skill_registry,
     _TemporaryFileResponse,
 )
-
-_TRANSFER_SECONDS = 240
-_transfers: set[asyncio.Task[None]] = set()
+from .publication import Version, _path, _results, _save, _version, retry_result
 
 router = APIRouter(prefix="/projects")
 Limit = Annotated[int, Query(ge=1, le=100)]
@@ -60,24 +52,6 @@ class ProjectView(BaseModel, from_attributes=True):
 
 class PolicyEdit(catalog.Policy):
     expected_version: Revision
-
-
-class Version(BaseModel, from_attributes=True):
-    id: UUID
-    project_id: UUID
-    request_id: UUID
-    state: str
-    path: str
-    revision: int | None
-    sha256: str
-    size_bytes: int
-    source_kind: str
-    source_session_id: UUID
-    source_file_id: UUID | None
-    source_run_id: UUID | None
-    dependency_ids: list[UUID] | None
-    created_at: datetime
-    freshness: catalog.Freshness | None = None
 
 
 class Page(BaseModel):
@@ -158,18 +132,6 @@ async def edit_policy(
     )
 
 
-def _path(raw: str) -> str:
-    path = unicodedata.normalize("NFC", raw)
-    folder, _, name = path.partition("/")
-    if (
-        folder not in {"sources", "results", "notes"}
-        or not _safe_component(name)
-        or name.startswith("inline-message-")
-    ):
-        raise HTTPException(422, "Use sources, results or notes followed by one safe filename")
-    return path
-
-
 @router.get("/{project_id}/files")
 async def files(
     project_id: UUID,
@@ -186,42 +148,6 @@ async def files(
     return Page(revision=pin, files=[_version(row, verdicts.get(row.id)) for row in rows])
 
 
-def _version(row: ProjectFile, freshness: catalog.Freshness | None = None) -> Version:
-    return Version.model_validate(row).model_copy(update={"freshness": freshness})
-
-
-async def _committed(factory: catalog.SessionFactory, row: ProjectFile) -> Version:
-    if row.revision is None:
-        return _version(row)
-    async with factory() as db:
-        verdicts = await catalog.freshness(db, row.project_id, row.revision, [row])
-    return _version(row, verdicts[row.id])
-
-
-async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> None:
-    if isinstance(source, str):
-        source = await runtime.storage.copy_verified(
-            source, row.object_key, sha256=row.sha256, size=row.size_bytes
-        )
-    else:
-        with TemporaryDirectory(prefix="fleet-note-") as directory:
-            path = Path(directory) / "answer.txt"
-            await asyncio.to_thread(path.write_bytes, source)
-            if await runtime.storage.put_object(row.object_key, path) != (
-                row.sha256,
-                row.size_bytes,
-            ):
-                raise StorageIntegrityError("Note verification failed")
-
-    if (
-        source
-        and b"\x00" not in source
-        and Path(row.path).suffix.lower()
-        in {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".py", ".yaml", ".yml", ".log"}
-    ):
-        row.search_text = source[:65536].decode("utf-8", "replace")
-
-
 @router.post("/{project_id}/files", status_code=201)
 async def save_file(
     project_id: UUID, payload: catalog.Save, response: Response, runtime: RuntimeDep
@@ -229,35 +155,7 @@ async def save_file(
     payload.path = _path(payload.path)
     if isinstance(payload.source, catalog.AnswerSource) and not payload.path.startswith("notes/"):
         raise HTTPException(422, "Save reviewed answers under notes/")
-    factory = runtime.sessionmaker
-    row, source = await catalog.reserve(factory, project_id, payload)
-    if source is None:
-        response.status_code = 200 if row.state == "committed" else 202
-        if row.state == "staging":
-            response.headers["Retry-After"] = "2"
-        return await _committed(factory, row)
-    try:
-        # The blocking SDK can outlive the deadline. Only this request may commit.
-        transfer = asyncio.create_task(_transfer(runtime, row, source))
-        _transfers.add(transfer)
-        transfer.add_done_callback(_transfers.discard)
-        async with asyncio.timeout(_TRANSFER_SECONDS):
-            await asyncio.shield(transfer)
-        committed = await catalog.publish(factory, row, payload)
-    except (Exception, asyncio.CancelledError) as error:
-        # A lost commit acknowledgement must never cause deletion of a committed object.
-        with suppress(SQLAlchemyError):
-            await catalog.abandon(factory, row.id)
-        if isinstance(error, StorageObjectMissing):
-            raise HTTPException(409, "Source unavailable. Refresh before retrying.") from error
-        if isinstance(error, (StorageError, TimeoutError, SQLAlchemyError)):
-            raise HTTPException(
-                503,
-                "Save unavailable. Retry the same request to check its status.",
-                headers={"Retry-After": "2"},
-            ) from error
-        raise
-    return await _committed(factory, committed)
+    return await _save(project_id, payload, response, runtime)
 
 
 @router.get("/{project_id}/files/{file_id}")
@@ -319,3 +217,19 @@ async def remove_skill(project_id: UUID, name: str, db: DbDep) -> None:
         if not skill:
             raise HTTPException(404, "Project Skill not found")
         await db.delete(skill)
+
+
+@router.get("/{project_id}/threads/{session_id}/results")
+async def thread_results(project_id: UUID, session_id: UUID, db: DbDep):
+    rows = await db.scalars(_results(project_id, session_id).order_by(Deliverable.id.desc()))
+    return [
+        {"id": item.id, "path": item.path, "run_id": item.run_id, "published_id": item.published_id}
+        for item in rows
+    ]
+
+
+@router.post("/{project_id}/threads/{session_id}/results/{item_id}/retry")
+async def retry_share(
+    project_id: UUID, session_id: UUID, item_id: UUID, runtime: RuntimeDep
+) -> Version:
+    return await retry_result(project_id, session_id, item_id, runtime)

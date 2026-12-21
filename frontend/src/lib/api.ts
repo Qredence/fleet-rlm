@@ -52,6 +52,13 @@ export interface ProjectPolicy {
 export type ProjectFolder = 'sources' | 'results' | 'notes'
 export type Freshness = 'source' | 'current' | 'stale' | 'unknown'
 
+export interface ThreadResult {
+  id: string
+  run_id: string
+  path: string
+  published_id: string | null
+}
+
 export interface ProjectFile {
   id: string
   project_id: string
@@ -704,6 +711,10 @@ export function createApi(token?: string) {
       }
       return page
     },
+    threadResults: (id: string, session: string, signal?: AbortSignal) =>
+      json<ThreadResult[]>(`${projectPath(id)}/threads/${encodeURIComponent(session)}/results`, { signal }),
+    retryResult: (id: string, session: string, item: string) =>
+      json<ProjectFile>(`${projectPath(id)}/threads/${encodeURIComponent(session)}/results/${encodeURIComponent(item)}/retry`, { method: 'POST' }),
     async saveProjectFile(id: string, save: ProjectSave) {
       const response = await request(`${projectPath(id)}/files`, writeJson('POST', save))
       return { file: await response.json() as ProjectFile, pending: response.status === 202 }

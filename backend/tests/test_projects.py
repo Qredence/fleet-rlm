@@ -32,7 +32,7 @@ from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
 from fleet_rlm.http import chat, turn_context, turn_workspace
-from fleet_rlm.http import projects as routes
+from fleet_rlm.http import publication as routes
 from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
 from fleet_rlm.storage import ObjectStorage
 
@@ -179,8 +179,8 @@ async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
     payload = request(t.file)
     publish = projects.publish
 
-    async def lose_ack(*args):
-        await publish(*args)
+    async def lose_ack(*args, **kwargs):
+        await publish(*args, **kwargs)
         raise OperationalError("commit", {}, RuntimeError("ack lost"))
 
     monkeypatch.setattr(projects, "publish", lose_ack)
@@ -573,6 +573,10 @@ class _Sandbox:
         async def run(*, argv, **_options):
             if argv[0] == "rm":
                 self.removed.append(argv[-1])
+            if argv[0] == "python" and "file_digest" in argv[2]:
+                content = self.files.get(argv[-3], b"")
+                if hashlib.sha256(content).hexdigest() != argv[-2]:
+                    return SimpleNamespace(exit_code=1)
             return SimpleNamespace(exit_code=0)
 
         async def upload(source, destination, *, atomic):
@@ -645,6 +649,9 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
             await tools["search_project_context"]("rows", "bad")
         assert row["path"] == "sources/rows.csv" and row["status"] == "completed"
         inputs = files.inputs()
+        sandbox.files[opened["path"]] = b"changed"
+        with pytest.raises(turn_workspace.SandboxStartupError, match="integrity"):
+            await files.open(UUID(v1["id"]))
     assert sandbox.removed == [opened["path"].rsplit("/", 1)[0]]
     assert inputs == [
         {
@@ -1037,3 +1044,60 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
             )
     memory = await asyncio.wait_for(remembering, 5)
     assert memory.project_id == pid
+
+
+async def test_declared_results_retry_exact_snapshot_after_replacement(project):
+    t = project
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+
+    async def finish(content, declare):
+        root = await db.acquire_root_run(t.db, t.a, "generate")
+        key = t.storage.new_key(t.a)
+        t.storage.objects[key] = content
+        assert await db.finish_run(
+            t.db,
+            root.id,
+            status="completed",
+            answer="done",
+            declared_paths=(
+                "/workspace/artifacts/inline-message-result.txt",
+                "artifacts/inline-message-result.txt",
+            )
+            if declare
+            else (),
+            files=[
+                dict(
+                    path="artifacts/inline-message-result.txt",
+                    kind="artifact",
+                    object_key=key,
+                    sha256=hashlib.sha256(content).hexdigest(),
+                    size_bytes=len(content),
+                )
+            ],
+        )
+        return root, key
+
+    root, key = await finish(b"original", True)
+    copy = t.storage.copy_verified
+    t.storage.copy_verified = AsyncMock(side_effect=TimeoutError)
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root.id)
+    t.storage.copy_verified = copy
+    await finish(b"draft", False)
+    assert key not in [r.object_key for r in await db.list_discarded_objects(t.db, t.a)]
+    [item] = (await t.client.get(endpoint)).json()
+    assert item["published_id"] is None
+    retry = endpoint + "/" + item["id"] + "/retry"
+    assert (await t.client.post(retry.replace(t.p, t.q))).status_code == 404
+    response = await t.client.post(retry)
+    assert response.status_code == 200
+    saved = response.json()
+    assert saved["sha256"] == hashlib.sha256(b"original").hexdigest()
+    assert (await t.client.post(retry)).json()["id"] == saved["id"]
+    await finish(b"stale", True)
+    pending = next(r for r in (await t.client.get(endpoint)).json() if not r["published_id"])
+    root, _ = await finish(b"new", True)
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root.id)
+    [head] = (await t.client.get(t.files)).json()["files"]
+    assert head["path"] == saved["path"] and head["revision"] > saved["revision"]
+    assert (await t.client.post(endpoint + "/" + pending["id"] + "/retry")).status_code == 404
+    assert (await t.client.post(retry)).json()["id"] == saved["id"]

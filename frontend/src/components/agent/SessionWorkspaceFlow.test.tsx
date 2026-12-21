@@ -511,6 +511,7 @@ describe('SessionWorkspace', () => {
       projectSkills: vi.fn(async () => []),
       searchProject: vi.fn(async () => []),
       listMemories: vi.fn(async () => []),
+      threadResults: vi.fn(async () => []),
       listProjectFiles: vi.fn(async () => ({ revision: 3, files: heads })),
       getProjectFile: vi.fn(async () => new Response('a,b')),
       saveProjectFile: vi.fn(async (_id: string, save: { path: string }) => ({
@@ -627,6 +628,22 @@ describe('SessionWorkspace', () => {
       expect(await screen.findByText('Files are down')).toBeTruthy()
       expect(screen.queryByText(/Nothing saved yet/)).toBeNull()
       expect(await screen.findAllByText('Unavailable')).toHaveLength(2)
+    })
+
+    it('retries the saved result without submitting a new turn', async () => {
+      const retryResult = vi.fn(async () => saved({ id: 'v4' }))
+      const latest = { id: 'result', path: 'artifacts/book.xlsx', run_id: 'run', published_id: null }
+      const api = projectApi({ retryResult, threadResults: vi.fn(async () => retryResult.mock.calls.length
+        ? [{ ...latest, published_id: 'v4' }]
+        : [latest, { ...latest, id: 'older', run_id: 'previous' }]) })
+      const { user } = renderWorkspace(api, { session: projectSession, project })
+      const buttons = await screen.findAllByRole('button', { name: 'Retry sharing' })
+      expect(buttons).toHaveLength(2)
+      buttons[0]!.focus()
+      await user.keyboard('{Enter}')
+      expect(retryResult).toHaveBeenCalledWith(project.id, projectSession.id, 'result')
+      expect(await screen.findByText('Shared with project')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Retry sharing' })).toBeNull()
     })
 
     it('offers the newer revision of the open file after a refresh', async () => {

@@ -165,7 +165,7 @@ export function ProjectFolder({ files, now, onOpen, onDownload, onRecompute, ...
       key: `file:${file.path}`, rank: 1, icon: <FileText />, title: fileName(file.path), label: `Preview ${file.path}`,
       note: file.freshness === 'stale' && <Badge variant="destructive">Source changed</Badge>,
       meta: [
-        kindOf(file.path), formatFileSize(file.size_bytes), `Revision ${file.revision}`, file.freshness && freshnessNotes[file.freshness],
+        kindOf(file.path), file.source_session_id && `Thread ${file.source_session_id.slice(-8)}`, formatFileSize(file.size_bytes), `Revision ${file.revision}`, file.freshness && freshnessNotes[file.freshness],
       ].filter(Boolean).join(' · '),
       edited: file.created_at, now, onOpen: () => onOpen(file),
       actions: (

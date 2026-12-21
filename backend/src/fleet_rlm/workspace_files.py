@@ -265,6 +265,13 @@ async def _upload_verified_file(
         if result.exit_code != 0:
             raise SandboxStartupError("Could not create the Daytona file directory")
         await sandbox.fs.upload_file(source, destination, atomic=True)
+        await verify_staged_file(sandbox, destination, sha256, size, timeout)
+
+
+async def verify_staged_file(
+    sandbox: AsyncSandbox, destination: str, sha256: str, size: int, timeout: int
+) -> None:
+    async with asyncio.timeout(timeout):
         result = await sandbox.process.run(
             argv=[
                 "python",
@@ -273,7 +280,14 @@ async def _upload_verified_file(
 import hashlib
 import sys
 
-with open(sys.argv[1], 'rb') as file:
+import os
+import stat
+
+with open(sys.argv[1], 'rb', opener=lambda path, flags: os.open(
+    path, flags | os.O_NOFOLLOW | os.O_NONBLOCK
+)) as file:
+    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+        raise SystemExit(1)
     digest = hashlib.file_digest(file, 'sha256').hexdigest()
     if (digest, file.tell()) != (sys.argv[2], int(sys.argv[3])):
         raise SystemExit(1)

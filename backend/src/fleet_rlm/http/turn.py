@@ -24,6 +24,7 @@ from ..tracing import preview, record
 from ..tracing import span as workspace_span
 from .dependencies import Runtime, _session, _try_object_cleanup
 from .models import _effective_settings, _interactive_models
+from .publication import share_completed
 from .turn_common import (
     Turn,
     _active_trace_id,
@@ -451,6 +452,8 @@ class TurnExecution:
             children = self.stream.pending_child_snapshots()
         if self.project is not None:
             payload["project_inputs"] = self.project.inputs()
+            if status == "completed" and self.artifacts:
+                payload["declared_paths"] = tuple(getattr(self.result, "artifact_paths", ()) or ())
         return await _finish_root(
             self.sessionmaker,
             self.turn,
@@ -598,6 +601,14 @@ class TurnExecution:
 
         self.turn.permit.release()
         if publication.committed and self.status == "completed" and self.result is not None:
+            if self.turn.project_id and self.artifacts:
+                self.background.add_task(
+                    share_completed,
+                    self.runtime,
+                    self.turn.project_id,
+                    self.turn.session_id,
+                    self.turn.run_id,
+                )
             self.background.add_task(
                 _consolidate,
                 self.runtime,

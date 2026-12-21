@@ -17,6 +17,7 @@ import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import { ChatHeader } from './ChatHeader'
 import { ChatTranscript } from './ChatTranscript'
 import { ComposerArea } from './ComposerArea'
+import { ProjectResults } from './ProjectResults'
 import { WorkspaceAttachments } from './WorkspaceAttachments'
 import { WorkspaceInspector } from './WorkspaceInspector'
 
@@ -181,6 +182,7 @@ export function SessionWorkspace({
                 },
               }}
             />
+            <ProjectResults key={session.id} visible={visible} active={active} api={api} projectId={projectId} sessionId={session.id} refresh={projectFiles.refresh} />
             <ComposerArea
               api={api} session={session} inProject={Boolean(projectId)} chat={chat} model={model} draft={draft} files={files}
               sharing={sharing} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
