@@ -224,10 +224,11 @@ def _build_reanchor_case_deltas(
 
 def _pin_reminder(env_var: str, output_path: Path, decision_model: str) -> str:
     return (
-        f"IMPORTANT: Before deploying {output_path} via {env_var}, pin the exact "
-        f"TypeSafe Jev model snapshot in FLEET_DECISION_MODEL (currently {decision_model!r}; "
-        "do not keep floating 'typesafe:jev-latest') so decision probabilities match calibrated "
-        "thresholds."
+        f"IMPORTANT: Chat serving ignores local gate files such as {output_path} ({env_var}). "
+        "To serve this calibration, promote it in Optimization with a registered provider and "
+        f"exact model snapshot (currently {decision_model!r}; do not keep floating "
+        "'typesafe:jev-latest'). For offline CLI or acceptance checks, pin the same snapshot "
+        "in FLEET_DECISION_MODEL."
     )
 
 
@@ -307,10 +308,29 @@ def _fetch_jev_metadata(
     return metadata
 
 
-def _resolved_reanchor_model(configured: str, metadata: Mapping[str, Any]) -> str:
+def _resolved_reanchor_model(
+    configured: str,
+    metadata: Mapping[str, Any],
+    *,
+    dialect: str | None = None,
+    api_mode: llm_registry.ProviderApiMode = "auto",
+) -> str:
     resolved = str(metadata.get("resolved_model") or configured).strip()
-    if configured.startswith("typesafe:") and ":" not in resolved:
-        return f"typesafe:{resolved}"
+    if dialect:
+        return (
+            llm_registry.normalize_decision_model(resolved, dialect=dialect, api_mode=api_mode)
+            or configured
+        )
+    if configured.startswith("typesafe:"):
+        bare = resolved
+        if bare.lower().startswith(("typesafe:", "typesafe/")):
+            bare = bare[9:].strip()
+        return f"typesafe:{bare}" if bare else configured
+    if ":" not in resolved and "/" not in resolved:
+        for separator in (":", "/"):
+            if separator in configured:
+                prefix, _ = configured.split(separator, 1)
+                return f"{prefix}{separator}{resolved}"
     return resolved
 
 
@@ -547,8 +567,7 @@ def _run_reanchor(
         dspy.context(lm=decision_lm),
     ):
         mlflow_run_id = _active_mlflow_run_id()
-        baseline_predictor = predictor.deepcopy()
-        baseline_parameters = _extract_reanchor_parameters(baseline_predictor)
+        baseline_parameters = _extract_reanchor_parameters(predictor)
         if progress.enabled:
             progress.emit(
                 "reanchor_cv",
@@ -582,7 +601,7 @@ def _run_reanchor(
                 baseline_score=baseline_score_num,
                 best_score=optimized_score_num,
             )
-            diag_before, before_records = _diagnose(target, baseline_predictor, holdout)
+            diag_before, before_records = _diagnose(target, predictor, holdout)
             diag_after, after_records = _diagnose(target, compiled, holdout)
         else:
             diag_before, before_records = {}, []
@@ -630,7 +649,12 @@ def _run_reanchor(
             api_key=decision_spec.api_key if decision_spec is not None else None,
             base_url=decision_spec.base_url if decision_spec is not None else None,
         )
-        resolved_decision_model = _resolved_reanchor_model(effective_decision_model, jev_metadata)
+        resolved_decision_model = _resolved_reanchor_model(
+            effective_decision_model,
+            jev_metadata,
+            dialect=decision_spec.dialect if decision_spec is not None else None,
+            api_mode=decision_spec.api_mode if decision_spec is not None else "auto",
+        )
         if saved:
             _save_reanchor(compiled, output_path, resolved_decision_model)
         report.update(

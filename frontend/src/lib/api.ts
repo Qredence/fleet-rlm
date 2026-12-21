@@ -52,6 +52,13 @@ export interface ProjectPolicy {
 export type ProjectFolder = 'sources' | 'results' | 'notes'
 export type Freshness = 'source' | 'current' | 'stale' | 'unknown'
 
+export interface ThreadResult {
+  id: string
+  run_id: string
+  path: string
+  published_id: string | null
+}
+
 export interface ProjectFile {
   id: string
   project_id: string
@@ -704,6 +711,15 @@ export function createApi(token?: string) {
       }
       return page
     },
+    threadResults: (id: string, session: string, signal?: AbortSignal) =>
+      json<ThreadResult[]>(`${projectPath(id)}/threads/${encodeURIComponent(session)}/results`, { signal }),
+    async retryResult(id: string, session: string, item: string, signal?: AbortSignal) {
+      const response = await request(
+        `${projectPath(id)}/threads/${encodeURIComponent(session)}/results/${encodeURIComponent(item)}/retry`,
+        { method: 'POST', signal },
+      )
+      return { file: await response.json() as ProjectFile, pending: response.status === 202 }
+    },
     async saveProjectFile(id: string, save: ProjectSave) {
       const response = await request(`${projectPath(id)}/files`, writeJson('POST', save))
       return { file: await response.json() as ProjectFile, pending: response.status === 202 }
@@ -764,8 +780,13 @@ export function createApi(token?: string) {
       return result.memory
     },
     listSkills: (signal?: AbortSignal, projectId?: string) => json<Skill[]>(projectId ? `/api/skills?project_id=${encodeURIComponent(projectId)}` : '/api/skills', { signal }),
-    getSkill: (name: string, signal?: AbortSignal) =>
-      json<SkillDetail>(`/api/skills/${encodeURIComponent(name)}`, { signal }),
+    getSkill: (name: string, signal?: AbortSignal, projectId?: string) =>
+      json<SkillDetail>(
+        projectId
+          ? `/api/skills/${encodeURIComponent(name)}?project_id=${encodeURIComponent(projectId)}`
+          : `/api/skills/${encodeURIComponent(name)}`,
+        { signal },
+      ),
     installSkill: (id: string, path: string, sha256: string) =>
       json<Skill>(`${sessionPath(id)}/skills`, writeJson('POST', { path, sha256 })),
     listModels: (signal?: AbortSignal) => json<ModelCatalog>('/api/models', { signal }),

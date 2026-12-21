@@ -61,6 +61,7 @@ from .optimization import (
     begin_optimization_dataset_deletion,
     create_optimization_dataset,
     create_optimization_job,
+    eligible_reanchor_promotion_clause,
     finish_optimization_dataset_deletion,
     finish_optimization_job,
     get_optimization_dataset,

@@ -128,25 +128,25 @@ async def _prepare_turn(
     runtime: RuntimeDep,
 ) -> AsyncIterator[Turn]:
     prompt = payload.latest_prompt()
-    member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-    registry = await _skill_registry(runtime, member.project_id)
-    skills_by_name = registry.pin_names()
-    pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
-    if set(pinned) - skills_by_name.keys():
-        raise HTTPException(422, "Unknown pinned Skill")
-    for name in pinned:
-        if reason := skills_by_name[name].unavailable_reason(runtime.settings):
-            raise HTTPException(422, reason)
-
-    admitted = (registry, pinned)
-
-    def admit(policy: dict | None) -> None:
-        # Checked against the project's settings snapshot while admission holds its lock.
-        nonlocal admitted
-        admitted = _project_skills(registry, pinned, policy, runtime.settings)
-
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
+        member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+        registry = await _skill_registry(runtime, member.project_id)
+        skills_by_name = registry.pin_names()
+        pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
+        if set(pinned) - skills_by_name.keys():
+            raise HTTPException(422, "Unknown pinned Skill")
+        for name in pinned:
+            if reason := skills_by_name[name].unavailable_reason(runtime.settings):
+                raise HTTPException(422, reason)
+
+        admitted = (registry, pinned)
+
+        def admit(policy: dict | None) -> None:
+            # Checked against the project's settings snapshot while admission holds its lock.
+            nonlocal admitted
+            admitted = _project_skills(registry, pinned, policy, runtime.settings)
+
         deadline = (
             asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - 5
         )

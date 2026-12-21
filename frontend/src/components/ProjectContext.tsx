@@ -7,7 +7,7 @@ import { PanelAction, PanelToolbar, PanelTrail } from '@/components/PanelList'
 import { PanelError, PanelLoading } from '@/components/PanelStatus'
 import { ContextConversations, ContextResults, ContextRoot, ProjectFolder, ThreadFolder } from '@/components/ProjectContextLists'
 import { ProjectFileView, type FileChoice } from '@/components/ProjectFileView'
-import { ProjectMemories, ProjectSkills } from '@/components/ProjectKnowledge'
+import { ProjectMemories, ProjectSkills, ProjectSkillView } from '@/components/ProjectKnowledge'
 import type { Removal } from '@/components/RemoveKnowledgeDialog'
 import { buttonVariants } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -36,6 +36,7 @@ interface ProjectContextProps extends FileChoice {
   api: FleetApi
   project: Project
   files: Pick<ReturnType<typeof useProjectFiles>, 'page' | 'error' | 'refresh' | 'history'>
+  threadTitles?: ReadonlyMap<string, string>
   place: ContextPlace
   onPlaceChange: (place: ContextPlace) => void
   /** The saved project file open in the panel. */
@@ -78,7 +79,7 @@ function latestOf(file?: ProjectFile, heads?: ProjectFile[]) {
  * with the path back on top. Opening a file adds it to the same path.
  */
 export function ProjectContext({
-  api, project, files, place, onPlaceChange, file, onOpenFile, onCloseFile, selected, onToggle, onRecompute,
+  api, project, files, threadTitles, place, onPlaceChange, file, onOpenFile, onCloseFile, selected, onToggle, onRecompute,
   onEditInstructions, thread, children,
 }: ProjectContextProps) {
   // Ages are measured from when the panel opened, so rows stay stable while it is shown.
@@ -87,6 +88,7 @@ export function ProjectContext({
   const [showVersions, setShowVersions] = useState(false)
   const [actionError, setActionError] = useState('')
   const [removal, setRemoval] = useState<Removal | null>(null)
+  const [skillRefresh, setSkillRefresh] = useState(0)
   const shared = useProjectKnowledge(api, project)
   const searched = (query ?? '').trim()
   const results = useProjectSearch(api, project.id, searched)
@@ -155,6 +157,7 @@ export function ProjectContext({
           setActionError('')
           files.refresh()
           shared.refresh()
+          setSkillRefresh((value) => value + 1)
         }}
       />
       {error && <div className="shrink-0 p-2.5"><PanelError>{error}</PanelError></div>}
@@ -178,8 +181,8 @@ export function ProjectContext({
                 <ContextResults query={searched} results={results} heads={heads ?? []} onOpen={open} onOpenFile={openFile} />
               ) : (
                 <ContextView
-                  project={project} place={place} heads={heads} filesFailed={Boolean(files.error)} thread={thread} now={now}
-                  knowledge={shared.knowledge} knowledgeFailed={Boolean(shared.error)} conversations={shared.conversations}
+                  api={api} project={project} place={place} heads={heads} threadTitles={threadTitles} filesFailed={Boolean(files.error)} thread={thread} now={now}
+                  knowledge={shared.knowledge} knowledgeFailed={Boolean(shared.error)} conversations={shared.conversations} skillRefresh={skillRefresh}
                   selected={selected} onToggle={onToggle} onOpen={open} onOpenFile={openFile} onDownload={download}
                   onRecompute={onRecompute} onEditInstructions={onEditInstructions}
                   onOpenThreadFile={(path) => {
@@ -195,6 +198,7 @@ export function ProjectContext({
                     await api.removeProjectSkill(project.id, name)
                     shared.refresh()
                     window.dispatchEvent(new Event('fleet-skills-changed'))
+                    if (place.kind === 'skill' && place.name === name) go({ kind: 'skills' })
                   } })}
                 />
               )}
@@ -243,13 +247,14 @@ function ContextToolbar({ steps, current, open, query, onQuery, onGo, onRefresh 
 
 type RemovalText = Pick<Removal, 'title' | 'description'>
 
-interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'project' | 'place' | 'thread' | 'onRecompute' | 'onEditInstructions'> {
+interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'api' | 'project' | 'place' | 'thread' | 'threadTitles' | 'onRecompute' | 'onEditInstructions'> {
   heads?: ProjectFile[]
   /** A failed load shows its error above the list instead of loading forever. */
   filesFailed: boolean
   knowledge: Knowledge | null
   knowledgeFailed: boolean
   conversations: Conversations
+  skillRefresh: number
   now: number
   onOpen: (place: ContextPlace) => void
   onOpenFile: (file: ProjectFile, versions?: boolean) => void
@@ -260,9 +265,27 @@ interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'projec
   onRemoveSkill: (text: RemovalText, name: string) => void
 }
 
+function InstructionsView({ project }: { project: Project }) {
+  return (
+    <div className="flex flex-col items-start gap-3 p-2.5">
+      <p className={cn(typeClass('body'), 'whitespace-pre-wrap wrap-anywhere')}>{project.instructions || 'No project instructions yet.'}</p>
+      {!project.archived_at && (
+        <Link to={`/projects/${project.id}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edit in project</Link>
+      )}
+    </div>
+  )
+}
+
+function skillMetadata(knowledge: Knowledge | null, name: string) {
+  return {
+    owned: Boolean(knowledge?.owned.includes(name)),
+    summary: knowledge?.skills.find((item) => item.name === name),
+  }
+}
+
 /** What one place lists. */
 function ContextView(props: ContextViewProps) {
-  const { place, project, heads, filesFailed, knowledge, knowledgeFailed, conversations, thread, now, ...actions } = props
+  const { api, place, project, heads, threadTitles, filesFailed, knowledge, knowledgeFailed, conversations, skillRefresh, thread, now, ...actions } = props
   const loading = (failed: boolean) => failed ? null : <PanelLoading label="Loading project context" />
   switch (place.kind) {
     case 'root':
@@ -276,7 +299,7 @@ function ContextView(props: ContextViewProps) {
     case 'folder':
       return heads ? (
         <ProjectFolder
-          files={heads.filter(({ path }) => path.startsWith(`${place.folder}/`))} now={now} selected={actions.selected} onToggle={actions.onToggle}
+          files={heads.filter(({ path }) => path.startsWith(`${place.folder}/`))} now={now} threadTitles={threadTitles} selected={actions.selected} onToggle={actions.onToggle}
           onOpen={actions.onOpenFile} onDownload={actions.onDownload} onRecompute={actions.onRecompute}
         />
       ) : loading(filesFailed)
@@ -288,25 +311,33 @@ function ContextView(props: ContextViewProps) {
         />
       ) : loading(Boolean(thread?.failed))
     case 'instructions':
-      return (
-        <div className="flex flex-col items-start gap-3 p-2.5">
-          <p className={cn(typeClass('body'), 'whitespace-pre-wrap wrap-anywhere')}>{project.instructions || 'No project instructions yet.'}</p>
-          {!project.archived_at && (
-            <Link to={`/projects/${project.id}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>Edit in project</Link>
-          )}
-        </div>
-      )
+      return <InstructionsView project={project} />
     case 'conversations':
       return <ContextConversations conversations={conversations} heads={heads ?? []} onOpen={actions.onOpen} onOpenFile={actions.onOpenFile} />
+    case 'skill':
+      return (
+        <ProjectSkillView
+          key={`${project.id}:${place.name}`}
+          api={api} project={project} name={place.name}
+          {...skillMetadata(knowledge, place.name)}
+          refreshToken={skillRefresh}
+          onRemove={actions.onRemoveSkill}
+        />
+      )
     default:
       return knowledge ? <KnowledgeView {...props} knowledge={knowledge} /> : loading(knowledgeFailed)
   }
 }
 
 /** Memories and Skills, which load together. */
-function KnowledgeView({ place, project, knowledge, thread, onApprove, onRemoveMemory, onRemoveSkill }: ContextViewProps & { knowledge: Knowledge }) {
+function KnowledgeView({ place, project, knowledge, thread, onOpen, onApprove, onRemoveMemory, onRemoveSkill }: ContextViewProps & { knowledge: Knowledge }) {
   if (place.kind === 'skills') {
-    return <ProjectSkills skills={knowledge.skills} owned={knowledge.owned} project={project} onRemove={onRemoveSkill} />
+    return (
+      <ProjectSkills
+        skills={knowledge.skills} owned={knowledge.owned} project={project}
+        onOpen={(name) => onOpen({ kind: 'skill', name })} onRemove={onRemoveSkill}
+      />
+    )
   }
   return (
     <>

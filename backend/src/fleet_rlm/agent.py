@@ -28,7 +28,6 @@ from .rlm import (
     DelegationBudget,
     TurnTelemetry,
     WorkspaceAdapter,
-    bound_history,
     build_program,
     child_output,
     invoke_workspace,
@@ -98,7 +97,6 @@ class WorkspaceInputs:
     files_manifest: list[dict]
     memories: list[str]
     prior_turns: Sequence[dict[str, str]] = ()
-    history: dspy.History | None = None
     project_instructions: str = ""
 
 
@@ -385,7 +383,6 @@ class _Run:
                     active_skills=workspace.active_skills,
                     prior_turns=workspace.inputs.prior_turns,
                     project_instructions=workspace.inputs.project_instructions,
-                    history=workspace.inputs.history if self.depth == 0 else None,
                 )
             if span is not None and not bounded_capture():
                 record(span.set_outputs, {"answer": prediction.answer})
@@ -428,11 +425,6 @@ class _Run:
         if self.depth == 0:
             workspace.telemetry.record_completion(result)
         await workspace.emit(self.id, tools.RunResultEvent(result.answer))
-        result.history = bound_history(
-            result.history,
-            workspace.settings.history_max_turns,
-            workspace.settings.history_max_chars,
-        )
         return result
 
 

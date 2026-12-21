@@ -246,7 +246,7 @@ async def test_create_optimization_job_locks_dataset_and_provider_for_key_share(
     assert job.decision_provider_id == prov_id
     assert get_calls == [
         (db.OptimizationDataset, ds_id, {"key_share": True}),
-        (db.LLMProvider, prov_id, {"key_share": True}),
+        (db.LLMProvider, prov_id, {"read": True, "key_share": True}),
     ]
 
     dataset.summary_json["deletion_pending"] = True
@@ -281,20 +281,28 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
     t1 = datetime(2026, 1, 1, tzinfo=UTC)
     t2 = t1 + timedelta(minutes=5)
     t3 = t2 + timedelta(minutes=5)
+    t4 = t3 + timedelta(minutes=5)
+    provider = db.LLMProvider(
+        id=uuid4(), name="TS", dialect="typesafe", api_mode="auto", default_model="jev-1.14.0"
+    )
     p1 = db.OptimizationPromotion(
         id=UUID("01900000-0000-7000-8000-000000000001"),
         target="skills",
         job_id=uuid4(),
+        decision_provider_id=provider.id,
+        resolved_decision_model="typesafe:jev-1.14.0",
         artifact_object_key="k1",
         artifact_sha256="a" * 64,
         artifact_size_bytes=10,
         active=False,
         promoted_at=t1,
     )
-    p2 = db.OptimizationPromotion(
+    p2_ineligible = db.OptimizationPromotion(
         id=UUID("01900000-0000-7000-8000-000000000002"),
         target="skills",
         job_id=uuid4(),
+        decision_provider_id=None,
+        resolved_decision_model="typesafe:jev-latest",
         artifact_object_key="k2",
         artifact_sha256="b" * 64,
         artifact_size_bytes=10,
@@ -305,14 +313,30 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
         id=UUID("01900000-0000-7000-8000-000000000003"),
         target="skills",
         job_id=uuid4(),
+        decision_provider_id=provider.id,
+        resolved_decision_model="typesafe:jev-1.14.0",
         artifact_object_key="k3",
         artifact_sha256="c" * 64,
         artifact_size_bytes=10,
-        active=True,
+        active=False,
         promoted_at=t3,
     )
-    promos = [p1, p2, p3]
+    p4 = db.OptimizationPromotion(
+        id=UUID("01900000-0000-7000-8000-000000000004"),
+        target="skills",
+        job_id=uuid4(),
+        decision_provider_id=provider.id,
+        resolved_decision_model="typesafe:jev-1.14.0",
+        artifact_object_key="k4",
+        artifact_sha256="d" * 64,
+        artifact_size_bytes=10,
+        active=True,
+        promoted_at=t4,
+    )
+    promos = [p1, p2_ineligible, p3, p4]
+    providers = {provider.id: provider}
     seen_rollback_sql: list[str] = []
+    lock_events: list[str] = []
 
     class RollbackConn:
         def __init__(self) -> None:
@@ -321,34 +345,61 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
         async def flush(self) -> None:
             return None
 
+        async def get(
+            self,
+            model: Any,
+            pk: Any,
+            *,
+            with_for_update: Any = None,
+            populate_existing: bool = False,
+        ) -> Any:
+            if model is db.LLMProvider:
+                assert with_for_update == {"read": True, "key_share": True}
+                lock_events.append("provider")
+                return providers.get(pk)
+            if model is db.OptimizationPromotion:
+                assert with_for_update is True and populate_existing is True
+                lock_events.append("previous")
+                return next((p for p in promos if p.id == pk), None)
+            return None
+
         async def scalar(self, stmt: Any):
             sql = _compile_pg(stmt)
             seen_rollback_sql.append(sql)
             if "active IS true" in sql or "active = true" in sql:
+                if "FOR UPDATE" in sql:
+                    lock_events.append("active")
                 self._current = next((p for p in promos if p.active), None)
                 return self._current
             assert "(optimization_promotions.promoted_at, optimization_promotions.id) <" in sql
             assert (
                 "ORDER BY optimization_promotions.promoted_at DESC, optimization_promotions.id DESC"
             ) in sql
+            assert "EXISTS (SELECT llm_providers.id" in sql
+            assert "regexp_replace(" in sql
             assert self._current is not None
             earlier = [
                 p
                 for p in promos
                 if not p.active
                 and (p.promoted_at, p.id) < (self._current.promoted_at, self._current.id)
+                and p.decision_provider_id in providers
+                and p.resolved_decision_model == "typesafe:jev-1.14.0"
             ]
             earlier.sort(key=lambda p: (p.promoted_at, p.id), reverse=True)
             return earlier[0] if earlier else None
 
     factory = _FakeAsyncSessionFactory(RollbackConn())
-    # P3 -> P2 -> P1 -> None (never toggles back to P3!)
+    # P4 -> P3 -> P1 -> None (skips ineligible P2 and never toggles back!)
     first = await db.rollback_optimization_target(factory, "skills")  # type: ignore[arg-type]
-    assert first is p2 and p2.active and not p3.active
+    assert first is p3 and p3.active and not p4.active
+    assert lock_events == ["provider", "active", "previous"]
+    lock_events.clear()
     second = await db.rollback_optimization_target(factory, "skills")  # type: ignore[arg-type]
-    assert second is p1 and p1.active and not p2.active and not p3.active
+    assert second is p1 and p1.active and not p2_ineligible.active and not p3.active
+    assert lock_events == ["provider", "active", "previous"]
     third = await db.rollback_optimization_target(factory, "skills")  # type: ignore[arg-type]
-    assert third is None and not p1.active and not p2.active and not p3.active
+    assert third is None and all(not p.active for p in promos)
 
     # Concurrent promotion race maps IntegrityError on active unique index -> ConflictError
     class RaceConn:

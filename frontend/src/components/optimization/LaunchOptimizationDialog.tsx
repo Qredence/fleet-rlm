@@ -2,6 +2,7 @@ import { AlertTriangle, ChevronDown, Eye, EyeOff, KeyRound, Play } from 'lucide-
 import { useId, useMemo, useState } from 'react'
 import { ModelCombobox } from '@/components/optimization/ModelCombobox'
 import { FLEET_CHALLENGE_DATASET } from '@/components/optimization/metrics-catalog'
+import { isFloatingDecisionModel } from '@/components/optimization/optimization-report'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -343,6 +344,14 @@ export function LaunchOptimizationFormBody({
     decisionLm.providerId !== WORKSPACE_PROVIDER_VALUE
       ? (localProviders.find((item) => item.id === decisionLm.providerId) ?? null)
       : null
+  const effectiveDecisionModel = decisionLm.model.trim()
+    || selectedDecisionProvider?.default_model?.trim()
+    || (selectedDecisionProvider ? '' : capabilities?.decision_model || '')
+  const hasRegisteredDecisionProvider = selectedDecisionProvider !== null
+    || effectiveDecisionModel.startsWith('provider/')
+  const isUnpromotableReanchor = (target === 'skills' || target === 'memory') && (
+    !hasRegisteredDecisionProvider || isFloatingDecisionModel(effectiveDecisionModel)
+  )
   const isNonTypeSafeDecisionModel = useMemo(() => {
     if (target === 'rlm') return false
     if (selectedDecisionProvider) {
@@ -789,6 +798,27 @@ export function LaunchOptimizationFormBody({
                         <strong>Calibration notice:</strong> TypeSafe Jev System One produces
                         calibrated log-probabilities designed for ReAnchor thresholds. Generic LLMs
                         return uncalibrated self-reported scores, which may reduce gate reliability.
+                      </span>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {isUnpromotableReanchor && (
+                  <Alert>
+                    <AlertDescription className="flex items-start gap-2">
+                      <AlertTriangle
+                        className="mt-0.5 size-3.5 shrink-0 text-warning"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <strong>
+                          {!hasRegisteredDecisionProvider
+                            ? 'Not promotable:'
+                            : 'Exact snapshot required:'}
+                        </strong>{' '}
+                        {!hasRegisteredDecisionProvider
+                          ? 'Runs using the workspace default decision model are exploratory and cannot be promoted. Select a registered provider and an exact model snapshot to promote.'
+                          : 'Promotion requires calibration to resolve a floating model alias to an exact snapshot. Unresolved aliases remain exploratory and cannot be promoted.'}
                       </span>
                     </AlertDescription>
                   </Alert>

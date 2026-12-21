@@ -147,7 +147,9 @@ async def _consolidate_memory(
     project = turn.project_id is not None
     try:
         effective = await _effective_settings(runtime, turn.settings_snapshot)
-        active_artifacts = await opt_runner.resolve_active_artifacts(runtime, effective)
+        active_artifacts = await opt_runner.resolve_active_artifacts(
+            runtime, effective, targets=("memory",)
+        )
         effective = active_artifacts.settings
         decision_lm = active_artifacts.memory_decision_lm or await _request_decision_lm(
             runtime, effective

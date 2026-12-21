@@ -164,6 +164,7 @@ def compare(student, examples, tag):
         devset=repeated_examples(examples),
         metric=lambda x, y: feedback(x, y).score,
         num_threads=4,
+        timeout=0,
     )(predict)
     mlflow.flush_trace_async_logging()
     return [

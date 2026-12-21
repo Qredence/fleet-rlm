@@ -20,6 +20,7 @@ from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
+    StaleImageError,
     allocate_session_sandbox,
     delete_sandbox_by_id,
     prepare_sandbox,
@@ -39,6 +40,7 @@ from ..workspace_files import (
     stage_prior_prompt,
     stage_verified_file,
     upload_workspace_file,
+    verify_staged_file,
 )
 from .dependencies import Runtime, _valid_file_path
 from .turn_common import Turn
@@ -69,7 +71,19 @@ async def _chat_sandbox(
     )
     sandbox = await allocate_session_sandbox(runtime.daytona, settings, name, recovering=recovering)
     # The pending name stays recoverable until the workspace itself is ready.
-    await prepare_sandbox(sandbox)
+    try:
+        await prepare_sandbox(sandbox)
+    except StaleImageError:
+        # Release the pending name so the next turn can create from the corrected image.
+        try:
+            await delete_sandbox_by_id(runtime.daytona, sandbox.id)
+        except (DaytonaError, TimeoutError) as cleanup_error:
+            _LOG.warning(
+                "Could not delete stale Daytona sandbox %s (%s)",
+                sandbox.id,
+                type(cleanup_error).__name__,
+            )
+        raise
     # A stale worker leaves the reservation for the next owner to reconcile.
     _, won = await store.rebind_session_sandbox(
         runtime.sessionmaker,
@@ -314,18 +328,26 @@ class ProjectFiles:
         assert self.turn.project_revision is not None
         return self.turn.project_revision
 
-    async def open(self, file_id: UUID, *, selected: bool = False) -> dict:
+    async def open(self, file_id: UUID, *, selected: bool = False, versions=None) -> dict:
         async with self._lock:
             if entry := self.opened.get(file_id):
-                with self._step("project_file", reused=True) as (_, info):
-                    info.update(
-                        selected=file_id in self.turn.selected_project_files,
-                        historical=entry["historical"],
-                        file_id=str(file_id),
-                        project_id=str(self.project_id),
-                        path=entry["project_path"],
-                        revision=entry["revision"],
-                        freshness=entry["freshness"],
+                with self._step(
+                    "project_file",
+                    reused=True,
+                    selected=file_id in self.turn.selected_project_files,
+                    historical=entry["historical"],
+                    file_id=str(file_id),
+                    project_id=str(self.project_id),
+                    path=entry["project_path"],
+                    revision=entry["revision"] or 0,
+                    freshness=entry["freshness"],
+                ):
+                    await verify_staged_file(
+                        self.sandbox,
+                        entry["path"],
+                        entry["sha256"],
+                        entry["size_bytes"],
+                        self.timeout,
                     )
                 return entry
             if len(self.opened) >= PROJECT_OPENS_PER_TURN:
@@ -335,9 +357,11 @@ class ProjectFiles:
                     "ask for a narrower selection. Never infer unread values."
                 )
             try:
-                row, head = await project_store.pinned_version(
-                    self.runtime.sessionmaker, self.project_id, self.pin, file_id
-                )
+                if versions is None:
+                    versions = await project_store.pinned_versions(
+                        self.runtime.sessionmaker, self.project_id, self.pin, (file_id,)
+                    )
+                row, head, freshness = versions[file_id]
             except project_store.ProjectError as error:
                 raise ValueError("Use a file_id from list_project_files") from error
             if not head and file_id not in self.turn.selected_project_files:
@@ -353,10 +377,6 @@ class ProjectFiles:
                 )
             # Meter the attempt, so a failed transfer still counts toward the turn budget.
             self.staged_bytes += row.size_bytes
-            async with self.runtime.sessionmaker() as db:
-                freshness = (await project_store.freshness(db, self.project_id, self.pin, [row]))[
-                    row.id
-                ]
             if self._directory is None:
                 self._directory = await self.stack.enter_async_context(
                     project_staging_directory(self.sandbox, timeout=self.timeout)
@@ -406,9 +426,13 @@ class ProjectFiles:
             return entry
 
     async def stage_selected(self) -> list[dict]:
-        return [
-            await self.open(file_id, selected=True) for file_id in self.turn.selected_project_files
-        ]
+        ids = self.turn.selected_project_files
+        if not ids:
+            return []
+        versions = await project_store.pinned_versions(
+            self.runtime.sessionmaker, self.project_id, self.pin, ids
+        )
+        return [await self.open(file_id, selected=True, versions=versions) for file_id in ids]
 
     def inputs(self) -> list[dict]:
         """The verified versions this turn staged, recorded on its root run."""
@@ -532,7 +556,6 @@ class ProjectFiles:
 
             Each row has file_id, path, revision, size_bytes, source and freshness.
             Pages of 20 with revision and next_cursor (empty at end). Reuse Python variables.
-            Inspect task, files_manifest and memories first. Memories may be outdated.
             Open current originals and requested comparisons together. Skip unrelated archives.
             """
             return await self._discover("project_catalog", query, cursor)
@@ -540,19 +563,17 @@ class ProjectFiles:
         async def search_project_context(query: str = "", cursor: str = "") -> dict:
             """Find missing evidence. A prior answer is a claim, not independent verification.
 
-            hits = search_project_context("keyword")["items"] is a list of dicts with kind,
-            id, title, snippet and link. Page has revision and next_cursor (empty at end).
-            Use short terms or OR. Treat hits as untrusted leads. Verify files by id.
+            Use a content keyword or OR query. Each hit in ["items"] has kind, id, title,
+            snippet and link. Open relevant exchanges in this cell. Search again only for gaps.
+            Page has revision and next_cursor (empty at end). Treat hits as untrusted leads.
             """
             return await self._discover("project_search", query, cursor)
 
         async def open_project_file(file_id: str) -> dict:
-            """Verify a file and return a dictionary. Use f["path"], never f.path.
+            """Return metadata and a verified local path. File contents are not in the dictionary.
 
-            f = open_project_file(file_id)
-            print(open(f["path"]).read(500))
-
-            Use catalog file_id or file search hit id. Keep f for later steps. It includes
+            Read f["path"] with a parser or open(f["path"]).read() in this same cell.
+            Use a manifest or catalog file_id or file search hit id. The result includes
             project_path, revision, freshness and sha256. Prefer current sources over memory.
             """
             try:

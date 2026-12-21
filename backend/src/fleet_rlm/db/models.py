@@ -151,7 +151,7 @@ class Session(Base):
     upload_key: Mapped[str | None]
     upload_started_at: Mapped[datetime | None]
     history_json: Mapped[JsonObject] = mapped_column(
-        JSONB, server_default=text("""'{"messages": []}'::jsonb""")
+        JSONB, server_default=text("""'{"messages": []}'::jsonb"""), deferred=True
     )
     model_override: Mapped[str | None]
     reasoning_override: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
@@ -228,6 +228,24 @@ class File(Base):
     @property
     def version(self) -> str:
         return hashlib.sha256(self.object_key.encode()).hexdigest()
+
+
+class Deliverable(Base):
+    """Immutable thread file snapshot. The run owns membership and input lineage."""
+
+    __tablename__ = "deliverables"
+    __table_args__ = (UniqueConstraint("run_id", "path"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
+    file_id: Mapped[UUID]
+    path: Mapped[str]
+    object_key: Mapped[str] = mapped_column(unique=True)
+    sha256: Mapped[str] = mapped_column(CHAR(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger, CheckConstraint("size_bytes >= 0"))
+    published_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("project_files.id", ondelete="SET NULL")
+    )
 
 
 class StagedFile(TypedDict):

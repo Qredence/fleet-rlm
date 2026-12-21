@@ -263,6 +263,23 @@ def _rlm_evidence_blocker(job: store.OptimizationJob) -> str | None:
     return None
 
 
+def _reanchor_promotion_blocker(job: store.OptimizationJob) -> str | None:
+    if job.target not in {"skills", "memory"}:
+        return None
+    if not job.decision_provider_id:
+        return (
+            "Promotion requires a registered decision provider. "
+            "Re-run this job with a registered LLM provider."
+        )
+    model = llm_registry.normalize_decision_model(job.resolved_decision_model)
+    if not model or llm_registry.is_floating_decision_model(model):
+        return (
+            "Promotion requires an exact decision model snapshot "
+            "(floating models such as typesafe:jev-latest cannot be pinned)."
+        )
+    return None
+
+
 def _promotion_blocked_reason(job: store.OptimizationJob) -> str | None:
     """Why this job cannot be promoted, even when the user confirms a failed quality gate."""
     if reason := _report_only_reason(job):
@@ -276,7 +293,9 @@ def _promotion_blocked_reason(job: store.OptimizationJob) -> str | None:
             "No artifact was saved because the automatic quality gate rejected this candidate "
             "(re-run with --force to save non-qualifying artifacts)."
         )
-    return _rlm_evidence_blocker(job) if job.target == "rlm" else None
+    if job.target == "rlm":
+        return _rlm_evidence_blocker(job)
+    return _reanchor_promotion_blocker(job)
 
 
 def _job_detail(runtime: Runtime, job: store.OptimizationJob) -> OptimizationJobDetail:
@@ -894,6 +913,41 @@ async def cancel_optimization_job(job_id: UUID, runtime: RuntimeDep) -> Optimiza
     return _job_detail(runtime, job)
 
 
+async def _resolve_promotion_pinning(
+    runtime: Runtime,
+    target: OptimizationTarget,
+    job: store.OptimizationJob,
+    payload: PromoteJobRequest,
+) -> tuple[UUID | None, str | None]:
+    if target not in {"skills", "memory"}:
+        return None, None
+    if not payload.pin_decision_model:
+        raise HTTPException(
+            422,
+            "Skill Selector and MemoryGate promotion require a pinned decision model and provider",
+        )
+    assert job.decision_provider_id is not None
+    provider = await store.get_llm_provider(runtime.sessionmaker, job.decision_provider_id)
+    if provider is None:
+        raise HTTPException(
+            422,
+            "The decision provider used for this run no longer exists. "
+            "Re-run this job with an active registered provider.",
+        )
+    normalized = llm_registry.normalize_decision_model(
+        job.resolved_decision_model,
+        dialect=provider.dialect,
+        api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
+    )
+    if not normalized or llm_registry.is_floating_decision_model(normalized):
+        raise HTTPException(
+            422,
+            "Promotion requires an exact decision model snapshot "
+            "(floating models such as typesafe:jev-latest cannot be pinned).",
+        )
+    return job.decision_provider_id, normalized
+
+
 @router.post("/optimizations/jobs/{job_id}/promote")
 async def promote_optimization_job(
     job_id: UUID,
@@ -904,7 +958,18 @@ async def promote_optimization_job(
     if job is None:
         raise HTTPException(404, "Optimization job not found")
     if reason := _promotion_blocked_reason(job):
-        raise HTTPException(400 if _report_only_reason(job) else 409, reason)
+        status_code = (
+            400
+            if _report_only_reason(job)
+            else 422
+            if job.status == "completed"
+            and job.artifact_object_key
+            and job.artifact_sha256
+            and job.artifact_size_bytes is not None
+            and _reanchor_promotion_blocker(job) == reason
+            else 409
+        )
+        raise HTTPException(status_code, reason)
     # A run without a blocked reason has a complete artifact.
     assert job.artifact_object_key is not None
     assert job.artifact_sha256 is not None
@@ -927,8 +992,9 @@ async def promote_optimization_job(
         )
 
     target = opt_runner.coerce_target(job.target)
-    if target == "skills" and not payload.pin_decision_model:
-        raise HTTPException(422, "Skill Selector promotion requires a pinned decision model")
+    decision_provider_id, resolved_decision_model = await _resolve_promotion_pinning(
+        runtime, target, job, payload
+    )
     try:
         await opt_runner.validate_artifact_before_promote(
             runtime,
@@ -936,14 +1002,11 @@ async def promote_optimization_job(
             object_key=job.artifact_object_key,
             sha256=job.artifact_sha256,
             size_bytes=job.artifact_size_bytes,
-            decision_model=job.resolved_decision_model,
+            decision_model=resolved_decision_model,
         )
     except Exception as error:
         raise HTTPException(422, f"Artifact validation failed: {error}") from error
 
-    pin_reanchor = target in {"skills", "memory"} and payload.pin_decision_model
-    decision_provider_id = job.decision_provider_id if pin_reanchor else None
-    resolved_decision_model = job.resolved_decision_model if pin_reanchor else None
     promo_program_kind = job.program_kind if target == "rlm" else None
     rlm_fallback = (
         (await opt_runner.fallback_rlm_incumbent(runtime)).identity

@@ -42,10 +42,8 @@ from .common import (
 )
 from .datasets import HISTORICAL_SKIP_REASONS, load_rlm_dataset, load_rlm_examples_from_db
 from .offline import (
-    _evaluate_arm,
     _OfflineWorkspaceProgram,
     _rlm_execution_context,
-    _scheduled_call,
 )
 from .rlm_cases import (
     RlmExperiment,
@@ -301,7 +299,7 @@ def _arm_evaluator(cases, metric, progress, split_label, num_threads, mode):
             baseline_score=baseline_score,
         )
 
-    def grade(gold, pred, trace):
+    def grade(gold, pred, trace=None):
         nonlocal completed
         result = metric(gold, pred, trace)
         with lock:
@@ -309,14 +307,10 @@ def _arm_evaluator(cases, metric, progress, split_label, num_threads, mode):
             report()
         return result
 
-    def tracked(gold, pred, trace=None):
-        return _scheduled_call(
-            ("grade", gold.case_id, gold.eval_repeat), lambda: grade(gold, pred, trace)
-        )
-
     evaluator = dspy.Evaluate(
         devset=cases,
-        metric=tracked,
+        metric=grade,
+        timeout=0,
         num_threads=num_threads,
         max_errors=total + 1 if mode == "baseline" else None,
         display_progress=False,
@@ -326,7 +320,7 @@ def _arm_evaluator(cases, metric, progress, split_label, num_threads, mode):
         nonlocal completed, arm, baseline_score
         completed, arm, baseline_score = 0, label, score
         report()
-        return _evaluate_arm(evaluator, program, cases)
+        return eval_qualification.holdout_evidence(cases, evaluator(program))
 
     return evaluate
 
@@ -397,8 +391,14 @@ def optimize_rlm(
         val_ratio=resolved_val_ratio,
         seed=seed,
     )
-    minimum_budget = len(valset) if experiment.mode == "search" else 1
-    if max_metric_calls is not None and max_metric_calls < minimum_budget:
+    resolved_max_metric_calls = (
+        (DEFAULT_MAX_METRIC_CALLS if max_metric_calls is None else max_metric_calls)
+        if auto is None
+        else None
+    )
+    compiling = not frozen and experiment.mode != "baseline"
+    minimum_budget = max(1, len(valset)) if compiling else 1
+    if resolved_max_metric_calls is not None and resolved_max_metric_calls < minimum_budget:
         raise ValueError(f"max_metric_calls must be at least {minimum_budget} for this run")
 
     target_path = output_path or DEFAULT_OUTPUTS["rlm"]
@@ -409,10 +409,6 @@ def optimize_rlm(
     root_lm, sub_lm = active_models["root_lm"], active_models["sub_lm"]
     if incumbent is None and program_kind == "rlm":
         incumbent = _configured_incumbent(settings, sub_lm)
-    resolved_max_metric_calls = (
-        (max_metric_calls or DEFAULT_MAX_METRIC_CALLS) if auto is None else None
-    )
-
     splits = {"train": trainset, "val": valset, "holdout": holdout}
     active_splits = experiment.fixture_splits(splits)
     if len({ex.case_id for ex in examples}) != len(examples):

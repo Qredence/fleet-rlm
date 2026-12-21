@@ -270,6 +270,29 @@ export function runVerdict(job: OptimizationJobDetail, summary: ReportSummary): 
   }
 }
 
+const FLOATING_MODEL_ALIASES = new Set(['jev-latest', 'jev-preview'])
+
+/** True when a model reference resolves to a floating alias (bare, prefixed, or provider-scoped). */
+export function isFloatingDecisionModel(model: string | null | undefined): boolean {
+  const trimmed = model?.trim().toLowerCase() ?? ''
+  if (!trimmed) return false
+  const tail = trimmed.split(/[/:]/).at(-1) ?? ''
+  return FLOATING_MODEL_ALIASES.has(tail)
+}
+
+/** Client-side mirror of backend ReAnchor pinning checks for promotion eligibility. */
+export function reanchorPinningBlocker(job: OptimizationJobDetail): string | null {
+  if (job.target !== 'skills' && job.target !== 'memory') return null
+  if (!job.decision_provider_id) {
+    return 'Promotion requires a registered decision provider. Re-run with a registered provider.'
+  }
+  const model = job.resolved_decision_model?.trim() ?? ''
+  if (!model || isFloatingDecisionModel(model)) {
+    return 'Promotion requires an exact decision model snapshot, not a floating alias.'
+  }
+  return null
+}
+
 export function promotionEligibility(
   job: OptimizationJobDetail,
   summary: ReportSummary,
@@ -278,7 +301,7 @@ export function promotionEligibility(
   const isBenchmark = summary.phase === 'baseline' || summary.comparisonVerdict !== null
   const isCurrentlyPromoted = activePromotionJobId === job.id
   const promotable = !isBenchmark && !isCurrentlyPromoted
-  const disabledReason = promotable ? (job.promotion_blocked_reason ?? null) : null
+  const disabledReason = promotable ? (job.promotion_blocked_reason ?? reanchorPinningBlocker(job)) : null
   return {
     isBenchmark,
     isCurrentlyPromoted,

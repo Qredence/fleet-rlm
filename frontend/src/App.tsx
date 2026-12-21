@@ -258,6 +258,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
                 onNewThread={() => { setThreadsTab(true); void createSession(routedProject) }}
                 onOpenThread={() => setThreadsTab(true)}
                 onRename={async (project, name) => { await projects.rename(project, name) }}
+                onPublished={projects.published}
                 onEditPolicy={async (project, policy) => { await projects.editPolicy(project, policy) }}
                 onArchive={async (project) => {
                   await projects.archive(project)

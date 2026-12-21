@@ -111,12 +111,9 @@ def coerce_target(value: str) -> OptimizationTarget:
 
 
 def env_path_for_target(settings: Settings, target: OptimizationTarget) -> str | None:
-    path = {
-        "rlm": settings.optimized_program_path,
-        "skills": settings.skill_selector_path,
-        "memory": settings.memory_gate_path,
-    }[target]
-    return str(path) if path else None
+    if target != "rlm" or settings.optimized_program_path is None:
+        return None
+    return str(settings.optimized_program_path)
 
 
 def optimization_experiment(settings: Settings) -> str:

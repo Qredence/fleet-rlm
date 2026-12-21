@@ -1,11 +1,11 @@
-dspy==3.5.0
+dspy==3.5.1
 gmpy2>=2.3.2
 matplotlib>=3.10.0
 mpmath>=1.4.1
 numpy>=2.2.0
 openpyxl>=3.1.5
 pandas>=3.1.2
-pillow>=11.1.0
+pillow>=13.0.0,<14
 pyarrow>=19.0.0
 python-docx>=1.2.0
 python-pptx>=1.0.2

@@ -347,7 +347,7 @@ class OfflineStore:
                     ):
                         session.sandbox_needs_cleanup = True
                     if status == "completed":
-                        self.sessions[session_id].history_json = details["history_json"]
+                        assert "history_json" not in details
                         paths = [path for owner, path in self.files if owner == session_id]
                         for path in db.replaced_file_paths(
                             paths, (file["path"] for file in details["files"])
@@ -595,6 +595,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
+    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
     monkeypatch.setattr(
         turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
@@ -2247,7 +2248,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     assert offline.store.statements == []
     assert offline.finish.await_args.kwargs["answer"] == "Verified"
     assert offline.finish.await_args.kwargs["ui_parts"][-1]["text"] == "Verified"
-    assert offline.store.session.history_json == {"messages": [{"task": "Analyze @table"}]}
+    assert offline.store.session.history_json == {"messages": []}
     assert not offline.store.active and offline.store.checkouts == 0
     offline.memory.assert_awaited_once()
 
@@ -3344,7 +3345,8 @@ async def test_memories_bounds_ranked_search_without_affecting_browse(offline, m
         assert query.await_args.kwargs["limit"] == limit
 
 
-async def test_chat_retries_workspace_preparation_before_binding(offline, monkeypatch):
+@pytest.mark.parametrize("stale", [False, True])
+async def test_chat_retries_workspace_preparation_before_binding(offline, monkeypatch, stale):
     session = offline.store.session
     session.daytona_sandbox_id = None
     offline.storage.seed(offline.store, "files/sales.csv", b"a,b\n1,2\n")
@@ -3365,6 +3367,8 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
         assert session.daytona_sandbox_id is None
         assert session.pending_sandbox_name == name
         if probe.await_count == 1:
+            if stale:
+                raise interpreter.StaleImageError("Wrong DSPy version")
             raise interpreter.SandboxStartupError("Workspace probe failed")
 
     probe = AsyncMock(side_effect=prepare)
@@ -3379,6 +3383,10 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
     assert first.status_code == 200 and first.text.endswith("data: [DONE]\n\n")
     assert offline.finish.await_args.kwargs["status"] == "failed"
     assert name and session.pending_sandbox_name == name
+    if stale:
+        offline.daytona.v2.delete.assert_awaited_once_with(offline.sandbox.id, timeout=30)
+    else:
+        offline.daytona.v2.delete.assert_not_awaited()
     assert session.daytona_sandbox_id is None
     assert not offline.store.active_by_session
     offline.bind_sandbox.assert_not_awaited()
@@ -3394,6 +3402,26 @@ async def test_chat_retries_workspace_preparation_before_binding(offline, monkey
     restored = await offline.client.get(f"{offline.base}/files/files/sales.csv")
     assert restored.content == b"a,b\n1,2\n"
     assert not offline.store.active_by_session and offline.store.checkouts == 0
+
+
+async def test_stale_image_delete_error_preserves_workspace_startup_help(offline, monkeypatch):
+    session = offline.store.session
+    session.daytona_sandbox_id = None
+    monkeypatch.setattr(
+        turn_workspace, "allocate_session_sandbox", AsyncMock(return_value=offline.sandbox)
+    )
+    monkeypatch.setattr(
+        turn_workspace,
+        "prepare_sandbox",
+        AsyncMock(side_effect=interpreter.StaleImageError("Wrong DSPy version")),
+    )
+    offline.daytona.v2.delete.side_effect = DaytonaError("transient delete error")
+
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert response.status_code == 200 and response.text.endswith("data: [DONE]\n\n")
+    assert offline.finish.await_args.kwargs["status"] == "failed"
+    assert dependencies._WORKSPACE_STARTUP_HELP in response.text
+    assert offline.daytona.v2.delete.await_count == 1
 
 
 async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monkeypatch):
@@ -3593,6 +3621,34 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
     assert resp1.status_code == 200 and "First done" in resp1.text
     assert resp2.status_code == 200 and "Second done" in resp2.text
     assert events_order == ["turn1:start", "turn1:end", "turn2:start"]
+
+
+async def test_prepare_turn_releases_semaphore_on_404_and_422(offline, monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
+
+    missing = await offline.client.post(f"/api/sessions/{uuid4()}/chat", json=_PAYLOAD)
+    assert missing.status_code == 404
+    assert semaphore._value == 1
+
+    unknown_skill = await offline.client.post(
+        f"{offline.base}/chat",
+        json={
+            "pinned_skills": ["nonexistent-skill"],
+            "messages": [{"role": "user", "parts": [{"type": "text", "text": "Hello"}]}],
+        },
+    )
+    assert unknown_skill.status_code == 422
+    assert semaphore._value == 1
+
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(return_value=dspy.Prediction(answer="Ready", history=dspy.History(messages=[]))),
+    )
+    ok = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+    assert ok.status_code == 200 and "Ready" in ok.text
+    assert semaphore._value == 1
 
 
 @pytest.mark.parametrize("slot_available_at_disconnect", [False, True])
@@ -3949,6 +4005,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
 
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
+    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
     monkeypatch.setattr(
         turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
@@ -4191,6 +4248,13 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         payload = {
             "messages": [{"role": "user", "parts": [{"type": "text", "text": f"Open {url}"}]}],
         }
+    if scenario == "reuse":
+        prior_spy = AsyncMock(
+            side_effect=lambda _db, _sid, *, max_turns, max_chars: (
+                [] if max_turns <= 0 else [{"user": "Prior turn sentinel", "assistant": "Earlier"}]
+            )
+        )
+        monkeypatch.setattr(db, "get_session_prior_turns", prior_spy)
     monkeypatch.setattr(turns, "_chat_sandbox", AsyncMock(return_value=_LocalSandbox(tmp_path)))
     response = await offline.client.post(route, json=payload)
     expected = {
@@ -4247,8 +4311,12 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
             if part["type"] == "data-run-activity"
             and part["data"].get("evidence", {}).get("python", {}).get("action") == 3
         )
-        assert trimmed["inputs"]["Prior history entries"] == (0 if disabled else 2)
+        assert trimmed["inputs"]["Prior history entries"] == 2
         first_prompt = model.get_convo(0)[0][0]["content"]
+        assert prior_spy.await_args.kwargs["max_turns"] == (
+            0 if disabled else offline.settings.history_max_turns
+        )
+        assert ("Prior turn sentinel" in json.dumps(model.get_convo(0)[0])) is (not disabled)
         trimmed_prompt = model.get_convo(2)[0][0]["content"]
         final_prompt = model.get_convo(3)[0][0]["content"]
         assert "Current-turn web progress" not in first_prompt
@@ -4661,6 +4729,7 @@ async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
         active.remove(path)
         restored.add(destination)
 
+    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
     monkeypatch.setattr(turn_workspace, "upload_workspace_file", upload)
     files = [

@@ -511,6 +511,7 @@ describe('SessionWorkspace', () => {
       projectSkills: vi.fn(async () => []),
       searchProject: vi.fn(async () => []),
       listMemories: vi.fn(async () => []),
+      threadResults: vi.fn(async () => []),
       listProjectFiles: vi.fn(async () => ({ revision: 3, files: heads })),
       getProjectFile: vi.fn(async () => new Response('a,b')),
       saveProjectFile: vi.fn(async (_id: string, save: { path: string }) => ({
@@ -627,6 +628,253 @@ describe('SessionWorkspace', () => {
       expect(await screen.findByText('Files are down')).toBeTruthy()
       expect(screen.queryByText(/Nothing saved yet/)).toBeNull()
       expect(await screen.findAllByText('Unavailable')).toHaveLength(2)
+    })
+
+    it('retries the saved result without submitting a new turn', async () => {
+      const retryResult = vi.fn(async () => ({ file: saved({ id: 'v4', revision: 4 }), pending: false }))
+      const latest = { id: 'result', path: 'artifacts/book.xlsx', run_id: 'run', published_id: null }
+      const listProjectFiles = vi.fn(async () => ({ revision: 3, files: heads }))
+      const api = projectApi({
+        retryResult,
+        listProjectFiles,
+        threadResults: vi.fn(async () => retryResult.mock.calls.length
+          ? [{ ...latest, published_id: 'v4' }]
+          : [latest, { ...latest, id: 'older', run_id: 'previous' }]),
+      })
+      const { user, onPublished } = renderWorkspace(api, { session: projectSession, project })
+      const buttons = await screen.findAllByRole('button', { name: /Retry sharing artifacts\/book\.xlsx/ })
+      expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+        'Retry sharing artifacts/book.xlsx (run run)',
+        'Retry sharing artifacts/book.xlsx (run evious)',
+      ])
+      expect(buttons.every((button) => button.closest('[role="status"]') === null)).toBe(true)
+
+      buttons[0]!.focus()
+      await user.keyboard('{Enter}')
+      expect(retryResult).toHaveBeenCalledWith(project.id, projectSession.id, 'result', expect.any(AbortSignal))
+      expect(await screen.findByText('Shared with project')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Retry sharing/ })).toBeNull()
+      expect(stream.createStreamingChat).not.toHaveBeenCalled()
+      expect(onPublished).toHaveBeenCalledWith('p1', 4)
+      await waitFor(() => expect(listProjectFiles).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(document.activeElement).toBe(composer()))
+    })
+
+    // Capture only ProjectResults backoff timers (>= 2000ms) so Base UI/userEvent timers stay native.
+    function capturePollTimers() {
+      const realSetTimeout = globalThis.setTimeout
+      const realClearTimeout = globalThis.clearTimeout
+      let nextId = 1_000_000
+      const pending = new Map<number, () => void>()
+      const setSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+        if (typeof fn === 'function' && (delay ?? 0) >= 2000) {
+          const id = nextId++
+          pending.set(id, () => fn(...args))
+          return id as unknown as ReturnType<typeof setTimeout>
+        }
+        return realSetTimeout(fn, delay, ...args)
+      }) as typeof setTimeout)
+      const clearSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((id?: ReturnType<typeof setTimeout>) => {
+        if (typeof id === 'number' && pending.delete(id)) return
+        return realClearTimeout(id)
+      }) as typeof clearTimeout)
+      return {
+        async flushNext() {
+          const first = pending.entries().next().value
+          if (!first) return
+          const [id, callback] = first
+          pending.delete(id)
+          await act(async () => { callback() })
+        },
+        restore() {
+          setSpy.mockRestore()
+          clearSpy.mockRestore()
+        },
+      }
+    }
+
+    it('treats HTTP 202 retry as pending, polls until published, and refreshes once', async () => {
+      const timers = capturePollTimers()
+      try {
+        const pendingRow = { id: 'result', path: 'artifacts/book.xlsx', run_id: 'run', published_id: null }
+        const listProjectFiles = vi.fn(async () => ({ revision: 3, files: heads }))
+        const threadResults = vi.fn()
+          .mockResolvedValueOnce([pendingRow])
+          .mockResolvedValueOnce([pendingRow])
+          .mockResolvedValue([{ ...pendingRow, published_id: 'v4' }])
+        const retryResult = vi.fn(async () => ({ file: saved({ id: 'v4', state: 'staging', revision: null }), pending: true }))
+        const api = projectApi({ retryResult, listProjectFiles, threadResults })
+        const { user } = renderWorkspace(api, { session: projectSession, project })
+
+        const button = await screen.findByRole('button', { name: 'Retry sharing artifacts/book.xlsx' })
+        await user.click(button)
+        expect(await screen.findByText('Sharing with project…')).toBeTruthy()
+        expect(screen.queryByRole('button', { name: /Retry sharing/ })).toBeNull()
+        expect(listProjectFiles).toHaveBeenCalledTimes(1)
+
+        await timers.flushNext()
+        expect(await screen.findByText('Shared with project')).toBeTruthy()
+        expect(listProjectFiles).toHaveBeenCalledTimes(2)
+      } finally {
+        timers.restore()
+      }
+    })
+
+    it('reconciles 409 already-published and 404 superseded retries, keeping genuine 409 errors', async () => {
+      const latest = { id: 'result', path: 'artifacts/book.xlsx', run_id: 'run', published_id: null }
+      const retryResult = vi.fn()
+        .mockRejectedValueOnce(new ApiError(409, 'Source changed during save'))
+      const threadResults = vi.fn()
+        .mockResolvedValueOnce([latest])
+        .mockResolvedValueOnce([{ ...latest, published_id: 'v9' }])
+      const listProjectFiles = vi.fn(async () => ({ revision: 3, files: heads }))
+      const { user, unmount } = renderWorkspace(projectApi({ retryResult, threadResults, listProjectFiles }), { session: projectSession, project })
+      await user.click(await screen.findByRole('button', { name: 'Retry sharing artifacts/book.xlsx' }))
+      expect(await screen.findByText('Shared with project')).toBeTruthy()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(listProjectFiles).toHaveBeenCalledTimes(2)
+      unmount()
+
+      const missingRetry = vi.fn().mockRejectedValueOnce(new ApiError(404, 'Thread result not found'))
+      const missingResults = vi.fn().mockResolvedValueOnce([latest]).mockResolvedValueOnce([])
+      const second = renderWorkspace(projectApi({ retryResult: missingRetry, threadResults: missingResults }), { session: projectSession, project })
+      await second.user.click(await screen.findByRole('button', { name: 'Retry sharing artifacts/book.xlsx' }))
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'Thread results' })).toBeNull())
+      second.unmount()
+
+      const conflictRetry = vi.fn().mockRejectedValueOnce(new ApiError(409, 'Path occupied by another thread'))
+      const conflictResults = vi.fn().mockResolvedValue([latest])
+      const third = renderWorkspace(projectApi({ retryResult: conflictRetry, threadResults: conflictResults }), { session: projectSession, project })
+      await third.user.click(await screen.findByRole('button', { name: 'Retry sharing artifacts/book.xlsx' }))
+      expect((await screen.findByRole('alert')).textContent).toContain('Path occupied by another thread')
+      expect(screen.getByRole('button', { name: 'Retry sharing artifacts/book.xlsx' })).toBeTruthy()
+    })
+
+    it('recovers from a threadResults load error and clears it on Retry', async () => {
+      const threadResults = vi.fn()
+        .mockRejectedValueOnce(new Error('Results unavailable'))
+        .mockResolvedValueOnce([{ id: 'result', path: 'artifacts/book.xlsx', run_id: 'run', published_id: null }])
+      const { user } = renderWorkspace(projectApi({ threadResults }), { session: projectSession, project })
+      expect((await screen.findByRole('alert')).textContent).toContain('Results unavailable')
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByRole('button', { name: 'Retry sharing artifacts/book.xlsx' })).toBeTruthy()
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('does not pin historical published results or spam listProjectFiles while polling', async () => {
+      const timers = capturePollTimers()
+      try {
+        const listProjectFiles = vi.fn(async () => ({ revision: 3, files: heads }))
+        const published = { id: 'done', path: 'artifacts/old.xlsx', run_id: 'a1', published_id: 'v1' }
+        const first = renderWorkspace(projectApi({
+          listProjectFiles,
+          threadResults: vi.fn(async () => [published]),
+        }), { session: projectSession, project })
+        await screen.findByText('Summarize the report')
+        await act(async () => { await Promise.resolve() })
+        expect(screen.queryByRole('region', { name: 'Thread results' })).toBeNull()
+        expect(listProjectFiles).toHaveBeenCalledTimes(1)
+        first.unmount()
+
+        const pending = { id: 'wait', path: 'artifacts/new.xlsx', run_id: 'a2', published_id: null }
+        listProjectFiles.mockClear()
+        renderWorkspace(projectApi({
+          listProjectFiles,
+          threadResults: vi.fn(async () => [published, pending]),
+        }), { session: projectSession, project })
+        await screen.findByRole('button', { name: 'Retry sharing artifacts/new.xlsx' })
+        expect(screen.queryByText('Shared with project')).toBeNull()
+        await timers.flushNext()
+        await timers.flushNext()
+        expect(listProjectFiles).toHaveBeenCalledTimes(1)
+      } finally {
+        timers.restore()
+      }
+    })
+
+    it('shows a post-turn sharing grace window and aborts polling on unmount', async () => {
+      const timers = capturePollTimers()
+      try {
+        const pending = { id: 'r2', path: 'artifacts/summary.xlsx', run_id: 'a2', published_id: null }
+        const threadResults = vi.fn(async (_p: string, _s: string, _signal?: AbortSignal) => [pending])
+        const { user, unmount } = renderWorkspace(projectApi({ threadResults }), { session: projectSession, project })
+        await screen.findByText('Summarize the report')
+
+        composer().focus()
+        await user.type(composer(), 'Build summary{Enter}', { skipClick: true })
+        await waitFor(() => expect(chat.sendMessage).toHaveBeenCalled())
+        act(() => {
+          chat.emit({
+            status: 'ready',
+            messages: [...chat.messages, { id: 'a2', role: 'assistant', parts: [{ type: 'text', text: 'Summary ready.' }] }],
+          })
+          stream.createStreamingChat.mock.calls[0][0].onComplete()
+        })
+
+        expect(await screen.findByText('Sharing with project…')).toBeTruthy()
+        expect(screen.queryByRole('button', { name: /Retry sharing/ })).toBeNull()
+
+        await timers.flushNext()
+        expect(screen.getByText('Sharing with project…')).toBeTruthy()
+        await timers.flushNext()
+        expect(await screen.findByRole('button', { name: 'Retry sharing artifacts/summary.xlsx' })).toBeTruthy()
+
+        const lastSignal = threadResults.mock.calls.at(-1)?.[2]
+        unmount()
+        expect(lastSignal?.aborted).toBe(true)
+      } finally {
+        timers.restore()
+      }
+    })
+
+    it('hides Retry sharing in an archived project', async () => {
+      const archived = { ...project, archived_at: '2026-12-01T00:00:00Z' }
+      renderWorkspace(projectApi({
+        threadResults: vi.fn(async () => [{ id: 'r1', path: 'artifacts/book.xlsx', run_id: 'a1', published_id: null }]),
+      }), { session: projectSession, project: archived })
+      expect(await screen.findByText('Saved to this thread · Project archived')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Retry sharing/ })).toBeNull()
+    })
+
+    it('clears sharing state and exposes Retry when a status poll fails after 202', async () => {
+      const pending = { id: 'r1', path: 'artifacts/book.xlsx', run_id: 'a1', published_id: null }
+      const threadResults = vi.fn<FleetApi['threadResults']>()
+        .mockResolvedValueOnce([pending])
+        .mockRejectedValueOnce(new Error('Status temporarily unavailable'))
+        .mockResolvedValueOnce([pending])
+      const retryResult = vi.fn<FleetApi['retryResult']>(async () => ({
+        file: { ...heads[0], id: 'pf-pending', revision: null, state: 'staging' } as unknown as ProjectFile,
+        pending: true,
+      }))
+      const { user } = renderWorkspace(projectApi({ threadResults, retryResult }), { session: projectSession, project })
+
+      await user.click(await screen.findByRole('button', { name: 'Retry sharing artifacts/book.xlsx' }))
+      expect(await screen.findByText('Status temporarily unavailable')).toBeTruthy()
+      expect(screen.queryByText('Sharing with project…')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Retry sharing artifacts/book.xlsx' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(screen.queryByText('Status temporarily unavailable')).toBeNull())
+    })
+
+    it('forwards ProjectFilePage revision to onPublished and puts thread title after revision and freshness', async () => {
+      const sourceThread: Session = { ...projectSession, id: 's0', title: 'Quarterly import' }
+      const { user, onPublished } = renderWorkspace(projectApi(), {
+        session: projectSession, project, threads: [projectSession, sourceThread], dock: true,
+      })
+      await waitFor(() => expect(onPublished).toHaveBeenCalledWith('p1', 3))
+      await openRow(user, 'sources')
+      const row = await screen.findByRole('button', { name: 'Preview sources/data.csv' })
+      const described = document.getElementById(row.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
+      expect(described).toContain('Revision 1 · Quarterly import')
+
+      cleanup()
+      const fallback = renderWorkspace(projectApi(), { session: projectSession, project, dock: true })
+      await openRow(fallback.user, 'sources')
+      const fallbackRow = await screen.findByRole('button', { name: 'Preview sources/data.csv' })
+      const fallbackDesc = document.getElementById(fallbackRow.getAttribute('aria-describedby') ?? '')?.textContent ?? ''
+      expect(fallbackDesc).toContain('Revision 1 · Thread s0')
     })
 
     it('offers the newer revision of the open file after a refresh', async () => {

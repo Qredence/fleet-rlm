@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 from uuid import UUID
 
-import dspy
 import mlflow
 from dspy.utils.exceptions import AdapterParseError
 from fastapi import BackgroundTasks, Request
@@ -19,11 +18,12 @@ from .. import db as store
 from ..activity import RunActivity, evidence_secrets
 from ..dispatch import ModelCallBudget, action_options
 from ..interpreter import AsyncSandbox, make_interpreter_factory, sandbox_cleanup_failed
-from ..skills import load_host_tools
+from ..skills import load_host_tools, skill_read_tools
 from ..tracing import preview, record
 from ..tracing import span as workspace_span
 from .dependencies import Runtime, _session, _try_object_cleanup
 from .models import _effective_settings, _interactive_models
+from .publication import share_completed
 from .turn_common import (
     Turn,
     _active_trace_id,
@@ -160,7 +160,9 @@ class TurnExecution:
     async def prepare(self):
         await self.send_frame(self.stream.start())
         effective = await _effective_settings(self.runtime, self.turn.settings_snapshot)
-        self.active_artifacts = await opt_runner.resolve_active_artifacts(self.runtime, effective)
+        self.active_artifacts = await opt_runner.resolve_active_artifacts(
+            self.runtime, effective, targets=("skills", "rlm")
+        )
         self.effective = self.active_artifacts.settings
 
         # Read history after acquiring the root so it includes the previous completed turn.
@@ -341,7 +343,6 @@ class TurnExecution:
                             if (fact := memory.memory_fact(record.content))
                         ),
                     ],
-                    history=dspy.History.model_validate(self.session.history_json),
                     prior_turns=self.prior_turns,
                     project_instructions=(self.turn.project_policy or {}).get("instructions", ""),
                 ),
@@ -366,6 +367,11 @@ class TurnExecution:
                         self.effective.daytona_exec_timeout_seconds,
                     ),
                     *project_tools,
+                    *(
+                        []
+                        if self.dispatch is not None
+                        else skill_read_tools(self.turn.skills, self.effective, self.activity)
+                    ),
                 ],
                 selection=self.selection,
                 host_tools=load_host_tools(
@@ -444,13 +450,14 @@ class TurnExecution:
             assert self.result is not None
             payload = {
                 "answer": self.result.answer,
-                "history_json": self.result.history.model_dump(mode="json"),
                 "files": self.artifacts,
             }
         else:
             children = self.stream.pending_child_snapshots()
         if self.project is not None:
             payload["project_inputs"] = self.project.inputs()
+            if status == "completed" and self.artifacts:
+                payload["declared_paths"] = tuple(getattr(self.result, "artifact_paths", ()) or ())
         return await _finish_root(
             self.sessionmaker,
             self.turn,
@@ -598,6 +605,18 @@ class TurnExecution:
 
         self.turn.permit.release()
         if publication.committed and self.status == "completed" and self.result is not None:
+            if (
+                self.turn.project_id
+                and self.artifacts
+                and getattr(self.result, "artifact_paths", None)
+            ):
+                self.background.add_task(
+                    share_completed,
+                    self.runtime,
+                    self.turn.project_id,
+                    self.turn.session_id,
+                    self.turn.run_id,
+                )
             self.background.add_task(
                 _consolidate,
                 self.runtime,

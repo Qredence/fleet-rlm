@@ -152,9 +152,10 @@ export function ContextRoot({ project, heads, knowledge, knowledgeFailed, thread
   )
 }
 
-export function ProjectFolder({ files, now, onOpen, onDownload, onRecompute, ...choice }: FileChoice & {
+export function ProjectFolder({ files, now, threadTitles, onOpen, onDownload, onRecompute, ...choice }: FileChoice & {
   files: ProjectFile[]
   now: number
+  threadTitles?: ReadonlyMap<string, string>
   onOpen: (file: ProjectFile, versions?: boolean) => void
   onDownload: (file: ProjectFile) => void
   onRecompute: (file: ProjectFile) => void
@@ -165,7 +166,11 @@ export function ProjectFolder({ files, now, onOpen, onDownload, onRecompute, ...
       key: `file:${file.path}`, rank: 1, icon: <FileText />, title: fileName(file.path), label: `Preview ${file.path}`,
       note: file.freshness === 'stale' && <Badge variant="destructive">Source changed</Badge>,
       meta: [
-        kindOf(file.path), formatFileSize(file.size_bytes), `Revision ${file.revision}`, file.freshness && freshnessNotes[file.freshness],
+        kindOf(file.path),
+        formatFileSize(file.size_bytes),
+        `Revision ${file.revision}`,
+        file.freshness && freshnessNotes[file.freshness],
+        file.source_session_id && (threadTitles?.get(file.source_session_id) ?? `Thread ${file.source_session_id.slice(-8)}`),
       ].filter(Boolean).join(' · '),
       edited: file.created_at, now, onOpen: () => onOpen(file),
       actions: (

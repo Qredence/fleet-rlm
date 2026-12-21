@@ -1,4 +1,4 @@
-import { lazy, useEffect, useRef, useState, type RefObject } from 'react'
+import { lazy, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useLocation } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
 import { ProjectThreads } from '@/components/ProjectThreads'
@@ -14,14 +14,32 @@ import { useRunTarget, useTranscript } from '@/hooks/use-transcript'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
 import type { FleetApi, Project, ProjectFile, Session, SessionUpdate, Skill } from '@/lib/api'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
+import type { FleetMessage } from '@/lib/messages'
 import { ChatHeader } from './ChatHeader'
 import { ChatTranscript } from './ChatTranscript'
 import { ComposerArea } from './ComposerArea'
+import { ProjectResults } from './ProjectResults'
 import { WorkspaceAttachments } from './WorkspaceAttachments'
 import { WorkspaceInspector } from './WorkspaceInspector'
 
 const SaveToProjectDialog = lazy(() => import('@/components/ProjectDialogs').then(({ SaveToProjectDialog }) => ({ default: SaveToProjectDialog })))
 const paneLayout = 'flex size-full min-h-0 min-w-0 flex-col overflow-hidden'
+
+function threadTitleMap(threads?: Session[]) {
+  return new Map(threads?.map(({ id, title }) => [id, title]))
+}
+
+function lastAssistantId(messages: FleetMessage[]) {
+  return messages.findLast((message) => message.role === 'assistant')?.id
+}
+
+function matchedProject(activeProject: Project | undefined, sessionProjectId?: string | null) {
+  return activeProject?.id === sessionProjectId ? activeProject : undefined
+}
+
+function isProjectArchived(project?: Project) {
+  return Boolean(project?.archived_at)
+}
 
 interface SessionWorkspaceProps {
   api: FleetApi
@@ -69,12 +87,14 @@ export function SessionWorkspace({
   api, token, session, project: activeProject, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
-  const project = activeProject?.id === session.project_id ? activeProject : undefined
+  const project = matchedProject(activeProject, session.project_id)
   const projectId = project?.id
+  const archived = isProjectArchived(project)
   const linkedRun = new URLSearchParams(useLocation().search).get('run')
   const composer = useRef<HTMLTextAreaElement>(null)
   const launched = useRef(!launch)
   const [contextPlace, setContextPlace] = useState<ContextPlace>(contextRoot)
+  const [completedTurns, setCompletedTurns] = useState(0)
 
   const transcript = useTranscript(api, session.id)
   const draft = useChatDraft({ launch, visible })
@@ -83,12 +103,13 @@ export function SessionWorkspace({
     listsThreads: Boolean(session.project_id && threadsTab), composer,
   })
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
-  const projectFiles = useProjectFiles(api, session.project_id)
+  const projectFiles = useProjectFiles(api, session.project_id, onPublished)
   const sharing = useProjectSharing({ api, session, projectId, files, projectFiles, onPublished })
   const chat = useSessionChat({
     id: session.id, token, initialMessages: transcript.initialMessages, recentStops,
     onAccepted: onTurnAccepted,
     onComplete: () => {
+      setCompletedTurns((count) => count + 1)
       files.refresh()
       projectFiles.refresh()
       onTurnComplete()
@@ -99,6 +120,8 @@ export function SessionWorkspace({
   })
   const { active, stream } = chat
   const messages = transcript.withOlder(chat.messages)
+  const latestRunId = lastAssistantId(messages)
+  const threadTitles = useMemo(() => threadTitleMap(projectThreads), [projectThreads])
   useRunTarget({ runId: linkedRun, messages, visible, transcript })
 
   useEffect(() => {
@@ -152,7 +175,7 @@ export function SessionWorkspace({
   )
   const inspector = (
     <WorkspaceInspector
-      api={api} session={session} project={project} panel={panel} files={files} projectFiles={projectFiles}
+      api={api} session={session} project={project} panel={panel} files={files} projectFiles={projectFiles} threadTitles={threadTitles}
       messages={messages} draft={draft} place={contextPlace} onPlaceChange={setContextPlace}
       tab={threadsTab ? 'threads' : 'context'} onTabChange={(tab) => onThreadsTabChange?.(tab === 'threads')}
       threads={<ProjectThreads sessions={projectThreads ?? []} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />}
@@ -180,6 +203,11 @@ export function SessionWorkspace({
                   onThreadsTabChange?.(false)
                 },
               }}
+            />
+            <ProjectResults
+              key={session.id} visible={visible} active={active} api={api} projectId={projectId} sessionId={session.id}
+              latestRunId={latestRunId} afterTurn={completedTurns > 0} archived={archived}
+              refresh={projectFiles.refresh} onPublished={onPublished} composerRef={composer}
             />
             <ComposerArea
               api={api} session={session} inProject={Boolean(projectId)} chat={chat} model={model} draft={draft} files={files}

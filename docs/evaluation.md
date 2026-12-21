@@ -99,9 +99,9 @@ example, prediction, score = result.results[0]
 
 ## How RLM candidates qualify
 
-DSPy 3.5.0 can resubmit a slow parallel item after 120 seconds. Within one arm,
-workers share the first invocation and grade per case and repeat; use
-`--num-threads 1` to avoid speculative submissions entirely.
+Direct optimizer and procedure-memory evaluations use DSPy 3.5.1 with `timeout=0` to disable speculative
+resubmission. Intentional repeats remain separate, and each arm checks its own
+evidence for completeness. Provider retries and GEPA's internal evaluation are independent.
 
 At admission the API snapshots the verified active promotion, the JSON state
 loaded at startup, or the native default. The worker evaluates that incumbent,

@@ -104,7 +104,7 @@ def _model_state(model: dspy.LM):
 
 async def snapshot(runtime: Runtime):
     effective = await _effective_settings(runtime)
-    active = await opt_runner.resolve_active_artifacts(runtime, effective)
+    active = await opt_runner.resolve_active_artifacts(runtime, effective, targets=("rlm",))
     root, _ = await _chat_model(runtime, active.settings, None)
     sub = await _workspace_sub_lm(runtime, active.settings)
     if not isinstance(root, dspy.LM) or not isinstance(sub, dspy.LM):

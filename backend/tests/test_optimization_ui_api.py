@@ -326,6 +326,24 @@ class MemoryOptStore:
         self.promotions.append(promo)
         return promo
 
+    def _eligible_promotion(self, promo: db.OptimizationPromotion) -> bool:
+        if promo.target not in {"skills", "memory"}:
+            return True
+        provider = (
+            self.providers.get(promo.decision_provider_id) if promo.decision_provider_id else None
+        )
+        return (
+            provider is not None
+            and bool(
+                llm_registry.normalize_decision_model(
+                    promo.resolved_decision_model, dialect=provider.dialect
+                )
+            )
+            and not llm_registry.is_floating_decision_model(
+                promo.resolved_decision_model, dialect=provider.dialect
+            )
+        )
+
     async def rollback(
         self, _sessionmaker, target: str, *, mode: str = "previous"
     ) -> db.OptimizationPromotion | None:
@@ -342,6 +360,7 @@ class MemoryOptStore:
             if p.target == target
             and not p.active
             and (p.promoted_at, p.id) < (active.promoted_at, active.id)
+            and self._eligible_promotion(p)
         ]
         if not older:
             return None
@@ -367,6 +386,7 @@ class MemoryOptStore:
                     if p.target == target
                     and not p.active
                     and (p.promoted_at, p.id) < (active_promo.promoted_at, active_promo.id)
+                    and self._eligible_promotion(p)
                 ]
                 older.sort(key=lambda p: (p.promoted_at, p.id), reverse=True)
                 prev_promo = older[0] if older else None
@@ -2279,6 +2299,27 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
         ({"artifact_object_key": None}, 409, "No artifact was saved"),
         ({"artifact_sha256": None}, 409, "No artifact was saved"),
         ({"artifact_size_bytes": None}, 409, "No artifact was saved"),
+        ({"decision_provider_id": None}, 422, "registered decision provider"),
+        (
+            {"decision_provider_id": uuid4(), "resolved_decision_model": None},
+            422,
+            "exact decision",
+        ),
+        (
+            {"decision_provider_id": uuid4(), "resolved_decision_model": "   "},
+            422,
+            "exact decision",
+        ),
+        (
+            {"decision_provider_id": uuid4(), "resolved_decision_model": "jev-latest"},
+            422,
+            "exact decision",
+        ),
+        (
+            {"decision_provider_id": uuid4(), "resolved_decision_model": "typesafe:jev-preview"},
+            422,
+            "exact decision",
+        ),
     ],
 )
 async def test_job_detail_reports_the_reason_promotion_rejects(
@@ -2314,7 +2355,7 @@ async def test_job_detail_reports_the_reason_promotion_rejects(
 
 
 async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_rollback(
-    opt_app, monkeypatch, tmp_path
+    opt_app, monkeypatch, tmp_path, caplog
 ) -> None:
     client = opt_app.client
     mem_store = opt_app.store
@@ -2386,16 +2427,12 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         report_json={"eligible": False, "saved": True},
         created_at=datetime.now(UTC),
     )
-    blocked = await client.post(
-        f"/api/optimizations/jobs/{forced_id}/promote",
-        json={"confirm_non_qualifying": False},
-    )
-    assert blocked.status_code == 409
-    allowed = await client.post(
+    unpinned_blocked = await client.post(
         f"/api/optimizations/jobs/{forced_id}/promote",
         json={"confirm_non_qualifying": True, "pin_decision_model": False},
     )
-    assert allowed.status_code == 200
+    assert unpinned_blocked.status_code == 422
+    assert "registered decision provider" in unpinned_blocked.json()["detail"]
 
     # 3. Per-target ReAnchor pinning: skills uses Provider A, memory uses Provider B,
     #    and NEITHER clobbers workspace_settings.decision_model!
@@ -2474,6 +2511,25 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         created_at=datetime.now(UTC),
     )
 
+    forced = mem_store.jobs[forced_id]
+    forced.decision_provider_id = UUID(prov_b["id"])
+    forced.resolved_decision_model = "typesafe:jev-1.15.0"
+    blocked = await client.post(
+        f"/api/optimizations/jobs/{forced_id}/promote",
+        json={"confirm_non_qualifying": False},
+    )
+    assert blocked.status_code == 409
+    unpinned_memory = await client.post(
+        f"/api/optimizations/jobs/{forced_id}/promote",
+        json={"confirm_non_qualifying": True, "pin_decision_model": False},
+    )
+    assert unpinned_memory.status_code == 422
+    assert "pinned decision model and provider" in unpinned_memory.json()["detail"]
+    allowed = await client.post(
+        f"/api/optimizations/jobs/{forced_id}/promote",
+        json={"confirm_non_qualifying": True},
+    )
+    assert allowed.status_code == 200
     skills_promotion_url = f"/api/optimizations/jobs/{skills_job_id}/promote"
     downloads = storage.download_calls
     unpinned = await client.post(skills_promotion_url, json={"pin_decision_model": False})
@@ -2561,6 +2617,8 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         saved=True,
         baseline_score=0.80,
         optimized_score=0.95,
+        decision_provider_id=UUID(prov_b["id"]),
+        resolved_decision_model="typesafe:jev-1.15.0",
         artifact_object_key=mem_key_3,
         artifact_sha256=gate_sha,
         artifact_size_bytes=len(gate_bytes),
@@ -2602,6 +2660,65 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     assert rb3["source"] == "default"
     assert rb3["active_promotion"] is None
     assert "decision_model" not in mem_store.overrides
+
+    # Unpromoted local gate paths are ignored by chat, overview, and settings status.
+    await client.post("/api/optimizations/targets/skills/rollback", json={"mode": "env"})
+    local_settings = opt_app.settings.model_copy(
+        update={
+            "skill_selector_path": sel_tmp,
+            "memory_gate_path": gate_tmp,
+        }
+    )
+    _swap_runtime_settings(local_settings)
+    ov_local = (await client.get("/api/optimizations/overview")).json()
+    for t_name in ("skills", "memory"):
+        t_view = next(t for t in ov_local["targets"] if t["target"] == t_name)
+        assert t_view["source"] == "default"
+        assert t_view["env_path"] is None
+    settings_view = (await client.get("/api/settings")).json()["status"]
+    assert settings_view["skill_selector_path"] is None
+    assert settings_view["memory_gate_path"] is None
+    assert "not loaded by chat serving" in settings_view["skill_selector_calibration"]["detail"]
+    assert "not loaded by chat serving" in settings_view["memory_gate_calibration"]["detail"]
+
+    # Deleted provider produces a distinct 422 on promote.
+    skills_job.decision_provider_id = uuid4()
+    missing_prov = await client.post(skills_promotion_url, json={})
+    assert missing_prov.status_code == 422
+    assert "no longer exists" in missing_prov.json()["detail"]
+
+    # resolve_active_artifacts strips local paths, honors targets=, and validates decision.model.
+    local_stripped = await opt_runner.resolve_active_artifacts(
+        api.app.state.runtime, local_settings, targets=("rlm",)
+    )
+    assert local_stripped.settings.skill_selector_path is None
+    assert local_stripped.settings.memory_gate_path is None
+    assert local_stripped.skills_decision_lm is None
+    assert local_stripped.memory_decision_lm is None
+
+    mismatch_promo = db.OptimizationPromotion(
+        id=uuid4(),
+        target="skills",
+        job_id=skills_job_id,
+        decision_provider_id=UUID(prov_a["id"]),
+        resolved_decision_model="jev-1.15.0",
+        artifact_object_key=skills_key,
+        artifact_sha256=sel_sha,
+        artifact_size_bytes=len(sel_bytes),
+        active=True,
+        promoted_at=datetime.now(UTC) + timedelta(minutes=1),
+    )
+    mem_store.promotions.append(mismatch_promo)
+    with caplog.at_level(logging.WARNING, logger="fleet_rlm.opt_runner"):
+        active_mismatch = await opt_runner.resolve_active_artifacts(
+            api.app.state.runtime, local_settings, targets=("skills",)
+        )
+    assert active_mismatch.settings.skill_selector_path is None
+    assert active_mismatch.skills_decision_lm is None
+    mem_store.promotions.remove(mismatch_promo)
+
+    # Restore original settings for subsequent tests.
+    _swap_runtime_settings(opt_app.settings)
 
 
 async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fallback(
@@ -2684,6 +2801,8 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
             id=uuid4(),
             target="memory",
             job_id=uuid4(),
+            decision_provider_id=uuid4(),
+            resolved_decision_model="jev-1.14.0",
             artifact_object_key="optimizations/artifacts/missing/memory.json",
             artifact_sha256="f" * 64,
             artifact_size_bytes=99,
@@ -2691,11 +2810,16 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
             promoted_at=datetime.now(UTC),
         )
     )
-    monkeypatch.setattr(opt_app.storage, "download", AsyncMock(side_effect=StorageError("S3 down")))
+    monkeypatch.setattr(
+        opt_runner.artifacts, "_resolve_promotion_decision_lm", AsyncMock(return_value=object())
+    )
+    download = AsyncMock(side_effect=StorageError("S3 down"))
+    monkeypatch.setattr(opt_app.storage, "download", download)
     with caplog.at_level(logging.WARNING, logger="fleet_rlm.opt_runner"):
         active = await opt_runner.resolve_active_artifacts(api.app.state.runtime, opt_app.settings)
+    download.assert_awaited_once()
     assert active.settings.memory_gate_path is None
-    assert any("falling back to env/default" in rec.message for rec in caplog.records)
+    assert any("falling back to defaults" in rec.message for rec in caplog.records)
 
 
 async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app, monkeypatch):

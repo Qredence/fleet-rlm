@@ -81,6 +81,11 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
     return updated
   }
 
+  const published = useCallback((id: string, revision: number) => {
+    setProjects((items) => items?.map((item) => item.id === id && item.revision < revision
+      ? { ...item, revision } : item) ?? null)
+  }, [])
+
   return {
     projects: projects ?? [], loading: projects === null && !error, error, refresh,
     retained,
@@ -91,10 +96,7 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
       retryDetail((attempt) => attempt + 1)
       refresh()
     },
-    published: (id: string, revision: number) => {
-      setProjects((items) => items?.map((item) => item.id === id && item.revision < revision
-        ? { ...item, revision } : item) ?? null)
-    },
+    published,
     create: async (name: string) => replace(await api.createProject(name)),
     // File saves elsewhere also advance the revision, so a stale one must be reloaded.
     rename: (project: Project, name: string) =>
@@ -138,10 +140,18 @@ export function isSaveConflict(failure: unknown) {
   return failure instanceof ApiError && failure.status === 412
 }
 
-export function useProjectFiles(api: FleetApi, projectId: string | null | undefined) {
+export function useProjectFiles(
+  api: FleetApi,
+  projectId: string | null | undefined,
+  onPublished?: (id: string, revision: number) => void,
+) {
   const [page, setPage] = useState<ProjectFilePage | null>(null)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
+  const onPublishedRef = useRef(onPublished)
+  useEffect(() => {
+    onPublishedRef.current = onPublished
+  }, [onPublished])
 
   const refresh = useCallback(() => {
     request.current?.abort()
@@ -152,6 +162,7 @@ export function useProjectFiles(api: FleetApi, projectId: string | null | undefi
       if (next.signal.aborted) return
       setPage(result)
       setError('')
+      onPublishedRef.current?.(projectId, result.revision)
     }).catch((failure) => {
       if (!next.signal.aborted) setError(errorMessage(failure))
     })
@@ -173,6 +184,7 @@ export function useProjectFiles(api: FleetApi, projectId: string | null | undefi
     const result = await api.listProjectFiles(projectId)
     setPage(result)
     setError('')
+    onPublishedRef.current?.(projectId, result.revision)
     return result.files
   }, [api, projectId])
 

@@ -23,6 +23,7 @@ from .core import _completed_turns, _lock_session, _require_active_root
 from .models import (
     INLINE_DOCUMENT_MIN_CHARS,
     INLINE_DOCUMENT_PREFIX,
+    Deliverable,
     File,
     ObjectCleanup,
     Run,
@@ -182,6 +183,12 @@ async def list_discarded_objects(db: SessionFactory, session_id: UUID) -> list[O
             .where(
                 ObjectCleanup.session_id == session_id,
                 ~referenced.exists(),
+                ~select(Deliverable.id)
+                .where(
+                    Deliverable.object_key == ObjectCleanup.object_key,
+                    Deliverable.published_id.is_(None),
+                )
+                .exists(),
                 (
                     ObjectCleanup.run_id.is_(None)
                     & Session.upload_key.is_distinct_from(ObjectCleanup.object_key)

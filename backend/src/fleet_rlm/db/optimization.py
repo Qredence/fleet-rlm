@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
+from fleet_rlm import llm_registry
 from fleet_rlm.opt_spec import IncumbentIdentity, OptimizationTarget
 
 from .core import _on_conflict
@@ -145,6 +146,7 @@ async def _lock_active_promotion(
         select(OptimizationPromotion)
         .where(OptimizationPromotion.target == target, OptimizationPromotion.active.is_(True))
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
 
 
@@ -172,10 +174,13 @@ async def _check_rlm_admission(
 
 async def _lock_decision_provider(connection: AsyncSession, provider_id: UUID | None):
     if provider_id is None:
-        return
-    provider = await connection.get(LLMProvider, provider_id, with_for_update={"key_share": True})
+        return None
+    provider = await connection.get(
+        LLMProvider, provider_id, with_for_update={"read": True, "key_share": True}
+    )
     if provider is None:
         raise LookupError(f"LLM provider {provider_id} does not exist")
+    return provider
 
 
 async def create_optimization_job(
@@ -413,6 +418,100 @@ async def promote_optimization_artifact(
             return promotion
 
 
+_FLOATING_SQL_VALUES = tuple(
+    sorted(
+        llm_registry.FLOATING_DECISION_MODELS
+        | {"jev-latest", "jev-preview", "typesafe/jev-latest", "typesafe/jev-preview"}
+    )
+)
+
+
+def eligible_reanchor_promotion_clause():
+    """SQL predicate matching ReAnchor promotions pinned to an existing exact model snapshot."""
+    trimmed = func.lower(func.btrim(OptimizationPromotion.resolved_decision_model, " \t\r\n"))
+    tail = func.btrim(func.regexp_replace(trimmed, r"^.*[:/]", ""), " \t\r\n")
+    return (
+        OptimizationPromotion.decision_provider_id.is_not(None)
+        & OptimizationPromotion.resolved_decision_model.is_not(None)
+        & (trimmed != "")
+        & trimmed.not_in(_FLOATING_SQL_VALUES)
+        & tail.not_in(("jev-latest", "jev-preview"))
+        & select(LLMProvider.id)
+        .where(LLMProvider.id == OptimizationPromotion.decision_provider_id)
+        .exists()
+    )
+
+
+def _previous_promotion_query(target: OptimizationTarget, current: OptimizationPromotion):
+    query = (
+        select(OptimizationPromotion)
+        .where(
+            OptimizationPromotion.target == target,
+            OptimizationPromotion.active.is_(False),
+            tuple_(OptimizationPromotion.promoted_at, OptimizationPromotion.id)
+            < tuple_(current.promoted_at, current.id),
+        )
+        .order_by(OptimizationPromotion.promoted_at.desc(), OptimizationPromotion.id.desc())
+        .limit(1)
+    )
+    if target in {"skills", "memory"}:
+        query = query.where(eligible_reanchor_promotion_clause())
+    return query
+
+
+async def _peek_rollback_provider(
+    connection: AsyncSession, target: OptimizationTarget
+) -> UUID | None:
+    if target not in {"skills", "memory"}:
+        return None
+    active = await connection.scalar(
+        select(OptimizationPromotion).where(
+            OptimizationPromotion.target == target, OptimizationPromotion.active.is_(True)
+        )
+    )
+    if active is None:
+        return None
+    candidate = await connection.scalar(_previous_promotion_query(target, active))
+    return candidate.decision_provider_id if candidate is not None else None
+
+
+async def _activate_reanchor_previous(
+    connection: AsyncSession,
+    target: OptimizationTarget,
+    current: OptimizationPromotion,
+    provider: LLMProvider | None,
+) -> OptimizationPromotion | None:
+    candidate = await connection.scalar(_previous_promotion_query(target, current))
+    if candidate is None:
+        return None
+    if (
+        provider is None
+        or candidate.decision_provider_id != provider.id
+        or llm_registry.is_floating_decision_model(
+            candidate.resolved_decision_model, dialect=provider.dialect
+        )
+    ):
+        raise OptimizationConflictError("Previous promotion changed during rollback; retry")
+    previous = await connection.get(
+        OptimizationPromotion,
+        candidate.id,
+        with_for_update=True,
+        populate_existing=True,
+    )
+    if (
+        previous is None
+        or previous.active
+        or previous.decision_provider_id != provider.id
+        or llm_registry.is_floating_decision_model(
+            previous.resolved_decision_model, dialect=provider.dialect
+        )
+    ):
+        raise OptimizationConflictError("Previous promotion changed during rollback; retry")
+    previous.active = True
+    previous.rolled_back_at = None
+    return previous
+
+
 async def rollback_optimization_target(
     db: SessionFactory,
     target: OptimizationTarget,
@@ -426,6 +525,16 @@ async def rollback_optimization_target(
         ),
     ):
         async with db.begin() as connection:
+            provider: LLMProvider | None = None
+            if mode == "previous" and target in {"skills", "memory"}:
+                # Lock provider before active promotion to match promote and delete lock order.
+                peeked_provider_id = await _peek_rollback_provider(connection, target)
+                if peeked_provider_id is not None:
+                    provider = await connection.get(
+                        LLMProvider,
+                        peeked_provider_id,
+                        with_for_update={"read": True, "key_share": True},
+                    )
             current = await _lock_active_promotion(connection, target)
             if current is None:
                 return None
@@ -434,17 +543,10 @@ async def rollback_optimization_target(
             await connection.flush()
             if mode != "previous":
                 return None
+            if target in {"skills", "memory"}:
+                return await _activate_reanchor_previous(connection, target, current, provider)
             previous = await connection.scalar(
-                select(OptimizationPromotion)
-                .where(
-                    OptimizationPromotion.target == target,
-                    OptimizationPromotion.active.is_(False),
-                    tuple_(OptimizationPromotion.promoted_at, OptimizationPromotion.id)
-                    < tuple_(current.promoted_at, current.id),
-                )
-                .order_by(OptimizationPromotion.promoted_at.desc(), OptimizationPromotion.id.desc())
-                .limit(1)
-                .with_for_update()
+                _previous_promotion_query(target, current).with_for_update()
             )
             if previous is None:
                 return None

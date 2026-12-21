@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit
@@ -44,6 +45,10 @@ ARTIFACT_LIMITS = {
 }
 
 
+def image_name() -> str:
+    return f"fleet-rlm-{installed_version('fleet-rlm')}-dspy-{installed_version('dspy')}"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="FLEET_",
@@ -71,7 +76,7 @@ class Settings(BaseSettings):
     daytona_service_key: SecretStr | None = Field(
         default=None, validation_alias="DAYTONA_API_SERVICE_KEY", repr=False
     )
-    daytona_image: str = "fleet-rlm-py313-dspy35-v2"
+    daytona_image: str = Field(default_factory=image_name)
     daytona_region: str | None = None
     daytona_idle_timeout_minutes: int = Field(default=15, ge=1, le=1440)
     daytona_max_lifetime_minutes: int = Field(default=480, ge=1, le=1440)

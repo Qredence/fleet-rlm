@@ -5,11 +5,13 @@ import logging
 import os
 from collections.abc import (
     AsyncGenerator,
+    Mapping,
 )
 from contextlib import (
     asynccontextmanager,
     suppress,
 )
+from importlib.metadata import version
 from typing import Any
 from uuid import uuid4
 
@@ -154,16 +156,19 @@ async def _create_sandbox(
             "on_timeout": "delete",
         },
         network_policy={"block_all": True, "allow_domains": settings.daytona_network_allow_domains},
-        labels={"fleet-runtime": "v2"},
+        labels={"fleet-runtime": "v2", "fleet-dspy": version("dspy")},
     )
 
 
 _STARTING_SANDBOX_STATES = frozenset({"queued", "creating", "starting"})
 
 
-async def _prepare_toolbox(sandbox: AsyncSandbox) -> None:
+async def _prepare_toolbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
     if sandbox.state != "started":
         await sandbox.wait(until="started", timeout=110)
+        refresh = True
+    if not refresh:
+        return
     # A wait can finish before a detail read supplies current state and the toolbox URL.
     while True:
         await sandbox.refresh_data()
@@ -174,15 +179,42 @@ async def _prepare_toolbox(sandbox: AsyncSandbox) -> None:
         await asyncio.sleep(0.5)
 
 
-async def prepare_sandbox(sandbox: AsyncSandbox) -> None:
+class StaleImageError(SandboxStartupError):
+    """The guest environment predates the current dependency lock."""
+
+
+_PREPARE_SCRIPT = (
+    "from importlib.metadata import PackageNotFoundError, version; import os, sys\n"
+    "try:\n"
+    "    ok = version('dspy') == sys.argv[1]\n"
+    "except PackageNotFoundError:\n"
+    "    ok = False\n"
+    "if not ok:\n"
+    "    sys.exit(42)\n"
+    "os.makedirs(sys.argv[2], exist_ok=True)\n"
+    "os.makedirs(sys.argv[3], exist_ok=True)\n"
+)
+
+
+async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
     try:
         async with asyncio.timeout(120):
-            await _prepare_toolbox(sandbox)
+            await _prepare_toolbox(sandbox, refresh=refresh)
             result = await sandbox.process.run(
-                argv=["mkdir", "-p", f"{WORKSPACE}/files", ARTIFACTS],
+                argv=[
+                    "python",
+                    "-I",
+                    "-c",
+                    _PREPARE_SCRIPT,
+                    version("dspy"),
+                    f"{WORKSPACE}/files",
+                    ARTIFACTS,
+                ],
                 timeout=10,
                 execution_timeout=10,
             )
+            if result.exit_code == 42:
+                raise StaleImageError("Rebuild the Daytona image with the host DSPy version")
             if result.exit_code != 0:
                 raise SandboxStartupError("Could not initialize the Daytona workspace")
     except (DaytonaError, TimeoutError) as error:
@@ -235,9 +267,25 @@ async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> As
     try:
         sandbox = await daytona.v2.get(sandbox_id)
         if sandbox.state == "started":
+            labels = getattr(sandbox, "labels", None)
+            stamped = labels.get("fleet-dspy") if isinstance(labels, Mapping) else None
+            if stamped == version("dspy"):
+                return sandbox
+            if stamped is not None:
+                await delete_sandbox_by_id(daytona, sandbox.id)
+                return None
+            try:
+                await prepare_sandbox(sandbox, refresh=False)
+            except StaleImageError:
+                await delete_sandbox_by_id(daytona, sandbox.id)
+                return None
             return sandbox
         if sandbox.state in _STARTING_SANDBOX_STATES:
-            await prepare_sandbox(sandbox)
+            try:
+                await prepare_sandbox(sandbox)
+            except StaleImageError:
+                await delete_sandbox_by_id(daytona, sandbox.id)
+                return None
             return sandbox
         if sandbox.state not in _TERMINAL_SANDBOX_STATES:
             raise SandboxStartupError("Daytona workspace is in an unexpected state")

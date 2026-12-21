@@ -25,6 +25,7 @@ from .files import _publish_files
 from .models import (
     _ROOT_LOCK_INDEX,
     SESSION_WRITE_LOCK,
+    Deliverable,
     JsonObject,
     Memory,
     MemoryScope,
@@ -251,8 +252,8 @@ async def finish_run(
     answer: str | None = None,
     ui_parts: list[JsonObject] | None = None,
     error: str | None = None,
-    history_json: JsonObject | None = None,
     files: list[StagedFile] | None = None,
+    declared_paths: tuple[str, ...] = (),
     retire_sandbox_id: str | None = None,
     child_snapshots: dict[UUID, list[JsonObject]] | None = None,
     project_inputs: list[JsonObject] | None = None,
@@ -304,11 +305,9 @@ async def finish_run(
                     ui_parts=case(snapshots, value=Run.id, else_=Run.ui_parts)
                 )
             await connection.execute(running_children)
-        if row.parent_run_id is None and history_json is not None:
+        if row.parent_run_id is None and status == "completed":
             await connection.execute(
-                update(Session)
-                .where(Session.id == row.session_id)
-                .values(history_json=transcript_value(history_json))
+                update(Session).where(Session.id == row.session_id).values(updated_at=func.now())
             )
         if row.parent_run_id is None and retire_sandbox_id is not None:
             await connection.execute(
@@ -319,7 +318,25 @@ async def finish_run(
                 .values(sandbox_needs_cleanup=True)
             )
         if files:
-            await _publish_files(connection, row.session_id, files, origin_run_id=run_id)
+            published = await _publish_files(
+                connection, row.session_id, files, origin_run_id=run_id
+            )
+            if status == "completed" and row.parent_run_id is None:
+                paths = {path.removeprefix("/workspace/") for path in declared_paths}
+                connection.add_all(
+                    Deliverable(
+                        run_id=run_id,
+                        file_id=file.id,
+                        path=file.path,
+                        object_key=file.object_key,
+                        sha256=file.sha256,
+                        size_bytes=file.size_bytes,
+                    )
+                    for file in published
+                    if file.kind == "artifact"
+                    and file.path.startswith("artifacts/")
+                    and file.path in paths
+                )
     return True
 
 

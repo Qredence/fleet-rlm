@@ -24,6 +24,7 @@ from .sandbox import (
     WORKSPACE,
     SandboxCleanupError,
     SandboxStartupError,
+    StaleImageError,
     allocate_session_sandbox,
     delete_pending_sandbox,
     delete_sandbox_by_id,

@@ -14,7 +14,7 @@ import dspy
 import pytest
 from botocore.response import StreamingBody
 from dspy.primitives.sandbox_guest import CALL_TOOL
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from test_phase3_api import (
@@ -30,9 +30,9 @@ from test_phase3_api import (
 from fleet_rlm import agent, db, maintenance, memory
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
-from fleet_rlm.db.models import Project, ProjectFile
-from fleet_rlm.http import chat, turn_context, turn_workspace
-from fleet_rlm.http import projects as routes
+from fleet_rlm.db.models import Deliverable, Project, ProjectFile
+from fleet_rlm.http import chat, turn, turn_common, turn_context, turn_workspace
+from fleet_rlm.http import publication as routes
 from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
 from fleet_rlm.storage import ObjectStorage
 
@@ -179,8 +179,8 @@ async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
     payload = request(t.file)
     publish = projects.publish
 
-    async def lose_ack(*args):
-        await publish(*args)
+    async def lose_ack(*args, **kwargs):
+        await publish(*args, **kwargs)
         raise OperationalError("commit", {}, RuntimeError("ack lost"))
 
     monkeypatch.setattr(projects, "publish", lose_ack)
@@ -573,6 +573,10 @@ class _Sandbox:
         async def run(*, argv, **_options):
             if argv[0] == "rm":
                 self.removed.append(argv[-1])
+            if argv[0] == "python" and "file_digest" in argv[2]:
+                content = self.files.get(argv[-3], b"")
+                if hashlib.sha256(content).hexdigest() != argv[-2]:
+                    return SimpleNamespace(exit_code=1)
             return SimpleNamespace(exit_code=0)
 
         async def upload(source, destination, *, atomic):
@@ -645,6 +649,16 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
             await tools["search_project_context"]("rows", "bad")
         assert row["path"] == "sources/rows.csv" and row["status"] == "completed"
         inputs = files.inputs()
+        sandbox.files[opened["path"]] = b"changed"
+        with pytest.raises(turn_workspace.SandboxStartupError, match="integrity"):
+            await files.open(UUID(v1["id"]))
+        failed = files.activity.rows()[-1]
+        assert failed["kind"] == "project_file" and failed["status"] == "failed"
+        assert failed["reused"] is True
+        assert failed["path"] == "sources/rows.csv"
+        assert failed["file_id"] == v1["id"]
+        assert failed["revision"] == 1
+        assert failed["freshness"] == "source"
     assert sandbox.removed == [opened["path"].rsplit("/", 1)[0]]
     assert inputs == [
         {
@@ -1037,3 +1051,459 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
             )
     memory = await asyncio.wait_for(remembering, 5)
     assert memory.project_id == pid
+
+
+async def test_declared_results_retry_exact_snapshot_after_replacement(project):
+    t = project
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+
+    async def finish(content, declare):
+        root = await db.acquire_root_run(t.db, t.a, "generate")
+        key = t.storage.new_key(t.a)
+        t.storage.objects[key] = content
+        assert await db.finish_run(
+            t.db,
+            root.id,
+            status="completed",
+            answer="done",
+            declared_paths=(
+                "/workspace/artifacts/inline-message-result.txt",
+                "artifacts/inline-message-result.txt",
+            )
+            if declare
+            else (),
+            files=[
+                dict(
+                    path="artifacts/inline-message-result.txt",
+                    kind="artifact",
+                    object_key=key,
+                    sha256=hashlib.sha256(content).hexdigest(),
+                    size_bytes=len(content),
+                )
+            ],
+        )
+        return root, key
+
+    root, key = await finish(b"original", True)
+    copy = t.storage.copy_verified
+    t.storage.copy_verified = AsyncMock(side_effect=TimeoutError)
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root.id)
+    t.storage.copy_verified = copy
+    await finish(b"draft", False)
+    assert key not in [r.object_key for r in await db.list_discarded_objects(t.db, t.a)]
+    [item] = (await t.client.get(endpoint)).json()
+    assert item["published_id"] is None
+    retry = endpoint + "/" + item["id"] + "/retry"
+    assert (await t.client.post(retry.replace(t.p, t.q))).status_code == 404
+    response = await t.client.post(retry)
+    assert response.status_code == 200
+    saved = response.json()
+    assert saved["sha256"] == hashlib.sha256(b"original").hexdigest()
+    assert (await t.client.post(retry)).json()["id"] == saved["id"]
+    await finish(b"stale", True)
+    pending = next(r for r in (await t.client.get(endpoint)).json() if not r["published_id"])
+    root, _ = await finish(b"new", True)
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root.id)
+    [head] = (await t.client.get(t.files)).json()["files"]
+    assert head["path"] == saved["path"] and head["revision"] > saved["revision"]
+    assert (await t.client.post(endpoint + "/" + pending["id"] + "/retry")).status_code == 404
+    assert (await t.client.post(retry)).json()["id"] == saved["id"]
+
+
+async def _finish_artifact(t, path, content, *, declare=True, session_id=None):
+    sid = session_id or t.a
+    root = await db.acquire_root_run(t.db, sid, "generate")
+    key = t.storage.new_key(sid)
+    t.storage.objects[key] = content
+    assert await db.finish_run(
+        t.db,
+        root.id,
+        status="completed",
+        answer="done",
+        declared_paths=(path,) if declare else (),
+        files=[
+            dict(
+                path=path,
+                kind="artifact",
+                object_key=key,
+                sha256=hashlib.sha256(content).hexdigest(),
+                size_bytes=len(content),
+            )
+        ],
+    )
+    return root, key
+
+
+async def test_concurrent_deliverable_retry_deduplicates_staging_and_replays_freshness(
+    project, monkeypatch
+):
+    t = project
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+    root, _ = await _finish_artifact(t, "artifacts/report.csv", b"v1")
+    [item] = (await t.client.get(endpoint)).json()
+    retry = f"{endpoint}/{item['id']}/retry"
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+    copy = t.storage.copy_verified
+
+    async def blocked_copy(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        started.set()
+        await release.wait()
+        return await copy(*args, **kwargs)
+
+    t.storage.copy_verified = blocked_copy
+    sharing = asyncio.create_task(routes.share_completed(t.runtime, UUID(t.p), t.a, root.id))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        pending = await t.client.post(retry)
+        assert pending.status_code == 202
+        assert pending.headers["Retry-After"] == "2"
+        assert pending.json()["state"] == "staging"
+        assert calls == 1
+    finally:
+        release.set()
+    await asyncio.wait_for(sharing, 5)
+
+    replayed = await t.client.post(retry)
+    assert replayed.status_code == 200
+    assert replayed.json()["state"] == "committed"
+    assert replayed.json()["freshness"] == "unknown"
+    assert calls == 1
+    t.storage.copy_verified = copy
+
+    # Read-to-reserve race: another caller publishes between retry_result's read and reserve().
+    race_root, _ = await _finish_artifact(t, "artifacts/race.csv", b"v2")
+    race_item = next(
+        row for row in (await t.client.get(endpoint)).json() if row["path"] == "artifacts/race.csv"
+    )
+    real_reserve = projects.reserve
+    raced = False
+
+    async def publish_first(*args, **kwargs):
+        nonlocal raced
+        if not raced and kwargs.get("deliverable") == UUID(race_item["id"]):
+            raced = True
+            monkeypatch.setattr(projects, "reserve", real_reserve)
+            await routes.share_completed(t.runtime, UUID(t.p), t.a, race_root.id)
+        return await real_reserve(*args, **kwargs)
+
+    monkeypatch.setattr(projects, "reserve", publish_first)
+    race_response = await t.client.post(f"{endpoint}/{race_item['id']}/retry")
+    assert race_response.status_code == 200
+    assert race_response.json()["state"] == "committed"
+    assert race_response.json()["freshness"] == "unknown"
+
+    # Direct publish() race: if a concurrent commit sets published_id, abandon duplicate receipt.
+    _, dup_key = await _finish_artifact(t, "artifacts/dup.csv", b"v3")
+    dup_item = next(
+        row for row in (await t.client.get(endpoint)).json() if row["path"] == "artifacts/dup.csv"
+    )
+    async with t.db() as conn:
+        dup_file_id = await conn.scalar(
+            select(Deliverable.file_id).where(Deliverable.id == UUID(dup_item["id"]))
+        )
+    dup_save = projects.Save(
+        request_id=uuid4(),
+        path="results/dup-manual.csv",
+        expected_file_id=None,
+        source=projects.FileSource(
+            kind="file",
+            session_id=t.a,
+            file_id=dup_file_id,
+            version=hashlib.sha256(dup_key.encode()).hexdigest(),
+            sha256=hashlib.sha256(b"v3").hexdigest(),
+        ),
+    )
+    receipt, _ = await projects.reserve(t.db, UUID(t.p), dup_save, deliverable=UUID(dup_item["id"]))
+    other = (await t.client.post(t.files, json=request(t.file, "results/winner.csv"))).json()
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(Deliverable)
+            .where(Deliverable.id == UUID(dup_item["id"]))
+            .values(published_id=UUID(other["id"]))
+        )
+    committed = await projects.publish(t.db, receipt, dup_save, deliverable=UUID(dup_item["id"]))
+    assert committed.id == UUID(other["id"])
+    async with t.db() as conn:
+        assert (await conn.get(ProjectFile, receipt.id)).state == "abandoned"
+
+
+async def test_deliverable_cleanup_after_publication_and_supersession(project):
+    t = project
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+    copy = t.storage.copy_verified
+
+    root1, k1 = await _finish_artifact(t, "artifacts/r.csv", b"v1")
+    t.storage.copy_verified = AsyncMock(side_effect=TimeoutError)
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root1.id)
+    t.storage.copy_verified = copy
+    await _finish_artifact(t, "artifacts/r.csv", b"v2", declare=False)
+    assert k1 in t.storage.objects
+    assert k1 not in [row.object_key for row in await db.list_discarded_objects(t.db, t.a)]
+    [item1] = (await t.client.get(endpoint)).json()
+    assert (await t.client.post(f"{endpoint}/{item1['id']}/retry")).status_code == 200
+    assert k1 not in t.storage.objects
+    assert k1 not in [row.object_key for row in await db.list_discarded_objects(t.db, t.a)]
+
+    root3, k3 = await _finish_artifact(t, "artifacts/r.csv", b"v3")
+    t.storage.copy_verified = AsyncMock(side_effect=TimeoutError)
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root3.id)
+    t.storage.copy_verified = copy
+    root4, _ = await _finish_artifact(t, "artifacts/r.csv", b"v4")
+    assert k3 in t.storage.objects
+    assert k3 not in [row.object_key for row in await db.list_discarded_objects(t.db, t.a)]
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root4.id)
+    assert k3 not in t.storage.objects
+    assert k3 not in [row.object_key for row in await db.list_discarded_objects(t.db, t.a)]
+
+
+async def test_deliverable_lifecycle_deleting_archived_and_cascade(project):
+    t = project
+    s2 = await db.create_session(t.db, project_id=UUID(t.p))
+    s2_endpoint = f"/api/projects/{t.p}/threads/{s2.id}/results"
+    pub_root, _ = await _finish_artifact(t, "artifacts/pub.csv", b"published", session_id=s2.id)
+    await routes.share_completed(t.runtime, UUID(t.p), s2.id, pub_root.id)
+    pend_root, _ = await _finish_artifact(t, "artifacts/pend.csv", b"pending", session_id=s2.id)
+    copy = t.storage.copy_verified
+    t.storage.copy_verified = AsyncMock(side_effect=TimeoutError)
+    await routes.share_completed(t.runtime, UUID(t.p), s2.id, pend_root.id)
+    t.storage.copy_verified = copy
+    rows = {row["path"]: row for row in (await t.client.get(s2_endpoint)).json()}
+    pub_item, pend_item = rows["artifacts/pub.csv"], rows["artifacts/pend.csv"]
+
+    # Deleting session hides results and blocks retry for both pending and published items.
+    async with t.db.begin() as conn:
+        await conn.execute(update(db.Session).where(db.Session.id == s2.id).values(deleting=True))
+    assert (await t.client.get(s2_endpoint)).json() == []
+    for item in (pub_item, pend_item):
+        assert (await t.client.post(f"{s2_endpoint}/{item['id']}/retry")).status_code == 404
+
+    # Full DELETE cascades pending deliverables while preserving published project objects.
+    deleted = await t.client.delete(f"/api/sessions/{s2.id}")
+    assert deleted.status_code == 204
+    async with t.db() as conn:
+        assert await conn.get(Deliverable, UUID(pend_item["id"])) is None
+        assert await conn.get(Deliverable, UUID(pub_item["id"])) is None
+    assert (await t.client.get(f"{t.files}/{pub_item['published_id']}")).content == b"published"
+
+    # Archived project blocks pending retry (409) while replaying already-published item (200).
+    a_endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+    a_pub_root, _ = await _finish_artifact(t, "artifacts/a-pub.csv", b"ok")
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, a_pub_root.id)
+    a_pend_root, _ = await _finish_artifact(t, "artifacts/a-pend.csv", b"wait")
+    t.storage.copy_verified = AsyncMock(side_effect=TimeoutError)
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, a_pend_root.id)
+    t.storage.copy_verified = copy
+    a_rows = {row["path"]: row for row in (await t.client.get(a_endpoint)).json()}
+    assert (
+        await t.client.patch(f"/api/projects/{t.p}", json={"expected_revision": 2, "archive": True})
+    ).status_code == 200
+    assert (
+        await t.client.post(f"{a_endpoint}/{a_rows['artifacts/a-pend.csv']['id']}/retry")
+    ).status_code == 409
+    replay = await t.client.post(f"{a_endpoint}/{a_rows['artifacts/a-pub.csv']['id']}/retry")
+    assert replay.status_code == 200
+    assert replay.json()["id"] == a_rows["artifacts/a-pub.csv"]["published_id"]
+    assert replay.json()["freshness"] == "unknown"
+
+
+async def test_deliverable_nfc_expansion_subdirs_and_unrelated_head(project):
+    t = project
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+    nfc_path = "artifacts/" + "\u0958" * 46 + ".txt"
+    await _finish_artifact(t, nfc_path, b"nfc")
+    [nfc_item] = (await t.client.get(endpoint)).json()
+    nfc_response = await t.client.post(f"{endpoint}/{nfc_item['id']}/retry")
+    assert nfc_response.status_code == 200
+    nfc_saved = nfc_response.json()
+    assert nfc_saved["path"].startswith("results/result-")
+    assert len(nfc_saved["path"].encode("utf-8")) <= 255
+
+    # Distinct subdirectories with identical basenames publish separately.
+    root = await db.acquire_root_run(t.db, t.a, "subdirs")
+    files = []
+    for path, content in (("artifacts/a/r.csv", b"a"), ("artifacts/b/r.csv", b"b")):
+        key = t.storage.new_key(t.a)
+        t.storage.objects[key] = content
+        files.append(
+            dict(
+                path=path,
+                kind="artifact",
+                object_key=key,
+                sha256=hashlib.sha256(content).hexdigest(),
+                size_bytes=len(content),
+            )
+        )
+    assert await db.finish_run(
+        t.db,
+        root.id,
+        status="completed",
+        answer="done",
+        declared_paths=("artifacts/a/r.csv", "artifacts/b/r.csv"),
+        files=files,
+    )
+    await routes.share_completed(t.runtime, UUID(t.p), t.a, root.id)
+    by_path = {row["path"]: row for row in (await t.client.get(endpoint)).json()}
+    saved_a = (await t.client.post(f"{endpoint}/{by_path['artifacts/a/r.csv']['id']}/retry")).json()
+    saved_b = (await t.client.post(f"{endpoint}/{by_path['artifacts/b/r.csv']['id']}/retry")).json()
+    assert saved_a["path"] != saved_b["path"]
+    assert saved_a["sha256"] != saved_b["sha256"]
+
+    # Unrelated session occupying the target results/ path causes HTTP 409.
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    peer_upload = (
+        await t.client.post(f"/api/sessions/{peer.id}/files", files={"file": ("c.csv", b"peer")})
+    ).json()
+    suffix = hashlib.sha256(f"{t.a}/artifacts/conflict.csv".encode()).hexdigest()[:20]
+    assert (
+        await t.client.post(t.files, json=request(peer_upload, f"results/conflict-{suffix}.csv"))
+    ).status_code == 201
+    await _finish_artifact(t, "artifacts/conflict.csv", b"mine")
+    conflict_item = next(
+        row
+        for row in (await t.client.get(endpoint)).json()
+        if row["path"] == "artifacts/conflict.csv"
+    )
+    assert (await t.client.post(f"{endpoint}/{conflict_item['id']}/retry")).status_code == 409
+
+
+async def test_turn_execution_auto_shares_declared_result_with_lineage(project, monkeypatch):
+    t = project
+    source = (await t.client.post(t.files, json=request(t.file))).json()
+    root = await db.acquire_root_run(t.db, t.a, "total")
+    key = t.storage.new_key(t.a)
+    content = b"30"
+    t.storage.objects[key] = content
+    permit = turn_common._TurnPermit(asyncio.Semaphore(1))
+    await permit.semaphore.acquire()
+    current_turn = turn_common.Turn(
+        run_id=root.id,
+        session_id=t.a,
+        prompt="total",
+        pinned_skills=[],
+        skills=SkillRegistry(()),
+        deadline=asyncio.get_running_loop().time() + 30,
+        permit=permit,
+        project_id=UUID(t.p),
+        project_revision=1,
+    )
+    background = BackgroundTasks()
+    execution = turn.TurnExecution(
+        SimpleNamespace(), t.runtime, current_turn, asyncio.Queue(), background, trace=None
+    )
+    execution.prepare = AsyncMock()
+    execution.stage_and_route = AsyncMock()
+    execution.invoke = AsyncMock()
+    execution.publish = AsyncMock()
+    execution.project = SimpleNamespace(
+        inputs=lambda: [{"id": source["id"], "path": source["path"], "revision": 1}]
+    )
+    execution.artifacts = [
+        {
+            "path": "artifacts/total.csv",
+            "kind": "artifact",
+            "object_key": key,
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "size_bytes": len(content),
+        }
+    ]
+    execution.result = SimpleNamespace(answer="30", artifact_paths=["artifacts/total.csv"])
+    execution.failure_parts = execution.stream.snapshot(execution.root_id)
+    monkeypatch.setattr(turn, "_consolidate", AsyncMock())
+
+    await execution.execute()
+    await background()
+
+    [deliverable] = (await t.client.get(f"/api/projects/{t.p}/threads/{t.a}/results")).json()
+    assert deliverable["published_id"] is not None
+    files = (await t.client.get(t.files)).json()["files"]
+    shared = next(row for row in files if row["id"] == deliverable["published_id"])
+    assert shared["path"].startswith("results/total-")
+    assert shared["dependency_ids"] == [source["id"]]
+    assert shared["freshness"] == "current"
+
+    # Draft-only project turn (artifact_paths=[]) skips scheduling share_completed.
+    draft_root = await db.acquire_root_run(t.db, t.a, "draft")
+    draft_key = t.storage.new_key(t.a)
+    t.storage.objects[draft_key] = b"scratch"
+    draft_permit = turn_common._TurnPermit(asyncio.Semaphore(1))
+    await draft_permit.semaphore.acquire()
+    draft_turn = turn_common.Turn(
+        run_id=draft_root.id,
+        session_id=t.a,
+        prompt="draft",
+        pinned_skills=[],
+        skills=SkillRegistry(()),
+        deadline=asyncio.get_running_loop().time() + 30,
+        permit=draft_permit,
+        project_id=UUID(t.p),
+        project_revision=1,
+    )
+    draft_bg = BackgroundTasks()
+    draft_exec = turn.TurnExecution(
+        SimpleNamespace(), t.runtime, draft_turn, asyncio.Queue(), draft_bg, trace=None
+    )
+    draft_exec.prepare = AsyncMock()
+    draft_exec.stage_and_route = AsyncMock()
+    draft_exec.invoke = AsyncMock()
+    draft_exec.publish = AsyncMock()
+    draft_exec.artifacts = [
+        {
+            "path": "artifacts/draft.csv",
+            "kind": "artifact",
+            "object_key": draft_key,
+            "sha256": hashlib.sha256(b"scratch").hexdigest(),
+            "size_bytes": 7,
+        }
+    ]
+    draft_exec.result = SimpleNamespace(answer="scratch", artifact_paths=[])
+    draft_exec.failure_parts = draft_exec.stream.snapshot(draft_exec.root_id)
+    share_spy = AsyncMock()
+    monkeypatch.setattr(turn, "share_completed", share_spy)
+
+    await draft_exec.execute()
+    await draft_bg()
+    share_spy.assert_not_awaited()
+
+
+async def test_thread_results_keeps_older_pending_deliverables_beyond_published_limit(project):
+    t = project
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+    root, _ = await _finish_artifact(t, "artifacts/pending.csv", b"pending")
+    published = await t.client.post(t.files, json=request(t.file, path="results/shared.csv"))
+    assert published.status_code == 201
+    published_id = UUID(published.json()["id"])
+    pending_id = UUID("018f0000-0000-7000-8000-000000000001")
+    digest = hashlib.sha256(b"done").hexdigest()
+
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(Deliverable)
+            .where(Deliverable.run_id == root.id, Deliverable.path == "artifacts/pending.csv")
+            .values(id=pending_id)
+        )
+        conn.add_all(
+            Deliverable(
+                id=UUID(int=int(pending_id) + i + 1),
+                run_id=root.id,
+                file_id=uuid4(),
+                path=f"artifacts/published-{i:03d}.csv",
+                object_key=f"test/{t.a}/published-{i:03d}",
+                sha256=digest,
+                size_bytes=4,
+                published_id=published_id,
+            )
+            for i in range(101)
+        )
+
+    rows = (await t.client.get(f"{endpoint}?limit=100")).json()
+    assert len(rows) == 101
+    assert rows[-1]["id"] == str(pending_id)
+    assert rows[-1]["published_id"] is None
+    assert sum(1 for row in rows if row["published_id"] is not None) == 100
+    assert rows[0]["path"] == "artifacts/published-100.csv"
+    assert all(row["path"] != "artifacts/published-000.csv" for row in rows)
+    ids = [UUID(row["id"]) for row in rows]
+    assert ids == sorted(ids, reverse=True)

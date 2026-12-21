@@ -3,8 +3,10 @@ import type { OptimizationJobDetail } from '@/lib/api'
 import { optimizationJob } from '@/test/optimization-job'
 import {
   changedParameterCount,
+  isFloatingDecisionModel,
   modifiedPredictorCount,
   promotionEligibility,
+  reanchorPinningBlocker,
   reportSummary,
   runVerdict,
 } from './optimization-report'
@@ -99,6 +101,39 @@ describe('promotionEligibility', () => {
   it('asks for confirmation on a legacy run that shows as passed', () => {
     expect(verdict({ report_json: {} }).kind).toBe('pass')
     expect(eligibility({ report_json: {} }).requiresConfirmation).toBe(true)
+  })
+
+  it.each<[string, Changes, string]>([
+    ['missing decision_provider_id', { target: 'skills', decision_provider_id: null },
+      'Promotion requires a registered decision provider. Re-run with a registered provider.'],
+    ['missing resolved_decision_model', { target: 'memory', resolved_decision_model: null },
+      'Promotion requires an exact decision model snapshot, not a floating alias.'],
+    ['blank resolved_decision_model', { target: 'skills', resolved_decision_model: '   ' },
+      'Promotion requires an exact decision model snapshot, not a floating alias.'],
+    ['typesafe:jev-latest alias', { target: 'memory', resolved_decision_model: 'typesafe:jev-latest' },
+      'Promotion requires an exact decision model snapshot, not a floating alias.'],
+    ['typesafe/jev-preview alias', { target: 'skills', resolved_decision_model: 'typesafe/jev-preview' },
+      'Promotion requires an exact decision model snapshot, not a floating alias.'],
+    ['bare jev-latest alias', { target: 'memory', resolved_decision_model: 'jev-latest' },
+      'Promotion requires an exact decision model snapshot, not a floating alias.'],
+    ['provider-scoped jev-latest alias', { target: 'skills', resolved_decision_model: 'provider/prov-1/jev-latest' },
+      'Promotion requires an exact decision model snapshot, not a floating alias.'],
+  ])('blocks ReAnchor promotion for %s', (_, changes, expected) => {
+    const job = optimizationJob(changes)
+    expect(reanchorPinningBlocker(job)).toBe(expected)
+    expect(promotionEligibility(job, reportSummary(job), null)).toMatchObject({
+      canPromote: false,
+      disabledReason: expected,
+    })
+  })
+
+  it('prefers server promotion_blocked_reason over client pinning blocker and ignores RLM', () => {
+    expect(eligibility({ target: 'skills', decision_provider_id: null, promotion_blocked_reason: BLOCKED }))
+      .toMatchObject({ canPromote: false, disabledReason: BLOCKED })
+    expect(eligibility({ target: 'rlm', decision_provider_id: null, resolved_decision_model: null }))
+      .toMatchObject({ canPromote: true, disabledReason: null })
+    expect(isFloatingDecisionModel('typesafe:jev-1.14.0')).toBe(false)
+    expect(isFloatingDecisionModel('typesafe/jev-latest')).toBe(true)
   })
 })
 

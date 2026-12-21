@@ -227,7 +227,6 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
         for child in children:
             assert await finish_run(db, child.id, status="completed")
 
-        history = {"messages": [{"prompt": root.prompt, "answer": "Done"}]}
         parts = [
             {
                 "type": "data-turn-details",
@@ -242,10 +241,13 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             },
             {"type": "text", "text": "Done"},
         ]
-        assert await finish_run(
-            db, root.id, status="completed", answer="Done", ui_parts=parts, history_json=history
-        )
-        assert (await get_session_or_raise(db, session.id)).history_json == history
+        assert await finish_run(db, root.id, status="completed", answer="Done", ui_parts=parts)
+        async with db() as connection:
+            assert (
+                await connection.scalar(
+                    select(Session.history_json).where(Session.id == session.id)
+                )
+            ) == {"messages": []}
         assert (await get_session_ui_message_page(db, session.id))[0] == [
             {
                 "id": f"{root.id}:user",
@@ -278,11 +280,13 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             status="completed",
             answer=binary_output,
             ui_parts=[{"type": "text", "text": binary_output}],
-            history_json={"messages": [{"answer": binary_output}]},
         )
-        assert (await get_session_or_raise(db, session.id)).history_json == {
-            "messages": [{"answer": visible}]
-        }
+        async with db() as connection:
+            assert (
+                await connection.scalar(
+                    select(Session.history_json).where(Session.id == session.id)
+                )
+            ) == {"messages": []}
         assert (await get_session_ui_message_page(db, session.id))[0][-1]["parts"] == [
             {"type": "text", "text": visible}
         ]
