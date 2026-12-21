@@ -1165,13 +1165,13 @@ async def test_concurrent_deliverable_retry_deduplicates_staging_and_replays_fre
     finally:
         release.set()
     await asyncio.wait_for(sharing, 5)
-    t.storage.copy_verified = copy
 
     replayed = await t.client.post(retry)
     assert replayed.status_code == 200
     assert replayed.json()["state"] == "committed"
     assert replayed.json()["freshness"] == "unknown"
     assert calls == 1
+    t.storage.copy_verified = copy
 
     # Read-to-reserve race: another caller publishes between retry_result's read and reserve().
     race_root, _ = await _finish_artifact(t, "artifacts/race.csv", b"v2")
@@ -1281,7 +1281,8 @@ async def test_deliverable_lifecycle_deleting_archived_and_cascade(project):
         assert (await t.client.post(f"{s2_endpoint}/{item['id']}/retry")).status_code == 404
 
     # Full DELETE cascades pending deliverables while preserving published project objects.
-    assert (await t.client.delete(f"/api/sessions/{s2.id}")).status_code == 204
+    deleted = await t.client.delete(f"/api/sessions/{s2.id}")
+    assert deleted.status_code == 204
     async with t.db() as conn:
         assert await conn.get(Deliverable, UUID(pend_item["id"])) is None
         assert await conn.get(Deliverable, UUID(pub_item["id"])) is None

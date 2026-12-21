@@ -22,9 +22,6 @@ from pydantic import BaseModel, Field
 
 from .config import Settings
 from .llm_registry import (
-    FLOATING_DECISION_MODELS as FLOATING_DECISION_MODELS,
-)
-from .llm_registry import (
     is_floating_decision_model,
     resolve_decision_lm,
 )
