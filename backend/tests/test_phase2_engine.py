@@ -4153,3 +4153,11 @@ def test_dispatch_budget_preserves_native_decision_requests(settings):
     lm = dspy.LM(settings.decision_model)
     assert lm.supports_decision_requests is True
     assert budgeted_model(lm, ModelCallBudget(), "skill").supports_decision_requests is True
+
+
+def test_session_select_defers_legacy_history_json():
+    from sqlalchemy import select
+
+    from fleet_rlm.db import Session
+
+    assert "history_json" not in str(select(Session).compile())

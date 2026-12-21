@@ -151,7 +151,7 @@ class Session(Base):
     upload_key: Mapped[str | None]
     upload_started_at: Mapped[datetime | None]
     history_json: Mapped[JsonObject] = mapped_column(
-        JSONB, server_default=text("""'{"messages": []}'::jsonb""")
+        JSONB, server_default=text("""'{"messages": []}'::jsonb"""), deferred=True
     )
     model_override: Mapped[str | None]
     reasoning_override: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))

@@ -48,14 +48,14 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
   } as unknown as FleetApi
 }
 
-function Harness({ api, initialPlace = { kind: 'skills' } }: { api: FleetApi; initialPlace?: ContextPlace }) {
+function Harness({ api, initialPlace = { kind: 'skills' }, target = project }: { api: FleetApi; initialPlace?: ContextPlace; target?: Project }) {
   const [place, setPlace] = useState<ContextPlace>(initialPlace)
   return (
     <MemoryRouter>
       <TooltipProvider>
         <ProjectContext
           api={api}
-          project={project}
+          project={target}
           files={{ page: { revision: 1, files: [] }, error: '', refresh: vi.fn(), history: vi.fn(async () => []) }}
           place={place}
           onPlaceChange={setPlace}
@@ -143,5 +143,20 @@ describe('ProjectContext skills inspection', () => {
     const article = await screen.findByRole('article', { name: 'Skill data-analysis' })
     expect(await within(article).findByText('Recovered instructions.')).toBeTruthy()
     expect(getSkill).toHaveBeenCalledTimes(2)
+  })
+
+  it('hides Remove for an owned skill on an archived project in both list and detail views', async () => {
+    const api = fakeApi()
+    const user = userEvent.setup()
+    const archived: Project = { ...project, archived_at: '2026-12-20T00:00:00Z' }
+    render(<Harness api={api} target={archived} />)
+
+    const open = await screen.findByRole('button', { name: 'Open Skill custom-skill' })
+    expect(screen.queryByRole('button', { name: 'Remove custom-skill' })).toBeNull()
+
+    await user.click(open)
+    const article = await screen.findByRole('article', { name: 'Skill custom-skill' })
+    expect(within(article).getByText('@custom-skill')).toBeTruthy()
+    expect(within(article).queryByRole('button', { name: 'Remove custom-skill' })).toBeNull()
   })
 })

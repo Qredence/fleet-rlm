@@ -183,6 +183,19 @@ class StaleImageError(SandboxStartupError):
     """The guest environment predates the current dependency lock."""
 
 
+_PREPARE_SCRIPT = (
+    "from importlib.metadata import PackageNotFoundError, version; import os, sys\n"
+    "try:\n"
+    "    ok = version('dspy') == sys.argv[1]\n"
+    "except PackageNotFoundError:\n"
+    "    ok = False\n"
+    "if not ok:\n"
+    "    sys.exit(42)\n"
+    "os.makedirs(sys.argv[2], exist_ok=True)\n"
+    "os.makedirs(sys.argv[3], exist_ok=True)\n"
+)
+
+
 async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
     try:
         async with asyncio.timeout(120):
@@ -192,15 +205,7 @@ async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> Non
                     "python",
                     "-I",
                     "-c",
-                    "from importlib.metadata import PackageNotFoundError, version; import os, sys\n"
-                    "try:\n"
-                    "    ok = version('dspy') == sys.argv[1]\n"
-                    "except PackageNotFoundError:\n"
-                    "    ok = False\n"
-                    "if not ok:\n"
-                    "    sys.exit(42)\n"
-                    "os.makedirs(sys.argv[2], exist_ok=True)\n"
-                    "os.makedirs(sys.argv[3], exist_ok=True)\n",
+                    _PREPARE_SCRIPT,
                     version("dspy"),
                     f"{WORKSPACE}/files",
                     ARTIFACTS,

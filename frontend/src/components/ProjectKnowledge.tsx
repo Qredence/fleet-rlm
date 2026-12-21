@@ -88,6 +88,7 @@ export function ProjectSkills({ skills, owned, project, onOpen, onRemove }: {
     <PanelList label="Project Skills">
       {(register) => names.map((name, index) => {
         const isOwned = owned.includes(name)
+        const canRemove = isOwned && !project.archived_at
         const alwaysUsed = project.default_pins.includes(name)
         return (
           <PanelRow
@@ -101,8 +102,8 @@ export function ProjectSkills({ skills, owned, project, onOpen, onRemove }: {
             note={isOwned || alwaysUsed ? <SkillBadges owned={isOwned} alwaysUsed={alwaysUsed} /> : undefined}
             meta={described.get(name)}
             onOpen={() => onOpen(name)}
-            trailing={isOwned ? undefined : chevron}
-            actions={isOwned ? (
+            trailing={canRemove ? undefined : chevron}
+            actions={canRemove ? (
               <Button
                 size="xs"
                 variant="ghost"
@@ -172,7 +173,7 @@ export function ProjectSkillView({ api, project, name, owned, summary, refreshTo
         <div className="flex flex-wrap items-center gap-2">
           <h3 className={cn(typeClass('subtitle'), 'weight-semibold text-foreground')}>@{skill.name}</h3>
           <SkillBadges owned={owned} alwaysUsed={alwaysUsed} />
-          {owned && onRemove && (
+          {owned && !project.archived_at && onRemove && (
             <Button
               type="button"
               size="xs"
