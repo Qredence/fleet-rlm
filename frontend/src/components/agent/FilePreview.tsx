@@ -9,16 +9,26 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { errorMessage, type FleetApi, type Skill } from '@/lib/api'
 import { formatFileSize } from '@/lib/file-tree'
 import { isInlineDocument } from '@/lib/workspace-browser'
+import { DocxPreview } from './DocxPreview'
 import { InlineMessagePages } from './InlineMessagePreview'
 import { PdfPreview } from './PdfPreview'
+import { PptxPreview } from './PptxPreview'
+import { XlsxPreview } from './XlsxPreview'
 
 const textLimit = 128 * 1024
 const mediaLimit = 20 * 1024 * 1024
 const skillLimit = 64 * 1024
+const pdfType = 'application/pdf'
+const xlsxType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const pptxType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 const mediaTypes = new Map([
   ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['gif', 'image/gif'],
   ['webp', 'image/webp'], ['avif', 'image/avif'], ['bmp', 'image/bmp'], ['svg', 'image/svg+xml'],
-  ['pdf', 'application/pdf'],
+  ['pdf', pdfType],
+  ['xlsx', xlsxType],
+  ['docx', docxType],
+  ['pptx', pptxType],
 ])
 const textExtensions = new Set([
   'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'log', 'xml', 'html',
@@ -30,8 +40,20 @@ type Preview =
   | { kind: 'inline'; content: string }
   | { kind: 'image'; url: string }
   | { kind: 'pdf'; bytes: Uint8Array }
+  | { kind: 'xlsx'; bytes: Uint8Array }
+  | { kind: 'docx'; bytes: Uint8Array }
+  | { kind: 'pptx'; bytes: Uint8Array }
   | { kind: 'unavailable'; message: string }
   | { kind: 'error'; message: string }
+
+function mediaPreview(mediaType: string, bytes: Uint8Array<ArrayBuffer>): { preview: Preview; objectUrl?: string } {
+  if (mediaType === pdfType) return { preview: { kind: 'pdf', bytes } }
+  if (mediaType === xlsxType) return { preview: { kind: 'xlsx', bytes } }
+  if (mediaType === docxType) return { preview: { kind: 'docx', bytes } }
+  if (mediaType === pptxType) return { preview: { kind: 'pptx', bytes } }
+  const objectUrl = URL.createObjectURL(new Blob([bytes], { type: mediaType }))
+  return { preview: { kind: 'image', url: objectUrl }, objectUrl }
+}
 
 async function readPrefix(response: Response, limit: number) {
   const bytes = new Uint8Array(limit)
@@ -134,11 +156,10 @@ export function FilePreview({ api, projectId, path, onClose, onDownload, heading
         if (!request.signal.aborted) setPreview({ kind: 'text', content, truncated, skillDigest })
       } else if (truncated) {
         setPreview({ kind: 'unavailable', message: `Files larger than ${formatFileSize(limit)} are available to download.` })
-      } else if (mediaType === 'application/pdf') {
-        setPreview({ kind: 'pdf', bytes })
-      } else {
-        objectUrl = URL.createObjectURL(new Blob([bytes], { type: mediaType }))
-        setPreview({ kind: 'image', url: objectUrl })
+      } else if (mediaType) {
+        const result = mediaPreview(mediaType, bytes)
+        objectUrl = result.objectUrl
+        setPreview(result.preview)
       }
     }
 
@@ -241,6 +262,9 @@ export function FilePreview({ api, projectId, path, onClose, onDownload, heading
               </div>
             )}
             {preview?.kind === 'pdf' && <PdfPreview bytes={preview.bytes} />}
+            {preview?.kind === 'xlsx' && <XlsxPreview bytes={preview.bytes} />}
+            {preview?.kind === 'docx' && <DocxPreview bytes={preview.bytes} />}
+            {preview?.kind === 'pptx' && <PptxPreview bytes={preview.bytes} />}
           </div>
         </div>
       )}

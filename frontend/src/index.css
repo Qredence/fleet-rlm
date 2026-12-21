@@ -415,6 +415,12 @@
         @apply mx-auto w-full max-w-3xl px-3 sm:px-6;
     }
 
+    /* Paper backing for client-rendered Office slides, pages, and documents across themes. */
+    .office-preview-paper {
+        background: #fff;
+        color: #111;
+    }
+
     [data-slot="prompt-input"] {
         --prompt-inner-radius: max(0px, calc(var(--radius-2xl) - (var(--spacing) * 2) - 1px));
     }

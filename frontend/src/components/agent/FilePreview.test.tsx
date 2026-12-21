@@ -6,6 +6,16 @@ import { describe, expect, it, vi } from 'vitest'
 import type { FleetApi, Skill } from '@/lib/api'
 import { FilePreview } from './FilePreview'
 
+vi.mock('./XlsxPreview', () => ({
+  XlsxPreview: ({ bytes }: { bytes: Uint8Array }) => <div data-testid="xlsx-preview">xlsx:{bytes.length}</div>,
+}))
+vi.mock('./DocxPreview', () => ({
+  DocxPreview: ({ bytes }: { bytes: Uint8Array }) => <div data-testid="docx-preview">docx:{bytes.length}</div>,
+}))
+vi.mock('./PptxPreview', () => ({
+  PptxPreview: ({ bytes }: { bytes: Uint8Array }) => <div data-testid="pptx-preview">pptx:{bytes.length}</div>,
+}))
+
 const skillSource = '---\nname: demo\ndescription: Demo skill\n---\nSay hi.\n'
 const skillDigest = 'cdd77c8dd9c2456b89c492f0006a38077a442824343f0e4ffd0341118f5d8d24'
 
@@ -77,6 +87,29 @@ describe('FilePreview', () => {
     const response = new Response('png', { headers: { 'content-length': String(21 * 1024 * 1024) } })
     const cancel = vi.spyOn(response.body as ReadableStream, 'cancel')
     renderPreview('artifacts/chart.png', response)
+
+    expect(await screen.findByText('Files larger than 20 MB are available to download.')).toBeTruthy()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['artifacts/budget.xlsx', 'xlsx-preview', 'xlsx:4'],
+    ['artifacts/report.docx', 'docx-preview', 'docx:4'],
+    ['artifacts/slides.pptx', 'pptx-preview', 'pptx:4'],
+  ])('routes %s to its Office preview component', async (path, testId, expectedText) => {
+    renderPreview(path, new Response('test'))
+
+    expect((await screen.findByTestId(testId)).textContent).toBe(expectedText)
+  })
+
+  it.each([
+    'artifacts/budget.xlsx',
+    'artifacts/report.docx',
+    'artifacts/slides.pptx',
+  ])('rejects oversized %s files above the 20 MB limit without reading them', async (path) => {
+    const response = new Response('big', { headers: { 'content-length': String(21 * 1024 * 1024) } })
+    const cancel = vi.spyOn(response.body as ReadableStream, 'cancel')
+    renderPreview(path, response)
 
     expect(await screen.findByText('Files larger than 20 MB are available to download.')).toBeTruthy()
     expect(cancel).toHaveBeenCalledOnce()
