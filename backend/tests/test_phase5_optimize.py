@@ -2231,8 +2231,9 @@ def test_optimize_production_skill_catalog_with_reanchor(
     assert skill_names == (
         "chart-visualization",
         "data-analysis",
-        "document-extraction",
+        "docx",
         "pdf",
+        "pptx",
         "recursive-synthesis",
         "report-writing",
         "scientific-computing",

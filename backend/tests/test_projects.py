@@ -788,11 +788,12 @@ async def test_project_policy_gates_skills(project):
     policy = {
         "expected_version": 0,
         "instructions": "Answer in euros.",
-        "skill_allowlist": ["spreadsheet-audit", "report-writing"],
+        "skill_allowlist": ["xlsx", "report-writing"],
         "default_pins": ["report-writing"],
     }
     for bad, status in (
         ({**policy, "skill_allowlist": ["missing"]}, 422),
+        ({**policy, "skill_allowlist": ["spreadsheet-audit"]}, 422),
         ({**policy, "default_pins": ["pdf"]}, 422),
         ({**policy, "instructions": "é" * 1025}, 422),
         ({**policy, "expected_version": 3}, 409),
@@ -822,9 +823,9 @@ async def test_project_policy_gates_skills(project):
     assert seen == [root.project_policy] == [frozen]
 
     settings = t.runtime.settings.model_copy(update={"tavily_api_key": None})
-    allowed, pins = chat._project_skills(registry, ["spreadsheet-audit"], frozen, settings)
+    allowed, pins = chat._project_skills(registry, ["xlsx"], frozen, settings)
     assert [skill.name for skill in allowed.skills] == ["report-writing", "xlsx"]
-    assert pins == ["spreadsheet-audit", "report-writing"]
+    assert pins == ["xlsx", "report-writing"]
     assert chat._project_skills(registry, ["pdf"], None, settings) == (registry, ["pdf"])
     disabled = {**frozen, "skill_allowlist": [], "default_pins": []}
     off, _ = chat._project_skills(registry, [], disabled, settings)

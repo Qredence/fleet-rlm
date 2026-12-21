@@ -2770,7 +2770,7 @@ async def test_live_two_turn_csv(tmp_path):
     [
         (["chart-visualization", "data-analysis", "xlsx"], []),
         (["xlsx", "chart-visualization", "data-analysis"], ["xlsx"]),
-        (["document-extraction", "recursive-synthesis"], []),
+        (["pdf", "recursive-synthesis"], []),
         ([], []),
     ],
 )
@@ -2795,8 +2795,9 @@ async def test_production_skills_catalog_and_independent_selection(settings, tmp
     expected_names = (
         "chart-visualization",
         "data-analysis",
-        "document-extraction",
+        "docx",
         "pdf",
+        "pptx",
         "recursive-synthesis",
         "report-writing",
         "scientific-computing",
@@ -2815,10 +2816,10 @@ async def test_production_skills_catalog_and_independent_selection(settings, tmp
 
     with monkeypatch.context() as scoped:
         scoped.setattr(dspy.Predict, "forward", fake_jev_decide)
-        pinned = select_skills(
-            settings, registry, "repair the workbook", ["@spreadsheet-audit", "xlsx"]
-        )
+        pinned = select_skills(settings, registry, "repair the workbook", ["@xlsx", "xlsx"])
         assert [skill.name for skill in pinned.active_skills] == ["xlsx"]
+        with pytest.raises(ValueError, match="Unknown pinned Skills"):
+            select_skills(settings, registry, "repair the workbook", ["@spreadsheet-audit"])
         prod_settings = settings.model_copy(update={"skills_dir": skills_root})
         selection = select_skills(
             prod_settings,
@@ -2847,7 +2848,7 @@ async def test_production_skills_catalog_and_independent_selection(settings, tmp
                     "import csv\n"
                     "assert '## chart-visualization' in active_skills\n"
                     "assert '## data-analysis' in active_skills\n"
-                    "assert 'when it affects the result' in active_skills\n"
+                    f"assert {selection.active_skills[1].body.splitlines()[0]!r} in active_skills\n"
                     "with open('files/sales.csv', encoding='utf-8') as f:\n"
                     "    rows = list(csv.DictReader(f))\n"
                     "comp = [int(r['amount_eur']) for r in rows if r['status'] == 'completed']\n"
@@ -3161,7 +3162,7 @@ async def test_live_skill_selection_and_ab_results():
             ),
         ),
         (
-            "document-extraction",
+            "pdf",
             (
                 "Read quarterly_report.pdf with pypdf and use batched sub-LM queries to extract "
                 "risk factors per page."
