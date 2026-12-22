@@ -3,9 +3,9 @@
 from .catalog import (
     ProviderModel,
     ProviderProbeError,
-    fetch_provider_models,
+    catalog_efforts,
+    list_models,
     listed_models,
-    parse_models,
 )
 from .credentials import (
     CredentialEncryptionError,
@@ -14,7 +14,7 @@ from .credentials import (
     encryption_configured,
     mask_secret_hint,
 )
-from .dialects import PROVIDER_DIALECTS, chat_reasoning_efforts
+from .dialects import PROVIDER_DIALECTS
 from .endpoints import EndpointValidationError, validate_database_url, validate_endpoint_url
 from .factory import (
     KEYLESS_API_KEY,

@@ -246,15 +246,20 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     # 5. Probe with stored provider_id uses decrypted key when api_key is omitted
     observed_probe: dict[str, object] = {}
+    probe_url = "/api/optimizations/providers/probe"
 
-    async def fake_fetch(dialect, base_url, api_key=None, *, allow_private=False, timeout=8.0):
+    async def fake_list(dialect, base_url, api_key):
         observed_probe.update({"dialect": dialect, "base_url": base_url, "api_key": api_key})
         return [
-            llm.ProviderModel(id="gpt-4.1", label="GPT-4.1", owned_by="openai"),
+            llm.ProviderModel(id="gpt-4.1", label="GPT-4.1", efforts=("low", "max")),
             llm.ProviderModel(id="gpt-4.1-mini", label="GPT-4.1 Mini"),
         ]
 
-    monkeypatch.setattr(llm, "fetch_provider_models", fake_fetch)
+    monkeypatch.setattr(llm, "list_models", fake_list)
+    # Ollama's default address is private, so it needs the same permission as a typed one.
+    local = (await client.post(probe_url, json={"dialect": "ollama"})).json()
+    assert local["ok"] is False and "Private" in local["error"]
+    assert not observed_probe
     changed_endpoint = {"base_url": "https://new.example.com/v1"}
     assert (
         await client.patch(f"/api/optimizations/providers/{provider_id}", json=changed_endpoint)
@@ -282,13 +287,15 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert refreshed["count"] == 2
     assert len(refreshed["provider"]["cached_models"]) == 2
     assert refreshed["provider"]["last_tested_at"] is not None
+    model = await http_models.primary_chat_model(api.app.state.runtime, opt_app.settings, qualified)
+    assert model.efforts == ("low", "max")
 
     async def rotate_during_fetch(*args, **kwargs):
         await mem_store.update_provider(None, UUID(provider_id), default_model="updated")
         return []
 
     with monkeypatch.context() as racing:
-        racing.setattr(llm, "fetch_provider_models", rotate_during_fetch)
+        racing.setattr(llm, "list_models", rotate_during_fetch)
         stale = await client.post(f"/api/optimizations/providers/{provider_id}/models")
         assert stale.status_code == 409
 

@@ -5,7 +5,7 @@
 
 import json
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ from fleet_rlm.db import SessionFactory, create_db
 
 # Failed assertions inside the fakes show their values, as they do in a test.
 pytest.register_assert_rewrite("support")
+from support.models import ModelServer  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +23,19 @@ def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skill routing and memory read this key from the shell. Only live tests may spend it."""
     if os.getenv("FLEET_RUN_PHASE2_LIVE") != "1":
         monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def bundled_model_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DSPy downloads its model catalog on first use. Tests read the copy it ships with."""
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+
+@pytest.fixture
+def model_server() -> Iterator[ModelServer]:
+    """A local provider that answers every model list request with `reply`."""
+    with ModelServer() as server:
+        yield server
 
 
 @pytest.fixture

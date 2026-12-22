@@ -349,6 +349,18 @@ async def delete_optimization_provider(provider_id: UUID, runtime: RuntimeDep) -
         raise HTTPException(404, "LLM provider not found")
 
 
+async def _list_models(
+    runtime: Runtime, dialect: ProviderDialect, base_url: str | None, key: str | None
+) -> list[llm.ProviderModel]:
+    """List a provider's models, once its address, given or default, passes the checks."""
+    base = await asyncio.to_thread(
+        llm.validate_endpoint_url,
+        base_url or llm.PROVIDER_DIALECTS[dialect].default_base_url or "",
+        allow_private=runtime.settings.allow_private_llm_endpoints,
+    )
+    return await llm.list_models(dialect, base, key)
+
+
 @router.post(
     "/optimizations/providers/probe",
     dependencies=[Depends(require_provider_admin)],
@@ -375,12 +387,7 @@ async def probe_optimization_provider(
         except llm.CredentialEncryptionError as error:
             return LLMProviderProbeResponse(ok=False, error=str(error))
     try:
-        models = await llm.fetch_provider_models(
-            dialect,
-            base_url,
-            key,
-            allow_private=runtime.settings.allow_private_llm_endpoints,
-        )
+        models = await _list_models(runtime, dialect, base_url, key)
     except (llm.ProviderProbeError, ValueError) as error:
         return LLMProviderProbeResponse(ok=False, error=scrub_secrets(str(error), [key or ""]))
     return LLMProviderProbeResponse(ok=True, models=models, count=len(models))
@@ -403,12 +410,7 @@ async def refresh_optimization_provider_models(
         except llm.CredentialEncryptionError as error:
             raise HTTPException(400, str(error)) from error
     try:
-        models = await llm.fetch_provider_models(
-            provider.dialect,
-            provider.base_url,
-            key,
-            allow_private=runtime.settings.allow_private_llm_endpoints,
-        )
+        models = await _list_models(runtime, provider.dialect, provider.base_url, key)
     except (llm.EndpointValidationError, llm.ProviderProbeError) as error:
         status = 422 if isinstance(error, llm.EndpointValidationError) else 502
         raise HTTPException(status, scrub_secrets(str(error), [key or ""])) from error
