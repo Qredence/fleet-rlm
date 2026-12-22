@@ -19,7 +19,7 @@ The [tree](Fleet-RLM-Tree.html) maps the implementation before the [December ref
 
 Record the size variance below in the release decision. External deployment remains unverified.
 
-**Candidate and rollback build.** The serving code was simplified first, then checked once. The candidate `b7e69aba9` is the last serving-code change. The rollback build `3b58e7f6b` adds migration `0022`, so both start on the same schema. A database on an earlier schema needs `fleet-rlm migrate` first. The result covers the candidate. Optimizer, evaluation and test cleanup follows it.
+**Candidate and rollback build.** The serving code was simplified first, then checked once. The candidate `b7e69aba9` is the last serving-code change. The rollback build `3b58e7f6b` adds migration `0022`, so both start on the same schema. A database on an earlier schema needs `fleet-rlm migrate` first. The result covers the candidate. The optimizer, evaluation and test cleanup that followed left the code that runs a chat turn unchanged.
 
 ## Milestone B · Demonstrate method transfer
 

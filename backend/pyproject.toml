@@ -77,14 +77,18 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 extend-select = [
-    "ASYNC240", "C400", "C416", "RUF019", "FURB167", "FURB110", "SIM117",
+    "C901", "ASYNC240", "C400", "C416", "RUF019", "FURB167", "FURB110", "SIM117",
     "ASYNC210", "ASYNC220", "ASYNC221", "ASYNC222", "ASYNC230", "RUF006",
     "PGH003", "PGH004", "RUF100",
     "PLE1205", "PLE1206", "RUF012",
     "PT011", "PT012",
 ]
 
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
 [tool.ruff.lint.per-file-ignores]
+"!src/**.py" = ["C901"]
 "tests/*" = ["ASYNC240"]
 # Package initializers only re-export the public API of their submodules.
 "src/fleet_rlm/*/__init__.py" = ["F401"]
@@ -132,26 +136,22 @@ modules = [
 [[tool.importlinter.contracts]]
 name = "Backend dependency layers"
 type = "layers"
+containers = ["fleet_rlm"]
+exhaustive = true
 layers = [
-    "fleet_rlm.cli",
-    "fleet_rlm.onboarding",
-    "fleet_rlm.api | fleet_rlm.maintenance",
-    "fleet_rlm.http | fleet_rlm.optimize",
-    "fleet_rlm.ui_stream | (fleet_rlm.opt_runner) | fleet_rlm.session_cleanup",
-    "fleet_rlm.datasets | fleet_rlm.runtime",
-    "fleet_rlm.agent | fleet_rlm.workspace_files",
-    "fleet_rlm.tools | fleet_rlm.memory | fleet_rlm.rlm | fleet_rlm.skills | fleet_rlm.interpreter | fleet_rlm.db | fleet_rlm.storage",
-    "fleet_rlm.activity",
-    "fleet_rlm.tracing",
-    "fleet_rlm.llm | fleet_rlm.opt_spec",
-    "fleet_rlm.config | fleet_rlm.dspy_internals | fleet_rlm.resources",
+    "cli",
+    "onboarding",
+    "api | maintenance | skill_revision_eval",
+    "http | optimize",
+    "ui_stream | opt_runner | session_cleanup | evals",
+    "datasets | runtime",
+    "agent | workspace_files",
+    "tools | memory | rlm | skills | interpreter | db | storage",
+    "activity",
+    "tracing",
+    "llm | opt_spec | chatgpt_plan",
+    "config | dspy_internals | resources",
 ]
-
-[[tool.importlinter.contracts]]
-name = "Database, interpreter, storage, and skills are independent"
-# A single layer of independent siblings supports modules that arrive in Phase 2.
-type = "layers"
-layers = ["fleet_rlm.db | (fleet_rlm.interpreter) | (fleet_rlm.skills) | (fleet_rlm.storage)"]
 
 [[tool.importlinter.contracts]]
 name = "Only chat and turn import the UI stream mapper"
@@ -168,85 +168,21 @@ forbidden_modules = ["fleet_rlm.api", "fleet_rlm.http", "fleet_rlm.ui_stream"]
 
 [[tool.importlinter.contracts]]
 name = "Only interpreter imports daytona"
-type = "forbidden"
-source_modules = [
-    "fleet_rlm.onboarding",
-    "fleet_rlm.api",
-    "fleet_rlm.maintenance",
-    "fleet_rlm.http",
-    "fleet_rlm.optimize",
-    "fleet_rlm.ui_stream",
-    "fleet_rlm.session_cleanup",
-    "fleet_rlm.runtime",
-    "fleet_rlm.agent",
-    "fleet_rlm.workspace_files",
-    "fleet_rlm.rlm",
-    "fleet_rlm.tools",
-    "fleet_rlm.memory",
-    "fleet_rlm.skills",
-    "fleet_rlm.db",
-    "fleet_rlm.storage",
-    "fleet_rlm.llm",
-    "fleet_rlm.datasets",
-    "fleet_rlm.opt_spec",
-    "fleet_rlm.config",
-]
-forbidden_modules = ["daytona"]
-allow_indirect_imports = true
+type = "protected"
+protected_modules = ["daytona"]
+allowed_importers = ["fleet_rlm.interpreter"]
 
 [[tool.importlinter.contracts]]
 name = "FastAPI stays in the HTTP layer"
-type = "forbidden"
-source_modules = [
-    "fleet_rlm.onboarding",
-    "fleet_rlm.optimize",
-    "fleet_rlm.opt_runner",
-    "fleet_rlm.ui_stream",
-    "fleet_rlm.session_cleanup",
-    "fleet_rlm.runtime",
-    "fleet_rlm.agent",
-    "fleet_rlm.workspace_files",
-    "fleet_rlm.rlm",
-    "fleet_rlm.tools",
-    "fleet_rlm.memory",
-    "fleet_rlm.skills",
-    "fleet_rlm.interpreter",
-    "fleet_rlm.db",
-    "fleet_rlm.storage",
-    "fleet_rlm.llm",
-    "fleet_rlm.datasets",
-    "fleet_rlm.opt_spec",
-    "fleet_rlm.config",
-]
-forbidden_modules = ["fastapi"]
+type = "protected"
+protected_modules = ["fastapi"]
+allowed_importers = ["fleet_rlm.api", "fleet_rlm.http"]
 
 [[tool.importlinter.contracts]]
 name = "Only storage imports the S3 SDK"
-type = "forbidden"
-source_modules = [
-    "fleet_rlm.onboarding",
-    "fleet_rlm.api",
-    "fleet_rlm.maintenance",
-    "fleet_rlm.http",
-    "fleet_rlm.optimize",
-    "fleet_rlm.ui_stream",
-    "fleet_rlm.session_cleanup",
-    "fleet_rlm.runtime",
-    "fleet_rlm.agent",
-    "fleet_rlm.workspace_files",
-    "fleet_rlm.rlm",
-    "fleet_rlm.tools",
-    "fleet_rlm.memory",
-    "fleet_rlm.skills",
-    "fleet_rlm.interpreter",
-    "fleet_rlm.db",
-    "fleet_rlm.llm",
-    "fleet_rlm.datasets",
-    "fleet_rlm.opt_spec",
-    "fleet_rlm.config",
-]
-forbidden_modules = ["boto3", "botocore"]
-allow_indirect_imports = true
+type = "protected"
+protected_modules = ["boto3", "botocore"]
+allowed_importers = ["fleet_rlm.storage"]
 
 [tool.hatch.build.targets.wheel]
 dev-mode-dirs = ["src"]

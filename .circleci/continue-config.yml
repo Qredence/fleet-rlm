@@ -51,19 +51,8 @@ jobs:
           name: Backend tests (pytest)
           command: cd backend && uv run --locked pytest
       - run:
-          name: Check repository contracts
-          command: |
-            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-              git fetch --unshallow origin
-            fi
-            if [ "$CIRCLE_BRANCH" = main ]; then
-              FLEET_HYGIENE_BASE=$(git rev-parse HEAD^)
-            else
-              git fetch origin main:refs/remotes/origin/main
-              FLEET_HYGIENE_BASE=$(git merge-base HEAD origin/main)
-            fi
-            export FLEET_HYGIENE_BASE
-            make check-hygiene
+          name: Check documentation links and scripts
+          command: make check-hygiene
       - run:
           name: Verify installed wheel resources
           command: |
