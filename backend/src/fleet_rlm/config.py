@@ -26,6 +26,14 @@ type ProviderDialect = Literal[
 type ProviderApiMode = Literal["auto", "chat", "responses"]
 
 
+def psycopg_url(url: str) -> str:
+    """Select the psycopg driver in a PostgreSQL URL."""
+    scheme, _, rest = url.strip().partition("://")
+    if scheme not in {"postgresql", "postgresql+psycopg"}:
+        raise ValueError("Database URL must start with postgresql:// or postgresql+psycopg://")
+    return f"postgresql+psycopg://{rest}"
+
+
 # Non-secret settings shared by worker environments and evaluation fingerprints.
 RLM_LIMITS = {
     "rlm_max_iters",
@@ -163,25 +171,13 @@ class Settings(BaseSettings):
     @field_validator("database_url", "database_direct_url")
     @classmethod
     def use_psycopg(cls, value: str) -> str:
-        if value.startswith("postgresql://"):
-            return value.replace("postgresql://", "postgresql+psycopg://", 1)
-        if not value.startswith("postgresql+psycopg://"):
-            raise ValueError("Expected a PostgreSQL URL using psycopg")
-        return value
+        return psycopg_url(value)
 
     @field_validator("optimization_database_url")
     @classmethod
     def use_psycopg_optional(cls, value: SecretStr | None) -> SecretStr | None:
-        if value is None:
-            return None
-        raw = value.get_secret_value().strip()
-        if not raw:
-            return None
-        if raw.startswith("postgresql://"):
-            return SecretStr(raw.replace("postgresql://", "postgresql+psycopg://", 1))
-        if not raw.startswith("postgresql+psycopg://"):
-            raise ValueError("Expected a PostgreSQL URL using psycopg")
-        return SecretStr(raw)
+        raw = value.get_secret_value() if value is not None else ""
+        return SecretStr(psycopg_url(raw)) if raw.strip() else None
 
     @field_validator("credentials_encryption_key")
     @classmethod

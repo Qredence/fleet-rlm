@@ -7,7 +7,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 import dspy
@@ -170,8 +170,8 @@ async def _resolve_promotion_decision_lm(
     if provider is None:
         raise ValueError("Missing calibration provider")
     lm = llm_registry.build_dspy_lm(
-        cast(llm_registry.ProviderDialect, provider.dialect),
-        cast(llm_registry.ProviderApiMode, provider.api_mode),
+        provider.dialect,
+        provider.api_mode,
         model,
         api_key=llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
         if provider.api_key_ciphertext

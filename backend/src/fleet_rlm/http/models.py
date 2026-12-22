@@ -134,8 +134,8 @@ async def _registered_chat_model(
         else llm_registry.KEYLESS_API_KEY
     )
     lm = llm_registry.build_dspy_lm(
-        cast(llm_registry.ProviderDialect, provider.dialect),
-        cast(llm_registry.ProviderApiMode, provider.api_mode),
+        provider.dialect,
+        provider.api_mode,
         name,
         key,
         base,
@@ -184,8 +184,8 @@ async def _primary_chat_model(
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         lm = llm_registry.build_dspy_lm(
-            cast(llm_registry.ProviderDialect, provider.dialect),
-            cast(llm_registry.ProviderApiMode, provider.api_mode),
+            provider.dialect,
+            provider.api_mode,
             name,
             base_url=provider.base_url,
         )

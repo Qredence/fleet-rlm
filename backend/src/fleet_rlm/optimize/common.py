@@ -17,12 +17,9 @@ from typing import Any, Literal, cast, get_args
 import mlflow
 import mlflow.dspy
 
-from ..config import Settings, scrub_secrets
+from ..config import Settings, psycopg_url, scrub_secrets
 from ..llm_registry import RoleModelConfig
-from ..opt_datasets import (
-    normalize_pg_url,
-    same_db_endpoint,
-)
+from ..opt_datasets import same_db_endpoint
 from ..opt_spec import (
     OptimizationTarget,
     RoleName,
@@ -229,7 +226,7 @@ def guard_database_url(
     """Guard supplied credentials even when fixture workers do not need them."""
     if database_url is None:
         return None
-    normalized = normalize_pg_url(database_url)
+    normalized = psycopg_url(database_url)
     if not allow_direct and same_db_endpoint(normalized, settings):
         raise DatabaseSafetyError(_DATABASE_SAFETY_MESSAGE)
     return normalized

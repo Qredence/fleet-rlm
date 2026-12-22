@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
 from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -12,6 +14,7 @@ from sqlalchemy.exc import DataError, IntegrityError
 
 from fleet_rlm.config import Settings
 from fleet_rlm.db import (
+    Base,
     Memory,
     OptimizationConflictError,
     Run,
@@ -114,6 +117,15 @@ def test_settings_accepts_boundary_values() -> None:
     settings = Settings(**kwargs)  # type: ignore[arg-type]
     assert settings.rlm_max_depth == 7
     assert settings.history_max_turns == 0
+
+
+async def test_models_match_the_migrated_schema(db: SessionFactory) -> None:
+    async with db() as session:
+        connection = await session.connection()
+        differences = await connection.run_sync(
+            lambda sync: compare_metadata(MigrationContext.configure(sync), Base.metadata)
+        )
+    assert differences == []
 
 
 async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> None:

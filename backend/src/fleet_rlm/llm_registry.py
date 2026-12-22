@@ -20,7 +20,13 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from .config import ProviderApiMode, ProviderDialect, Settings, optimizer_settings_secrets
+from .config import (
+    ProviderApiMode,
+    ProviderDialect,
+    Settings,
+    optimizer_settings_secrets,
+    psycopg_url,
+)
 
 
 class RoleModelConfig(BaseModel):
@@ -443,14 +449,10 @@ def validate_database_url(url: str, *, allow_private: bool = False) -> str:
         raise EndpointValidationError(
             "Database URL contains invalid whitespace or control characters"
         )
-    if raw.startswith("postgresql://"):
-        normalized = raw.replace("postgresql://", "postgresql+psycopg://", 1)
-    elif raw.startswith("postgresql+psycopg://"):
-        normalized = raw
-    else:
-        raise EndpointValidationError(
-            "Database URL must start with postgresql:// or postgresql+psycopg://"
-        )
+    try:
+        normalized = psycopg_url(raw)
+    except ValueError as error:
+        raise EndpointValidationError(str(error)) from error
     try:
         parsed = urlsplit(normalized)
     except ValueError as error:

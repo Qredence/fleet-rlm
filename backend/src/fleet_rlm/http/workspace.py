@@ -315,10 +315,7 @@ async def edit_session(
         )
     async with db.begin():
         await lock_member(db, session_id)
-        try:
-            await store.lock_model_providers(db, (changes.get("model_override"),))
-        except store.OptimizationConflictError as error:
-            raise HTTPException(409, str(error)) from error
+        await store.lock_model_providers(db, (changes.get("model_override"),))
         session = await db.scalar(
             update(store.Session)
             .where(*conditions)
