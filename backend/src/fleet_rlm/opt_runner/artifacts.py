@@ -87,7 +87,7 @@ async def fallback_rlm_incumbent(runtime: Runtime) -> RlmIncumbent:
     return snapshot(canonical, source="configured" if state is not None else "default")
 
 
-async def _resolve_rlm_incumbent(runtime: Runtime) -> RlmIncumbent:
+async def resolve_rlm_incumbent(runtime: Runtime) -> RlmIncumbent:
     promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
     if (promotion := promotions.get("rlm")) is None:
         return await fallback_rlm_incumbent(runtime)

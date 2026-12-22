@@ -32,7 +32,7 @@ from .dependencies import (
     safe_component,
     skill_registry,
 )
-from .models import _effective_settings, _merge_settings, _registered_model_reference
+from .models import effective_settings, merge_settings, registered_model_reference
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -318,7 +318,7 @@ def _custom_dataset_summary(row: store.OptimizationDataset) -> OptimizationDatas
 @router.get("/optimizations/overview")
 async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
     data = await opt_runner.load_overview_data(runtime.sessionmaker)
-    effective = _merge_settings(runtime.settings, data.workspace_overrides)
+    effective = merge_settings(runtime.settings, data.workspace_overrides)
 
     def promotion_view(promo: store.OptimizationPromotion | None):
         if promo is None:
@@ -596,7 +596,7 @@ def _optimization_role_selection(
     if not reference.startswith("provider/"):
         return selection
     try:
-        provider_id, model = _registered_model_reference(reference)
+        provider_id, model = registered_model_reference(reference)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return LMRoleSelection(
@@ -775,7 +775,7 @@ async def create_optimization_job(
         raise HTTPException(422, "Specify at most one of 'auto' and 'max_metric_calls'")
 
     _validate_rlm_experiment(payload)
-    effective = await _effective_settings(runtime)
+    effective = await effective_settings(runtime)
     role_credentials, decision_provider_id = await _resolve_role_credentials(
         runtime, effective, payload
     )

@@ -19,7 +19,7 @@ from ...skills import (
     unavailable_skill_selection,
 )
 from ...tracing import record
-from ..models import _request_decision_lm
+from ..models import request_decision_lm
 from .state import Turn
 
 _LOG = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ async def route_turn_skills(
     lm = promoted_decision_lm
     try:
         async with asyncio.timeout(seconds):
-            lm = lm or await _request_decision_lm(runtime, effective)
+            lm = lm or await request_decision_lm(runtime, effective)
             return await asyncio.to_thread(
                 select_skills,
                 effective,

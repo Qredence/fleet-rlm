@@ -19,10 +19,10 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from ..config import ProviderApiMode, ProviderDialect
-from .core import _on_conflict
+from .core import on_conflict
 from .models import (
-    _LLM_PROVIDER_NAME_CONSTRAINT,
     ACTIVE_JOBS,
+    LLM_PROVIDER_NAME_CONSTRAINT,
     JsonObject,
     LLMProvider,
     OptimizationConflictError,
@@ -161,8 +161,8 @@ async def create_llm_provider(
     if fields.keys() - _ProviderFields.__annotations__.keys():
         raise TypeError("Unknown provider field")
     provider = LLMProvider(name=name, dialect=dialect, api_mode=api_mode, **fields)
-    with _on_conflict(
-        _LLM_PROVIDER_NAME_CONSTRAINT,
+    with on_conflict(
+        LLM_PROVIDER_NAME_CONSTRAINT,
         OptimizationConflictError(f"An LLM provider named '{name}' already exists"),
     ):
         async with db.begin() as connection:
@@ -181,8 +181,8 @@ async def update_llm_provider(
         raise TypeError("Unknown provider field")
     if not values:
         return await get_llm_provider(db, provider_id)
-    with _on_conflict(
-        _LLM_PROVIDER_NAME_CONSTRAINT,
+    with on_conflict(
+        LLM_PROVIDER_NAME_CONSTRAINT,
         OptimizationConflictError(f"An LLM provider named '{values.get('name')}' already exists"),
     ):
         async with db.begin() as connection:

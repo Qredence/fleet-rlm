@@ -28,7 +28,7 @@ from ...skills import SkillSelection, load_host_tools, skill_read_tools
 from ...tracing import preview, record
 from ...tracing import span as workspace_span
 from ..dependencies import require_session
-from ..models import _effective_settings, _interactive_models
+from ..models import effective_settings, interactive_models
 from ..publication import share_completed
 from .memories import (
     consolidate_turn,
@@ -197,7 +197,7 @@ class TurnExecution:
     async def prepare(self) -> _Prepared:
         await self.queue.put(self.stream.start())
         sessionmaker, turn = self.runtime.sessionmaker, self.turn
-        effective = await _effective_settings(self.runtime, turn.settings_snapshot)
+        effective = await effective_settings(self.runtime, turn.settings_snapshot)
         active = await opt_runner.resolve_active_artifacts(
             self.runtime, effective, targets=("skills", "rlm")
         )
@@ -340,7 +340,7 @@ class TurnExecution:
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"
-        (root_lm, self.primary_model), self.turn.sub_lm = await _interactive_models(
+        (root_lm, self.primary_model), self.turn.sub_lm = await interactive_models(
             self.request,
             self.runtime,
             settings,

@@ -23,7 +23,7 @@ from ..runtime import Runtime
 from ..storage import (
     StorageError,
 )
-from .artifacts import _resolve_rlm_incumbent
+from .artifacts import resolve_rlm_incumbent
 from .cache import builtin_dataset_path, materialize_artifact
 from .common import (
     JobAdmissionError,
@@ -41,7 +41,7 @@ async def _admission_incumbent(runtime: Runtime, spec: JobRunSpec) -> RlmIncumbe
     if spec.target != "rlm":
         return None
     try:
-        return await _resolve_rlm_incumbent(runtime)
+        return await resolve_rlm_incumbent(runtime)
     except Exception as error:
         _LOG.warning("Could not verify the serving RLM for admission (%s)", type(error).__name__)
         raise JobAdmissionError("The serving RLM could not be verified") from error

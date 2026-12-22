@@ -1595,7 +1595,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         return_value=scope_model,
         side_effect=None if decision_available else TimeoutError,
     )
-    monkeypatch.setattr("fleet_rlm.http.memories._request_decision_lm", decision_lm)
+    monkeypatch.setattr("fleet_rlm.http.memories.request_decision_lm", decision_lm)
     refine = memories_api.refine_turn
 
     async def predict(*args, **kwargs):
@@ -2065,7 +2065,7 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
     if role == "decision":
         decision_model = SimpleNamespace(model="typesafe:jev-test")
         monkeypatch.setattr(
-            turn_routing, "_request_decision_lm", AsyncMock(return_value=decision_model)
+            turn_routing, "request_decision_lm", AsyncMock(return_value=decision_model)
         )
         monkeypatch.setattr(turn_routing, "select_skills", Mock(side_effect=failure))
         run = AsyncMock(
@@ -4913,14 +4913,14 @@ async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monke
     settings = runtime.settings.model_copy(update={"tavily_api_key": SecretStr("fixture")})
     runtime = replace(runtime, skills=SkillRegistry.load(skills.bundled_skills_dir()))
     model = dspy.LM("openai/gpt-4o-mini", api_key="fixture")
-    monkeypatch.setattr(memory_evaluations, "_effective_settings", AsyncMock(return_value=settings))
+    monkeypatch.setattr(memory_evaluations, "effective_settings", AsyncMock(return_value=settings))
     monkeypatch.setattr(
         opt_runner,
         "resolve_active_artifacts",
         AsyncMock(return_value=SimpleNamespace(settings=settings, rlm_state=None)),
     )
-    monkeypatch.setattr(memory_evaluations, "_chat_model", AsyncMock(return_value=(model, "")))
-    monkeypatch.setattr(memory_evaluations, "_workspace_sub_lm", AsyncMock(return_value=model))
+    monkeypatch.setattr(memory_evaluations, "chat_model", AsyncMock(return_value=(model, "")))
+    monkeypatch.setattr(memory_evaluations, "workspace_sub_lm", AsyncMock(return_value=model))
     package = shutil.copytree(resources.PACKAGE_ROOT, tmp_path / "fleet_rlm")
     source = package / "db" / "memories.py"
     monkeypatch.setattr(resources, "PACKAGE_ROOT", package)
@@ -4989,7 +4989,7 @@ async def test_distillation_uses_turn_submodel(offline, monkeypatch, selection):
     selected = DummyLM([])
     if selection == "plan":
         monkeypatch.setattr(
-            http_models, "_chat_defaults", AsyncMock(return_value=(object(), {"sub": "local"}))
+            http_models, "chat_defaults", AsyncMock(return_value=(object(), {"sub": "local"}))
         )
         monkeypatch.setattr(http_models.chatgpt_plan, "build_lm", lambda *_: (selected, "local"))
     elif selection == "registered":

@@ -17,7 +17,7 @@ from ..db.projects import lock_active_project
 from ..runtime import Runtime
 from . import memory_evaluations
 from .dependencies import DbDep, RuntimeDep
-from .models import _effective_settings, _request_decision_lm, _workspace_sub_lm
+from .models import effective_settings, request_decision_lm, workspace_sub_lm
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -284,11 +284,11 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
     skills, observations = memories_api.refinement_evidence(run.ui_parts)
     if not observations:
         raise HTTPException(409, "This turn has no saved RLM telemetry")
-    effective = await _effective_settings(runtime)
+    effective = await effective_settings(runtime)
     try:
         async with asyncio.timeout(30):
             draft = await memories_api.refine_turn(
-                run.prompt, skills, observations, lm=await _workspace_sub_lm(runtime, effective)
+                run.prompt, skills, observations, lm=await workspace_sub_lm(runtime, effective)
             )
     except memories_api.UngroundedMemoryError as error:
         _LOG.warning("Refinement rejected for %s (%s)", run.id, error)
@@ -304,7 +304,7 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
     try:
         async with asyncio.timeout(5):
             suggested_scope = await memories_api.recommend_procedure_scope(
-                draft, lm=await _request_decision_lm(runtime, effective)
+                draft, lm=await request_decision_lm(runtime, effective)
             )
     except Exception as error:
         _LOG.warning(

@@ -20,13 +20,13 @@ from .models import (
     CatalogModel,
     WorkspaceSettingsFields,
     WorkspaceSettingsPatch,
-    _effective_settings,
-    _merge_settings,
-    _registered_model_reference,
-    _sanitize_overrides,
-    _settings_fields,
-    _validate_decision_model,
     cached_models,
+    effective_settings,
+    merge_settings,
+    registered_model_reference,
+    sanitize_overrides,
+    settings_fields,
+    validate_decision_model,
 )
 
 router = APIRouter()
@@ -59,7 +59,7 @@ async def _workspace_decision_route(runtime: Runtime, effective: Settings) -> _R
     selected = effective.decision_model
     if selected.startswith("provider/"):
         try:
-            provider_id, raw_model = _registered_model_reference(selected)
+            provider_id, raw_model = registered_model_reference(selected)
         except ValueError:
             return _Route(
                 model=llm.normalize_decision_model(selected),
@@ -236,16 +236,16 @@ class ModelCatalog(BaseModel):
 async def _workspace_settings_view(
     runtime: Runtime, raw_overrides: dict[str, Any]
 ) -> WorkspaceSettingsView:
-    overrides = _sanitize_overrides(raw_overrides)
+    overrides = sanitize_overrides(raw_overrides)
     base = runtime.settings
-    effective = _merge_settings(base, overrides)
+    effective = merge_settings(base, overrides)
     promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
     rlm_promo = promotions.get("rlm")
     skills_promo = promotions.get("skills")
     memory_promo = promotions.get("memory")
     return WorkspaceSettingsView(
-        effective=_settings_fields(effective),
-        defaults=_settings_fields(base),
+        effective=settings_fields(effective),
+        defaults=settings_fields(base),
         overrides=overrides,
         status=WorkspaceSettingsStatus(
             database_configured=bool(base.database_url),
@@ -308,7 +308,7 @@ async def _gateway_models(base_url: str, api_key: str) -> list[str]:
 
 @router.get("/models")
 async def list_models(runtime: RuntimeDep, response: Response, request: Request) -> ModelCatalog:
-    effective = await _effective_settings(runtime)
+    effective = await effective_settings(runtime)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
     local_default = None
@@ -373,7 +373,7 @@ async def patch_settings(
         raise HTTPException(422, "Set ChatGPT plan models in local ChatGPT plan settings")
     if payload.decision_model is not None:
         try:
-            await _validate_decision_model(runtime, payload.decision_model)
+            await validate_decision_model(runtime, payload.decision_model)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
     if changes:

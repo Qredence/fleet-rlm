@@ -30,7 +30,7 @@ def main():
     dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
     active = contextvars.ContextVar("benchmark_meter", default=None)
     run_turn = chat._run_turn
-    resolve = turns._interactive_models
+    resolve = turns.interactive_models
     transport = StdlibTransport.stream
     run_workspace = turns.agent.run_workspace_task
 
@@ -182,7 +182,7 @@ def main():
 
     chat._run_turn = metered_turn
     turns.agent.run_workspace_task = metered_workspace
-    turns._interactive_models = models
+    turns.interactive_models = models
     StdlibTransport.stream = metered_stream
     uvicorn.run("fleet_rlm.api:app", host="127.0.0.1", port=args.port)
 

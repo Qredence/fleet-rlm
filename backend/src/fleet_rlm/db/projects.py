@@ -12,10 +12,10 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from .core import _lock_session
+from .core import lock_session
 from .models import (
-    _UPLOAD_LEASE,
     INLINE_DOCUMENT_PREFIX,
+    UPLOAD_LEASE,
     Deliverable,
     File,
     Project,
@@ -51,7 +51,7 @@ async def lock_member(db: AsyncSession, session_id: UUID) -> Session:
     project_id = await db.scalar(select(Session.project_id).where(Session.id == session_id))
     if project_id is not None:
         await lock_active_project(db, project_id)
-    session = await _lock_session(db, session_id)
+    session = await lock_session(db, session_id)
     if session.project_id != project_id:
         raise ProjectError("Session membership changed")
     return session
@@ -74,7 +74,7 @@ async def edit_project(
             )
             uploading = select(Session.id).where(
                 Session.project_id == project_id,
-                Session.upload_started_at > func.now() - _UPLOAD_LEASE,
+                Session.upload_started_at > func.now() - UPLOAD_LEASE,
             )
             pending = select(ProjectFile.id).where(
                 ProjectFile.project_id == project_id,
@@ -171,7 +171,7 @@ class _Source:
 
 
 async def _lock_source_session(db: AsyncSession, project_id: UUID, session_id: UUID) -> None:
-    if (await _lock_session(db, session_id)).project_id != project_id:
+    if (await lock_session(db, session_id)).project_id != project_id:
         raise ProjectError("Source not found", 404)
 
 

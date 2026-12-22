@@ -10,7 +10,7 @@ import pytest
 
 from fleet_rlm import db
 from fleet_rlm.config import Settings
-from fleet_rlm.http.models import _merge_settings
+from fleet_rlm.http.models import merge_settings
 from fleet_rlm.http.settings import WORKSPACE_DECISION_PROVIDER, _gate_calibration
 
 PINNED = "typesafe:jev-1.14.0"
@@ -64,14 +64,14 @@ async def test_local_skill_calibration_refreshes_with_decision_model_overrides(
     assert matching.calibrated_model == matching.active_model == PINNED
     assert matching.active_provider == WORKSPACE_DECISION_PROVIDER
 
-    changed = _merge_settings(base, {"decision_model": OTHER})
+    changed = merge_settings(base, {"decision_model": OTHER})
     mismatch = await _gate_calibration(runtime, changed, "skills", None, path)
     assert mismatch.state == "mismatch"
     assert (mismatch.calibrated_model, mismatch.active_model) == (PINNED, OTHER)
     assert "not loaded by chat serving" in mismatch.detail
     assert "Using native DSPy defaults." in mismatch.detail
 
-    floating = _merge_settings(base, {"decision_model": "typesafe:jev-latest"})
+    floating = merge_settings(base, {"decision_model": "typesafe:jev-latest"})
     assert (await _gate_calibration(runtime, floating, "skills", None, path)).state == "floating"
 
 
@@ -126,7 +126,7 @@ async def test_promoted_gate_mirrors_runtime_fallback_and_floating_provider_refs
     assert mismatch_workspace.calibrated_model == OTHER
     assert mismatch_workspace.active_model == PINNED
 
-    floating_workspace = _merge_settings(base, {"decision_model": "typesafe:jev-latest"})
+    floating_workspace = merge_settings(base, {"decision_model": "typesafe:jev-latest"})
     floating_legacy = await _gate_calibration(
         runtime, floating_workspace, "skills", _promotion(OTHER), None
     )
@@ -134,7 +134,7 @@ async def test_promoted_gate_mirrors_runtime_fallback_and_floating_provider_refs
     assert floating_legacy.active_model == "typesafe:jev-latest"
 
     provider_id = uuid4()
-    provider_ref = _merge_settings(base, {"decision_model": f"provider/{provider_id}/jev-latest"})
+    provider_ref = merge_settings(base, {"decision_model": f"provider/{provider_id}/jev-latest"})
     monkeypatch.setattr(
         db,
         "get_llm_provider",

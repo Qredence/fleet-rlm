@@ -182,7 +182,7 @@ async def test_api_key_primary_can_run_when_plan_credentials_are_unreadable(serv
     )
     runtime = SimpleNamespace(chatgpt=service, settings=settings, sub_lm=dspy.LM("openai/sub"))
 
-    (root_model, _), sub_lm = await http_models._interactive_models(
+    (root_model, _), sub_lm = await http_models.interactive_models(
         request, runtime, settings, "openai/api-key-model"
     )
     assert root_model.model == "openai/api-key-model"
@@ -195,7 +195,7 @@ async def test_api_key_primary_can_run_when_plan_credentials_are_unreadable(serv
 
     assert service.defaults() == {"primary": reference, "sub": reference}
     service.set_defaults({"sub": None})
-    _, sub_lm = await http_models._interactive_models(
+    _, sub_lm = await http_models.interactive_models(
         request, runtime, settings, "openai/api-key-model"
     )
     assert sub_lm is runtime.sub_lm

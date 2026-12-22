@@ -32,10 +32,10 @@ from .dependencies import DbDep, OptionalText, RuntimeDep, refuse_null, require_
 from .models import (
     ChatModel,
     ReasoningEffort,
-    _applied_effort,
-    _chat_defaults,
-    _effective_settings,
-    _primary_chat_model,
+    applied_effort,
+    chat_defaults,
+    effective_settings,
+    primary_chat_model,
 )
 
 router = APIRouter()
@@ -155,10 +155,10 @@ async def preview_chat_model(
     request: Request, response: Response, runtime: RuntimeDep, model: str | None = None
 ) -> ChatModel:
     """Resolve supported effort choices before creating a thread."""
-    settings = await _effective_settings(runtime)
-    _, defaults = await _chat_defaults(request, runtime)
+    settings = await effective_settings(runtime)
+    _, defaults = await chat_defaults(request, runtime)
     response.headers["Cache-Control"] = "private, no-store"
-    return await _primary_chat_model(runtime, settings, model, defaults.get("primary"))
+    return await primary_chat_model(runtime, settings, model, defaults.get("primary"))
 
 
 @router.get("/sessions/{session_id}/chat-model")
@@ -167,7 +167,7 @@ async def get_chat_model(
 ) -> ChatModel:
     session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
     model = await preview_chat_model(request, response, runtime, session.model_override)
-    return model.model_copy(update={"effort": _applied_effort(model, session.reasoning_override)})
+    return model.model_copy(update={"effort": applied_effort(model, session.reasoning_override)})
 
 
 @router.patch("/sessions/{session_id}")
@@ -183,9 +183,9 @@ async def edit_session(
     conditions = [store.Session.id == session_id, store.Session.deleting.is_(False)]
     if reasoning := payload.reasoning_override:
         session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-        settings = await _effective_settings(runtime)
-        _, defaults = await _chat_defaults(request, runtime)
-        model = await _primary_chat_model(
+        settings = await effective_settings(runtime)
+        _, defaults = await chat_defaults(request, runtime)
+        model = await primary_chat_model(
             runtime,
             settings,
             changes.get("model_override", session.model_override),

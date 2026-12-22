@@ -994,8 +994,8 @@ async def test_registered_typesafe_workspace_decision_model(opt_app):
     assert loaded.json()["effective"]["decision_model"] == qualified
 
     runtime = api.app.state.runtime
-    effective = await http_models._effective_settings(runtime)
-    lm = await http_models._request_decision_lm(runtime, effective)
+    effective = await http_models.effective_settings(runtime)
+    lm = await http_models.request_decision_lm(runtime, effective)
     assert lm.model == "typesafe:jev-preview"
     assert lm.kwargs["api_key"] == "test-typesafe-key"
     roles, decision_provider_id = await optimization_routes._resolve_role_credentials(
@@ -1176,15 +1176,15 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     )
 
     qualified = f"provider/{provider_id}/gpt-4.1"
-    lm, label = await http_models._chat_model(api.app.state.runtime, opt_app.settings, qualified)
+    lm, label = await http_models.chat_model(api.app.state.runtime, opt_app.settings, qualified)
     assert label == "Primary Gateway · gpt-4.1"
     assert lm.kwargs["api_base"] == "https://gateway.example.com/v1"
     assert lm.kwargs["api_key"] == "sk-proj-supersecretkey9a4f"
     defaults = opt_app.settings.model_copy(
         update={"llm_model": qualified, "sub_llm_model": qualified}
     )
-    primary, inherited_label = await http_models._chat_model(api.app.state.runtime, defaults, None)
-    sub = await http_models._workspace_sub_lm(api.app.state.runtime, defaults)
+    primary, inherited_label = await http_models.chat_model(api.app.state.runtime, defaults, None)
+    sub = await http_models.workspace_sub_lm(api.app.state.runtime, defaults)
     assert inherited_label == label
     assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == lm.kwargs["api_base"]
 
@@ -1495,7 +1495,7 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
     candidate = runtime.artifact_cache_dir / f"{digest}.json"
     candidate.parent.mkdir()
     candidate.write_text("{}", encoding="utf-8")
-    incumbent = await opt_runner.artifacts._resolve_rlm_incumbent(runtime)
+    incumbent = await opt_runner.artifacts.resolve_rlm_incumbent(runtime)
     config = opt_runner.admission._job_config_snapshot(
         opt_runner.JobRunSpec(target="rlm", rlm_experiment="search"),
         runtime.settings,

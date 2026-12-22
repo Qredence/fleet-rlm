@@ -36,7 +36,7 @@ from .dependencies import (
     safe_component,
     valid_file_path,
 )
-from .models import _effective_settings
+from .models import effective_settings
 from .stored_files import copy_committed_file, read_workspace_file, workspace_file
 
 router = APIRouter()
@@ -194,7 +194,7 @@ async def _browse_sandbox(runtime: Runtime, session_id: UUID) -> tuple[AsyncSand
         sandbox_id = session.daytona_sandbox_id
     if sandbox_id is None or session.sandbox_needs_cleanup:
         return None, 0
-    effective = await _effective_settings(runtime)
+    effective = await effective_settings(runtime)
     try:
         sandbox = await get_running_sandbox(runtime.daytona, sandbox_id)
     except DaytonaError:

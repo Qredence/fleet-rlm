@@ -781,7 +781,7 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
             )
             await on_save(memory.MemoryCandidate("insert", "global", True, 0.95, True, "kept"))
 
-        monkeypatch.setattr(turn_memories, "_effective_settings", AsyncMock(return_value=settings))
+        monkeypatch.setattr(turn_memories, "effective_settings", AsyncMock(return_value=settings))
         monkeypatch.setattr(
             turn_memories.opt_runner,
             "resolve_active_artifacts",

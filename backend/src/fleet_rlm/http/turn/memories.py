@@ -16,7 +16,7 @@ from ...activity import RunActivity
 from ...runtime import Runtime
 from ...tracing import active_span, record, root_trace
 from ...tracing import span as workspace_span
-from ..models import _effective_settings, _request_decision_lm
+from ..models import effective_settings, request_decision_lm
 from .state import Turn
 
 _LOG = logging.getLogger(__name__)
@@ -113,12 +113,12 @@ async def _consolidate_memory(
     answer = store.transcript_value(answer)
     project = turn.project_id is not None
     try:
-        effective = await _effective_settings(runtime, turn.settings_snapshot)
+        effective = await effective_settings(runtime, turn.settings_snapshot)
         active_artifacts = await opt_runner.resolve_active_artifacts(
             runtime, effective, targets=("memory",)
         )
         effective = active_artifacts.settings
-        decision_lm = active_artifacts.memory_decision_lm or await _request_decision_lm(
+        decision_lm = active_artifacts.memory_decision_lm or await request_decision_lm(
             runtime, effective
         )
         candidates = await store.search_memories(

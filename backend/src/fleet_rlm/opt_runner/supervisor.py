@@ -36,7 +36,7 @@ from ..runtime import Runtime
 from ..storage import (
     write_private_file,
 )
-from .cache import _verify_cached_file, materialize_dataset_bytes
+from .cache import materialize_dataset_bytes, verify_cached_file
 from .common import (
     JobRunSpec,
     OptimizationBranchMode,
@@ -513,7 +513,7 @@ async def _publish_worker_artifact(
             raise RuntimeError("RLM artifact is missing complete holdout evidence")
         if has_artifact and (
             not isinstance(candidate_digest, str)
-            or not await asyncio.to_thread(_verify_cached_file, path, candidate_digest)
+            or not await asyncio.to_thread(verify_cached_file, path, candidate_digest)
         ):
             raise RuntimeError("RLM artifact digest does not match qualification")
     if not has_artifact:

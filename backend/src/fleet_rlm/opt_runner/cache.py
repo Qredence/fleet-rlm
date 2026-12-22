@@ -43,7 +43,7 @@ def ensure_private_cache_dir(cache_dir: Path) -> Path:
     return cache_dir
 
 
-def _verify_cached_file(path: Path, expected_sha256: str, expected_size: int | None = None) -> bool:
+def verify_cached_file(path: Path, expected_sha256: str, expected_size: int | None = None) -> bool:
     if not path.is_file():
         return False
     try:
@@ -77,7 +77,7 @@ async def materialize_artifact(
     async with _sha_lock(f"artifact:{sha256}"):
         cache_dir = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
         cached = cache_dir / f"{sha256}.json"
-        if await asyncio.to_thread(_verify_cached_file, cached, sha256, size_bytes):
+        if await asyncio.to_thread(verify_cached_file, cached, sha256, size_bytes):
             return cached
         await _download_verified(runtime.storage, cached, object_key, sha256, size_bytes)
         return cached

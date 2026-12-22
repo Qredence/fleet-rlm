@@ -62,7 +62,7 @@ class Version(BaseModel, from_attributes=True):
     freshness: catalog.Freshness | None = None
 
 
-def _path(raw: str) -> str:
+def checked_path(raw: str) -> str:
     path = unicodedata.normalize("NFC", raw)
     folder, _, name = path.partition("/")
     if (
@@ -74,15 +74,15 @@ def _path(raw: str) -> str:
     return path
 
 
-def _version(row: ProjectFile, freshness: catalog.Freshness | None = None) -> Version:
+def version_of(row: ProjectFile, freshness: catalog.Freshness | None = None) -> Version:
     return Version.model_validate(row).model_copy(update={"freshness": freshness})
 
 
 async def _committed(db: AsyncSession, row: ProjectFile) -> Version:
     if row.revision is None:
-        return _version(row)
+        return version_of(row)
     verdicts = await catalog.freshness(db, row.project_id, row.revision, [row])
-    return _version(row, verdicts[row.id])
+    return version_of(row, verdicts[row.id])
 
 
 async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> str | None:
@@ -153,7 +153,7 @@ async def _finish(
         return await _committed(db, row)
 
 
-async def _save(
+async def save_to_project(
     project_id: UUID,
     payload: catalog.Save,
     response: Response,
@@ -166,7 +166,7 @@ async def _save(
     return await _finish(runtime, response, row, source, publish)
 
 
-async def _save_edit(
+async def save_edit(
     project_id: UUID,
     file_id: UUID,
     request_id: UUID,
@@ -189,7 +189,7 @@ async def _save_edit(
     return await _finish(runtime, response, row, content if created else None, publish)
 
 
-def _results(project_id: UUID, session_id: UUID, *columns):
+def completed_results(project_id: UUID, session_id: UUID, *columns):
     return (
         select(*(columns or (Deliverable,)))
         .join(Run)
@@ -213,7 +213,9 @@ async def retry_result(
     response: Response | None = None,
 ) -> Version:
     async with runtime.sessionmaker() as db:
-        item = await db.scalar(_results(project_id, session_id).where(Deliverable.id == item_id))
+        item = await db.scalar(
+            completed_results(project_id, session_id).where(Deliverable.id == item_id)
+        )
         if item is None:
             raise HTTPException(404, "Thread result not found")
         if item.published_id and (saved := await db.get(ProjectFile, item.published_id)):
@@ -226,7 +228,7 @@ async def retry_result(
             filename = f"result-{filename}"
         if not safe_component(filename):
             filename = f"result-{suffix}"
-        path = _path(f"results/{filename}")
+        path = checked_path(f"results/{filename}")
         head = await db.scalar(
             select(ProjectFile)
             .where(
@@ -255,7 +257,7 @@ async def retry_result(
                 sha256=item.sha256,
             ),
         )
-    saved = await _save(project_id, payload, response or Response(), runtime, item.id)
+    saved = await save_to_project(project_id, payload, response or Response(), runtime, item.id)
     if saved.state == "committed":
         await try_object_cleanup(runtime, session_id)
     return saved
@@ -267,7 +269,7 @@ async def share_completed(runtime: Runtime, project_id: UUID, session_id: UUID, 
         async with runtime.sessionmaker() as db:
             items = list(
                 await db.scalars(
-                    _results(project_id, session_id).where(
+                    completed_results(project_id, session_id).where(
                         Deliverable.run_id == run_id, Deliverable.published_id.is_(None)
                     )
                 )
