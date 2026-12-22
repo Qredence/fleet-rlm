@@ -37,6 +37,7 @@ from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
 
 from ..config import Settings
 from ..dspy_internals import INTERPRETER_TOOL
+from ..resources import guest_script
 from ..tracing import active_span, record
 from ..tracing import payload as trace_payload
 from ..tracing import span as workspace_span
@@ -50,142 +51,6 @@ StdoutObserver = Callable[[str], Awaitable[None]]
 Execution = Callable[[StdoutObserver | None], Awaitable[str | FinalOutput]]
 ExecutionObserver = Callable[[str, Execution], Awaitable[str | FinalOutput]]
 ToolObserver = Callable[[str, list, dict, Callable[[], Awaitable[Any]]], Awaitable[Any]]
-
-
-_WORKER = r"""
-import contextlib
-import io
-import json
-import queue
-import sys
-import threading
-import traceback
-import uuid
-
-stdin, stdout, stderr = sys.stdin, sys.stdout, sys.stderr
-sys.stdin = io.StringIO("")
-cells = queue.Queue()
-pending = {}
-pending_lock = threading.Lock()
-output_lock = threading.Lock()
-namespace = {"__name__": "__main__"}
-
-
-def read_requests():
-    for line in stdin:
-        request = json.loads(line)
-        if request["kind"] == "execute":
-            cells.put(request)
-        else:
-            with pending_lock:
-                reply = pending.get((request["token"], request["id"]))
-                if reply is not None:
-                    reply.put_nowait(request)
-    cells.put(None)
-
-
-class Submitted(BaseException):
-    pass
-
-
-class BoundedWriter:
-    def __init__(self, stream, limit):
-        self.stream = stream
-        self.remaining = limit
-
-    def write(self, text):
-        with output_lock:
-            if self.remaining > 0:
-                self.stream.write(text[:self.remaining])
-                self.remaining -= len(text)
-        return len(text)
-
-    def __getattr__(self, name):
-        return getattr(self.stream, name)
-
-
-def run(request):
-    token = request["token"]
-    fields = request["fields"]
-    limit = request["limit"]
-    frame_limit = request["frame_limit"]
-    active = True
-    submitted = None
-
-    def emit(data):
-        payload = json.dumps(data, allow_nan=False, separators=(",", ":"))
-        if len(payload) > frame_limit:
-            raise ValueError("Interpreter message exceeds the size limit")
-        with output_lock:
-            stdout.write("\x1e" + token + " " + payload + "\n")
-            stdout.flush()
-
-    def tool(name):
-        def call(*args, **kwargs):
-            if not active:
-                raise RuntimeError("Tool call belongs to a finished execution")
-            request_id = uuid.uuid4().hex
-            key = (token, request_id)
-            reply = queue.Queue()
-            with pending_lock:
-                pending[key] = reply
-            try:
-                emit({"kind": "call", "id": request_id, "name": name,
-                      "args": args, "kwargs": kwargs})
-                try:
-                    response = reply.get(timeout=request["rpc_timeout"])
-                except queue.Empty:
-                    raise TimeoutError("Host tool response timed out") from None
-            finally:
-                with pending_lock:
-                    pending.pop(key, None)
-            if "error" in response:
-                raise RuntimeError(response["error"])
-            return response["value"]
-        return call
-
-    def submit(*args, **kwargs):
-        nonlocal submitted
-        if len(args) > len(fields):
-            raise TypeError("Too many positional SUBMIT arguments")
-        values = dict(zip(fields, args))
-        if values.keys() & kwargs.keys() or kwargs.keys() - set(fields):
-            raise TypeError("Invalid SUBMIT arguments")
-        values.update(kwargs)
-        serialized = json.dumps(values, allow_nan=False)
-        if len(serialized) > frame_limit // 2:
-            raise ValueError("Interpreter submission exceeds the size limit")
-        submitted = json.loads(serialized)
-        raise Submitted()
-
-    namespace.update(request["variables"])
-    namespace.update({name: tool(name) for name in request["tools"]})
-    namespace["SUBMIT"] = submit
-    terminal = {"kind": "done"}
-    try:
-        with (
-            contextlib.redirect_stdout(BoundedWriter(stdout, limit)),
-            contextlib.redirect_stderr(BoundedWriter(stderr, limit)),
-        ):
-            exec(compile(request["code"], "<workspace>", "exec"), namespace)
-    except Submitted:
-        terminal["submission"] = submitted
-    except BaseException as error:
-        budget = max(256, min(limit, frame_limit // 16))
-        terminal["error"] = {
-            "name": type(error).__name__[:128],
-            "message": str(error)[:budget],
-            "traceback": traceback.format_exc()[-budget:],
-        }
-    finally:
-        active = False
-    emit(terminal)
-
-
-threading.Thread(target=read_requests, daemon=True).start()
-while (request := cells.get()) is not None:
-    run(request)
-"""
 
 
 class _Output:
@@ -460,7 +325,8 @@ class DaytonaCodeInterpreter:
                 ) as span,
             ):
                 self._handle = await self._sandbox.process.start(
-                    argv=["python", "-u", "-c", _WORKER],
+                    # -P: the worker adds /workspace to the import path once it has its own modules.
+                    argv=["python", "-P", "-u", "-c", guest_script("worker")],
                     cwd=WORKSPACE,
                     stdin="open",
                     tag=self._tag,

@@ -1,5 +1,8 @@
 """Source fingerprints must cover a module's code before and after it becomes a package."""
 
+import ast
+import sys
+
 import pytest
 
 from fleet_rlm import resources
@@ -21,3 +24,17 @@ def test_source_files_follow_a_module_split(tmp_path, monkeypatch):
     }
     with pytest.raises(FileNotFoundError, match=r"fleet_rlm\.gone"):
         resources.source_files("agent", "gone")
+
+
+def test_sandbox_scripts_need_only_the_standard_library():
+    """They run on the image's Python, where Fleet and most of its dependencies are missing."""
+    scripts = sorted((resources.PACKAGE_ROOT / "guest").glob("*.py"))
+    assert scripts
+    for script in scripts:
+        code = resources.guest_script(script.stem)
+        for node in ast.walk(ast.parse(code)):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            for name in names:
+                assert name.partition(".")[0] in sys.stdlib_module_names, script.name

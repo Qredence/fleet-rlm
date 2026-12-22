@@ -121,6 +121,7 @@ async def snapshot(runtime: Runtime):
         "agent",
         "skills",
         "interpreter",
+        "guest",
         "workspace_files",
         "memory",
         "tools",

@@ -1,5 +1,6 @@
 """Locate files shipped with Fleet, whether installed from a wheel or run from a checkout."""
 
+from functools import cache
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).parent
@@ -10,6 +11,12 @@ def bundled(name: str, checkout: str | None = None) -> Path:
     """Data the wheel packages inside fleet_rlm and a checkout keeps in backend/."""
     packaged = PACKAGE_ROOT / name
     return packaged if packaged.exists() else BACKEND_ROOT / (checkout or name)
+
+
+@cache
+def guest_script(name: str) -> str:
+    """The code of a script in guest/. These run inside a sandbox and are never imported here."""
+    return (PACKAGE_ROOT / "guest" / f"{name}.py").read_text(encoding="utf-8")
 
 
 def source_files(*names: str) -> dict[str, bytes]:

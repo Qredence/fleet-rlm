@@ -428,6 +428,7 @@ def optimize_rlm(
                     "rlm",
                     "dspy_internals",
                     "interpreter",
+                    "guest",
                     "workspace_files",
                     "optimize",
                     "opt_datasets",
