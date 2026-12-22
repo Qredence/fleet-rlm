@@ -25,6 +25,7 @@ from ..opt_spec import (
     RlmIncumbent,
     WorkerSpec,
 )
+from ..resources import BACKEND_ROOT
 from ..storage import (
     write_private_file,
 )
@@ -114,7 +115,7 @@ def build_subprocess_env(
     """Build an explicit allowlisted environment for the optimizer subprocess."""
     env = {key: os.environ[key] for key in _SUBPROCESS_ENV_PASSTHROUGH if key in os.environ}
 
-    src_dir = str(opt_datasets.BACKEND_ROOT / "src")
+    src_dir = str(BACKEND_ROOT / "src")
     existing_pythonpath = env.get("PYTHONPATH", "")
     pythonpath_parts = [part for part in existing_pythonpath.split(os.pathsep) if part]
     if src_dir not in pythonpath_parts:

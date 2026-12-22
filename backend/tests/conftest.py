@@ -1,0 +1,67 @@
+"""Fixtures shared by every test module."""
+
+import json
+import os
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+
+import pytest
+
+from fleet_rlm.config import Settings
+from fleet_rlm.db import SessionFactory, create_db
+
+
+@pytest.fixture
+def isolated_settings() -> Settings:
+    """Settings for a disposable, migrated Postgres branch. They never read backend/.env."""
+    if os.getenv("FLEET_TEST_ISOLATED_DB") != "1":
+        pytest.skip("Set FLEET_TEST_ISOLATED_DB=1 and both database URLs of a disposable branch")
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        daytona_api_key="offline",
+        daytona_image="offline",
+        llm_model="openai/gpt-4o-mini",
+        sub_llm_model="openai/gpt-4o-mini",
+        llm_api_key="offline",
+    )
+
+
+@pytest.fixture
+async def db(isolated_settings: Settings) -> AsyncIterator[SessionFactory]:
+    engine, factory = create_db(isolated_settings)
+    try:
+        yield factory
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+def postgres(db: SessionFactory) -> SessionFactory:
+    """`db` for modules that use that name for the package."""
+    return db
+
+
+def _split_lines(value: object) -> object:
+    """Store multi-line text as a list of lines, so a prompt change reads as a line diff."""
+    if isinstance(value, dict):
+        return {key: _split_lines(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_split_lines(item) for item in value]
+    if isinstance(value, str) and "\n" in value:
+        return value.splitlines(keepends=True)
+    return value
+
+
+@pytest.fixture
+def golden() -> Callable[[str, object], None]:
+    """Compare a value with tests/golden/<name>.json. FLEET_UPDATE_GOLDEN=1 rewrites the file."""
+
+    def check(name: str, value: object) -> None:
+        path = Path(__file__).parent / "golden" / f"{name}.json"
+        current = _split_lines(json.loads(json.dumps(value)))
+        if os.getenv("FLEET_UPDATE_GOLDEN") == "1":
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(current, indent=2, ensure_ascii=False) + "\n", "utf-8")
+        assert current == json.loads(path.read_text("utf-8"))
+
+    return check

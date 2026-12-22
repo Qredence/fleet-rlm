@@ -19,9 +19,6 @@ from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from test_phase3_api import (
-    postgres as postgres,
-)
-from test_phase3_api import (
     settings as settings,
 )
 from test_phase3_api import (

@@ -1,0 +1,16 @@
+{
+  "task": "{\"current_request\":\"Summarize the sheet\",\"pinned_skills\":[\"pdf\"],\"workspace_files\":[{\"name\":\"rows.csv\",\"kind\":\"input\"}],\"previous_exchanges\":[{\"user\":\"Hello\",\"assistant\":\"Hi\"}],\"project\":\"Local catalog, file reading and project search are available without a Skill. Simple local tasks need neither web research nor recursive synthesis. Choose web research only for external evidence and recursive synthesis for tasks requiring decomposition across substantial inputs.\"}",
+  "digests": {
+    "chart-visualization": "e02e27dfd05d6a43e08de8d55f86d2dec2d4170e9b6bbdbee21f9be20cb3e5e8",
+    "data-analysis": "1178177ee793b41858e5faacf714ea464dd3fbe9e662937a09f0f357fbefb60f",
+    "docx": "9e8795530c4879620c1b364bde8b584155cc7a1cd557092c7d7341d3cd1622f5",
+    "pdf": "65dd8041fefd9f25c8300710e5f9ca8134213bbe64eebd59ab03f4c705415b7c",
+    "pptx": "af1af1490cfdaa8a2832c522b3d5b9799db235f1224245f2090fc2f06f154d52",
+    "recursive-synthesis": "4675558a8ddf4b5b9ce8c9a8ac4925ae51cb8cc3b44206986fc97605fbf60f32",
+    "report-writing": "935b1e5ad89ef9ae2df232325f8cbd07813457ce831b446941176d283b4eaa3e",
+    "scientific-computing": "8aa6fcdc8de7245f698243586380152e4fce9549bdbfce8ddf558314f6e24b93",
+    "skill-creator": "d5ee72acac980b4761f317899e51eb536b3399813d173b80712800f4bb1a67ca",
+    "web-research": "598f89bcb3286e1047fa64c2f2ee517e4194d5f4f40044860643567804d2e8ad",
+    "xlsx": "5a6beb41960bece84ca9a2513b87795d9914fd4de0dbec259aa3da58c44bf2d5"
+  }
+}

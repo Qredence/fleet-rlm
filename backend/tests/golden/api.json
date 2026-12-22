@@ -1,0 +1,3628 @@
+{
+  "GET /api/chat-model": {
+    "authenticated": true,
+    "parameters": [
+      "query model?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string",
+          "label": "string",
+          "efforts?": [
+            "string"
+          ],
+          "effort?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/chatgpt": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      }
+    }
+  },
+  "POST /api/chatgpt/authorize": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "profile_id?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "additionalProperties": "string",
+          "type": "object"
+        }
+      },
+      "422": null
+    }
+  },
+  "PATCH /api/chatgpt/defaults": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "primary?",
+        "sub?"
+      ]
+    },
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "POST /api/chatgpt/profiles/{profile_id}/models": {
+    "authenticated": true,
+    "parameters": [
+      "path profile_id"
+    ],
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "POST /api/chatgpt/profiles/{profile_id}/select": {
+    "authenticated": true,
+    "parameters": [
+      "path profile_id"
+    ],
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "POST /api/chatgpt/profiles/{profile_id}/sign-out": {
+    "authenticated": true,
+    "parameters": [
+      "path profile_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "type": "object",
+          "additionalProperties": "boolean"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/memories": {
+    "authenticated": true,
+    "parameters": [
+      "query session_id?",
+      "query project_id?",
+      "query approved?",
+      "query limit?",
+      "query memory_id?",
+      "query q?",
+      "query kind?",
+      "query scope?",
+      "query before_id?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "id": "string:uuid",
+            "session_id": "string:uuid | null",
+            "source_run_id": "string:uuid | null",
+            "skill_name": "string | null",
+            "procedure_scope": {
+              "any": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "session",
+                    "project",
+                    "global"
+                  ]
+                },
+                "null"
+              ]
+            },
+            "suggested_scope": {
+              "any": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "session",
+                    "project",
+                    "global"
+                  ]
+                },
+                "null"
+              ]
+            },
+            "content": "string",
+            "approved": "boolean",
+            "created_at": "string:date-time",
+            "evaluation_available?": "boolean | null",
+            "evaluation_job_id?": "string:uuid | null",
+            "origin_session_id?": "string:uuid | null",
+            "origin_run_id?": "string:uuid | null",
+            "project_id?": "string:uuid | null"
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/memories/{memory_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path memory_id"
+    ],
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "PATCH /api/memories/{memory_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path memory_id"
+    ],
+    "body": {
+      "application/json": [
+        "content?",
+        "approved?",
+        "use_proposal_from?",
+        "procedure_scope?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "session_id": "string:uuid | null",
+          "source_run_id": "string:uuid | null",
+          "skill_name": "string | null",
+          "procedure_scope": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "session",
+                  "project",
+                  "global"
+                ]
+              },
+              "null"
+            ]
+          },
+          "suggested_scope": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "session",
+                  "project",
+                  "global"
+                ]
+              },
+              "null"
+            ]
+          },
+          "content": "string",
+          "approved": "boolean",
+          "created_at": "string:date-time",
+          "evaluation_available?": "boolean | null",
+          "evaluation_job_id?": "string:uuid | null",
+          "origin_session_id?": "string:uuid | null",
+          "origin_run_id?": "string:uuid | null",
+          "project_id?": "string:uuid | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/memories/{memory_id}/evaluate": {
+    "authenticated": true,
+    "parameters": [
+      "path memory_id"
+    ],
+    "body": {},
+    "responses": {
+      "202": {
+        "application/json": {
+          "type": "object",
+          "additionalProperties": "string:uuid"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/models": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "workspace_default": "string",
+          "catalog_status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "unavailable",
+              "unconfigured"
+            ]
+          },
+          "models?": [
+            {
+              "id": "string",
+              "label": "string"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "GET /api/optimizations/datasets": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "id": "string",
+            "name": "string",
+            "target": {
+              "type": "string",
+              "enum": [
+                "rlm",
+                "skills",
+                "memory"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "builtin",
+                "custom"
+              ]
+            },
+            "storage_backend?": {
+              "type": "string",
+              "enum": [
+                "builtin",
+                "neon",
+                "daytona_volume"
+              ]
+            },
+            "storage_volume?": "string | null",
+            "row_count": "integer",
+            "size_bytes": "integer",
+            "sha256?": "string | null",
+            "summary_json?": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "created_at?": "string:date-time | null"
+          }
+        ]
+      }
+    }
+  },
+  "POST /api/optimizations/datasets": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "multipart/form-data": [
+        "file",
+        "target",
+        "name?",
+        "storage_backend?"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string",
+          "name": "string",
+          "target": {
+            "type": "string",
+            "enum": [
+              "rlm",
+              "skills",
+              "memory"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "custom"
+            ]
+          },
+          "storage_backend?": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "neon",
+              "daytona_volume"
+            ]
+          },
+          "storage_volume?": "string | null",
+          "row_count": "integer",
+          "size_bytes": "integer",
+          "sha256?": "string | null",
+          "summary_json?": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "created_at?": "string:date-time | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/optimizations/datasets/{dataset_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path dataset_id"
+    ],
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "GET /api/optimizations/datasets/{dataset_id}/preview": {
+    "authenticated": true,
+    "parameters": [
+      "path dataset_id",
+      "query limit?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "dataset": {
+            "id": "string",
+            "name": "string",
+            "target": {
+              "type": "string",
+              "enum": [
+                "rlm",
+                "skills",
+                "memory"
+              ]
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "builtin",
+                "custom"
+              ]
+            },
+            "storage_backend?": {
+              "type": "string",
+              "enum": [
+                "builtin",
+                "neon",
+                "daytona_volume"
+              ]
+            },
+            "storage_volume?": "string | null",
+            "row_count": "integer",
+            "size_bytes": "integer",
+            "sha256?": "string | null",
+            "summary_json?": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "created_at?": "string:date-time | null"
+          },
+          "rows": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/optimizations/jobs": {
+    "authenticated": true,
+    "parameters": [
+      "query target?",
+      "query status?",
+      "query limit?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "id": "string:uuid",
+            "target": {
+              "type": "string",
+              "enum": [
+                "rlm",
+                "skills",
+                "memory",
+                "procedure_memory",
+                "skill_revision"
+              ]
+            },
+            "program_kind?": "string | null",
+            "status": {
+              "type": "string",
+              "enum": [
+                "queued",
+                "running",
+                "completed",
+                "failed",
+                "cancelled"
+              ]
+            },
+            "stage": "string",
+            "dataset_source": {
+              "type": "string",
+              "enum": [
+                "builtin",
+                "custom",
+                "db"
+              ]
+            },
+            "dataset_name?": "string | null",
+            "dataset_id?": "string:uuid | null",
+            "decision_provider_id?": "string:uuid | null",
+            "config_json?": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "progress_json?": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "saved?": "boolean | null",
+            "baseline_score?": "number | null",
+            "optimized_score?": "number | null",
+            "train_size?": "integer | null",
+            "val_size?": "integer | null",
+            "holdout_size?": "integer | null",
+            "artifact_object_key?": "string | null",
+            "artifact_sha256?": "string | null",
+            "artifact_size_bytes?": "integer | null",
+            "resolved_decision_model?": "string | null",
+            "mlflow_run_id?": "string | null",
+            "mlflow_experiment?": "string | null",
+            "mlflow_run_url?": "string | null",
+            "cancel_requested?": {
+              "type": "boolean",
+              "default": false
+            },
+            "error?": "string | null",
+            "created_at": "string:date-time",
+            "started_at?": "string:date-time | null",
+            "finished_at?": "string:date-time | null"
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "POST /api/optimizations/jobs": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "program_kind?",
+        "rlm_experiment?",
+        "gepa_component_selector?",
+        "comparison_job_id?",
+        "train_ratio?",
+        "val_ratio?",
+        "seed?",
+        "auto?",
+        "max_metric_calls?",
+        "holdout_repeats?",
+        "disable_cache?",
+        "local_interpreter?",
+        "num_threads?",
+        "limit?",
+        "force?",
+        "reflection_lm?",
+        "judge_lm?",
+        "target",
+        "dataset_id?",
+        "branch_mode?",
+        "custom_database_url?",
+        "allow_direct_opt_in?",
+        "root_lm?",
+        "sub_lm?",
+        "reflection_lm_config?",
+        "judge_lm_config?",
+        "decision_lm?"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "target": {
+            "type": "string",
+            "enum": [
+              "rlm",
+              "skills",
+              "memory",
+              "procedure_memory",
+              "skill_revision"
+            ]
+          },
+          "program_kind?": "string | null",
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "stage": "string",
+          "dataset_source": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "custom",
+              "db"
+            ]
+          },
+          "dataset_name?": "string | null",
+          "dataset_id?": "string:uuid | null",
+          "decision_provider_id?": "string:uuid | null",
+          "config_json?": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "progress_json?": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "saved?": "boolean | null",
+          "baseline_score?": "number | null",
+          "optimized_score?": "number | null",
+          "train_size?": "integer | null",
+          "val_size?": "integer | null",
+          "holdout_size?": "integer | null",
+          "artifact_object_key?": "string | null",
+          "artifact_sha256?": "string | null",
+          "artifact_size_bytes?": "integer | null",
+          "resolved_decision_model?": "string | null",
+          "mlflow_run_id?": "string | null",
+          "mlflow_experiment?": "string | null",
+          "mlflow_run_url?": "string | null",
+          "cancel_requested?": {
+            "type": "boolean",
+            "default": false
+          },
+          "error?": "string | null",
+          "created_at": "string:date-time",
+          "started_at?": "string:date-time | null",
+          "finished_at?": "string:date-time | null",
+          "report_json?": {
+            "any": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "null"
+            ]
+          },
+          "log_tail?": {
+            "type": "string",
+            "default": ""
+          },
+          "promotion_blocked_reason?": "string | null"
+        }
+      },
+      "409": {},
+      "422": null
+    }
+  },
+  "GET /api/optimizations/jobs/{job_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path job_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "target": {
+            "type": "string",
+            "enum": [
+              "rlm",
+              "skills",
+              "memory",
+              "procedure_memory",
+              "skill_revision"
+            ]
+          },
+          "program_kind?": "string | null",
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "stage": "string",
+          "dataset_source": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "custom",
+              "db"
+            ]
+          },
+          "dataset_name?": "string | null",
+          "dataset_id?": "string:uuid | null",
+          "decision_provider_id?": "string:uuid | null",
+          "config_json?": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "progress_json?": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "saved?": "boolean | null",
+          "baseline_score?": "number | null",
+          "optimized_score?": "number | null",
+          "train_size?": "integer | null",
+          "val_size?": "integer | null",
+          "holdout_size?": "integer | null",
+          "artifact_object_key?": "string | null",
+          "artifact_sha256?": "string | null",
+          "artifact_size_bytes?": "integer | null",
+          "resolved_decision_model?": "string | null",
+          "mlflow_run_id?": "string | null",
+          "mlflow_experiment?": "string | null",
+          "mlflow_run_url?": "string | null",
+          "cancel_requested?": {
+            "type": "boolean",
+            "default": false
+          },
+          "error?": "string | null",
+          "created_at": "string:date-time",
+          "started_at?": "string:date-time | null",
+          "finished_at?": "string:date-time | null",
+          "report_json?": {
+            "any": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "null"
+            ]
+          },
+          "log_tail?": {
+            "type": "string",
+            "default": ""
+          },
+          "promotion_blocked_reason?": "string | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/optimizations/jobs/{job_id}/cancel": {
+    "authenticated": true,
+    "parameters": [
+      "path job_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "target": {
+            "type": "string",
+            "enum": [
+              "rlm",
+              "skills",
+              "memory",
+              "procedure_memory",
+              "skill_revision"
+            ]
+          },
+          "program_kind?": "string | null",
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "stage": "string",
+          "dataset_source": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "custom",
+              "db"
+            ]
+          },
+          "dataset_name?": "string | null",
+          "dataset_id?": "string:uuid | null",
+          "decision_provider_id?": "string:uuid | null",
+          "config_json?": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "progress_json?": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "saved?": "boolean | null",
+          "baseline_score?": "number | null",
+          "optimized_score?": "number | null",
+          "train_size?": "integer | null",
+          "val_size?": "integer | null",
+          "holdout_size?": "integer | null",
+          "artifact_object_key?": "string | null",
+          "artifact_sha256?": "string | null",
+          "artifact_size_bytes?": "integer | null",
+          "resolved_decision_model?": "string | null",
+          "mlflow_run_id?": "string | null",
+          "mlflow_experiment?": "string | null",
+          "mlflow_run_url?": "string | null",
+          "cancel_requested?": {
+            "type": "boolean",
+            "default": false
+          },
+          "error?": "string | null",
+          "created_at": "string:date-time",
+          "started_at?": "string:date-time | null",
+          "finished_at?": "string:date-time | null",
+          "report_json?": {
+            "any": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "null"
+            ]
+          },
+          "log_tail?": {
+            "type": "string",
+            "default": ""
+          },
+          "promotion_blocked_reason?": "string | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/optimizations/jobs/{job_id}/events": {
+    "authenticated": true,
+    "parameters": [
+      "path job_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "text/event-stream": "any"
+      },
+      "422": null
+    }
+  },
+  "POST /api/optimizations/jobs/{job_id}/promote": {
+    "authenticated": true,
+    "parameters": [
+      "path job_id"
+    ],
+    "body": {
+      "application/json": [
+        "confirm_non_qualifying?",
+        "pin_decision_model?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "target": {
+            "type": "string",
+            "enum": [
+              "rlm",
+              "skills",
+              "memory"
+            ]
+          },
+          "job_id": "string:uuid",
+          "artifact_object_key": "string",
+          "artifact_sha256": "string",
+          "artifact_size_bytes": "integer",
+          "resolved_decision_model?": "string | null",
+          "decision_provider_id?": "string:uuid | null",
+          "decision_provider_name?": "string | null",
+          "program_kind?": "string | null",
+          "optimized_score?": "number | null",
+          "baseline_score?": "number | null",
+          "activation_mode?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "qualified",
+                  "experimental"
+                ]
+              },
+              "null"
+            ]
+          },
+          "active": "boolean",
+          "promoted_at": "string:date-time",
+          "rolled_back_at?": "string:date-time | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/optimizations/overview": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "targets": [
+            {
+              "target": {
+                "type": "string",
+                "enum": [
+                  "rlm",
+                  "skills",
+                  "memory"
+                ]
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "promoted",
+                  "env",
+                  "default"
+                ]
+              },
+              "env_path?": "string | null",
+              "active_promotion?": {
+                "any": [
+                  {
+                    "id": "string:uuid",
+                    "target": {
+                      "type": "string",
+                      "enum": [
+                        "rlm",
+                        "skills",
+                        "memory"
+                      ]
+                    },
+                    "job_id": "string:uuid",
+                    "artifact_object_key": "string",
+                    "artifact_sha256": "string",
+                    "artifact_size_bytes": "integer",
+                    "resolved_decision_model?": "string | null",
+                    "decision_provider_id?": "string:uuid | null",
+                    "decision_provider_name?": "string | null",
+                    "program_kind?": "string | null",
+                    "optimized_score?": "number | null",
+                    "baseline_score?": "number | null",
+                    "activation_mode?": {
+                      "any": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "qualified",
+                            "experimental"
+                          ]
+                        },
+                        "null"
+                      ]
+                    },
+                    "active": "boolean",
+                    "promoted_at": "string:date-time",
+                    "rolled_back_at?": "string:date-time | null"
+                  },
+                  "null"
+                ]
+              },
+              "previous_promotion?": {
+                "any": [
+                  {
+                    "id": "string:uuid",
+                    "target": {
+                      "type": "string",
+                      "enum": [
+                        "rlm",
+                        "skills",
+                        "memory"
+                      ]
+                    },
+                    "job_id": "string:uuid",
+                    "artifact_object_key": "string",
+                    "artifact_sha256": "string",
+                    "artifact_size_bytes": "integer",
+                    "resolved_decision_model?": "string | null",
+                    "decision_provider_id?": "string:uuid | null",
+                    "decision_provider_name?": "string | null",
+                    "program_kind?": "string | null",
+                    "optimized_score?": "number | null",
+                    "baseline_score?": "number | null",
+                    "activation_mode?": {
+                      "any": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "qualified",
+                            "experimental"
+                          ]
+                        },
+                        "null"
+                      ]
+                    },
+                    "active": "boolean",
+                    "promoted_at": "string:date-time",
+                    "rolled_back_at?": "string:date-time | null"
+                  },
+                  "null"
+                ]
+              },
+              "can_rollback_previous?": {
+                "type": "boolean",
+                "default": false
+              },
+              "can_rollback_env?": {
+                "type": "boolean",
+                "default": false
+              },
+              "latest_scored_job?": {
+                "any": [
+                  {
+                    "id": "string:uuid",
+                    "target": {
+                      "type": "string",
+                      "enum": [
+                        "rlm",
+                        "skills",
+                        "memory",
+                        "procedure_memory",
+                        "skill_revision"
+                      ]
+                    },
+                    "program_kind?": "string | null",
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "running",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "stage": "string",
+                    "dataset_source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "custom",
+                        "db"
+                      ]
+                    },
+                    "dataset_name?": "string | null",
+                    "dataset_id?": "string:uuid | null",
+                    "decision_provider_id?": "string:uuid | null",
+                    "config_json?": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "progress_json?": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "saved?": "boolean | null",
+                    "baseline_score?": "number | null",
+                    "optimized_score?": "number | null",
+                    "train_size?": "integer | null",
+                    "val_size?": "integer | null",
+                    "holdout_size?": "integer | null",
+                    "artifact_object_key?": "string | null",
+                    "artifact_sha256?": "string | null",
+                    "artifact_size_bytes?": "integer | null",
+                    "resolved_decision_model?": "string | null",
+                    "mlflow_run_id?": "string | null",
+                    "mlflow_experiment?": "string | null",
+                    "mlflow_run_url?": "string | null",
+                    "cancel_requested?": {
+                      "type": "boolean",
+                      "default": false
+                    },
+                    "error?": "string | null",
+                    "created_at": "string:date-time",
+                    "started_at?": "string:date-time | null",
+                    "finished_at?": "string:date-time | null"
+                  },
+                  "null"
+                ]
+              },
+              "latest_job?": {
+                "any": [
+                  {
+                    "id": "string:uuid",
+                    "target": {
+                      "type": "string",
+                      "enum": [
+                        "rlm",
+                        "skills",
+                        "memory",
+                        "procedure_memory",
+                        "skill_revision"
+                      ]
+                    },
+                    "program_kind?": "string | null",
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "running",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "stage": "string",
+                    "dataset_source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "custom",
+                        "db"
+                      ]
+                    },
+                    "dataset_name?": "string | null",
+                    "dataset_id?": "string:uuid | null",
+                    "decision_provider_id?": "string:uuid | null",
+                    "config_json?": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "progress_json?": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "saved?": "boolean | null",
+                    "baseline_score?": "number | null",
+                    "optimized_score?": "number | null",
+                    "train_size?": "integer | null",
+                    "val_size?": "integer | null",
+                    "holdout_size?": "integer | null",
+                    "artifact_object_key?": "string | null",
+                    "artifact_sha256?": "string | null",
+                    "artifact_size_bytes?": "integer | null",
+                    "resolved_decision_model?": "string | null",
+                    "mlflow_run_id?": "string | null",
+                    "mlflow_experiment?": "string | null",
+                    "mlflow_run_url?": "string | null",
+                    "cancel_requested?": {
+                      "type": "boolean",
+                      "default": false
+                    },
+                    "error?": "string | null",
+                    "created_at": "string:date-time",
+                    "started_at?": "string:date-time | null",
+                    "finished_at?": "string:date-time | null"
+                  },
+                  "null"
+                ]
+              },
+              "active_job?": {
+                "any": [
+                  {
+                    "id": "string:uuid",
+                    "target": {
+                      "type": "string",
+                      "enum": [
+                        "rlm",
+                        "skills",
+                        "memory",
+                        "procedure_memory",
+                        "skill_revision"
+                      ]
+                    },
+                    "program_kind?": "string | null",
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "running",
+                        "completed",
+                        "failed",
+                        "cancelled"
+                      ]
+                    },
+                    "stage": "string",
+                    "dataset_source": {
+                      "type": "string",
+                      "enum": [
+                        "builtin",
+                        "custom",
+                        "db"
+                      ]
+                    },
+                    "dataset_name?": "string | null",
+                    "dataset_id?": "string:uuid | null",
+                    "decision_provider_id?": "string:uuid | null",
+                    "config_json?": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "progress_json?": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "saved?": "boolean | null",
+                    "baseline_score?": "number | null",
+                    "optimized_score?": "number | null",
+                    "train_size?": "integer | null",
+                    "val_size?": "integer | null",
+                    "holdout_size?": "integer | null",
+                    "artifact_object_key?": "string | null",
+                    "artifact_sha256?": "string | null",
+                    "artifact_size_bytes?": "integer | null",
+                    "resolved_decision_model?": "string | null",
+                    "mlflow_run_id?": "string | null",
+                    "mlflow_experiment?": "string | null",
+                    "mlflow_run_url?": "string | null",
+                    "cancel_requested?": {
+                      "type": "boolean",
+                      "default": false
+                    },
+                    "error?": "string | null",
+                    "created_at": "string:date-time",
+                    "started_at?": "string:date-time | null",
+                    "finished_at?": "string:date-time | null"
+                  },
+                  "null"
+                ]
+              }
+            }
+          ],
+          "capabilities": {
+            "auto_neon_enabled": "boolean",
+            "configured_branch_enabled": "boolean",
+            "configured_branch_label?": "string | null",
+            "mlflow_tracking_uri?": "string | null",
+            "mlflow_experiment": "string",
+            "daytona_configured": "boolean",
+            "decision_model": "string",
+            "llm_model": "string",
+            "sub_llm_model": "string",
+            "neon_storage_enabled": "boolean",
+            "daytona_volume_enabled": "boolean",
+            "daytona_dataset_volume": "string",
+            "credentials_encryption_enabled": "boolean",
+            "allow_private_llm_endpoints": "boolean",
+            "allow_local_interpreter": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "GET /api/optimizations/providers": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "dialects": [
+            {
+              "dialect": {
+                "type": "string",
+                "enum": [
+                  "openai",
+                  "openai_compatible",
+                  "anthropic",
+                  "gemini",
+                  "openrouter",
+                  "xai",
+                  "groq",
+                  "deepseek",
+                  "ollama",
+                  "vllm",
+                  "typesafe"
+                ]
+              },
+              "label": "string",
+              "default_api_mode": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "chat",
+                  "responses"
+                ]
+              },
+              "default_base_url": "string | null",
+              "requires_api_key": "boolean",
+              "requires_base_url": "boolean",
+              "supports_api_mode": "boolean"
+            }
+          ],
+          "providers": [
+            {
+              "id": "string:uuid",
+              "name": "string",
+              "dialect": {
+                "type": "string",
+                "enum": [
+                  "openai",
+                  "openai_compatible",
+                  "anthropic",
+                  "gemini",
+                  "openrouter",
+                  "xai",
+                  "groq",
+                  "deepseek",
+                  "ollama",
+                  "vllm",
+                  "typesafe"
+                ]
+              },
+              "api_mode": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "chat",
+                  "responses"
+                ]
+              },
+              "base_url?": "string | null",
+              "has_api_key": "boolean",
+              "api_key_hint?": "string | null",
+              "default_model?": "string | null",
+              "cached_models?": [
+                {
+                  "id": "string",
+                  "label?": "string | null",
+                  "owned_by?": "string | null"
+                }
+              ],
+              "last_tested_at?": "string:date-time | null",
+              "created_at": "string:date-time",
+              "updated_at": "string:date-time"
+            }
+          ],
+          "encryption_configured": "boolean",
+          "allow_private_endpoints": "boolean"
+        }
+      }
+    }
+  },
+  "POST /api/optimizations/providers": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "api_mode?",
+        "base_url?",
+        "api_key?",
+        "name",
+        "dialect",
+        "default_model?"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "openai_compatible",
+              "anthropic",
+              "gemini",
+              "openrouter",
+              "xai",
+              "groq",
+              "deepseek",
+              "ollama",
+              "vllm",
+              "typesafe"
+            ]
+          },
+          "api_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "chat",
+              "responses"
+            ]
+          },
+          "base_url?": "string | null",
+          "has_api_key": "boolean",
+          "api_key_hint?": "string | null",
+          "default_model?": "string | null",
+          "cached_models?": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null"
+            }
+          ],
+          "last_tested_at?": "string:date-time | null",
+          "created_at": "string:date-time",
+          "updated_at": "string:date-time"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/optimizations/providers/probe": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "api_mode?",
+        "base_url?",
+        "api_key?",
+        "provider_id?",
+        "dialect?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "ok": "boolean",
+          "models?": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null"
+            }
+          ],
+          "count?": {
+            "type": "integer",
+            "default": 0
+          },
+          "error?": "string | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/optimizations/providers/{provider_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path provider_id"
+    ],
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "PATCH /api/optimizations/providers/{provider_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path provider_id"
+    ],
+    "body": {
+      "application/json": [
+        "api_mode?",
+        "base_url?",
+        "api_key?",
+        "name?",
+        "dialect?",
+        "clear_api_key?",
+        "default_model?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "openai_compatible",
+              "anthropic",
+              "gemini",
+              "openrouter",
+              "xai",
+              "groq",
+              "deepseek",
+              "ollama",
+              "vllm",
+              "typesafe"
+            ]
+          },
+          "api_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "chat",
+              "responses"
+            ]
+          },
+          "base_url?": "string | null",
+          "has_api_key": "boolean",
+          "api_key_hint?": "string | null",
+          "default_model?": "string | null",
+          "cached_models?": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null"
+            }
+          ],
+          "last_tested_at?": "string:date-time | null",
+          "created_at": "string:date-time",
+          "updated_at": "string:date-time"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/optimizations/providers/{provider_id}/models": {
+    "authenticated": true,
+    "parameters": [
+      "path provider_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "provider": {
+            "id": "string:uuid",
+            "name": "string",
+            "dialect": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "openai_compatible",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "xai",
+                "groq",
+                "deepseek",
+                "ollama",
+                "vllm",
+                "typesafe"
+              ]
+            },
+            "api_mode": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "base_url?": "string | null",
+            "has_api_key": "boolean",
+            "api_key_hint?": "string | null",
+            "default_model?": "string | null",
+            "cached_models?": [
+              {
+                "id": "string",
+                "label?": "string | null",
+                "owned_by?": "string | null"
+              }
+            ],
+            "last_tested_at?": "string:date-time | null",
+            "created_at": "string:date-time",
+            "updated_at": "string:date-time"
+          },
+          "models": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null"
+            }
+          ],
+          "count": "integer"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/optimizations/targets/{target}/rollback": {
+    "authenticated": true,
+    "parameters": [
+      "path target"
+    ],
+    "body": {
+      "application/json": [
+        "mode?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "rlm",
+              "skills",
+              "memory"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "promoted",
+              "env",
+              "default"
+            ]
+          },
+          "env_path?": "string | null",
+          "active_promotion?": {
+            "any": [
+              {
+                "id": "string:uuid",
+                "target": {
+                  "type": "string",
+                  "enum": [
+                    "rlm",
+                    "skills",
+                    "memory"
+                  ]
+                },
+                "job_id": "string:uuid",
+                "artifact_object_key": "string",
+                "artifact_sha256": "string",
+                "artifact_size_bytes": "integer",
+                "resolved_decision_model?": "string | null",
+                "decision_provider_id?": "string:uuid | null",
+                "decision_provider_name?": "string | null",
+                "program_kind?": "string | null",
+                "optimized_score?": "number | null",
+                "baseline_score?": "number | null",
+                "activation_mode?": {
+                  "any": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "qualified",
+                        "experimental"
+                      ]
+                    },
+                    "null"
+                  ]
+                },
+                "active": "boolean",
+                "promoted_at": "string:date-time",
+                "rolled_back_at?": "string:date-time | null"
+              },
+              "null"
+            ]
+          },
+          "previous_promotion?": {
+            "any": [
+              {
+                "id": "string:uuid",
+                "target": {
+                  "type": "string",
+                  "enum": [
+                    "rlm",
+                    "skills",
+                    "memory"
+                  ]
+                },
+                "job_id": "string:uuid",
+                "artifact_object_key": "string",
+                "artifact_sha256": "string",
+                "artifact_size_bytes": "integer",
+                "resolved_decision_model?": "string | null",
+                "decision_provider_id?": "string:uuid | null",
+                "decision_provider_name?": "string | null",
+                "program_kind?": "string | null",
+                "optimized_score?": "number | null",
+                "baseline_score?": "number | null",
+                "activation_mode?": {
+                  "any": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "qualified",
+                        "experimental"
+                      ]
+                    },
+                    "null"
+                  ]
+                },
+                "active": "boolean",
+                "promoted_at": "string:date-time",
+                "rolled_back_at?": "string:date-time | null"
+              },
+              "null"
+            ]
+          },
+          "can_rollback_previous?": {
+            "type": "boolean",
+            "default": false
+          },
+          "can_rollback_env?": {
+            "type": "boolean",
+            "default": false
+          },
+          "latest_scored_job?": {
+            "any": [
+              {
+                "id": "string:uuid",
+                "target": {
+                  "type": "string",
+                  "enum": [
+                    "rlm",
+                    "skills",
+                    "memory",
+                    "procedure_memory",
+                    "skill_revision"
+                  ]
+                },
+                "program_kind?": "string | null",
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "queued",
+                    "running",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ]
+                },
+                "stage": "string",
+                "dataset_source": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "custom",
+                    "db"
+                  ]
+                },
+                "dataset_name?": "string | null",
+                "dataset_id?": "string:uuid | null",
+                "decision_provider_id?": "string:uuid | null",
+                "config_json?": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "progress_json?": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "saved?": "boolean | null",
+                "baseline_score?": "number | null",
+                "optimized_score?": "number | null",
+                "train_size?": "integer | null",
+                "val_size?": "integer | null",
+                "holdout_size?": "integer | null",
+                "artifact_object_key?": "string | null",
+                "artifact_sha256?": "string | null",
+                "artifact_size_bytes?": "integer | null",
+                "resolved_decision_model?": "string | null",
+                "mlflow_run_id?": "string | null",
+                "mlflow_experiment?": "string | null",
+                "mlflow_run_url?": "string | null",
+                "cancel_requested?": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "error?": "string | null",
+                "created_at": "string:date-time",
+                "started_at?": "string:date-time | null",
+                "finished_at?": "string:date-time | null"
+              },
+              "null"
+            ]
+          },
+          "latest_job?": {
+            "any": [
+              {
+                "id": "string:uuid",
+                "target": {
+                  "type": "string",
+                  "enum": [
+                    "rlm",
+                    "skills",
+                    "memory",
+                    "procedure_memory",
+                    "skill_revision"
+                  ]
+                },
+                "program_kind?": "string | null",
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "queued",
+                    "running",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ]
+                },
+                "stage": "string",
+                "dataset_source": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "custom",
+                    "db"
+                  ]
+                },
+                "dataset_name?": "string | null",
+                "dataset_id?": "string:uuid | null",
+                "decision_provider_id?": "string:uuid | null",
+                "config_json?": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "progress_json?": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "saved?": "boolean | null",
+                "baseline_score?": "number | null",
+                "optimized_score?": "number | null",
+                "train_size?": "integer | null",
+                "val_size?": "integer | null",
+                "holdout_size?": "integer | null",
+                "artifact_object_key?": "string | null",
+                "artifact_sha256?": "string | null",
+                "artifact_size_bytes?": "integer | null",
+                "resolved_decision_model?": "string | null",
+                "mlflow_run_id?": "string | null",
+                "mlflow_experiment?": "string | null",
+                "mlflow_run_url?": "string | null",
+                "cancel_requested?": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "error?": "string | null",
+                "created_at": "string:date-time",
+                "started_at?": "string:date-time | null",
+                "finished_at?": "string:date-time | null"
+              },
+              "null"
+            ]
+          },
+          "active_job?": {
+            "any": [
+              {
+                "id": "string:uuid",
+                "target": {
+                  "type": "string",
+                  "enum": [
+                    "rlm",
+                    "skills",
+                    "memory",
+                    "procedure_memory",
+                    "skill_revision"
+                  ]
+                },
+                "program_kind?": "string | null",
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "queued",
+                    "running",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ]
+                },
+                "stage": "string",
+                "dataset_source": {
+                  "type": "string",
+                  "enum": [
+                    "builtin",
+                    "custom",
+                    "db"
+                  ]
+                },
+                "dataset_name?": "string | null",
+                "dataset_id?": "string:uuid | null",
+                "decision_provider_id?": "string:uuid | null",
+                "config_json?": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "progress_json?": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "saved?": "boolean | null",
+                "baseline_score?": "number | null",
+                "optimized_score?": "number | null",
+                "train_size?": "integer | null",
+                "val_size?": "integer | null",
+                "holdout_size?": "integer | null",
+                "artifact_object_key?": "string | null",
+                "artifact_sha256?": "string | null",
+                "artifact_size_bytes?": "integer | null",
+                "resolved_decision_model?": "string | null",
+                "mlflow_run_id?": "string | null",
+                "mlflow_experiment?": "string | null",
+                "mlflow_run_url?": "string | null",
+                "cancel_requested?": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "error?": "string | null",
+                "created_at": "string:date-time",
+                "started_at?": "string:date-time | null",
+                "finished_at?": "string:date-time | null"
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/projects": {
+    "authenticated": true,
+    "parameters": [
+      "query limit?",
+      "query offset?",
+      "query archived?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "id": "string:uuid",
+            "name": "string",
+            "revision": "integer",
+            "archived_at": "string:date-time | null",
+            "created_at": "string:date-time",
+            "instructions": "string",
+            "skill_allowlist": {
+              "any": [
+                [
+                  "string"
+                ],
+                "null"
+              ]
+            },
+            "default_pins": [
+              "string"
+            ],
+            "policy_version": "integer"
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "POST /api/projects": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "name"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "revision": "integer",
+          "archived_at": "string:date-time | null",
+          "created_at": "string:date-time",
+          "instructions": "string",
+          "skill_allowlist": {
+            "any": [
+              [
+                "string"
+              ],
+              "null"
+            ]
+          },
+          "default_pins": [
+            "string"
+          ],
+          "policy_version": "integer"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/projects/{project_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "revision": "integer",
+          "archived_at": "string:date-time | null",
+          "created_at": "string:date-time",
+          "instructions": "string",
+          "skill_allowlist": {
+            "any": [
+              [
+                "string"
+              ],
+              "null"
+            ]
+          },
+          "default_pins": [
+            "string"
+          ],
+          "policy_version": "integer"
+        }
+      },
+      "422": null
+    }
+  },
+  "PATCH /api/projects/{project_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id"
+    ],
+    "body": {
+      "application/json": [
+        "expected_revision",
+        "name?",
+        "archive?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "revision": "integer",
+          "archived_at": "string:date-time | null",
+          "created_at": "string:date-time",
+          "instructions": "string",
+          "skill_allowlist": {
+            "any": [
+              [
+                "string"
+              ],
+              "null"
+            ]
+          },
+          "default_pins": [
+            "string"
+          ],
+          "policy_version": "integer"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/projects/{project_id}/files": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id",
+      "query revision?",
+      "query path?",
+      "query limit?",
+      "query offset?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "revision": "integer",
+          "files": [
+            {
+              "id": "string:uuid",
+              "project_id": "string:uuid",
+              "request_id": "string:uuid",
+              "state": "string",
+              "path": "string",
+              "revision": "integer | null",
+              "sha256": "string",
+              "size_bytes": "integer",
+              "source_kind": "string",
+              "source_session_id": "string:uuid | null",
+              "source_file_id": "string:uuid | null",
+              "source_run_id": "string:uuid | null",
+              "dependency_ids": {
+                "any": [
+                  [
+                    "string:uuid"
+                  ],
+                  "null"
+                ]
+              },
+              "created_at": "string:date-time",
+              "freshness?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "source",
+                      "current",
+                      "stale",
+                      "unknown"
+                    ]
+                  },
+                  "null"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/projects/{project_id}/files": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id"
+    ],
+    "body": {
+      "application/json": [
+        "request_id",
+        "path",
+        "expected_file_id",
+        "source"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "project_id": "string:uuid",
+          "request_id": "string:uuid",
+          "state": "string",
+          "path": "string",
+          "revision": "integer | null",
+          "sha256": "string",
+          "size_bytes": "integer",
+          "source_kind": "string",
+          "source_session_id": "string:uuid | null",
+          "source_file_id": "string:uuid | null",
+          "source_run_id": "string:uuid | null",
+          "dependency_ids": {
+            "any": [
+              [
+                "string:uuid"
+              ],
+              "null"
+            ]
+          },
+          "created_at": "string:date-time",
+          "freshness?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "source",
+                  "current",
+                  "stale",
+                  "unknown"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/projects/{project_id}/files/{file_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id",
+      "path file_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": "any"
+      },
+      "422": null
+    }
+  },
+  "POST /api/projects/{project_id}/files/{file_id}/versions": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id",
+      "path file_id"
+    ],
+    "body": {
+      "multipart/form-data": [
+        "file",
+        "request_id"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "project_id": "string:uuid",
+          "request_id": "string:uuid",
+          "state": "string",
+          "path": "string",
+          "revision": "integer | null",
+          "sha256": "string",
+          "size_bytes": "integer",
+          "source_kind": "string",
+          "source_session_id": "string:uuid | null",
+          "source_file_id": "string:uuid | null",
+          "source_run_id": "string:uuid | null",
+          "dependency_ids": {
+            "any": [
+              [
+                "string:uuid"
+              ],
+              "null"
+            ]
+          },
+          "created_at": "string:date-time",
+          "freshness?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "source",
+                  "current",
+                  "stale",
+                  "unknown"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "PUT /api/projects/{project_id}/policy": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id"
+    ],
+    "body": {
+      "application/json": [
+        "instructions?",
+        "skill_allowlist?",
+        "default_pins?",
+        "expected_version"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "revision": "integer",
+          "archived_at": "string:date-time | null",
+          "created_at": "string:date-time",
+          "instructions": "string",
+          "skill_allowlist": {
+            "any": [
+              [
+                "string"
+              ],
+              "null"
+            ]
+          },
+          "default_pins": [
+            "string"
+          ],
+          "policy_version": "integer"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/projects/{project_id}/search": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id",
+      "query q?",
+      "query offset?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "type": "object",
+            "additionalProperties": true
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "GET /api/projects/{project_id}/skills": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          "string"
+        ]
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/projects/{project_id}/skills/{name}": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id",
+      "path name"
+    ],
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "GET /api/projects/{project_id}/threads/{session_id}/results": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id",
+      "path session_id",
+      "query limit?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "id": "string:uuid",
+            "path": "string",
+            "run_id": "string:uuid",
+            "published_id": "string:uuid | null"
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "POST /api/projects/{project_id}/threads/{session_id}/results/{item_id}/retry": {
+    "authenticated": true,
+    "parameters": [
+      "path project_id",
+      "path session_id",
+      "path item_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "project_id": "string:uuid",
+          "request_id": "string:uuid",
+          "state": "string",
+          "path": "string",
+          "revision": "integer | null",
+          "sha256": "string",
+          "size_bytes": "integer",
+          "source_kind": "string",
+          "source_session_id": "string:uuid | null",
+          "source_file_id": "string:uuid | null",
+          "source_run_id": "string:uuid | null",
+          "dependency_ids": {
+            "any": [
+              [
+                "string:uuid"
+              ],
+              "null"
+            ]
+          },
+          "created_at": "string:date-time",
+          "freshness?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "source",
+                  "current",
+                  "stale",
+                  "unknown"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/sessions": {
+    "authenticated": true,
+    "parameters": [
+      "query limit?",
+      "query project_id?",
+      "query standalone?",
+      "query offset?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "id": "string:uuid",
+            "project_id?": "string:uuid | null",
+            "title": "string",
+            "model_override?": "string | null",
+            "reasoning_override?": {
+              "any": [
+                {
+                  "model": "string",
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "null"
+              ]
+            },
+            "daytona_sandbox_id?": "string | null",
+            "deleting?": {
+              "type": "boolean",
+              "default": false
+            },
+            "created_at": "string:date-time",
+            "updated_at": "string:date-time",
+            "last_run_status?": {
+              "any": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ]
+                },
+                "null"
+              ]
+            }
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "POST /api/sessions": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "project_id?",
+        "title?"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "project_id?": "string:uuid | null",
+          "title": "string",
+          "model_override?": "string | null",
+          "reasoning_override?": {
+            "any": [
+              {
+                "model": "string",
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                }
+              },
+              "null"
+            ]
+          },
+          "daytona_sandbox_id?": "string | null",
+          "deleting?": {
+            "type": "boolean",
+            "default": false
+          },
+          "created_at": "string:date-time",
+          "updated_at": "string:date-time",
+          "last_run_status?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/sessions/{session_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "project_id?": "string:uuid | null",
+          "title": "string",
+          "model_override?": "string | null",
+          "reasoning_override?": {
+            "any": [
+              {
+                "model": "string",
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                }
+              },
+              "null"
+            ]
+          },
+          "daytona_sandbox_id?": "string | null",
+          "deleting?": {
+            "type": "boolean",
+            "default": false
+          },
+          "created_at": "string:date-time",
+          "updated_at": "string:date-time",
+          "last_run_status?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "PATCH /api/sessions/{session_id}": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {
+      "application/json": [
+        "title?",
+        "model_override?",
+        "reasoning_override?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "project_id?": "string:uuid | null",
+          "title": "string",
+          "model_override?": "string | null",
+          "reasoning_override?": {
+            "any": [
+              {
+                "model": "string",
+                "effort": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max"
+                  ]
+                }
+              },
+              "null"
+            ]
+          },
+          "daytona_sandbox_id?": "string | null",
+          "deleting?": {
+            "type": "boolean",
+            "default": false
+          },
+          "created_at": "string:date-time",
+          "updated_at": "string:date-time",
+          "last_run_status?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/sessions/{session_id}/chat": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {
+      "application/json": [
+        "messages",
+        "pinned_skills?",
+        "selected_project_file_ids?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "text/event-stream": "any"
+      },
+      "409": {},
+      "503": {},
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/chat-model": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string",
+          "label": "string",
+          "efforts?": [
+            "string"
+          ],
+          "effort?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/files": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "id": "string:uuid",
+            "session_id": "string:uuid",
+            "path": "string",
+            "version": "string",
+            "sha256": "string",
+            "size_bytes": "integer",
+            "kind": "string",
+            "origin_run_id?": "string:uuid | null",
+            "created_at": "string:date-time"
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "POST /api/sessions/{session_id}/files": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {
+      "multipart/form-data": [
+        "file"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "session_id": "string:uuid",
+          "path": "string",
+          "version": "string",
+          "sha256": "string",
+          "size_bytes": "integer",
+          "kind": "string",
+          "origin_run_id?": "string:uuid | null",
+          "created_at": "string:date-time"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/files/{file_path}": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id",
+      "path file_path"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": "any"
+      },
+      "422": null
+    }
+  },
+  "PUT /api/sessions/{session_id}/files/{file_path}": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id",
+      "path file_path"
+    ],
+    "body": {
+      "multipart/form-data": [
+        "file",
+        "expected_sha256"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "session_id": "string:uuid",
+          "path": "string",
+          "version": "string",
+          "sha256": "string",
+          "size_bytes": "integer",
+          "kind": "string",
+          "origin_run_id?": "string:uuid | null",
+          "created_at": "string:date-time"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/messages": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id",
+      "query limit?",
+      "query before?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "type": "object",
+            "additionalProperties": true
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "POST /api/sessions/{session_id}/runs/{run_id}/refine": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id",
+      "path run_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "memory": {
+            "any": [
+              {
+                "id": "string:uuid",
+                "session_id": "string:uuid | null",
+                "source_run_id": "string:uuid | null",
+                "skill_name": "string | null",
+                "procedure_scope": {
+                  "any": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "session",
+                        "project",
+                        "global"
+                      ]
+                    },
+                    "null"
+                  ]
+                },
+                "suggested_scope": {
+                  "any": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "session",
+                        "project",
+                        "global"
+                      ]
+                    },
+                    "null"
+                  ]
+                },
+                "content": "string",
+                "approved": "boolean",
+                "created_at": "string:date-time",
+                "evaluation_available?": "boolean | null",
+                "evaluation_job_id?": "string:uuid | null",
+                "origin_session_id?": "string:uuid | null",
+                "origin_run_id?": "string:uuid | null",
+                "project_id?": "string:uuid | null"
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/runs/{run_id}/trace": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id",
+      "path run_id",
+      "query offset?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/sessions/{session_id}/skills": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {
+      "application/json": [
+        "path",
+        "sha256"
+      ]
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "name": "string",
+          "description": "string"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/workspace": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "path": "string",
+            "size_bytes": "integer",
+            "revision": "string"
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "GET /api/sessions/{session_id}/workspace/{file_path}": {
+    "authenticated": true,
+    "parameters": [
+      "path session_id",
+      "path file_path"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": "any"
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/settings": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "effective": {
+            "llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sub_llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rlm_max_iters": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 1.0
+            },
+            "rlm_max_llm_calls": {
+              "type": "integer",
+              "maximum": 500.0,
+              "minimum": 1.0
+            },
+            "rlm_max_depth": {
+              "type": "integer",
+              "maximum": 7.0,
+              "minimum": 1.0
+            },
+            "rlm_max_output_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 500.0
+            },
+            "history_max_turns": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 0.0
+            },
+            "history_max_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 1000.0
+            },
+            "daytona_exec_timeout_seconds": {
+              "type": "integer",
+              "maximum": 600.0,
+              "minimum": 5.0
+            }
+          },
+          "defaults": {
+            "llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sub_llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rlm_max_iters": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 1.0
+            },
+            "rlm_max_llm_calls": {
+              "type": "integer",
+              "maximum": 500.0,
+              "minimum": 1.0
+            },
+            "rlm_max_depth": {
+              "type": "integer",
+              "maximum": 7.0,
+              "minimum": 1.0
+            },
+            "rlm_max_output_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 500.0
+            },
+            "history_max_turns": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 0.0
+            },
+            "history_max_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 1000.0
+            },
+            "daytona_exec_timeout_seconds": {
+              "type": "integer",
+              "maximum": 600.0,
+              "minimum": 5.0
+            }
+          },
+          "overrides": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "status": {
+            "database_configured": "boolean",
+            "daytona_configured": "boolean",
+            "daytona_image": "string",
+            "daytona_region": "string | null",
+            "daytona_idle_timeout_minutes": "integer",
+            "daytona_max_lifetime_minutes": "integer",
+            "storage_bucket": "string",
+            "llm_api_key_configured": "boolean",
+            "llm_base_url": "string | null",
+            "bearer_auth_enabled": "boolean",
+            "max_concurrent_turns_per_worker": "integer",
+            "mlflow_tracking_uri": "string | null",
+            "mlflow_experiment": "string",
+            "optimized_program_path": "string | null",
+            "skill_selector_path": "string | null",
+            "memory_gate_path": "string | null",
+            "skill_selector_calibration": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "verified",
+                  "floating",
+                  "mismatch",
+                  "unknown"
+                ]
+              },
+              "source?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "promoted",
+                      "local"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "calibrated_model?": "string | null",
+              "calibrated_provider?": "string | null",
+              "active_model?": "string | null",
+              "active_provider?": "string | null",
+              "detail": "string"
+            },
+            "memory_gate_calibration": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "verified",
+                  "floating",
+                  "mismatch",
+                  "unknown"
+                ]
+              },
+              "source?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "promoted",
+                      "local"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "calibrated_model?": "string | null",
+              "calibrated_provider?": "string | null",
+              "active_model?": "string | null",
+              "active_provider?": "string | null",
+              "detail": "string"
+            },
+            "skills_count": "integer"
+          }
+        }
+      }
+    }
+  },
+  "GET /api/settings": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "effective": {
+            "llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sub_llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rlm_max_iters": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 1.0
+            },
+            "rlm_max_llm_calls": {
+              "type": "integer",
+              "maximum": 500.0,
+              "minimum": 1.0
+            },
+            "rlm_max_depth": {
+              "type": "integer",
+              "maximum": 7.0,
+              "minimum": 1.0
+            },
+            "rlm_max_output_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 500.0
+            },
+            "history_max_turns": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 0.0
+            },
+            "history_max_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 1000.0
+            },
+            "daytona_exec_timeout_seconds": {
+              "type": "integer",
+              "maximum": 600.0,
+              "minimum": 5.0
+            }
+          },
+          "defaults": {
+            "llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sub_llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rlm_max_iters": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 1.0
+            },
+            "rlm_max_llm_calls": {
+              "type": "integer",
+              "maximum": 500.0,
+              "minimum": 1.0
+            },
+            "rlm_max_depth": {
+              "type": "integer",
+              "maximum": 7.0,
+              "minimum": 1.0
+            },
+            "rlm_max_output_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 500.0
+            },
+            "history_max_turns": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 0.0
+            },
+            "history_max_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 1000.0
+            },
+            "daytona_exec_timeout_seconds": {
+              "type": "integer",
+              "maximum": 600.0,
+              "minimum": 5.0
+            }
+          },
+          "overrides": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "status": {
+            "database_configured": "boolean",
+            "daytona_configured": "boolean",
+            "daytona_image": "string",
+            "daytona_region": "string | null",
+            "daytona_idle_timeout_minutes": "integer",
+            "daytona_max_lifetime_minutes": "integer",
+            "storage_bucket": "string",
+            "llm_api_key_configured": "boolean",
+            "llm_base_url": "string | null",
+            "bearer_auth_enabled": "boolean",
+            "max_concurrent_turns_per_worker": "integer",
+            "mlflow_tracking_uri": "string | null",
+            "mlflow_experiment": "string",
+            "optimized_program_path": "string | null",
+            "skill_selector_path": "string | null",
+            "memory_gate_path": "string | null",
+            "skill_selector_calibration": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "verified",
+                  "floating",
+                  "mismatch",
+                  "unknown"
+                ]
+              },
+              "source?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "promoted",
+                      "local"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "calibrated_model?": "string | null",
+              "calibrated_provider?": "string | null",
+              "active_model?": "string | null",
+              "active_provider?": "string | null",
+              "detail": "string"
+            },
+            "memory_gate_calibration": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "verified",
+                  "floating",
+                  "mismatch",
+                  "unknown"
+                ]
+              },
+              "source?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "promoted",
+                      "local"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "calibrated_model?": "string | null",
+              "calibrated_provider?": "string | null",
+              "active_model?": "string | null",
+              "active_provider?": "string | null",
+              "detail": "string"
+            },
+            "skills_count": "integer"
+          }
+        }
+      }
+    }
+  },
+  "PATCH /api/settings": {
+    "authenticated": true,
+    "parameters": [],
+    "body": {
+      "application/json": [
+        "llm_model?",
+        "sub_llm_model?",
+        "decision_model?",
+        "rlm_max_iters?",
+        "rlm_max_llm_calls?",
+        "rlm_max_depth?",
+        "rlm_max_output_chars?",
+        "history_max_turns?",
+        "history_max_chars?",
+        "daytona_exec_timeout_seconds?"
+      ]
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "effective": {
+            "llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sub_llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rlm_max_iters": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 1.0
+            },
+            "rlm_max_llm_calls": {
+              "type": "integer",
+              "maximum": 500.0,
+              "minimum": 1.0
+            },
+            "rlm_max_depth": {
+              "type": "integer",
+              "maximum": 7.0,
+              "minimum": 1.0
+            },
+            "rlm_max_output_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 500.0
+            },
+            "history_max_turns": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 0.0
+            },
+            "history_max_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 1000.0
+            },
+            "daytona_exec_timeout_seconds": {
+              "type": "integer",
+              "maximum": 600.0,
+              "minimum": 5.0
+            }
+          },
+          "defaults": {
+            "llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "sub_llm_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision_model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rlm_max_iters": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 1.0
+            },
+            "rlm_max_llm_calls": {
+              "type": "integer",
+              "maximum": 500.0,
+              "minimum": 1.0
+            },
+            "rlm_max_depth": {
+              "type": "integer",
+              "maximum": 7.0,
+              "minimum": 1.0
+            },
+            "rlm_max_output_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 500.0
+            },
+            "history_max_turns": {
+              "type": "integer",
+              "maximum": 100.0,
+              "minimum": 0.0
+            },
+            "history_max_chars": {
+              "type": "integer",
+              "maximum": 200000.0,
+              "minimum": 1000.0
+            },
+            "daytona_exec_timeout_seconds": {
+              "type": "integer",
+              "maximum": 600.0,
+              "minimum": 5.0
+            }
+          },
+          "overrides": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "status": {
+            "database_configured": "boolean",
+            "daytona_configured": "boolean",
+            "daytona_image": "string",
+            "daytona_region": "string | null",
+            "daytona_idle_timeout_minutes": "integer",
+            "daytona_max_lifetime_minutes": "integer",
+            "storage_bucket": "string",
+            "llm_api_key_configured": "boolean",
+            "llm_base_url": "string | null",
+            "bearer_auth_enabled": "boolean",
+            "max_concurrent_turns_per_worker": "integer",
+            "mlflow_tracking_uri": "string | null",
+            "mlflow_experiment": "string",
+            "optimized_program_path": "string | null",
+            "skill_selector_path": "string | null",
+            "memory_gate_path": "string | null",
+            "skill_selector_calibration": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "verified",
+                  "floating",
+                  "mismatch",
+                  "unknown"
+                ]
+              },
+              "source?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "promoted",
+                      "local"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "calibrated_model?": "string | null",
+              "calibrated_provider?": "string | null",
+              "active_model?": "string | null",
+              "active_provider?": "string | null",
+              "detail": "string"
+            },
+            "memory_gate_calibration": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "verified",
+                  "floating",
+                  "mismatch",
+                  "unknown"
+                ]
+              },
+              "source?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "promoted",
+                      "local"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "calibrated_model?": "string | null",
+              "calibrated_provider?": "string | null",
+              "active_model?": "string | null",
+              "active_provider?": "string | null",
+              "detail": "string"
+            },
+            "skills_count": "integer"
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/skills": {
+    "authenticated": true,
+    "parameters": [
+      "query project_id?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": [
+          {
+            "name": "string",
+            "description": "string"
+          }
+        ]
+      },
+      "422": null
+    }
+  },
+  "GET /api/skills/{name}": {
+    "authenticated": true,
+    "parameters": [
+      "path name",
+      "query project_id?"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "name": "string",
+          "description": "string",
+          "body": "string"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/traces/{trace_id}/link": {
+    "authenticated": true,
+    "parameters": [
+      "path trace_id"
+    ],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "type": "object",
+          "additionalProperties": "string | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /healthz": {
+    "authenticated": false,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "additionalProperties": "string",
+          "type": "object"
+        }
+      }
+    }
+  },
+  "GET /readyz": {
+    "authenticated": false,
+    "parameters": [],
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "additionalProperties": "string",
+          "type": "object"
+        }
+      }
+    }
+  }
+}

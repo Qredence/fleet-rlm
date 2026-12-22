@@ -19,6 +19,7 @@ from ..opt_spec import (
     OptimizationTarget,
     RoleName,
 )
+from ..resources import BACKEND_ROOT, PACKAGE_ROOT
 from ..skills import SkillRegistry, bundled_skills_dir
 from ..storage import (
     ObjectStorage,
@@ -87,10 +88,10 @@ def resolve_eval_datasets_dir(settings: Settings) -> Path:
     configured = settings.eval_datasets_dir
     if configured.is_absolute() or configured.is_dir():
         return configured.resolve()
-    candidate = opt_datasets.BACKEND_ROOT / configured
+    candidate = BACKEND_ROOT / configured
     if candidate.is_dir():
         return candidate.resolve()
-    packaged = Path(__file__).parent.with_name("eval_datasets")
+    packaged = PACKAGE_ROOT / "eval_datasets"
     if configured == Path("eval_datasets") and packaged.is_dir():
         return packaged
     return configured
@@ -100,7 +101,7 @@ def resolve_skills_dir(settings: Settings) -> Path:
     configured = settings.skills_dir
     if configured.is_absolute() or configured.is_dir():
         return configured.resolve()
-    candidate = opt_datasets.BACKEND_ROOT / configured
+    candidate = BACKEND_ROOT / configured
     return candidate.resolve() if candidate.is_dir() else configured
 
 

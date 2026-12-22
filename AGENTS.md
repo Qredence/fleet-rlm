@@ -36,6 +36,8 @@ Reproduce bugs where feasible and rerun the failing case. Extend nearby tests wh
 | Frontend | `make check-frontend` |
 | Both or shared contracts | `make check` |
 
+Database tests skip unless `FLEET_TEST_ISOLATED_DB=1` and both database URLs name a disposable, migrated Neon branch. They never read `backend/.env`. After an intended prompt or API change, rerun the contract tests with `FLEET_UPDATE_GOLDEN=1` and review the diff in `backend/tests/golden/`.
+
 Exercise changed UI behavior, appearance, and focus in a browser. Check relevant viewports and keyboard interactions. Verify requested live integrations when authorized.
 
 Report commands, results, material assumptions, and gaps. Distinguish local evidence, CircleCI results, and live verification. Never weaken checks to pass.

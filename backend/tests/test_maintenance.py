@@ -3,21 +3,15 @@
 import asyncio
 import hashlib
 import json
-import os
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import ValidationError
 from sqlalchemy import delete, update
 
 from fleet_rlm import db as store
 from fleet_rlm import maintenance, skills
-from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import DaytonaError
 from fleet_rlm.opt_runner import supervisor
 from fleet_rlm.skills import SkillRegistry
@@ -25,23 +19,6 @@ from fleet_rlm.skills import SkillRegistry
 
 def _markdown(name: str, body: str = "Follow the checklist.") -> bytes:
     return f"---\nname: {name}\ndescription: Test skill\n---\n{body}\n".encode()
-
-
-@pytest.fixture
-async def db() -> AsyncIterator[store.SessionFactory]:
-    if not Path(".env").is_file() and "FLEET_DATABASE_URL" not in os.environ:
-        pytest.skip("Configure backend/.env with a migrated Neon Postgres 18 branch")
-    try:
-        settings = Settings()  # type: ignore[call-arg]
-    except ValidationError:
-        pytest.skip("Configure backend/.env with a migrated Neon Postgres 18 branch")
-    if (urlparse(settings.database_url).hostname or "").startswith("ep-example"):
-        pytest.skip("Configure backend/.env with a real Neon Postgres 18 branch URL")
-    engine, factory = store.create_db(settings)
-    try:
-        yield factory
-    finally:
-        await engine.dispose()
 
 
 async def _forget_skills(db: store.SessionFactory, *names: str) -> None:
@@ -114,7 +91,7 @@ async def test_import_reports_conflicts_and_reruns_safely(db, tmp_path, monkeypa
         await _forget_skills(db, fresh, existing)
 
 
-async def test_optimizer_snapshot_carries_the_same_revisions(db, tmp_path):
+async def test_optimizer_snapshot_carries_the_same_revisions(db, isolated_settings, tmp_path):
     name = f"snapshot-{uuid4().hex[:8]}"
     content = _markdown(name)
     await store.install_skill(db, name, content)
@@ -124,8 +101,8 @@ async def test_optimizer_snapshot_carries_the_same_revisions(db, tmp_path):
         path, revisions = await supervisor._installed_skills_snapshot(runtime, tmp_path)
         assert revisions[name] == hashlib.sha256(content).hexdigest()
         assert content.decode() in json.loads(path.read_text())
-        settings = Settings(  # type: ignore[call-arg]
-            skills_dir=tmp_path / "worker-dir", installed_skills_file=path
+        settings = isolated_settings.model_copy(
+            update={"skills_dir": tmp_path / "worker-dir", "installed_skills_file": path}
         )
         worker = SkillRegistry.discover(settings).pin_names()[name]
         assert worker.revision == revisions[name]
@@ -145,8 +122,7 @@ class _FakeStorage:
         self.deleted.append(session_id)
 
 
-async def test_resume_session_deletes_is_bounded_and_retryable(db, monkeypatch):
-    settings = Settings()  # type: ignore[call-arg]
+async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_settings, monkeypatch):
     healthy = await store.create_session(db, title="Interrupted delete")
     flaky = await store.create_session(db, title="Provider still failing")
     queued = await store.create_session(db, title="Next pass")
@@ -180,7 +156,7 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, monkeypatch):
 
     storage = _FakeStorage()
     daytona = SimpleNamespace(v2=SimpleNamespace(delete=delete_vm))
-    runtime = maintenance._CleanupRuntime(settings, db, daytona, storage)  # type: ignore[arg-type]
+    runtime = maintenance._CleanupRuntime(isolated_settings, db, daytona, storage)  # type: ignore[arg-type]
     try:
         first = await maintenance.resume_session_deletes(runtime, limit=2)
         assert first.completed == [str(healthy.id)]
