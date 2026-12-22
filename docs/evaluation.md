@@ -32,6 +32,11 @@ duplicate keys and non-finite numbers. Cases can restrict citation URLs or
 verify exact source IDs. Skill Selector uses set F1 and scores explicit
 exclusions as zero. MemoryGate scores the save decision, action, and scope.
 
+[Typed models](../backend/src/fleet_rlm/datasets/verifiers.py) define the fields
+of each verifier. Loading a dataset for a run checks them all and names the line
+and field of the first problem. An upload checks only that the type is known and
+that a `label_count` is complete.
+
 For record-level diagnostics, give the program unlabeled records with stable
 IDs and request a JSON mapping artifact plus a one-key integer answer. Keep the
 verifier on the host:

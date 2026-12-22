@@ -5,6 +5,7 @@ import os
 import threading
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
@@ -19,7 +20,14 @@ from .. import datasets, llm, rlm, skills
 from .. import memory as memories_api
 from ..config import ProviderApiMode, Settings
 from ..datasets import example_lineage
-from ..evals import decision_probability, decision_value, memory_metric, skill_metric, skill_sets
+from ..evals import (
+    GateCheck,
+    decision_probability,
+    decision_value,
+    memory_metric,
+    skill_metric,
+    skill_sets,
+)
 from ..llm import RoleModelConfig
 from ..opt_spec import (
     RoleName,
@@ -111,7 +119,7 @@ def _build_reanchor_gate_checks(
     fitted_fields: Sequence[str],
     baseline_score: float | None,
     optimized_score: float | None,
-) -> list[dict[str, Any]]:
+) -> list[GateCheck]:
     score_improved = False
     if baseline_score is None or optimized_score is None:
         score_reason = "Missing baseline or candidate holdout score"
@@ -124,32 +132,32 @@ def _build_reanchor_gate_checks(
         )
 
     return [
-        {
-            "name": "parameters_changed",
-            "label": "Parameters changed from baseline",
-            "passed": bool(fitted_changed),
-            "actual": len(fitted_fields),
-            "threshold": ">= 1 fitted field",
-            "reason": (
+        GateCheck(
+            name="parameters_changed",
+            label="Parameters changed from baseline",
+            passed=fitted_changed,
+            actual=len(fitted_fields),
+            threshold=">= 1 fitted field",
+            reason=(
                 f"Calibrated {len(fitted_fields)} field(s): {', '.join(fitted_fields)}"
                 if fitted_changed
                 else "ReAnchor kept baseline defaults (all candidate fields skipped)"
             ),
-        },
-        {
-            "name": "holdout_score_improved",
-            "label": "Holdout score improved over baseline",
-            "passed": score_improved,
-            "actual": optimized_score,
-            "threshold": f"> {baseline_score:.4f}" if baseline_score is not None else "> baseline",
-            "reason": score_reason,
-        },
+        ),
+        GateCheck(
+            name="holdout_score_improved",
+            label="Holdout score improved over baseline",
+            passed=score_improved,
+            actual=optimized_score,
+            threshold=f"> {baseline_score:.4f}" if baseline_score is not None else "> baseline",
+            reason=score_reason,
+        ),
     ]
 
 
 def _memory_false_positive_check(
     before: float | None, after: float | None, *, has_holdout: bool
-) -> dict[str, Any]:
+) -> GateCheck:
     passed = True
     threshold = "n/a"
     reason = "No holdout FP rate available; check waived"
@@ -161,14 +169,14 @@ def _memory_false_positive_check(
             if passed
             else f"FP rate regressed from {before:.4f} to {after:.4f}"
         )
-    return {
-        "name": "fp_rate_non_regression",
-        "label": "False-positive rate did not regress",
-        "passed": passed,
-        "actual": after,
-        "threshold": threshold,
-        "reason": reason,
-    }
+    return GateCheck(
+        name="fp_rate_non_regression",
+        label="False-positive rate did not regress",
+        passed=passed,
+        actual=after,
+        threshold=threshold,
+        reason=reason,
+    )
 
 
 def _build_reanchor_case_deltas(
@@ -344,7 +352,7 @@ def _skill_calibration_gates(
     after: dict[str, float],
     before_records: list[dict[str, Any]],
     after_records: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> list[GateCheck]:
     max_extra = before.get("extra_activation_rate", 0.0) + 0.05
     extra = after.get("extra_activation_rate")
     new_violations = sum(
@@ -352,22 +360,22 @@ def _skill_calibration_gates(
         for baseline, candidate in zip(before_records, after_records, strict=True)
     )
     return [
-        {
-            "name": "extra_skill_allowance",
-            "label": "Extra skill activations within allowance",
-            "passed": extra is not None and extra <= max_extra + 1e-9,
-            "actual": extra,
-            "threshold": f"<= {max_extra:.1%}",
-            "reason": "At most five percentage points above the uncalibrated router.",
-        },
-        {
-            "name": "explicit_skill_exclusions",
-            "label": "No new explicit exclusion violations",
-            "passed": bool(after_records) and new_violations == 0,
-            "actual": new_violations,
-            "threshold": "0 new violations",
-            "reason": "Compare forbidden activations on each held-out request.",
-        },
+        GateCheck(
+            name="extra_skill_allowance",
+            label="Extra skill activations within allowance",
+            passed=extra is not None and extra <= max_extra + 1e-9,
+            actual=extra,
+            threshold=f"<= {max_extra:.1%}",
+            reason="At most five percentage points above the uncalibrated router.",
+        ),
+        GateCheck(
+            name="explicit_skill_exclusions",
+            label="No new explicit exclusion violations",
+            passed=bool(after_records) and new_violations == 0,
+            actual=new_violations,
+            threshold="0 new violations",
+            reason="Compare forbidden activations on each held-out request.",
+        ),
     ]
 
 
@@ -618,7 +626,7 @@ def _run_reanchor(
                     fp_rate_before, fp_rate_after, has_holdout=bool(holdout)
                 )
             )
-        eligible = all(check["passed"] for check in gate_checks)
+        eligible = all(check.passed for check in gate_checks)
         saved = bool(eligible or force)
         progress.emit(
             "saving_artifact",
@@ -645,7 +653,7 @@ def _run_reanchor(
             {
                 "target": target,
                 "eligible": eligible,
-                "gate_checks": gate_checks,
+                "gate_checks": [asdict(check) for check in gate_checks],
                 "fitted_changed": fitted_changed,
                 "fitted_fields": fitted_fields,
                 "fitted_parameters": fitted_parameters,

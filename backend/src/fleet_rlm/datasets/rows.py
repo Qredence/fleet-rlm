@@ -1,24 +1,32 @@
-"""Parse and validate the rows of an optimization dataset."""
-
-from __future__ import annotations
+"""Read and check the rows of an optimization dataset."""
 
 import base64
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, NamedTuple, Self
+
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    PlainValidator,
+    StrictBool,
+    ValidationError,
+    model_validator,
+)
 
 from ..config import contains_secret
 from ..opt_spec import OptimizationTarget
 from ..skills import SkillLabelNames, leading_skill_pins
+from .verifiers import AnyText, Flag, NonBlank, known_verifier, nonblank
 
 type SplitKind = Literal["train", "val", "holdout"]
 
 VALID_OPT_TARGETS: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm")
-VALID_SPLITS: frozenset[str] = frozenset({"train", "val", "holdout"})
-VALID_VERIFIER_TYPES: frozenset[str] = frozenset(
-    {"exact", "json", "fact_checklist", "artifact", "rubric", "label_count"}
-)
 CHALLENGE_DATASET_ID = "builtin:rlm:challenge-v1"
 CHALLENGE_DATASET_NAME = "Fleet Challenge v1"
 BUILTIN_DATASETS: dict[str, tuple[OptimizationTarget, str]] = {
@@ -35,80 +43,185 @@ class DatasetValidationError(ValueError):
     """Raised when an optimization JSONL dataset fails schema, split, size, or secret validation."""
 
 
-def parse_project_instructions(raw: object, *, location: str) -> str:
-    """Bounded project guidance. Absent means a standalone case."""
-    if raw is None:
-        return ""
-    if not isinstance(raw, str) or len(raw.encode()) > 2048:
-        raise DatasetValidationError(
-            f"{location}: 'project_instructions' must be text of at most 2 KiB"
-        )
-    return raw
+def checked[T](validate: Callable[[Any], T], raw: object, *, location: str) -> T:
+    """Validate one value. `location` names its line or file in the error."""
+    try:
+        return validate(raw)
+    except ValidationError as error:
+        problem = error.errors(include_url=False)[0]
+        where = ".".join(map(str, problem["loc"]))
+        message = problem["msg"].removeprefix("Value error, ")
+        raise DatasetValidationError(": ".join(filter(None, (location, where, message)))) from error
 
 
-def parse_prior_turns(raw: object, *, location: str) -> list[dict[str, str]]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise DatasetValidationError(f"{location}: 'prior_turns' must be a list of objects")
-    turns: list[dict[str, str]] = []
-    for index, turn in enumerate(raw, 1):
-        if not isinstance(turn, Mapping):
-            raise DatasetValidationError(f"{location}: prior_turns[{index}] must be an object")
-        normalized = {role: str(turn.get(role) or "") for role in ("user", "assistant")}
-        if (runtime := turn.get("runtime")) is not None:
-            normalized["runtime"] = str(runtime)
-        turns.append(normalized)
-    return turns
+def _text(value: object) -> str:
+    return nonblank(value).strip()
 
 
-def _validate_existing_memories(raw: Any, *, line_no: int) -> None:
-    if raw is None or raw == []:
-        return
-    if not isinstance(raw, list):
-        raise DatasetValidationError(f"Line {line_no}: 'existing_memories' must be a list")
-    for idx, mem in enumerate(raw, 1):
-        if not isinstance(mem, Mapping):
-            raise DatasetValidationError(
-                f"Line {line_no}: existing_memories[{idx}] must be an object"
-            )
-        for field, allowed in (
-            ("scope", ("global", "session")),
-            ("status", ("approved", "pending")),
-        ):
-            value = mem.get(field)
-            if value is not None and (not isinstance(value, str) or value.strip() not in allowed):
+def _skill_name(value: object) -> str:
+    return _text(value).removeprefix("@").strip()
+
+
+def _string_or_null(value: object) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise ValueError("must be a string or null")
+    return value
+
+
+def _project_instructions(value: object) -> str:
+    """Bounded project guidance. Null means a standalone case."""
+    text = _string_or_null(value) or ""
+    if len(text.encode()) > 2048:
+        raise ValueError("must be at most 2 KiB")
+    return text
+
+
+def _inline_file(value: object) -> bytes:
+    match value:
+        case bytes():
+            return value
+        case str():
+            return value.encode()
+        case {"encoding": "base64", "data": str(data)}:
+            return base64.b64decode(data, validate=True)
+    raise ValueError("must be text, or an object with Base64 data and its encoding")
+
+
+type _Text = Annotated[str, PlainValidator(_text)]
+type _LooseText = Annotated[str, PlainValidator(lambda value: str(value or ""))]
+type _SkillName = Annotated[str, PlainValidator(_skill_name)]
+type _OptionalText = Annotated[
+    str | None,
+    PlainValidator(lambda value: value.strip() or None if isinstance(value, str) else None),
+]
+type _List[T] = Annotated[list[T], BeforeValidator(lambda value: [] if value is None else value)]
+type InlineFiles = Annotated[
+    dict[NonBlank, Annotated[bytes, PlainValidator(_inline_file)]],
+    BeforeValidator(lambda value: {} if value is None else value),
+]
+_stripped = BeforeValidator(lambda value: value.strip() if isinstance(value, str) else value)
+_empty_is_unset = BeforeValidator(lambda value: None if value == "" else value)
+
+
+class PriorTurn(BaseModel):
+    user: _LooseText = ""
+    assistant: _LooseText = ""
+    runtime: AnyText | None = None
+
+
+class WorkspaceFile(BaseModel, extra="forbid"):
+    path: NonBlank
+    kind: Literal["input", "artifact"]
+
+
+class ExistingMemory(BaseModel):
+    id: _LooseText = ""
+    content: _LooseText = ""
+    scope: Annotated[Literal["global", "session"] | None, _stripped] = None
+    status: Annotated[Literal["approved", "pending"] | None, _stripped] = None
+    approved: Flag = True
+
+
+class DatasetRow(BaseModel):
+    split: Annotated[SplitKind | None, _stripped, _empty_is_unset] = None
+    lineage: Annotated[_Text | None, _empty_is_unset] = None
+
+
+class MemoryRow(DatasetRow):
+    task: _Text
+    answer: _LooseText = ""
+    worth_saving: Flag
+    action: Literal["insert", "update", "skip"] | None = None
+    scope: Literal["global", "session"] | None = None
+    existing_memories: _List[ExistingMemory] = []
+
+
+class SkillLabels(NamedTuple):
+    primary: str | None
+    secondary: list[str]
+    pinned: list[str]
+    forbidden: list[str]
+
+
+class SkillRow(DatasetRow):
+    task: _Text
+    prior_turns: _List[PriorTurn] = []
+    workspace_files: _List[WorkspaceFile] = []
+    project: StrictBool = False
+    expected_skill: Annotated[_SkillName | None, _empty_is_unset, _stripped] = Field(
+        default=None, validation_alias=AliasChoices("expected_skill", "primary_skill")
+    )
+    needs_skill: Annotated[bool | None, PlainValidator(bool)] = None
+    secondary_skills: _List[_SkillName] = []
+    pinned_skills: _List[_SkillName] = []
+    forbidden_skills: _List[_SkillName] = []
+
+    def labels(self, known: SkillLabelNames | None, *, location: str) -> SkillLabels:
+        """Resolve the row's skill names against the current catalog."""
+
+        def resolve(name: str, *, require_available: bool = True) -> str:
+            if known is None:
+                return name
+            if name not in known:
+                raise DatasetValidationError(f"{location}: unknown skill {name!r}")
+            canonical, unavailable_reason = known[name]
+            if require_available and unavailable_reason:
                 raise DatasetValidationError(
-                    f"Line {line_no}: existing_memories[{idx}] has invalid {field} {value!r}"
+                    f"{location}: skill {name!r} is unavailable under current settings: "
+                    f"{unavailable_reason}"
                 )
+            return canonical
 
-
-def _read_skill_list(
-    raw: Any,
-    *,
-    field_name: str,
-    location: str,
-) -> list[str]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise DatasetValidationError(f"{location}: '{field_name}' must be a list of strings")
-    names = []
-    for idx, item in enumerate(raw, 1):
-        if not isinstance(item, str) or not item.strip():
+        primary = None if self.expected_skill is None else resolve(self.expected_skill)
+        secondary = [resolve(name) for name in self.secondary_skills]
+        needed = primary is not None if self.needs_skill is None else self.needs_skill
+        if needed and primary is None:
             raise DatasetValidationError(
-                f"{location}: {field_name}[{idx}] must be a nonempty string"
+                f"{location}: rows with needs_skill=true require 'expected_skill'"
             )
-        names.append(item.strip().removeprefix("@").strip())
-    return names
+        if not needed:
+            primary, secondary = None, []
+        pins = [*self.pinned_skills, *leading_skill_pins(self.task, known or ())]
+        pinned = list(dict.fromkeys(map(resolve, pins)))
+        forbidden = list(
+            dict.fromkeys(resolve(name, require_available=False) for name in self.forbidden_skills)
+        )
+        if {primary, *secondary, *pinned}.intersection(forbidden):
+            raise DatasetValidationError(f"{location}: expected and forbidden skills overlap")
+        secondary = [name for name in dict.fromkeys(secondary) if name != primary]
+        return SkillLabels(primary, secondary, pinned, forbidden)
 
 
-def _validate_skill_list(raw: Any, *, field_name: str, line_no: int, available: set[str]) -> None:
-    for name in _read_skill_list(raw, field_name=field_name, location=f"Line {line_no}"):
-        if available and name not in available:
-            raise DatasetValidationError(
-                f"Line {line_no}: unknown skill {name!r} in '{field_name}'"
-            )
+class RlmRow(DatasetRow):
+    """A case for the workspace agent. Only the first group of fields can reject an upload."""
+
+    task: _Text
+    answer: Annotated[str | None, PlainValidator(_string_or_null)] = None
+    verifier: Annotated[dict, AfterValidator(known_verifier)] | None = None
+    skill_names: _List[_SkillName] = []
+    prior_turns: _List[PriorTurn] = []
+    project_instructions: Annotated[str, PlainValidator(_project_instructions)] = ""
+    input_files: InlineFiles = {}
+    web_fixtures: dict | None = None
+    max_expected_actions: Annotated[int, Field(strict=True, ge=1)] | None = None
+
+    id: _OptionalText = None
+    benchmark: Any = None
+    family: Any = None
+    blocking: Flag = False
+    fixture_id: _OptionalText = None
+    active_skills: Any = None
+    files_manifest: Any = None
+    memories: Any = None
+    artifact_paths: Any = None
+    enable_web_tools: Flag | None = None
+    enable_spawn_agent: Flag | None = None
+
+    @model_validator(mode="after")
+    def _check_answer(self) -> Self:
+        if self.verifier is None and not (self.answer or "").strip():
+            raise ValueError("'answer' must be a nonempty string unless the row has a verifier")
+        return self
 
 
 def _jsonl_rows(
@@ -137,253 +250,95 @@ def read_jsonl(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
     return _jsonl_rows(path.read_text(encoding="utf-8"), source=path)
 
 
-def parse_split(raw: object, *, location: str) -> SplitKind | None:
-    if raw is None or raw == "":
-        return None
-    if not isinstance(raw, str) or raw.strip() not in VALID_SPLITS:
-        raise DatasetValidationError(
-            f"{location}: invalid split {raw!r} (expected train, val, or holdout)"
-        )
-    return cast(SplitKind, raw.strip())
-
-
-def parse_lineage(raw: object, *, location: str) -> str | None:
-    if raw is None or raw == "":
-        return None
-    if not isinstance(raw, str) or not raw.strip():
-        raise DatasetValidationError(f"{location}: 'lineage' must be a nonempty string when set")
-    return raw.strip()
-
-
-def parse_skill_project(row: Mapping[str, Any], *, location: str) -> bool:
-    project = row.get("project", False)
-    if not isinstance(project, bool):
-        raise DatasetValidationError(f"{location}: project must be a boolean")
-    return project
-
-
-def parse_skill_workspace(raw: object, *, location: str) -> list[dict[str, str]]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise DatasetValidationError(f"{location}: workspace_files must be a list")
-    files = []
-    for item in raw:
-        if not isinstance(item, dict) or set(item) != {"path", "kind"}:
-            raise DatasetValidationError(f"{location}: workspace_files entries need path and kind")
-        path, kind = item["path"], item["kind"]
-        if not isinstance(path, str) or not path.strip() or kind not in ("input", "artifact"):
-            raise DatasetValidationError(f"{location}: invalid workspace file path or kind")
-        files.append({"path": path, "kind": kind})
-    return files
-
-
-def parse_skill_labels(
-    row: Mapping[str, Any],
-    *,
-    task: str,
-    location: str,
+def _read_row(
+    target: OptimizationTarget,
+    raw: dict[str, Any],
     skill_names: SkillLabelNames | None,
-) -> tuple[str | None, list[str], list[str], list[str]]:
-    def resolve(name: str, *, require_available: bool = True) -> str:
-        if skill_names is None:
-            return name
-        if name not in skill_names:
-            raise DatasetValidationError(f"{location}: unknown skill {name!r}")
-        canonical, unavailable_reason = skill_names[name]
-        if require_available and unavailable_reason:
-            raise DatasetValidationError(
-                f"{location}: skill {name!r} is unavailable under current settings: "
-                f"{unavailable_reason}"
-            )
-        return canonical
+    *,
+    location: str,
+) -> tuple[DatasetRow, bool]:
+    """Return the row, and whether the summary counts it as positive or blocking."""
+    if target == "memory":
+        memory = checked(MemoryRow.model_validate, raw, location=location)
+        return memory, memory.worth_saving
+    if target == "skills":
+        skill = checked(SkillRow.model_validate, raw, location=location)
+        labels = skill.labels(skill_names, location=location)
+        return skill, bool(labels.primary or labels.pinned)
+    case = checked(RlmRow.model_validate, raw, location=location)
+    available = {canonical for canonical, reason in (skill_names or {}).values() if not reason}
+    unknown = [name for name in case.skill_names if name not in available]
+    if available and unknown:
+        raise DatasetValidationError(f"{location}: unknown skill {unknown[0]!r} in 'skill_names'")
+    return case, case.blocking
 
-    def labels(field: str, *, require_available: bool = True) -> list[str]:
-        return [
-            resolve(name, require_available=require_available)
-            for name in _read_skill_list(row.get(field), field_name=field, location=location)
-        ]
 
-    raw_primary = row.get("expected_skill", row.get("primary_skill"))
-    if raw_primary is not None and not isinstance(raw_primary, str):
-        raise DatasetValidationError(f"{location}: expected_skill must be a string or null")
-    primary = (
-        resolve(raw_primary.strip().removeprefix("@").strip())
-        if isinstance(raw_primary, str) and raw_primary.strip()
-        else None
+@dataclass
+class _Tally:
+    """Counts the rows, splits and lineages of one dataset."""
+
+    target: OptimizationTarget
+    splits: dict[str, int] = field(
+        default_factory=lambda: dict.fromkeys(("train", "val", "holdout", "unspecified"), 0)
     )
-    secondaries = labels("secondary_skills")
-    if not bool(row.get("needs_skill", primary is not None)):
-        primary = None
-        secondaries = []
-    elif primary is None:
-        raise DatasetValidationError(
-            f"{location}: rows with needs_skill=true require 'expected_skill'"
-        )
-    pins = labels("pinned_skills")
-    pins.extend(resolve(name) for name in leading_skill_pins(task, skill_names or ()))
-    pins = list(dict.fromkeys(pins))
-    forbidden = list(dict.fromkeys(labels("forbidden_skills", require_available=False)))
-    if {primary, *secondaries, *pins}.intersection(forbidden):
-        raise DatasetValidationError(f"{location}: expected and forbidden skills overlap")
-    return (
-        primary,
-        [name for name in dict.fromkeys(secondaries) if name != primary],
-        pins,
-        forbidden,
-    )
+    lineages: dict[str, str | None] = field(default_factory=dict)
+    used: set[str] = field(default_factory=set)
+    rows: int = 0
+    groups: int = 0
+    flagged: int = 0
 
-
-def _validate_skill_row(row, line_no, skill_names: SkillLabelNames | None):
-    location = f"Line {line_no}"
-    task = row.get("task")
-    if not isinstance(task, str) or not task.strip():
-        raise DatasetValidationError(f"{location}: skill rows require a nonempty 'task'")
-    parse_prior_turns(row.get("prior_turns"), location=location)
-    parse_skill_workspace(row.get("workspace_files"), location=location)
-    parse_skill_project(row, location=location)
-
-    primary, _, pins, _ = parse_skill_labels(
-        row, task=task, location=location, skill_names=skill_names
-    )
-    return bool(primary or pins)
-
-
-def parse_memory_row(row: Mapping[str, Any], line_no: int) -> dict[str, Any]:
-    """Read memory labels identically at admission and evaluation."""
-    location = f"Line {line_no}"
-    task = row.get("task")
-    if not isinstance(task, str) or not task.strip():
-        raise DatasetValidationError(f"{location}: memory rows require 'task'")
-    if "worth_saving" not in row:
-        raise DatasetValidationError(f"{location}: memory rows require 'worth_saving'")
-    worth = bool(row["worth_saving"])
-    action = row.get("action")
-    if action is not None and action not in ("insert", "update", "skip"):
-        raise DatasetValidationError(f"{location}: invalid action {action!r}")
-    scope = row.get("scope")
-    if scope is not None and scope not in ("global", "session"):
-        raise DatasetValidationError(f"{location}: invalid scope {scope!r}")
-    _validate_existing_memories(row.get("existing_memories"), line_no=line_no)
-    return {
-        "task": task.strip()[:2000],
-        "answer": str(row.get("answer") or "").strip()[:4000],
-        "worth_saving": worth,
-        "action": action or ("insert" if worth else "skip"),
-        "scope": scope or "session",
-    }
-
-
-def decode_inline_files(raw: object, *, location: str) -> dict[str, bytes]:
-    if raw is None:
-        return {}
-    if not isinstance(raw, Mapping):
-        raise DatasetValidationError(f"{location}: 'input_files' must be a mapping")
-    files: dict[str, bytes] = {}
-    for name, value in raw.items():
-        if not isinstance(name, str) or not name.strip():
-            raise DatasetValidationError(f"{location}: input_files keys must be nonempty strings")
-        files[name] = _decode_inline_file(value, name=name, location=location)
-    return files
-
-
-def _decode_inline_file(value: object, *, name: str, location: str) -> bytes:
-    if isinstance(value, bytes):
-        return value
-    if isinstance(value, str):
-        try:
-            return value.encode("utf-8")
-        except UnicodeEncodeError as error:
+    def add(self, row: DatasetRow, *, flagged: bool, location: str) -> None:
+        self.rows += 1
+        self.flagged += flagged
+        self.splits[row.split or "unspecified"] += 1
+        # Skills and memory have one held-out set, so their val rows count as holdout.
+        split = "holdout" if row.split == "val" and self.target != "rlm" else row.split
+        if split:
+            self.used.add(split)
+        if row.lineage is None:
+            self.groups += 1
+            return
+        self.groups += row.lineage not in self.lineages
+        earlier = self.lineages.get(row.lineage)
+        if split and earlier and split != earlier:
             raise DatasetValidationError(
-                f"{location}: invalid UTF-8 text for input file {name!r}"
-            ) from error
-    if isinstance(value, Mapping) and value.get("encoding") == "base64":
-        data = value.get("data")
-        if not isinstance(data, str):
-            raise DatasetValidationError(
-                f"{location}: base64 input file {name!r} requires string data"
+                f"{location}: lineage {row.lineage!r} leaks across multiple dataset splits"
             )
-        try:
-            return base64.b64decode(data, validate=True)
-        except ValueError as error:
+        self.lineages[row.lineage] = split or earlier
+
+    def check_splits(self, *, enforce_min_rows: bool) -> None:
+        """A run needs a row, and a lineage of its own, for each of its splits."""
+        needed = ("train", "val", "holdout") if self.target == "rlm" else ("train", "holdout")
+        if enforce_min_rows and self.rows < len(needed):
             raise DatasetValidationError(
-                f"{location}: invalid Base64 for input file {name!r}"
-            ) from error
-    raise DatasetValidationError(f"{location}: unsupported input_files value for {name!r}")
-
-
-def parse_rlm_fixtures(
-    row: Mapping[str, Any], *, location: str
-) -> tuple[dict[str, bytes], dict[str, Any] | None, int | None]:
-    files = decode_inline_files(row.get("input_files"), location=location)
-    web = row.get("web_fixtures")
-    if web is not None and not isinstance(web, Mapping):
-        raise DatasetValidationError(f"{location}: 'web_fixtures' must be a mapping or null")
-    max_actions = row.get("max_expected_actions")
-    if max_actions is not None and (
-        isinstance(max_actions, bool) or not isinstance(max_actions, int) or max_actions < 1
-    ):
-        raise DatasetValidationError(
-            f"{location}: 'max_expected_actions' must be a positive integer"
-        )
-    return files, dict(web) if web is not None else None, max_actions
-
-
-def valid_label_count(spec: Mapping[str, Any]) -> bool:
-    labels = spec.get("labels")
-    return (
-        isinstance(labels, dict)
-        and bool(labels)
-        and all(isinstance(v, str) and v.strip() for v in labels.values())
-        and all(isinstance(key, str) and key.strip() for key in labels)
-        and all(
-            isinstance(spec.get(key), str) and spec[key].strip()
-            for key in ("path", "label", "count_key")
-        )
-    )
-
-
-def parse_rlm_answer(
-    row: Mapping[str, Any], *, location: str
-) -> tuple[str, str, dict[str, Any] | None]:
-    task = row.get("task")
-    if not isinstance(task, str) or not task.strip():
-        raise DatasetValidationError(f"{location}: RLM rows require a nonempty 'task'")
-    verifier = row.get("verifier")
-    answer = row.get("answer")
-    if verifier is not None:
-        kind = verifier.get("type") if isinstance(verifier, dict) else None
-        if not isinstance(kind, str) or kind not in VALID_VERIFIER_TYPES:
-            raise DatasetValidationError(
-                f"{location}: invalid verifier {verifier!r} "
-                f"(expected type in {sorted(VALID_VERIFIER_TYPES)})"
+                f"{self.target.upper()} datasets require at least {len(needed)} rows "
+                f"(found {self.rows})"
             )
-        if kind == "label_count" and not valid_label_count(verifier):
+        if self.used and self.splits["unspecified"]:
+            raise DatasetValidationError("Either all rows or no rows may specify 'split'")
+        if enforce_min_rows and self.used and not self.used.issuperset(needed):
             raise DatasetValidationError(
-                f"{location}: label_count requires labels, path, label and count_key"
+                f"Explicit splits need at least one row each for {', '.join(needed)}"
             )
-        if answer is not None and not isinstance(answer, str):
-            raise DatasetValidationError(f"{location}: 'answer' must be a string when provided")
-    else:
-        if not isinstance(answer, str) or not answer.strip():
+        if enforce_min_rows and not self.used and self.groups < len(needed):
             raise DatasetValidationError(
-                f"{location}: RLM rows require a nonempty string 'answer' "
-                "or a valid 'verifier' object"
+                f"At least {len(needed)} distinct lineages/groups are required "
+                f"for '{self.target}' splits"
             )
-    return task.strip(), answer if answer is not None else "", verifier
 
-
-def _validate_rlm_row(row, line_no, available):
-    parse_rlm_answer(row, location=f"Line {line_no}")
-    _validate_skill_list(
-        row.get("skill_names"),
-        field_name="skill_names",
-        line_no=line_no,
-        available=available,
-    )
-    parse_prior_turns(row.get("prior_turns"), location=f"Line {line_no}")
-    parse_project_instructions(row.get("project_instructions"), location=f"Line {line_no}")
-    parse_rlm_fixtures(row, location=f"Line {line_no}")
+    def summary(self) -> dict[str, Any]:
+        summary = {
+            "row_count": self.rows,
+            "splits": self.splits,
+            "lineage_count": len(self.lineages),
+        }
+        if self.target == "rlm":
+            return {**summary, "blocking_count": self.flagged}
+        return {
+            **summary,
+            "positive_count": self.flagged,
+            "negative_count": self.rows - self.flagged,
+        }
 
 
 def validate_and_summarize_jsonl(
@@ -394,108 +349,28 @@ def validate_and_summarize_jsonl(
     strict_secrets: bool = True,
     enforce_min_rows: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Validate an optimization JSONL payload and return parsed rows plus summary metadata."""
-    if target not in VALID_OPT_TARGETS:
-        raise DatasetValidationError(f"Unsupported optimization target: {target!r}")
+    """Validate an optimization JSONL payload and return its raw rows plus summary metadata."""
     if len(raw_bytes) > MAX_DATASET_BYTES:
         raise DatasetValidationError("Dataset exceeds 10 MiB limit")
-
     try:
         text_body = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as error:
         raise DatasetValidationError("Dataset must be UTF-8 encoded JSONL") from error
-
     if strict_secrets and contains_secret(text_body):
         raise DatasetValidationError(
             "Dataset appears to contain raw credentials or API keys; "
             "remove secrets before uploading"
         )
 
-    available = {canonical for canonical, reason in (skill_names or {}).values() if not reason}
-    rows: list[dict[str, Any]] = []
-    splits: dict[str, int] = {"train": 0, "val": 0, "holdout": 0, "unspecified": 0}
-    lineages: set[str] = set()
-    lineage_to_split: dict[str, str] = {}
-    group_keys: set[str] = set()
-    positive_count = 0
-    negative_count = 0
-    blocking_count = 0
-
-    for line_no, row in _jsonl_rows(text_body, limit=MAX_DATASET_ROWS):
+    rows = []
+    tally = _Tally(target)
+    for line_no, raw in _jsonl_rows(text_body, limit=MAX_DATASET_ROWS):
         location = f"Line {line_no}"
-        norm_split = parse_split(row.get("split"), location=location)
-        norm_lineage = parse_lineage(row.get("lineage"), location=location)
-        splits[norm_split or "unspecified"] += 1
-        if norm_lineage is not None:
-            lineages.add(norm_lineage)
-            group_keys.add(f"lineage:{norm_lineage}")
-        else:
-            group_keys.add(f"row:{len(rows)}")
-
-        if norm_lineage is not None and norm_split is not None:
-            effective_split = (
-                "holdout"
-                if (target in {"skills", "memory"} and norm_split == "val")
-                else norm_split
-            )
-            previous_split = lineage_to_split.get(norm_lineage)
-            if previous_split is not None and previous_split != effective_split:
-                raise DatasetValidationError(
-                    f"Line {line_no}: lineage {norm_lineage!r} leaks across multiple dataset splits"
-                )
-            lineage_to_split[norm_lineage] = effective_split
-
-        if target == "rlm":
-            _validate_rlm_row(row, line_no, available)
-            blocking_count += bool(row.get("blocking"))
-        else:
-            positive = (
-                _validate_skill_row(row, line_no, skill_names)
-                if target == "skills"
-                else parse_memory_row(row, line_no)["worth_saving"]
-            )
-            positive_count += positive
-            negative_count += not positive
-
-        rows.append(row)
+        row, flagged = _read_row(target, raw, skill_names, location=location)
+        tally.add(row, flagged=flagged, location=location)
+        rows.append(raw)
 
     if not rows:
         raise DatasetValidationError("Dataset contains zero JSONL rows")
-
-    min_rows = 3 if target == "rlm" else 2
-    if enforce_min_rows and len(rows) < min_rows:
-        raise DatasetValidationError(
-            f"{target.upper()} datasets require at least {min_rows} rows (found {len(rows)})"
-        )
-
-    specified_count = splits["train"] + splits["val"] + splits["holdout"]
-    if specified_count > 0 and splits["unspecified"] > 0:
-        raise DatasetValidationError("Either all rows or no rows may specify 'split'")
-
-    if specified_count > 0 and enforce_min_rows:
-        if target in {"skills", "memory"}:
-            if splits["train"] < 1 or (splits["holdout"] + splits["val"]) < 1:
-                raise DatasetValidationError(
-                    "Explicit splits must contain at least one 'train' and one 'holdout' row"
-                )
-        else:
-            if splits["train"] < 1 or splits["val"] < 1 or splits["holdout"] < 1:
-                raise DatasetValidationError(
-                    "Explicit RLM splits must include non-empty 'train', 'val', and 'holdout' sets"
-                )
-    elif specified_count == 0 and enforce_min_rows and lineages and len(group_keys) < min_rows:
-        raise DatasetValidationError(
-            f"At least {min_rows} distinct lineages/groups are required for '{target}' splits"
-        )
-
-    summary: dict[str, Any] = {
-        "row_count": len(rows),
-        "splits": splits,
-        "lineage_count": len(lineages),
-    }
-    if target in {"skills", "memory"}:
-        summary["positive_count"] = positive_count
-        summary["negative_count"] = negative_count
-    else:
-        summary["blocking_count"] = blocking_count
-    return rows, summary
+    tally.check_splits(enforce_min_rows=enforce_min_rows)
+    return rows, tally.summary()

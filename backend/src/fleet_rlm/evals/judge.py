@@ -1,10 +1,10 @@
 """Score an answer against a rubric with a model."""
 
 import math
-from collections.abc import Mapping
-from typing import Any
 
 import dspy
+
+from ..datasets import RubricVerifier
 
 
 class _RubricJudge(dspy.Signature):
@@ -58,31 +58,28 @@ def _judge_rubric(
 
 def verify_rubric(
     gold: dspy.Example,
-    verifier: Mapping[str, Any],
+    verifier: RubricVerifier,
     expected_raw: str,
     actual_raw: str,
     judge_lm: dspy.BaseLM | None,
 ) -> tuple[float, bool, str]:
     if not actual_raw:
         return 0.0, False, "Rubric check failed: empty answer."
-    required_facts = [str(p) for p in verifier.get("required_facts") or ()]
-    required_urls = [str(u) for u in verifier.get("required_urls") or ()]
-    forbidden_claims = [str(p) for p in verifier.get("forbidden_claims") or ()]
-    criteria = [str(c) for c in verifier.get("criteria") or ()]
-
     actual_folded = actual_raw.casefold()
-    for claim in forbidden_claims:
+    for claim in verifier.forbidden_claims:
         if claim.casefold() in actual_folded:
             return 0.0, False, f"Rubric check failed: matched forbidden claim {claim!r}."
 
-    missing_facts = [fact for fact in required_facts if fact.casefold() not in actual_folded]
-    missing_urls = [u for u in required_urls if u not in actual_raw]
+    missing_facts = [
+        fact for fact in verifier.required_facts if fact.casefold() not in actual_folded
+    ]
+    missing_urls = [url for url in verifier.required_urls if url not in actual_raw]
 
     judge_score, critique = _judge_rubric(
-        str(getattr(gold, "task", "")), expected_raw, actual_raw, criteria, judge_lm
+        str(getattr(gold, "task", "")), expected_raw, actual_raw, verifier.criteria, judge_lm
     )
 
-    total_guards = len(required_facts) + len(required_urls)
+    total_guards = len(verifier.required_facts) + len(verifier.required_urls)
     if total_guards > 0:
         matched_guards = total_guards - len(missing_facts) - len(missing_urls)
         guard_ratio = matched_guards / total_guards

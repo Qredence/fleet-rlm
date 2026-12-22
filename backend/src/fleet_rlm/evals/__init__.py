@@ -1,6 +1,7 @@
 """Score evaluated cases and decide whether they qualify a candidate."""
 
 from .gates import (
+    GateCheck,
     HoldoutEvidence,
     holdout_evidence,
     rlm_case_report,

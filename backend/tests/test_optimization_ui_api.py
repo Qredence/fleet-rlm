@@ -21,7 +21,7 @@ import mlflow
 import pytest
 import uvicorn
 from cryptography.fernet import Fernet
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import api, datasets, db, llm, opt_runner, optimize
 from fleet_rlm import memory as memories_api
@@ -637,15 +637,18 @@ def test_alembic_0008_migration_structure() -> None:
 @pytest.mark.parametrize(
     ("override", "message"),
     [
-        ({"input_files": {"note.txt": {"encoding": "base64", "data": "bad!"}}}, "invalid Base64"),
-        ({"input_files": {"note.txt": 123}}, "unsupported input_files value"),
-        ({"input_files": {"note.txt": "\ud800"}}, "invalid UTF-8 text"),
-        ({"max_expected_actions": True}, "positive integer"),
-        ({"verifier": {"type": []}}, "invalid verifier"),
+        (
+            {"input_files": {"note.txt": {"encoding": "base64", "data": "bad!"}}},
+            "input_files.note.txt: Only base64 data",
+        ),
+        ({"input_files": {"note.txt": 123}}, "input_files.note.txt: must be text"),
+        ({"input_files": {"note.txt": "\ud800"}}, "input_files.note.txt: 'utf-8' codec"),
+        ({"max_expected_actions": True}, "max_expected_actions: Input should be a valid integer"),
+        ({"verifier": {"type": []}}, "verifier: Input tag"),
         ({"answer": None}, "nonempty string"),
         ({"answer": 123, "verifier": {"type": "exact"}}, "must be a string"),
-        ({"prior_turns": 0}, "must be a list"),
-        ({"split": "test"}, "invalid split"),
+        ({"prior_turns": 0}, "prior_turns: Input should be a valid list"),
+        ({"split": "test"}, "split: Input should be 'train', 'val' or 'holdout'"),
         ({"lineage": " "}, "nonempty string"),
     ],
 )
@@ -715,15 +718,58 @@ async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
     )
 
 
+async def test_malformed_verifier_uploads_but_stops_a_run(opt_app, tmp_path: Path) -> None:
+    row = {"task": "Read", "verifier": {"type": "rubric", "required_facts": "one fact"}}
+    payload = "\n".join([json.dumps(row)] * 3).encode()
+    path = tmp_path / "rubric.jsonl"
+    path.write_bytes(payload)
+    result = await opt_app.client.post(
+        "/api/optimizations/datasets",
+        data={"target": "rlm"},
+        files={"file": (path.name, payload, "application/x-ndjson")},
+    )
+    assert result.status_code == 201, result.text
+    problem = ":1: verifier: rubric.required_facts: Input should be a valid list"
+    with pytest.raises(datasets.DatasetValidationError, match=problem):
+        load_rlm_dataset(path)
+
+
+def test_verifiers_read_loosely_typed_checks() -> None:
+    verifier = datasets.parse_verifier(
+        {
+            "type": "artifact",
+            "artifacts": {"report.md": True, "total.json": {"text_contains": [42], "typo": 1}},
+            "answer_verifier": {
+                "type": "fact_checklist",
+                "required_patterns": ["EUR", ["Q1", 2026]],
+                "max_words": "50",
+            },
+        }
+    )
+    assert verifier == datasets.ArtifactVerifier(
+        type="artifact",
+        artifacts={
+            "report.md": datasets.ArtifactCheck(),
+            "total.json": datasets.ArtifactCheck(text_contains=["42"]),
+        },
+        answer_verifier=datasets.FactChecklistVerifier(
+            type="fact_checklist", required_patterns=[["EUR"], ["Q1", "2026"]], max_words=50
+        ),
+    )
+
+
 def test_skill_dataset_primary_type_and_unavailable_exclusions():
     catalog = {"table": ("table", None), "web-research": ("web-research", "disabled")}
-    row = {"expected_skill": " @table ", "forbidden_skills": [" @web-research "]}
-    assert datasets.parse_skill_labels(
-        row, task="Read", location="Line 1", skill_names=catalog
-    ) == ("table", [], [], ["web-research"])
+    row = {
+        "task": "Read",
+        "expected_skill": " @table ",
+        "forbidden_skills": [" @web-research "],
+    }
+    labels = datasets.SkillRow.model_validate(row).labels(catalog, location="Line 1")
+    assert labels == ("table", [], [], ["web-research"])
     row["expected_skill"] = ["table"]
-    with pytest.raises(datasets.DatasetValidationError, match="string or null"):
-        datasets.parse_skill_labels(row, task="Read", location="Line 1", skill_names=catalog)
+    with pytest.raises(ValidationError, match="must be a nonempty string"):
+        datasets.SkillRow.model_validate(row)
 
 
 async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_path: Path):

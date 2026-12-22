@@ -9,6 +9,7 @@ from typing import Any
 
 import dspy
 
+from ..datasets import LabelCountVerifier, parse_verifier
 from ..dspy_internals import ScoreWithFeedback
 from .verifiers import (
     DuplicateKeyError,
@@ -124,18 +125,18 @@ def _evaluate_rlm_case(
     judge_lm: dspy.BaseLM | None = None,
     graded: bool = False,
 ) -> RlmCaseOutcome:
-    verifier = getattr(gold, "verifier", None)
+    verifier = parse_verifier(getattr(gold, "verifier", None))
     blocking = bool(getattr(gold, "blocking", False))
     telemetry = telemetry_dict(pred)
-    if verifier and verifier.get("type") == "label_count":
-        path = normalize_artifact_key(verifier["path"])
+    if isinstance(verifier, LabelCountVerifier):
+        path = normalize_artifact_key(verifier.path)
         artifacts = getattr(pred, "artifacts", {}) or {}
         evidence = label_count_evidence(
-            verifier["labels"],
+            verifier.labels,
             artifacts.get(path),
             str(getattr(pred, "answer", "")),
-            label=verifier["label"],
-            count_key=verifier["count_key"],
+            label=verifier.label,
+            count_key=verifier.count_key,
         )
         telemetry["classification"] = evidence
         passed = evidence["passed"]
