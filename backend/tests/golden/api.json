@@ -571,7 +571,6 @@
                 "skill_revision"
               ]
             },
-            "program_kind?": "string | null",
             "status": {
               "type": "string",
               "enum": [
@@ -634,14 +633,6 @@
     "parameters": {},
     "body": {
       "application/json": {
-        "program_kind?": {
-          "type": "string",
-          "enum": [
-            "rlm",
-            "flex"
-          ],
-          "default": "rlm"
-        },
         "rlm_experiment?": {
           "type": "string",
           "enum": [
@@ -886,7 +877,6 @@
               "skill_revision"
             ]
           },
-          "program_kind?": "string | null",
           "status": {
             "type": "string",
             "enum": [
@@ -978,7 +968,6 @@
               "skill_revision"
             ]
           },
-          "program_kind?": "string | null",
           "status": {
             "type": "string",
             "enum": [
@@ -1069,7 +1058,6 @@
               "skill_revision"
             ]
           },
-          "program_kind?": "string | null",
           "status": {
             "type": "string",
             "enum": [
@@ -1190,7 +1178,6 @@
           "resolved_decision_model?": "string | null",
           "decision_provider_id?": "string:uuid | null",
           "decision_provider_name?": "string | null",
-          "program_kind?": "string | null",
           "optimized_score?": "number | null",
           "baseline_score?": "number | null",
           "activation_mode?": {
@@ -1258,7 +1245,6 @@
                     "resolved_decision_model?": "string | null",
                     "decision_provider_id?": "string:uuid | null",
                     "decision_provider_name?": "string | null",
-                    "program_kind?": "string | null",
                     "optimized_score?": "number | null",
                     "baseline_score?": "number | null",
                     "activation_mode?": {
@@ -1299,7 +1285,6 @@
                     "resolved_decision_model?": "string | null",
                     "decision_provider_id?": "string:uuid | null",
                     "decision_provider_name?": "string | null",
-                    "program_kind?": "string | null",
                     "optimized_score?": "number | null",
                     "baseline_score?": "number | null",
                     "activation_mode?": {
@@ -1343,7 +1328,6 @@
                         "skill_revision"
                       ]
                     },
-                    "program_kind?": "string | null",
                     "status": {
                       "type": "string",
                       "enum": [
@@ -1413,7 +1397,6 @@
                         "skill_revision"
                       ]
                     },
-                    "program_kind?": "string | null",
                     "status": {
                       "type": "string",
                       "enum": [
@@ -1483,7 +1466,6 @@
                         "skill_revision"
                       ]
                     },
-                    "program_kind?": "string | null",
                     "status": {
                       "type": "string",
                       "enum": [
@@ -2071,7 +2053,6 @@
                 "resolved_decision_model?": "string | null",
                 "decision_provider_id?": "string:uuid | null",
                 "decision_provider_name?": "string | null",
-                "program_kind?": "string | null",
                 "optimized_score?": "number | null",
                 "baseline_score?": "number | null",
                 "activation_mode?": {
@@ -2112,7 +2093,6 @@
                 "resolved_decision_model?": "string | null",
                 "decision_provider_id?": "string:uuid | null",
                 "decision_provider_name?": "string | null",
-                "program_kind?": "string | null",
                 "optimized_score?": "number | null",
                 "baseline_score?": "number | null",
                 "activation_mode?": {
@@ -2156,7 +2136,6 @@
                     "skill_revision"
                   ]
                 },
-                "program_kind?": "string | null",
                 "status": {
                   "type": "string",
                   "enum": [
@@ -2226,7 +2205,6 @@
                     "skill_revision"
                   ]
                 },
-                "program_kind?": "string | null",
                 "status": {
                   "type": "string",
                   "enum": [
@@ -2296,7 +2274,6 @@
                     "skill_revision"
                   ]
                 },
-                "program_kind?": "string | null",
                 "status": {
                   "type": "string",
                   "enum": [

@@ -87,7 +87,6 @@ const MOCK_OVERVIEW: OptimizationOverview = {
         resolved_decision_model: 'typesafe:jev-1.14.0',
         decision_provider_id: 'prov-typesafe',
         decision_provider_name: 'Workspace TypeSafe',
-        program_kind: null,
         optimized_score: 0.8286,
         baseline_score: 0.7714,
         active: true,
@@ -104,7 +103,6 @@ const MOCK_OVERVIEW: OptimizationOverview = {
         resolved_decision_model: 'typesafe:jev-1.13.0',
         decision_provider_id: 'prov-typesafe',
         decision_provider_name: null,
-        program_kind: null,
         optimized_score: 0.79,
         baseline_score: 0.75,
         active: false,
@@ -116,7 +114,6 @@ const MOCK_OVERVIEW: OptimizationOverview = {
       latest_job: {
         id: 'job-1',
         target: 'memory',
-        program_kind: null,
         status: 'completed',
         stage: 'completed',
         dataset_source: 'builtin',
@@ -325,7 +322,6 @@ const MOCK_RLM_JOB: OptimizationJobDetail = {
   ...MOCK_OVERVIEW.targets[1].latest_job!,
   id: 'job-rlm-1',
   target: 'rlm',
-  program_kind: 'rlm',
   status: 'completed',
   stage: 'completed',
   dataset_name: 'customer-rlm.jsonl',
@@ -340,7 +336,6 @@ const MOCK_RLM_JOB: OptimizationJobDetail = {
   resolved_decision_model: null,
   report_json: {
     target: 'rlm',
-    program_kind: 'rlm',
     eligible: false,
     gate_checks: [
       {
@@ -772,7 +767,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
             capabilities={MOCK_OVERVIEW.capabilities}
             datasets={MOCK_DATASETS}
             providers={MOCK_PROVIDERS}
-            defaults={{ target: 'rlm', programKind: 'flex' }}
+            defaults={{ target: 'rlm' }}
             onClose={() => {}}
             onStarted={() => {}}
             onManageProviders={() => {}}
@@ -783,7 +778,6 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(rlmFormHtml).toContain('Root LM (agent being optimized)')
     expect(rlmFormHtml).toContain('Reflection LM (GEPA prompt editor)')
     expect(rlmFormHtml).toContain('Manage providers…')
-    expect(rlmFormHtml).toContain('evaluation-only')
     expect(rlmFormHtml).not.toContain('Use local DSPy interpreter')
 
     const nonJevReanchorHtml = renderToStaticMarkup(
@@ -1052,7 +1046,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(html).toContain('min="6"')
   })
 
-  it('renders RunInspectorPanel executive summary, gate checklist, Flex disabled reason, and RunFullDiffContent tabs for ReAnchor & GEPA', () => {
+  it('renders RunInspectorPanel executive summary, gate checklist, blocked promotion reason, and RunFullDiffContent tabs for ReAnchor & GEPA', () => {
     const inspectorHtml = renderToStaticMarkup(
       <TooltipProvider>
         <RunInspectorPanel
@@ -1074,10 +1068,10 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(inspectorHtml).toContain('MLflow')
     expect(inspectorHtml).toContain('Promote')
 
-    const flexInspectorHtml = renderToStaticMarkup(
+    const blockedInspectorHtml = renderToStaticMarkup(
       <TooltipProvider>
         <RunInspectorPanel
-          job={{ ...MOCK_RLM_JOB, program_kind: 'flex', saved: true, promotion_blocked_reason: 'dspy.Flex runs are evaluation-only' }}
+          job={{ ...MOCK_RLM_JOB, saved: true, promotion_blocked_reason: 'Candidate lacks an incumbent snapshot.' }}
           loading={false}
           activePromotionJobId={null}
           onPromote={async () => {}}
@@ -1086,8 +1080,8 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
         />
       </TooltipProvider>,
     )
-    expect(flexInspectorHtml).toContain('dspy.Flex runs are evaluation-only')
-    expect(flexInspectorHtml).toContain('Gate rejected candidate')
+    expect(blockedInspectorHtml).toContain('Candidate lacks an incumbent snapshot.')
+    expect(blockedInspectorHtml).toContain('Gate rejected candidate')
 
     // Full Diff Sheet Tab 0 (Gates & Timeline)
     const gatesTabHtml = renderToStaticMarkup(

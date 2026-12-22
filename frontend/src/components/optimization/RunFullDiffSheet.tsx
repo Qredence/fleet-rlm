@@ -1286,12 +1286,9 @@ export function RunFullDiffContent({
                     <dd className={`${typeClass('caption')} font-mono text-foreground`}>{job.id}</dd>
                   </div>
                   <div>
-                    <dt className={`${typeClass('caption')} text-muted-foreground`}>
-                      Dataset / Program
-                    </dt>
+                    <dt className={`${typeClass('caption')} text-muted-foreground`}>Dataset</dt>
                     <dd className={`${typeClass('caption')} text-foreground`}>
                       {job.dataset_name ?? job.dataset_source}
-                      {job.program_kind ? ` · dspy.${job.program_kind === 'flex' ? 'Flex' : 'RLM'}` : ''}
                     </dd>
                   </div>
                   {job.artifact_sha256 && (

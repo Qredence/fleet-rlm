@@ -10,8 +10,7 @@ from typing import Any, Literal
 import dspy
 
 from .. import opt_datasets, rlm, skills
-from ..opt_spec import ProgramKind, RlmIncumbent, canonical_json_sha256
-from .offline import _OfflineWorkspaceProgram
+from ..opt_spec import canonical_json_sha256
 
 
 def _example_skill_names(example: dspy.Example) -> tuple[str, ...]:
@@ -161,18 +160,17 @@ def _repeat_holdout_examples(
     holdout: Sequence[dspy.Example],
     *,
     repeats: int,
-    include_case_id: bool,
     experimental: bool = False,
 ) -> list[dspy.Example]:
     repeated: list[dspy.Example] = []
-    input_keys = (*rlm.INPUT_NAMES, "case_id") if include_case_id else rlm.INPUT_NAMES
+    input_keys = (*rlm.INPUT_NAMES, "case_id")
     for index, ex in enumerate(holdout, 1):
         case_id = str(getattr(ex, "case_id", None) or f"row-{index}")
         for repeat in range(1, repeats + 1):
             copied = ex.copy()
             copied.case_id = case_id
             copied.eval_repeat = repeat
-            if experimental and include_case_id:
+            if experimental:
                 copied.verify_action_failure = True
                 repeated.append(copied.with_inputs(*input_keys, "verify_action_failure"))
             else:
@@ -182,15 +180,14 @@ def _repeat_holdout_examples(
 
 def _program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
     def state(program):
-        module = program.rlm if isinstance(program, _OfflineWorkspaceProgram) else program
-        return getattr(module, "module_src", None), [
+        return [
             (
                 rlm.strip_dynamic_tool_docs(
                     str(getattr(getattr(p, "signature", None), "instructions", "") or "")
                 ),
                 list(getattr(p, "demos", []) or []),
             )
-            for p in module.predictors()
+            for p in program.rlm.predictors()
         ]
 
     return state(student) != state(compiled)
@@ -226,8 +223,6 @@ class RlmExperiment:
 
     def validate(
         self,
-        program_kind: ProgramKind,
-        incumbent: RlmIncumbent | None,
         repeats: int,
         auto: str | None,
         budget: int | None,
@@ -239,8 +234,6 @@ class RlmExperiment:
             raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
         if repeats < 1:
             raise ValueError("holdout_repeats must be positive")
-        if program_kind != "rlm" and (incumbent is not None or self != RlmExperiment()):
-            raise ValueError("Incumbent snapshots and experiments require the RLM program")
         if self.objective != "strict" and (self.objective != "graded" or self.mode != "search"):
             raise ValueError("Graded scoring requires --search-only")
         if self.candidate is None:

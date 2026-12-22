@@ -420,7 +420,6 @@ def test_direct_evaluation_runs_each_repeat_once_per_arm(settings, monkeypatch):
             for case, task in (("first", "Say ok"), ("second", "Reply ok"))
         ],
         repeats=2,
-        include_case_id=True,
     )
     metric = MagicMock(wraps=eval_metrics.rlm_metric)
     evaluate = optimize.rlm_search._arm_evaluator(
@@ -511,9 +510,7 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
     assert "Expected valid strict JSON" in row["feedback"]
     assert len(lm.history) == 3
     case = optimize.datasets.load_rlm_dataset(dataset)[0]
-    (qualification,) = optimize.rlm_cases._repeat_holdout_examples(
-        [case], repeats=1, include_case_id=True
-    )
+    (qualification,) = optimize.rlm_cases._repeat_holdout_examples([case], repeats=1)
     assert "verify_action_failure" not in qualification.inputs()
     assert (
         "verify_action_failure" not in optimize.rlm_cases._with_case_id_inputs([case])[0].inputs()
@@ -1196,7 +1193,7 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
             opt_datasets.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
 
 
-def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
+def test_optimize_rlm_holdout_gate_force_and_mlflow(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dataset = _write_jsonl(
@@ -1213,8 +1210,6 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
         def compile(self, student, *, trainset, valset):
             self.compile_calls.append({"student": student, "trainset": trainset, "valset": valset})
             compiled = student.deepcopy()
-            if isinstance(compiled, dspy.Flex):
-                compiled._module_src = f"{compiled.module_src}\n# optimized"
             for predictor in compiled.predictors():
                 predictor.lm = dspy.LM("openai/gpt-4o-mini", api_key="secret")
                 sig = getattr(predictor, "signature", None)
@@ -1224,7 +1219,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
                     )
             return compiled
 
-    scores = iter([60.0, 55.0, 60.0, 80.0, 60.0, 50.0, 40.0, 75.0, 50.0, 100.0])
+    scores = iter([60.0, 55.0, 60.0, 80.0, 60.0, 50.0, 50.0, 100.0])
     instances: list[FakeGEPA] = []
     eval_devsets: list[list[dspy.Example]] = []
 
@@ -1240,7 +1235,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
             return _holdout_at_score(self.kwargs["devset"], score)
 
     def forbid_daytona(*_args, **_kwargs):
-        raise AssertionError("Daytona must not be initialized for local_interpreter or flex runs")
+        raise AssertionError("Daytona must not be initialized for local_interpreter runs")
 
     autolog_calls: list[dict] = []
     logged_params: list[dict] = []
@@ -1320,7 +1315,6 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     ]
     assert len(logged_params) == 1
     assert logged_params[0]["target"] == "rlm"
-    assert logged_params[0]["program_kind"] == "rlm"
     assert logged_params[0]["auto"] == "budget"
     assert logged_params[0]["max_metric_calls"] == optimize.common.DEFAULT_MAX_METRIC_CALLS
     assert logged_params[0]["holdout_repeats"] == optimize.common.DEFAULT_HOLDOUT_REPEATS
@@ -1346,19 +1340,7 @@ def test_optimize_rlm_holdout_gate_force_flex_and_mlflow(
     assert forced.saved is True
     assert forced_path.exists()
 
-    # 4. Flex program compiles dspy.Flex and skips Daytona even without local_interpreter
-    flex_path = tmp_path / "flex.json"
-    flex_result = optimize.rlm_search.optimize_rlm(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=flex_path,
-        program_kind="flex",
-    )
-    assert flex_result.saved is True
-    assert (flex_result.train_size, flex_result.val_size, flex_result.holdout_size) == (6, 2, 2)
-    assert isinstance(instances[-1].compile_calls[0]["student"], dspy.Flex)
-
+    # 4. Missing evidence saves nothing, even with --force
     incomplete = optimize.rlm_search.optimize_rlm(
         settings,
         database_url=_BRANCH_URL,
@@ -1700,14 +1682,12 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
         assert event["loop"].is_closed()
         assert dspy.settings.interpreter_factory is None
 
-    # 4. CLI default (--target rlm --program rlm) uses ephemeral Daytona pool
+    # 4. The CLI uses the ephemeral Daytona pool
     fail_mode["where"] = None
     cli_output = tmp_path / "ephemeral_cli.json"
     exit_code = optimize.cli.main(
         [
             "--target",
-            "rlm",
-            "--program",
             "rlm",
             "--database-url",
             _BRANCH_URL,

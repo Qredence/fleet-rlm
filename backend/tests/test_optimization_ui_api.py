@@ -219,7 +219,6 @@ class MemoryOptStore:
         job = db.OptimizationJob(
             id=uuid4(),
             target=kwargs["target"],
-            program_kind=kwargs["program_kind"],
             status="queued",
             stage="queued",
             dataset_source=kwargs["dataset_source"],
@@ -317,7 +316,6 @@ class MemoryOptStore:
             artifact_size_bytes=kwargs["artifact_size_bytes"],
             resolved_decision_model=kwargs.get("resolved_decision_model"),
             decision_provider_id=kwargs.get("decision_provider_id"),
-            program_kind=kwargs.get("program_kind", "rlm" if kwargs["target"] == "rlm" else None),
             active=True,
             promoted_at=datetime.now(UTC) + timedelta(seconds=self._promo_seq),
         )
@@ -1332,7 +1330,6 @@ async def test_job_admission_selects_dataset_before_scheduling(
             "dataset_id": dataset_id,
             "branch_mode": mode,
             "allow_direct_opt_in": True,
-            "program_kind": "flex",
             "max_metric_calls": 13,
         },
     )
@@ -1348,7 +1345,6 @@ async def test_job_admission_selects_dataset_before_scheduling(
     job_id = UUID(body["id"])
     await runtime.optimization_tasks[job_id]
     assert body["dataset_source"] == source
-    assert body["program_kind"] == "flex"
     assert body["config_json"]["max_metric_calls"] == 13
     assert body["config_json"]["branch_mode"] == ("configured_branch" if source == "db" else None)
     assert job_id in runtime.optimization_cancel_events
@@ -1356,7 +1352,6 @@ async def test_job_admission_selects_dataset_before_scheduling(
     launch = supervise.call_args.kwargs
     assert launch["builtin_dataset_path"] == (path if source == "builtin" else None)
     assert launch["spec"].max_metric_calls == body["config_json"]["max_metric_calls"]
-    assert launch["spec"].program_kind == body["program_kind"]
     assert launch["branch_mode"] == body["config_json"]["branch_mode"]
 
 
@@ -1826,7 +1821,7 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
 
     # Non-RLM target must NOT receive real Daytona API key in subprocess env
     skills_env = opt_runner.build_subprocess_env(
-        opt_app.settings, target="skills", program_kind="rlm", local_interpreter=False
+        opt_app.settings, target="skills", local_interpreter=False
     )
     assert skills_env["FLEET_LLM_API_KEY"] == "disabled"
     assert skills_env.get("TAVILY_API_KEY") in (None, "available")
@@ -2077,7 +2072,6 @@ async def test_optimization_ownership_checks_around_artifact_publication(
         job = await mem_store.create_job(
             runtime.sessionmaker,
             target="memory",
-            program_kind=None,
             dataset_source="builtin",
             dataset_name="memory.jsonl",
             dataset_id=None,
@@ -2231,9 +2225,8 @@ async def test_rlm_api_promotes_only_with_current_complete_incumbent_evidence(
 @pytest.mark.parametrize(
     ("changes", "status_code", "message"),
     [
-        ({"target": "rlm", "program_kind": "flex"}, 400, "evaluation-only"),
-        ({"target": "rlm", "program_kind": "flex", "status": "running"}, 400, "evaluation-only"),
         ({"target": "skill_revision"}, 400, "cannot be promoted"),
+        ({"target": "skill_revision", "status": "running"}, 400, "cannot be promoted"),
         ({"status": "queued"}, 409, "Wait for the run"),
         ({"status": "running"}, 409, "Wait for the run"),
         ({"status": "failed"}, 409, "Re-run this evaluation"),
@@ -2296,7 +2289,7 @@ async def test_job_detail_reports_the_reason_promotion_rejects(
     assert (await opt_app.client.get(url)).json()["promotion_blocked_reason"] == reason
 
 
-async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_rollback(
+async def test_promote_force_guard_per_target_reanchor_pinning_and_rollback(
     opt_app, monkeypatch, tmp_path, caplog
 ) -> None:
     client = opt_app.client
@@ -2319,34 +2312,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     sel_bytes = sel_tmp.read_bytes()
     sel_sha = hashlib.sha256(sel_bytes).hexdigest()
 
-    # 1. Flex job cannot be promoted -> 400 with exact message
-    flex_job_id = uuid4()
-    mem_store.jobs[flex_job_id] = db.OptimizationJob(
-        id=flex_job_id,
-        target="rlm",
-        program_kind="flex",
-        config_json={},
-        progress_json={},
-        cancel_requested=False,
-        status="completed",
-        stage="completed",
-        dataset_source="builtin",
-        dataset_name="rlm.jsonl",
-        saved=True,
-        artifact_object_key="optimizations/artifacts/flex/rlm.json",
-        artifact_sha256=gate_sha,
-        artifact_size_bytes=len(gate_bytes),
-        report_json={"eligible": True, "saved": True},
-        created_at=datetime.now(UTC),
-    )
-    flex_promo = await client.post(f"/api/optimizations/jobs/{flex_job_id}/promote", json={})
-    assert flex_promo.status_code == 400
-    assert (
-        flex_promo.json()["detail"]
-        == "dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts."
-    )
-
-    # 2. --force ReAnchor run with eligible=False requires confirm_non_qualifying=True
+    # 1. --force ReAnchor run with eligible=False requires confirm_non_qualifying=True
     forced_id = uuid4()
     forced_key = "optimizations/artifacts/forced/memory.json"
     storage.objects[forced_key] = gate_bytes
@@ -2376,7 +2342,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
     assert unpinned_blocked.status_code == 422
     assert "registered decision provider" in unpinned_blocked.json()["detail"]
 
-    # 3. Per-target ReAnchor pinning: skills uses Provider A, memory uses Provider B,
+    # 2. Per-target ReAnchor pinning: skills uses Provider A, memory uses Provider B,
     #    and NEITHER clobbers workspace_settings.decision_model!
     prov_a = (
         await client.post(
@@ -2542,7 +2508,7 @@ async def test_promote_flex_blocked_force_guard_per_target_reanchor_pinning_and_
         "https://api.typesafe.ai",
     ) in built_calls
 
-    # 4. Rollback history stepping cleanly backward across P3 -> P2 -> P1 -> default!
+    # 3. Rollback history stepping cleanly backward across P3 -> P2 -> P1 -> default!
     mem_job_3 = uuid4()
     mem_key_3 = "optimizations/artifacts/mem-3/memory.json"
     storage.objects[mem_key_3] = gate_bytes
@@ -2854,7 +2820,6 @@ async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app
     job = await opt_app.store.create_job(
         None,
         target="memory",
-        program_kind="rlm",
         dataset_source="builtin",
         dataset_name="memory.jsonl",
         dataset_id=None,

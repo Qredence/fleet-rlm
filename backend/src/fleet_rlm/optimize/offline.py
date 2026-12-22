@@ -28,9 +28,6 @@ from .. import (
 )
 from .. import tools as tool_api
 from ..config import Settings
-from ..opt_spec import (
-    ProgramKind,
-)
 
 _LOG = logging.getLogger(__name__)
 
@@ -566,19 +563,16 @@ def _rlm_execution_context(
     settings: Settings,
     root_lm: dspy.BaseLM,
     *,
-    program_kind: ProgramKind,
     local_interpreter: bool,
     num_threads: int | None = None,
 ) -> Generator[_DaytonaSandboxPool | None]:
     with ExitStack() as stack:
-        options: dict[str, Any] = {}
+        options: dict[str, Any] = {"adapter": _CorrectiveActionXMLAdapter()}
         pool = None
-        if program_kind == "rlm":
-            options["adapter"] = _CorrectiveActionXMLAdapter()
-            if not local_interpreter:
-                pool = stack.enter_context(
-                    _ephemeral_daytona_pool(settings, pool_size=max(1, min(num_threads or 2, 4)))
-                )
-                options["interpreter_factory"] = pool.interpreter_factory
+        if not local_interpreter:
+            pool = stack.enter_context(
+                _ephemeral_daytona_pool(settings, pool_size=max(1, min(num_threads or 2, 4)))
+            )
+            options["interpreter_factory"] = pool.interpreter_factory
         with dspy.context(lm=root_lm, track_usage=True, **options):
             yield pool

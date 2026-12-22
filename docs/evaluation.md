@@ -4,8 +4,8 @@ Fleet evaluates the root Workspace RLM, Skill Selector, and MemoryGate. The
 offline optimizer loads JSONL records from [eval_datasets](../backend/eval_datasets/)
 as `dspy.Example` instances with explicit inputs. The splitter honors explicit
 splits and keeps related fixture lineages together. Skill Selector and
-MemoryGate use DSPy ReAnchor to fit decision thresholds. Flex, skill revision,
-and procedure-memory runs have their own contracts and produce no serving RLM
+MemoryGate use DSPy ReAnchor to fit decision thresholds. Skill revision and
+procedure-memory runs have their own contracts and produce no serving RLM
 artifacts.
 
 File-backed RLM, Skill Selector and MemoryGate jobs need no database argument;
@@ -154,7 +154,7 @@ native default.
 ```sh
 cd backend
 uv run --locked --env-file .env python -m fleet_rlm.optimize \
-  --target rlm --program rlm \
+  --target rlm \
   --dataset eval_datasets/rlm.jsonl --seed 0 --max-metric-calls 80 \
   --holdout-repeats 3 --num-threads 1 --log-dir "$FLEET_EVAL_OUTPUT/logs" \
   --output "$FLEET_EVAL_OUTPUT/candidate.json" \

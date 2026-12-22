@@ -8,7 +8,6 @@ function job(overrides: Partial<OptimizationJobDetail>): OptimizationJobDetail {
   return {
     id: 'job-skills',
     target: 'skills',
-    program_kind: null,
     status: 'completed',
     stage: 'completed',
     dataset_source: 'custom',

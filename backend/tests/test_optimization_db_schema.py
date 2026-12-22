@@ -132,9 +132,6 @@ def test_alembic_0009_migration_structure_and_orm_metadata() -> None:
         "updated_at",
     }
 
-    ds_cols = set(tables["optimization_datasets"].columns.keys())
-    assert {"storage_backend", "storage_volume"} <= ds_cols
-
     job_cols = set(tables["optimization_jobs"].columns.keys())
     assert {"heartbeat_at", "decision_provider_id"} <= job_cols
     job_fks = {
@@ -145,7 +142,7 @@ def test_alembic_0009_migration_structure_and_orm_metadata() -> None:
     assert job_fks == {("llm_providers", "SET NULL")}
 
     promo_cols = set(tables["optimization_promotions"].columns.keys())
-    assert {"decision_provider_id", "program_kind"} <= promo_cols
+    assert "decision_provider_id" in promo_cols
     promo_fks = {
         (fk.column.table.name, fk.ondelete)
         for fk in tables["optimization_promotions"].foreign_keys
@@ -231,7 +228,6 @@ async def test_create_optimization_job_locks_dataset_and_provider_for_key_share(
     job = await db.create_optimization_job(
         factory,  # type: ignore[arg-type]
         target="skills",
-        program_kind=None,
         dataset_source="custom",
         dataset_name="custom.jsonl",
         dataset_id=ds_id,
@@ -251,7 +247,6 @@ async def test_create_optimization_job_locks_dataset_and_provider_for_key_share(
         await db.create_optimization_job(
             factory,  # type: ignore[arg-type]
             target="skills",
-            program_kind=None,
             dataset_source="custom",
             dataset_name="custom.jsonl",
             dataset_id=ds_id,
@@ -265,7 +260,6 @@ async def test_create_optimization_job_locks_dataset_and_provider_for_key_share(
         await db.create_optimization_job(
             factory,  # type: ignore[arg-type]
             target="skills",
-            program_kind=None,
             dataset_source="custom",
             dataset_name="missing.jsonl",
             dataset_id=uuid4(),
@@ -474,7 +468,6 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
         job = await db.create_optimization_job(
             factory,
             target="rlm",
-            program_kind="rlm",
             dataset_source="builtin",
             dataset_name="rlm.jsonl",
             dataset_id=None,
@@ -491,7 +484,6 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
             factory,
             target="rlm",
             job_id=job_id,
-            program_kind="rlm",
             artifact_object_key=str(job_id),
             artifact_sha256="b" * 64,
             artifact_size_bytes=100,

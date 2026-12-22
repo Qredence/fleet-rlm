@@ -377,18 +377,12 @@ class OptimizationDataset(Base):
         CheckConstraint(
             "target IN ('rlm', 'skills', 'memory')", name="ck_optimization_datasets_target"
         ),
-        CheckConstraint(
-            "storage_backend IN ('neon', 'daytona_volume')",
-            name="ck_optimization_datasets_storage_backend",
-        ),
         UniqueConstraint("name", name=_OPT_DATASET_NAME_CONSTRAINT),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     name: Mapped[str]
     target: Mapped[str]
-    storage_backend: Mapped[str] = mapped_column(Text, server_default=text("'neon'"))
-    storage_volume: Mapped[str | None]
     object_key: Mapped[str]
     sha256: Mapped[str] = mapped_column(CHAR(64))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
@@ -420,7 +414,6 @@ class OptimizationJob(Base):
         ForeignKey("memories.id", name="fk_optimization_jobs_memory_id", ondelete="CASCADE"),
         index=True,
     )
-    program_kind: Mapped[str | None]
     status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
     stage: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
     dataset_source: Mapped[str]
@@ -497,7 +490,6 @@ class OptimizationPromotion(Base):
             ondelete="SET NULL",
         )
     )
-    program_kind: Mapped[str | None] = mapped_column(Text, server_default=text("'rlm'"))
     active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     promoted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

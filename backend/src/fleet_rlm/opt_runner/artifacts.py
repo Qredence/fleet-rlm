@@ -62,8 +62,6 @@ class OverviewData:
 async def _promoted_rlm_state(
     runtime: OptimizationRuntimeLike, settings: Settings, promotion: store.OptimizationPromotion
 ) -> dict[str, Any]:
-    if promotion.program_kind == "flex":
-        raise ValueError("A Flex promotion cannot supply RLM state")
     digest = promotion.artifact_sha256
     cached = runtime.rlm_state_cache.get(digest)
     if cached is not None:
@@ -212,10 +210,7 @@ async def resolve_active_artifacts(
             continue
         try:
             if target == "rlm":
-                if promo.program_kind == "flex":
-                    _LOG.warning("Skipping unsupported Flex promotion %s", promo.id)
-                else:
-                    rlm_state = await _promoted_rlm_state(runtime, updated, promo)
+                rlm_state = await _promoted_rlm_state(runtime, updated, promo)
                 continue
 
             decision = await _resolve_promotion_decision_lm(runtime, promo)

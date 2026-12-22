@@ -56,7 +56,6 @@ class OptimizationPromotionView(BaseModel):
     resolved_decision_model: str | None = None
     decision_provider_id: UUID | None = None
     decision_provider_name: str | None = None
-    program_kind: str | None = None
     optimized_score: float | None = None
     baseline_score: float | None = None
     activation_mode: Literal["qualified", "experimental"] | None = None
@@ -70,7 +69,6 @@ class OptimizationJobSummary(BaseModel):
 
     id: UUID
     target: store.OptimizationJobTarget
-    program_kind: str | None = None
     status: store.OptimizationJobStatus
     stage: str
     dataset_source: store.OptimizationDatasetSource
@@ -229,8 +227,6 @@ def _job_summary(runtime: Runtime, job: store.OptimizationJob) -> OptimizationJo
 def _report_only_reason(job: store.OptimizationJob) -> str | None:
     if job.target == "skill_revision":
         return "Skill revision evaluations cannot be promoted"
-    if job.program_kind == "flex":
-        return "dspy.Flex runs are evaluation-only; chat serving requires dspy.RLM artifacts."
     return None
 
 
@@ -725,7 +721,6 @@ def _validate_rlm_experiment(payload: OptimizationJobCreate) -> None:
     if experiment != "qualify" or frozen:
         if (
             payload.target != "rlm"
-            or payload.program_kind != "rlm"
             or payload.dataset_id in (None, "db")
             or payload.branch_mode == "direct_readonly"
         ):
@@ -994,7 +989,6 @@ async def promote_optimization_job(
     except Exception as error:
         raise HTTPException(422, f"Artifact validation failed: {error}") from error
 
-    promo_program_kind = job.program_kind if target == "rlm" else None
     rlm_fallback = (
         (await opt_runner.fallback_rlm_incumbent(runtime)).identity
         if rlm_incumbent is not None and rlm_incumbent.promotion_id is None
@@ -1011,7 +1005,6 @@ async def promote_optimization_job(
             artifact_size_bytes=job.artifact_size_bytes,
             resolved_decision_model=resolved_decision_model,
             decision_provider_id=decision_provider_id,
-            program_kind=promo_program_kind,
             rlm_incumbent=rlm_incumbent,
             rlm_fallback=rlm_fallback,
         )

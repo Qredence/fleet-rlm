@@ -162,7 +162,7 @@ Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill*
 
 ## Test project publication
 
-Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0021_project_direct_edits`, then confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
+Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0022_drop_volume_and_flex`, then confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
 
 1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions`. Omit it for a standalone session. Filter sessions by either `project_id` or `standalone=true`. Membership is permanent.
 2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID, SHA-256 and opaque `version`. A replacement can keep the same ID and digest while changing the version.

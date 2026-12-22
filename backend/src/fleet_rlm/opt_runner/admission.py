@@ -40,7 +40,7 @@ SKILL_REVISION_BENCHMARK = "route-skill-revision"
 async def _admission_incumbent(
     runtime: OptimizationRuntimeLike, spec: JobRunSpec
 ) -> RlmIncumbent | None:
-    if spec.target != "rlm" or spec.program_kind != "rlm":
+    if spec.target != "rlm":
         return None
     try:
         return await _resolve_rlm_incumbent(runtime)
@@ -249,7 +249,6 @@ def _job_config_snapshot(
     is_rlm = spec.target == "rlm"
     models = {role: credential.model for role, credential in spec.role_credentials.items()}
     snapshot: dict[str, Any] = {
-        "program_kind": spec.program_kind if is_rlm else None,
         "rlm_experiment": spec.rlm_experiment if is_rlm else None,
         "gepa_component_selector": spec.gepa_component_selector if is_rlm else None,
         "comparison_job_id": str(spec.comparison_job_id) if spec.comparison_job_id else None,
@@ -329,7 +328,6 @@ async def admit_optimization_job(
         return await store.create_optimization_job(
             runtime.sessionmaker,
             target=spec.target,
-            program_kind=spec.program_kind if spec.target == "rlm" else None,
             dataset_source=dataset.source,
             dataset_name=dataset.name,
             dataset_id=dataset.record.id if dataset.record is not None else None,

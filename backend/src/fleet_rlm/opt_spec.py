@@ -10,8 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 type RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"]
 type OptimizationTarget = Literal["rlm", "skills", "memory"]
-# Keep the existing inline enum in the public OpenAPI request schema.
-ProgramKind = Literal["rlm", "flex"]
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 
@@ -73,7 +71,6 @@ def snapshot(
 
 
 class _Options(BaseModel):
-    program_kind: ProgramKind = "rlm"
     rlm_experiment: Literal["qualify", "baseline", "search", "compare"] = "qualify"
     gepa_component_selector: Literal["default", "action"] = "default"
     comparison_job_id: UUID | None = None
@@ -126,24 +123,24 @@ class WorkerSpec(_Options, extra="forbid", hide_input_in_errors=True):
 
     @model_validator(mode="after")
     def check_inputs(self) -> Self:
-        native = self.target == "rlm" and self.program_kind == "rlm"
+        rlm = self.target == "rlm"
         if self.dataset is None:
             if self.target != "rlm":
                 raise ValueError(f"--dataset is required for --target {self.target}")
             if not (self.database_url or self.database_url_file):
                 raise ValueError("Provide --dataset, --database-url or --database-url-file")
-        if self.incumbent_file and not native:
-            raise ValueError("--incumbent-file requires --target rlm --program rlm")
+        if self.incumbent_file and not rlm:
+            raise ValueError("--incumbent-file requires --target rlm")
         if (self.rlm_experiment != "qualify" or self.candidate) and (
-            not native or self.dataset is None
+            not rlm or self.dataset is None
         ):
-            raise ValueError("RLM experiments require a native RLM and an explicit dataset")
+            raise ValueError("RLM experiments require --target rlm and an explicit dataset")
         if (self.rlm_experiment == "compare" or self.comparison_job_id) and not self.candidate:
             raise ValueError("Frozen comparison requires a verified candidate")
         if self.gepa_component_selector != "default" and (
-            not native or self.rlm_experiment == "baseline" or self.candidate
+            not rlm or self.rlm_experiment == "baseline" or self.candidate
         ):
-            raise ValueError("--gepa-component-selector action requires native RLM compilation")
+            raise ValueError("--gepa-component-selector action requires RLM compilation")
         if self.gepa_objective == "graded" and self.rlm_experiment != "search":
             raise ValueError("--gepa-objective graded requires --search-only")
         if self.rlm_experiment == "search" and self.max_metric_calls is None:

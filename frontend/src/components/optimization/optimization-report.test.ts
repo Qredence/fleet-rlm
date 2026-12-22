@@ -50,8 +50,6 @@ describe('runVerdict', () => {
       { kind: 'fail', title: 'Holdout comparison failed', subtitle: 'Candidate saved via --force.' }],
     ['a qualifying run', {},
       { kind: 'pass', title: 'Passed all promotion gates', subtitle: 'Quality checks passed for this run.' }],
-    ['a qualifying Flex run', { target: 'rlm', config_json: { program_kind: 'flex' } },
-      { kind: 'pass', title: 'Passed all promotion gates', subtitle: 'Passed holdout gates (dspy.Flex evaluation-only run).' }],
     ['a rejected run', { saved: false, report_json: { eligible: false } },
       { kind: 'fail', title: 'Gate rejected candidate', subtitle: 'Candidate did not satisfy all promotion gates; live traffic remains unchanged.' }],
     ['a rejected run saved with --force', { report_json: { eligible: false } },

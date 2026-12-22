@@ -27,7 +27,7 @@ from ..eval_qualification import (
 )
 from ..llm_registry import RoleModelConfig
 from ..opt_datasets import example_lineage
-from ..opt_spec import ProgramKind, RlmIncumbent, RoleName, canonical_json_sha256, snapshot
+from ..opt_spec import RlmIncumbent, RoleName, canonical_json_sha256, snapshot
 from ..resources import source_files
 from .common import (
     DEFAULT_HOLDOUT_REPEATS,
@@ -145,7 +145,7 @@ def _bind_frozen_search(
     case_specs_by_id: dict[str, opt_datasets.CaseSpec],
     *,
     dataset: Path | None,
-    incumbent: RlmIncumbent | None,
+    incumbent: RlmIncumbent,
     model_roles: dict[str, Any],
     holdout_repeats: int,
     disable_cache: bool,
@@ -155,8 +155,8 @@ def _bind_frozen_search(
     """Bind the same development inputs and runtime before opening either evaluation arm."""
     if experiment.mode != "search" and not experiment.search_report:
         return
-    if dataset is None or incumbent is None:
-        raise ValueError("Frozen search requires an explicit dataset and incumbent")
+    if dataset is None:
+        raise ValueError("Frozen search requires an explicit dataset")
     development = {k: splits[k] for k in ("train", "val")}
     dev_cases = [*splits["train"], *splits["val"]]
     dev_specs = case_specs_by_id
@@ -342,7 +342,6 @@ def optimize_rlm(
     database_url: str | None = None,
     dataset: Path | None = None,
     output_path: Path | None = None,
-    program_kind: ProgramKind = "rlm",
     train_ratio: float = 0.6,
     val_ratio: float | None = None,
     seed: int = 0,
@@ -365,8 +364,6 @@ def optimize_rlm(
 ) -> OptimizationResult:
     """Compare native GEPA's candidate against a frozen incumbent on paired holdout cases."""
     experiment.validate(
-        program_kind,
-        incumbent,
         holdout_repeats,
         auto,
         max_metric_calls,
@@ -409,7 +406,7 @@ def optimize_rlm(
     )
 
     root_lm, sub_lm = active_models["root_lm"], active_models["sub_lm"]
-    if incumbent is None and program_kind == "rlm":
+    if incumbent is None:
         incumbent = _configured_incumbent(settings, sub_lm)
     splits = {"train": trainset, "val": valset, "holdout": holdout}
     active_splits = experiment.fixture_splits(splits)
@@ -417,9 +414,7 @@ def optimize_rlm(
         raise ValueError("RLM case IDs must be unique across splits")
     active_ids = {id(example) for members in active_splits.values() for example in members}
     active_examples = [example for example in examples if id(example) in active_ids]
-    case_specs_by_id, any_web_tools = _build_case_specs(
-        active_examples, freeze_fixtures=program_kind == "rlm"
-    )
+    case_specs_by_id, any_web_tools = _build_case_specs(active_examples, freeze_fixtures=True)
     provenance = _dataset_provenance(active_examples, active_splits, case_specs_by_id)
     provenance.update(
         daytona_version=version("daytona"),
@@ -454,14 +449,8 @@ def optimize_rlm(
             "seed": seed,
             "num_threads": num_threads or dspy.settings.num_threads,
             "local_interpreter": local_interpreter,
-            "daytona_pool_size": (
-                max(1, min(num_threads or 2, 4))
-                if program_kind == "rlm" and not local_interpreter
-                else 0
-            ),
-            "daytona_image": (
-                settings.daytona_image if program_kind == "rlm" and not local_interpreter else None
-            ),
+            "daytona_pool_size": 0 if local_interpreter else max(1, min(num_threads or 2, 4)),
+            "daytona_image": None if local_interpreter else settings.daytona_image,
             "daytona_region": settings.daytona_region,
             "network_allow_domains": sorted(settings.daytona_network_allow_domains),
             "daytona_optimize_spot": settings.daytona_optimize_spot,
@@ -499,18 +488,15 @@ def optimize_rlm(
         experiment.mode, "holdout"
     )
 
-    gepa_trainset = _with_case_id_inputs(trainset) if program_kind == "rlm" else list(trainset)
-    gepa_valset = _with_case_id_inputs(valset) if program_kind == "rlm" else list(valset)
     repeated_holdout = _repeat_holdout_examples(
         eval_cases,
         repeats=holdout_repeats,
-        include_case_id=(program_kind == "rlm"),
         experimental=experiment.mode != "qualify",
     )
     mlflow_run_id: str | None = None
     with _mlflow_tracking(settings, "rlm") as mlflow_active:
         mlflow_run_id = _active_mlflow_run_id()
-        if program_kind == "rlm" and not local_interpreter:
+        if not local_interpreter:
             progress.emit(
                 "provisioning_sandboxes",
                 "Provisioning ephemeral Daytona sandboxes",
@@ -519,7 +505,6 @@ def optimize_rlm(
         with _rlm_execution_context(
             settings,
             root_lm,
-            program_kind=program_kind,
             local_interpreter=local_interpreter,
             num_threads=num_threads,
         ) as pool:
@@ -531,11 +516,7 @@ def optimize_rlm(
                 include_web_tools=any_web_tools,
                 case_specs=case_specs_by_id,
             )
-            student: dspy.Module = (
-                dspy.Flex(rlm.WorkspaceTask)
-                if program_kind == "flex"
-                else workspace_program(optimized_state=incumbent.state if incumbent else None)
-            )
+            student = workspace_program(optimized_state=incumbent.state)
             evaluate = _arm_evaluator(
                 repeated_holdout, metric, progress, split_label, num_threads, experiment.mode
             )
@@ -546,7 +527,7 @@ def optimize_rlm(
                 "target": "rlm",
                 "evaluation_mode": experiment.mode,
                 "evaluation_split": "val" if experiment.mode == "search" else split_label,
-                "rlm_incumbent": incumbent.identity.model_dump(mode="json") if incumbent else None,
+                "rlm_incumbent": incumbent.identity.model_dump(mode="json"),
                 "provenance": provenance,
                 "models": model_roles,
                 "mlflow_run_id": mlflow_run_id,
@@ -568,8 +549,8 @@ def optimize_rlm(
             else:
                 compiled = _compile_rlm_candidate(
                     student,
-                    trainset=gepa_trainset,
-                    valset=gepa_valset,
+                    trainset=_with_case_id_inputs(trainset),
+                    valset=_with_case_id_inputs(valset),
                     metric=search_metric,
                     reflection_lm=active_models["reflection_lm"],
                     num_threads=num_threads,
@@ -662,7 +643,6 @@ def optimize_rlm(
         )
         candidate_history = _extract_gepa_candidate_history(detailed)
         report |= {
-            "program_kind": program_kind,
             "instructions_changed": instructions_changed,
             "baseline_instructions": baseline_instructions,
             "optimized_instructions": optimized_instructions,
@@ -734,7 +714,6 @@ def optimize_rlm(
             mlflow.log_params(
                 {
                     "target": "rlm",
-                    "program_kind": program_kind,
                     "evaluation_mode": experiment.mode,
                     "gepa_variant": report["gepa_variant"],
                     "gepa_frontier": report["gepa_frontier"],

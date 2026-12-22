@@ -158,10 +158,9 @@ def _check_rlm_promotion_identity(
 async def _check_rlm_admission(
     connection: AsyncSession,
     target: OptimizationJobTarget,
-    program_kind: str | None,
     incumbent: IncumbentIdentity | None,
 ) -> None:
-    if target != "rlm" or program_kind == "flex":
+    if target != "rlm":
         return
     if incumbent is None:
         raise ValueError("RLM job admission requires an incumbent snapshot")
@@ -183,7 +182,6 @@ async def create_optimization_job(
     db: SessionFactory,
     *,
     target: OptimizationJobTarget,
-    program_kind: str | None,
     dataset_source: OptimizationDatasetSource,
     dataset_name: str | None,
     dataset_id: UUID | None,
@@ -199,7 +197,7 @@ async def create_optimization_job(
         OptimizationJobBusyError(f"Target '{target}' already has an active optimization job"),
     ):
         async with db.begin() as connection:
-            await _check_rlm_admission(connection, target, program_kind, rlm_incumbent)
+            await _check_rlm_admission(connection, target, rlm_incumbent)
             if dataset_id is not None:
                 dataset = await connection.get(
                     OptimizationDataset,
@@ -218,7 +216,6 @@ async def create_optimization_job(
             job = OptimizationJob(
                 target=target,
                 memory_id=memory_id,
-                program_kind=program_kind,
                 status="queued",
                 stage="queued",
                 dataset_source=dataset_source,
@@ -371,7 +368,6 @@ async def promote_optimization_artifact(
     artifact_size_bytes: int,
     resolved_decision_model: str | None,
     decision_provider_id: UUID | None = None,
-    program_kind: str | None = None,
     rlm_incumbent: IncumbentIdentity | None = None,
     rlm_fallback: IncumbentIdentity | None = None,
 ) -> OptimizationPromotion:
@@ -396,9 +392,6 @@ async def promote_optimization_artifact(
                 active.active = False
                 active.rolled_back_at = func.now()
             await connection.flush()
-            effective_program_kind = (
-                program_kind if program_kind is not None else ("rlm" if target == "rlm" else None)
-            )
             promotion = OptimizationPromotion(
                 target=target,
                 job_id=job_id,
@@ -407,7 +400,6 @@ async def promote_optimization_artifact(
                 artifact_size_bytes=artifact_size_bytes,
                 resolved_decision_model=resolved_decision_model,
                 decision_provider_id=decision_provider_id,
-                program_kind=effective_program_kind,
                 active=True,
             )
             connection.add(promotion)

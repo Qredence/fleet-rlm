@@ -5,7 +5,6 @@ export function optimizationJob(changes: Partial<OptimizationJobDetail> = {}): O
   return {
     id: 'job-1',
     target: 'memory',
-    program_kind: null,
     status: 'completed',
     stage: 'completed',
     dataset_source: 'builtin',
