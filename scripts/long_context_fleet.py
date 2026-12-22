@@ -25,7 +25,7 @@ def main():
     import uvicorn
     from dspy._vendor.lm15.transports import StdlibTransport
     from fleet_rlm.http import chat
-    from fleet_rlm.http import turn as turns
+    from fleet_rlm.http.turn import execution as turns
 
     dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
     active = contextvars.ContextVar("benchmark_meter", default=None)

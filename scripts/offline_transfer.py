@@ -23,7 +23,8 @@ def serve():
     import uvicorn
     from fleet_rlm import agent, api
     from fleet_rlm.config import Settings
-    from fleet_rlm.http import turn, turn_workspace
+    from fleet_rlm.http.turn import execution as turn
+    from fleet_rlm.http.turn import workspace as turn_workspace
 
     sys.path.insert(0, str(ROOT / "backend/tests"))
     from test_phase3_api import OfflineStorage
@@ -109,9 +110,9 @@ def serve():
     api.Settings = lambda: settings
     api.ObjectStorage = Objects
     api.make_daytona_client = client
-    turn._consolidate = AsyncMock()
-    turn._chat_sandbox = sandbox
-    turn._hydrate_workspace = AsyncMock(return_value=0)
+    turn.consolidate_turn = AsyncMock()
+    turn.chat_sandbox = sandbox
+    turn.hydrate_workspace = AsyncMock(return_value=0)
     turn_workspace.list_new_artifacts = discover
     turn_workspace.download_workspace_file = download
     agent.run_workspace_task = simulate

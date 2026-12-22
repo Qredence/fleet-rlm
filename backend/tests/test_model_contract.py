@@ -20,7 +20,8 @@ from test_phase2_engine import settings as settings
 from fleet_rlm import eval_metrics, memory, rlm, skills, tools
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
-from fleet_rlm.http.turn_workspace import ProjectFiles, _session_tools
+from fleet_rlm.http.turn.project_files import ProjectFiles
+from fleet_rlm.http.turn.workspace import session_tools
 from fleet_rlm.interpreter import make_interpreter_factory
 from fleet_rlm.optimize import offline, rlm_cases
 from fleet_rlm.optimize.datasets import load_rlm_dataset
@@ -59,7 +60,7 @@ async def _unused(*_args, **_kwargs):
 def _session_and_project_tools() -> list[dspy.Tool]:
     history = [{"user_run_id": RUN_ID}]
     files = ProjectFiles(None, None, None, None, 1)  # type: ignore[arg-type]
-    return [*_session_tools(None, UUID(RUN_ID), None, history, None, 1), *files.tools()]
+    return [*session_tools(None, UUID(RUN_ID), None, history, None, 1), *files.tools()]
 
 
 async def test_turn_messages(web_settings, registry, selection, tmp_path, golden):

@@ -18,7 +18,7 @@ import pytest
 
 from fleet_rlm import agent, opt_datasets, skill_revision_eval, skills, workspace_files
 from fleet_rlm.config import Settings
-from fleet_rlm.http import turn as turn_module
+from fleet_rlm.http.turn import execution as turn_module
 from fleet_rlm.opt_runner import ActiveArtifacts
 from fleet_rlm.optimize import offline as offline_module
 from fleet_rlm.optimize import rlm_cases
@@ -668,7 +668,7 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
     monkeypatch.setattr(
         turn_module, "_interactive_models", AsyncMock(return_value=((lm, "test"), lm))
     )
-    monkeypatch.setattr(turn_module, "_session_tools", lambda *_a, **_kw: [])
+    monkeypatch.setattr(turn_module, "session_tools", lambda *_a, **_kw: [])
     monkeypatch.setattr(turn_module, "skill_read_tools", lambda *_a, **_kw: [])
     monkeypatch.setattr(turn_module, "load_host_tools", lambda *_a, **_kw: {})
     monkeypatch.setattr(agent, "run_workspace_task", fake_run_workspace)
