@@ -1,42 +1,117 @@
-# Fleet-RLM
+<div align="center">
 
-Fleet-RLM is an open-source workspace for running recursive language models on files, research, and code. The agent writes and runs Python in an isolated Daytona sandbox, delegates parts of a task to subagents, and streams their activity back to the workspace.
+<h1>Fleet-RLM</h1>
 
-- **Work with real files.** Upload spreadsheets, CSVs, Parquet, PDFs, or code up to 100 MiB. Fleet can inspect and transform the data, then publish charts, reports, and other downloadable artifacts.
-- **See how a task ran.** Follow Python execution and delegated work as it happens. Reopen a session to review its activity and pick up where you left off.
-- **Reuse what works.** Pin a skill such as `@xlsx` or `@report-writing`, install a skill from a generated `SKILL.md`, or review procedure memories for use in future turns.
+<p><strong>An open-source workspace for running recursive language models<br>on your files, research, and code.</strong></p>
 
-Try uploading a spreadsheet and asking Fleet to check for missing data, chart a trend, and export the cleaned rows. You can inspect the Python output alongside the finished files.
+<p>
+  <a href="https://pypi.org/project/fleet-rlm/"><img alt="PyPI version" src="https://img.shields.io/pypi/v/fleet-rlm?style=flat-square&labelColor=262626&color=525252"></a>
+  <a href="https://pypi.org/project/fleet-rlm/"><img alt="Supported Python versions" src="https://img.shields.io/pypi/pyversions/fleet-rlm?style=flat-square&labelColor=262626&color=525252"></a>
+  <a href="./LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/Qredence/fleet-rlm?style=flat-square&labelColor=262626&color=525252"></a>
+  <a href="https://dspy.ai"><img alt="Built with DSPy" src="https://img.shields.io/badge/built_with-DSPy-525252?style=flat-square&labelColor=262626"></a>
+</p>
 
-Fleet uses DSPy’s `dspy.RLM` for execution. Postgres stores sessions and memories, and private object storage keeps uploads and artifacts available when a sandbox is replaced.
+<p>
+  <a href="https://docs.qredence.ai/fleet-rlm/overview">Documentation</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="./docs/architecture.md">Architecture</a> ·
+  <a href="./CHANGELOG.md">Changelog</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workspace-dark.png">
+  <img alt="A Fleet-RLM project: a thread that cleaned and charted a sales spreadsheet, beside the project’s shared context panel" src="./docs/assets/workspace-light.png" width="900">
+</picture>
+
+</div>
+
+<br>
+
+The agent writes and runs Python in an isolated [Daytona](https://www.daytona.io) sandbox, hands parts of a task to subagents, and streams every step back to you. It builds on [Recursive Language Models](https://arxiv.org/abs/2512.24601) and DSPy’s `dspy.RLM`.
+
+## Features
+
+- **Real files.** Upload spreadsheets, PDFs, Office documents, or code up to 100 MiB. Download charts, reports, and data.
+- **Visible work.** Follow the Python, its output, and each subagent live.
+- **Projects.** Share sources, results, and knowledge across threads.
+- **Skills.** Pin a bundled skill such as `@xlsx` or `@report-writing`, or install your own.
+- **Memory and optimization.** Review what Fleet remembers and tune its prompts with DSPy.
+
+On generated 1.059M-token file sets, too large for GPT-6 Luna’s context window, Fleet with Luna got 8 of 8 runs right. Fixed chunking got 4 of 8. [See all results](./docs/evaluation.md#results-of-record), including where Fleet is slower or trails.
 
 ## Quick start
 
-**You'll need** Python 3.13 or 3.14 and `uv`, the Node version in [`.node-version`](./.node-version) and pnpm 12.23.0, Neon Postgres 18 with a private Object Storage bucket on the same branch, a Daytona v2 API key and sandbox image, and LLM and TypeSafe credentials.
+| Requirement | Details |
+| --- | --- |
+| **Python** | 3.13 or 3.14, with [uv](https://docs.astral.sh/uv/) |
+| **Node.js** | The version in [`.node-version`](./.node-version), with pnpm 12 |
+| **Neon** | Postgres 18 and a private Object Storage bucket on the same branch |
+| **API keys** | Daytona v2 and an LLM provider |
+| **Optional** | TypeSafe for automatic skill selection and memory, Tavily for web research |
 
-**1. Configure the backend.** Copy [`backend/.env.example`](./backend/.env.example) to `backend/.env` and fill in the storage, Daytona, and model settings. Use the pooled URL for `FLEET_DATABASE_URL` and the direct URL for `FLEET_DATABASE_DIRECT_URL`. Both URLs should point to the same Neon branch and database with TLS and channel binding enabled. To enable optional web research, set `TAVILY_API_KEY` in `backend/.env`. Basic chat works without it, so you can leave it empty to start.
-
-**2. Install and migrate.** Run these commands from the repository root.
+**1. Install and configure**
 
 ```bash
-(cd backend && uv sync --locked --python 3.13 && uv run --locked --env-file .env alembic upgrade head)
-(cd frontend && pnpm install --frozen-lockfile)
+git clone https://github.com/Qredence/fleet-rlm.git
+cd fleet-rlm/backend
+uv sync --locked
+uv run fleet-rlm init      # guided setup: writes backend/.env and checks each service
+uv run fleet-rlm sandbox   # build the Daytona sandbox image
+uv run fleet-rlm migrate   # apply database migrations
+cd ../frontend
+pnpm install --frozen-lockfile
 ```
 
-**3. Start Fleet.** Run `make dev-backend` and `make dev-frontend` in separate terminals from the repository root. Open [http://localhost:5173](http://localhost:5173) to start a session.
+**2. Start Fleet** from the repository root, in two terminals
 
-The backend checks the database revision on startup. If the database is behind the installed Fleet-RLM version, run the migration command from step 2 with the same database configuration used by the backend, then restart it. If the database is newer than the installed version, deploy a Fleet-RLM version that supports the database revision.
+```bash
+make dev-backend
+```
 
-To run only the API from PyPI with `uv tool install fleet-rlm`, follow [Run the API from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-the-api-from-pypi).
+```bash
+make dev-frontend
+```
 
-If you’re upgrading from Fleet 0.14.0, follow the [workspace backup instructions](./CHANGELOG.md#upgrade-from-0140) before applying migrations.
+Open [localhost:5173](http://localhost:5173), upload a spreadsheet, and ask Fleet to check for missing data, chart a trend, and export the cleaned rows.
 
-## Checks and docs
+<details>
+<summary><strong>Run only the API from PyPI</strong></summary>
 
-Run `make check` from the repository root for backend and frontend verification. CircleCI runs public PR checks without Neon credentials. Its [Neon smoke workflow](./docs/runbooks/operating-fleet-rlm.md#configure-the-neon-smoke-workflow) runs on pushes to `main` and can be triggered manually from `main`.
+<br>
 
-- [Architecture](./docs/architecture.md) for the turn lifecycle, durable files and memory, and runtime boundaries.
-- [Operator runbook](./docs/runbooks/operating-fleet-rlm.md) for shared deployments, providers, ChatGPT plan setup, sandbox images, MLflow, optimization, and Neon smoke configuration.
-- [Glossary](./GLOSSARY.md) for domain terms such as Session, Workspace, Turn, and Run.
-- [Contributor guide](./AGENTS.md) for repository conventions and verification commands.
-- [Changelog](./CHANGELOG.md) for release history and migration notes.
+The `fleet-rlm` package contains the API without the web workspace. Install it with `uv tool install fleet-rlm`, then follow [Run the API from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-the-api-from-pypi).
+
+</details>
+
+<details>
+<summary><strong>Upgrade an existing installation</strong></summary>
+
+<br>
+
+Run `uv run fleet-rlm migrate` from `backend/`, then restart the backend. If startup reports a database newer than your installed version, deploy a Fleet-RLM version that supports it.
+
+Coming from 0.14.0? [Back up your workspace](./CHANGELOG.md#upgrade-from-0140) before migrating.
+
+</details>
+
+## How it works
+
+A React workspace talks to a FastAPI backend, which runs `dspy.RLM` against a Daytona sandbox. Postgres and object storage keep your threads, memories, and files when a sandbox is replaced. Model, database, and storage credentials stay on the host.
+
+## Documentation
+
+| Guide | Covers |
+| --- | --- |
+| [Architecture](./docs/architecture.md) | Turn lifecycle, storage, runtime boundaries |
+| [Operator runbook](./docs/runbooks/operating-fleet-rlm.md) | Deployment, providers, sandbox images, MLflow |
+| [Evaluation](./docs/evaluation.md) | Benchmarks and optimization |
+| [Glossary](./GLOSSARY.md) | Session, Workspace, Turn, Run |
+
+## Contributing
+
+Read the [contributor guide](./AGENTS.md), then run `make check` before opening a pull request. Report vulnerabilities through the [security policy](./SECURITY.md).
+
+<div align="center">
+<br>
+<sub><a href="./LICENSE">MIT License</a> · Made by <a href="https://github.com/Qredence">Qredence</a></sub>
+</div>
