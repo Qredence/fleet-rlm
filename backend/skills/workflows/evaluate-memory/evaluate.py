@@ -26,8 +26,8 @@ from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 from fleet_rlm.opt_runner import MEMORY_EVALUATION_POOL_SIZE
-from fleet_rlm.optimize.common import _ProgressEmitter, _write_json_atomic, guard_database_url
-from fleet_rlm.optimize.offline import _ephemeral_daytona_pool
+from fleet_rlm.optimize.common import ProgressEmitter, guard_database_url, write_json_atomic
+from fleet_rlm.optimize.offline import ephemeral_daytona_pool
 from fleet_rlm.skills import (
     SkillDefinition,
     SkillRegistry,
@@ -538,7 +538,7 @@ def evaluate(config, settings, db_url, progress):
     root, sub = [dspy.LM.load_state(config[key]).copy(cache=False) for key in ("root", "sub")]
     current = config["content"]
     versions = {"baseline": "", "current": current}
-    with _ephemeral_daytona_pool(settings, pool_size=THREADS) as pool:
+    with ephemeral_daytona_pool(settings, pool_size=THREADS) as pool:
         runner = Replay(
             settings,
             cases,
@@ -601,7 +601,7 @@ if __name__ == "__main__":
     try:
         config = json.loads(config_path.read_text())
         settings = Settings()
-        report = evaluate(config, settings, db_path.read_text(), _ProgressEmitter(progress_path))
+        report = evaluate(config, settings, db_path.read_text(), ProgressEmitter(progress_path))
     except CancelledError:
         raise SystemExit(1) from None
-    _write_json_atomic(report_path, {"report": report})
+    write_json_atomic(report_path, {"report": report})

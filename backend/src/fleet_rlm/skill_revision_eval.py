@@ -15,12 +15,12 @@ from .config import Settings
 from .evals import load_strict_json
 from .opt_runner import SKILL_REVISION_BENCHMARK
 from .optimize.common import (
+    ProgressEmitter,
     _active_mlflow_run_id,
-    _mlflow_tracking,
-    _ProgressEmitter,
-    _write_json_atomic,
     file_worker_settings,
     load_role_credentials,
+    mlflow_tracking,
+    write_json_atomic,
 )
 from .skills import MAX_SKILL_BYTES, SkillRegistry, parse_skill, select_skills
 
@@ -109,7 +109,7 @@ def behavior_verdict(probes: dict) -> str:
     return "Passed" if probes["label_only_control"]["passed"] else "Inconclusive"
 
 
-async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmitter) -> dict:
+async def evaluate(settings: Settings, credentials: dict, progress: ProgressEmitter) -> dict:
     task = asyncio.current_task()
     assert task is not None
     loop = asyncio.get_running_loop()
@@ -222,13 +222,13 @@ def main() -> None:
     credentials_path, progress_path, report_path = map(Path, sys.argv[1:])
     settings = file_worker_settings()
     credentials = load_role_credentials(credentials_path)
-    progress = _ProgressEmitter(progress_path)
+    progress = ProgressEmitter(progress_path)
     try:
-        with _mlflow_tracking(settings, "skill_revision") as tracked:
+        with mlflow_tracking(settings, "skill_revision") as tracked:
             report = asyncio.run(evaluate(settings, credentials, progress))
             if tracked:
                 report["mlflow_run_id"] = _active_mlflow_run_id()
-            _write_json_atomic(report_path, {"report": report})
+            write_json_atomic(report_path, {"report": report})
             if tracked:
                 mlflow.log_artifact(str(report_path))
     except asyncio.CancelledError:

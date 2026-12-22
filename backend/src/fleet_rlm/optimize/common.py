@@ -40,7 +40,7 @@ DEFAULT_HOLDOUT_REPEATS = 3
 _VALID_ROLE_NAMES = get_args(RoleName.__value__)
 
 
-def _role_provenance(
+def role_provenance(
     model: str, spec: RoleModelConfig | None, extra_secrets: Sequence[str]
 ) -> dict[str, Any]:
     """Only public routing metadata belongs in a report."""
@@ -116,7 +116,7 @@ class OptimizationResult:
     report: dict[str, Any] = field(default_factory=dict)
 
 
-class _ProgressEmitter:
+class ProgressEmitter:
     """Thread-safe JSONL writer for live UI progress tracking with cumulative stage timeline."""
 
     def __init__(
@@ -237,13 +237,13 @@ def _active_mlflow_run_id() -> str | None:
     return run.info.run_id if run else None
 
 
-def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
+def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     write_private_file(path, (json.dumps(payload, indent=2, default=str) + "\n").encode())
 
 
 @contextmanager
-def _mlflow_tracking(
+def mlflow_tracking(
     settings: Settings, target: OptimizationTarget | Literal["skill_revision"]
 ) -> Generator[bool]:
     if not settings.mlflow_tracking_uri:

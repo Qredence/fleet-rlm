@@ -257,7 +257,7 @@ def run(output, incumbent, compare=False):
         return score_answer(prediction.answer, example.gold)[2]
 
     os.chdir(output)
-    with meter.serve() as base, optimize.common._mlflow_tracking(settings, "rlm"):
+    with meter.serve() as base, optimize.common.mlflow_tracking(settings, "rlm"):
         report["runs"].append(optimize.common._active_mlflow_run_id())
         lm = dspy.LM(
             f"openai-chat:{runtime.LUNA}",

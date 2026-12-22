@@ -37,34 +37,34 @@ from .common import (
     DEFAULT_MAX_METRIC_CALLS,
     DEFAULT_OUTPUTS,
     OptimizationResult,
+    ProgressEmitter,
     _active_mlflow_run_id,
-    _mlflow_tracking,
-    _ProgressEmitter,
-    _role_provenance,
     _write_report_artifact,
     guard_database_url,
+    mlflow_tracking,
+    role_provenance,
 )
 from .datasets import HISTORICAL_SKIP_REASONS, load_rlm_dataset, load_rlm_examples_from_db
 from .offline import (
-    _OfflineWorkspaceProgram,
-    _rlm_execution_context,
+    OfflineWorkspaceProgram,
+    rlm_execution_context,
 )
 from .rlm_cases import (
     RlmExperiment,
-    _build_case_specs,
-    _dataset_provenance,
-    _program_changed,
-    _repeat_holdout_examples,
-    _with_case_id_inputs,
+    build_case_specs,
+    dataset_provenance,
+    program_changed,
+    repeat_holdout_examples,
+    with_case_id_inputs,
 )
 from .rlm_gepa import (
-    _bind_gepa_log_dir,
-    _build_instruction_diffs,
-    _compile_rlm_candidate,
-    _extract_gepa_candidate_history,
-    _extract_predictor_instructions,
-    _GepaProgress,
-    _save_candidate,
+    GepaProgress,
+    bind_gepa_log_dir,
+    build_instruction_diffs,
+    compile_rlm_candidate,
+    extract_gepa_candidate_history,
+    extract_predictor_instructions,
+    save_candidate,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -83,7 +83,7 @@ def _finish_rlm_baseline(
     target_path: Path,
     log_dir: Path | None,
     mlflow_active: bool,
-    progress: _ProgressEmitter,
+    progress: ProgressEmitter,
 ) -> OptimizationResult:
     families = summarize_families(baseline.rows)
     score = baseline.score if baseline.complete else None
@@ -164,7 +164,7 @@ def _bind_frozen_search(
     dev_cases = [*splits["train"], *splits["val"]]
     dev_specs = case_specs_by_id
     if experiment.mode == "compare":
-        dev_specs, _ = _build_case_specs(dev_cases, freeze_fixtures=True)
+        dev_specs, _ = build_case_specs(dev_cases, freeze_fixtures=True)
     search = json.loads(experiment.search_report.read_bytes()) if experiment.search_report else None
     objective = experiment.objective_version
     if search is not None:
@@ -175,7 +175,7 @@ def _bind_frozen_search(
     binding = {
         "gepa_objective": objective,
         "dataset_file": hashlib.sha256(dataset.read_bytes()).hexdigest(),
-        "development": _dataset_provenance(dev_cases, development, dev_specs),
+        "development": dataset_provenance(dev_cases, development, dev_specs),
         "incumbent": incumbent.identity.model_dump(mode="json"),
         "models": model_roles,
         "holdout_repeats": holdout_repeats,
@@ -224,7 +224,7 @@ def _experiment_models(
         if disable_cache or role == "judge_lm":
             lm.cache = False
         active_models[role] = lm
-        route = _role_provenance(lm.model if spec else name, spec, extra_secrets)
+        route = role_provenance(lm.model if spec else name, spec, extra_secrets)
         if spec:
             route.update(api_mode=spec.api_mode, timeout=spec.timeout)
             if spec.reasoning_effort:
@@ -358,7 +358,7 @@ def optimize_rlm(
     allow_direct: bool = False,
     local_interpreter: bool = False,
     log_dir: Path | None = None,
-    progress: _ProgressEmitter | None = None,
+    progress: ProgressEmitter | None = None,
     role_models: Mapping[RoleName, RoleModelConfig] | None = None,
     incumbent: RlmIncumbent | None = None,
     experiment: RlmExperiment = RlmExperiment(),
@@ -374,10 +374,10 @@ def optimize_rlm(
     )
     frozen = experiment.candidate is not None
     if log_dir is not None and not frozen and experiment.mode in {"search", "qualify"}:
-        _bind_gepa_log_dir(log_dir, experiment)
+        bind_gepa_log_dir(log_dir, experiment)
 
     extra_secrets = llm.optimizer_secrets(settings, database_url, role_models)
-    progress = progress or _ProgressEmitter(None)
+    progress = progress or ProgressEmitter(None)
     progress.add_secrets(extra_secrets)
     progress.emit("loading_dataset", "Loading evaluation dataset")
     examples, skipped_cases = _experiment_examples(
@@ -415,8 +415,8 @@ def optimize_rlm(
         raise ValueError("RLM case IDs must be unique across splits")
     active_ids = {id(example) for members in active_splits.values() for example in members}
     active_examples = [example for example in examples if id(example) in active_ids]
-    case_specs_by_id, any_web_tools = _build_case_specs(active_examples, freeze_fixtures=True)
-    provenance = _dataset_provenance(active_examples, active_splits, case_specs_by_id)
+    case_specs_by_id, any_web_tools = build_case_specs(active_examples, freeze_fixtures=True)
+    provenance = dataset_provenance(active_examples, active_splits, case_specs_by_id)
     provenance.update(
         daytona_version=version("daytona"),
         runtime_sha256=canonical_json_sha256(
@@ -493,13 +493,13 @@ def optimize_rlm(
         experiment.mode, "holdout"
     )
 
-    repeated_holdout = _repeat_holdout_examples(
+    repeated_holdout = repeat_holdout_examples(
         eval_cases,
         repeats=holdout_repeats,
         experimental=experiment.mode != "qualify",
     )
     mlflow_run_id: str | None = None
-    with _mlflow_tracking(settings, "rlm") as mlflow_active:
+    with mlflow_tracking(settings, "rlm") as mlflow_active:
         mlflow_run_id = _active_mlflow_run_id()
         if not local_interpreter:
             progress.emit(
@@ -507,14 +507,14 @@ def optimize_rlm(
                 "Provisioning ephemeral Daytona sandboxes",
                 message=f"train={len(trainset)} val={len(valset)} holdout={len(holdout)}",
             )
-        with _rlm_execution_context(
+        with rlm_execution_context(
             settings,
             root_lm,
             local_interpreter=local_interpreter,
             num_threads=num_threads,
         ) as pool:
             workspace_program = partial(
-                _OfflineWorkspaceProgram,
+                OfflineWorkspaceProgram,
                 settings,
                 sub_lm=sub_lm,
                 pool=pool,
@@ -548,14 +548,14 @@ def optimize_rlm(
                     report=report,
                     models=active_models,
                 )
-            search_progress = _GepaProgress(progress, baseline_score, resolved_max_metric_calls)
+            search_progress = GepaProgress(progress, baseline_score, resolved_max_metric_calls)
             if candidate_state is not None:
                 compiled = workspace_program(optimized_state=candidate_state)
             else:
-                compiled = _compile_rlm_candidate(
+                compiled = compile_rlm_candidate(
                     student,
-                    trainset=_with_case_id_inputs(trainset),
-                    valset=_with_case_id_inputs(valset),
+                    trainset=with_case_id_inputs(trainset),
+                    valset=with_case_id_inputs(valset),
                     metric=search_metric,
                     reflection_lm=active_models["reflection_lm"],
                     num_threads=num_threads,
@@ -570,10 +570,10 @@ def optimize_rlm(
             candidate = evaluate(compiled, "candidate", baseline_score)
             optimized_score = candidate.score
 
-        instructions_changed = _program_changed(student, compiled)
-        baseline_instructions = _extract_predictor_instructions(student)
-        optimized_instructions = _extract_predictor_instructions(compiled)
-        instruction_diffs = _build_instruction_diffs(baseline_instructions, optimized_instructions)
+        instructions_changed = program_changed(student, compiled)
+        baseline_instructions = extract_predictor_instructions(student)
+        optimized_instructions = extract_predictor_instructions(compiled)
+        instruction_diffs = build_instruction_diffs(baseline_instructions, optimized_instructions)
         complete = baseline.complete and candidate.complete
         baseline_summary = summarize_holdout(baseline.rows) if baseline.complete else {}
         candidate_summary = summarize_holdout(candidate.rows) if candidate.complete else {}
@@ -635,9 +635,7 @@ def optimize_rlm(
             best_score=optimized_score,
             message=comparison_message,
         )
-        candidate_sha256 = (
-            _save_candidate(compiled, target_path, candidate_bytes) if saved else None
-        )
+        candidate_sha256 = save_candidate(compiled, target_path, candidate_bytes) if saved else None
 
         detailed = getattr(compiled, "detailed_results", None)
         search_metric_calls = getattr(detailed, "total_metric_calls", None)
@@ -646,7 +644,7 @@ def optimize_rlm(
             if isinstance(search_metric_calls, int) and not isinstance(search_metric_calls, bool)
             else None
         )
-        candidate_history = _extract_gepa_candidate_history(detailed)
+        candidate_history = extract_gepa_candidate_history(detailed)
         report |= {
             "instructions_changed": instructions_changed,
             "baseline_instructions": baseline_instructions,

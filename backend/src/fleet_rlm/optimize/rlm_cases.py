@@ -20,7 +20,7 @@ def _example_skill_names(example: dspy.Example) -> tuple[str, ...]:
     )
 
 
-def _build_case_specs(
+def build_case_specs(
     examples: Sequence[dspy.Example],
     *,
     freeze_fixtures: bool = False,
@@ -53,7 +53,7 @@ def _build_case_specs(
     return by_id, any_web
 
 
-def _with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]:
+def with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]:
     wrapped: list[dspy.Example] = []
     for index, ex in enumerate(examples, 1):
         copied = ex.copy()
@@ -101,7 +101,7 @@ def _case_provenance_sha256(
     return canonical_json_sha256(payload, allow_nan=True)
 
 
-def _dataset_provenance(
+def dataset_provenance(
     examples: Sequence[dspy.Example],
     splits: Mapping[str, Sequence[dspy.Example]],
     specs: Mapping[str, datasets.CaseSpec],
@@ -156,7 +156,7 @@ def _dataset_provenance(
     }
 
 
-def _repeat_holdout_examples(
+def repeat_holdout_examples(
     holdout: Sequence[dspy.Example],
     *,
     repeats: int,
@@ -178,7 +178,7 @@ def _repeat_holdout_examples(
     return repeated
 
 
-def _program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
+def program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
     def state(program):
         return [
             (

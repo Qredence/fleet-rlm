@@ -35,13 +35,13 @@ from ..opt_spec import (
 from .common import (
     DEFAULT_OUTPUTS,
     OptimizationResult,
+    ProgressEmitter,
     _active_mlflow_run_id,
-    _mlflow_tracking,
-    _ProgressEmitter,
-    _role_provenance,
-    _write_json_atomic,
     _write_report_artifact,
     guard_database_url,
+    mlflow_tracking,
+    role_provenance,
+    write_json_atomic,
 )
 from .datasets import load_memory_dataset, load_skills_dataset
 
@@ -330,7 +330,7 @@ def _resolved_reanchor_model(
 
 def _save_reanchor(predictor: dspy.Module, path: Path, model: str) -> None:
     if isinstance(predictor, skills.SkillRouter):
-        _write_json_atomic(path, predictor.calibration(model).model_dump())
+        write_json_atomic(path, predictor.calibration(model).model_dump())
     else:
         rlm.save_program(predictor, path)
 
@@ -534,12 +534,12 @@ def _run_reanchor(
     log_dir: Path | None = None,
     require_cache: bool = True,
     force: bool = False,
-    progress: _ProgressEmitter | None = None,
+    progress: ProgressEmitter | None = None,
     role_models: Mapping[RoleName, RoleModelConfig] | None = None,
 ) -> OptimizationResult:
     output_path = output_path or DEFAULT_OUTPUTS[target]
     extra_secrets = llm.optimizer_secrets(settings, database_url, role_models)
-    progress = progress or _ProgressEmitter(None)
+    progress = progress or ProgressEmitter(None)
     progress.add_secrets(extra_secrets)
     guard_database_url(database_url, settings, allow_direct=allow_direct)
 
@@ -551,11 +551,11 @@ def _run_reanchor(
     decision_spec = (role_models or {}).get("decision_lm")
     decision_lm = llm.role_lm(decision_spec) if decision_spec else dspy.LM(settings.decision_model)
     effective_decision_model = getattr(decision_lm, "model", settings.decision_model)
-    decision_prov = _role_provenance(effective_decision_model, decision_spec, extra_secrets)
+    decision_prov = role_provenance(effective_decision_model, decision_spec, extra_secrets)
 
     mlflow_run_id: str | None = None
     with (
-        _mlflow_tracking(settings, target) as mlflow_active,
+        mlflow_tracking(settings, target) as mlflow_active,
         dspy.context(lm=decision_lm),
     ):
         mlflow_run_id = _active_mlflow_run_id()

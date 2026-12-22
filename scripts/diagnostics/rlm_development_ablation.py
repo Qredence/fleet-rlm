@@ -385,7 +385,7 @@ class Meter:
 @contextmanager
 def sandbox(settings, lune, meter, report):
     meter.reserve(SANDBOX_CEILING, "Daytona sandbox")
-    with optimize.offline._rlm_execution_context(
+    with optimize.offline.rlm_execution_context(
         settings, lune, local_interpreter=False, num_threads=1
     ) as pool:
         vm = pool.slots[0].sandbox
@@ -414,8 +414,8 @@ class PairedPrograms(dspy.Module):
 
 
 def program(settings, lune, pool, examples, incumbent, instruction=None):
-    specs, _ = optimize.rlm_cases._build_case_specs(list(examples.values()))
-    student = optimize.offline._OfflineWorkspaceProgram(
+    specs, _ = optimize.rlm_cases.build_case_specs(list(examples.values()))
+    student = optimize.offline.OfflineWorkspaceProgram(
         settings,
         sub_lm=lune,
         pool=pool,
@@ -508,13 +508,13 @@ def search(
         log_dir.mkdir()
         with sandbox(settings, lune, meter, report) as pool:
             seed = program(settings, lune, pool, examples, incumbent, manual)
-            progress = optimize.rlm_gepa._GepaProgress(None, None, 24)
+            progress = optimize.rlm_gepa.GepaProgress(None, None, 24)
             gepa = dspy.GEPA(
                 metric=metric,
                 reflection_lm=reflection,
                 component_selector=action_only,
                 instruction_proposer=InstructionProposer(
-                    additional_instructions=optimize.rlm_gepa._REFLECTION_GUIDANCE,
+                    additional_instructions=optimize.rlm_gepa.REFLECTION_GUIDANCE,
                     truncate_history_outputs=True,
                 ),
                 seed=7,
@@ -559,10 +559,10 @@ def search(
             "gain": gain,
             "search_calls": detail.total_metric_calls,
             "reflection": progress.reflection,
-            "candidate_history": optimize.rlm_gepa._extract_gepa_candidate_history(
+            "candidate_history": optimize.rlm_gepa.extract_gepa_candidate_history(
                 detail
             ),
-            "instruction_diffs": optimize.rlm_gepa._build_instruction_diffs(
+            "instruction_diffs": optimize.rlm_gepa.build_instruction_diffs(
                 before, after
             ),
             "embedded_training_values": leaks,
@@ -693,7 +693,7 @@ def main():
         temporary.write_text(json.dumps(report, indent=2, default=str) + "\n")
         temporary.replace(path)
 
-    with meter.serve() as base, optimize.common._mlflow_tracking(settings, "rlm"):
+    with meter.serve() as base, optimize.common.mlflow_tracking(settings, "rlm"):
         report["mlflow_run_id"] = optimize.common._active_mlflow_run_id()
         lune = dspy.LM(
             f"openai-chat:{LUNA}",
@@ -714,7 +714,7 @@ def main():
             original = instruction_set(parent)[ACTION]
             manual = original + "\n\n" + GUIDANCE
             report["manual_instruction_diff"] = (
-                optimize.rlm_gepa._build_instruction_diffs(
+                optimize.rlm_gepa.build_instruction_diffs(
                     {ACTION: original}, {ACTION: manual}
                 )
             )

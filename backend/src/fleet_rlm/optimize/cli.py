@@ -24,12 +24,12 @@ from .common import (
     DEFAULT_HOLDOUT_REPEATS,
     DEFAULT_MAX_METRIC_CALLS,
     DatabaseSafetyError,
-    _ProgressEmitter,
+    ProgressEmitter,
     _warn_if_permissive,
-    _write_json_atomic,
     file_worker_settings,
     guard_database_url,
     load_role_credentials,
+    write_json_atomic,
 )
 from .reanchor import optimize_memory, optimize_skills
 from .rlm_cases import RlmExperiment
@@ -191,7 +191,7 @@ def _parse_optimization_args(argv: Sequence[str] | None) -> WorkerSpec:
 
 def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
     args = _parse_optimization_args(argv)
-    progress = _ProgressEmitter(args.progress_file)
+    progress = ProgressEmitter(args.progress_file)
     resolved_settings = settings or (
         Settings.model_validate({})
         if args.database_url or args.database_url_file
@@ -299,7 +299,7 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
     if args.report_file is not None:
         payload = asdict(result)
         payload["output_path"] = str(result.output_path)
-        _write_json_atomic(args.report_file, payload)
+        write_json_atomic(args.report_file, payload)
 
     status = f"saved to {result.output_path}" if result.saved else "discarded (gate rejected)"
     if result.report.get("evaluation_mode") in {"baseline", "compare"}:

@@ -28,7 +28,7 @@ from fleet_rlm.db import alembic_config_path
 from fleet_rlm.evals import rlm_metric
 from fleet_rlm.opt_runner import resolve_eval_datasets_dir
 from fleet_rlm.optimize.datasets import load_memory_dataset, load_rlm_dataset, load_skills_dataset
-from fleet_rlm.optimize.rlm_search import _build_case_specs
+from fleet_rlm.optimize.rlm_search import build_case_specs
 from fleet_rlm.resources import guest_script
 from fleet_rlm.skills import SkillRegistry
 
@@ -48,10 +48,10 @@ assert load_skills_dataset(datasets / "skills.jsonl", registry)
 assert load_memory_dataset(datasets / "memory.jsonl")
 challenge = load_rlm_dataset(datasets / "challenge-v1" / "cases.jsonl", settings=settings)
 assert {example.split for example in challenge} == {"train", "val", "holdout"}
-challenge_specs, _ = _build_case_specs(challenge, freeze_fixtures=True)
+challenge_specs, _ = build_case_specs(challenge, freeze_fixtures=True)
 assert len(challenge_specs) == 18 and all(spec.input_files for spec in challenge_specs.values())
 examples = load_rlm_dataset(datasets / "rlm.jsonl", settings=settings, registry=registry)
-specs, _ = _build_case_specs(examples)
+specs, _ = build_case_specs(examples)
 fixture = next(spec for spec in specs.values() if spec.fixture_id)
 files, web = resolve_case_fixtures(fixture)
 assert files or web

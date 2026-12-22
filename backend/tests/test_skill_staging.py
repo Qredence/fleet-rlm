@@ -482,14 +482,14 @@ def test_workspace_case_provenance_and_offline_wiring(
         skill_names=["demo-skill"],
     ).with_inputs("task", "files_manifest", "memories", "active_skills", "prior_turns")
     assert datasets.CaseSpec(case_id="empty").skill_names == ()
-    specs, _ = rlm_cases._build_case_specs([example])
+    specs, _ = rlm_cases.build_case_specs([example])
     assert specs["case-1"].skill_names == ("demo-skill",)
 
-    prov_before = rlm_cases._dataset_provenance([example], {"train": [example]}, specs)
+    prov_before = rlm_cases.dataset_provenance([example], {"train": [example]}, specs)
     assert "case-1" in prov_before["skill_support_sha256"]
 
     (bundled_root / "demo-skill" / "scripts" / "recalc.py").write_bytes(b"v = 2\n")
-    prov_after = rlm_cases._dataset_provenance([example], {"train": [example]}, specs)
+    prov_after = rlm_cases.dataset_provenance([example], {"train": [example]}, specs)
     assert (
         prov_after["skill_support_sha256"]["case-1"]
         != prov_before["skill_support_sha256"]["case-1"]
@@ -515,7 +515,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", fake_stage_skills)
     monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", fake_collect)
 
-    program = offline_module._OfflineWorkspaceProgram(
+    program = offline_module.OfflineWorkspaceProgram(
         settings,
         sub_lm=lm,
         pool=pool,
@@ -537,7 +537,7 @@ def test_workspace_case_provenance_and_offline_wiring(
         case_id="case-mixed",
         skill_names=("demo-skill", "missing-skill"),
     )
-    mixed_program = offline_module._OfflineWorkspaceProgram(
+    mixed_program = offline_module.OfflineWorkspaceProgram(
         settings,
         sub_lm=lm,
         pool=pool,
@@ -559,7 +559,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     override_dir = tmp_path / "override-skills"
     _create_bundled_demo_skill(override_dir, "demo-skill", body="Override body.")
     override_spec = datasets.CaseSpec(case_id="case-override", skill_names=("demo-skill",))
-    override_program = offline_module._OfflineWorkspaceProgram(
+    override_program = offline_module.OfflineWorkspaceProgram(
         _test_settings(override_dir),
         sub_lm=lm,
         pool=pool,

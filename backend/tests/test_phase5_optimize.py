@@ -412,10 +412,10 @@ def test_direct_evaluation_runs_each_repeat_once_per_arm(settings, monkeypatch):
             super().__init__(**kwargs)
 
     monkeypatch.setattr(dspy, "Evaluate", RecordingEvaluate)
-    program = optimize.offline._OfflineWorkspaceProgram(settings, sub_lm=MagicMock())
+    program = optimize.offline.OfflineWorkspaceProgram(settings, sub_lm=MagicMock())
     forward = MagicMock(return_value=dspy.Prediction(answer="ok"))
     monkeypatch.setattr(program, "forward", forward)
-    examples = optimize.rlm_cases._repeat_holdout_examples(
+    examples = optimize.rlm_cases.repeat_holdout_examples(
         [
             dspy.Example(task=task, case_id=case, answer="ok", verifier={"type": "exact"})
             for case, task in (("first", "Say ok"), ("second", "Reply ok"))
@@ -462,7 +462,7 @@ def test_challenge_baseline_keeps_scored_results_after_parse_errors(
     def forbid_gepa(**_kwargs):
         pytest.fail("The evaluation-only baseline must not initialize GEPA")
 
-    monkeypatch.setattr(optimize.offline._OfflineWorkspaceProgram, "forward", forward)
+    monkeypatch.setattr(optimize.offline.OfflineWorkspaceProgram, "forward", forward)
     monkeypatch.setattr(dspy, "GEPA", forbid_gepa)
     result = optimize.rlm_search.optimize_rlm(
         settings,
@@ -511,22 +511,20 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
     assert "Expected valid strict JSON" in row["feedback"]
     assert len(lm.history) == 3
     case = optimize.datasets.load_rlm_dataset(dataset)[0]
-    (qualification,) = optimize.rlm_cases._repeat_holdout_examples([case], repeats=1)
+    (qualification,) = optimize.rlm_cases.repeat_holdout_examples([case], repeats=1)
     assert "verify_action_failure" not in qualification.inputs()
-    assert (
-        "verify_action_failure" not in optimize.rlm_cases._with_case_id_inputs([case])[0].inputs()
-    )
+    assert "verify_action_failure" not in optimize.rlm_cases.with_case_id_inputs([case])[0].inputs()
 
 
 def test_strict_checkpoint_resume_requires_known_objective(tmp_path):
     experiment = optimize.rlm_cases.RlmExperiment()
-    optimize.rlm_gepa._bind_gepa_log_dir(tmp_path, experiment)
+    optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, experiment)
     (tmp_path / "gepa_state.bin").write_bytes(b"strict checkpoint")
-    optimize.rlm_gepa._bind_gepa_log_dir(tmp_path, experiment)
+    optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, experiment)
     marker = tmp_path / "gepa-objective.txt"
     marker.unlink()
     with pytest.raises(ValueError, match="objective.*fresh --log-dir"):
-        optimize.rlm_gepa._bind_gepa_log_dir(tmp_path, experiment)
+        optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, experiment)
     assert not marker.exists()
 
 
@@ -566,7 +564,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         return candidate
 
     monkeypatch.setattr(dspy, "Evaluate", RecordedEvaluate)
-    monkeypatch.setattr(optimize.rlm_search, "_compile_rlm_candidate", compile_candidate)
+    monkeypatch.setattr(optimize.rlm_search, "compile_rlm_candidate", compile_candidate)
     candidate = tmp_path / "search.json"
     search_logs = tmp_path / "search-logs"
     options = dict(
@@ -614,7 +612,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         settings,
         **options,
         output_path=tmp_path / "independent.json",
-        progress=optimize.common._ProgressEmitter(progress_path),
+        progress=optimize.common.ProgressEmitter(progress_path),
         experiment=optimize.rlm_cases.RlmExperiment(mode="compare", candidate=candidate),
     )
     assert evaluation_splits[2:] == [{"holdout"}, {"holdout"}]
@@ -887,9 +885,9 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
     case = dspy.Example(task="Count the rows.", verifier={"type": "exact", "expected": "42"})
     case = case.with_inputs("task")
     budget = 9
-    progress = optimize.rlm_gepa._GepaProgress(None, None, budget)
+    progress = optimize.rlm_gepa.GepaProgress(None, None, budget)
     with dspy.context(lm=DummyLM([{"plan": "Submit", "code": "SUBMIT('41')"}] * budget)):
-        compiled = optimize.rlm_gepa._compile_rlm_candidate(
+        compiled = optimize.rlm_gepa.compile_rlm_candidate(
             student,
             trainset=[case],
             valset=[case],
@@ -926,7 +924,7 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
 
 
 def test_gepa_proposal_start_handles_missing_and_matching_provisional_rows():
-    progress = optimize.rlm_gepa._GepaProgress(None, None, 24)
+    progress = optimize.rlm_gepa.GepaProgress(None, None, 24)
     event = {
         "iteration": 1,
         "components": ["generate_action"],
@@ -957,7 +955,7 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
 
     marker = "wrong action envelope"
     lm = DummyLM([{"unexpected": marker}] * 3)
-    student = optimize.offline._OfflineWorkspaceProgram(settings, sub_lm=lm)
+    student = optimize.offline.OfflineWorkspaceProgram(settings, sub_lm=lm)
     case = dspy.Example(task="Count the rows.").with_inputs("task")
     action = "rlm.generate_action"
     extract = "rlm.extract"
@@ -1000,7 +998,7 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
         adapter=optimize.offline._CorrectiveActionXMLAdapter(),
         interpreter_factory=LocalInterpreter,
     ):
-        optimize.rlm_gepa._compile_rlm_candidate(
+        optimize.rlm_gepa.compile_rlm_candidate(
             student,
             trainset=[case],
             valset=[case],
@@ -1012,7 +1010,7 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
             auto=None,
             budget=9,
             experiment=optimize.rlm_cases.RlmExperiment(mode="search", variant=variant),
-            progress=optimize.rlm_gepa._GepaProgress(None, None, 9),
+            progress=optimize.rlm_gepa.GepaProgress(None, None, 9),
         )
 
 
@@ -1414,7 +1412,7 @@ def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
         return dspy.Prediction(answer="ground truth")
 
     monkeypatch.setattr(dspy, "GEPA", GEPA)
-    monkeypatch.setattr(optimize.offline._OfflineWorkspaceProgram, "forward", forward)
+    monkeypatch.setattr(optimize.offline.OfflineWorkspaceProgram, "forward", forward)
 
     def run(output, incumbent=None):
         return optimize.rlm_search.optimize_rlm(
@@ -3209,18 +3207,18 @@ def get_case_fixtures(fixture_id: str):
     monkeypatch.setattr(workspace_files, "stage_workspace_bytes", stage_files)
     monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", collect_artifacts)
 
-    by_id, any_web = optimize.rlm_cases._build_case_specs(loaded)
+    by_id, any_web = optimize.rlm_cases.build_case_specs(loaded)
     assert any_web is True
 
     sub_lm = dspy.LM("openai/gpt-4o-mini", api_key="offline")
-    program = optimize.offline._OfflineWorkspaceProgram(
+    program = optimize.offline.OfflineWorkspaceProgram(
         settings.model_copy(update={"artifact_scan_max_entries": 123}),
         sub_lm=sub_lm,
         pool=pool,
         include_web_tools=any_web,
         case_specs=by_id,
     )
-    disabled = optimize.offline._OfflineWorkspaceProgram(
+    disabled = optimize.offline.OfflineWorkspaceProgram(
         settings, sub_lm=sub_lm, case_specs={"case-plain": by_id["case-plain"]}
     )
     assert "spawn_agent" not in disabled.rlm.tools
@@ -3342,7 +3340,7 @@ def test_daytona_sandbox_pool_concurrency_staging_and_partial_startup_cleanup(
     barrier = threading.Barrier(2, timeout=5)
     seen_slots: list[str] = []
 
-    with optimize.offline._ephemeral_daytona_pool(settings, pool_size=2) as pool:
+    with optimize.offline.ephemeral_daytona_pool(settings, pool_size=2) as pool:
         assert pool.pool_size == 2
 
         def worker():
@@ -3365,7 +3363,7 @@ def test_daytona_sandbox_pool_concurrency_staging_and_partial_startup_cleanup(
     fail_on_second["enabled"] = True
     with (
         pytest.raises(RuntimeError, match="sandbox 2 failed"),
-        optimize.offline._ephemeral_daytona_pool(settings, pool_size=2),
+        optimize.offline.ephemeral_daytona_pool(settings, pool_size=2),
     ):
         pass
     assert created_ids == ["sb-pool-1"]
@@ -3398,7 +3396,7 @@ def test_daytona_pool_cleanup_failure_never_hides_the_body_error(
     monkeypatch.setattr(interpreter, "make_interpreter_factory", lambda *_args: None)
 
     def use_pool():
-        with optimize.offline._ephemeral_daytona_pool(settings):
+        with optimize.offline.ephemeral_daytona_pool(settings):
             if body_fails:
                 raise RuntimeError("body failed")
 
@@ -3599,7 +3597,7 @@ def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
     settings: Settings, tmp_path: Path
 ) -> None:
     sub_lm = dspy.LM("openai/gpt-4o-mini", api_key="offline")
-    program = optimize.offline._OfflineWorkspaceProgram(
+    program = optimize.offline.OfflineWorkspaceProgram(
         settings,
         sub_lm=sub_lm,
         pool=None,
@@ -4528,7 +4526,7 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
 
     progress_file = tmp_path / "gepa_progress.jsonl"
-    progress = optimize.common._ProgressEmitter(progress_file)
+    progress = optimize.common.ProgressEmitter(progress_file)
     result = optimize.rlm_search.optimize_rlm(
         settings,
         database_url=_BRANCH_URL,
@@ -4605,8 +4603,8 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
     )
 
     # Absent or minimal mocked detailed_results never crashes extraction.
-    assert optimize.rlm_gepa._extract_gepa_candidate_history(None) == []
-    assert optimize.rlm_gepa._extract_gepa_candidate_history(SimpleNamespace()) == []
+    assert optimize.rlm_gepa.extract_gepa_candidate_history(None) == []
+    assert optimize.rlm_gepa.extract_gepa_candidate_history(SimpleNamespace()) == []
 
     # Error messages emitted to progress.jsonl are scrubbed of secrets.
     err_progress = tmp_path / "err_progress.jsonl"
@@ -4664,7 +4662,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
         )
         loaded = optimize.datasets.load_rlm_dataset(custom_jsonl, settings=settings)
         assert len(loaded) == 1
-        by_id, _any_web = optimize.rlm_cases._build_case_specs(loaded)
+        by_id, _any_web = optimize.rlm_cases.build_case_specs(loaded)
         files, _web = datasets.resolve_case_fixtures(by_id["custom-inv-1"])
         assert files and any(name.endswith(".csv") for name in files)
 
@@ -4704,7 +4702,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
             ],
         )
         loaded_dir = optimize.datasets.load_rlm_dataset(dir_jsonl, settings=dir_settings)
-        by_id_dir, _any_web_dir = optimize.rlm_cases._build_case_specs(loaded_dir)
+        by_id_dir, _any_web_dir = optimize.rlm_cases.build_case_specs(loaded_dir)
         dir_files, dir_web = datasets.resolve_case_fixtures(by_id_dir["dir-1"])
         assert dir_files == {"metrics.csv": b"k,v\na,10\n"}
         assert dir_web == {"limit": 2, "searches": {}, "pages": {}}
@@ -4782,7 +4780,7 @@ def test_memory_recipe_native_gepa_keeps_holdout_out_of_search(memory_recipe):
         return memory_recipe.score_case(case, answer, {case.source}, True, Counter(), 2)
 
     search = memory_recipe.CounterLimit(
-        48, "optimizing", optimize.common._ProgressEmitter(None), run
+        48, "optimizing", optimize.common.ProgressEmitter(None), run
     )
     lm = DummyLM([{"new_instruction": "Narrow the extraction search."}] * 20)
     selected = memory_recipe.propose(cases, "Keep trying the broad URL.", lm, search)
@@ -4791,7 +4789,7 @@ def test_memory_recipe_native_gepa_keeps_holdout_out_of_search(memory_recipe):
     assert search.count == len(observed) <= 48
     observed.clear()
     paired = memory_recipe.CounterLimit(
-        90, "evaluating", optimize.common._ProgressEmitter(None), run
+        90, "evaluating", optimize.common.ProgressEmitter(None), run
     )
     timeouts: list[float] = []
     real_evaluate = dspy.Evaluate
