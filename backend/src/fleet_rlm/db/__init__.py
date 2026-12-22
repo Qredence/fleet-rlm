@@ -23,7 +23,6 @@ from .memories import (
     search_memories,
 )
 from .models import (
-    ACTIVE_JOBS,
     INLINE_DOCUMENT_MIN_CHARS,
     INLINE_DOCUMENT_PREFIX,
     SESSION_WRITE_LOCK,
@@ -60,10 +59,11 @@ from .models import (
     upload_is_active,
 )
 from .optimization import (
+    OverviewData,
+    OverviewTargetData,
     begin_optimization_dataset_deletion,
     create_optimization_dataset,
     create_optimization_job,
-    eligible_reanchor_promotion_clause,
     finish_optimization_dataset_deletion,
     finish_optimization_job,
     get_optimization_dataset,
@@ -72,6 +72,7 @@ from .optimization import (
     list_active_optimization_promotions,
     list_optimization_datasets,
     list_optimization_jobs,
+    load_overview_data,
     promote_optimization_artifact,
     reap_stale_optimization_jobs,
     request_optimization_job_cancel,

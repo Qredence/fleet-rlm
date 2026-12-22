@@ -21,7 +21,13 @@ from sqlalchemy.exc import IntegrityError
 from .. import chatgpt_plan, datasets, llm, opt_runner
 from .. import db as store
 from ..config import Settings
-from ..opt_spec import IncumbentIdentity, JobOptions, RoleName
+from ..opt_spec import (
+    OPTIMIZATION_TARGETS,
+    IncumbentIdentity,
+    JobOptions,
+    OptimizationTarget,
+    RoleName,
+)
 from ..runtime import Runtime
 from ..skills import SkillLabelNames
 from ..storage import StorageError
@@ -36,9 +42,6 @@ from .models import effective_settings, merge_settings, registered_model_referen
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
-
-
-OptimizationTarget = datasets.rows.OptimizationTarget
 
 
 OptimizationBranchMode = opt_runner.OptimizationBranchMode
@@ -317,7 +320,7 @@ def _custom_dataset_summary(row: store.OptimizationDataset) -> OptimizationDatas
 
 @router.get("/optimizations/overview")
 async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
-    data = await opt_runner.load_overview_data(runtime.sessionmaker)
+    data = await store.load_overview_data(runtime.sessionmaker)
     effective = merge_settings(runtime.settings, data.workspace_overrides)
 
     def promotion_view(promo: store.OptimizationPromotion | None):
@@ -332,7 +335,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
         )
 
     targets: list[TargetStatusSummary] = []
-    for target in datasets.VALID_OPT_TARGETS:
+    for target in OPTIMIZATION_TARGETS:
         t_data = data.targets[target]
         active_promo = t_data.active_promotion
         prev_promo = t_data.previous_promotion

@@ -29,6 +29,7 @@ from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
+from fleet_rlm.opt_spec import OPTIMIZATION_TARGETS, OptimizationTarget
 from fleet_rlm.optimize.datasets import load_rlm_dataset, load_skills_dataset
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import SkillRegistry, build_skill_selector
@@ -369,10 +370,10 @@ class MemoryOptStore:
     async def list_active_promotions(self, _sessionmaker) -> dict[str, db.OptimizationPromotion]:
         return {p.target: p for p in self.promotions if p.active}
 
-    async def load_overview(self, _sessionmaker) -> opt_runner.OverviewData:
-        targets: dict[datasets.rows.OptimizationTarget, opt_runner.OverviewTargetData] = {}
+    async def load_overview(self, _sessionmaker) -> db.OverviewData:
+        targets: dict[OptimizationTarget, db.OverviewTargetData] = {}
         active_map = {p.target: p for p in self.promotions if p.active}
-        for target in datasets.VALID_OPT_TARGETS:
+        for target in OPTIMIZATION_TARGETS:
             active_promo = active_map.get(target)
             prev_promo: db.OptimizationPromotion | None = None
             if active_promo is not None:
@@ -393,7 +394,7 @@ class MemoryOptStore:
             )
             active_job = next((j for j in t_jobs if j.status in {"queued", "running"}), None)
             latest_job = t_jobs[0] if t_jobs else None
-            targets[target] = opt_runner.OverviewTargetData(
+            targets[target] = db.OverviewTargetData(
                 target=target,
                 active_promotion=active_promo,
                 previous_promotion=prev_promo,
@@ -409,7 +410,7 @@ class MemoryOptStore:
                 active_job=active_job,
             )
         provider_names = {p.id: p.name for p in self.providers.values()}
-        return opt_runner.OverviewData(
+        return db.OverviewData(
             workspace_overrides=dict(self.overrides),
             targets=targets,
             jobs_by_id=dict(self.jobs),
@@ -559,7 +560,7 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "ObjectStorage", lambda _s: storage)
     monkeypatch.setattr(api, "make_daytona_client", daytona_ctx)
-    monkeypatch.setattr(opt_runner, "load_overview_data", mem_store.load_overview)
+    monkeypatch.setattr(db, "load_overview_data", mem_store.load_overview)
     monkeypatch.setattr(
         db, "create_db", lambda _s: (SimpleNamespace(dispose=AsyncMock()), session_factory)
     )

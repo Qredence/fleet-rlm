@@ -8,7 +8,6 @@ from .rows import (
     CHALLENGE_DATASET_NAME,
     MAX_DATASET_BYTES,
     MAX_DATASET_ROWS,
-    VALID_OPT_TARGETS,
     DatasetValidationError,
     MemoryRow,
     RlmRow,

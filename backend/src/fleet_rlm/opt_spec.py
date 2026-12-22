@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 type RoleName = Literal["root_lm", "sub_lm", "reflection_lm", "judge_lm", "decision_lm"]
 type OptimizationTarget = Literal["rlm", "skills", "memory"]
+OPTIMIZATION_TARGETS: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm")
 
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 

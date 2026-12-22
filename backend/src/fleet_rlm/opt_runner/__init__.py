@@ -3,10 +3,7 @@
 from .admission import SKILL_REVISION_BENCHMARK, admit_optimization_job
 from .artifacts import (
     ActiveArtifacts,
-    OverviewData,
-    OverviewTargetData,
     fallback_rlm_incumbent,
-    load_overview_data,
     resolve_active_artifacts,
     validate_artifact_before_promote,
 )
@@ -37,8 +34,8 @@ from .supervisor import (
     MEMORY_EVALUATION_POOL_SIZE,
     OPT_LOG_MAX_BYTES,
     append_log_tail,
-    build_subprocess_env,
     read_latest_progress,
     shutdown_optimization_runtime,
     supervise_optimization_job,
 )
+from .worker_env import build_subprocess_env

@@ -1,12 +1,14 @@
 """Optimization datasets, jobs and promotions."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, TypedDict, Unpack
+from typing import Any, Literal, TypedDict, Unpack
 from uuid import UUID
 
 from sqlalchemy import (
     delete,
     func,
+    or_,
     select,
     tuple_,
     update,
@@ -15,7 +17,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from fleet_rlm.opt_spec import IncumbentIdentity, OptimizationTarget
+from fleet_rlm.opt_spec import OPTIMIZATION_TARGETS, IncumbentIdentity, OptimizationTarget
 
 from .. import llm
 from .core import on_conflict
@@ -38,6 +40,7 @@ from .models import (
     SessionFactory,
     StaleRlmIncumbentError,
     TerminalStatus,
+    WorkspaceSettings,
 )
 
 _RLM_PROMOTION_LOCK = (0x464C4545, 1)
@@ -414,7 +417,7 @@ _FLOATING_SQL_VALUES = tuple(
 )
 
 
-def eligible_reanchor_promotion_clause():
+def _eligible_reanchor_promotion_clause():
     """SQL predicate matching ReAnchor promotions pinned to an existing exact model snapshot."""
     trimmed = func.lower(func.btrim(OptimizationPromotion.resolved_decision_model, " \t\r\n"))
     tail = func.btrim(func.regexp_replace(trimmed, r"^.*[:/]", ""), " \t\r\n")
@@ -443,7 +446,7 @@ def _previous_promotion_query(target: OptimizationTarget, current: OptimizationP
         .limit(1)
     )
     if target in {"skills", "memory"}:
-        query = query.where(eligible_reanchor_promotion_clause())
+        query = query.where(_eligible_reanchor_promotion_clause())
     return query
 
 
@@ -551,3 +554,97 @@ async def list_active_optimization_promotions(
             select(OptimizationPromotion).where(OptimizationPromotion.active.is_(True))
         )
         return {row.target: row for row in rows}
+
+
+@dataclass(frozen=True, slots=True)
+class OverviewTargetData:
+    target: OptimizationTarget
+    active_promotion: OptimizationPromotion | None
+    previous_promotion: OptimizationPromotion | None
+    latest_scored_job: OptimizationJob | None
+    latest_job: OptimizationJob | None
+    active_job: OptimizationJob | None
+
+
+@dataclass(frozen=True, slots=True)
+class OverviewData:
+    workspace_overrides: dict[str, Any]
+    targets: dict[OptimizationTarget, OverviewTargetData]
+    jobs_by_id: dict[UUID, OptimizationJob]
+    provider_names: dict[UUID, str]
+
+
+async def load_overview_data(sessionmaker: SessionFactory) -> OverviewData:
+    """Fetch workspace overrides, active/previous promotions, latest & active jobs in 1 session."""
+    async with sessionmaker() as db:
+        settings_row = await db.get(WorkspaceSettings, 1)
+        overrides = dict(settings_row.overrides_json or {}) if settings_row else {}
+
+        async def by_target(query):
+            return {row.target: row for row in await db.scalars(query)}
+
+        promo = OptimizationPromotion
+        active_by_target = await by_target(select(promo).where(promo.active.is_(True)))
+        previous_by_target = {}
+        if active_by_target:
+            earlier = [
+                (promo.target == target)
+                & (tuple_(promo.promoted_at, promo.id) < tuple_(active.promoted_at, active.id))
+                for target, active in active_by_target.items()
+            ]
+            previous_by_target = await by_target(
+                select(promo)
+                .distinct(promo.target)
+                .where(
+                    promo.active.is_(False),
+                    or_(*earlier),
+                    (promo.target == "rlm") | _eligible_reanchor_promotion_clause(),
+                )
+                .order_by(promo.target, promo.promoted_at.desc(), promo.id.desc())
+            )
+
+        job = OptimizationJob
+        latest_query = (
+            select(job)
+            .distinct(job.target)
+            .order_by(job.target, job.created_at.desc(), job.id.desc())
+        )
+        latest_by_target = await by_target(latest_query)
+        scored_by_target = await by_target(
+            latest_query.where(job.status == "completed", job.optimized_score.is_not(None))
+        )
+        active_job_by_target = await by_target(select(job).where(ACTIVE_JOBS))
+        jobs_by_id = {
+            row.id: row for row in (*latest_by_target.values(), *active_job_by_target.values())
+        }
+        promotions = (*active_by_target.values(), *previous_by_target.values())
+        missing = {row.job_id for row in promotions} - jobs_by_id.keys()
+        if missing:
+            for row in await db.scalars(select(job).where(job.id.in_(missing))):
+                jobs_by_id[row.id] = row
+
+        provider = LLMProvider
+        provider_ids = {row.decision_provider_id for row in promotions} - {None}
+        provider_names = {}
+        if provider_ids:
+            rows = await db.execute(
+                select(provider.id, provider.name).where(provider.id.in_(provider_ids))
+            )
+            provider_names = dict(rows.all())
+
+    targets: dict[OptimizationTarget, OverviewTargetData] = {}
+    for target in OPTIMIZATION_TARGETS:
+        targets[target] = OverviewTargetData(
+            target=target,
+            active_promotion=active_by_target.get(target),
+            previous_promotion=previous_by_target.get(target),
+            latest_job=latest_by_target.get(target),
+            latest_scored_job=scored_by_target.get(target),
+            active_job=active_job_by_target.get(target),
+        )
+    return OverviewData(
+        workspace_overrides=overrides,
+        targets=targets,
+        jobs_by_id=jobs_by_id,
+        provider_names=provider_names,
+    )
