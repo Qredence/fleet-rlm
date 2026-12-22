@@ -408,14 +408,6 @@ async def promote_optimization_artifact(
             return promotion
 
 
-_FLOATING_SQL_VALUES = tuple(
-    sorted(
-        llm.FLOATING_DECISION_MODELS
-        | {"jev-latest", "jev-preview", "typesafe/jev-latest", "typesafe/jev-preview"}
-    )
-)
-
-
 def _eligible_reanchor_promotion_clause():
     """SQL predicate matching ReAnchor promotions pinned to an existing exact model snapshot."""
     trimmed = func.lower(func.btrim(OptimizationPromotion.resolved_decision_model, " \t\r\n"))
@@ -424,7 +416,6 @@ def _eligible_reanchor_promotion_clause():
         OptimizationPromotion.decision_provider_id.is_not(None)
         & OptimizationPromotion.resolved_decision_model.is_not(None)
         & (trimmed != "")
-        & trimmed.not_in(_FLOATING_SQL_VALUES)
         & tail.not_in(("jev-latest", "jev-preview"))
         & select(LLMProvider.id)
         .where(LLMProvider.id == OptimizationPromotion.decision_provider_id)
@@ -477,9 +468,7 @@ async def _activate_reanchor_previous(
     if (
         provider is None
         or candidate.decision_provider_id != provider.id
-        or llm.is_floating_decision_model(
-            candidate.resolved_decision_model, dialect=provider.dialect
-        )
+        or llm.is_floating_decision_model(candidate.resolved_decision_model)
     ):
         raise OptimizationConflictError("Previous promotion changed during rollback; retry")
     previous = await connection.get(
@@ -492,9 +481,7 @@ async def _activate_reanchor_previous(
         previous is None
         or previous.active
         or previous.decision_provider_id != provider.id
-        or llm.is_floating_decision_model(
-            previous.resolved_decision_model, dialect=provider.dialect
-        )
+        or llm.is_floating_decision_model(previous.resolved_decision_model)
     ):
         raise OptimizationConflictError("Previous promotion changed during rollback; retry")
     previous.active = True

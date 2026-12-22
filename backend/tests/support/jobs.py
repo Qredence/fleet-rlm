@@ -294,9 +294,7 @@ class MemoryOptStore:
                     promo.resolved_decision_model, dialect=provider.dialect
                 )
             )
-            and not llm.is_floating_decision_model(
-                promo.resolved_decision_model, dialect=provider.dialect
-            )
+            and not llm.is_floating_decision_model(promo.resolved_decision_model)
         )
 
     async def rollback(

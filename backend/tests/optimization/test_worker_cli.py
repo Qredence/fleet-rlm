@@ -415,10 +415,9 @@ def test_host_credentials_redacted_by_shared_optimizer_collector(settings: Setti
         ),
         ("gemini", "auto", "models/gemini-2.5-pro", "gemini", "gemini-2.5-pro", "chat"),
         ("openrouter", "auto", "openai/gpt-4o-mini", "openrouter", "openai/gpt-4o-mini", "chat"),
-        ("vllm", "chat", "vllm/Qwen/model", "vllm", "Qwen/model", "chat"),
+        ("vllm", "chat", "vllm:Qwen/model", "vllm", "Qwen/model", "chat"),
         ("sglang", "chat", "Qwen/model", "sglang", "Qwen/model", "chat"),
         ("sglang", "chat", "sglang:Qwen/model", "sglang", "Qwen/model", "chat"),
-        ("sglang", "chat", "sglang/Qwen/model", "sglang", "Qwen/model", "chat"),
         ("typesafe", "auto", "typesafe/jev-latest", "typesafe", "jev-latest", "chat"),
         (None, "auto", "openai-chat:gpt-4.1", "openai-chat", "gpt-4.1", "chat"),
     ],
@@ -532,7 +531,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
     assert built["sub_lm"][1] == "vllm:Qwen/Qwen2.5-72B"
     assert built["sub_lm"][0].model_type == "chat"
     assert "api_key" not in built["sub_lm"][0].kwargs
-    assert built["reflection_lm"][1] == "openai/gpt-4.1"
+    assert built["reflection_lm"][1] == "openai:gpt-4.1"
     assert built["reflection_lm"][0].model_type == "responses"
     assert built["reflection_lm"][0].kwargs["reasoning_effort"] == "xhigh"
     assert built["judge_lm"][1] == "sglang:Qwen/Qwen2.5-32B"
@@ -571,7 +570,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
             self.reflection_lm = kwargs["reflection_lm"]
 
         def compile(self, student, *, trainset, valset):
-            assert self.reflection_lm.model == "openai/gpt-4.1"
+            assert self.reflection_lm.model == "openai:gpt-4.1"
             assert self.reflection_lm.model_type == "responses"
             return revised_candidate(student, "Refined with role creds.")
 
@@ -640,7 +639,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
         "api_mode": "responses",
         "reasoning_effort": "xhigh",
         "dialect": "openai",
-        "model": "openai/gpt-4.1",
+        "model": "openai:gpt-4.1",
         "provider_name": "OpenAI Direct",
         "timeout": None,
     }
