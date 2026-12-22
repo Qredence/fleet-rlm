@@ -256,11 +256,14 @@ class Deliverable(Base):
     )
 
 
-class StagedFile(TypedDict):
-    path: str
+class StoredObject(TypedDict):
     object_key: str
     sha256: str
     size_bytes: int
+
+
+class StagedFile(StoredObject):
+    path: str
     kind: FileKind
 
 

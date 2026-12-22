@@ -12,7 +12,7 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
 import dspy
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -171,6 +171,15 @@ class _TemporaryFileResponse(FileResponse):
             await super().__call__(scope, receive, send)
         finally:
             await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
+
+
+async def spool_upload(upload: UploadFile, path: Path, limit: int | None = None) -> None:
+    """Copy an upload to disk, because storage reads a file by its path."""
+    if limit is not None and (upload.size or 0) > limit:
+        raise HTTPException(413, f"File exceeds {limit // 1024**2} MiB")
+    with path.open("wb") as destination:
+        while chunk := await upload.read(1024 * 1024):
+            destination.write(chunk)
 
 
 def _safe_component(name: str) -> bool:

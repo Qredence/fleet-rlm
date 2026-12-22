@@ -2,7 +2,6 @@
 
 from .core import alembic_config_path, check_schema_revision, create_db
 from .files import (
-    FileConflictError,
     forget_discarded_objects,
     inline_document_path,
     list_discarded_objects,
@@ -13,6 +12,7 @@ from .files import (
     release_upload,
     replace_file_record,
     replaced_file_paths,
+    require_file_version,
     upsert_file_record,
 )
 from .memories import (
@@ -52,6 +52,7 @@ from .models import (
     SessionNotFoundError,
     StagedFile,
     StaleRlmIncumbentError,
+    StoredObject,
     TerminalStatus,
     TurnConflictError,
     UploadConflictError,
