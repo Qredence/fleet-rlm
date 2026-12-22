@@ -32,7 +32,7 @@ from fleet_rlm.db.models import Deliverable, Project, ProjectFile
 from fleet_rlm.http import chat, turn, turn_common, turn_context, turn_workspace
 from fleet_rlm.http import publication as routes
 from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
-from fleet_rlm.storage import ObjectStorage
+from fleet_rlm.storage import ObjectStorage, StorageError
 
 
 def request(file, path="sources/rows.csv", base=None):
@@ -1964,6 +1964,47 @@ async def test_session_file_edit_edge_cases_and_deliverable_preservation(project
     assert orig_key in t.storage.objects
     discarded = await db.list_discarded_objects(t.db, t.a)
     assert all(row.object_key != orig_key for row in discarded)
+
+
+async def test_failed_and_cancelled_writes_release_the_upload_lease(project):
+    t = project
+    put, objects = t.storage.put, dict(t.storage.objects)
+    writing = asyncio.Event()
+
+    async def fail(*args, **kwargs):
+        await put(*args, **kwargs)
+        raise StorageError("down")
+
+    async def hang(*args, **kwargs):
+        await put(*args, **kwargs)
+        writing.set()
+        await asyncio.Event().wait()
+
+    def upload():
+        return t.client.post(f"{t.session}/files", files={"file": ("rows.csv", b"new")})
+
+    def edit():
+        return t.client.put(
+            f"{t.session}/files/files/rows.csv",
+            data={"expected_sha256": t.file["sha256"]},
+            files={"file": ("rows.csv", b"new")},
+        )
+
+    for write in (upload, edit):
+        t.storage.put = fail
+        assert (await write()).status_code == 503
+        t.storage.put = hang
+        writing.clear()
+        stuck = asyncio.create_task(write())
+        await asyncio.wait_for(writing.wait(), 5)
+        assert (await write()).status_code == 409
+        stuck.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stuck
+        assert t.storage.objects == objects
+    t.storage.put = put
+    assert (await edit()).status_code == 200
+    assert (await upload()).status_code == 201
 
 
 async def test_edit_routes_multipart_body_limits(project):

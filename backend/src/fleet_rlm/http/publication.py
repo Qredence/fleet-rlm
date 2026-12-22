@@ -22,6 +22,7 @@ from .dependencies import (
     Runtime,
     _safe_component,
     _try_object_cleanup,
+    spool_upload,
 )
 
 _TRANSFER_SECONDS = 240
@@ -168,17 +169,9 @@ async def _save(
     return await _committed(factory, committed)
 
 
-async def _spool_edit(upload: UploadFile, destination_path: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    total = 0
-    with destination_path.open("wb") as destination:
-        while chunk := await upload.read(1024 * 1024):
-            total += len(chunk)
-            if total > catalog.MAX_EDIT_BYTES:
-                raise HTTPException(413, "File exceeds 20 MiB")
-            digest.update(chunk)
-            destination.write(chunk)
-    return digest.hexdigest(), total
+def _measure(path: Path) -> tuple[str, int]:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest(), file.tell()
 
 
 async def _save_edit(
@@ -193,7 +186,8 @@ async def _save_edit(
         spool_path = Path(temporary.name)
     handed_off = False
     try:
-        sha256, size_bytes = await _spool_edit(upload, spool_path)
+        await spool_upload(upload, spool_path, catalog.MAX_EDIT_BYTES)
+        sha256, size_bytes = await asyncio.to_thread(_measure, spool_path)
         factory = runtime.sessionmaker
         row, should_upload = await catalog.reserve_edit(
             factory,
