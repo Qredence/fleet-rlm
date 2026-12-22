@@ -73,9 +73,6 @@ class Settings(BaseSettings):
     stale_run_timeout_seconds: int = Field(default=900, ge=30, le=86_400)
 
     daytona_api_key: SecretStr
-    daytona_service_key: SecretStr | None = Field(
-        default=None, validation_alias="DAYTONA_API_SERVICE_KEY", repr=False
-    )
     daytona_image: str = Field(default_factory=image_name)
     daytona_region: str | None = None
     daytona_idle_timeout_minutes: int = Field(default=15, ge=1, le=1440)
@@ -84,7 +81,6 @@ class Settings(BaseSettings):
     daytona_optimize_spot: bool = False
     daytona_otel_enabled: bool = False
     daytona_exec_timeout_seconds: int = Field(default=120, ge=5, le=600)
-    daytona_dataset_volume: str = Field(default="fleet-eval-datasets", min_length=1)
 
     tavily_api_key: SecretStr | None = Field(
         default=None, validation_alias="TAVILY_API_KEY", repr=False
@@ -194,14 +190,6 @@ class Settings(BaseSettings):
             return None
         raw = value.get_secret_value().strip()
         return SecretStr(raw) if raw else None
-
-    @field_validator("daytona_dataset_volume")
-    @classmethod
-    def validate_dataset_volume(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("daytona_dataset_volume must not be empty")
-        return cleaned
 
 
 _SECRET_SCAN_RE = re.compile(

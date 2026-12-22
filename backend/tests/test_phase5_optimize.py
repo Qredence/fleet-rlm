@@ -4033,11 +4033,11 @@ def test_cli_database_url_file_and_mutual_exclusion(
 
 
 def test_host_credentials_redacted_by_shared_optimizer_collector(settings: Settings) -> None:
-    settings.daytona_service_key = SecretStr("service-sentinel")
+    settings.daytona_api_key = SecretStr("daytona-sentinel")
     settings.credentials_encryption_key = SecretStr("encryption-sentinel")
     settings.provider_admin_token = SecretStr("admin-sentinel")
     values = llm_registry.optimizer_secrets(settings)
-    payload = {"progress": ["service-sentinel"], "report": "encryption-sentinel admin-sentinel"}
+    payload = {"progress": ["daytona-sentinel"], "report": "encryption-sentinel admin-sentinel"}
     assert "sentinel" not in json.dumps(scrub_secrets(payload, values))
 
 

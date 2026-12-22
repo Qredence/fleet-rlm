@@ -12,7 +12,6 @@ from .artifacts import (
 )
 from .cache import (
     builtin_dataset_path,
-    delete_dataset_from_backend,
     ensure_private_cache_dir,
     evict_cached_dataset,
     materialize_artifact,
@@ -20,7 +19,6 @@ from .cache import (
     store_dataset_bytes,
 )
 from .common import (
-    DatasetStorageBackend,
     JobAdmissionError,
     JobRunSpec,
     OptimizationBranchMode,

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from .. import db as store
-from .. import interpreter, llm_registry, opt_datasets
+from .. import llm_registry, opt_datasets
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings, database_url_secrets, scrub_secrets
 from ..opt_spec import (
     JobOptions,
@@ -760,7 +760,7 @@ async def supervise_optimization_job(
 
 
 async def shutdown_optimization_runtime(runtime: OptimizationRuntimeLike) -> None:
-    """Gracefully unblock SSE streams, stop subprocesses, and close Daytona volume helpers."""
+    """Gracefully unblock SSE streams and stop subprocesses."""
     runtime.shutdown_event.set()
     tasks = list(runtime.optimization_tasks.values())
     for task in tasks:
@@ -770,5 +770,3 @@ async def shutdown_optimization_runtime(runtime: OptimizationRuntimeLike) -> Non
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=6.0)
     for proc in list(runtime.optimization_procs.values()):
         await _terminate_and_reap_proc(proc, grace_seconds=2.0, kill_timeout=2.0)
-    with suppress(Exception):
-        await interpreter.close_dataset_volume_helpers()

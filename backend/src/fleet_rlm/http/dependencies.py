@@ -54,7 +54,6 @@ class Runtime:
     mlflow_experiment_id: str | None = None
     mlflow_optimization_experiment_id: str | None = None
     tracking_pending: bool = False
-    volume_daytona: AsyncDaytona | None = None
     chatgpt: chatgpt_plan.ChatGPTPlan | None = None
     artifact_cache_dir: Path = field(
         default_factory=lambda: Path(gettempdir()) / "fleet-rlm-artifacts"

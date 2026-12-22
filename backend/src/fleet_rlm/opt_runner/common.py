@@ -29,14 +29,11 @@ from ..tracing import experiment_link
 type OptimizationBranchMode = Literal[
     "auto_neon", "configured_branch", "custom_branch", "direct_readonly"
 ]
-type DatasetStorageBackend = Literal["builtin", "neon", "daytona_volume"]
 
 
 class OptimizationRuntimeLike(Protocol):
     settings: Settings
     sessionmaker: store.SessionFactory
-    daytona: Any
-    volume_daytona: Any
     storage: ObjectStorage
     skills: SkillRegistry
     sub_lm: dspy.BaseLM

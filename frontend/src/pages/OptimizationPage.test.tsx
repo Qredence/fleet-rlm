@@ -166,8 +166,6 @@ const MOCK_OVERVIEW: OptimizationOverview = {
     mlflow_experiment: 'fleet-rlm',
     daytona_configured: true,
     neon_storage_enabled: true,
-    daytona_volume_enabled: true,
-    daytona_dataset_volume: 'fleet-eval-datasets',
     credentials_encryption_enabled: true,
     allow_private_llm_endpoints: false,
     allow_local_interpreter: false,
@@ -184,7 +182,6 @@ const MOCK_DATASETS: OptimizationDatasetSummary[] = [
     target: 'memory',
     source: 'builtin',
     storage_backend: 'builtin',
-    storage_volume: null,
     row_count: 100,
     size_bytes: 14200,
     sha256: 'abc123',
@@ -198,12 +195,11 @@ const MOCK_DATASETS: OptimizationDatasetSummary[] = [
     created_at: null,
   },
   {
-    id: 'ds-daytona-1',
-    name: 'customer-rlm-volume.jsonl',
+    id: 'ds-custom-1',
+    name: 'customer-rlm.jsonl',
     target: 'rlm',
     source: 'custom',
-    storage_backend: 'daytona_volume',
-    storage_volume: 'fleet-eval-datasets',
+    storage_backend: 'neon',
     row_count: 48,
     size_bytes: 28400,
     sha256: 'def456',
@@ -332,7 +328,7 @@ const MOCK_RLM_JOB: OptimizationJobDetail = {
   program_kind: 'rlm',
   status: 'completed',
   stage: 'completed',
-  dataset_name: 'customer-rlm-volume.jsonl',
+  dataset_name: 'customer-rlm.jsonl',
   saved: false,
   baseline_score: 0.72,
   optimized_score: 0.84,
@@ -511,7 +507,7 @@ describe('Optimization Control Plane API client', () => {
 
     await api.createOptimizationJob({
       target: 'rlm',
-      dataset_id: 'ds-daytona-1',
+      dataset_id: 'ds-custom-1',
       root_lm: { provider_id: 'prov-openai', model: 'gpt-5' },
       reflection_lm_config: { provider_id: 'prov-openai', model: 'gpt-5' },
       seed: 0,
@@ -761,9 +757,8 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(html).toContain('Neon Object Storage')
     expect(html).toContain('data-testid="dataset-dropzone"')
     expect(html).toContain('Built-in')
-    expect(html).toContain('Daytona Volume')
-    expect(html).toContain('customer-rlm-volume.jsonl')
-    expect(html).toContain('fleet-eval-datasets')
+    expect(html).toContain('>Neon<')
+    expect(html).toContain('customer-rlm.jsonl')
   })
 
   it('renders LaunchOptimizationFormBody with per-role model pickers for RLM and ReAnchor calibration notice', () => {

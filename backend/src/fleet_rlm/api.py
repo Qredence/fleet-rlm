@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
 from tempfile import gettempdir
 
@@ -21,11 +21,8 @@ from .db.projects import ProjectError
 from .http import chat, dependencies, optimizations, projects, providers, settings, workspace
 from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, Runtime, RuntimeDep, require_auth
 from .interpreter import (
-    DatasetVolumeError,
-    DatasetVolumeObjectMissing,
     DaytonaError,
     SandboxStartupError,
-    close_dataset_volume_helpers,
     make_daytona_client,
 )
 from .skills import SkillRegistry
@@ -41,7 +38,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     access_log = logging.getLogger("uvicorn.access")
     callback_filter = chatgpt_plan.CallbackLogFilter()
     engine, sessionmaker = store.create_db(settings)
-    runtime: Runtime | None = None
     access_log.addFilter(callback_filter)
     try:
         await store.check_schema_revision(engine)
@@ -72,19 +68,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         with closing(ObjectStorage(settings)) as storage:
             async with AsyncExitStack() as clients:
                 daytona = await clients.enter_async_context(make_daytona_client(settings))
-                volume_daytona = daytona
-                if settings.daytona_service_key and settings.daytona_service_key.get_secret_value():
-                    volume_settings = settings.model_copy(
-                        update={"daytona_api_key": settings.daytona_service_key}
-                    )
-                    volume_daytona = await clients.enter_async_context(
-                        make_daytona_client(volume_settings)
-                    )
                 runtime = Runtime(
                     settings=settings,
                     sessionmaker=sessionmaker,
                     daytona=daytona,
-                    volume_daytona=volume_daytona,
                     storage=storage,
                     skills=skills,
                     lm=lm,
@@ -105,9 +92,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 yield
     finally:
         access_log.removeFilter(callback_filter)
-        if runtime is None:
-            with suppress(Exception):
-                await close_dataset_volume_helpers()
         app.state.runtime = None
         await engine.dispose()
 
@@ -167,22 +151,6 @@ async def missing_storage_object(_request: Request, _error: StorageObjectMissing
 @app.exception_handler(StorageError)
 async def storage_error(_request: Request, _error: StorageError) -> JSONResponse:
     return JSONResponse({"detail": "Workspace storage unavailable"}, status_code=503)
-
-
-@app.exception_handler(DatasetVolumeObjectMissing)
-async def missing_volume_dataset(
-    _request: Request, _error: DatasetVolumeObjectMissing
-) -> JSONResponse:
-    return JSONResponse({"detail": "Dataset not found in Daytona volume"}, status_code=404)
-
-
-@app.exception_handler(DatasetVolumeError)
-async def volume_dataset_error(_request: Request, error: DatasetVolumeError) -> JSONResponse:
-    _LOG.warning(
-        "Daytona dataset volume request failed (%s)",
-        type(error.__cause__ or error).__name__,
-    )
-    return JSONResponse({"detail": "Daytona dataset volume unavailable"}, status_code=503)
 
 
 @app.get("/healthz")

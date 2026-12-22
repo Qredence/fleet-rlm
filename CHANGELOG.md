@@ -15,6 +15,7 @@ All notable changes to this project are documented in this file.
 
 - The fixed solver for one microgrid battery scheduling prompt. Requests like it now run like any other task.
 - `fleet-rlm import-installed-skills`. To keep skills that releases before 0.16.0 stored on disk, import them with 0.16.0 before you upgrade.
+- Datasets stored on a Daytona Volume, with the `DAYTONA_API_SERVICE_KEY` and `FLEET_DAYTONA_DATASET_VOLUME` settings. 0.15.0 was the last release that could save one there. To keep it, copy its file out of the Volume and upload it again.
 - Memory dataset rows that use `turn_exchange` or `should_save`. Use `task`, `answer` and `worth_saving`.
 - The step that told RLM programs saved before project workspaces about project instructions. Those programs still load. Optimize again before using them in projects.
 

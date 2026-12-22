@@ -12,17 +12,12 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from .. import db as store
-from .. import interpreter, opt_datasets
+from .. import opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
 )
-from ..storage import (
-    ObjectStorage,
-    StorageIntegrityError,
-    private_temp_path,
-    write_private_file,
-)
+from ..storage import ObjectStorage, private_temp_path, write_private_file
 from .common import OptimizationRuntimeLike, resolve_eval_datasets_dir
 
 _LOOP_SHA_LOCKS: weakref.WeakKeyDictionary[
@@ -100,7 +95,7 @@ async def materialize_dataset_bytes(
     runtime: OptimizationRuntimeLike,
     record: store.OptimizationDataset,
 ) -> bytes:
-    """Read dataset bytes from host SHA cache, falling back to Neon S3 or Daytona Volume."""
+    """Read dataset bytes from the host SHA cache, falling back to object storage."""
     async with _sha_lock(f"dataset:{record.sha256}"):
         cache_dir = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
         cached = cache_dir / f"{record.sha256}.jsonl"
@@ -110,28 +105,13 @@ async def materialize_dataset_bytes(
                 if await asyncio.to_thread(_matches_dataset, raw, record):
                     return raw
 
-        if record.storage_backend == "daytona_volume":
-            raw = await interpreter.read_volume_dataset(
-                runtime.settings.model_copy(
-                    update={"daytona_dataset_volume": record.storage_volume}
-                )
-                if record.storage_volume
-                else runtime.settings,
-                record.object_key,
-                daytona=runtime.volume_daytona or runtime.daytona,
-            )
-            if not await asyncio.to_thread(_matches_dataset, raw, record):
-                raise StorageIntegrityError("Daytona volume dataset integrity check failed")
-            await asyncio.to_thread(write_private_file, cached, raw)
-            return raw
-
         await _download_verified(
             runtime.storage, cached, record.object_key, record.sha256, record.size_bytes
         )
         return await asyncio.to_thread(cached.read_bytes)
 
 
-# Dataset storage dispatch & built-in summary cache
+# Dataset storage & built-in summary cache
 
 
 def builtin_dataset_path(
@@ -161,22 +141,3 @@ async def store_dataset_bytes(
             cache = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
             await asyncio.to_thread(write_private_file, cache / f"{digest}.jsonl", raw_bytes)
     return object_key, digest, size_bytes
-
-
-async def delete_dataset_from_backend(
-    runtime: OptimizationRuntimeLike,
-    *,
-    storage_backend: str,
-    object_key: str,
-    storage_volume: str | None = None,
-) -> None:
-    if storage_backend == "daytona_volume":
-        await interpreter.delete_volume_dataset(
-            runtime.settings.model_copy(update={"daytona_dataset_volume": storage_volume})
-            if storage_volume
-            else runtime.settings,
-            object_key,
-            daytona=runtime.volume_daytona or runtime.daytona,
-        )
-    else:
-        await runtime.storage.delete_object(object_key)

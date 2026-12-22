@@ -120,7 +120,6 @@ def image_context(root: Path) -> Path:
 async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None]) -> None:
     from .interpreter import (
         NotFoundError,
-        ensure_dataset_volume,
         ephemeral_sandbox,
         make_daytona_client,
     )
@@ -154,12 +153,8 @@ async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None
                 f"Image {name} is {image.status}: {detail}. "
                 "Read its build logs in the Daytona dashboard."
             )
-        log(f"Image {name} ready. Preparing the dataset volume…")
+        log(f"Image {name} ready. Starting a test sandbox…")
         ready = settings.model_copy(update={"daytona_image": name})
-        _, volume_type = await ensure_dataset_volume(ready, daytona=daytona)
-        log(
-            f"Volume {ready.daytona_dataset_volume} ready ({volume_type}). Starting a test sandbox…"
-        )
         async with ephemeral_sandbox(daytona, ready) as box:
             result = await box.process.run(
                 argv=[
@@ -189,7 +184,7 @@ def _sandbox(tk: RichToolkit) -> None:
 
 @app.command()
 def sandbox() -> None:
-    """Build the Daytona image and dataset volume Fleet uses."""
+    """Build the Daytona image Fleet uses, then test a sandbox."""
     tk = toolkit()
     with tk:
         _sandbox(tk)

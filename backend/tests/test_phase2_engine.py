@@ -40,7 +40,6 @@ from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
-    DatasetVolumeError,
     DaytonaConnectionError,
     DaytonaError,
     NotFoundError,
@@ -58,7 +57,6 @@ from fleet_rlm.interpreter import (
     reusable_session_sandbox,
 )
 from fleet_rlm.interpreter.sandbox import _provision_sandbox
-from fleet_rlm.interpreter.volumes import _create_volume_helper_sandbox
 from fleet_rlm.memory import DistillMemory, MemoryGate, consolidate_memory
 from fleet_rlm.rlm import (
     _ACTION_FORMAT_GUIDANCE,
@@ -880,22 +878,15 @@ async def test_daytona_create_retries_a_capacity_refusal(
 
 
 @pytest.mark.parametrize("cleanup_error", [None, DaytonaError("delete failed")])
-@pytest.mark.parametrize("helper", [False, True])
-async def test_sandbox_that_fails_during_create_is_deleted(settings, helper, cleanup_error):
+async def test_sandbox_that_fails_during_create_is_deleted(settings, cleanup_error):
     failure = SandboxTerminalStateError("failed-vm", "error", operation="create")
     daytona = SimpleNamespace(
         v2=SimpleNamespace(
             create=AsyncMock(side_effect=failure), delete=AsyncMock(side_effect=cleanup_error)
         )
     )
-    if helper:
-        with pytest.raises(DatasetVolumeError) as caught:
-            await _create_volume_helper_sandbox(
-                daytona, settings, volume_id="vol_1", read_only=False, idle_expiry_seconds=60
-            )
-    else:
-        with pytest.raises(SandboxStartupError) as caught:
-            await allocate_session_sandbox(daytona, settings, "fleet-pending")
+    with pytest.raises(SandboxStartupError) as caught:
+        await allocate_session_sandbox(daytona, settings, "fleet-pending")
     assert caught.value.__cause__ is failure
     daytona.v2.delete.assert_awaited_once_with("failed-vm", timeout=30)
 
