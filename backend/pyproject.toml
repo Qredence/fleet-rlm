@@ -123,7 +123,10 @@ name = "HTTP routers are independent"
 type = "independence"
 modules = [
     "fleet_rlm.http.chat",
-    "fleet_rlm.http.workspace",
+    "fleet_rlm.http.sessions",
+    "fleet_rlm.http.files",
+    "fleet_rlm.http.memories",
+    "fleet_rlm.http.skills",
     "fleet_rlm.http.projects",
     "fleet_rlm.http.settings",
     "fleet_rlm.http.providers",

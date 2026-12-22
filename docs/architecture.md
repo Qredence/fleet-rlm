@@ -2,7 +2,7 @@
 
 ## HTTP application
 
-The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers, starts the runtime, and serves health probes. The [HTTP package](../backend/src/fleet_rlm/http/) owns request access and the chat, workspace, settings, provider, and optimization routes. The workspace bearer check runs before request bodies are read. Provider administration uses the separate administrator bearer.
+The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers, starts the runtime, and serves health probes. The [HTTP package](../backend/src/fleet_rlm/http/) owns request access and has one router per resource: sessions, files, memories, Skills, projects, settings, providers, optimizations and chat. The workspace bearer check runs before request bodies are read. Provider administration uses the separate administrator bearer.
 
 The [runtime](../backend/src/fleet_rlm/runtime.py) holds the clients and shared state built at startup. [HTTP access](../backend/src/fleet_rlm/http/access.py) checks bearers and direct local requests. [HTTP dependencies](../backend/src/fleet_rlm/http/dependencies.py) give routes the runtime, a database session and shared validation. [Model resolution](../backend/src/fleet_rlm/http/models.py) belongs to the request layer. Routers remain independent. [Session cleanup](../backend/src/fleet_rlm/session_cleanup.py) serves the API and the operator commands.
 

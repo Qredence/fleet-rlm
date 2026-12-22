@@ -1595,7 +1595,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         return_value=scope_model,
         side_effect=None if decision_available else TimeoutError,
     )
-    monkeypatch.setattr("fleet_rlm.http.workspace._request_decision_lm", decision_lm)
+    monkeypatch.setattr("fleet_rlm.http.memories._request_decision_lm", decision_lm)
     refine = memories_api.refine_turn
 
     async def predict(*args, **kwargs):

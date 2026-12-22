@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Request, UploadFile
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import AfterValidator
 from pydantic_core import PydanticCustomError
@@ -114,21 +114,25 @@ async def require_session(db: AsyncSession, session_id: UUID) -> store.Session:
     return session
 
 
+async def require_idle(db: AsyncSession, session: store.Session) -> None:
+    if await db.scalar(
+        select(store.Run.id).where(
+            store.Run.session_id == session.id,
+            store.Run.parent_run_id.is_(None),
+            store.Run.status == "running",
+        )
+    ):
+        raise HTTPException(409, "Session already has a running turn")
+    if store.upload_is_active(session):
+        raise HTTPException(409, "Session already has an upload in progress")
+
+
 class TemporaryFileResponse(FileResponse):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             await super().__call__(scope, receive, send)
         finally:
             await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
-
-
-async def spool_upload(upload: UploadFile, path: Path, limit: int | None = None) -> None:
-    """Copy an upload to disk, because storage reads a file by its path."""
-    if limit is not None and (upload.size or 0) > limit:
-        raise HTTPException(413, f"File exceeds {limit // 1024**2} MiB")
-    with path.open("wb") as destination:
-        while chunk := await upload.read(1024 * 1024):
-            destination.write(chunk)
 
 
 def safe_component(name: str) -> bool:

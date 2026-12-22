@@ -18,7 +18,17 @@ from . import chatgpt_plan, llm_registry, opt_runner, rlm
 from . import db as store
 from .config import Settings
 from .db.projects import ProjectError
-from .http import chat, optimizations, projects, providers, settings, workspace
+from .http import (
+    chat,
+    files,
+    memories,
+    optimizations,
+    projects,
+    providers,
+    sessions,
+    settings,
+    skills,
+)
 from .http.access import SettingsCORS, WorkspaceAccess, require_auth
 from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
 from .interpreter import (
@@ -165,7 +175,10 @@ app.add_middleware(SettingsCORS)
 
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (
-    workspace.router,
+    sessions.router,
+    files.router,
+    memories.router,
+    skills.router,
     projects.router,
     settings.router,
     providers.router,

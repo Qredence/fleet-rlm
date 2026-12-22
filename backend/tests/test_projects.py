@@ -1002,7 +1002,7 @@ async def test_sibling_context_and_retention(project):
 
 
 async def test_project_skill_survives_source_thread(project):
-    from fleet_rlm.http.workspace import _install_project_skill
+    from fleet_rlm.http.skills import _install_project_skill
 
     t = project
     name = "cedar-check"
