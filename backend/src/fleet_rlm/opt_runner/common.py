@@ -10,7 +10,7 @@ from uuid import UUID
 from pydantic import Field
 
 from .. import db as store
-from .. import llm_registry, opt_datasets
+from .. import llm, opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     JobOptions,
@@ -27,7 +27,7 @@ type OptimizationBranchMode = Literal[
 ]
 
 
-class ResolvedRoleCredential(llm_registry.RoleModelConfig):
+class ResolvedRoleCredential(llm.RoleModelConfig):
     provider_id: UUID | None = None
 
     def to_credentials_payload(self) -> dict[str, Any]:

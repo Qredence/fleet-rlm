@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import mlflow
 
-from . import agent, interpreter, llm_registry, rlm, workspace_files
+from . import agent, interpreter, llm, rlm, workspace_files
 from .config import Settings
 from .eval_metrics import load_strict_json
 from .opt_runner import SKILL_REVISION_BENCHMARK
@@ -114,10 +114,10 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
     assert task is not None
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, task.cancel)
-    root = llm_registry.role_lm(credentials["root_lm"]).copy(cache=False)
-    sub = llm_registry.role_lm(credentials["sub_lm"]).copy(cache=False)
+    root = llm.role_lm(credentials["root_lm"]).copy(cache=False)
+    sub = llm.role_lm(credentials["sub_lm"]).copy(cache=False)
     decision_config = credentials.get("decision_lm")
-    decision = llm_registry.role_lm(decision_config).copy(cache=False) if decision_config else None
+    decision = llm.role_lm(decision_config).copy(cache=False) if decision_config else None
     report = {
         "benchmark": SKILL_REVISION_BENCHMARK,
         "verdict": "Failed",

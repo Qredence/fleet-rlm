@@ -34,7 +34,7 @@ from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError, LMUn
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr, ValidationError
 
-from fleet_rlm import llm_registry, skills, tracing, workspace_files
+from fleet_rlm import llm, skills, tracing, workspace_files
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
@@ -2723,8 +2723,8 @@ async def test_live_two_turn_csv(tmp_path):
                             "in the root context. Answer with only the integer sum.",
                         ),
                         **common,
-                        sub_lm=llm_registry.settings_lm(settings, settings.sub_llm_model),
-                        root_lm=llm_registry.settings_lm(settings, settings.llm_model),
+                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm.settings_lm(settings, settings.llm_model),
                     )
                 )
                 history = dspy.History.model_validate_json(first.history.model_dump_json())
@@ -2741,8 +2741,8 @@ async def test_live_two_turn_csv(tmp_path):
                             "Do not spawn another child.",
                         ),
                         **common,
-                        sub_lm=llm_registry.settings_lm(settings, settings.sub_llm_model),
-                        root_lm=llm_registry.settings_lm(settings, settings.llm_model),
+                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm.settings_lm(settings, settings.llm_model),
                     )
                 )
                 assert first.answer.strip() == "18" and second.answer.strip() == "18; fresh"
@@ -3255,8 +3255,8 @@ async def test_live_skill_selection_and_ab_results():
                     run_id=f"ab-{uuid4().hex[:8]}",
                     emit=noop_emit,
                     selection=selection,
-                    sub_lm=llm_registry.settings_lm(live_settings, live_settings.sub_llm_model),
-                    root_lm=llm_registry.settings_lm(live_settings, live_settings.llm_model),
+                    sub_lm=llm.settings_lm(live_settings, live_settings.sub_llm_model),
+                    root_lm=llm.settings_lm(live_settings, live_settings.llm_model),
                 )
             )
             answer = json.loads(prediction.answer)

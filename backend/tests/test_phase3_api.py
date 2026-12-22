@@ -37,7 +37,7 @@ from fleet_rlm import (
     api,
     db,
     interpreter,
-    llm_registry,
+    llm,
     opt_runner,
     resources,
     skills,
@@ -609,7 +609,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     )
     monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
-    monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))
@@ -2677,7 +2677,7 @@ async def test_disconnect_aborts_context_and_cancels_run(
 @pytest.mark.parametrize("model_id", ["openai/gpt-6-luna", "gpt-6-luna"])
 async def test_chat_model_reports_and_persists_model_bound_effort(offline, model_id, monkeypatch):
     monkeypatch.setattr(
-        llm_registry,
+        llm,
         "settings_lm",
         lambda settings, model: dspy.LM(model, api_base=settings.llm_base_url),
     )
@@ -3017,7 +3017,7 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
         created_decision_models.append(name)
         return DummyLM([])
 
-    monkeypatch.setattr(llm_registry, "settings_lm", fake_model)
+    monkeypatch.setattr(llm, "settings_lm", fake_model)
     monkeypatch.setattr(dspy, "LM", fake_decision_lm)
 
     patch_resp = await offline.client.patch(
@@ -3991,7 +3991,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
     )
     monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
-    monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))

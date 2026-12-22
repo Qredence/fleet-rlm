@@ -1,4 +1,4 @@
-"""Unit tests for llm_registry.py: Fernet crypto, SSRF guards, /models probing, and DSPy 3.5 LM."""
+"""Unit tests for fleet_rlm.llm: Fernet crypto, SSRF guards, /models probing, and DSPy 3.5 LM."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from dspy.clients.backend_selection import select_backend
 from pydantic import SecretStr
 
 from fleet_rlm.config import Settings
-from fleet_rlm.llm_registry import (
+from fleet_rlm.llm import (
     KEYLESS_API_KEY,
     PROVIDER_DIALECTS,
     CredentialEncryptionError,
@@ -562,7 +562,7 @@ def test_decision_lm_preserves_injection_and_matching_context():
 def test_normalize_and_floating_decision_models() -> None:
     from uuid import uuid4
 
-    from fleet_rlm.llm_registry import is_floating_decision_model, normalize_decision_model
+    from fleet_rlm.llm import is_floating_decision_model, normalize_decision_model
 
     assert normalize_decision_model(None) is None
     assert normalize_decision_model("   ") is None

@@ -24,7 +24,7 @@ from fleet_rlm import (
     eval_metrics,
     eval_qualification,
     interpreter,
-    llm_registry,
+    llm,
     opt_datasets,
     opt_runner,
     optimize,
@@ -33,7 +33,7 @@ from fleet_rlm import (
 )
 from fleet_rlm import memory as memories_api
 from fleet_rlm import rlm as workspace_rlm
-from fleet_rlm.config import Settings, scrub_secrets
+from fleet_rlm.config import ProviderApiMode, Settings, scrub_secrets
 from fleet_rlm.opt_spec import RlmIncumbent, snapshot
 
 _BRANCH_URL = (
@@ -490,7 +490,7 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
 
     dataset = Path(__file__).resolve().parents[1] / "eval_datasets" / "challenge-v1/cases.jsonl"
     lm = DummyLM([{"unexpected": "wrong action envelope"}] * 3)
-    monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: lm)
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args: lm)
     monkeypatch.setattr(
         opt_datasets, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
     )
@@ -1243,9 +1243,7 @@ def test_optimize_rlm_holdout_gate_force_and_mlflow(
     logged_artifacts: list[str] = []
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(
-        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
-    )
+    monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
     monkeypatch.setattr(interpreter, "make_daytona_client", forbid_daytona)
     monkeypatch.setattr(interpreter, "ephemeral_sandbox", forbid_daytona)
     monkeypatch.setattr(mlflow, "set_tracking_uri", lambda _uri: None)
@@ -1390,9 +1388,9 @@ def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
             for score in [0.6, 0.6, 0.8, 0.8, 0.8, 0.8, 1, 1]
         ]
     )
-    model = llm_registry.settings_lm
+    model = llm.settings_lm
     monkeypatch.setattr(
-        llm_registry,
+        llm,
         "settings_lm",
         lambda cfg, name: judge if name == "judge" else model(cfg, name),
     )
@@ -1498,9 +1496,7 @@ def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(
-        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
-    )
+    monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
 
     for name, ratios, expected in (
         ("default", {}, (6, 2, 2)),
@@ -1638,9 +1634,7 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(
-        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
-    )
+    monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
     monkeypatch.setattr(interpreter, "make_daytona_client", make_fake_daytona)
     monkeypatch.setattr(interpreter, "ephemeral_sandbox", fake_ephemeral_sandbox)
     monkeypatch.setattr(interpreter, "make_interpreter_factory", fake_make_interpreter_factory)
@@ -1745,9 +1739,7 @@ def test_cli_local_interpreter_skips_daytona_and_reports_val_size(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(
-        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
-    )
+    monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
     monkeypatch.setattr(interpreter, "make_daytona_client", forbid_daytona)
     monkeypatch.setattr(interpreter, "ephemeral_sandbox", forbid_daytona)
 
@@ -3454,7 +3446,7 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
         created_lms.append(lm)
         return lm
 
-    monkeypatch.setattr(llm_registry, "settings_lm", fake_model)
+    monkeypatch.setattr(llm, "settings_lm", fake_model)
 
     def run_scenario(
         *,
@@ -3737,9 +3729,7 @@ def test_optimize_rlm_holdout_repeats_preserve_per_repeat_outcomes(
 
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-    monkeypatch.setattr(
-        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
-    )
+    monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
 
     result = optimize.rlm_search.optimize_rlm(
         settings,
@@ -4017,7 +4007,7 @@ def test_host_credentials_redacted_by_shared_optimizer_collector(settings: Setti
     settings.daytona_api_key = SecretStr("daytona-sentinel")
     settings.credentials_encryption_key = SecretStr("encryption-sentinel")
     settings.provider_admin_token = SecretStr("admin-sentinel")
-    values = llm_registry.optimizer_secrets(settings)
+    values = llm.optimizer_secrets(settings)
     payload = {"progress": ["daytona-sentinel"], "report": "encryption-sentinel admin-sentinel"}
     assert "sentinel" not in json.dumps(scrub_secrets(payload, values))
 
@@ -4049,7 +4039,7 @@ def test_host_credentials_redacted_by_shared_optimizer_collector(settings: Setti
 )
 def test_registry_and_optimizer_credentials_use_the_same_native_route(
     dialect: str | None,
-    api_mode: llm_registry.ProviderApiMode,
+    api_mode: ProviderApiMode,
     model: str,
     provider: str,
     wire_model: str,
@@ -4063,8 +4053,8 @@ def test_registry_and_optimizer_credentials_use_the_same_native_route(
     )
     path.chmod(0o600)
     spec = optimize.common.load_role_credentials(path)["root_lm"]
-    serving = llm_registry.build_dspy_lm(dialect, api_mode, model)
-    offline = llm_registry.role_lm(spec)
+    serving = llm.build_dspy_lm(dialect, api_mode, model)
+    offline = llm.role_lm(spec)
     assert (serving.model, serving.model_type) == (offline.model, offline.model_type)
     for lm in (serving, offline):
         backend = select_backend(lm)
@@ -4078,16 +4068,14 @@ def test_registry_and_optimizer_credentials_use_the_same_native_route(
 
 def test_worker_credentials_validate_aliases_without_exposing_secrets():
     private = {"api_key": "private-key", "api_base": "https://private-url.test"}
-    spec = llm_registry.RoleModelConfig.model_validate(
+    spec = llm.RoleModelConfig.model_validate(
         {"model": " model ", "name": "provider", "api_mode": " CHAT ", **private}
     )
     assert (spec.model, spec.provider_name, spec.api_mode) == ("model", "provider", "chat")
     assert spec.base_url == private["api_base"]
     for timeout in (True, 0, "5", float("inf"), float("nan")):
         with pytest.raises(ValidationError) as error:
-            llm_registry.RoleModelConfig.model_validate(
-                {"model": "model", "timeout": timeout, **private}
-            )
+            llm.RoleModelConfig.model_validate({"model": "model", "timeout": timeout, **private})
         for secret in private.values():
             assert secret not in repr(spec)
             assert secret not in str(error.value)
@@ -4145,7 +4133,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
 
     built: dict[str, tuple[dspy.LM, str, str]] = {}
     for role, spec in loaded.items():
-        lm_obj = llm_registry.role_lm(spec)
+        lm_obj = llm.role_lm(spec)
         built[role] = (lm_obj, lm_obj.model, lm_obj.model_type)
         sel = select_backend(lm_obj)
         assert sel.native is True, f"Role {role} did not resolve natively in lm15: {sel}"
@@ -4202,7 +4190,7 @@ def test_credentials_file_per_role_lm15_and_no_secret_leaks(
             return _revised_candidate(student, "Refined with role creds.")
 
     scores = iter([50.0, 90.0])
-    monkeypatch.setattr(llm_registry, "settings_lm", track_fallback)
+    monkeypatch.setattr(llm, "settings_lm", track_fallback)
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(
         dspy,
@@ -4330,9 +4318,7 @@ def test_double_sigterm_is_idempotent_during_daytona_cleanup(
             os.kill(os.getpid(), signal.SIGTERM)
             return SimpleNamespace(score=50.0)
 
-    monkeypatch.setattr(
-        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
-    )
+    monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
     monkeypatch.setattr(interpreter, "make_daytona_client", lambda _s: FakeDaytonaClient())
     monkeypatch.setattr(interpreter, "ephemeral_sandbox", fake_ephemeral_sandbox)
     monkeypatch.setattr(interpreter, "make_interpreter_factory", fake_factory)
@@ -4548,9 +4534,7 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
                 results=results,
             )
 
-    monkeypatch.setattr(
-        llm_registry, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline")
-    )
+    monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
     monkeypatch.setattr(dspy, "GEPA", FakeGEPAWithStats)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
 

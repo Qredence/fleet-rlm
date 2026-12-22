@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from .. import db as store
-from .. import llm_registry
+from .. import llm
 from ..config import (
     ARTIFACT_LIMITS,
     RLM_LIMITS,
@@ -289,9 +289,7 @@ class _WorkerMonitor:
         self.runtime = runtime
         self.job_id = job_id
         self.cancel = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
-        self.secrets = llm_registry.optimizer_secrets(
-            runtime.settings, db_url, spec.role_credentials
-        )
+        self.secrets = llm.optimizer_secrets(runtime.settings, db_url, spec.role_credentials)
         for role in ("root", "sub"):
             model = spec.evaluation.get(role)
             if isinstance(model, dict) and model.get("api_key"):

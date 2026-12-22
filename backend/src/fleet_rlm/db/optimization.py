@@ -15,9 +15,9 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from fleet_rlm import llm_registry
 from fleet_rlm.opt_spec import IncumbentIdentity, OptimizationTarget
 
+from .. import llm
 from .core import _on_conflict
 from .models import (
     _OPT_JOB_LOCK_INDEX,
@@ -408,7 +408,7 @@ async def promote_optimization_artifact(
 
 _FLOATING_SQL_VALUES = tuple(
     sorted(
-        llm_registry.FLOATING_DECISION_MODELS
+        llm.FLOATING_DECISION_MODELS
         | {"jev-latest", "jev-preview", "typesafe/jev-latest", "typesafe/jev-preview"}
     )
 )
@@ -475,7 +475,7 @@ async def _activate_reanchor_previous(
     if (
         provider is None
         or candidate.decision_provider_id != provider.id
-        or llm_registry.is_floating_decision_model(
+        or llm.is_floating_decision_model(
             candidate.resolved_decision_model, dialect=provider.dialect
         )
     ):
@@ -490,7 +490,7 @@ async def _activate_reanchor_previous(
         previous is None
         or previous.active
         or previous.decision_provider_id != provider.id
-        or llm_registry.is_floating_decision_model(
+        or llm.is_floating_decision_model(
             previous.resolved_decision_model, dialect=provider.dialect
         )
     ):

@@ -11,11 +11,9 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from .. import (
-    llm_registry,
-)
+from .. import llm
 from ..config import Settings, scrub_secrets
-from ..llm_registry import RoleModelConfig
+from ..llm import RoleModelConfig
 from ..opt_spec import (
     RlmIncumbent,
     RoleName,
@@ -199,7 +197,7 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
         if args.database_url or args.database_url_file
         else file_worker_settings()
     )
-    extra_secrets = llm_registry.optimizer_secrets(resolved_settings)
+    extra_secrets = llm.optimizer_secrets(resolved_settings)
 
     prev_sigterm = None
     sigterm_received = False
@@ -227,7 +225,7 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
             if args.credentials_file is not None
             else None
         )
-        extra_secrets = llm_registry.optimizer_secrets(resolved_settings, database_url, role_models)
+        extra_secrets = llm.optimizer_secrets(resolved_settings, database_url, role_models)
         guard_database_url(
             database_url,
             resolved_settings,

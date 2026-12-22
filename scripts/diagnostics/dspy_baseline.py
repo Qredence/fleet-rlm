@@ -10,7 +10,7 @@ from pathlib import Path
 import dspy
 import mlflow
 import mlflow.dspy
-from fleet_rlm import llm_registry, rlm
+from fleet_rlm import llm, rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize.offline import _ephemeral_daytona_interpreter
 from mlflow import MlflowClient
@@ -112,10 +112,10 @@ def replay(
         for repeat in range(1, repeats + 1)
     ]
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    root = llm_registry.settings_lm(settings, settings.llm_model)
+    root = llm.settings_lm(settings, settings.llm_model)
     # The comparison measures real independent executions, not DSPy cache hits.
     root.cache = False
-    sub = llm_registry.settings_lm(settings, settings.sub_llm_model)
+    sub = llm.settings_lm(settings, settings.sub_llm_model)
     sub.cache = False
     output.mkdir(parents=True, exist_ok=True)
     programs = ("rlm", "flex") if program == "both" else (program,)

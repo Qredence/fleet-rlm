@@ -729,7 +729,7 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         yield SimpleNamespace(id="sbx-rev")
 
     monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
-    monkeypatch.setattr(skill_revision_eval.llm_registry, "role_lm", lambda _: lm)
+    monkeypatch.setattr(skill_revision_eval.llm, "role_lm", lambda _: lm)
     monkeypatch.setattr(skill_revision_eval, "select_skills", Mock(return_value=selection))
     monkeypatch.setattr(skill_revision_eval.interpreter, "make_daytona_client", fake_daytona)
     monkeypatch.setattr(skill_revision_eval.interpreter, "ephemeral_sandbox", fake_sandbox)

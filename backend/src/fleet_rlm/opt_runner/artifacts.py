@@ -14,7 +14,7 @@ import dspy
 from sqlalchemy import or_, select, tuple_
 
 from .. import db as store
-from .. import llm_registry, memory, opt_datasets, rlm
+from .. import llm, memory, opt_datasets, rlm
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
@@ -119,7 +119,7 @@ def _validate_artifact_sync(
         if (
             not decision_model
             or decision_model != decision_model.strip()
-            or llm_registry.is_floating_decision_model(decision_model)
+            or llm.is_floating_decision_model(decision_model)
         ):
             raise ValueError("Memory gate calibration requires an exact decision model snapshot")
         if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
@@ -159,26 +159,22 @@ async def _resolve_promotion_decision_lm(
     promo: store.OptimizationPromotion,
 ) -> dspy.BaseLM:
     """Resolve a ReAnchor promotion's pinned (decision_provider_id, resolved_decision_model)."""
-    model = llm_registry.normalize_decision_model(promo.resolved_decision_model)
-    if (
-        not promo.decision_provider_id
-        or not model
-        or llm_registry.is_floating_decision_model(model)
-    ):
+    model = llm.normalize_decision_model(promo.resolved_decision_model)
+    if not promo.decision_provider_id or not model or llm.is_floating_decision_model(model):
         raise ValueError("Calibration requires a pinned provider and model")
     provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
     if provider is None:
         raise ValueError("Missing calibration provider")
-    lm = llm_registry.build_dspy_lm(
+    lm = llm.build_dspy_lm(
         provider.dialect,
         provider.api_mode,
         model,
-        api_key=llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+        api_key=llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
         if provider.api_key_ciphertext
-        else llm_registry.KEYLESS_API_KEY,
+        else llm.KEYLESS_API_KEY,
         base_url=provider.base_url,
     )
-    if llm_registry.is_floating_decision_model(lm.model):
+    if llm.is_floating_decision_model(lm.model):
         raise ValueError("Calibration requires an exact decision model snapshot")
     return lm
 

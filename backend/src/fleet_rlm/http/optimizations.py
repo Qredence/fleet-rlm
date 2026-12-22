@@ -18,7 +18,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from .. import chatgpt_plan, llm_registry, opt_datasets, opt_runner
+from .. import chatgpt_plan, llm, opt_datasets, opt_runner
 from .. import db as store
 from ..config import Settings
 from ..opt_spec import IncumbentIdentity, JobOptions, RoleName
@@ -264,8 +264,8 @@ def _reanchor_promotion_blocker(job: store.OptimizationJob) -> str | None:
             "Promotion requires a registered decision provider. "
             "Re-run this job with a registered LLM provider."
         )
-    model = llm_registry.normalize_decision_model(job.resolved_decision_model)
-    if not model or llm_registry.is_floating_decision_model(model):
+    model = llm.normalize_decision_model(job.resolved_decision_model)
+    if not model or llm.is_floating_decision_model(model):
         return (
             "Promotion requires an exact decision model snapshot "
             "(floating models such as typesafe:jev-latest cannot be pinned)."
@@ -381,7 +381,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
         llm_model=effective.llm_model,
         sub_llm_model=effective.sub_llm_model,
         neon_storage_enabled=runtime.storage is not None,
-        credentials_encryption_enabled=llm_registry.encryption_configured(runtime.settings),
+        credentials_encryption_enabled=llm.encryption_configured(runtime.settings),
         allow_private_llm_endpoints=runtime.settings.allow_private_llm_endpoints,
         allow_local_interpreter=runtime.settings.allow_local_interpreter,
     )
@@ -673,10 +673,8 @@ async def _resolve_role_credentials(
         decrypted_key: str | None = None
         if provider.api_key_ciphertext:
             try:
-                decrypted_key = llm_registry.decrypt_secret(
-                    provider.api_key_ciphertext, runtime.settings
-                )
-            except llm_registry.CredentialEncryptionError as error:
+                decrypted_key = llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+            except llm.CredentialEncryptionError as error:
                 raise HTTPException(400, str(error)) from error
         if selection.reasoning_effort and provider.dialect != "openai":
             raise HTTPException(422, "Reasoning effort requires an OpenAI provider")
@@ -903,12 +901,12 @@ async def _resolve_promotion_pinning(
             "The decision provider used for this run no longer exists. "
             "Re-run this job with an active registered provider.",
         )
-    normalized = llm_registry.normalize_decision_model(
+    normalized = llm.normalize_decision_model(
         job.resolved_decision_model,
         dialect=provider.dialect,
         api_mode=provider.api_mode,
     )
-    if not normalized or llm_registry.is_floating_decision_model(normalized):
+    if not normalized or llm.is_floating_decision_model(normalized):
         raise HTTPException(
             422,
             "Promotion requires an exact decision model snapshot "

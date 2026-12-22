@@ -14,7 +14,7 @@ import dspy
 import mlflow
 from dspy import AdapterParseError, CodeExecutionError
 
-from . import llm_registry, tracing
+from . import llm, tracing
 from .config import Settings
 from .dspy_internals import (
     LM_TOOL,
@@ -112,7 +112,7 @@ def build_program(
     optimized_state: dict[str, Any] | None = None,
 ) -> dspy.RLM:
     resolved_sub_lm = (
-        sub_lm if sub_lm is not None else llm_registry.settings_lm(settings, settings.sub_llm_model)
+        sub_lm if sub_lm is not None else llm.settings_lm(settings, settings.sub_llm_model)
     )
     program = dspy.RLM(
         WorkspaceTask,

@@ -23,7 +23,7 @@ import uvicorn
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
-from fleet_rlm import api, db, llm_registry, opt_datasets, opt_runner, optimize
+from fleet_rlm import api, db, llm, opt_datasets, opt_runner, optimize
 from fleet_rlm import memory as memories_api
 from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings
@@ -331,11 +331,11 @@ class MemoryOptStore:
         return (
             provider is not None
             and bool(
-                llm_registry.normalize_decision_model(
+                llm.normalize_decision_model(
                     promo.resolved_decision_model, dialect=provider.dialect
                 )
             )
-            and not llm_registry.is_floating_decision_model(
+            and not llm.is_floating_decision_model(
                 promo.resolved_decision_model, dialect=provider.dialect
             )
         )
@@ -555,7 +555,7 @@ async def opt_app(monkeypatch, tmp_path):
     async def daytona_ctx(_settings):
         yield SimpleNamespace(v2=SimpleNamespace())
 
-    monkeypatch.setattr(llm_registry.socket, "getaddrinfo", _fake_dns_public)
+    monkeypatch.setattr(llm.endpoints.socket, "getaddrinfo", _fake_dns_public)
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "ObjectStorage", lambda _s: storage)
     monkeypatch.setattr(api, "make_daytona_client", daytona_ctx)
@@ -1171,7 +1171,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert stored_row.api_key_ciphertext is not None
     assert "supersecretkey" not in stored_row.api_key_ciphertext
     assert (
-        llm_registry.decrypt_secret(stored_row.api_key_ciphertext, opt_app.settings)
+        llm.decrypt_secret(stored_row.api_key_ciphertext, opt_app.settings)
         == "sk-proj-supersecretkey9a4f"
     )
 
@@ -1191,7 +1191,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     # List returns encryption_configured & allow_private_endpoints
     listed = (await client.get("/api/optimizations/providers")).json()
     dialects = {item["dialect"]: item for item in listed["dialects"]}
-    assert dialects.keys() == llm_registry.PROVIDER_DIALECTS.keys()
+    assert dialects.keys() == llm.PROVIDER_DIALECTS.keys()
     assert all(
         dialects[name]["default_api_mode"] == "auto" for name in ("openrouter", "groq", "deepseek")
     )
@@ -1206,11 +1206,11 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     async def fake_fetch(dialect, base_url, api_key=None, *, allow_private=False, timeout=8.0):
         observed_probe.update({"dialect": dialect, "base_url": base_url, "api_key": api_key})
         return [
-            llm_registry.ProviderModel(id="gpt-4.1", label="GPT-4.1", owned_by="openai"),
-            llm_registry.ProviderModel(id="gpt-4.1-mini", label="GPT-4.1 Mini"),
+            llm.ProviderModel(id="gpt-4.1", label="GPT-4.1", owned_by="openai"),
+            llm.ProviderModel(id="gpt-4.1-mini", label="GPT-4.1 Mini"),
         ]
 
-    monkeypatch.setattr(llm_registry, "fetch_provider_models", fake_fetch)
+    monkeypatch.setattr(llm, "fetch_provider_models", fake_fetch)
     changed_endpoint = {"base_url": "https://new.example.com/v1"}
     assert (
         await client.patch(f"/api/optimizations/providers/{provider_id}", json=changed_endpoint)
@@ -1244,7 +1244,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
         return []
 
     with monkeypatch.context() as racing:
-        racing.setattr(llm_registry, "fetch_provider_models", rotate_during_fetch)
+        racing.setattr(llm, "fetch_provider_models", rotate_during_fetch)
         stale = await client.post(f"/api/optimizations/providers/{provider_id}/models")
         assert stale.status_code == 409
 
@@ -1320,7 +1320,7 @@ async def test_provider_edits_keep_replace_or_clear_the_saved_key(opt_app) -> No
     async def edit(**changes):
         response = await opt_app.client.patch(url, json=changes)
         key = row.api_key_ciphertext
-        return response.status_code, key and llm_registry.decrypt_secret(key, opt_app.settings)
+        return response.status_code, key and llm.decrypt_secret(key, opt_app.settings)
 
     first = "sk-proj-first-key-1111"
     for changes in (
@@ -2521,13 +2521,13 @@ async def test_promote_force_guard_per_target_reanchor_pinning_and_rollback(
 
     # resolve_active_artifacts builds distinct LMs for skills and memory independently!
     built_calls: list[tuple[str, str, str, str | None, str | None]] = []
-    real_build_lm = llm_registry.build_dspy_lm
+    real_build_lm = llm.build_dspy_lm
 
     def spy_build_lm(dialect, api_mode, model, api_key=None, base_url=None, **kwargs):
         built_calls.append((dialect, api_mode, model, api_key, base_url))
         return real_build_lm(dialect, api_mode, model, api_key, base_url, **kwargs)
 
-    monkeypatch.setattr(llm_registry, "build_dspy_lm", spy_build_lm)
+    monkeypatch.setattr(llm, "build_dspy_lm", spy_build_lm)
     active = await opt_runner.resolve_active_artifacts(api.app.state.runtime, opt_app.settings)
     assert active.settings.skill_selector_path is not None
     assert active.settings.memory_gate_path is not None

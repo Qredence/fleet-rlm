@@ -32,10 +32,7 @@ from pydantic import (
 )
 
 from .config import Settings
-from .llm_registry import (
-    is_floating_decision_model,
-    resolve_decision_lm,
-)
+from .llm import is_floating_decision_model, resolve_decision_lm
 from .resources import bundled
 
 MAX_SKILL_BYTES = 64 * 1024

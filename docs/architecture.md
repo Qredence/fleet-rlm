@@ -26,7 +26,7 @@ Project-owned Skills are validated SKILL.md documents installed from a thread ar
 
 The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one root per session, watches for disconnects and sends AI SDK frames followed by raw `[DONE]`.
 
-1. [TurnExecution](../backend/src/fleet_rlm/http/turn/execution.py) prepares workspace files and history, selects skills and retrieves memories. [Model selection](../backend/src/fleet_rlm/http/models.py) resolves the primary model and submodel through the [LM registry](../backend/src/fleet_rlm/llm_registry.py) or the local ChatGPT plan.
+1. [TurnExecution](../backend/src/fleet_rlm/http/turn/execution.py) prepares workspace files and history, selects skills and retrieves memories. [Model selection](../backend/src/fleet_rlm/http/models.py) resolves the primary model and submodel through the [LM factory](../backend/src/fleet_rlm/llm/factory.py) or the local ChatGPT plan.
 2. The [agent](../backend/src/fleet_rlm/agent.py) runs the [native DSPy program](../backend/src/fleet_rlm/rlm.py) on a dedicated worker. Each delegated run gets a fresh interpreter. [Tool bindings](../backend/src/fleet_rlm/tools.py) enforce skill selection and track web progress. Only the root can read prior messages and saved results.
 3. The [stream mapper](../backend/src/fleet_rlm/ui_stream.py) maintains replayable snapshots. The turn stages artifacts and buffers terminal frames until Postgres confirms publication. A rejected publication discards the uncommitted answer. A successful turn schedules [memory consolidation](../backend/src/fleet_rlm/memory.py).
 
@@ -86,7 +86,7 @@ The API and supervisor enforce admission limits with `JobOptions`. The
 [worker specification](../backend/src/fleet_rlm/opt_spec.py) validates both
 local CLI arguments and private job files for RLM, Skill Selector and
 MemoryGate. The supervisor passes the job file path to the subprocess.
-[Provider credentials](../backend/src/fleet_rlm/llm_registry.py) and database
+[Provider credentials](../backend/src/fleet_rlm/llm/credentials.py) and database
 URLs stay in separate private files. Only selected public fields enter the
 admission snapshot. Skill revision and procedure evaluation retain their own
 entry points.

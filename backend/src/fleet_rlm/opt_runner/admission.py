@@ -13,7 +13,7 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from .. import db as store
-from .. import llm_registry, opt_datasets
+from .. import llm, opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
@@ -227,7 +227,7 @@ async def _resolve_job_branch(
         if not custom_url:
             raise JobAdmissionError("Supply custom_database_url when branch_mode is custom_branch")
         url = await asyncio.to_thread(
-            llm_registry.validate_database_url,
+            llm.validate_database_url,
             custom_url,
             allow_private=settings.allow_private_llm_endpoints,
         )
@@ -303,7 +303,7 @@ async def admit_optimization_job(
                 requires_database,
                 allow_direct_opt_in=allow_direct_opt_in,
             )
-        except llm_registry.EndpointValidationError as error:
+        except llm.EndpointValidationError as error:
             raise JobAdmissionError(str(error)) from error
     config_snapshot = _job_config_snapshot(spec, effective, mode)
     incumbent = await _admission_incumbent(runtime, spec)

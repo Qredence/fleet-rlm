@@ -10,7 +10,7 @@ import dspy
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, StringConstraints
 
-from .. import chatgpt_plan, llm_registry
+from .. import chatgpt_plan, llm
 from .. import db as store
 from ..config import (
     ExecTimeoutSeconds,
@@ -99,7 +99,7 @@ async def _effective_settings(runtime: Runtime, snapshot: dict | None = None) ->
 
 def _request_root_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.llm_model != runtime.settings.llm_model:
-        return llm_registry.settings_lm(effective, effective.llm_model)
+        return llm.settings_lm(effective, effective.llm_model)
     return runtime.lm
 
 
@@ -115,7 +115,7 @@ async def _chat_model(
     if not selected.startswith("provider/"):
         endpoint = urlsplit(effective.llm_base_url or "").hostname or "workspace provider"
         model = (
-            llm_registry.settings_lm(effective, override)
+            llm.settings_lm(effective, override)
             if override
             else _request_root_lm(runtime, effective)
         )
@@ -150,16 +150,16 @@ async def _registered_chat_model(
     base = provider.base_url
     if base:
         base = await asyncio.to_thread(
-            llm_registry.validate_endpoint_url,
+            llm.validate_endpoint_url,
             base,
             allow_private=effective.allow_private_llm_endpoints,
         )
     key = (
-        llm_registry.decrypt_secret(provider.api_key_ciphertext, effective)
+        llm.decrypt_secret(provider.api_key_ciphertext, effective)
         if provider.api_key_ciphertext
-        else llm_registry.KEYLESS_API_KEY
+        else llm.KEYLESS_API_KEY
     )
-    lm = llm_registry.build_dspy_lm(
+    lm = llm.build_dspy_lm(
         provider.dialect,
         provider.api_mode,
         name,
@@ -172,7 +172,7 @@ async def _registered_chat_model(
 
 def _request_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.sub_llm_model != runtime.settings.sub_llm_model:
-        return llm_registry.settings_lm(effective, effective.sub_llm_model)
+        return llm.settings_lm(effective, effective.sub_llm_model)
     return runtime.sub_lm
 
 
@@ -202,14 +202,14 @@ async def _primary_chat_model(
         return ChatModel(
             id=selected,
             label=_chat_model_label(name),
-            efforts=llm_registry.chat_reasoning_efforts("chatgpt", name),
+            efforts=llm.chat_reasoning_efforts("chatgpt", name),
         )
     if selected.startswith("provider/"):
         try:
             provider, name = await _registered_model(runtime, selected)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
-        lm = llm_registry.build_dspy_lm(
+        lm = llm.build_dspy_lm(
             provider.dialect,
             provider.api_mode,
             name,
@@ -217,16 +217,14 @@ async def _primary_chat_model(
         )
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
-        lm = llm_registry.settings_lm(effective, selected)
+        lm = llm.settings_lm(effective, selected)
     selection = select_backend(lm)
     efforts = ()
     if route := selection.resolution:
         name = route.model
         if selection.native:
             base = selection.clients.get("api_base") or selection.clients.get("base_url")
-            efforts = llm_registry.chat_reasoning_efforts(
-                route.provider.removesuffix("-chat"), name, base
-            )
+            efforts = llm.chat_reasoning_efforts(route.provider.removesuffix("-chat"), name, base)
     return ChatModel(id=selected, label=_chat_model_label(name), efforts=efforts)
 
 
@@ -291,8 +289,5 @@ async def _request_decision_lm(runtime: Runtime, effective: Settings) -> dspy.Ba
     return runtime.decision_lm
 
 
-def cached_models(provider: store.LLMProvider) -> list[llm_registry.ProviderModel]:
-    return [
-        llm_registry.ProviderModel.model_validate(model)
-        for model in provider.cached_models_json or []
-    ]
+def cached_models(provider: store.LLMProvider) -> list[llm.ProviderModel]:
+    return [llm.ProviderModel.model_validate(model) for model in provider.cached_models_json or []]
