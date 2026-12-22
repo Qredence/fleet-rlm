@@ -15,14 +15,12 @@ import mlflow
 import mlflow.dspy
 from dspy.experimental import ReAnchor
 
-from .. import llm, opt_datasets, rlm, skills
+from .. import datasets, llm, rlm, skills
 from .. import memory as memories_api
 from ..config import ProviderApiMode, Settings
+from ..datasets import example_lineage
 from ..evals import decision_probability, decision_value, memory_metric, skill_metric, skill_sets
 from ..llm import RoleModelConfig
-from ..opt_datasets import (
-    example_lineage,
-)
 from ..opt_spec import (
     RoleName,
 )
@@ -481,7 +479,7 @@ def _calibration_data(settings, target, dataset, train_ratio, seed):
         )
 
     if len(examples) >= 2:
-        trainset, holdout = opt_datasets.split_examples(
+        trainset, holdout = datasets.split_examples(
             examples, train_ratio=train_ratio, seed=seed, stratify_key=stratify
         )
     else:

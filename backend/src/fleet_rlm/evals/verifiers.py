@@ -13,7 +13,7 @@ from xml.etree import ElementTree
 import dspy
 
 from .. import skills
-from ..opt_datasets import valid_label_count
+from ..datasets import valid_label_count
 from .judge import verify_rubric
 
 

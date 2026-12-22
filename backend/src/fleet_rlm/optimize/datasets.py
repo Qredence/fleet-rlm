@@ -7,15 +7,10 @@ from typing import Any
 import dspy
 from sqlalchemy import select
 
-from .. import (
-    db,
-    opt_datasets,
-    rlm,
-    skills,
-)
+from .. import datasets, db, rlm, skills
 from .. import memory as memories_api
 from ..config import Settings
-from ..opt_datasets import (
+from ..datasets import (
     parse_lineage,
     parse_memory_row,
     parse_prior_turns,
@@ -41,7 +36,7 @@ def load_rlm_dataset(
     registry: skills.SkillRegistry | None = None,
 ) -> list[dspy.Example]:
     """Load labeled RLM evaluation examples from a JSONL file."""
-    fixtures_module_path, fixtures_fallback_dirs = opt_datasets.fixture_search_paths(
+    fixtures_module_path, fixtures_fallback_dirs = datasets.fixture_search_paths(
         path, settings=settings
     )
     by_name = registry.pin_names() if registry is not None else None
@@ -258,7 +253,7 @@ def load_skills_dataset(
             raise ValueError(f"{path}:{index}: Skill rows require a nonempty 'task'")
         location = f"{path}:{index}"
         prior_turns = parse_prior_turns(row.get("prior_turns"), location=location)
-        project = opt_datasets.parse_skill_project(row, location=location)
+        project = datasets.parse_skill_project(row, location=location)
         files = parse_skill_workspace(row.get("workspace_files"), location=location)
         primary, secondaries, pins, forbidden = parse_skill_labels(
             row,

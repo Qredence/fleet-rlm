@@ -18,8 +18,8 @@ import mlflow
 import mlflow.dspy
 
 from ..config import Settings, psycopg_url, scrub_secrets
+from ..datasets import same_db_endpoint
 from ..llm import RoleModelConfig
-from ..opt_datasets import same_db_endpoint
 from ..opt_spec import (
     OptimizationTarget,
     RoleName,

@@ -20,11 +20,11 @@ from dspy.utils.exceptions import AdapterParseError
 from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import (
+    datasets,
     db,
     evals,
     interpreter,
     llm,
-    opt_datasets,
     opt_runner,
     optimize,
     skills,
@@ -492,7 +492,7 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
     lm = DummyLM([{"unexpected": "wrong action envelope"}] * 3)
     monkeypatch.setattr(llm, "settings_lm", lambda *_args: lm)
     monkeypatch.setattr(
-        opt_datasets, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
+        datasets, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
     )
     with dspy.context(interpreter_factory=LocalInterpreter):
         result = optimize.rlm_search.optimize_rlm(
@@ -1147,8 +1147,8 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
         for index in range(10)
     ]
 
-    train_a, val_a, holdout_a = opt_datasets.split_train_val_holdout(examples, seed=42)
-    train_b, val_b, holdout_b = opt_datasets.split_train_val_holdout(examples, seed=42)
+    train_a, val_a, holdout_a = datasets.split_train_val_holdout(examples, seed=42)
+    train_b, val_b, holdout_b = datasets.split_train_val_holdout(examples, seed=42)
     assert (len(train_a), len(val_a), len(holdout_a)) == (6, 2, 2)
     assert [ex.task for ex in train_a] == [ex.task for ex in train_b]
     assert [ex.task for ex in val_a] == [ex.task for ex in val_b]
@@ -1164,7 +1164,7 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
 
     # Minimum dataset size of 3 always yields three non-empty disjoint partitions.
     for ratios in ((0.6, 0.2), (0.9, 0.05), (0.05, 0.9)):
-        tr, va, ho = opt_datasets.split_train_val_holdout(
+        tr, va, ho = datasets.split_train_val_holdout(
             examples[:3], train_ratio=ratios[0], val_ratio=ratios[1], seed=0
         )
         assert (len(tr), len(va), len(ho)) == (1, 1, 1)
@@ -1172,7 +1172,7 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
 
     for bad_len in (0, 1, 2):
         with pytest.raises(ValueError, match="At least 3 examples"):
-            opt_datasets.split_train_val_holdout(examples[:bad_len])
+            datasets.split_train_val_holdout(examples[:bad_len])
 
     for bad_train, bad_val in (
         (0.0, 0.2),
@@ -1185,10 +1185,10 @@ def test_split_train_val_holdout_properties_and_validation() -> None:
         (1.0, 0.1),
     ):
         with pytest.raises(ValueError, match="must be positive and sum to strictly less than 1"):
-            opt_datasets.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
+            datasets.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
     for bad_train, bad_val in ((float("nan"), 0.2), (0.6, float("inf"))):
         with pytest.raises(ValueError, match="must be finite numbers"):
-            opt_datasets.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
+            datasets.split_train_val_holdout(examples, train_ratio=bad_train, val_ratio=bad_val)
 
 
 def test_optimize_rlm_holdout_gate_force_and_mlflow(
@@ -2295,15 +2295,13 @@ def test_seeded_split_order_with_uneven_lineages_and_singleton_strata() -> None:
             ]
         )
     ]
-    train, holdout = opt_datasets.split_examples(examples, seed=7)
+    train, holdout = datasets.split_examples(examples, seed=7)
     assert [ex.task for ex in train] == list("685702")
     assert [ex.task for ex in holdout] == list("413")
-    train, holdout = opt_datasets.split_examples(
-        examples, seed=7, stratify_key=lambda ex: ex.bucket
-    )
+    train, holdout = datasets.split_examples(examples, seed=7, stratify_key=lambda ex: ex.bucket)
     assert [ex.task for ex in train] == list("810257")
     assert [ex.task for ex in holdout] == list("346")
-    parts = opt_datasets.split_train_val_holdout(examples, seed=7)
+    parts = datasets.split_train_val_holdout(examples, seed=7)
     assert [[ex.task for ex in part] for part in parts] == [list("60213"), list("84"), list("57")]
 
 
@@ -2313,7 +2311,7 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
         dspy.Example(task=f"t{i}", lineage=f"lin-{i // 2}", split="train" if i < 4 else "holdout")
         for i in range(6)
     ]
-    train2, holdout2 = opt_datasets.split_examples(explicit_2way, seed=99)
+    train2, holdout2 = datasets.split_examples(explicit_2way, seed=99)
     assert [ex.task for ex in train2] == ["t0", "t1", "t2", "t3"]
     assert [ex.task for ex in holdout2] == ["t4", "t5"]
 
@@ -2326,20 +2324,20 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
         )
         for i in range(7)
     ]
-    tr3, va3, ho3 = opt_datasets.split_train_val_holdout(explicit_3way, seed=123)
+    tr3, va3, ho3 = datasets.split_train_val_holdout(explicit_3way, seed=123)
     assert [ex.task for ex in tr3] == ["r0", "r1", "r2"]
     assert [ex.task for ex in va3] == ["r3", "r4"]
     assert [ex.task for ex in ho3] == ["r5", "r6"]
 
     # Partial explicit splits are rejected.
     with pytest.raises(ValueError, match="Either all examples or no examples"):
-        opt_datasets.split_examples(
+        datasets.split_examples(
             [dspy.Example(task="a", split="train"), dspy.Example(task="b", split=None)]
         )
 
     # Lineage leaking across explicit splits is rejected.
     with pytest.raises(ValueError, match="leaks across multiple dataset splits"):
-        opt_datasets.split_examples(
+        datasets.split_examples(
             [
                 dspy.Example(task="a", lineage="shared", split="train"),
                 dspy.Example(task="b", lineage="shared", split="holdout"),
@@ -2352,11 +2350,11 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
         for fam in range(6)
         for idx in range(3)
     ]
-    tr_lin, ho_lin = opt_datasets.split_examples(lineage_examples, train_ratio=0.7, seed=7)
+    tr_lin, ho_lin = datasets.split_examples(lineage_examples, train_ratio=0.7, seed=7)
     assert {ex.lineage for ex in tr_lin}.isdisjoint({ex.lineage for ex in ho_lin})
     assert len(tr_lin) + len(ho_lin) == len(lineage_examples)
 
-    tr_l3, va_l3, ho_l3 = opt_datasets.split_train_val_holdout(
+    tr_l3, va_l3, ho_l3 = datasets.split_train_val_holdout(
         lineage_examples, train_ratio=0.5, val_ratio=0.25, seed=7
     )
     sets3 = [{ex.lineage for ex in part} for part in (tr_l3, va_l3, ho_l3)]
@@ -2367,7 +2365,7 @@ def test_lineage_disjoint_and_explicit_splits(tmp_path: Path, settings: Settings
 
     # Fewer distinct lineages than required splits raises ValueError.
     with pytest.raises(ValueError, match="At least 3 distinct lineages"):
-        opt_datasets.split_train_val_holdout(
+        datasets.split_train_val_holdout(
             [
                 dspy.Example(task="a", answer="1", lineage="only-a"),
                 dspy.Example(task="b", answer="2", lineage="only-a"),
@@ -3842,7 +3840,7 @@ def test_optimize_cli_progress_and_report_files_and_sigterm(
 
 
 def test_endpoint_key_normalizes_default_port_and_trailing_dot(settings: Settings) -> None:
-    base_key = opt_datasets.db_endpoint_key(settings.database_url)
+    base_key = datasets.db_endpoint_key(settings.database_url)
     assert base_key == ("ep-prod-pooler.region.aws.neon.tech", 5432, "/fleet")
 
     # Explicit :5432, uppercase hostname, and trailing FQDN dot must all be rejected as primary DB.
@@ -3857,7 +3855,7 @@ def test_endpoint_key_normalizes_default_port_and_trailing_dot(settings: Setting
 
     # Distinct non-default port on the same host is a distinct endpoint.
     alt_port = "postgresql+psycopg://user:password@ep-prod-pooler.region.aws.neon.tech:5433/fleet"
-    assert opt_datasets.db_endpoint_key(alt_port)[1] == 5433
+    assert datasets.db_endpoint_key(alt_port)[1] == 5433
     assert optimize.common.guard_database_url(alt_port, settings).startswith(
         "postgresql+psycopg://"
     )
@@ -4667,7 +4665,7 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
         loaded = optimize.datasets.load_rlm_dataset(custom_jsonl, settings=settings)
         assert len(loaded) == 1
         by_id, _any_web = optimize.rlm_cases._build_case_specs(loaded)
-        files, _web = opt_datasets.resolve_case_fixtures(by_id["custom-inv-1"])
+        files, _web = datasets.resolve_case_fixtures(by_id["custom-inv-1"])
         assert files and any(name.endswith(".csv") for name in files)
 
     # 2. Fallback to eval_datasets/fixtures/<fixture_id>/ directory when no fixtures.py defines it.
@@ -4707,11 +4705,11 @@ def test_custom_temp_dir_rlm_dataset_fixture_id_fallback(
         )
         loaded_dir = optimize.datasets.load_rlm_dataset(dir_jsonl, settings=dir_settings)
         by_id_dir, _any_web_dir = optimize.rlm_cases._build_case_specs(loaded_dir)
-        dir_files, dir_web = opt_datasets.resolve_case_fixtures(by_id_dir["dir-1"])
+        dir_files, dir_web = datasets.resolve_case_fixtures(by_id_dir["dir-1"])
         assert dir_files == {"metrics.csv": b"k,v\na,10\n"}
         assert dir_web == {"limit": 2, "searches": {}, "pages": {}}
         with pytest.raises((FileNotFoundError, KeyError)):
-            opt_datasets.resolve_case_fixtures(by_id_dir["dir-traversal"])
+            datasets.resolve_case_fixtures(by_id_dir["dir-traversal"])
 
 
 @pytest.fixture

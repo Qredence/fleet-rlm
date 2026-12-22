@@ -12,8 +12,8 @@ from uuid import UUID
 
 from pydantic import SecretStr
 
+from .. import datasets, llm
 from .. import db as store
-from .. import llm, opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
@@ -145,8 +145,8 @@ async def _resolve_job_dataset(
         if ds_target != target:
             raise JobAdmissionError(f"Dataset '{requested}' is for target '{ds_target}'")
         dataset = _select_builtin_job_dataset(target, path, explicit=requested is not None)
-        if builtin_id == opt_datasets.CHALLENGE_DATASET_ID:
-            return replace(dataset, name=opt_datasets.CHALLENGE_DATASET_NAME)
+        if builtin_id == datasets.CHALLENGE_DATASET_ID:
+            return replace(dataset, name=datasets.CHALLENGE_DATASET_NAME)
         return dataset
 
     assert requested is not None  # every target has a built-in identifier
@@ -236,7 +236,7 @@ async def _resolve_job_branch(
             "pass an isolated Neon branch URL"
         )
 
-    if opt_datasets.same_db_endpoint(url, settings):
+    if datasets.same_db_endpoint(url, settings):
         raise JobAdmissionError(primary_message)
     return (mode, url) if requires_database else (None, None)
 

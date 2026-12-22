@@ -7,8 +7,8 @@ from typing import Any, Literal
 
 import dspy
 
+from ..datasets import example_lineage
 from ..dspy_internals import ScoreWithFeedback
-from ..opt_datasets import example_lineage
 from .metrics import RlmCaseOutcome
 
 

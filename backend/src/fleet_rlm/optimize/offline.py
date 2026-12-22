@@ -17,13 +17,7 @@ from typing import Any, cast
 import dspy
 from dspy import AdapterParseError, CodeExecutionError
 
-from .. import (
-    interpreter,
-    opt_datasets,
-    rlm,
-    skills,
-    workspace_files,
-)
+from .. import datasets, interpreter, rlm, skills, workspace_files
 from .. import tools as tool_api
 from ..config import Settings
 from ..dspy_internals import CALL_TOOL
@@ -321,12 +315,12 @@ class _OfflineWorkspaceProgram(dspy.Module):
         optimized_state: dict[str, Any] | None = None,
         pool: _DaytonaSandboxPool | None = None,
         include_web_tools: bool = False,
-        case_specs: Mapping[str, opt_datasets.CaseSpec] | None = None,
+        case_specs: Mapping[str, datasets.CaseSpec] | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
         self._pool = pool
-        self._case_specs: dict[str, opt_datasets.CaseSpec] = dict(case_specs or {})
+        self._case_specs: dict[str, datasets.CaseSpec] = dict(case_specs or {})
         offline_tools = _build_offline_tools(
             include_web_tools=include_web_tools,
             include_spawn=not self._case_specs
@@ -362,7 +356,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
     def _stage_case_skills(
         self,
         slot: _SandboxSlot,
-        spec: opt_datasets.CaseSpec | None,
+        spec: datasets.CaseSpec | None,
         active_skills: str,
     ) -> str:
         if spec is None or not spec.skill_names or self._pool is None:
@@ -408,7 +402,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         staged_files: dict[str, bytes] = {}
         resolved_web: dict[str, Any] | None = None
         if spec is not None:
-            staged_files, resolved_web = opt_datasets.resolve_case_fixtures(spec)
+            staged_files, resolved_web = datasets.resolve_case_fixtures(spec)
         if input_files:
             staged_files.update(input_files)
         if web_fixtures is not None:

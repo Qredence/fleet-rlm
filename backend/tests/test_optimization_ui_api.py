@@ -23,7 +23,7 @@ import uvicorn
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
-from fleet_rlm import api, db, llm, opt_datasets, opt_runner, optimize
+from fleet_rlm import api, datasets, db, llm, opt_runner, optimize
 from fleet_rlm import memory as memories_api
 from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings
@@ -370,9 +370,9 @@ class MemoryOptStore:
         return {p.target: p for p in self.promotions if p.active}
 
     async def load_overview(self, _sessionmaker) -> opt_runner.OverviewData:
-        targets: dict[opt_datasets.OptimizationTarget, opt_runner.OverviewTargetData] = {}
+        targets: dict[datasets.rows.OptimizationTarget, opt_runner.OverviewTargetData] = {}
         active_map = {p.target: p for p in self.promotions if p.active}
-        for target in opt_datasets.VALID_OPT_TARGETS:
+        for target in datasets.VALID_OPT_TARGETS:
             active_promo = active_map.get(target)
             prev_promo: db.OptimizationPromotion | None = None
             if active_promo is not None:
@@ -670,7 +670,7 @@ async def test_rlm_dataset_upload_and_cli_reject_the_same_row(
     assert message in result.json()["detail"]
     assert opt_app.storage.put_calls == 0
     assert not opt_app.store.datasets
-    with pytest.raises(opt_datasets.DatasetValidationError, match=rf":2:.*{message}"):
+    with pytest.raises(datasets.DatasetValidationError, match=rf":2:.*{message}"):
         load_rlm_dataset(path)
 
 
@@ -718,12 +718,12 @@ async def test_rlm_dataset_upload_and_cli_preserve_valid_fixtures_and_splits(
 def test_skill_dataset_primary_type_and_unavailable_exclusions():
     catalog = {"table": ("table", None), "web-research": ("web-research", "disabled")}
     row = {"expected_skill": " @table ", "forbidden_skills": [" @web-research "]}
-    assert opt_datasets.parse_skill_labels(
+    assert datasets.parse_skill_labels(
         row, task="Read", location="Line 1", skill_names=catalog
     ) == ("table", [], [], ["web-research"])
     row["expected_skill"] = ["table"]
-    with pytest.raises(opt_datasets.DatasetValidationError, match="string or null"):
-        opt_datasets.parse_skill_labels(row, task="Read", location="Line 1", skill_names=catalog)
+    with pytest.raises(datasets.DatasetValidationError, match="string or null"):
+        datasets.parse_skill_labels(row, task="Read", location="Line 1", skill_names=catalog)
 
 
 async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_path: Path):
@@ -748,7 +748,7 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
     assert rejected.status_code == 422
     assert rejected.json()["detail"] == "Line 1: expected and forbidden skills overlap"
     assert opt_app.storage.put_calls == 0
-    with pytest.raises(opt_datasets.DatasetValidationError, match="expected and forbidden"):
+    with pytest.raises(datasets.DatasetValidationError, match="expected and forbidden"):
         load_skills_dataset(path, registry, settings=opt_app.settings)
 
     accepted = await upload(row)
@@ -815,7 +815,7 @@ async def test_dataset_storage_caching_and_guards(opt_app, monkeypatch) -> None:
 
         def without_web(target, *args):
             if target == "skills":
-                raise opt_datasets.DatasetValidationError("Web skill is unavailable")
+                raise datasets.DatasetValidationError("Web skill is unavailable")
             return summarize(target, *args)
 
         unavailable.setattr(optimization_routes, "_summarize_builtin", without_web)
@@ -824,7 +824,7 @@ async def test_dataset_storage_caching_and_guards(opt_app, monkeypatch) -> None:
 
     with monkeypatch.context() as cache_patch:
         cache_patch.setattr(
-            opt_datasets,
+            datasets,
             "validate_and_summarize_jsonl",
             lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should hit mtime+size cache")),
         )
@@ -1472,7 +1472,7 @@ async def test_challenge_search_rejects_metric_budget_below_validation_size(
         "/api/optimizations/jobs",
         json={
             "target": "rlm",
-            "dataset_id": opt_datasets.CHALLENGE_DATASET_ID,
+            "dataset_id": datasets.CHALLENGE_DATASET_ID,
             "rlm_experiment": "search",
             "max_metric_calls": 5,
         },
@@ -1504,7 +1504,7 @@ async def test_comparison_worker_can_read_candidate_from_relative_cache(
     search = SimpleNamespace(
         target="rlm",
         status="completed",
-        dataset_name=opt_datasets.CHALLENGE_DATASET_NAME,
+        dataset_name=datasets.CHALLENGE_DATASET_NAME,
         artifact_object_key="candidate.json",
         artifact_sha256=digest,
         artifact_size_bytes=2,

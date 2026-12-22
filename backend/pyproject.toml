@@ -142,7 +142,7 @@ layers = [
     "fleet_rlm.api | fleet_rlm.maintenance",
     "fleet_rlm.http | fleet_rlm.optimize",
     "fleet_rlm.ui_stream | (fleet_rlm.opt_runner) | fleet_rlm.session_cleanup",
-    "fleet_rlm.opt_datasets | fleet_rlm.runtime",
+    "fleet_rlm.datasets | fleet_rlm.runtime",
     "fleet_rlm.agent | fleet_rlm.workspace_files",
     "fleet_rlm.tools | fleet_rlm.memory | fleet_rlm.rlm | fleet_rlm.skills | fleet_rlm.interpreter | fleet_rlm.db | fleet_rlm.storage",
     "fleet_rlm.activity",
@@ -191,7 +191,7 @@ source_modules = [
     "fleet_rlm.db",
     "fleet_rlm.storage",
     "fleet_rlm.llm",
-    "fleet_rlm.opt_datasets",
+    "fleet_rlm.datasets",
     "fleet_rlm.opt_spec",
     "fleet_rlm.config",
 ]
@@ -218,7 +218,7 @@ source_modules = [
     "fleet_rlm.db",
     "fleet_rlm.storage",
     "fleet_rlm.llm",
-    "fleet_rlm.opt_datasets",
+    "fleet_rlm.datasets",
     "fleet_rlm.opt_spec",
     "fleet_rlm.config",
 ]
@@ -245,7 +245,7 @@ source_modules = [
     "fleet_rlm.interpreter",
     "fleet_rlm.db",
     "fleet_rlm.llm",
-    "fleet_rlm.opt_datasets",
+    "fleet_rlm.datasets",
     "fleet_rlm.opt_spec",
     "fleet_rlm.config",
 ]

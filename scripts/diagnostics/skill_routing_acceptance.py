@@ -18,7 +18,7 @@ from time import monotonic
 import dspy
 from fleet_rlm import skills
 from fleet_rlm.config import Settings
-from fleet_rlm.opt_datasets import parse_skill_project, read_jsonl
+from fleet_rlm.datasets import parse_skill_project, read_jsonl
 from fleet_rlm.optimize.datasets import load_skills_dataset
 
 ROOT = Path(__file__).resolve().parents[2]

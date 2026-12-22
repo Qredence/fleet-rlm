@@ -15,8 +15,9 @@ import dspy
 import mlflow
 import mlflow.dspy
 
-from .. import evals, llm, opt_datasets, rlm
+from .. import datasets, evals, llm, rlm
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings
+from ..datasets import example_lineage
 from ..evals import (
     HoldoutEvidence,
     has_verified_ground_truth,
@@ -27,7 +28,6 @@ from ..evals import (
     summarize_holdout,
 )
 from ..llm import RoleModelConfig
-from ..opt_datasets import example_lineage
 from ..opt_spec import RlmIncumbent, RoleName, canonical_json_sha256, snapshot
 from ..resources import source_files
 from .common import (
@@ -143,7 +143,7 @@ def _bind_frozen_search(
     experiment: RlmExperiment,
     provenance: dict[str, Any],
     splits: dict[str, list[dspy.Example]],
-    case_specs_by_id: dict[str, opt_datasets.CaseSpec],
+    case_specs_by_id: dict[str, datasets.CaseSpec],
     *,
     dataset: Path | None,
     incumbent: RlmIncumbent,
@@ -383,7 +383,7 @@ def optimize_rlm(
     )
 
     resolved_val_ratio = val_ratio if val_ratio is not None else (1.0 - train_ratio) / 2.0
-    trainset, valset, holdout = opt_datasets.split_train_val_holdout(
+    trainset, valset, holdout = datasets.split_train_val_holdout(
         examples,
         train_ratio=train_ratio,
         val_ratio=resolved_val_ratio,
@@ -430,7 +430,7 @@ def optimize_rlm(
                     "guest",
                     "workspace_files",
                     "optimize",
-                    "opt_datasets",
+                    "datasets",
                     "opt_spec",
                     "skills",
                     "llm",
