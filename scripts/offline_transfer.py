@@ -27,8 +27,8 @@ def serve():
     from fleet_rlm.http.turn import workspace as turn_workspace
 
     sys.path.insert(0, str(ROOT / "backend/tests"))
-    from test_phase3_api import OfflineStorage
-    from test_projects import _Sandbox
+    from support.api import OfflineStorage
+    from support.sandbox import MemorySandbox
 
     settings = Settings(_env_file=None, skills_dir=ROOT / "backend/skills")
     db = urlparse(settings.database_url)
@@ -59,7 +59,7 @@ def serve():
     current = ContextVar("offline_sandbox")
 
     async def sandbox(*args, owner_run_id, **kwargs):
-        vm = _Sandbox()
+        vm = MemorySandbox()
         vm.id = str(owner_run_id)
         current.set(vm)
         return vm

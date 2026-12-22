@@ -1,4 +1,7 @@
-"""Fixtures shared by every test module."""
+"""Fixtures shared by every test module.
+
+`api/` and `optimization/` add the ones that need the application. `support/` holds the fakes.
+"""
 
 import json
 import os
@@ -10,12 +13,31 @@ import pytest
 from fleet_rlm.config import Settings
 from fleet_rlm.db import SessionFactory, create_db
 
+# Failed assertions inside the fakes show their values, as they do in a test.
+pytest.register_assert_rewrite("support")
+
 
 @pytest.fixture(autouse=True)
 def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skill routing and memory read this key from the shell. Only live tests may spend it."""
     if os.getenv("FLEET_RUN_PHASE2_LIVE") != "1":
         monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    """Settings that reach no real service."""
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        database_url="postgresql://localhost/unused",
+        database_direct_url="postgresql://localhost/unused",
+        daytona_api_key="offline",
+        daytona_image="offline",
+        llm_model="openai/gpt-4o-mini",
+        sub_llm_model="openai/gpt-4o-mini",
+        llm_api_key="offline",
+        daytona_exec_timeout_seconds=20,
+    )
 
 
 @pytest.fixture

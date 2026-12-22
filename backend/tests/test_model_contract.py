@@ -14,8 +14,7 @@ import dspy
 import pytest
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr, TypeAdapter
-from test_phase2_engine import _LocalSandbox
-from test_phase2_engine import settings as settings
+from support.sandbox import LocalSandbox
 
 from fleet_rlm import memory, rlm, skills, tools
 from fleet_rlm.activity import RunActivity
@@ -94,7 +93,7 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
         ),
         run_id="root",
         interpreter_factory=make_interpreter_factory(
-            _LocalSandbox(tmp_path), web_settings, asyncio.get_running_loop()
+            LocalSandbox(tmp_path), web_settings, asyncio.get_running_loop()
         ),
         emit=AsyncMock(),
         root_lm=root,

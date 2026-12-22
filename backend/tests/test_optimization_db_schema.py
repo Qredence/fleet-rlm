@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import importlib.util
 import os
 from contextlib import asynccontextmanager
@@ -109,6 +110,22 @@ async def test_schema_revision_check():
         await db.check_schema_revision(engine)
     finally:
         database.dispose()
+
+
+def test_alembic_0008_migration_structure() -> None:
+    mod = importlib.import_module("fleet_rlm")
+    alembic_path = (
+        Path(mod.__file__).resolve().parents[2]
+        / "alembic"
+        / "versions"
+        / "0008_optimization_jobs.py"
+    )
+    spec = importlib.util.spec_from_file_location("m0008", alembic_path)
+    assert spec and spec.loader
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.revision == "0008_optimization_jobs"
+    assert m.down_revision == "0007_turn_lessons"
 
 
 def test_alembic_0009_migration_structure_and_orm_metadata() -> None:

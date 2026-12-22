@@ -50,7 +50,7 @@ verify() {
   uv run --locked alembic upgrade head
   # The branch is disposable, so global project cleanup cannot touch shared rows.
   FLEET_TEST_ISOLATED_DB=1 uv run --locked pytest -q -rs tests/test_phase1_locking.py \
-    tests/test_projects.py "tests/test_phase3_api.py::test_two_standalone_sessions" \
+    tests/api/test_projects.py "tests/api/test_sessions.py::test_two_standalone_sessions" \
     --junitxml "$state/results.xml"
   uv run --locked python - "$state/results.xml" <<'PY'
 import sys
