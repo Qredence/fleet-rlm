@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import delete, update
 
 from fleet_rlm import db as store
-from fleet_rlm import maintenance, skills
+from fleet_rlm import maintenance
 from fleet_rlm.interpreter import DaytonaError
 from fleet_rlm.opt_runner import supervisor
 from fleet_rlm.skills import SkillRegistry
@@ -42,53 +42,6 @@ async def test_installed_skill_rows_are_written_once_per_name(db):
         assert row.sha256 == hashlib.sha256(content).hexdigest()
     finally:
         await _forget_skills(db, name)
-
-
-async def test_import_reports_conflicts_and_reruns_safely(db, tmp_path, monkeypatch):
-    bundled_dir = tmp_path / "bundled"
-    (bundled_dir / "table").mkdir(parents=True)
-    (bundled_dir / "table" / "SKILL.md").write_bytes(_markdown("table"))
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_dir)
-    bundled = SkillRegistry.load(bundled_dir)
-
-    suffix = uuid4().hex[:8]
-    fresh, existing = f"fresh-{suffix}", f"existing-{suffix}"
-    legacy = tmp_path / "skills" / ".installed"
-    legacy.mkdir(parents=True)
-    files = {
-        f"{fresh}.md": _markdown(fresh),
-        # The second file for the same name sorts later and differs, so it is a conflict.
-        f"{fresh}~copy.md": _markdown(fresh, "Other rules."),
-        f"{existing}.md": _markdown(existing, "Local edit."),
-        "table.md": _markdown("table", "Shadow the bundled skill."),
-        "broken.md": b"Not a skill",
-    }
-    for filename, content in files.items():
-        (legacy / filename).write_bytes(content)
-    await store.install_skill(db, existing, _markdown(existing))
-    try:
-        first = await maintenance.import_installed_skills(db, bundled, tmp_path / "skills")
-        assert first.imported == [fresh]
-        assert first.unchanged == []
-        assert [item["file"] for item in first.conflicts] == [
-            f"{existing}.md",
-            f"{fresh}~copy.md",
-            "table.md",
-        ]
-        assert [item["file"] for item in first.invalid] == ["broken.md"]
-        assert not first.ok
-
-        second = await maintenance.import_installed_skills(db, bundled, tmp_path / "skills")
-        assert (second.imported, second.unchanged) == ([], [fresh])
-        assert second.conflicts == first.conflicts and second.invalid == first.invalid
-
-        rows = {row.name: row for row in await store.list_installed_skills(db)}
-        assert rows[fresh].markdown.encode() == files[f"{fresh}.md"]
-        assert rows[existing].markdown.encode() == _markdown(existing)
-        assert "table" not in rows
-        assert sorted(path.name for path in legacy.iterdir()) == sorted(files)
-    finally:
-        await _forget_skills(db, fresh, existing)
 
 
 async def test_optimizer_snapshot_carries_the_same_revisions(db, isolated_settings, tmp_path):

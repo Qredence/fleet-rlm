@@ -34,7 +34,6 @@ DEFAULT_SELECTION_THRESHOLD = 0.50
 # Leave room for DSPy's wire schema and Jev's request and per-question token limits.
 _ROUTING_STATE_BYTES = 16 * 1024
 _ROUTING_QUESTIONS_BYTES = 32 * 1024
-_LEGACY_INSTALL_DIR = ".installed"
 _LOG = logging.getLogger(__name__)
 
 
@@ -198,11 +197,6 @@ def read_installed_snapshot(path: Path | None) -> list[bytes]:
     if not isinstance(documents, list) or not all(isinstance(item, str) for item in documents):
         raise ValueError(f"{path}: expected a JSON list of SKILL.md documents")
     return [item.encode() for item in documents]
-
-
-def legacy_installed_files(skills_dir: Path) -> list[Path]:
-    """Files written by releases that stored installs under FLEET_SKILLS_DIR/.installed."""
-    return sorted((skills_dir / _LEGACY_INSTALL_DIR).glob("*.md"))
 
 
 @dataclass(frozen=True, slots=True)

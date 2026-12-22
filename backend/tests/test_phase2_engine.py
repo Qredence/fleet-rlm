@@ -66,7 +66,6 @@ from fleet_rlm.rlm import (
     _CORRECTIVE_XML_INSTRUCTIONS,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
-    INPUT_NAMES,
     TurnTelemetry,
     WorkspaceAdapter,
     apply_submission_guidance,
@@ -2381,21 +2380,6 @@ async def test_decision_lm_reuse_for_independent_skills_and_memory(settings, tmp
         second_mem = await consolidate_memory(settings, "task", "answer", [])
     assert second_mem.action == "skip"
     assert memory_lms[-1] is provided
-
-
-def test_states_saved_before_projects_name_project_instructions(settings):
-    """A state optimized with five inputs keeps its prompt and lists the sixth input."""
-    state = build_program(settings, []).dump_state()
-    current = ", ".join(f"`{name}`" for name in INPUT_NAMES)
-    legacy = ", ".join(f"`{name}`" for name in INPUT_NAMES[:-1])
-    signature = state["generate_action"]["signature"]
-    assert signature["instructions"].count(current) == 2
-    signature["instructions"] = "Tuned prompt\n" + signature["instructions"].replace(
-        current, legacy
-    )
-    restored = build_program(settings, [], optimized_state=state).generate_action.signature
-    assert restored.instructions.startswith("Tuned prompt")
-    assert restored.instructions.count(current) == restored.instructions.count(legacy) == 2
 
 
 @pytest.mark.parametrize("max_iters", [1, 3])

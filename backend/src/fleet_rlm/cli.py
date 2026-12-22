@@ -325,14 +325,6 @@ def _report(ok: bool, report: dict) -> None:
 
 
 @app.command()
-def import_installed_skills() -> None:
-    """Import FLEET_SKILLS_DIR/.installed files into Postgres without changing them."""
-    from .maintenance import import_command
-
-    _report(*asyncio.run(import_command(_settings(toolkit()))))
-
-
-@app.command()
 def resume_session_deletes(
     limit: Annotated[int, typer.Option(min=1, max=500, help="Most sessions in this pass")] = 20,
 ) -> None:
