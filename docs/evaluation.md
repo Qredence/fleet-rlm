@@ -127,8 +127,10 @@ Use a versioned dataset with verified answers and disjoint lineages. Run
 `--search-only` with an explicit metric budget and cache disabled. Before
 opening the holdout, review validation coverage, paired losses and the
 instruction diff. Freeze the candidate and keep the original report read-only.
-With identical dataset, incumbent, roles, repeats, seed, workers and settings,
-replace the search arguments with these and use fresh output paths:
+The code must match too. A search from a revision with different optimizer or
+evaluation code fails with `Frozen candidate or search configuration mismatch` and
+needs a new search. With identical dataset, incumbent, roles, repeats, seed, workers
+and settings, replace the search arguments with these and use fresh output paths:
 
 ```bash
 --qualify-candidate /private/search/candidate.json \

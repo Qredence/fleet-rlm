@@ -7,12 +7,12 @@ Cedar moved to the [efficiency backlog](../PRD/PROGRESS.md#milestone-c--efficien
 
 ## Approval envelope
 
-Allow **$2.58 expected or $9.39 conservative** with the Ashburn 2× multiplier on sandbox compute, plus image build and storage. Cap **$15 total**, including a $3 cleanup reserve. These are planning quantities, not invoices. Validate account rates, capacity, current usage, region and model access before admission. Linux VMs can be billed at twice the listed CPU price. The four expected sandbox-hours then cost about $2.13, not $1.07. Do not purchase subscriptions or infrastructure at this checkpoint.
+Allow **$3.64 expected or $12.58 conservative** with the Ashburn 2× multiplier on sandbox compute, plus image build and storage. Cap **$15 total**, including a $3 cleanup reserve. The conservative case exceeds the $12 admission limit below, so such a run would stop early. These are planning quantities, not invoices. Validate account rates, capacity, current usage, region and model access before admission. Do not purchase subscriptions or infrastructure at this checkpoint.
 
 | Incremental resource | Expected | Conservative | Rate and basis |
 | --- | ---: | ---: | --- |
 | Local app and tracing | $0 | $0 | FastAPI 8000 and 8001, Vite 5173 and MLflow 5001. |
-| [Daytona Linux](https://www.daytona.io/pricing) | $1.069 | $3.208 | 4 or 12 aggregate sandbox-hours including idle and cleanup. Apply 2× to CPU and memory. Assume 2 vCPU at $0.0504 each, 4 GiB at $0.0162 each and 5 billable GiB beyond 5 free at $0.000108 each per hour. |
+| [Daytona Linux](https://www.daytona.io/pricing) | $2.133 | $6.400 | 4 or 12 aggregate sandbox-hours including idle and cleanup. Apply 2× to CPU and memory. Assume 2 vCPU at $0.1008 each, 4 GiB at $0.0162 each and 5 billable GiB beyond 5 free at $0.000108 each per hour. The listed CPU price is $0.0504, but Linux VMs were billed at twice that. |
 | [Neon Launch](https://neon.com/pricing) | $0.330 | $1.296 | 3 or 12 CU-hours at $0.106 plus 6 or 12 extra branch-hours at $0.002. |
 | Neon data and history | $0.032 | $0.158 | One day at 2/1/2 or 10/5/10 GB of database, changes and objects at $0.35/$0.20/$0.023 per GB-month, using 30 days. |
 | Neon transfer | $0 | $0.900 | 2 GB within 500 GB included or 10 GB entirely above allowance at $0.09/GB. |
