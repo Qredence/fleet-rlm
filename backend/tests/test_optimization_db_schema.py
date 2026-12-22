@@ -56,14 +56,11 @@ def test_new_config_settings_defaults_and_validation() -> None:
     assert settings.credentials_encryption_key is None
     assert settings.allow_private_llm_endpoints is False
     assert settings.allow_local_interpreter is False
-    assert settings.daytona_dataset_volume == "fleet-eval-datasets"
     assert settings.optimization_heartbeat_stale_seconds == 300
 
     normalized = _base_settings(credentials_encryption_key="   ")
     assert normalized.credentials_encryption_key is None
 
-    with pytest.raises(ValidationError):
-        _base_settings(daytona_dataset_volume="   ")
     with pytest.raises(ValidationError):
         _base_settings(optimization_heartbeat_stale_seconds=5)
 

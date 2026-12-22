@@ -99,7 +99,6 @@ function toPayloadRoleSelection(state: RoleState): LMRoleSelection | undefined {
 
 function storageLabelForDataset(dataset: OptimizationDatasetSummary): string {
   const backend = dataset.storage_backend ?? (dataset.source === 'builtin' ? 'builtin' : 'neon')
-  if (backend === 'daytona_volume') return 'Daytona Volume'
   if (backend === 'builtin') return 'Built-in'
   return 'Neon'
 }

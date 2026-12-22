@@ -338,7 +338,6 @@ type OptimizationJobTarget = Literal[
     "rlm", "skills", "memory", "procedure_memory", "skill_revision"
 ]
 type OptimizationDatasetSource = Literal["builtin", "custom", "db"]
-type OptimizationStorageBackend = Literal["neon", "daytona_volume"]
 type OptimizationJobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 
 

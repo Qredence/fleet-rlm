@@ -6,7 +6,7 @@ Verify backend and sandbox image changes on isolated staging resources before ro
 
 Daytona waits can reach `started` from a regional event or a batch read
 without returning the toolbox URL. Fleet refreshes the sandbox by ID before
-its first workspace or dataset operation. A normal warm Session already
+its first workspace operation. A normal warm Session already
 fetches its bound sandbox by ID. If the detail read still reports a
 provisioning state, Fleet retries the read within the existing startup
 deadline.
@@ -26,11 +26,10 @@ regional event ticket minting and WebSocket access. The ticket requires
 both the staging backend and the smoke driver to exercise batch waits. Restore
 the default event configuration after the drill.
 
-In each mode, verify cold preparation, workspace replacement, dataset
-write/read/delete, and confirmed Session deletion. A partial batch result or
-failed wait must leave deletion retryable and keep the Session's stored files.
-Record cold startup time, the image, the region, event mode, trace IDs, and
-cleanup evidence.
+In each mode, verify cold preparation, workspace replacement, and confirmed
+Session deletion. A partial batch result or failed wait must leave deletion
+retryable and keep the Session's stored files. Record cold startup time, the
+image, the region, event mode, trace IDs, and cleanup evidence.
 
 ## Pending workspace recovery
 

@@ -1,4 +1,4 @@
-"""Tests for the Optimization Control Plane REST, SSE, provider registry, volume, and runner."""
+"""Tests for the Optimization Control Plane REST, SSE, provider registry, and runner."""
 
 import asyncio
 import hashlib
@@ -23,7 +23,7 @@ import uvicorn
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
-from fleet_rlm import api, db, interpreter, llm_registry, opt_datasets, opt_runner, optimize
+from fleet_rlm import api, db, llm_registry, opt_datasets, opt_runner, optimize
 from fleet_rlm import memory as memories_api
 from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings
@@ -173,8 +173,6 @@ class MemoryOptStore:
             id=kwargs.get("dataset_id") or uuid4(),
             name=kwargs["name"],
             target=kwargs["target"],
-            storage_backend=kwargs.get("storage_backend", "neon"),
-            storage_volume=kwargs.get("storage_volume"),
             object_key=kwargs["object_key"],
             sha256=kwargs["sha256"],
             size_bytes=kwargs["size_bytes"],
@@ -452,29 +450,6 @@ class FakeStorage:
         self.objects.pop(key, None)
 
 
-class FakeDaytonaVolume:
-    def __init__(self) -> None:
-        self.files: dict[str, bytes] = {}
-        self.write_calls: int = 0
-        self.read_calls: int = 0
-        self.delete_calls: int = 0
-
-    async def write(self, settings: Settings, rel_path: str, content: bytes, *, daytona=None):
-        self.write_calls += 1
-        self.files[rel_path] = bytes(content)
-        return settings.daytona_dataset_volume, rel_path
-
-    async def read(self, settings: Settings, rel_path: str, *, daytona=None) -> bytes:
-        self.read_calls += 1
-        if rel_path not in self.files:
-            raise interpreter.DatasetVolumeObjectMissing(f"Missing {rel_path}")
-        return self.files[rel_path]
-
-    async def delete(self, settings: Settings, rel_path: str, *, daytona=None) -> None:
-        self.delete_calls += 1
-        self.files.pop(rel_path, None)
-
-
 def _fake_dns_public(host: str, port: int, **_kwargs):
     """Deterministic DNS stub returning public IPs for test hostnames without network."""
     lower = host.lower().rstrip(".")
@@ -564,7 +539,6 @@ async def opt_app(monkeypatch, tmp_path):
 
     mem_store = MemoryOptStore()
     storage = FakeStorage()
-    volume = FakeDaytonaVolume()
     optimization_routes._cached_summary.cache_clear()
 
     @asynccontextmanager
@@ -587,9 +561,6 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "ObjectStorage", lambda _s: storage)
     monkeypatch.setattr(api, "make_daytona_client", daytona_ctx)
-    monkeypatch.setattr(interpreter, "read_volume_dataset", volume.read)
-    monkeypatch.setattr(interpreter, "delete_volume_dataset", volume.delete)
-    monkeypatch.setattr(interpreter, "close_dataset_volume_helpers", AsyncMock())
     monkeypatch.setattr(opt_runner, "load_overview_data", mem_store.load_overview)
     monkeypatch.setattr(
         db, "create_db", lambda _s: (SimpleNamespace(dispose=AsyncMock()), session_factory)
@@ -638,7 +609,6 @@ async def opt_app(monkeypatch, tmp_path):
                 client=client,
                 store=mem_store,
                 storage=storage,
-                volume=volume,
                 settings=settings,
             )
 
@@ -833,18 +803,14 @@ async def test_verifier_only_rlm_answers_match_upload_and_cli(opt_app, tmp_path:
     assert examples[-1].prior_turns == rows[-1]["prior_turns"]
 
 
-async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
-    opt_app, monkeypatch
-) -> None:
+async def test_dataset_storage_caching_and_guards(opt_app, monkeypatch) -> None:
     client = opt_app.client
     storage = opt_app.storage
-    volume = opt_app.volume
 
     # Built-in discovery includes storage_backend='builtin' and caches by mtime+size
     listed = (await client.get("/api/optimizations/datasets")).json()
     assert [item["id"] for item in listed] == ["builtin:skills", "builtin:memory", "builtin:rlm"]
     assert all(item["storage_backend"] == "builtin" for item in listed)
-    assert all(item["storage_volume"] is None for item in listed)
 
     with monkeypatch.context() as unavailable:
         summarize = optimization_routes._summarize_builtin
@@ -938,11 +904,10 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     assert neon_resp.status_code == 201, neon_resp.text
     neon_body = neon_resp.json()
     assert neon_body["storage_backend"] == "neon"
-    assert neon_body["storage_volume"] is None
     assert storage.put_calls == 1
     assert len(storage.objects) == 1
 
-    # Duplicate name fails with 409 BEFORE touching S3 or Daytona Volume!
+    # Duplicate name fails with 409 BEFORE touching S3!
     dup_resp = await client.post(
         "/api/optimizations/datasets",
         data={"target": "memory", "name": "custom-mem.jsonl", "storage_backend": "neon"},
@@ -962,66 +927,44 @@ async def test_datasets_neon_and_daytona_volume_dispatch_caching_and_guards(
     assert deleted.status_code == 204
     assert len(storage.objects) == 0
 
-    # Daytona Volume upload + cache-miss read + cache-hit read + volume delete
-    vol_resp = await client.post(
+    # Uploads take no other storage backend
+    rejected = await client.post(
         "/api/optimizations/datasets",
-        data={
-            "target": "memory",
-            "name": "vol-mem.jsonl",
-            "storage_backend": "daytona_volume",
-        },
-        files={"file": ("vol-mem.jsonl", _valid_memory_jsonl(), "application/x-ndjson")},
+        data={"target": "memory", "name": "other.jsonl", "storage_backend": "daytona_volume"},
+        files={"file": ("other.jsonl", _valid_memory_jsonl(), "application/x-ndjson")},
     )
-    assert vol_resp.status_code == 422
-    assert volume.write_calls == 0
-    # A legacy record must remain readable and deletable after uploads switch to Neon.
-    raw = _valid_memory_jsonl()
-    volume.files["legacy.jsonl"] = raw
-    legacy = await opt_app.store.create_dataset(
-        None,
-        name="legacy",
-        target="memory",
-        storage_backend="daytona_volume",
-        storage_volume="fleet-eval-datasets",
-        object_key="legacy.jsonl",
-        sha256=hashlib.sha256(raw).hexdigest(),
-        size_bytes=len(raw),
-        row_count=1,
-        summary_json={},
+    assert rejected.status_code == 422
+    assert storage.put_calls == 1
+
+    # A cache miss downloads once, and the next preview reads the private host cache
+    created = await client.post(
+        "/api/optimizations/datasets",
+        data={"target": "memory", "name": "evicted.jsonl"},
+        files={"file": ("evicted.jsonl", _valid_memory_jsonl(), "application/x-ndjson")},
     )
-    vol_body = {"id": str(legacy.id)}
-    cached_file = opt_app.settings.artifact_cache_dir / f"{legacy.sha256}.jsonl"
-    cached_file.unlink(missing_ok=True)
-    vol_preview1 = await client.get(f"/api/optimizations/datasets/{vol_body['id']}/preview")
-    assert vol_preview1.status_code == 200
-    assert vol_preview1.json()["dataset"]["storage_backend"] == "daytona_volume"
-    assert volume.read_calls == 1
+    dataset_id, digest = created.json()["id"], created.json()["sha256"]
+    cached_file = opt_app.settings.artifact_cache_dir / f"{digest}.jsonl"
+    cached_file.unlink()
+    for _ in range(2):
+        preview = await client.get(f"/api/optimizations/datasets/{dataset_id}/preview")
+        assert preview.status_code == 200
+        assert storage.download_calls == 1
     assert cached_file.is_file()
     assert (opt_app.settings.artifact_cache_dir.stat().st_mode & 0o777) == 0o700
 
-    # Second preview hits host SHA cache (still 1 volume read)
-    vol_preview2 = await client.get(f"/api/optimizations/datasets/{vol_body['id']}/preview")
-    assert vol_preview2.status_code == 200
-    assert volume.read_calls == 1
-
-    async def unavailable_delete(*args, **kwargs):
-        raise interpreter.DatasetVolumeError("Volume unavailable")
-
+    # A failed delete stays pending, and retrying it cleans the object and its row
     with monkeypatch.context() as offline:
-        offline.setattr(interpreter, "delete_volume_dataset", unavailable_delete)
-        failed = await client.delete(f"/api/optimizations/datasets/{vol_body['id']}")
+        offline.setattr(storage, "delete_object", AsyncMock(side_effect=StorageError("offline")))
+        failed = await client.delete(f"/api/optimizations/datasets/{dataset_id}")
         assert failed.status_code == 503
-        assert opt_app.store.datasets[UUID(vol_body["id"])].summary_json["deletion_pending"]
-        preview = await client.get(f"/api/optimizations/datasets/{vol_body['id']}/preview")
+        assert opt_app.store.datasets[UUID(dataset_id)].summary_json["deletion_pending"]
+        preview = await client.get(f"/api/optimizations/datasets/{dataset_id}/preview")
         assert preview.status_code == 409
-
-    # Retrying the same delete cleans the remote object and its index.
-
-    vol_del = await client.delete(f"/api/optimizations/datasets/{vol_body['id']}")
-    assert vol_del.status_code == 204
+    retried = await client.delete(f"/api/optimizations/datasets/{dataset_id}")
+    assert retried.status_code == 204
     assert not cached_file.exists()
-    assert volume.delete_calls == 1
-    assert len(volume.files) == 0
+    assert storage.objects == {}
+    assert opt_app.store.datasets == {}
 
     # Cannot delete builtin
     del_builtin = await client.delete("/api/optimizations/datasets/builtin:skills")
@@ -1111,8 +1054,6 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     ov = (await client.get("/api/optimizations/overview")).json()
     caps = ov["capabilities"]
     assert caps["neon_storage_enabled"] is True
-    assert caps["daytona_volume_enabled"] is False
-    assert caps["daytona_dataset_volume"] == "fleet-eval-datasets"
     assert caps["credentials_encryption_enabled"] is True
     assert caps["allow_private_llm_endpoints"] is False
     assert caps["allow_local_interpreter"] is False

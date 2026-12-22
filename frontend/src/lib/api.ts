@@ -267,7 +267,7 @@ export type OptimizationTarget = 'skills' | 'memory' | 'rlm'
 export type OptimizationJobTarget = OptimizationTarget | 'skill_revision'
 export type OptimizationBranchMode = 'auto_neon' | 'configured_branch' | 'custom_branch' | 'direct_readonly'
 export type OptimizationJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
-export type OptimizationStorageBackend = 'builtin' | 'neon' | 'daytona_volume'
+export type OptimizationStorageBackend = 'builtin' | 'neon'
 
 export type LLMProviderDialect =
   | 'openai'
@@ -480,8 +480,6 @@ export interface OptimizationCapabilities {
   mlflow_experiment: string
   daytona_configured: boolean
   neon_storage_enabled?: boolean
-  daytona_volume_enabled?: boolean
-  daytona_dataset_volume?: string
   credentials_encryption_enabled?: boolean
   allow_private_llm_endpoints?: boolean
   allow_local_interpreter?: boolean
@@ -501,7 +499,6 @@ export interface OptimizationDatasetSummary {
   target: OptimizationTarget
   source: 'builtin' | 'custom'
   storage_backend?: OptimizationStorageBackend
-  storage_volume?: string | null
   row_count: number
   size_bytes: number
   sha256: string | null

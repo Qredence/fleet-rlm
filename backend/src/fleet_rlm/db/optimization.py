@@ -35,7 +35,6 @@ from .models import (
     OptimizationJobStatus,
     OptimizationJobTarget,
     OptimizationPromotion,
-    OptimizationStorageBackend,
     SessionFactory,
     StaleRlmIncumbentError,
     TerminalStatus,
@@ -54,8 +53,6 @@ async def create_optimization_dataset(
     size_bytes: int,
     row_count: int,
     summary_json: JsonObject,
-    storage_backend: OptimizationStorageBackend = "neon",
-    storage_volume: str | None = None,
     dataset_id: UUID | None = None,
 ) -> OptimizationDataset:
     async with db.begin() as connection:
@@ -63,8 +60,6 @@ async def create_optimization_dataset(
             **({"id": dataset_id} if dataset_id is not None else {}),
             name=name,
             target=target,
-            storage_backend=storage_backend,
-            storage_volume=storage_volume,
             object_key=object_key,
             sha256=sha256,
             size_bytes=size_bytes,

@@ -129,8 +129,6 @@ class OptimizationCapabilities(BaseModel):
     llm_model: str
     sub_llm_model: str
     neon_storage_enabled: bool
-    daytona_volume_enabled: bool
-    daytona_dataset_volume: str
     credentials_encryption_enabled: bool
     allow_private_llm_endpoints: bool
     allow_local_interpreter: bool
@@ -146,8 +144,7 @@ class OptimizationDatasetSummary(BaseModel):
     name: str
     target: OptimizationTarget
     source: Literal["builtin", "custom"]
-    storage_backend: opt_runner.DatasetStorageBackend = "neon"
-    storage_volume: str | None = None
+    storage_backend: Literal["builtin", "neon"] = "neon"
     row_count: int
     size_bytes: int
     sha256: str | None = None
@@ -309,14 +306,11 @@ def _job_detail(runtime: Runtime, job: store.OptimizationJob) -> OptimizationJob
 
 
 def _custom_dataset_summary(row: store.OptimizationDataset) -> OptimizationDatasetSummary:
-    backend = cast(opt_runner.DatasetStorageBackend, row.storage_backend or "neon")
     return OptimizationDatasetSummary(
         id=str(row.id),
         name=row.name,
         target=opt_runner.coerce_target(row.target),
         source="custom",
-        storage_backend=backend,
-        storage_volume=row.storage_volume,
         row_count=row.row_count,
         size_bytes=row.size_bytes,
         sha256=row.sha256,
@@ -391,8 +385,6 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
         llm_model=effective.llm_model,
         sub_llm_model=effective.sub_llm_model,
         neon_storage_enabled=runtime.storage is not None,
-        daytona_volume_enabled=False,
-        daytona_dataset_volume=runtime.settings.daytona_dataset_volume,
         credentials_encryption_enabled=llm_registry.encryption_configured(runtime.settings),
         allow_private_llm_endpoints=runtime.settings.allow_private_llm_endpoints,
         allow_local_interpreter=runtime.settings.allow_local_interpreter,
@@ -595,12 +587,7 @@ async def delete_optimization_dataset(dataset_id: str, runtime: RuntimeDep) -> N
         raise HTTPException(409, str(error)) from error
     if deleted is None:
         raise HTTPException(404, "Dataset not found")
-    await opt_runner.delete_dataset_from_backend(
-        runtime,
-        storage_backend=deleted.storage_backend,
-        storage_volume=deleted.storage_volume,
-        object_key=deleted.object_key,
-    )
+    await runtime.storage.delete_object(deleted.object_key)
     await opt_runner.evict_cached_dataset(runtime.artifact_cache_dir, deleted.sha256)
     await store.finish_optimization_dataset_deletion(runtime.sessionmaker, parsed_id)
 

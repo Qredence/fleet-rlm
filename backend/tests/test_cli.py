@@ -292,20 +292,16 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
     async def client(settings: Settings):
         yield SimpleNamespace(v2=SimpleNamespace(images=Images()))
 
-    async def volume(settings: Settings, *, daytona: object) -> tuple[str, str]:
-        calls.append(f"volume with {settings.daytona_image}")
-        return "vol_1", "bucket"
-
     async def run(**kwargs: object) -> SimpleNamespace:
         calls.append(" ".join(kwargs["argv"]))  # type: ignore[arg-type]
         return SimpleNamespace(exit_code=0)
 
     @asynccontextmanager
     async def box(daytona: object, settings: Settings):
+        calls.append(f"sandbox from {settings.daytona_image}")
         yield SimpleNamespace(process=SimpleNamespace(run=run))
 
     monkeypatch.setattr(interpreter, "make_daytona_client", client)
-    monkeypatch.setattr(interpreter, "ensure_dataset_volume", volume)
     monkeypatch.setattr(interpreter, "ephemeral_sandbox", box)
     monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
     _configure()
@@ -320,7 +316,7 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
         "get fleet-rlm-0.16.0-dspy-3.5.1",
         *(["delete img_1", "build fleet-rlm-0.16.0-dspy-3.5.1"] if built else []),
         "get img_1",
-        "volume with fleet-rlm-0.16.0-dspy-3.5.1",
+        "sandbox from fleet-rlm-0.16.0-dspy-3.5.1",
         check_dspy,
     ]
     assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == "fleet-rlm-0.16.0-dspy-3.5.1"

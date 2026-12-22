@@ -46,7 +46,6 @@ from .models import (
     OptimizationJobStatus,
     OptimizationJobTarget,
     OptimizationPromotion,
-    OptimizationStorageBackend,
     Run,
     Session,
     SessionFactory,

@@ -1,4 +1,4 @@
-import { Eye, FileUp, HardDrive, Play, Trash2, Upload, X } from 'lucide-react'
+import { Eye, FileUp, Play, Trash2, Upload, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -69,10 +69,9 @@ function resolveStorageBackend(dataset: OptimizationDatasetSummary): Optimizatio
 
 function storageBadgeMeta(backend: OptimizationStorageBackend): {
   label: string
-  variant: 'secondary' | 'outline' | 'default'
+  variant: 'secondary' | 'outline'
 } {
   if (backend === 'builtin') return { label: 'Built-in', variant: 'secondary' }
-  if (backend === 'daytona_volume') return { label: 'Daytona Volume', variant: 'default' }
   return { label: 'Neon', variant: 'outline' }
 }
 
@@ -191,9 +190,9 @@ export function DatasetsSection({
     }
   }
 
-  const previewStorage = previewData ? resolveStorageBackend(previewData.dataset) : null
-  const previewStorageMeta = previewStorage ? storageBadgeMeta(previewStorage) : null
-  const deleteStorage = deleteTarget ? resolveStorageBackend(deleteTarget) : null
+  const previewStorageMeta = previewData
+    ? storageBadgeMeta(resolveStorageBackend(previewData.dataset))
+    : null
 
   return (
     <div className="flex flex-col gap-6">
@@ -419,8 +418,7 @@ export function DatasetsSection({
         <div className="opt-subgrid-cards" role="region" aria-label="Available datasets">
           {(datasets ?? []).map((dataset) => {
             const splits = dataset.summary_json?.splits ?? {}
-            const backend = resolveStorageBackend(dataset)
-            const badgeMeta = storageBadgeMeta(backend)
+            const badgeMeta = storageBadgeMeta(resolveStorageBackend(dataset))
             return (
               <Elevated
                 key={dataset.id}
@@ -440,15 +438,9 @@ export function DatasetsSection({
                     </h3>
                     <p className={`${typeClass('caption')} text-muted-foreground`}>
                       {TARGET_LABEL[dataset.target]}
-                      {backend === 'daytona_volume' && dataset.storage_volume
-                        ? ` · ${dataset.storage_volume}`
-                        : ''}
                     </p>
                   </div>
                   <Badge variant={badgeMeta.variant} className="shrink-0">
-                    {backend === 'daytona_volume' && (
-                      <HardDrive className="size-3" aria-hidden="true" />
-                    )}
                     {badgeMeta.label}
                   </Badge>
                 </div>
@@ -534,9 +526,6 @@ export function DatasetsSection({
             </div>
             <SheetDescription>
               Read-only sample (first 25 rows) with class and split counts.
-              {previewStorage === 'daytona_volume' && previewData?.dataset.storage_volume
-                ? ` Stored on Daytona Volume ${previewData.dataset.storage_volume}.`
-                : ''}
             </SheetDescription>
           </SheetHeader>
           <div className="flex flex-col gap-4 px-4 pb-6">
@@ -617,11 +606,8 @@ export function DatasetsSection({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete custom dataset?</AlertDialogTitle>
             <AlertDialogDescription>
-              Deletes <code>{deleteTarget?.name}</code> from Neon Postgres and{' '}
-              {deleteStorage === 'daytona_volume'
-                ? `Daytona Volume${deleteTarget?.storage_volume ? ` (${deleteTarget.storage_volume})` : ''}`
-                : 'Neon Object Storage'}
-              . Existing job reports remain intact.
+              Deletes <code>{deleteTarget?.name}</code> from Neon Postgres and Neon Object Storage.
+              Existing job reports remain intact.
             </AlertDialogDescription>
           </AlertDialogHeader>
 

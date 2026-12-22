@@ -378,7 +378,7 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
                         </span>
                         <span className={`${typeClass('caption')} text-muted-foreground`}>
                           Use a built-in eval set or upload a validated JSONL dataset to Neon Object
-                          Storage or a managed Daytona Volume.
+                          Storage.
                         </span>
                       </li>
                       <li className="flex flex-col gap-1">
