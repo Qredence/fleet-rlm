@@ -24,7 +24,7 @@ from daytona.v2.errors import (
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
 )
-from dspy.primitives.code_interpreter import CodeInterpreterError
+from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
 from ..config import Settings

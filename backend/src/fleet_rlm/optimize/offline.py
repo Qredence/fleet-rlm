@@ -15,9 +15,7 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 import dspy
-from dspy.primitives.code_interpreter import CodeExecutionError
-from dspy.primitives.sandbox_guest import CALL_TOOL
-from dspy.utils.exceptions import AdapterParseError
+from dspy import AdapterParseError, CodeExecutionError
 
 from .. import (
     interpreter,
@@ -28,6 +26,7 @@ from .. import (
 )
 from .. import tools as tool_api
 from ..config import Settings
+from ..dspy_internals import CALL_TOOL
 
 _LOG = logging.getLogger(__name__)
 

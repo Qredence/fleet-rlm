@@ -15,14 +15,14 @@ from uuid import uuid4
 
 import dspy
 import mlflow
-from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
-from dspy.primitives.sandbox_guest import CALL_TOOL
-from dspy.utils.callback import BaseCallback
+from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
+from dspy.utils import BaseCallback
 from mlflow.entities import LiveSpan
 
 from . import tools
 from .activity import RunActivity
 from .config import Settings
+from .dspy_internals import CALL_TOOL
 from .rlm import (
     DelegationBudget,
     TurnTelemetry,

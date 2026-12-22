@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
+import dspy
 import mlflow
-from dspy.utils.exceptions import AdapterParseError
 from fastapi import BackgroundTasks, Request
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
@@ -572,7 +572,9 @@ class TurnExecution:
             if not self.timed_out and self.stage == "workspace.publish":
                 self.activity.finish(self.publication_id, "failed", error="operation_failed")
             # DSPy chains XML and field validation errors under AdapterParseError.
-            failure = error if isinstance(error, AdapterParseError) else error.__cause__ or error
+            failure = (
+                error if isinstance(error, dspy.AdapterParseError) else error.__cause__ or error
+            )
             self.error_type = type(failure).__name__
             if self.sandbox is not None and (
                 not self.hydrated or self.timed_out or sandbox_cleanup_failed(error)

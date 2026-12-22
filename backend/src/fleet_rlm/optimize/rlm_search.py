@@ -426,6 +426,7 @@ def optimize_rlm(
                     "memory",
                     "tools",
                     "rlm",
+                    "dspy_internals",
                     "interpreter",
                     "workspace_files",
                     "optimize",

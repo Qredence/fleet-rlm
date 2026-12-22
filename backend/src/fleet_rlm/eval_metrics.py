@@ -13,9 +13,9 @@ from typing import Any
 from xml.etree import ElementTree
 
 import dspy
-from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 
 from . import skills
+from .dspy_internals import ScoreWithFeedback
 from .opt_datasets import valid_label_count
 
 _ITERATION_LIMIT_MULTIPLIER = 0.75

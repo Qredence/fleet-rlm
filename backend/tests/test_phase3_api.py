@@ -23,6 +23,7 @@ import httpx
 import mlflow
 import pytest
 from botocore.response import StreamingBody
+from dspy.lm15 import BillingError
 from dspy.utils.dummies import DummyLM
 from dspy.utils.exceptions import AdapterParseError
 from pydantic import SecretStr, ValidationError
@@ -2040,10 +2041,14 @@ async def test_turn_failure_is_searchable_in_mlflow(
     assert "Private provider timeout" not in trace.to_json()
 
 
-@pytest.mark.parametrize("role", ["primary", "decision"])
-async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, role):
+@pytest.mark.parametrize(
+    ("role", "cause"),
+    [("primary", None), ("primary", BillingError("private")), ("decision", None)],
+)
+async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, role, cause):
     runtime = api.app.state.runtime
     failure = dspy.LMBillingError("private provider billing details")
+    failure.__cause__ = cause
     if role == "decision":
         decision_model = SimpleNamespace(model="typesafe:jev-test")
         monkeypatch.setattr(

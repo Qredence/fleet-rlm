@@ -6,6 +6,7 @@ from typing import Literal
 from uuid import UUID
 
 import dspy
+from dspy.lm15 import BillingError
 
 from .. import chatgpt_plan
 from .. import db as store
@@ -87,7 +88,7 @@ def _turn_failure_message(
         if isinstance(cause, chatgpt_plan.PlanError):
             return str(cause)
         cause = cause.__cause__
-    if type(error.__cause__ or error).__name__ in {"BillingError", "LMBillingError"}:
+    if isinstance(error.__cause__ or error, (BillingError, dspy.LMBillingError)):
         if billing_model is None:
             return "Model billing failed. Check the workspace model settings."
         role, label = billing_model

@@ -67,6 +67,10 @@ the failed predictor identity for GEPA. Keep the interpreter bridge because
 still executes synchronous interpreter calls in the async loop. Calling
 `aforward()` directly would block the event loop.
 
+Fleet reaches the DSPy names that have no public export only through
+[one module](../backend/src/fleet_rlm/dspy_internals.py). When you upgrade DSPy, start with
+`backend/tests/test_dspy_contract.py`.
+
 The workspace file scanner filters eligible artifact paths and checks the whole changed
 batch before either chat or evaluation starts downloads. Both paths verify
 the scanned size and digest. The evaluator keeps a separate per-file memory
