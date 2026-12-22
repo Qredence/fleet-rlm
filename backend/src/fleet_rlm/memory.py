@@ -11,7 +11,6 @@ from dspy.experimental import Choice, Noul
 from pydantic import BaseModel, Field
 
 from .config import Settings
-from .dispatch import ModelCallBudget, budgeted_model
 from .llm_registry import resolve_decision_lm, settings_lm
 
 _WorthSaving = Noul[
@@ -243,7 +242,6 @@ async def consolidate_memory(
     sub_lm: dspy.BaseLM | None = None,
     on_save: Callable[[MemoryCandidate], Awaitable[None]] | None = None,
     decision_lm: dspy.BaseLM | None = None,
-    budget: ModelCallBudget | None = None,
 ) -> MemoryCandidate:
     """Evaluate a completed root turn and hand any distilled candidate to the caller."""
     recent = [
@@ -259,7 +257,7 @@ async def consolidate_memory(
     gate = dspy.Predict(MemoryGate)
     if settings.memory_gate_path is not None and settings.memory_gate_path.is_file():
         gate.load(settings.memory_gate_path)
-    lm = budgeted_model(resolve_decision_lm(settings, decision_lm), budget, "memory_gate")
+    lm = resolve_decision_lm(settings, decision_lm)
     with dspy.context(lm=lm):
         decision = await gate.acall(**inputs, lm=lm)
     worth_saving = decision.worth_saving.value
@@ -268,12 +266,8 @@ async def consolidate_memory(
     if not worth_saving or action == "skip":
         return MemoryCandidate("skip", scope, worth_saving, probability)
 
-    if budget is not None and not budget.allows("memory_distill"):
-        return MemoryCandidate("skip", scope, worth_saving, probability)
-    distillation_lm = budgeted_model(
-        sub_lm if sub_lm is not None else settings_lm(settings, settings.sub_llm_model),
-        budget,
-        "memory_distill",
+    distillation_lm = (
+        sub_lm if sub_lm is not None else settings_lm(settings, settings.sub_llm_model)
     )
     with dspy.context(lm=distillation_lm):
         distilled = await dspy.Predict(DistillMemory).acall(**inputs, action=action, scope=scope)

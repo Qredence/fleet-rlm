@@ -28,7 +28,6 @@ from dspy.utils.exceptions import AdapterParseError
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import create_engine, delete
 from sqlalchemy.exc import DataError, OperationalError
-from test_phase2_engine import dispatch_prompt as dispatch_prompt
 from test_phase2_engine import settings as settings
 
 from fleet_rlm import (
@@ -3771,71 +3770,6 @@ async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monk
     assert runtime.memory_semaphore._value == min(
         4, runtime.settings.max_concurrent_turns_per_worker
     )
-
-
-@pytest.mark.parametrize("pinned", [False, True])
-async def test_dispatch_routes_its_skill_with_a_multi_batch_catalog(
-    offline, monkeypatch, tmp_path, dispatch_prompt, pinned
-):
-    from test_phase2_engine import _skill_decisions
-
-    runtime = api.app.state.runtime
-    bundled = SkillRegistry.load(Path(__file__).resolve().parents[1] / "skills")
-    scientific = bundled.pin_names()["scientific-computing"]
-    registry = SkillRegistry((*runtime.skills.skills, scientific))
-    api.app.state.runtime = replace(runtime, skills=registry)
-    description = "Analyze a workflow independently. " * 24
-    for index in range(25):
-        content = f"---\nname: extra-{index}\ndescription: {description}\n---\nInspect the data."
-        await _install(offline.store, content.encode())
-    installed = (await dependencies._skill_registry(api.app.state.runtime)).skills
-    assert len(skills.build_skill_selector(installed).batches) > 1
-
-    decision_call = Mock(return_value=[])
-
-    def decide(self, *, task, lm):
-        lm(prompt=task)
-        return _skill_decisions(self, {scientific.name: 0.9})
-
-    async def submit(workspace):
-        run_id = workspace.run_id
-        emit = workspace.emit
-        telemetry = workspace.telemetry
-        if pinned:
-            request_decision.assert_not_awaited()
-        await emit(run_id, tool_api.RunStartedEvent("workspace"))
-        telemetry.completion = "submit"
-        return dspy.Prediction(
-            answer="Verified dispatch",
-            history=dspy.History(messages=[]),
-            artifact_paths=["artifacts/microgrid_dispatch.csv", "artifacts/microgrid_summary.md"],
-        )
-
-    task = AsyncMock(side_effect=submit)
-    monkeypatch.setattr(dspy.LM, "__call__", decision_call)
-    monkeypatch.setattr(dspy.Predict, "forward", decide)
-    monkeypatch.setattr(agent, "run_workspace_task", task)
-    monkeypatch.setattr(turns, "_stage_turn_artifacts", AsyncMock(return_value=[]))
-
-    if pinned:
-        request_decision = AsyncMock(return_value=runtime.decision_lm)
-        monkeypatch.setattr(turn_context, "_request_decision_lm", request_decision)
-
-    pins = [scientific.name] if pinned else []
-    response = await offline.client.post(
-        f"{offline.base}/chat",
-        json={
-            "messages": [{"role": "user", "parts": [{"type": "text", "text": dispatch_prompt}]}],
-            "pinned_skills": pins,
-        },
-    )
-    assert response.status_code == 200 and "Verified dispatch" in response.text
-    assert task.await_args.args[0].budget is not None
-    selection = task.await_args.args[0].selection
-    assert selection.automatic_available
-    assert selection.active_skills == (scientific,)
-    assert selection.pins == tuple(pins)
-    assert decision_call.call_count == (0 if pinned else 1)
 
 
 async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(

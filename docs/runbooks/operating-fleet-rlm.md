@@ -225,7 +225,6 @@ The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour c
 - Verify production rollout and warm latency: repeat the [release gates](../daytona-v2-migration.md#release-gates) on a pinned hosted build with separate admission and stream timings, resolve the decision-model check, investigate replacement latency, and record the authorized production smoke and rollback assessment.
 - Canonical Neon dataset storage: new uploads use Neon. With separate approval, migrate both legacy datasets, verify identity, bytes, rows and evaluation, then retire Volume support after the rollback window.
 - Pending live acceptance on the staged build: two workers contending for a session, retry after interrupted artifact publication, replay of the committed result after VM replacement, and optimizer ownership loss against the staging database. Record the deployed revision, case IDs, repeats and outcomes.
-- Real-model dispatch: run the workflow and verify the two downloaded artifacts and the model-call budget.
 - Binary-derived tool output: a NUL character once made PostgreSQL reject the `runs.ui_parts` update, leaving the run `running` and its VM needing manual cleanup. Verify finalization, terminal run state, automatic VM cleanup and page attribution with binary-derived output.
 - Reduce implementation size further: review duplication between optimizer result records, MLflow reporting and worker publication while keeping independent validation at the API, worker and storage boundaries.
 

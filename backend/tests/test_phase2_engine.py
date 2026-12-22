@@ -34,18 +34,10 @@ from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError, LMUn
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr, ValidationError
 
-from fleet_rlm import dispatch_solver, llm_registry, skills, tracing, workspace_files
+from fleet_rlm import llm_registry, skills, tracing, workspace_files
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
-from fleet_rlm.dispatch import (
-    DISPATCH_ACTION,
-    ModelBudgetExceeded,
-    ModelCallBudget,
-    action_options,
-    budgeted_model,
-    parse_dispatch_request,
-)
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
     DatasetVolumeError,
@@ -3959,128 +3951,36 @@ SUBMIT(str(dp), ["artifacts/dispatch.csv", "artifacts/summary.md"])
         assert tmp_path.joinpath("artifacts/summary.md").read_text() == "# Validated cost\n20\n"
 
 
-@pytest.fixture
-def dispatch_prompt():
-    return (
-        "Analyze this synthetic eight-hour microgrid scheduling problem using Python in the "
-        "workspace. Demand by hour is [3, 4, 5, 4, 3, 5, 4, 3], solar generation is "
-        "[0, 0, 2, 5, 6, 2, 0, 0], and grid prices in cents per energy unit are "
-        "[12, 15, 22, 30, 18, 42, 35, 13]. A battery holds 0–3 units, starts and ends "
-        "at 1 unit, and can charge 1, idle, or discharge 1 each hour. For action a in "
-        "{-1, 0, 1}, with positive values charging, hourly cost is price × "
-        "max(0, demand − solar + a) + 2 × abs(a). Excess energy can be spilled, "
-        "and there is no export revenue.\n\n"
-        "Use dynamic programming to find the minimum-cost dispatch for the base case and for "
-        "a sensitivity case where hour 6 grid price drops from 42 to 20. Break cost ties by "
-        "taking the lexicographically smallest action sequence, using -1 < 0 < 1. "
-        "Independently verify each optimum by exhaustive enumeration of all 3^8 action sequences. "
-        "Compare both with their no-battery baselines, report savings in cents and percent, "
-        "and explain what changed in the dispatch. Save the per-hour results for both scenarios "
-        "to artifacts/microgrid_dispatch.csv and the short findings and validation to "
-        "artifacts/microgrid_summary.md. Use only the supplied data and standard-library Python, "
-        "and link both artifacts in the chat response."
-    )
-
-
-@pytest.mark.parametrize(
-    ("case", "model_name"),
-    [
-        ("xml", None),
-        ("xml", "openai/gpt-4.1"),
-        ("json_recovery", None),
-        ("python_recovery", None),
-        ("exhausted", None),
-    ],
-)
-async def test_bounded_dispatch_uses_native_rlm(
-    settings, tmp_path, monkeypatch, dispatch_prompt, case, model_name
-):
-    dispatch = parse_dispatch_request(dispatch_prompt)
-    assert dispatch is not None
-    assert parse_dispatch_request(dispatch_prompt + " Also browse for real-time grid data.") is None
-    assert parse_dispatch_request(dispatch_prompt.replace("drops from 42", "drops from 43")) is None
-    xml = f"<plan>Solve and submit.</plan><code>{DISPATCH_ACTION}</code>"
-    wrong = "<plan>Solve.</plan><code>print([12, 15] * 2 + 2)</code>"
-    responses = {
-        "xml": [xml],
-        "json_recovery": [
-            "```python\nSUBMIT(*solve_dispatch(dispatch_inputs))\n```",
-            json.dumps({"plan": "Submit.", "code": DISPATCH_ACTION}),
-        ],
-        "python_recovery": [wrong, xml],
-        "exhausted": [wrong, wrong],
-    }[case]
-    lm = DummyLM([{"text": response} for response in responses])
-    monkeypatch.setattr(lm, "_format_answer_fields", lambda fields: fields["text"])
-    if model_name is not None:
-
-        def resolve_model(resolved_settings, name):
-            assert resolved_settings is settings and name == model_name
-            return lm
-
-        monkeypatch.setattr("fleet_rlm.llm_registry.settings_lm", resolve_model)
-    budget = ModelCallBudget()
-    budget.claim("skill")
-    telemetry = TurnTelemetry()
-    events = []
-    activity = RunActivity(prompt=dispatch_prompt)
-
-    async def emit(_run_id, event):
-        events.append(event)
-
-    work = run_workspace_task(
-        Workspace(
-            settings,
-            inputs=WorkspaceInputs(task=dispatch_prompt, files_manifest=[], memories=[]),
-            interpreter_factory=make_interpreter_factory(
-                _LocalSandbox(tmp_path),
-                settings,
-                asyncio.get_running_loop(),
-                dispatch=dispatch,
-            ),
-            run_id="bounded-dispatch",
-            **action_options(dispatch),
-            emit=emit,
-            telemetry=telemetry,
-            activity=activity,
-            root_lm=llm_registry.settings_lm(settings, model_name) if model_name else lm,
-            sub_lm=DummyLM([]),
-            budget=budget,
-        )
-    )
+async def test_activity_records_an_action(settings, tmp_path):
+    """The Activity panel shows an action's signature, inputs, note, code and submission."""
+    task = "Check every row of the report. " * 100
+    activity = RunActivity(prompt=task)
+    code = "SUBMIT('42 rows', ['artifacts/rows.csv'])"
     with tracing.without_tracing():
-        if case == "exhausted":
-            with pytest.raises(ModelBudgetExceeded):
-                await work
-        else:
-            result = await work
-            assert telemetry.completion == "submit"
-            assert result.artifact_paths == [dispatch.csv_path, dispatch.report_path]
-            assert "same dispatch" in result.answer and "6,561 candidates" in result.answer
-            assert "Cost 392 cents" in result.answer and "Cost 348 cents" in result.answer
-            assert "same dispatch" in (tmp_path / dispatch.report_path).read_text()
-            assert len((tmp_path / dispatch.csv_path).read_text().splitlines()) == 17
-    assert len(lm.history) == len(responses)
-    assert budget.allows("memory_gate") == (case == "xml")
-    assert budget.attributes()["fleet.model_budget.used"] == 1 + len(responses)
-    if case == "exhausted":
-        assert not (tmp_path / "artifacts").exists()
-    if case == "python_recovery":
-        assert any(isinstance(event, PythonExecFailedEvent) for event in events)
-    if case == "xml":
-        predict = next(row for row in activity.rows() if row["kind"] == "predict")
-        evidence = predict["evidence"]
-        assert evidence["signature"]["outputs"][-1] == {"name": "code", "type": "str"}
-        assert any(field["name"] == "variables_info" for field in evidence["signature"]["inputs"])
-        assert evidence["inputs"]["task"].startswith(dispatch_prompt[:500])
-        assert evidence["inputs"]["task"].endswith(dispatch_prompt[-500:])
-        assert evidence["note"] == {"source": "Declared action note", "text": "Solve and submit."}
-        assert "solve_dispatch(dispatch_inputs)" in evidence["python"]["code"]
-        assert evidence["python"]["submission"] is True
-        assert evidence["python"]["result"]["artifact_paths"] == [
-            dispatch.csv_path,
-            dispatch.report_path,
-        ]
+        await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task=task, files_manifest=[], memories=[]),
+                interpreter_factory=make_interpreter_factory(
+                    _LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+                ),
+                run_id="recorded",
+                emit=AsyncMock(),
+                activity=activity,
+                root_lm=DummyLM([{"plan": "Count and submit.", "code": code}]),
+                sub_lm=DummyLM([]),
+            )
+        )
+    evidence = next(row for row in activity.rows() if row["kind"] == "predict")["evidence"]
+    assert evidence["signature"]["outputs"][-1] == {"name": "code", "type": "str"}
+    assert any(field["name"] == "variables_info" for field in evidence["signature"]["inputs"])
+    # The model sees a preview of a long task, so the panel does too.
+    shown = evidence["inputs"]["task"]
+    assert shown.startswith(task[:500]) and shown.endswith(task[-500:]) and len(shown) < len(task)
+    assert evidence["note"] == {"source": "Declared action note", "text": "Count and submit."}
+    assert evidence["python"]["code"] == code
+    assert evidence["python"]["submission"] is True
+    assert evidence["python"]["result"]["artifact_paths"] == ["artifacts/rows.csv"]
 
 
 def test_activity_projects_declared_output_without_native_thinking():
@@ -4102,58 +4002,6 @@ def test_activity_projects_declared_output_without_native_thinking():
     )
     projected = redact_evidence(response_values(response), ("host-token-marker",))
     assert projected == {"Finish reason": "stop", "code": "print('[REDACTED]')"}
-
-
-@pytest.mark.parametrize("count", [3, 10, 12])
-def test_dispatch_solver_rejects_malformed_input_shape(count):
-    with pytest.raises(ValueError, match="Expected 11 dispatch inputs"):
-        dispatch_solver.solve_dispatch((None,) * count)
-
-
-def test_dispatch_solver_checks_changed_schedules_and_disagreement(tmp_path, monkeypatch):
-    paths = (tmp_path / "dispatch.csv", tmp_path / "summary.md")
-    args = ((2, 2, 2), (0, 0, 0), (2, 8, 3), 2, 1, 1, 0, 2, 1, *paths)
-    answer, _ = dispatch_solver.solve_dispatch(args)
-    assert "The dispatch changes at hours" in answer
-    assert "The dispatch changes at hours" in paths[1].read_text()
-    output = tmp_path / "rejected"
-    monkeypatch.setattr(dispatch_solver, "_dynamic_program", lambda *_: (0, (0, 0, 0)))
-    with pytest.raises(ValueError, match="Dispatch validation failed"):
-        dispatch_solver.solve_dispatch((*args[:-2], output / "out.csv", output / "out.md"))
-    assert not output.exists()
-
-
-async def test_dispatch_memory_has_no_distillation_without_a_slot(settings, monkeypatch):
-    budget = ModelCallBudget()
-    budget.claim("skill")
-    budget.claim("action")
-    lm = AsyncMock(return_value=[])
-    monkeypatch.setattr(dspy.BaseLM, "acall", lm)
-    calls = []
-
-    async def predict(self, **kwargs):
-        calls.append(self.signature)
-        await kwargs["lm"].acall("gate")
-        return SimpleNamespace(
-            worth_saving=SimpleNamespace(value=True, probability=1),
-            action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="session"),
-        )
-
-    monkeypatch.setattr(dspy.Predict, "aforward", predict)
-    save = AsyncMock()
-    candidate = await consolidate_memory(
-        settings, "dispatch", "verified", [], on_save=save, budget=budget
-    )
-    assert candidate.action == "skip" and calls == [MemoryGate]
-    assert budget.attributes()["fleet.model_budget.skipped"] == ["memory_distill"]
-    save.assert_not_awaited()
-
-
-def test_dispatch_budget_preserves_native_decision_requests(settings):
-    lm = dspy.LM(settings.decision_model)
-    assert lm.supports_decision_requests is True
-    assert budgeted_model(lm, ModelCallBudget(), "skill").supports_decision_requests is True
 
 
 def test_session_select_defers_legacy_history_json():

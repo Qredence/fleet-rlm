@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from contextlib import AsyncExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
@@ -16,7 +16,6 @@ from sqlalchemy.exc import DataError, DBAPIError, StatementError
 from .. import agent, memory, opt_runner, rlm, tools, ui_stream, workspace_files
 from .. import db as store
 from ..activity import RunActivity, evidence_secrets
-from ..dispatch import ModelCallBudget, action_options
 from ..interpreter import AsyncSandbox, make_interpreter_factory, sandbox_cleanup_failed
 from ..skills import load_host_tools, skill_read_tools
 from ..tracing import preview, record
@@ -28,7 +27,6 @@ from .turn_common import (
     Turn,
     _active_trace_id,
     _finish_root,
-    _record_budget,
     _trace_link,
     _turn_failure_message,
 )
@@ -37,10 +35,8 @@ from .turn_context import (
     _memory_context,
     _record_memory_evidence,
     _record_skill_route,
-    _required_dispatch_paths,
     _retrieve_turn_memories,
     _route_turn_skills,
-    _select_dispatch,
 )
 from .turn_workspace import (
     ProjectFiles,
@@ -99,7 +95,6 @@ class TurnExecution:
             prompt=self.turn.prompt, secrets=evidence_secrets(self.runtime.settings)
         )
         self.publication_id: str | None = None
-        self.budget: ModelCallBudget | None = None
         self.project: ProjectFiles | None = None
 
         self.stream = ui_stream.UiStream(self.root_id, self.send_frame)
@@ -197,8 +192,6 @@ class TurnExecution:
                 )
         self.stage = "workspace.hydrate"
         self.files = await store.list_session_files(self.sessionmaker, self.turn.session_id)
-        self.dispatch = _select_dispatch(self.turn, self.files, self.prior_turns)
-        self.budget = ModelCallBudget() if self.dispatch is not None else None
         with workspace_span(
             "fleet.workspace.hydrate", attributes={"fleet.file_count": len(self.files)}
         ) as span:
@@ -246,7 +239,6 @@ class TurnExecution:
                     self.turn,
                     self.prior_turns,
                     self.files,
-                    self.budget,
                     self.active_artifacts.skills_decision_lm,
                     self.selected_inputs,
                 )
@@ -288,7 +280,6 @@ class TurnExecution:
         self.activity.workspace_inputs = {
             "Workspace files": [entry["path"] for entry in self.manifest],
             "Selected skills": selected_skill_names,
-            **({"dispatch_inputs": asdict(self.dispatch)} if self.dispatch is not None else {}),
         }
         self.known_files = {file.path: (file.sha256, file.size_bytes) for file in self.files}
 
@@ -359,7 +350,6 @@ class TurnExecution:
                     asyncio.get_running_loop(),
                     turn_deadline=self.turn.deadline,
                     observe_startup=self.activity.worker_startup,
-                    dispatch=self.dispatch,
                 ),
                 run_id=self.root_id,
                 emit=emit,
@@ -374,11 +364,7 @@ class TurnExecution:
                         self.effective.daytona_exec_timeout_seconds,
                     ),
                     *project_tools,
-                    *(
-                        []
-                        if self.dispatch is not None
-                        else skill_read_tools(self.turn.skills, self.effective, self.activity)
-                    ),
+                    *skill_read_tools(self.turn.skills, self.effective, self.activity),
                 ],
                 selection=self.selection,
                 skill_dirs=skill_dirs,
@@ -387,13 +373,11 @@ class TurnExecution:
                 ),
                 root_lm=root_model,
                 sub_lm=sub_lm,
-                budget=self.budget,
                 optimized_state=self.active_artifacts.rlm_state,
                 callbacks=tools.ChildCallbacks(self.start_child, self.finish_child),
                 telemetry=self.telemetry,
                 activity=self.activity,
                 tool_skills=tool_skills,
-                **action_options(self.dispatch),
             )
         )
         self.billing_model = None
@@ -408,7 +392,6 @@ class TurnExecution:
             self.sandbox,
             self.effective,
             self.known_files,
-            _required_dispatch_paths(self.dispatch, self.result, self.telemetry),
         )
         if await self.request.is_disconnected():
             raise asyncio.CancelledError
@@ -609,7 +592,6 @@ class TurnExecution:
                     await _retire_workspace(self.runtime, self.turn.sandbox_for_cleanup)
                 await _try_object_cleanup(self.runtime, self.turn.session_id)
             self.record_outcome(publication.committed)
-            _record_budget(self.trace, self.budget)
 
         self.turn.permit.release()
         if publication.committed and self.status == "completed" and self.result is not None:
@@ -632,6 +614,5 @@ class TurnExecution:
                 self.result.answer,
                 self.memories,
                 _active_trace_id(),
-                self.budget,
             )
         return self.terminal_frames

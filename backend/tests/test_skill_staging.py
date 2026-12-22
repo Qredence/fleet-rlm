@@ -693,7 +693,6 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
     execution.procedures = []
     execution.task_memories = []
     execution.prior_turns = []
-    execution.dispatch = None
     execution.active_artifacts = SimpleNamespace(rlm_state=None)
 
     await execution.invoke(SimpleNamespace())
