@@ -180,6 +180,18 @@ def verify_independence(
         raise ValueError("Frozen qualification reuses development fixtures")
 
 
+@dataclass(frozen=True, slots=True)
+class GateCheck:
+    """One condition a candidate must meet, with the values that decided it."""
+
+    name: str
+    label: str
+    passed: bool
+    actual: Any
+    threshold: Any
+    reason: str
+
+
 def rlm_gate_checks(
     *,
     instructions_changed: bool,
@@ -190,79 +202,75 @@ def rlm_gate_checks(
     blocking_failure_count: int,
     paired_regression_count: int,
     split_label: str,
-) -> list[dict[str, Any]]:
+) -> list[GateCheck]:
     score_label = f"{split_label.capitalize()} score"
     score_improved = optimized_score > baseline_score
     correctness_ok = candidate_correctness >= baseline_correctness
     zero_blocking = blocking_failure_count == 0
     zero_regressions = paired_regression_count == 0
     return [
-        {
-            "name": "instructions_changed",
-            "label": "Instructions changed from baseline",
-            "passed": bool(instructions_changed),
-            "actual": bool(instructions_changed),
-            "threshold": True,
-            "reason": (
+        GateCheck(
+            name="instructions_changed",
+            label="Instructions changed from baseline",
+            passed=instructions_changed,
+            actual=instructions_changed,
+            threshold=True,
+            reason=(
                 "Compiled program modified instructions or module source"
                 if instructions_changed
                 else "Compiled program instructions are identical to baseline"
             ),
-        },
-        {
-            "name": "holdout_score_improved",
-            "label": f"{score_label} improved over baseline",
-            "passed": bool(score_improved),
-            "actual": optimized_score,
-            "threshold": f"> {baseline_score:.2f}",
-            "reason": (
+        ),
+        GateCheck(
+            name="holdout_score_improved",
+            label=f"{score_label} improved over baseline",
+            passed=score_improved,
+            actual=optimized_score,
+            threshold=f"> {baseline_score:.2f}",
+            reason=(
                 f"{score_label} improved from {baseline_score:.2f} to {optimized_score:.2f}"
                 if score_improved
-                else (
-                    f"{score_label} {optimized_score:.2f} did not beat "
-                    f"baseline {baseline_score:.2f}"
-                )
+                else f"{score_label} {optimized_score:.2f} did not beat "
+                f"baseline {baseline_score:.2f}"
             ),
-        },
-        {
-            "name": "correctness_non_regression",
-            "label": "Correctness did not regress",
-            "passed": bool(correctness_ok),
-            "actual": candidate_correctness,
-            "threshold": f">= {baseline_correctness:.4f}",
-            "reason": (
+        ),
+        GateCheck(
+            name="correctness_non_regression",
+            label="Correctness did not regress",
+            passed=correctness_ok,
+            actual=candidate_correctness,
+            threshold=f">= {baseline_correctness:.4f}",
+            reason=(
                 f"Correctness {candidate_correctness:.4f} >= baseline {baseline_correctness:.4f}"
                 if correctness_ok
-                else (
-                    f"Correctness regressed from {baseline_correctness:.4f} "
-                    f"to {candidate_correctness:.4f}"
-                )
+                else f"Correctness regressed from {baseline_correctness:.4f} "
+                f"to {candidate_correctness:.4f}"
             ),
-        },
-        {
-            "name": "zero_blocking_failures",
-            "label": "Zero blocking case failures",
-            "passed": bool(zero_blocking),
-            "actual": blocking_failure_count,
-            "threshold": 0,
-            "reason": (
+        ),
+        GateCheck(
+            name="zero_blocking_failures",
+            label="Zero blocking case failures",
+            passed=zero_blocking,
+            actual=blocking_failure_count,
+            threshold=0,
+            reason=(
                 f"All blocking {split_label} cases passed"
                 if zero_blocking
                 else f"{blocking_failure_count} blocking {split_label} failure(s) detected"
             ),
-        },
-        {
-            "name": "zero_paired_regressions",
-            "label": "Zero paired case regressions",
-            "passed": bool(zero_regressions),
-            "actual": paired_regression_count,
-            "threshold": 0,
-            "reason": (
+        ),
+        GateCheck(
+            name="zero_paired_regressions",
+            label="Zero paired case regressions",
+            passed=zero_regressions,
+            actual=paired_regression_count,
+            threshold=0,
+            reason=(
                 f"No {split_label} case pass rate regressed vs baseline"
                 if zero_regressions
                 else f"{paired_regression_count} {split_label} case(s) regressed vs baseline"
             ),
-        },
+        ),
     ]
 
 

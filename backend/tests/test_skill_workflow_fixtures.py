@@ -12,6 +12,7 @@ import pytest
 
 from fleet_rlm import skill_revision_eval
 from fleet_rlm.config import Settings
+from fleet_rlm.datasets import parse_verifier
 from fleet_rlm.evals import has_verified_ground_truth, rlm_metric
 from fleet_rlm.skill_revision_eval import (
     ARTIFACT_PATH,
@@ -85,7 +86,7 @@ def test_canonical_metric_checks_chart_geometry_and_axis_labels(
 )
 def test_artifact_qualification_requires_content_evidence(spec, verified):
     verifier = {"type": "artifact", "artifacts": {"artifacts/result.json": spec}}
-    assert has_verified_ground_truth(verifier) is verified
+    assert has_verified_ground_truth(parse_verifier(verifier)) is verified
 
 
 @pytest.mark.parametrize(

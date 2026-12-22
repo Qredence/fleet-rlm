@@ -6,6 +6,7 @@ import json
 import logging
 import threading
 from collections.abc import Mapping
+from dataclasses import asdict
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
@@ -17,8 +18,9 @@ import mlflow.dspy
 
 from .. import datasets, evals, llm, rlm
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings
-from ..datasets import example_lineage
+from ..datasets import example_lineage, parse_verifier
 from ..evals import (
+    GateCheck,
     HoldoutEvidence,
     has_verified_ground_truth,
     rlm_case_report,
@@ -439,7 +441,9 @@ def optimize_rlm(
         ),
         dspy_version=version("dspy"),
         gepa_version=version("gepa"),
-        metric_sha256=_source_sha256("evals/judge", "evals/metrics", "evals/verifiers"),
+        metric_sha256=_source_sha256(
+            "datasets/verifiers", "evals/judge", "evals/metrics", "evals/verifiers"
+        ),
         qualification_sha256=_source_sha256("evals/gates"),
         dataset_source="jsonl" if dataset is not None else "db_runs",
         **({"skipped_cases": skipped_cases} if dataset is None else {}),
@@ -459,7 +463,7 @@ def optimize_rlm(
         },
     )
     verified_ground_truth = dataset is not None and all(
-        has_verified_ground_truth(getattr(example, "verifier", None), example.answer)
+        has_verified_ground_truth(parse_verifier(example.verifier), example.answer)
         for example in active_examples
     )
     metric = partial(rlm_metric, judge_lm=active_models["judge_lm"])
@@ -594,14 +598,14 @@ def optimize_rlm(
         else:
             case_deltas, paired_regressions = [], []
             gate_checks = [
-                {
-                    "name": "complete_holdout_evidence",
-                    "label": f"All {split_label} repeats produced evidence",
-                    "passed": False,
-                    "actual": False,
-                    "threshold": True,
-                    "reason": f"A {split_label} arm has missing or invalid evaluation evidence.",
-                }
+                GateCheck(
+                    name="complete_holdout_evidence",
+                    label=f"All {split_label} repeats produced evidence",
+                    passed=False,
+                    actual=False,
+                    threshold=True,
+                    reason=f"A {split_label} arm has missing or invalid evaluation evidence.",
+                )
             ]
         if complete and frozen and experiment.mode == "qualify":
             reliable = (
@@ -609,16 +613,16 @@ def optimize_rlm(
                 and candidate_summary["py_errors"] <= baseline_summary["py_errors"]
             )
             gate_checks.append(
-                {
-                    "name": "frozen_reliability",
-                    "label": "All repeats pass by submission without added Python errors",
-                    "passed": reliable,
-                    "actual": reliable,
-                    "threshold": True,
-                    "reason": "Require full passes, submission and no added Python errors.",
-                }
+                GateCheck(
+                    name="frozen_reliability",
+                    label="All repeats pass by submission without added Python errors",
+                    passed=reliable,
+                    actual=reliable,
+                    threshold=True,
+                    reason="Require full passes, submission and no added Python errors.",
+                )
             )
-        comparison_passed = all(check["passed"] for check in gate_checks)
+        comparison_passed = all(check.passed for check in gate_checks)
         eligible = comparison_passed and verified_ground_truth and experiment.mode == "qualify"
         saved = complete and (comparison_passed or force) and experiment.mode != "compare"
         comparison_message = (
@@ -660,7 +664,7 @@ def optimize_rlm(
             "baseline_families": summarize_families(baseline.rows),
             "candidate_families": summarize_families(candidate.rows),
             "validation_objectives": getattr(detailed, "val_aggregate_subscores", None),
-            "gate_checks": gate_checks,
+            "gate_checks": [asdict(check) for check in gate_checks],
             "saved": saved,
             "force": force,
             "candidate_sha256": candidate_sha256,

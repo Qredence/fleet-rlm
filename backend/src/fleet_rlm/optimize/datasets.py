@@ -10,23 +10,8 @@ from sqlalchemy import select
 from .. import datasets, db, rlm, skills
 from .. import memory as memories_api
 from ..config import Settings
-from ..datasets import (
-    parse_lineage,
-    parse_memory_row,
-    parse_prior_turns,
-    parse_project_instructions,
-    parse_rlm_answer,
-    parse_rlm_fixtures,
-    parse_skill_labels,
-    parse_skill_workspace,
-    parse_split,
-    read_jsonl,
-)
+from ..datasets import MemoryRow, RlmRow, SkillRow, checked, parse_verifier, read_jsonl
 from .common import DatabaseSafetyError
-
-
-def _optional_text(value) -> str | None:
-    return value.strip() or None if isinstance(value, str) else None
 
 
 def load_rlm_dataset(
@@ -41,28 +26,14 @@ def load_rlm_dataset(
     )
     by_name = registry.pin_names() if registry is not None else None
     examples: list[dspy.Example] = []
-    for index, row in read_jsonl(path):
+    for index, raw in read_jsonl(path):
         location = f"{path}:{index}"
-        task, answer, verifier = parse_rlm_answer(row, location=location)
-        case_id = _optional_text(row.get("id")) or f"row-{len(examples) + 1}"
-        lineage = parse_lineage(row.get("lineage"), location=location)
-        split = parse_split(row.get("split"), location=location)
-        prior_turns = parse_prior_turns(row.get("prior_turns"), location=location)
-        project_instructions = parse_project_instructions(
-            row.get("project_instructions"), location=location
-        )
+        row = checked(RlmRow.model_validate, raw, location=location)
+        checked(parse_verifier, row.verifier, location=f"{location}: verifier")
 
-        raw_skill_names = row.get("skill_names") or []
-        if not isinstance(raw_skill_names, list):
-            raise ValueError(f"{path}:{index}: 'skill_names' must be a list of strings")
-        skill_names = [
-            str(name).removeprefix("@").strip() for name in raw_skill_names if str(name).strip()
-        ]
-
-        raw_active_skills = row.get("active_skills")
-        if isinstance(raw_active_skills, str) and raw_active_skills.strip():
-            active_skills: str = raw_active_skills
-        elif skill_names:
+        if isinstance(row.active_skills, str) and row.active_skills.strip():
+            active_skills: str = row.active_skills
+        elif row.skill_names:
             if by_name is None:
                 catalog = (
                     skills.SkillRegistry.discover(settings)
@@ -70,46 +41,43 @@ def load_rlm_dataset(
                     else skills.SkillRegistry.load(Path("skills"), fallback_to_bundled=True)
                 )
                 by_name = catalog.pin_names()
-            unknown = [name for name in skill_names if name not in by_name]
+            unknown = [name for name in row.skill_names if name not in by_name]
             if unknown:
-                raise ValueError(f"{path}:{index}: unknown skill_names {unknown!r}")
-            active_skills = skills.render_active_skills([by_name[name] for name in skill_names])
+                raise ValueError(f"{location}: unknown skill_names {unknown!r}")
+            active_skills = skills.render_active_skills([by_name[name] for name in row.skill_names])
         else:
-            active_skills = str(raw_active_skills or "")
+            active_skills = str(row.active_skills or "")
 
-        input_files, web_fixtures, max_expected_actions = parse_rlm_fixtures(row, location=location)
-
-        web = row.get("enable_web_tools")
+        web = row.enable_web_tools
         if web is None:
-            web = "web-research" in skill_names or web_fixtures is not None
-        spawn = row.get("enable_spawn_agent")
+            web = "web-research" in row.skill_names or row.web_fixtures is not None
 
         examples.append(
             dspy.Example(
-                task=task,
-                files_manifest=list(row.get("files_manifest") or []),
-                memories=list(row.get("memories") or []),
+                task=row.task,
+                files_manifest=list(row.files_manifest or []),
+                memories=list(row.memories or []),
                 active_skills=active_skills,
-                prior_turns=prior_turns,
-                project_instructions=project_instructions,
-                answer=answer,
-                benchmark=row.get("benchmark"),
-                family=row.get("family"),
-                artifact_paths=list(row.get("artifact_paths") or []),
-                case_id=case_id,
-                lineage=lineage,
-                split=split,
-                skill_names=skill_names,
-                fixture_id=_optional_text(row.get("fixture_id")),
+                prior_turns=[turn.model_dump(exclude_none=True) for turn in row.prior_turns],
+                project_instructions=row.project_instructions,
+                answer=row.answer or "",
+                benchmark=row.benchmark,
+                family=row.family,
+                artifact_paths=list(row.artifact_paths or []),
+                case_id=row.id or f"row-{len(examples) + 1}",
+                lineage=row.lineage,
+                split=row.split,
+                skill_names=row.skill_names,
+                fixture_id=row.fixture_id,
                 fixtures_module_path=str(fixtures_module_path) if fixtures_module_path else None,
                 fixtures_fallback_dirs=[str(p) for p in fixtures_fallback_dirs],
-                input_files=input_files,
-                web_fixtures=web_fixtures,
-                verifier=verifier,
-                blocking=bool(row.get("blocking")),
-                max_expected_actions=max_expected_actions,
-                enable_web_tools=bool(web),
-                enable_spawn_agent=spawn is None or bool(spawn),
+                input_files=row.input_files,
+                web_fixtures=row.web_fixtures,
+                verifier=row.verifier,
+                blocking=row.blocking,
+                max_expected_actions=row.max_expected_actions,
+                enable_web_tools=web,
+                enable_spawn_agent=row.enable_spawn_agent is not False,
             ).with_inputs(*rlm.INPUT_NAMES)
         )
     return examples
@@ -247,44 +215,37 @@ def load_skills_dataset(
     """Load labeled skill-selector rows from JSONL, preserving runtime multi-turn formatting."""
     skill_names = registry.label_names(settings)
     examples: list[dspy.Example] = []
-    for index, row in read_jsonl(path):
-        task = row.get("task")
-        if not isinstance(task, str) or not task.strip():
-            raise ValueError(f"{path}:{index}: Skill rows require a nonempty 'task'")
+    for index, raw in read_jsonl(path):
         location = f"{path}:{index}"
-        prior_turns = parse_prior_turns(row.get("prior_turns"), location=location)
-        project = datasets.parse_skill_project(row, location=location)
-        files = parse_skill_workspace(row.get("workspace_files"), location=location)
-        primary, secondaries, pins, forbidden = parse_skill_labels(
-            row,
-            task=task,
-            location=location,
-            skill_names=skill_names,
-        )
-        expected = list(dict.fromkeys([*pins, *([primary] if primary else []), *secondaries]))
+        row = checked(SkillRow.model_validate, raw, location=location)
+        labels = row.labels(skill_names, location=location)
+        prior_turns = [turn.model_dump(exclude_none=True) for turn in row.prior_turns]
+        files = [file.model_dump() for file in row.workspace_files]
+        primary = [labels.primary] if labels.primary else []
+        expected = list(dict.fromkeys([*labels.pinned, *primary, *labels.secondary]))
         examples.append(
             dspy.Example(
                 task=skills.format_selector_task(
-                    task.strip(),
+                    row.task,
                     prior_turns,
                     files=files,
-                    project=project,
-                    pins=pins,
+                    project=row.project,
+                    pins=labels.pinned,
                     settings=settings,
                 ),
-                raw_task=task.strip(),
+                raw_task=row.task,
                 prior_turns=prior_turns,
                 workspace_files=files,
-                project=project,
+                project=row.project,
                 is_multi_turn=bool(prior_turns),
                 needs_skill=bool(expected),
-                expected_skill=primary,
-                secondary_skills=secondaries,
+                expected_skill=labels.primary,
+                secondary_skills=labels.secondary,
                 expected_skills=expected,
-                pinned_skills=pins,
-                forbidden_skills=forbidden,
-                lineage=parse_lineage(row.get("lineage"), location=location),
-                split=parse_split(row.get("split"), location=location),
+                pinned_skills=labels.pinned,
+                forbidden_skills=labels.forbidden,
+                lineage=row.lineage,
+                split=row.split,
             ).with_inputs("task")
         )
     return examples
@@ -292,26 +253,27 @@ def load_skills_dataset(
 
 def load_memory_dataset(path: Path) -> list[dspy.Example]:
     examples = []
-    for index, row in read_jsonl(path):
-        fields = parse_memory_row(row, index)
+    for index, raw in read_jsonl(path):
+        row = checked(MemoryRow.model_validate, raw, location=f"{path}:{index}")
         memories = [
             {
-                "id": str(memory.get("id") or f"mem-{number}"),
-                "content": memories_api.memory_fact(str(memory.get("content") or ""))[:1000],
-                "scope": str(memory.get("scope") or "session").strip(),
-                "status": str(
-                    memory.get("status")
-                    or ("approved" if memory.get("approved", True) else "pending")
-                ).strip(),
+                "id": memory.id or f"mem-{number}",
+                "content": memories_api.memory_fact(memory.content)[:1000],
+                "scope": memory.scope or "session",
+                "status": memory.status or ("approved" if memory.approved else "pending"),
             }
-            for number, memory in enumerate((row.get("existing_memories") or [])[:3], 1)
+            for number, memory in enumerate(row.existing_memories[:3], 1)
         ]
         examples.append(
             dspy.Example(
-                **fields,
+                task=row.task[:2000],
+                answer=row.answer.strip()[:4000],
+                worth_saving=row.worth_saving,
+                action=row.action or ("insert" if row.worth_saving else "skip"),
+                scope=row.scope or "session",
                 existing_memories=memories,
-                lineage=parse_lineage(row.get("lineage"), location=f"{path}:{index}"),
-                split=parse_split(row.get("split"), location=f"{path}:{index}"),
+                lineage=row.lineage,
+                split=row.split,
             ).with_inputs("task", "answer", "existing_memories")
         )
     return examples

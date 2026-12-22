@@ -13,7 +13,19 @@ from xml.etree import ElementTree
 import dspy
 
 from .. import skills
-from ..datasets import valid_label_count
+from ..datasets import (
+    AnswerVerifier,
+    ArtifactCheck,
+    ArtifactVerifier,
+    ExactVerifier,
+    FactChecklistVerifier,
+    JsonVerifier,
+    LabelCountVerifier,
+    RubricVerifier,
+    SkillCheck,
+    SvgBars,
+    Verifier,
+)
 from .judge import verify_rubric
 
 
@@ -94,45 +106,35 @@ def normalize_artifact_key(path: str) -> str:
     return cleaned
 
 
-def _verify_png_nonblank(payload: bytes, *, min_size: int = 100) -> tuple[bool, str]:
+def _png_problems(payload: bytes, min_size: int) -> list[str]:
     from PIL import Image
 
     try:
         with Image.open(io.BytesIO(payload)) as image:
             if image.format != "PNG":
-                return False, f"expected PNG image, got {image.format!r}"
+                return [f"expected PNG image, got {image.format!r}"]
             if min(image.size) < min_size:
-                return False, f"PNG dimensions {image.size} smaller than {min_size}px"
+                return [f"PNG dimensions {image.size} smaller than {min_size}px"]
             image.verify()
         with Image.open(io.BytesIO(payload)) as image:
             extrema = image.convert("RGB").getextrema()
-            nonblank = any(
-                isinstance(channel, tuple) and channel[0] != channel[1] for channel in extrema
-            )
-            if not nonblank:
-                return False, "PNG image is blank (uniform pixel values)"
     except Exception as error:
-        return False, f"invalid PNG payload ({type(error).__name__}: {error})"
-    return True, "valid non-blank PNG"
+        return [f"invalid PNG payload ({type(error).__name__}: {error})"]
+    if any(isinstance(channel, tuple) and channel[0] != channel[1] for channel in extrema):
+        return []
+    return ["PNG image is blank (uniform pixel values)"]
 
 
-def _verify_svg_labels(payload: bytes, required_labels: Sequence[str]) -> tuple[bool, str]:
+def _svg_label_problems(payload: bytes, required_labels: Sequence[str]) -> list[str]:
     try:
         root = ElementTree.fromstring(payload)
     except ElementTree.ParseError as error:
-        return False, f"invalid SVG XML ({error})"
+        return [f"invalid SVG XML ({error})"]
     labels = {"".join(node.itertext()).strip() for node in root.findall(".//{*}text")}
-    missing = [
-        label
-        for label in required_labels
-        if label not in labels and not any(label in text for text in labels)
-    ]
+    missing = [label for label in required_labels if not any(label in text for text in labels)]
     if missing:
-        return (
-            False,
-            f"SVG missing required <text> labels {missing} (found {sorted(labels)[:12]})",
-        )
-    return True, "all required SVG text labels present"
+        return [f"SVG missing required <text> labels {missing} (found {sorted(labels)[:12]})"]
+    return []
 
 
 def _svg_number(node: ElementTree.Element, key: str) -> float:
@@ -167,7 +169,7 @@ def _svg_bar_bounds(bar: ElementTree.Element) -> tuple[float, float, float, floa
     return x, y, x + width, y + height
 
 
-def _verify_svg_bars(payload: bytes, spec: Mapping[str, Any]) -> list[str]:
+def _svg_bar_problems(payload: bytes, chart: SvgBars) -> list[str]:
     """Verify a simple, fixed-axis SVG against independent category/value labels."""
     root = ElementTree.fromstring(payload)
     if root.tag.split("}")[-1] != "svg" or any(
@@ -189,8 +191,7 @@ def _verify_svg_bars(payload: bytes, spec: Mapping[str, Any]) -> list[str]:
     if root.findall(".//{*}style"):
         return ["unsupported SVG stylesheet"]
     bars = root.findall("{*}rect")
-    expected = spec["bars"]
-    if len(bars) != len(expected):
+    if len(bars) != len(chart.bars):
         return ["incorrect number of plotted bars"]
     labels = {"".join(node.itertext()).strip(): node for node in root.findall("{*}text")}
     if any(bar.get("fill", root.get("fill", "black")) in {"none", "transparent"} for bar in bars):
@@ -202,42 +203,38 @@ def _verify_svg_bars(payload: bytes, spec: Mapping[str, Any]) -> list[str]:
     if any(a[2] > b[0] for a, b in zip(by_x, by_x[1:], strict=False)):
         return ["plotted bars must not overlap"]
     failures = []
-    for (x, y, x2, y2), (category, bar_spec) in zip(
-        by_x, sorted(expected.items(), key=lambda item: item[1]["x"]), strict=True
+    for (x, y, x2, y2), (category, bar) in zip(
+        by_x, sorted(chart.bars.items(), key=lambda item: item[1].x), strict=True
     ):
         label = labels.get(category)
         if label is None or not x <= _svg_number(label, "x") <= x2:
             failures.append(f"{category}: wrong or misplaced axis label")
         if not (
-            abs(x - bar_spec["x"]) <= 1
-            and abs(y2 - spec["baseline"]) <= 1
-            and abs(y2 - y - bar_spec["value"] * spec["units_per_value"]) <= 1
+            abs(x - bar.x) <= 1
+            and abs(y2 - chart.baseline) <= 1
+            and abs(y2 - y - bar.value * chart.units_per_value) <= 1
         ):
             failures.append(f"{category}: plotted geometry disagrees with source values")
     return failures
 
 
-def _verify_skill_md(payload: bytes, spec: Mapping[str, Any]) -> tuple[bool, str]:
-    max_bytes = int(spec.get("max_bytes", skills.MAX_SKILL_BYTES))
-    if len(payload) > max_bytes:
-        return False, f"SKILL.md size {len(payload)} exceeds max_bytes={max_bytes}"
+def _skill_problems(payload: bytes, check: SkillCheck) -> list[str]:
+    if len(payload) > check.max_bytes:
+        return [f"SKILL.md size {len(payload)} exceeds max_bytes={check.max_bytes}"]
     try:
         parsed = skills.parse_skill(payload, Path("SKILL.md"))
     except Exception as error:
-        return False, f"invalid SKILL.md ({error})"
-    expected_name = spec.get("name")
-    if isinstance(expected_name, str) and parsed.name != expected_name:
-        return False, f"SKILL.md name {parsed.name!r} != expected {expected_name!r}"
+        return [f"invalid SKILL.md ({error})"]
+    if check.name is not None and parsed.name != check.name:
+        return [f"SKILL.md name {parsed.name!r} != expected {check.name!r}"]
     decoded = payload.decode("utf-8", errors="replace")
-    required_tokens = [str(token) for token in spec.get("required_tokens") or ()]
-    missing = [token for token in required_tokens if token not in decoded]
+    missing = [token for token in check.required_tokens if token not in decoded]
     if missing:
-        return False, f"SKILL.md missing required tokens {missing}"
-    forbidden_tokens = [str(token) for token in spec.get("forbidden_tokens") or ()]
-    present_forbidden = [token for token in forbidden_tokens if token in decoded]
+        return [f"SKILL.md missing required tokens {missing}"]
+    present_forbidden = [token for token in check.forbidden_tokens if token in decoded]
     if present_forbidden:
-        return False, f"SKILL.md contains forbidden tokens {present_forbidden}"
-    return True, "valid SKILL.md"
+        return [f"SKILL.md contains forbidden tokens {present_forbidden}"]
+    return []
 
 
 def _legacy_token_f1(expected_raw: str, actual_raw: str) -> tuple[float, bool, str]:
@@ -268,24 +265,22 @@ def _legacy_token_f1(expected_raw: str, actual_raw: str) -> tuple[float, bool, s
 
 
 def _verify_json_answer(
-    verifier: Mapping[str, Any], expected_raw: str, actual_raw: str
+    verifier: JsonVerifier, expected_raw: str, actual_raw: str
 ) -> tuple[float, bool, str]:
-    strict_json = bool(verifier.get("strict_json", False))
-    abs_tol = float(verifier.get("abs_tol", 0.0))
-    expected_obj = verifier.get("expected")
+    expected_obj = verifier.expected
     if expected_obj is None:
         expected_obj = json.loads(expected_raw)
-    candidate_text = actual_raw if strict_json else _strip_json_fences(actual_raw)
+    candidate_text = actual_raw if verifier.strict_json else _strip_json_fences(actual_raw)
     try:
         actual_obj = load_strict_json(candidate_text)
     except (ValueError, RecursionError) as error:
-        mode = "strict JSON" if strict_json else "JSON"
+        mode = "strict JSON" if verifier.strict_json else "JSON"
         return (
             0.0,
             False,
             f"Expected valid {mode} answer, failed to parse ({error}).",
         )
-    diffs = _json_equal(actual_obj, expected_obj, abs_tol=abs_tol)
+    diffs = _json_equal(actual_obj, expected_obj, abs_tol=verifier.abs_tol)
     if not diffs:
         return 1.0, True, "JSON verification passed."
     summary = "; ".join(diffs[:6])
@@ -320,54 +315,48 @@ def load_strict_json(raw: str | bytes) -> Any:
     )
 
 
-def _checklist_constraints(verifier: Mapping[str, Any], actual_raw: str) -> list[str]:
-    forbidden = list(verifier.get("forbidden_patterns") or ())
-    max_sentences = verifier.get("max_sentences")
-    max_words = verifier.get("max_words")
-    failures: list[str] = []
-
-    for pattern in forbidden:
-        if re.search(str(pattern), actual_raw, re.IGNORECASE):
-            failures.append(f"matched forbidden pattern {pattern!r}")
-    if max_sentences is not None:
-        sentence_count = _count_sentences(actual_raw)
-        if sentence_count > int(max_sentences):
-            failures.append(f"sentence count {sentence_count} > max_sentences {max_sentences}")
-    if max_words is not None:
-        word_count = len(actual_raw.split())
-        if word_count > int(max_words):
-            failures.append(f"word count {word_count} > max_words {max_words}")
-
+def _checklist_constraints(verifier: FactChecklistVerifier, actual_raw: str) -> list[str]:
+    failures = [
+        f"matched forbidden pattern {pattern!r}"
+        for pattern in verifier.forbidden_patterns
+        if re.search(pattern, actual_raw, re.IGNORECASE)
+    ]
+    for unit, count, limit in (
+        ("sentence", _count_sentences(actual_raw), verifier.max_sentences),
+        ("word", len(actual_raw.split()), verifier.max_words),
+    ):
+        if limit is not None and count > limit:
+            failures.append(f"{unit} count {count} > max_{unit}s {limit}")
     return failures
 
 
-def _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths):
-    required = list(verifier.get("required_patterns") or ())
+def _verify_fact_checklist(
+    gold: dspy.Example,
+    verifier: FactChecklistVerifier,
+    actual_raw: str,
+    attachment_paths: Sequence[str],
+) -> tuple[float, bool, str]:
+    required = verifier.required_patterns
     if not actual_raw and not (required and attachment_paths):
         return 0.0, False, "Fact checklist failed: empty answer."
 
     failures = _checklist_constraints(verifier, actual_raw)
 
-    matched = 0
-    missing_patterns: list[str] = []
-    for item in required:
-        alternatives = item if isinstance(item, list) else [item]
-        if any(
-            re.search(str(pattern), actual_raw, re.IGNORECASE)
-            or any(re.fullmatch(str(pattern), path) for path in attachment_paths)
+    missing_patterns = [
+        " | ".join(alternatives)
+        for alternatives in required
+        if not any(
+            re.search(pattern, actual_raw, re.IGNORECASE)
+            or any(re.fullmatch(pattern, path) for path in attachment_paths)
             for pattern in alternatives
-        ):
-            matched += 1
-        else:
-            missing_patterns.append(" | ".join(str(pattern) for pattern in alternatives))
+        )
+    ]
 
     if failures:
         if missing_patterns:
             failures.append(f"missing required patterns {missing_patterns[:4]}")
         return 0.0, False, "Fact checklist failed: " + "; ".join(failures) + "."
-    if not required:
-        return 1.0, True, "Fact checklist passed."
-    if matched == len(required):
+    if not missing_patterns:
         return 1.0, True, "Fact checklist passed."
     if bool(getattr(gold, "blocking", False)):
         return (
@@ -375,219 +364,182 @@ def _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths):
             False,
             f"Blocking fact checklist failed: missing {missing_patterns[:4]}.",
         )
-    score = matched / len(required)
+    matched = len(required) - len(missing_patterns)
     return (
-        score,
+        matched / len(required),
         False,
         f"Fact checklist partial ({matched}/{len(required)}): missing {missing_patterns[:4]}.",
     )
 
 
-def _check_artifact_media(norm_path, payload, check_spec) -> list[str]:
-    artifact_failures: list[str] = []
-    if check_spec.get("svg_labels"):
-        ok, msg = _verify_svg_labels(payload, list(check_spec["svg_labels"]))
-        if not ok:
-            artifact_failures.append(f"{norm_path}: {msg}")
-    if check_spec.get("png_nonblank"):
-        ok, msg = _verify_png_nonblank(payload, min_size=int(check_spec.get("min_size", 100)))
-        if not ok:
-            artifact_failures.append(f"{norm_path}: {msg}")
-    if chart := check_spec.get("svg_bars"):
+def _json_problems(payload: bytes, expected: Any, abs_tol: float) -> list[str]:
+    try:
+        parsed_json = load_strict_json(payload)
+    except (ValueError, RecursionError) as error:
+        return [f"invalid JSON ({error})"]
+    diffs = _json_equal(parsed_json, expected, abs_tol=abs_tol)
+    return ["; ".join(diffs[:4])] if diffs else []
+
+
+def _artifact_problems(payload: bytes, check: ArtifactCheck) -> list[str]:
+    problems: list[str] = []
+    if check.svg_labels:
+        problems += _svg_label_problems(payload, check.svg_labels)
+    if check.png_nonblank:
+        problems += _png_problems(payload, check.min_size)
+    if check.svg_bars:
         try:
-            failures = _verify_svg_bars(payload, chart)
-        except (ElementTree.ParseError, KeyError, TypeError, ValueError):
-            failures = ["invalid SVG bar geometry"]
-        artifact_failures.extend(f"{norm_path}: {failure}" for failure in failures)
-    return artifact_failures
+            problems += _svg_bar_problems(payload, check.svg_bars)
+        except (ElementTree.ParseError, KeyError, ValueError):
+            problems.append("invalid SVG bar geometry")
+    if check.json_equals is not None:
+        problems += _json_problems(payload, check.json_equals, check.abs_tol)
+    decoded = payload.decode("utf-8", errors="replace")
+    problems += [f"missing text {text!r}" for text in check.text_contains if text not in decoded]
+    problems += [
+        f"contains forbidden text {text!r}" for text in check.text_excludes if text in decoded
+    ]
+    if check.skill_md:
+        problems += _skill_problems(payload, check.skill_md)
+    return problems
 
 
-def _check_artifact_json(norm_path, payload, check_spec) -> list[str]:
-    artifact_failures: list[str] = []
-    if "json_equals" in check_spec and check_spec["json_equals"] is not None:
-        try:
-            parsed_json = load_strict_json(payload)
-        except (ValueError, RecursionError) as error:
-            artifact_failures.append(f"{norm_path}: invalid JSON ({error})")
-        else:
-            diffs = _json_equal(
-                parsed_json,
-                check_spec["json_equals"],
-                abs_tol=float(check_spec.get("abs_tol", 0.0)),
-            )
-            if diffs:
-                artifact_failures.append(f"{norm_path}: {'; '.join(diffs[:4])}")
-    return artifact_failures
-
-
-def _check_artifact_document(norm_path, payload, check_spec) -> list[str]:
-    artifact_failures: list[str] = []
-    if check_spec.get("text_contains"):
-        decoded = payload.decode("utf-8", errors="replace")
-        for needle in check_spec["text_contains"]:
-            if str(needle) not in decoded:
-                artifact_failures.append(f"{norm_path}: missing text {needle!r}")
-    if check_spec.get("text_excludes"):
-        decoded = payload.decode("utf-8", errors="replace")
-        for needle in check_spec["text_excludes"]:
-            if str(needle) in decoded:
-                artifact_failures.append(f"{norm_path}: contains forbidden text {needle!r}")
-    if "skill_md" in check_spec and isinstance(check_spec["skill_md"], Mapping):
-        ok, msg = _verify_skill_md(payload, check_spec["skill_md"])
-        if not ok:
-            artifact_failures.append(f"{norm_path}: {msg}")
-    return artifact_failures
-
-
-def _artifact_failures(specs, artifact_map) -> list[str]:
-    artifact_failures: list[str] = []
-    for raw_path, check_spec in specs.items():
-        norm_path = normalize_artifact_key(str(raw_path))
-        payload = artifact_map.get(norm_path)
+def _artifact_failures(
+    checks: Mapping[str, ArtifactCheck], collected: Mapping[str, bytes]
+) -> list[str]:
+    failures: list[str] = []
+    for raw_path, check in checks.items():
+        path = normalize_artifact_key(raw_path)
+        payload = collected.get(path)
         if payload is None:
-            artifact_failures.append(f"missing artifact {norm_path!r}")
-            continue
-        if not isinstance(check_spec, Mapping):
-            continue
-        for check in (_check_artifact_media, _check_artifact_json, _check_artifact_document):
-            artifact_failures.extend(check(norm_path, payload, check_spec))
-
-    return artifact_failures
+            failures.append(f"missing artifact {path!r}")
+        else:
+            failures += [f"{path}: {problem}" for problem in _artifact_problems(payload, check)]
+    return failures
 
 
-def _verify_artifacts(gold, pred, verifier, judge_lm):
-    answer_verifier = verifier.get("answer_verifier")
-    answer_score = 1.0
-    answer_passed = True
-    feedback_parts: list[str] = []
-    raw_artifacts = getattr(pred, "artifacts", None)
-    artifact_map: dict[str, bytes] = {}
-    if isinstance(raw_artifacts, Mapping):
-        for key, value in raw_artifacts.items():
-            artifact_map[normalize_artifact_key(str(key))] = (
-                value if isinstance(value, bytes) else str(value).encode("utf-8")
-            )
+def _collected_artifacts(pred: Any) -> dict[str, bytes]:
+    artifacts = getattr(pred, "artifacts", None)
+    if not isinstance(artifacts, Mapping):
+        return {}
+    return {
+        normalize_artifact_key(str(path)): (
+            payload if isinstance(payload, bytes) else str(payload).encode("utf-8")
+        )
+        for path, payload in artifacts.items()
+    }
 
-    specs = verifier.get("artifacts") or {}
-    if not isinstance(specs, Mapping):
-        raise ValueError("Artifact verifier requires an 'artifacts' mapping")
-    if isinstance(answer_verifier, Mapping):
+
+def _verify_artifacts(
+    gold: dspy.Example, pred: Any, verifier: ArtifactVerifier, judge_lm: dspy.BaseLM | None
+) -> tuple[float, bool, str]:
+    collected = _collected_artifacts(pred)
+    score, passed = 1.0, True
+    feedback: list[str] = []
+    if verifier.answer_verifier is not None:
         # WorkspaceTask submits the answer and its attachments in separate fields.
         # Only a declared, collected artifact can supply a checklist path.
         reported = getattr(pred, "artifact_paths", None)
-        declared = {normalize_artifact_key(str(path)) for path in specs}
         attachments = (
             {normalize_artifact_key(path) for path in reported if isinstance(path, str)}
             if isinstance(reported, (list, tuple))
             else set()
         )
-        answer_score, answer_passed, ans_fb = evaluate_verifier(
+        attachments.intersection_update(map(normalize_artifact_key, verifier.artifacts), collected)
+        score, passed, answer_feedback = evaluate_verifier(
             gold,
             pred,
-            answer_verifier,
+            verifier.answer_verifier,
             judge_lm=judge_lm,
-            attachment_paths=sorted(attachments.intersection(declared, artifact_map)),
+            attachment_paths=sorted(attachments),
         )
-        feedback_parts.append(ans_fb)
-    artifact_failures = _artifact_failures(specs, artifact_map)
-    if artifact_failures:
-        feedback_parts.append("Artifact checks failed: " + "; ".join(artifact_failures) + ".")
-        return 0.0, False, " ".join(feedback_parts)
-    if answer_score <= 0.0:
-        return 0.0, False, " ".join(feedback_parts)
-    feedback_parts.append("All artifact checks passed.")
-    return answer_score, answer_passed, " ".join(feedback_parts)
+        feedback.append(answer_feedback)
+    failures = _artifact_failures(verifier.artifacts, collected)
+    if failures:
+        feedback.append("Artifact checks failed: " + "; ".join(failures) + ".")
+        return 0.0, False, " ".join(feedback)
+    if score <= 0.0:
+        return 0.0, False, " ".join(feedback)
+    feedback.append("All artifact checks passed.")
+    return score, passed, " ".join(feedback)
 
 
 def evaluate_verifier(
     gold: dspy.Example,
     pred: Any,
-    verifier: Mapping[str, Any] | None,
+    verifier: AnswerVerifier | None,
     *,
     judge_lm: dspy.BaseLM | None = None,
     attachment_paths: Sequence[str] = (),
 ) -> tuple[float, bool, str]:
     actual_raw = str(getattr(pred, "answer", "") or "").strip()
     expected_raw = str(getattr(gold, "answer", "") or "").strip()
-
-    if not verifier:
+    if verifier is None:
         return _legacy_token_f1(expected_raw, actual_raw)
 
-    if "allowed_urls" in verifier:
+    if verifier.allowed_urls is not None:
         cited = {
             url.rstrip(".,;:!?") for url in re.findall(r"https?://[^\s<>()\[\]\"']+", actual_raw)
         }
-        unsupported = cited - set(verifier["allowed_urls"])
+        unsupported = cited.difference(verifier.allowed_urls)
         if unsupported:
             return 0.0, False, "Unsupported citations: " + ", ".join(sorted(unsupported)[:4])
 
-    vtype = str(verifier.get("type", "")).strip()
-    if vtype == "exact":
-        expected = str(
-            verifier["expected"] if verifier.get("expected") is not None else expected_raw
-        ).strip()
-        if actual_raw == expected:
-            return 1.0, True, "Exact match passed."
-        return 0.0, False, f"Exact match failed: expected {expected!r}, got {actual_raw!r}."
-
-    if vtype == "json":
-        return _verify_json_answer(verifier, expected_raw, actual_raw)
-
-    if vtype == "fact_checklist":
-        return _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths)
-
-    if vtype == "artifact":
-        return _verify_artifacts(gold, pred, verifier, judge_lm)
-
-    if vtype == "rubric":
-        return verify_rubric(gold, verifier, expected_raw, actual_raw, judge_lm)
-
-    raise ValueError(f"Unsupported verifier type: {vtype!r}")
+    match verifier:
+        case ExactVerifier(expected=declared):
+            expected = str(expected_raw if declared is None else declared).strip()
+            if actual_raw == expected:
+                return 1.0, True, "Exact match passed."
+            return 0.0, False, f"Exact match failed: expected {expected!r}, got {actual_raw!r}."
+        case JsonVerifier():
+            return _verify_json_answer(verifier, expected_raw, actual_raw)
+        case FactChecklistVerifier():
+            return _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths)
+        case RubricVerifier():
+            return verify_rubric(gold, verifier, expected_raw, actual_raw, judge_lm)
+        case ArtifactVerifier():
+            return _verify_artifacts(gold, pred, verifier, judge_lm)
 
 
-def _has_artifact_checks(spec: Any, *, answer_verified: bool) -> bool:
-    if not isinstance(spec, Mapping):
-        return False
-    skill_spec = spec.get("skill_md")
+def _checks_content(check: ArtifactCheck, *, answer_verified: bool) -> bool:
     return bool(
-        spec.get("json_equals") is not None
-        or any(spec.get(key) for key in ("text_contains", "svg_bars", "svg_labels"))
-        or (isinstance(skill_spec, Mapping) and skill_spec.get("required_tokens"))
-        or (answer_verified and spec.get("png_nonblank"))
+        check.json_equals is not None
+        or check.text_contains
+        or check.svg_bars
+        or check.svg_labels
+        or (check.skill_md and check.skill_md.required_tokens)
+        or (check.png_nonblank and answer_verified)
     )
 
 
-def has_verified_ground_truth(verifier: Mapping[str, Any] | None, answer: str = "") -> bool:
-    if not isinstance(verifier, Mapping):
-        return False
-    match verifier.get("type"):
-        case "label_count":
-            return valid_label_count(verifier)
-        case "artifact":
-            artifacts = verifier.get("artifacts")
-            answer_verified = has_verified_ground_truth(verifier.get("answer_verifier"), answer)
+def has_verified_ground_truth(verifier: Verifier | None, answer: str = "") -> bool:
+    """Whether a case states what a correct result contains."""
+    match verifier:
+        case None:
+            return False
+        case LabelCountVerifier():
+            return True
+        case ArtifactVerifier(artifacts=artifacts, answer_verifier=nested):
+            answer_verified = has_verified_ground_truth(nested, answer)
             return (
-                isinstance(artifacts, Mapping)
-                and bool(artifacts)
+                bool(artifacts)
                 and all(
-                    _has_artifact_checks(spec, answer_verified=answer_verified)
-                    for spec in artifacts.values()
+                    _checks_content(check, answer_verified=answer_verified)
+                    for check in artifacts.values()
                 )
-                and ("answer_verifier" not in verifier or answer_verified)
+                and (nested is None or answer_verified)
             )
-        case "fact_checklist":
-            return bool(verifier.get("required_patterns"))
-        case "rubric":
-            return bool(verifier.get("required_facts") or verifier.get("required_urls"))
-        case "exact":
-            expected = verifier.get("expected")
-            return bool(str(expected if expected is not None else answer).strip())
-        case "json":
-            if verifier.get("expected") is not None:
-                return True
+        case FactChecklistVerifier():
+            return bool(verifier.required_patterns)
+        case RubricVerifier():
+            return bool(verifier.required_facts or verifier.required_urls)
+        case ExactVerifier(expected=expected):
+            return bool(str(answer if expected is None else expected).strip())
+        case JsonVerifier(expected=None):
             try:
                 load_strict_json(answer)
             except (ValueError, RecursionError):
                 return False
             return True
-    return False
+        case JsonVerifier():
+            return True

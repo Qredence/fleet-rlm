@@ -11,9 +11,11 @@ from dataclasses import field as data_field
 from pathlib import Path
 from typing import Any
 
+from pydantic import TypeAdapter
+
 from ..config import Settings
 from ..resources import BACKEND_ROOT, bundled
-from .rows import decode_inline_files
+from .rows import InlineFiles, checked
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +101,8 @@ def _load_fixture_from_dir(
         payload = json.loads(json_path.read_text(encoding="utf-8"))
         if not isinstance(payload, Mapping):
             raise ValueError(f"Fixture file {json_path} must contain a JSON object")
-        files = decode_inline_files(payload.get("files"), location=str(json_path))
+        read_files = TypeAdapter(InlineFiles).validate_python
+        files = checked(read_files, payload.get("files"), location=str(json_path))
         raw_web = payload.get("web")
         web = dict(raw_web) if isinstance(raw_web, Mapping) else None
         return files, web

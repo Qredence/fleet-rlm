@@ -18,7 +18,7 @@ from time import monotonic
 import dspy
 from fleet_rlm import skills
 from fleet_rlm.config import Settings
-from fleet_rlm.datasets import parse_skill_project, read_jsonl
+from fleet_rlm.datasets import SkillRow, checked, read_jsonl
 from fleet_rlm.optimize.datasets import load_skills_dataset
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,7 +129,9 @@ def evaluate(args, scratch: Path):
         raise ValueError("Set FLEET_DECISION_MODEL to an exact Jev version")
     catalog = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
     project_rows = [
-        parse_skill_project(row, location=f"{args.dataset}:{index}")
+        checked(
+            SkillRow.model_validate, row, location=f"{args.dataset}:{index}"
+        ).project
         for index, row in read_jsonl(args.dataset)
     ]
     project = bool(project_rows) and all(project_rows)
