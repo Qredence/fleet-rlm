@@ -35,15 +35,10 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
             {"memory": draft},
         ]
     )
-    monkeypatch.setattr(http_models, "_request_sub_lm", lambda *_: model)
-    scope_model = DummyLM(
-        [{"scope": {"probabilities": {"global": 0.9, "session": 0.1}, "confidence": 0.9}}]
-    )
-    decision_lm = AsyncMock(
-        return_value=scope_model,
-        side_effect=None if decision_available else TimeoutError,
-    )
-    monkeypatch.setattr("fleet_rlm.http.memories.request_decision_lm", decision_lm)
+    global_scope = {"probabilities": {"global": 0.9, "session": 0.1}, "confidence": 0.9}
+    scope_model = DummyLM([{"scope": global_scope}] if decision_available else [])
+    api.app.state.runtime.sub_lm = model
+    api.app.state.runtime.decision_lm = scope_model
     refine = memories_api.refine_turn
 
     async def predict(*args, **kwargs):
@@ -117,7 +112,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
             patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=failure))
             assert (await offline.client.post(path)).status_code == status
     save_memory.assert_not_awaited()
-    decision_lm.assert_not_awaited()
+    assert scope_model.history == []
     result = await offline.client.post(path)
     assert result.status_code == 200
     memory = result.json()["memory"]
@@ -127,9 +122,11 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     assert memory["suggested_scope"] == ("global" if decision_available else "session")
     assert memory["skill_name"] == "table"
     assert memory["source_run_id"] == str(run_id)
+    asked = len(scope_model.history)
+    assert asked > 0
     assert (await offline.client.post(path)).json() == result.json()
     save_memory.assert_awaited_once()
-    decision_lm.assert_awaited_once()
+    assert len(scope_model.history) == asked
     if decision_available:
         decision_input = scope_model.get_convo(-1)[0][-1]["content"]
         assert content in decision_input and "table" in decision_input

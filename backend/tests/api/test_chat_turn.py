@@ -132,10 +132,7 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
     failure = dspy.LMBillingError("private provider billing details")
     failure.__cause__ = cause
     if role == "decision":
-        decision_model = SimpleNamespace(model="typesafe:jev-test")
-        monkeypatch.setattr(
-            turn_routing, "request_decision_lm", AsyncMock(return_value=decision_model)
-        )
+        runtime.decision_lm = SimpleNamespace(model="typesafe:jev-test")
         monkeypatch.setattr(turn_routing, "select_skills", Mock(side_effect=failure))
         run = AsyncMock(
             return_value=dspy.Prediction(answer="Hello", history=dspy.History(messages=[]))

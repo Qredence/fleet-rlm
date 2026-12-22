@@ -3,7 +3,6 @@
 import shutil
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -191,17 +190,14 @@ async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monke
     from fleet_rlm.http import memory_evaluations
 
     runtime = api.app.state.runtime
-    settings = runtime.settings.model_copy(update={"tavily_api_key": SecretStr("fixture")})
-    runtime = replace(runtime, skills=SkillRegistry.load(skills.bundled_skills_dir()))
     model = dspy.LM("openai/gpt-4o-mini", api_key="fixture")
-    monkeypatch.setattr(memory_evaluations, "effective_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(
-        opt_runner,
-        "resolve_active_artifacts",
-        AsyncMock(return_value=SimpleNamespace(settings=settings, rlm_state=None)),
+    runtime = replace(
+        runtime,
+        settings=runtime.settings.model_copy(update={"tavily_api_key": SecretStr("fixture")}),
+        skills=SkillRegistry.load(skills.bundled_skills_dir()),
+        lm=model,
+        sub_lm=model,
     )
-    monkeypatch.setattr(memory_evaluations, "chat_model", AsyncMock(return_value=(model, "")))
-    monkeypatch.setattr(memory_evaluations, "workspace_sub_lm", AsyncMock(return_value=model))
     package = shutil.copytree(resources.PACKAGE_ROOT, tmp_path / "fleet_rlm")
     source = package / "db" / "memories.py"
     monkeypatch.setattr(resources, "PACKAGE_ROOT", package)
