@@ -2148,8 +2148,9 @@ def test_optimize_memory_reanchor_and_cli_reminder(
         tmp_path / "memory.jsonl",
         [
             {
-                "turn_exchange": {"task": "Use UTC timestamps", "answer": "Noted."},
-                "should_save": True,
+                "task": "Use UTC timestamps",
+                "answer": "Noted.",
+                "worth_saving": True,
                 "action": "insert",
                 "scope": "global",
             },
@@ -2163,7 +2164,7 @@ def test_optimize_memory_reanchor_and_cli_reminder(
             {
                 "task": "What is 2+2?",
                 "answer": "4",
-                "should_save": False,
+                "worth_saving": False,
                 "action": "skip",
                 "scope": "session",
             },
@@ -2478,12 +2479,6 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
             ["---\nname: custom-audit\ndescription: Custom installed audit rules\n---\nAudit.\n"]
         ),
         encoding="utf-8",
-    )
-    # A stale legacy directory is ignored by workers.
-    legacy = settings.skills_dir / ".installed"
-    legacy.mkdir(parents=True, exist_ok=True)
-    (legacy / "legacy.md").write_text(
-        "---\nname: legacy\ndescription: Old local install\n---\nIgnore.\n", encoding="utf-8"
     )
     installed_dataset = _write_jsonl(
         tmp_path / "installed_skills.jsonl",

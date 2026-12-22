@@ -141,16 +141,15 @@ def test_reconnect_requests_consent_after_a_missing_usage_grant(service, monkeyp
     assert service.status()["active"] == status["active"]
 
 
-def test_imports_legacy_defaults_and_prunes_retained_id_tokens(service, monkeypatch):
+def test_saves_defaults_privately_and_prunes_retained_id_tokens(service, monkeypatch):
     profile_id = connect(service, monkeypatch)
     reference = f"chatgpt/{profile_id}/{MODEL}"
-    service.defaults_path.unlink()
     legacy = json.loads(service.path.read_text())
     legacy["profiles"][profile_id]["id_token"] = "legacy-identity-token"
-    legacy["defaults"] = {"primary": reference, "sub": reference}
     service.path.write_text(json.dumps(legacy))
 
-    assert service.defaults() == legacy["defaults"]
+    assert service.defaults() == {}
+    service.set_defaults({"primary": reference, "sub": reference})
     assert service.defaults_path.stat().st_mode & 0o777 == 0o600
     assert "legacy-identity-token" not in service.start(profile_id)
     service.select(profile_id)

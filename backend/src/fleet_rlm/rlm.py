@@ -132,7 +132,7 @@ def build_program(
         action_signature = program.generate_action.signature
         assert action_signature is not None
         current_instructions = action_signature.instructions or ""
-        base_instructions = _name_current_inputs(strip_dynamic_tool_docs(current_instructions))
+        base_instructions = strip_dynamic_tool_docs(current_instructions)
         default_rules = program._format_interpreter_rules(
             PythonInterpreter.execution_instructions, ""
         )
@@ -158,18 +158,6 @@ def build_program(
     program.generate_action.signature = signature.with_updated_fields("code", **code_field)
     apply_submission_guidance(program)
     return program
-
-
-_LEGACY_INPUTS = ", ".join(
-    f"`{name}`" for name in ("task", "files_manifest", "memories", "active_skills", "prior_turns")
-)
-
-
-def _name_current_inputs(instructions: str) -> str:
-    """States saved before projects list five inputs. Name the sixth, appended last."""
-    if "`project_instructions`" in instructions:
-        return instructions
-    return instructions.replace(_LEGACY_INPUTS, ", ".join(f"`{name}`" for name in INPUT_NAMES))
 
 
 _TOOL_DOCS_HEADER = (

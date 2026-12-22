@@ -150,22 +150,15 @@ class ChatGPTPlan:
     @contextmanager
     def _locked_defaults(self) -> Generator[dict[str, str]]:
         with _locked_json(self.defaults_path, _DEFAULTS_ERROR) as data:
-            needs_import = data is None
-            if needs_import:
-                try:
-                    with self._locked_store() as legacy:
-                        data = legacy.get("defaults", {})
-                except PlanError:
-                    raise PlanError(_DEFAULTS_ERROR) from None
-            if not isinstance(data, dict) or any(
+            if data is None:
+                data = {}
+            if any(
                 role not in {"primary", "sub"}
                 or not isinstance(reference, str)
                 or not is_plan_model(reference)
                 for role, reference in data.items()
             ):
                 raise PlanError(_DEFAULTS_ERROR)
-            if needs_import:
-                _save_json(self.defaults_path, data)
             yield data
 
     def defaults(self) -> dict[str, str]:

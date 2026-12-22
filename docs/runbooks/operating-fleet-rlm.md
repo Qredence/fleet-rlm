@@ -160,14 +160,6 @@ A run migrates and tests a disposable branch, then deletes it in teardown. A one
 
 Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores the exact `SKILL.md` text and its SHA-256 in the `installed_skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name, or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Offline optimization workers receive a snapshot of the installed skills, and completed jobs record each skill's revision under `installed_skill_revisions`.
 
-Releases before migration `0015_installed_skills` wrote installs to `FLEET_SKILLS_DIR/.installed`, which workers no longer read. After `uv run alembic upgrade head`, import those files from `backend/` on the host that holds them:
-
-```sh
-uv run fleet-rlm import-installed-skills
-```
-
-The command reads the files in name order and never changes them. It reports each file as `imported`, `unchanged` (already stored with the same bytes), `conflicts` (a bundled name or alias, or a stored skill with different content), or `invalid`, and exits with status 1 when any file needs attention. Rerun it safely after fixing a file. Remove the directory once the report shows nothing left to import.
-
 ## Test project publication
 
 Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0021_project_direct_edits`, then confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.

@@ -96,7 +96,7 @@ uv run fleet-rlm sandbox   # build the sandbox image for this version
 uv run fleet-rlm migrate   # apply database migrations
 ```
 
-- **Installed skills:** migrating doesn't copy skills that older releases stored on disk. [Import them](./docs/runbooks/operating-fleet-rlm.md#share-installed-skills-across-workers) with `uv run fleet-rlm import-installed-skills`.
+- **Installed skills:** releases before 0.16.0 stored them on disk, and this version doesn't read those files. Import them with 0.16.0 before you upgrade, or install them again.
 - **Newer database:** if startup reports a database newer than your installed version, deploy a Fleet-RLM version that supports it.
 
 </details>

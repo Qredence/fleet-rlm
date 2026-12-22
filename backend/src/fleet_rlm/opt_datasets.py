@@ -299,23 +299,14 @@ def _validate_skill_row(row, line_no, skill_names: SkillLabelNames | None):
 
 
 def parse_memory_row(row: Mapping[str, Any], line_no: int) -> dict[str, Any]:
-    """Read legacy exchanges and current labels identically at admission and evaluation."""
+    """Read memory labels identically at admission and evaluation."""
     location = f"Line {line_no}"
-    exchange = row.get("turn_exchange")
-    if "task" in row or "answer" in row:
-        exchange = row
-    if isinstance(exchange, str):
-        exchange = {"task": exchange}
-    if not isinstance(exchange, Mapping):
-        exchange = {}
-    task = exchange.get("task")
+    task = row.get("task")
     if not isinstance(task, str) or not task.strip():
-        raise DatasetValidationError(f"{location}: memory rows require 'task' or 'turn_exchange'")
-    if "worth_saving" not in row and "should_save" not in row:
-        raise DatasetValidationError(
-            f"{location}: memory rows require 'worth_saving' or 'should_save'"
-        )
-    worth = bool(row.get("worth_saving", row.get("should_save")))
+        raise DatasetValidationError(f"{location}: memory rows require 'task'")
+    if "worth_saving" not in row:
+        raise DatasetValidationError(f"{location}: memory rows require 'worth_saving'")
+    worth = bool(row["worth_saving"])
     action = row.get("action")
     if action is not None and action not in ("insert", "update", "skip"):
         raise DatasetValidationError(f"{location}: invalid action {action!r}")
@@ -325,7 +316,7 @@ def parse_memory_row(row: Mapping[str, Any], line_no: int) -> dict[str, Any]:
     _validate_existing_memories(row.get("existing_memories"), line_no=line_no)
     return {
         "task": task.strip()[:2000],
-        "answer": str(exchange.get("answer") or "").strip()[:4000],
+        "answer": str(row.get("answer") or "").strip()[:4000],
         "worth_saving": worth,
         "action": action or ("insert" if worth else "skip"),
         "scope": scope or "session",

@@ -14,6 +14,9 @@ All notable changes to this project are documented in this file.
 ### Removed
 
 - The fixed solver for one microgrid battery scheduling prompt. Requests like it now run like any other task.
+- `fleet-rlm import-installed-skills`. To keep skills that releases before 0.16.0 stored on disk, import them with 0.16.0 before you upgrade.
+- Memory dataset rows that use `turn_exchange` or `should_save`. Use `task`, `answer` and `worth_saving`.
+- The step that told RLM programs saved before project workspaces about project instructions. Those programs still load. Optimize again before using them in projects.
 
 ### Security
 
