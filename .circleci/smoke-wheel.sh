@@ -29,6 +29,7 @@ from fleet_rlm.opt_datasets import resolve_case_fixtures
 from fleet_rlm.opt_runner import resolve_eval_datasets_dir
 from fleet_rlm.optimize.datasets import load_memory_dataset, load_rlm_dataset, load_skills_dataset
 from fleet_rlm.optimize.rlm_search import _build_case_specs
+from fleet_rlm.resources import guest_script
 from fleet_rlm.skills import SkillRegistry
 
 if release_version := os.environ.get("FLEET_RELEASE_VERSION"):
@@ -67,6 +68,7 @@ assert "/healthz" in app.openapi()["paths"]
 package = Path(fleet_rlm.__file__).parent
 assert alembic_config_path() == package / "alembic.ini"
 assert (package / "py.typed").is_file()
+assert guest_script("worker")
 assert (cli.image_context(Path("image-context")) / cli.IMAGE_DOCKERFILE).is_file()
 assert (Path("image-context") / "backend/snapshot/requirements.lock").is_file()
 assert (Path("image-context") / "backend/skills/xlsx/SKILL.md").is_file()

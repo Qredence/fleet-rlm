@@ -28,6 +28,7 @@ from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
 from ..config import Settings
+from ..resources import guest_script
 
 _LOG = logging.getLogger(__name__)
 
@@ -183,27 +184,6 @@ class StaleImageError(SandboxStartupError):
     """The guest environment predates the current dependency lock."""
 
 
-_PREPARE_SCRIPT = r'''
-"""Create the managed folders, or exit with 42 when the image has another DSPy version.
-
-Arguments: the expected DSPy version and the two folders.
-"""
-
-import os
-import sys
-from importlib.metadata import PackageNotFoundError, version
-
-try:
-    ok = version("dspy") == sys.argv[1]
-except PackageNotFoundError:
-    ok = False
-if not ok:
-    sys.exit(42)
-os.makedirs(sys.argv[2], exist_ok=True)
-os.makedirs(sys.argv[3], exist_ok=True)
-'''
-
-
 async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:
     try:
         async with asyncio.timeout(120):
@@ -213,7 +193,7 @@ async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> Non
                     "python",
                     "-I",
                     "-c",
-                    _PREPARE_SCRIPT,
+                    guest_script("prepare_workspace"),
                     version("dspy"),
                     f"{WORKSPACE}/files",
                     ARTIFACTS,
