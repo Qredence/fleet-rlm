@@ -144,7 +144,7 @@ def _check_typesafe(api_key: str) -> None:
 
 
 def _check_llm(settings: Settings) -> None:
-    from .llm_registry import settings_lm
+    from .llm import settings_lm
 
     settings_lm(settings, settings.llm_model)("Reply with OK.")
 
@@ -197,7 +197,7 @@ def _sandbox_checks(tk: RichToolkit, values: Values) -> list[Check]:
 
 
 def _ask_model(tk: RichToolkit, values: Values) -> Values:
-    from .llm_registry import PROVIDER_DIALECTS
+    from .llm import PROVIDER_DIALECTS
 
     specs = {str(d): spec for d, spec in PROVIDER_DIALECTS.items() if d != "typesafe"}
     prefix, _, saved_model = values.get("FLEET_LLM_MODEL", "").partition("/")

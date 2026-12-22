@@ -18,21 +18,21 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from .. import chatgpt_plan, llm_registry, opt_datasets, opt_runner
+from .. import chatgpt_plan, llm, opt_datasets, opt_runner
 from .. import db as store
 from ..config import Settings
 from ..opt_spec import IncumbentIdentity, JobOptions, RoleName
+from ..runtime import Runtime
 from ..skills import SkillLabelNames
 from ..storage import StorageError
 from .dependencies import (
-    Runtime,
     RuntimeDep,
-    _display_endpoint_url,
-    _display_name,
-    _safe_component,
-    _skill_registry,
+    display_endpoint_url,
+    display_name,
+    safe_component,
+    skill_registry,
 )
-from .models import _effective_settings, _merge_settings, _registered_model_reference
+from .models import effective_settings, merge_settings, registered_model_reference
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -264,8 +264,8 @@ def _reanchor_promotion_blocker(job: store.OptimizationJob) -> str | None:
             "Promotion requires a registered decision provider. "
             "Re-run this job with a registered LLM provider."
         )
-    model = llm_registry.normalize_decision_model(job.resolved_decision_model)
-    if not model or llm_registry.is_floating_decision_model(model):
+    model = llm.normalize_decision_model(job.resolved_decision_model)
+    if not model or llm.is_floating_decision_model(model):
         return (
             "Promotion requires an exact decision model snapshot "
             "(floating models such as typesafe:jev-latest cannot be pinned)."
@@ -318,7 +318,7 @@ def _custom_dataset_summary(row: store.OptimizationDataset) -> OptimizationDatas
 @router.get("/optimizations/overview")
 async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
     data = await opt_runner.load_overview_data(runtime.sessionmaker)
-    effective = _merge_settings(runtime.settings, data.workspace_overrides)
+    effective = merge_settings(runtime.settings, data.workspace_overrides)
 
     def promotion_view(promo: store.OptimizationPromotion | None):
         if promo is None:
@@ -374,14 +374,14 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
             if opt_db and opt_db.get_secret_value()
             else None
         ),
-        mlflow_tracking_uri=_display_endpoint_url(runtime.settings.mlflow_tracking_uri),
+        mlflow_tracking_uri=display_endpoint_url(runtime.settings.mlflow_tracking_uri),
         mlflow_experiment=opt_runner.optimization_experiment(runtime.settings),
         daytona_configured=bool(runtime.settings.daytona_api_key.get_secret_value()),
         decision_model=effective.decision_model,
         llm_model=effective.llm_model,
         sub_llm_model=effective.sub_llm_model,
         neon_storage_enabled=runtime.storage is not None,
-        credentials_encryption_enabled=llm_registry.encryption_configured(runtime.settings),
+        credentials_encryption_enabled=llm.encryption_configured(runtime.settings),
         allow_private_llm_endpoints=runtime.settings.allow_private_llm_endpoints,
         allow_local_interpreter=runtime.settings.allow_local_interpreter,
     )
@@ -438,7 +438,7 @@ def _summarize_builtin(
 
 @router.get("/optimizations/datasets")
 async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDatasetSummary]:
-    labels = (await _skill_registry(runtime)).label_names(runtime.settings)
+    labels = (await skill_registry(runtime)).label_names(runtime.settings)
     folder = opt_runner.resolve_eval_datasets_dir(runtime.settings)
     items = []
     for key, (target, filename) in opt_datasets.BUILTIN_DATASETS.items():
@@ -461,7 +461,7 @@ async def preview_optimization_dataset(
     runtime: RuntimeDep,
     limit: Annotated[int, Query(ge=1, le=50)] = 25,
 ) -> OptimizationDatasetPreview:
-    labels = (await _skill_registry(runtime)).label_names(runtime.settings)
+    labels = (await skill_registry(runtime)).label_names(runtime.settings)
     builtin = opt_runner.builtin_dataset_path(runtime.settings, dataset_id)
     try:
         if builtin:
@@ -504,10 +504,10 @@ async def upload_optimization_dataset(
     storage_backend: Annotated[Literal["neon"], Form()] = "neon",
 ) -> OptimizationDatasetSummary:
     filename = file.filename or "dataset.jsonl"
-    if not _safe_component(filename) or not filename.endswith(".jsonl"):
+    if not safe_component(filename) or not filename.endswith(".jsonl"):
         raise HTTPException(422, "Dataset filename must be a clean .jsonl filename")
     try:
-        resolved_name = _display_name((name or "").strip() or filename)
+        resolved_name = display_name((name or "").strip() or filename)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     if "/" in resolved_name or "\\" in resolved_name:
@@ -517,7 +517,7 @@ async def upload_optimization_dataset(
     if len(raw_bytes) > opt_datasets.MAX_DATASET_BYTES:
         raise HTTPException(413, "Dataset exceeds 10 MiB limit")
 
-    registry = await _skill_registry(runtime)
+    registry = await skill_registry(runtime)
     skill_names = registry.label_names(runtime.settings)
     try:
         rows, summary = await asyncio.to_thread(
@@ -596,7 +596,7 @@ def _optimization_role_selection(
     if not reference.startswith("provider/"):
         return selection
     try:
-        provider_id, model = _registered_model_reference(reference)
+        provider_id, model = registered_model_reference(reference)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return LMRoleSelection(
@@ -673,10 +673,8 @@ async def _resolve_role_credentials(
         decrypted_key: str | None = None
         if provider.api_key_ciphertext:
             try:
-                decrypted_key = llm_registry.decrypt_secret(
-                    provider.api_key_ciphertext, runtime.settings
-                )
-            except llm_registry.CredentialEncryptionError as error:
+                decrypted_key = llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+            except llm.CredentialEncryptionError as error:
                 raise HTTPException(400, str(error)) from error
         if selection.reasoning_effort and provider.dialect != "openai":
             raise HTTPException(422, "Reasoning effort requires an OpenAI provider")
@@ -777,7 +775,7 @@ async def create_optimization_job(
         raise HTTPException(422, "Specify at most one of 'auto' and 'max_metric_calls'")
 
     _validate_rlm_experiment(payload)
-    effective = await _effective_settings(runtime)
+    effective = await effective_settings(runtime)
     role_credentials, decision_provider_id = await _resolve_role_credentials(
         runtime, effective, payload
     )
@@ -903,12 +901,12 @@ async def _resolve_promotion_pinning(
             "The decision provider used for this run no longer exists. "
             "Re-run this job with an active registered provider.",
         )
-    normalized = llm_registry.normalize_decision_model(
+    normalized = llm.normalize_decision_model(
         job.resolved_decision_model,
         dialect=provider.dialect,
         api_mode=provider.api_mode,
     )
-    if not normalized or llm_registry.is_floating_decision_model(normalized):
+    if not normalized or llm.is_floating_decision_model(normalized):
         raise HTTPException(
             422,
             "Promotion requires an exact decision model snapshot "

@@ -13,22 +13,22 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from .. import db as store
-from .. import llm_registry, opt_datasets
+from .. import llm, opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
     RlmIncumbent,
 )
+from ..runtime import Runtime
 from ..storage import (
     StorageError,
 )
-from .artifacts import _resolve_rlm_incumbent
+from .artifacts import resolve_rlm_incumbent
 from .cache import builtin_dataset_path, materialize_artifact
 from .common import (
     JobAdmissionError,
     JobRunSpec,
     OptimizationBranchMode,
-    OptimizationRuntimeLike,
     optimization_experiment,
 )
 from .supervisor import supervise_optimization_job
@@ -37,20 +37,18 @@ _LOG = logging.getLogger(__name__)
 SKILL_REVISION_BENCHMARK = "route-skill-revision"
 
 
-async def _admission_incumbent(
-    runtime: OptimizationRuntimeLike, spec: JobRunSpec
-) -> RlmIncumbent | None:
+async def _admission_incumbent(runtime: Runtime, spec: JobRunSpec) -> RlmIncumbent | None:
     if spec.target != "rlm":
         return None
     try:
-        return await _resolve_rlm_incumbent(runtime)
+        return await resolve_rlm_incumbent(runtime)
     except Exception as error:
         _LOG.warning("Could not verify the serving RLM for admission (%s)", type(error).__name__)
         raise JobAdmissionError("The serving RLM could not be verified") from error
 
 
 async def _comparison_candidate(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     job_id: UUID | None,
     incumbent: RlmIncumbent | None,
     *,
@@ -134,7 +132,7 @@ def _select_builtin_job_dataset(
 
 
 async def _resolve_job_dataset(
-    runtime: OptimizationRuntimeLike, target: OptimizationTarget, requested: str | None
+    runtime: Runtime, target: OptimizationTarget, requested: str | None
 ) -> _JobDataset:
     if requested == "db":
         if target != "rlm":
@@ -229,7 +227,7 @@ async def _resolve_job_branch(
         if not custom_url:
             raise JobAdmissionError("Supply custom_database_url when branch_mode is custom_branch")
         url = await asyncio.to_thread(
-            llm_registry.validate_database_url,
+            llm.validate_database_url,
             custom_url,
             allow_private=settings.allow_private_llm_endpoints,
         )
@@ -276,7 +274,7 @@ def _job_config_snapshot(
 
 
 async def admit_optimization_job(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     spec: JobRunSpec,
     *,
     effective: Settings,
@@ -305,7 +303,7 @@ async def admit_optimization_job(
                 requires_database,
                 allow_direct_opt_in=allow_direct_opt_in,
             )
-        except llm_registry.EndpointValidationError as error:
+        except llm.EndpointValidationError as error:
             raise JobAdmissionError(str(error)) from error
     config_snapshot = _job_config_snapshot(spec, effective, mode)
     incumbent = await _admission_incumbent(runtime, spec)

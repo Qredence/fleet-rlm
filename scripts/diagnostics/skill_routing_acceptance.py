@@ -4,12 +4,15 @@ import argparse
 import hashlib
 import importlib.util
 import inspect
+import io
 import json
 import re
 import subprocess
 import sys
+import tarfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 import dspy
@@ -23,19 +26,24 @@ DATASET = ROOT / "backend/eval_datasets/skill_routing_implicit.jsonl"
 INSTALLED = DATASET.parent / "skill_candidates/parcel-threshold-demo-1203/SKILL.md"
 
 
-def incumbent_selector(ref: str):
-    source = subprocess.run(
-        ["git", "show", f"{ref}:backend/src/fleet_rlm/skills.py"],
+def incumbent_selector(ref: str, directory: Path):
+    """Import that revision's whole package under another name."""
+    archive = subprocess.run(
+        ["git", "archive", ref, "backend/src/fleet_rlm"],
         cwd=ROOT,
         capture_output=True,
         check=True,
     ).stdout
-    name = "fleet_rlm._qualification_incumbent_skills"
-    spec = importlib.util.spec_from_file_location(name, skills.__file__)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    exec(compile(source, spec.origin, "exec"), module.__dict__)
-    return module.select_skills
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        files.extractall(directory, filter="data")
+    name, source = "incumbent_fleet_rlm", directory / "backend/src/fleet_rlm"
+    spec = importlib.util.spec_from_file_location(
+        name, source / "__init__.py", submodule_search_locations=[str(source)]
+    )
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[name] = package
+    spec.loader.exec_module(package)
+    return importlib.import_module(f"{name}.skills").select_skills
 
 
 def metrics(rows, arm):
@@ -110,8 +118,8 @@ def calibration_digest(
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def evaluate(args):
-    legacy = incumbent_selector(args.incumbent)
+def evaluate(args, scratch: Path):
+    legacy = incumbent_selector(args.incumbent, scratch)
     settings = Settings(skill_selector_path=None)
     candidate_settings = settings.model_copy(
         update={"skill_selector_path": args.calibration}
@@ -233,4 +241,5 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    raise SystemExit(0 if evaluate(parser.parse_args()) else 1)
+    with TemporaryDirectory() as scratch:
+        raise SystemExit(0 if evaluate(parser.parse_args(), Path(scratch)) else 1)

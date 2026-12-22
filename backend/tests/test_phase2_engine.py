@@ -34,7 +34,7 @@ from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError, LMUn
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr, ValidationError
 
-from fleet_rlm import llm_registry, skills, tracing, workspace_files
+from fleet_rlm import llm, skills, tracing, workspace_files
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
@@ -58,18 +58,20 @@ from fleet_rlm.interpreter import (
 )
 from fleet_rlm.memory import DistillMemory, MemoryGate, consolidate_memory
 from fleet_rlm.rlm import (
-    _ACTION_FORMAT_GUIDANCE,
-    _ACTION_GUIDANCE,
-    _CORRECTIVE_XML_INSTRUCTIONS,
-    _SUBMISSION_GUIDANCE,
-    _TOOL_DOCS_HEADER,
     TurnTelemetry,
     WorkspaceAdapter,
-    apply_submission_guidance,
     bound_history,
     build_program,
     invoke_workspace,
     strip_dynamic_tool_docs,
+)
+from fleet_rlm.rlm.adapter import _CORRECTIVE_XML_INSTRUCTIONS
+from fleet_rlm.rlm.program import (
+    _ACTION_FORMAT_GUIDANCE,
+    _ACTION_GUIDANCE,
+    _SUBMISSION_GUIDANCE,
+    _TOOL_DOCS_HEADER,
+    apply_submission_guidance,
 )
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
@@ -2723,8 +2725,8 @@ async def test_live_two_turn_csv(tmp_path):
                             "in the root context. Answer with only the integer sum.",
                         ),
                         **common,
-                        sub_lm=llm_registry.settings_lm(settings, settings.sub_llm_model),
-                        root_lm=llm_registry.settings_lm(settings, settings.llm_model),
+                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm.settings_lm(settings, settings.llm_model),
                     )
                 )
                 history = dspy.History.model_validate_json(first.history.model_dump_json())
@@ -2741,8 +2743,8 @@ async def test_live_two_turn_csv(tmp_path):
                             "Do not spawn another child.",
                         ),
                         **common,
-                        sub_lm=llm_registry.settings_lm(settings, settings.sub_llm_model),
-                        root_lm=llm_registry.settings_lm(settings, settings.llm_model),
+                        sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
+                        root_lm=llm.settings_lm(settings, settings.llm_model),
                     )
                 )
                 assert first.answer.strip() == "18" and second.answer.strip() == "18; fresh"
@@ -3255,8 +3257,8 @@ async def test_live_skill_selection_and_ab_results():
                     run_id=f"ab-{uuid4().hex[:8]}",
                     emit=noop_emit,
                     selection=selection,
-                    sub_lm=llm_registry.settings_lm(live_settings, live_settings.sub_llm_model),
-                    root_lm=llm_registry.settings_lm(live_settings, live_settings.llm_model),
+                    sub_lm=llm.settings_lm(live_settings, live_settings.sub_llm_model),
+                    root_lm=llm.settings_lm(live_settings, live_settings.llm_model),
                 )
             )
             answer = json.loads(prediction.answer)
@@ -3330,7 +3332,7 @@ async def test_live_skill_selection_and_ab_results():
     ],
 )
 def test_skill_validation_on_load_and_install(tmp_path, monkeypatch, content, reason):
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: tmp_path)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: tmp_path)
     registry = SkillRegistry.load(tmp_path)
     path = tmp_path / "broken" / "SKILL.md"
     path.parent.mkdir()
@@ -3344,7 +3346,7 @@ def test_skill_validation_on_load_and_install(tmp_path, monkeypatch, content, re
 def test_skill_directory_and_legacy_description(tmp_path, monkeypatch):
     bundled = tmp_path / "bundled_skills"
     bundled.mkdir()
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled)
     path = _skill(bundled, "old")
     path.write_text(path.read_text().replace("name: old", "name: another"))
     with pytest.raises(ValueError, match="directory"):
@@ -3369,7 +3371,7 @@ def test_installed_skills_are_data_that_never_shadow_bundled_names(tmp_path, mon
     bundled = tmp_path / "bundled_skills"
     bundled.mkdir()
     _skill(bundled, "web-research")
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled)
     registry = SkillRegistry.load(tmp_path / "unused", fallback_to_bundled=True)
     custom = b"---\nname: custom\ndescription: Custom skill\n---\nRead it."
     shadow = custom.replace(b"name: custom", b"name: web-research")
@@ -3380,7 +3382,7 @@ def test_installed_skills_are_data_that_never_shadow_bundled_names(tmp_path, mon
     installed = catalog.pin_names()["custom"]
     assert installed.revision == hashlib.sha256(custom).hexdigest()
     assert installed.body == "Read it."
-    assert skills._host_tools_path(installed) is None
+    assert skills.host_tools_path(installed) is None
     assert catalog.pin_names()["web-research"] in registry.skills
 
 

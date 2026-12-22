@@ -11,7 +11,7 @@ from dspy.experimental import Choice, Noul
 from pydantic import BaseModel, Field
 
 from .config import Settings
-from .llm_registry import resolve_decision_lm, settings_lm
+from .llm import resolve_decision_lm, settings_lm
 
 _WorthSaving = Noul[
     (True, "Contains durable, grounded information useful in future turns."),

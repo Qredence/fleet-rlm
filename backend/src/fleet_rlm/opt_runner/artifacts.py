@@ -14,16 +14,16 @@ import dspy
 from sqlalchemy import or_, select, tuple_
 
 from .. import db as store
-from .. import llm_registry, memory, opt_datasets, rlm
+from .. import llm, memory, opt_datasets, rlm
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
     RlmIncumbent,
     snapshot,
 )
+from ..runtime import Runtime
 from ..skills import read_skill_calibration
 from .cache import materialize_artifact
-from .common import OptimizationRuntimeLike
 
 _LOG = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class OverviewData:
 
 
 async def _promoted_rlm_state(
-    runtime: OptimizationRuntimeLike, settings: Settings, promotion: store.OptimizationPromotion
+    runtime: Runtime, settings: Settings, promotion: store.OptimizationPromotion
 ) -> dict[str, Any]:
     digest = promotion.artifact_sha256
     cached = runtime.rlm_state_cache.get(digest)
@@ -79,7 +79,7 @@ async def _promoted_rlm_state(
     return state
 
 
-async def fallback_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbent:
+async def fallback_rlm_incumbent(runtime: Runtime) -> RlmIncumbent:
     state = runtime.optimized_program_state
     canonical = await asyncio.to_thread(
         rlm.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
@@ -87,7 +87,7 @@ async def fallback_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbe
     return snapshot(canonical, source="configured" if state is not None else "default")
 
 
-async def _resolve_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbent:
+async def resolve_rlm_incumbent(runtime: Runtime) -> RlmIncumbent:
     promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
     if (promotion := promotions.get("rlm")) is None:
         return await fallback_rlm_incumbent(runtime)
@@ -119,7 +119,7 @@ def _validate_artifact_sync(
         if (
             not decision_model
             or decision_model != decision_model.strip()
-            or llm_registry.is_floating_decision_model(decision_model)
+            or llm.is_floating_decision_model(decision_model)
         ):
             raise ValueError("Memory gate calibration requires an exact decision model snapshot")
         if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
@@ -128,7 +128,7 @@ def _validate_artifact_sync(
 
 
 async def validate_artifact_before_promote(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     *,
     target: OptimizationTarget,
     object_key: str,
@@ -155,36 +155,32 @@ async def validate_artifact_before_promote(
 
 
 async def _resolve_promotion_decision_lm(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     promo: store.OptimizationPromotion,
 ) -> dspy.BaseLM:
     """Resolve a ReAnchor promotion's pinned (decision_provider_id, resolved_decision_model)."""
-    model = llm_registry.normalize_decision_model(promo.resolved_decision_model)
-    if (
-        not promo.decision_provider_id
-        or not model
-        or llm_registry.is_floating_decision_model(model)
-    ):
+    model = llm.normalize_decision_model(promo.resolved_decision_model)
+    if not promo.decision_provider_id or not model or llm.is_floating_decision_model(model):
         raise ValueError("Calibration requires a pinned provider and model")
     provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
     if provider is None:
         raise ValueError("Missing calibration provider")
-    lm = llm_registry.build_dspy_lm(
+    lm = llm.build_dspy_lm(
         provider.dialect,
         provider.api_mode,
         model,
-        api_key=llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+        api_key=llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
         if provider.api_key_ciphertext
-        else llm_registry.KEYLESS_API_KEY,
+        else llm.KEYLESS_API_KEY,
         base_url=provider.base_url,
     )
-    if llm_registry.is_floating_decision_model(lm.model):
+    if llm.is_floating_decision_model(lm.model):
         raise ValueError("Calibration requires an exact decision model snapshot")
     return lm
 
 
 async def resolve_active_artifacts(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     effective: Settings,
     *,
     targets: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm"),

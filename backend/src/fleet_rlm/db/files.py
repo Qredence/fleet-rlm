@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from .core import _completed_turns, _lock_session, _require_active_root
+from .core import completed_turns, lock_session, require_active_root
 from .models import (
     INLINE_DOCUMENT_MIN_CHARS,
     INLINE_DOCUMENT_PREFIX,
@@ -48,7 +48,7 @@ async def list_unpublished_inline_documents(db: SessionFactory, session_id: UUID
         rows = await connection.scalars(
             select(Run.id)
             .where(
-                *_completed_turns(session_id),
+                *completed_turns(session_id),
                 func.length(Run.prompt) > INLINE_DOCUMENT_MIN_CHARS,
                 ~registered.exists(),
             )
@@ -61,9 +61,9 @@ async def publish_root_inputs(
     db: SessionFactory, session_id: UUID, run_id: UUID, files: list[StagedFile]
 ) -> list[File]:
     async with db.begin() as connection:
-        await _lock_session(connection, session_id)
-        await _require_active_root(connection, session_id, run_id)
-        return await _publish_files(connection, session_id, files, origin_run_id=run_id)
+        await lock_session(connection, session_id)
+        await require_active_root(connection, session_id, run_id)
+        return await publish_files(connection, session_id, files, origin_run_id=run_id)
 
 
 async def upsert_file_record(
@@ -79,7 +79,7 @@ async def upsert_file_record(
             if session.upload_key != expected_upload:
                 raise SessionNotFoundError(session_id)
             session.upload_key = session.upload_started_at = None
-        return (await _publish_files(connection, session_id, [file]))[0]
+        return (await publish_files(connection, session_id, [file]))[0]
 
 
 async def require_file_version(
@@ -104,7 +104,7 @@ async def replace_file_record(
             raise ProjectError("Upload lease expired")
         await require_file_version(connection, session_id, file["path"], expected_sha256)
         session.upload_key = session.upload_started_at = None
-        return (await _publish_files(connection, session_id, [file]))[0]
+        return (await publish_files(connection, session_id, [file]))[0]
 
 
 def _file_upsert(session_id: UUID, *, path: str, **values: Any):
@@ -131,7 +131,7 @@ def replaced_file_paths(existing: Iterable[str], new: Iterable[str]) -> list[str
     return shadowed
 
 
-async def _publish_files(
+async def publish_files(
     connection: AsyncSession,
     session_id: UUID,
     files: list[StagedFile],
@@ -187,11 +187,11 @@ async def register_object_write(
     run_id: UUID | None = None,
 ) -> None:
     async with db.begin() as connection:
-        session = await _lock_session(connection, session_id)
+        session = await lock_session(connection, session_id)
         if run_id is None and session.upload_key != key:
             raise SessionNotFoundError(session_id)
         if run_id is not None:
-            await _require_active_root(connection, session_id, run_id)
+            await require_active_root(connection, session_id, run_id)
         connection.add(
             ObjectCleanup(session_id=session_id, object_key=key, upload_id=upload_id, run_id=run_id)
         )

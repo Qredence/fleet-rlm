@@ -9,28 +9,24 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from .. import chatgpt_plan, llm_registry
+from .. import chatgpt_plan, llm
 from .. import db as store
 from ..config import Settings
+from ..runtime import Runtime
 from ..skills import read_skill_calibration
-from .dependencies import (
-    Runtime,
-    RuntimeDep,
-    _display_endpoint_url,
-    _local_chatgpt,
-    _skill_registry,
-)
+from .access import local_chatgpt
+from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
     CatalogModel,
     WorkspaceSettingsFields,
     WorkspaceSettingsPatch,
-    _effective_settings,
-    _merge_settings,
-    _registered_model_reference,
-    _sanitize_overrides,
-    _settings_fields,
-    _validate_decision_model,
     cached_models,
+    effective_settings,
+    merge_settings,
+    registered_model_reference,
+    sanitize_overrides,
+    settings_fields,
+    validate_decision_model,
 )
 
 router = APIRouter()
@@ -63,28 +59,28 @@ async def _workspace_decision_route(runtime: Runtime, effective: Settings) -> _R
     selected = effective.decision_model
     if selected.startswith("provider/"):
         try:
-            provider_id, raw_model = _registered_model_reference(selected)
+            provider_id, raw_model = registered_model_reference(selected)
         except ValueError:
             return _Route(
-                model=llm_registry.normalize_decision_model(selected),
+                model=llm.normalize_decision_model(selected),
                 provider_id=_WORKSPACE_PROVIDER_ID,
                 provider_name=WORKSPACE_DECISION_PROVIDER,
             )
         provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
         if provider is not None:
-            model = llm_registry.normalize_decision_model(
+            model = llm.normalize_decision_model(
                 raw_model,
                 dialect=provider.dialect,
                 api_mode=provider.api_mode,
             )
             return _Route(model=model, provider_id=str(provider.id), provider_name=provider.name)
         return _Route(
-            model=llm_registry.normalize_decision_model(raw_model),
+            model=llm.normalize_decision_model(raw_model),
             provider_id=str(provider_id),
             provider_name="a deleted provider",
         )
     return _Route(
-        model=llm_registry.normalize_decision_model(selected),
+        model=llm.normalize_decision_model(selected),
         provider_id=_WORKSPACE_PROVIDER_ID,
         provider_name=WORKSPACE_DECISION_PROVIDER,
     )
@@ -92,9 +88,9 @@ async def _workspace_decision_route(runtime: Runtime, effective: Settings) -> _R
 
 def classify_gate(calibrated: _Route, active: _Route) -> tuple[GateState, str]:
     """Classify calibration provenance. Missing evidence is never reported as compatible."""
-    if llm_registry.is_floating_decision_model(
-        active.model
-    ) or llm_registry.is_floating_decision_model(calibrated.model):
+    if llm.is_floating_decision_model(active.model) or llm.is_floating_decision_model(
+        calibrated.model
+    ):
         return (
             "floating",
             "The decision model is a floating reference, so its probabilities can drift "
@@ -125,7 +121,7 @@ async def _promoted_gate(
     provider = None
     if promo.decision_provider_id is not None:
         provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
-    pinned = llm_registry.normalize_decision_model(
+    pinned = llm.normalize_decision_model(
         promo.resolved_decision_model,
         dialect=provider.dialect if provider is not None else None,
         api_mode=provider.api_mode if provider is not None else "auto",
@@ -142,9 +138,7 @@ async def _promoted_gate(
             provider_name="a deleted provider" if missing else None,
         )
     can_serve = (
-        provider is not None
-        and pinned is not None
-        and not llm_registry.is_floating_decision_model(pinned)
+        provider is not None and pinned is not None and not llm.is_floating_decision_model(pinned)
     )
     active = (
         _Route(model=pinned, provider_id=str(provider.id), provider_name=provider.name)
@@ -175,7 +169,7 @@ async def _local_gate(
     # Local skill calibrations record only the model; memory gates record neither.
     model = await asyncio.to_thread(_read_calibrated_model, path) if target == "skills" else None
     calibrated = _Route(
-        model=llm_registry.normalize_decision_model(model), provider_id=None, provider_name=None
+        model=llm.normalize_decision_model(model), provider_id=None, provider_name=None
     )
     active = await _workspace_decision_route(runtime, effective)
     state, detail = classify_gate(calibrated, active)
@@ -242,16 +236,16 @@ class ModelCatalog(BaseModel):
 async def _workspace_settings_view(
     runtime: Runtime, raw_overrides: dict[str, Any]
 ) -> WorkspaceSettingsView:
-    overrides = _sanitize_overrides(raw_overrides)
+    overrides = sanitize_overrides(raw_overrides)
     base = runtime.settings
-    effective = _merge_settings(base, overrides)
+    effective = merge_settings(base, overrides)
     promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
     rlm_promo = promotions.get("rlm")
     skills_promo = promotions.get("skills")
     memory_promo = promotions.get("memory")
     return WorkspaceSettingsView(
-        effective=_settings_fields(effective),
-        defaults=_settings_fields(base),
+        effective=settings_fields(effective),
+        defaults=settings_fields(base),
         overrides=overrides,
         status=WorkspaceSettingsStatus(
             database_configured=bool(base.database_url),
@@ -262,11 +256,11 @@ async def _workspace_settings_view(
             daytona_max_lifetime_minutes=base.daytona_max_lifetime_minutes,
             storage_bucket=base.s3_bucket,
             llm_api_key_configured=bool(base.llm_api_key.get_secret_value()),
-            llm_base_url=_display_endpoint_url(base.llm_base_url),
+            llm_base_url=display_endpoint_url(base.llm_base_url),
             bearer_auth_enabled=base.api_bearer_token is not None
             and bool(base.api_bearer_token.get_secret_value()),
             max_concurrent_turns_per_worker=base.max_concurrent_turns_per_worker,
-            mlflow_tracking_uri=_display_endpoint_url(base.mlflow_tracking_uri),
+            mlflow_tracking_uri=display_endpoint_url(base.mlflow_tracking_uri),
             mlflow_experiment=base.mlflow_experiment,
             optimized_program_path=(
                 f"promoted:{rlm_promo.artifact_sha256[:12]}"
@@ -289,7 +283,7 @@ async def _workspace_settings_view(
             memory_gate_calibration=await _gate_calibration(
                 runtime, effective, "memory", memory_promo, base.memory_gate_path
             ),
-            skills_count=len((await _skill_registry(runtime)).available_skills(base)),
+            skills_count=len((await skill_registry(runtime)).available_skills(base)),
         ),
     )
 
@@ -309,16 +303,16 @@ async def _gateway_models(base_url: str, api_key: str) -> list[str]:
         response = await client.get(url, headers={"Authorization": f"Bearer {api_key}"})
         response.raise_for_status()
         payload = response.json()
-    return [model.id for model in llm_registry.parse_models(payload)]
+    return [model.id for model in llm.parse_models(payload)]
 
 
 @router.get("/models")
 async def list_models(runtime: RuntimeDep, response: Response, request: Request) -> ModelCatalog:
-    effective = await _effective_settings(runtime)
+    effective = await effective_settings(runtime)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
     local_default = None
-    if service := _local_chatgpt(request, runtime):
+    if service := local_chatgpt(request, runtime):
         try:
             plan = await asyncio.to_thread(service.status)
             models.extend(CatalogModel.model_validate(model) for model in plan["models"])
@@ -345,7 +339,7 @@ async def list_models(runtime: RuntimeDep, response: Response, request: Request)
         except (
             httpx.HTTPError,
             httpx.InvalidURL,
-            llm_registry.ProviderProbeError,
+            llm.ProviderProbeError,
             TimeoutError,
             ValueError,
         ):
@@ -379,7 +373,7 @@ async def patch_settings(
         raise HTTPException(422, "Set ChatGPT plan models in local ChatGPT plan settings")
     if payload.decision_model is not None:
         try:
-            await _validate_decision_model(runtime, payload.decision_model)
+            await validate_decision_model(runtime, payload.decision_model)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
     if changes:

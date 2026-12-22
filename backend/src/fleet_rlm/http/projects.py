@@ -14,21 +14,15 @@ from sqlalchemy import select
 
 from ..db import projects as catalog
 from ..db.models import Deliverable, Project, ProjectFile, ProjectSkill
-from .dependencies import (
-    DbDep,
-    DisplayName,
-    RuntimeDep,
-    _skill_registry,
-    _TemporaryFileResponse,
-)
+from .dependencies import DbDep, DisplayName, RuntimeDep, TemporaryFileResponse, skill_registry
 from .publication import (
     Version,
-    _path,
-    _results,
-    _save,
-    _save_edit,
-    _version,
+    checked_path,
+    completed_results,
     retry_result,
+    save_edit,
+    save_to_project,
+    version_of,
 )
 
 router = APIRouter(prefix="/projects")
@@ -114,7 +108,7 @@ async def edit_policy(
     project_id: UUID, payload: PolicyEdit, db: DbDep, runtime: RuntimeDep
 ) -> ProjectView:
     """Replace the reviewed instructions and Skill policy. Names resolve to installed Skills."""
-    known = (await _skill_registry(runtime, project_id)).pin_names()
+    known = (await skill_registry(runtime, project_id)).pin_names()
 
     def canonical(names: list[str]) -> list[str]:
         if unknown := sorted(set(names) - known.keys()):
@@ -150,20 +144,20 @@ async def files(
     offset: Offset = 0,
 ) -> Page:
     pin, rows = await catalog.catalog(
-        db, project_id, revision, _path(path) if path is not None else None, offset, limit
+        db, project_id, revision, checked_path(path) if path is not None else None, offset, limit
     )
     verdicts = await catalog.freshness(db, project_id, pin, rows)
-    return Page(revision=pin, files=[_version(row, verdicts.get(row.id)) for row in rows])
+    return Page(revision=pin, files=[version_of(row, verdicts.get(row.id)) for row in rows])
 
 
 @router.post("/{project_id}/files", status_code=201)
 async def save_file(
     project_id: UUID, payload: catalog.Save, response: Response, runtime: RuntimeDep
 ) -> Version:
-    payload.path = _path(payload.path)
+    payload.path = checked_path(payload.path)
     if isinstance(payload.source, catalog.AnswerSource) and not payload.path.startswith("notes/"):
         raise HTTPException(422, "Save reviewed answers under notes/")
-    return await _save(project_id, payload, response, runtime)
+    return await save_to_project(project_id, payload, response, runtime)
 
 
 @router.post(
@@ -180,7 +174,7 @@ async def save_file_version(
     response: Response,
     runtime: RuntimeDep,
 ) -> Version:
-    return await _save_edit(project_id, file_id, request_id, file, response, runtime)
+    return await save_edit(project_id, file_id, request_id, file, response, runtime)
 
 
 @router.get("/{project_id}/files/{file_id}")
@@ -199,7 +193,7 @@ async def download(project_id: UUID, file_id: UUID, runtime: RuntimeDep) -> Resp
         path = Path(temporary.name)
     try:
         await runtime.storage.download(row.object_key, path, sha256=row.sha256, size=row.size_bytes)
-        return _TemporaryFileResponse(
+        return TemporaryFileResponse(
             path, filename=row.path.split("/")[1], media_type="application/octet-stream"
         )
     except (Exception, asyncio.CancelledError):
@@ -257,13 +251,13 @@ async def thread_results(
 ) -> list[ThreadResultView]:
     columns = (Deliverable.id, Deliverable.path, Deliverable.run_id, Deliverable.published_id)
     pending = await db.execute(
-        _results(project_id, session_id, *columns)
+        completed_results(project_id, session_id, *columns)
         .where(Deliverable.published_id.is_(None))
         .order_by(Deliverable.id.desc())
         .limit(100)
     )
     published = await db.execute(
-        _results(project_id, session_id, *columns)
+        completed_results(project_id, session_id, *columns)
         .where(Deliverable.published_id.is_not(None))
         .order_by(Deliverable.id.desc())
         .limit(limit)

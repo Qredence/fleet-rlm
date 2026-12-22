@@ -15,7 +15,7 @@ import dspy
 import mlflow
 import mlflow.dspy
 
-from .. import eval_qualification, llm_registry, opt_datasets, rlm
+from .. import eval_qualification, llm, opt_datasets, rlm
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings
 from ..eval_metrics import has_verified_ground_truth, rlm_metric
 from ..eval_qualification import (
@@ -25,7 +25,7 @@ from ..eval_qualification import (
     summarize_families,
     summarize_holdout,
 )
-from ..llm_registry import RoleModelConfig
+from ..llm import RoleModelConfig
 from ..opt_datasets import example_lineage
 from ..opt_spec import RlmIncumbent, RoleName, canonical_json_sha256, snapshot
 from ..resources import source_files
@@ -219,7 +219,7 @@ def _experiment_models(
     model_roles: dict[str, dict[str, Any]] = {}
     for role, name in defaults.items():
         spec = (role_models or {}).get(role)
-        lm = llm_registry.role_lm(spec) if spec else llm_registry.settings_lm(settings, name)
+        lm = llm.role_lm(spec) if spec else llm.settings_lm(settings, name)
         if disable_cache or role == "judge_lm":
             lm.cache = False
         active_models[role] = lm
@@ -375,7 +375,7 @@ def optimize_rlm(
     if log_dir is not None and not frozen and experiment.mode in {"search", "qualify"}:
         _bind_gepa_log_dir(log_dir, experiment)
 
-    extra_secrets = llm_registry.optimizer_secrets(settings, database_url, role_models)
+    extra_secrets = llm.optimizer_secrets(settings, database_url, role_models)
     progress = progress or _ProgressEmitter(None)
     progress.add_secrets(extra_secrets)
     progress.emit("loading_dataset", "Loading evaluation dataset")
@@ -434,7 +434,7 @@ def optimize_rlm(
                     "opt_datasets",
                     "opt_spec",
                     "skills",
-                    "llm_registry",
+                    "llm",
                 ).items()
             }
         ),

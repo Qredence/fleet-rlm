@@ -17,7 +17,8 @@ import pytest
 from PIL import Image
 from scipy import stats
 
-from fleet_rlm.skills import _SKILL_PREVIEW_CHARS, parse_skill
+from fleet_rlm.skills import parse_skill
+from fleet_rlm.skills.render import _SKILL_PREVIEW_CHARS
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 SKILLS_DIR = BACKEND_DIR / "skills"

@@ -15,14 +15,14 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from fleet_rlm import llm_registry
 from fleet_rlm.opt_spec import IncumbentIdentity, OptimizationTarget
 
-from .core import _on_conflict
+from .. import llm
+from .core import on_conflict
 from .models import (
-    _OPT_JOB_LOCK_INDEX,
-    _OPT_PROMOTION_LOCK_INDEX,
     ACTIVE_JOBS,
+    OPT_JOB_LOCK_INDEX,
+    OPT_PROMOTION_LOCK_INDEX,
     JsonObject,
     LLMProvider,
     Memory,
@@ -192,8 +192,8 @@ async def create_optimization_job(
     expected_memory_content: str | None = None,
     rlm_incumbent: IncumbentIdentity | None = None,
 ) -> OptimizationJob:
-    with _on_conflict(
-        _OPT_JOB_LOCK_INDEX,
+    with on_conflict(
+        OPT_JOB_LOCK_INDEX,
         OptimizationJobBusyError(f"Target '{target}' already has an active optimization job"),
     ):
         async with db.begin() as connection:
@@ -371,8 +371,8 @@ async def promote_optimization_artifact(
     rlm_incumbent: IncumbentIdentity | None = None,
     rlm_fallback: IncumbentIdentity | None = None,
 ) -> OptimizationPromotion:
-    with _on_conflict(
-        _OPT_PROMOTION_LOCK_INDEX,
+    with on_conflict(
+        OPT_PROMOTION_LOCK_INDEX,
         OptimizationConflictError(f"Target '{target}' has a concurrent promotion in progress"),
     ):
         async with db.begin() as connection:
@@ -408,7 +408,7 @@ async def promote_optimization_artifact(
 
 _FLOATING_SQL_VALUES = tuple(
     sorted(
-        llm_registry.FLOATING_DECISION_MODELS
+        llm.FLOATING_DECISION_MODELS
         | {"jev-latest", "jev-preview", "typesafe/jev-latest", "typesafe/jev-preview"}
     )
 )
@@ -475,7 +475,7 @@ async def _activate_reanchor_previous(
     if (
         provider is None
         or candidate.decision_provider_id != provider.id
-        or llm_registry.is_floating_decision_model(
+        or llm.is_floating_decision_model(
             candidate.resolved_decision_model, dialect=provider.dialect
         )
     ):
@@ -490,7 +490,7 @@ async def _activate_reanchor_previous(
         previous is None
         or previous.active
         or previous.decision_provider_id != provider.id
-        or llm_registry.is_floating_decision_model(
+        or llm.is_floating_decision_model(
             previous.resolved_decision_model, dialect=provider.dialect
         )
     ):
@@ -506,8 +506,8 @@ async def rollback_optimization_target(
     *,
     mode: Literal["previous", "env"] = "previous",
 ) -> OptimizationPromotion | None:
-    with _on_conflict(
-        _OPT_PROMOTION_LOCK_INDEX,
+    with on_conflict(
+        OPT_PROMOTION_LOCK_INDEX,
         OptimizationConflictError(
             f"Target '{target}' has a concurrent promotion or rollback in progress"
         ),

@@ -74,7 +74,7 @@ async def check_schema_revision(engine: AsyncEngine) -> None:
 
 
 @contextmanager
-def _on_conflict(constraint: str, error: Exception):
+def on_conflict(constraint: str, error: Exception):
     """Translate only the named unique violation, including failures at commit."""
     try:
         yield
@@ -84,14 +84,14 @@ def _on_conflict(constraint: str, error: Exception):
         raise
 
 
-async def _lock_session(connection: AsyncSession, session_id: UUID) -> Session:
+async def lock_session(connection: AsyncSession, session_id: UUID) -> Session:
     session = await connection.get(Session, session_id, with_for_update=SESSION_WRITE_LOCK)
     if session is None or session.deleting:
         raise SessionNotFoundError(session_id)
     return session
 
 
-async def _require_active_root(connection: AsyncSession, session_id: UUID, run_id: UUID) -> None:
+async def require_active_root(connection: AsyncSession, session_id: UUID, run_id: UUID) -> None:
     owner = await connection.get(Run, run_id)
     if (
         owner is None
@@ -102,7 +102,7 @@ async def _require_active_root(connection: AsyncSession, session_id: UUID, run_i
         raise TurnConflictError("Workspace allocation no longer belongs to an active turn")
 
 
-def _completed_turns(session_id: UUID):
+def completed_turns(session_id: UUID):
     return (
         Run.session_id == session_id,
         Run.parent_run_id.is_(None),

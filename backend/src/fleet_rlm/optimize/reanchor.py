@@ -15,14 +15,9 @@ import mlflow
 import mlflow.dspy
 from dspy.experimental import ReAnchor
 
-from .. import (
-    llm_registry,
-    opt_datasets,
-    rlm,
-    skills,
-)
+from .. import llm, opt_datasets, rlm, skills
 from .. import memory as memories_api
-from ..config import Settings
+from ..config import ProviderApiMode, Settings
 from ..eval_metrics import (
     decision_probability,
     decision_value,
@@ -30,7 +25,7 @@ from ..eval_metrics import (
     skill_metric,
     skill_sets,
 )
-from ..llm_registry import RoleModelConfig
+from ..llm import RoleModelConfig
 from ..opt_datasets import (
     example_lineage,
 )
@@ -313,13 +308,12 @@ def _resolved_reanchor_model(
     metadata: Mapping[str, Any],
     *,
     dialect: str | None = None,
-    api_mode: llm_registry.ProviderApiMode = "auto",
+    api_mode: ProviderApiMode = "auto",
 ) -> str:
     resolved = str(metadata.get("resolved_model") or configured).strip()
     if dialect:
         return (
-            llm_registry.normalize_decision_model(resolved, dialect=dialect, api_mode=api_mode)
-            or configured
+            llm.normalize_decision_model(resolved, dialect=dialect, api_mode=api_mode) or configured
         )
     if configured.startswith("typesafe:"):
         bare = resolved
@@ -544,7 +538,7 @@ def _run_reanchor(
     role_models: Mapping[RoleName, RoleModelConfig] | None = None,
 ) -> OptimizationResult:
     output_path = output_path or DEFAULT_OUTPUTS[target]
-    extra_secrets = llm_registry.optimizer_secrets(settings, database_url, role_models)
+    extra_secrets = llm.optimizer_secrets(settings, database_url, role_models)
     progress = progress or _ProgressEmitter(None)
     progress.add_secrets(extra_secrets)
     guard_database_url(database_url, settings, allow_direct=allow_direct)
@@ -555,9 +549,7 @@ def _run_reanchor(
     )
 
     decision_spec = (role_models or {}).get("decision_lm")
-    decision_lm = (
-        llm_registry.role_lm(decision_spec) if decision_spec else dspy.LM(settings.decision_model)
-    )
+    decision_lm = llm.role_lm(decision_spec) if decision_spec else dspy.LM(settings.decision_model)
     effective_decision_model = getattr(decision_lm, "model", settings.decision_model)
     decision_prov = _role_provenance(effective_decision_model, decision_spec, extra_secrets)
 

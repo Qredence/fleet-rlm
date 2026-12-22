@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 from uuid import UUID
 
-import dspy
 from pydantic import Field
 
 from .. import db as store
-from .. import llm_registry, opt_datasets
+from .. import llm, opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     JobOptions,
@@ -20,10 +18,8 @@ from ..opt_spec import (
     RoleName,
 )
 from ..resources import BACKEND_ROOT, PACKAGE_ROOT
-from ..skills import SkillRegistry, bundled_skills_dir
-from ..storage import (
-    ObjectStorage,
-)
+from ..runtime import Runtime
+from ..skills import bundled_skills_dir
 from ..tracing import experiment_link
 
 type OptimizationBranchMode = Literal[
@@ -31,25 +27,7 @@ type OptimizationBranchMode = Literal[
 ]
 
 
-class OptimizationRuntimeLike(Protocol):
-    settings: Settings
-    sessionmaker: store.SessionFactory
-    storage: ObjectStorage
-    skills: SkillRegistry
-    sub_lm: dspy.BaseLM
-    decision_lm: dspy.BaseLM
-    optimized_program_state: dict[str, Any] | None
-    mlflow_experiment_id: str | None
-    mlflow_optimization_experiment_id: str | None
-    artifact_cache_dir: Path
-    rlm_state_cache: dict[str, dict[str, Any]]
-    optimization_tasks: dict[UUID, asyncio.Task[None]]
-    optimization_procs: dict[UUID, Any]
-    optimization_cancel_events: dict[UUID, asyncio.Event]
-    shutdown_event: asyncio.Event
-
-
-class ResolvedRoleCredential(llm_registry.RoleModelConfig):
+class ResolvedRoleCredential(llm.RoleModelConfig):
     provider_id: UUID | None = None
 
     def to_credentials_payload(self) -> dict[str, Any]:
@@ -119,7 +97,7 @@ def optimization_experiment(settings: Settings) -> str:
 
 
 def mlflow_run_url(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     experiment_name: str | None,
     run_id: str | None,
 ) -> str | None:

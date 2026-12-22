@@ -7,16 +7,17 @@ from uuid import UUID
 import dspy
 from dspy.lm15 import BillingError
 
-from .. import chatgpt_plan
-from .. import db as store
-from ..interpreter import SandboxStartupError
-from ..skills import SkillRegistry
-from ..tracing import experiment_link
-from ..workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
-from .dependencies import WORKSPACE_STARTUP_HELP, Runtime
+from ... import chatgpt_plan
+from ... import db as store
+from ...interpreter import SandboxStartupError
+from ...runtime import Runtime
+from ...skills import SkillRegistry
+from ...tracing import experiment_link
+from ...workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
+from ..dependencies import WORKSPACE_STARTUP_HELP
 
 
-class _TurnPermit:
+class TurnPermit:
     def __init__(self, semaphore: asyncio.Semaphore) -> None:
         self.semaphore: asyncio.Semaphore | None = semaphore
 
@@ -34,7 +35,7 @@ class Turn:
     pinned_skills: list[str]
     skills: SkillRegistry
     deadline: float
-    permit: _TurnPermit
+    permit: TurnPermit
     sub_lm: dspy.BaseLM | None = None
     project_id: UUID | None = None
     project_revision: int | None = None
@@ -48,7 +49,7 @@ class Turn:
     sandbox_for_cleanup: str | None = None
 
 
-async def _finish_root(
+async def finish_root(
     sessionmaker: store.SessionFactory,
     turn: Turn,
     status: store.TerminalStatus,
@@ -70,7 +71,7 @@ async def _finish_root(
     return committed
 
 
-def _trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
+def trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
     return experiment_link(
         runtime.settings.mlflow_tracking_uri,
         runtime.mlflow_experiment_id,
@@ -79,7 +80,7 @@ def _trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
     )
 
 
-def _turn_failure_message(error: Exception, primary_model: str | None) -> str:
+def turn_failure_message(error: Exception, primary_model: str | None) -> str:
     cause: BaseException | None = error
     while cause is not None:
         if isinstance(cause, chatgpt_plan.PlanError):

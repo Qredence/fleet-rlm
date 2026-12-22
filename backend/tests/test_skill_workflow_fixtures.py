@@ -161,7 +161,7 @@ async def test_skill_revision_distinguishes_unavailable_routing_from_no_selectio
     daytona = Mock()
     selection = SimpleNamespace(active_skills=(), automatic_available=automatic_available)
     monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
-    monkeypatch.setattr(skill_revision_eval.llm_registry, "role_lm", lambda _: model)
+    monkeypatch.setattr(skill_revision_eval.llm, "role_lm", lambda _: model)
     monkeypatch.setattr(skill_revision_eval, "select_skills", Mock(return_value=selection))
     monkeypatch.setattr(skill_revision_eval.interpreter, "make_daytona_client", daytona)
 

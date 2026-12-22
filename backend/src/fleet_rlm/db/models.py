@@ -31,17 +31,17 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from ..config import ProviderApiMode, ProviderDialect
 from ..opt_spec import OptimizationTarget
 
-_ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
+ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
 INLINE_DOCUMENT_MIN_CHARS = 16_384
 _RUNNING_ROOT = text("parent_run_id IS NULL AND status = 'running'")
-_OPT_JOB_LOCK_INDEX = "uq_optimization_jobs_one_active_per_target"
+OPT_JOB_LOCK_INDEX = "uq_optimization_jobs_one_active_per_target"
 _ACTIVE_OPT_JOB = text("status IN ('queued', 'running')")
-_OPT_PROMOTION_LOCK_INDEX = "uq_optimization_promotions_one_active_per_target"
+OPT_PROMOTION_LOCK_INDEX = "uq_optimization_promotions_one_active_per_target"
 _ACTIVE_OPT_PROMOTION = text("active = true")
-_LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
+LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 _OPT_DATASET_NAME_CONSTRAINT = "uq_optimization_datasets_name"
-_UPLOAD_LEASE = timedelta(minutes=5)
+UPLOAD_LEASE = timedelta(minutes=5)
 
 
 # Mutations lock the Session before its root Run. Allow foreign-key checks by child inserts.
@@ -200,7 +200,7 @@ class Run(Base):
     project_policy: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
 
 
-Index(_ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)
+Index(ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)
 Index("idx_runs_root_tree", Run.root_run_id, Run.id)
 Index(
     "idx_runs_session_roots",
@@ -371,7 +371,7 @@ class LLMProvider(Base):
             "api_mode IN ('auto', 'chat', 'responses')",
             name="ck_llm_providers_api_mode",
         ),
-        UniqueConstraint("name", name=_LLM_PROVIDER_NAME_CONSTRAINT),
+        UniqueConstraint("name", name=LLM_PROVIDER_NAME_CONSTRAINT),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
@@ -469,7 +469,7 @@ class OptimizationJob(Base):
 
 
 ACTIVE_JOBS = OptimizationJob.status.in_(("queued", "running"))
-Index(_OPT_JOB_LOCK_INDEX, OptimizationJob.target, unique=True, postgresql_where=_ACTIVE_OPT_JOB)
+Index(OPT_JOB_LOCK_INDEX, OptimizationJob.target, unique=True, postgresql_where=_ACTIVE_OPT_JOB)
 Index("idx_optimization_jobs_memory_id", OptimizationJob.memory_id)
 Index("idx_optimization_jobs_created", OptimizationJob.created_at.desc(), OptimizationJob.id.desc())
 Index(
@@ -515,7 +515,7 @@ class OptimizationPromotion(Base):
 
 
 Index(
-    _OPT_PROMOTION_LOCK_INDEX,
+    OPT_PROMOTION_LOCK_INDEX,
     OptimizationPromotion.target,
     unique=True,
     postgresql_where=_ACTIVE_OPT_PROMOTION,
@@ -562,4 +562,4 @@ class MemoryEvaluationConflictError(RuntimeError):
 
 def upload_is_active(session: Session) -> bool:
     started = session.upload_started_at
-    return started is not None and datetime.now(UTC) - started < _UPLOAD_LEASE
+    return started is not None and datetime.now(UTC) - started < UPLOAD_LEASE

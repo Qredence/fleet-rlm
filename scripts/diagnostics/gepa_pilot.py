@@ -10,7 +10,7 @@ import mlflow
 import mlflow.dspy
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from dspy_baseline import INPUTS, example_from_trace
-from fleet_rlm import llm_registry, rlm
+from fleet_rlm import llm, rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize.common import guard_database_url
 from fleet_rlm.optimize.offline import _ephemeral_daytona_interpreter
@@ -201,9 +201,9 @@ def run(output: Path, database_url: str) -> None:
     ]
     if any(groups[i] & groups[j] for i, j in ((0, 1), (0, 2), (1, 2))):
         raise ValueError("Evaluation lineage overlaps between splits")
-    root = llm_registry.settings_lm(settings, settings.llm_model)
-    sub = llm_registry.settings_lm(settings, settings.sub_llm_model)
-    reflection = llm_registry.settings_lm(settings, settings.llm_model)
+    root = llm.settings_lm(settings, settings.llm_model)
+    sub = llm.settings_lm(settings, settings.sub_llm_model)
+    reflection = llm.settings_lm(settings, settings.llm_model)
     root.cache = sub.cache = reflection.cache = False
     output.mkdir(parents=True, exist_ok=True)
 

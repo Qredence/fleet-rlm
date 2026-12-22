@@ -22,19 +22,15 @@ from .. import db as store
 from ..activity import evidence_secrets, historical_evidence
 from ..config import Settings
 from ..db import projects as project_store
+from ..runtime import Runtime
 from ..skills import (
     SkillRegistry,
     explicit_skill_pins,
 )
 from ..tracing import record, root_trace
-from .dependencies import (
-    _STREAM_HEADER,
-    Runtime,
-    RuntimeDep,
-    _skill_registry,
-)
-from .turn import TurnExecution
-from .turn_common import Turn, _finish_root, _trace_link, _TurnPermit
+from .access import STREAM_HEADER
+from .dependencies import RuntimeDep, skill_registry
+from .turn import Turn, TurnExecution, TurnPermit, finish_root, trace_link
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -89,7 +85,7 @@ async def _wait_for_disconnect(request: Request) -> None:
         pass
 
 
-async def _acquire_turn_permit(request: Request, semaphore: asyncio.Semaphore) -> _TurnPermit:
+async def _acquire_turn_permit(request: Request, semaphore: asyncio.Semaphore) -> TurnPermit:
     slot = asyncio.create_task(semaphore.acquire())
     disconnect = asyncio.create_task(_wait_for_disconnect(request))
     transferred = False
@@ -110,7 +106,7 @@ async def _acquire_turn_permit(request: Request, semaphore: asyncio.Semaphore) -
         if not disconnect.cancelled() or await request.is_disconnected():
             raise HTTPException(499, "Client disconnected")
         transferred = True
-        return _TurnPermit(semaphore)
+        return TurnPermit(semaphore)
     finally:
         if not transferred:
             disconnect.cancel()
@@ -131,7 +127,7 @@ async def _prepare_turn(
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
         member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-        registry = await _skill_registry(runtime, member.project_id)
+        registry = await skill_registry(runtime, member.project_id)
         skills_by_name = registry.pin_names()
         pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
         if set(pinned) - skills_by_name.keys():
@@ -167,7 +163,7 @@ async def _prepare_turn(
             project_policy=run.project_policy,
             selected_project_files=selected,
         )
-        response.headers[_STREAM_HEADER] = "v1"
+        response.headers[STREAM_HEADER] = "v1"
         try:
             yield turn
         finally:
@@ -254,7 +250,7 @@ async def _close_turn(sessionmaker: store.SessionFactory, turn: Turn) -> None:
                 await turn.worker
     finally:
         if not turn.finalized:
-            await _finish_root(sessionmaker, turn, "cancelled")
+            await finish_root(sessionmaker, turn, "cancelled")
 
 
 async def _run_turn(
@@ -309,7 +305,7 @@ async def _stored_trace(runtime: Runtime, trace_id: str) -> Trace | None:
 
 @router.get("/traces/{trace_id}/link")
 async def resolve_trace_link(trace_id: str, runtime: RuntimeDep) -> dict[str, str | None]:
-    link = _trace_link(runtime, trace_id)
+    link = trace_link(runtime, trace_id)
     if not link or not re.fullmatch(r"tr-[a-f0-9]{32}", trace_id):
         return {"url": None}
     return {"url": link if await _stored_trace(runtime, trace_id) is not None else None}

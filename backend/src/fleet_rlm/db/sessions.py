@@ -20,10 +20,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .core import _completed_turns, _lock_session, _on_conflict, _require_active_root
-from .files import _publish_files
+from .core import completed_turns, lock_session, on_conflict, require_active_root
+from .files import publish_files
 from .models import (
-    _ROOT_LOCK_INDEX,
+    ROOT_LOCK_INDEX,
     SESSION_WRITE_LOCK,
     Deliverable,
     JsonObject,
@@ -93,9 +93,9 @@ async def rebind_session_sandbox(
 ) -> tuple[str | None, bool]:
     """Compare-and-swap the current allocation without holding a provider connection."""
     async with db.begin() as connection:
-        session = await _lock_session(connection, session_id)
+        session = await lock_session(connection, session_id)
         if owner_run_id is not None:
-            await _require_active_root(connection, session_id, owner_run_id)
+            await require_active_root(connection, session_id, owner_run_id)
         if session.daytona_sandbox_id != expected:
             return session.daytona_sandbox_id, False
         if allocation_name is not None:
@@ -112,8 +112,8 @@ async def reserve_session_sandbox(
 ) -> tuple[str, bool]:
     """Commit the create identity before sending the provider request."""
     async with db.begin() as connection:
-        session = await _lock_session(connection, session_id)
-        await _require_active_root(connection, session_id, owner_run_id)
+        session = await lock_session(connection, session_id)
+        await require_active_root(connection, session_id, owner_run_id)
         if session.daytona_sandbox_id != expected:
             raise TurnConflictError("Workspace allocation changed while reserving a sandbox")
         if session.pending_sandbox_name is not None:
@@ -165,8 +165,8 @@ async def acquire_root_run(
             .returning(Run)
         )
 
-    with _on_conflict(
-        _ROOT_LOCK_INDEX, TurnConflictError(f"Session {session_id} already has a running root")
+    with on_conflict(
+        ROOT_LOCK_INDEX, TurnConflictError(f"Session {session_id} already has a running root")
     ):
         async with db.begin() as connection:
             session = await lock_member(connection, session_id)
@@ -318,9 +318,7 @@ async def finish_run(
                 .values(sandbox_needs_cleanup=True)
             )
         if files:
-            published = await _publish_files(
-                connection, row.session_id, files, origin_run_id=run_id
-            )
+            published = await publish_files(connection, row.session_id, files, origin_run_id=run_id)
             if status == "completed" and row.parent_run_id is None:
                 paths = {path.removeprefix("/workspace/") for path in declared_paths}
                 connection.add_all(
@@ -537,7 +535,7 @@ async def get_session_prior_turns(
                         Run.ui_parts, cast('$[*] ? (@.type == "data-turn-details").data', JSONPATH)
                     ),
                 )
-                .where(*_completed_turns(session_id))
+                .where(*completed_turns(session_id))
                 .order_by(Run.id.desc())
                 .limit(max_turns)
             )
@@ -571,7 +569,7 @@ async def get_session_prior_turns(
 async def get_session_prior_prompt(db: SessionFactory, session_id: UUID, run_id: UUID) -> str:
     async with db() as connection:
         prompt = await connection.scalar(
-            select(Run.prompt).where(Run.id == run_id, *_completed_turns(session_id))
+            select(Run.prompt).where(Run.id == run_id, *completed_turns(session_id))
         )
     if prompt is None:
         raise ValueError("Saved user message is unavailable")
@@ -582,7 +580,7 @@ async def list_saved_results(
     db: SessionFactory, session_id: UUID, before: UUID | None = None
 ) -> list[dict[str, str]]:
     query = select(Run.id, func.left(Run.prompt, 160), func.left(Run.answer, 160)).where(
-        *_completed_turns(session_id)
+        *completed_turns(session_id)
     )
     if before is not None:
         query = query.where(Run.id < before)
@@ -597,7 +595,7 @@ async def list_saved_results(
 async def get_saved_result(db: SessionFactory, session_id: UUID, run_id: UUID) -> str:
     async with db() as connection:
         answer = await connection.scalar(
-            select(Run.answer).where(Run.id == run_id, *_completed_turns(session_id))
+            select(Run.answer).where(Run.id == run_id, *completed_turns(session_id))
         )
     if answer is None:
         raise ValueError("Saved result is unavailable")

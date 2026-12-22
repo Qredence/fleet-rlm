@@ -29,8 +29,13 @@ from fleet_rlm import agent, db, maintenance, memory
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Deliverable, Project, ProjectFile
-from fleet_rlm.http import chat, turn, turn_common, turn_context, turn_workspace
+from fleet_rlm.http import chat
 from fleet_rlm.http import publication as routes
+from fleet_rlm.http.turn import execution as turn
+from fleet_rlm.http.turn import memories as turn_memories
+from fleet_rlm.http.turn import project_files
+from fleet_rlm.http.turn import state as turn_state
+from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.skills import SkillRegistry, bundled_skills_dir
 from fleet_rlm.storage import ObjectStorage, StorageError
 
@@ -613,7 +618,7 @@ def _view(t, root, selected=(), session_id=None):
         selected_project_files=selected,
     )
     sandbox = _Sandbox()
-    return sandbox, lambda stack, activity=None: turn_workspace.ProjectFiles(
+    return sandbox, lambda stack, activity=None: project_files.ProjectFiles(
         t.runtime, turn, sandbox, stack, 5, activity
     )
 
@@ -718,7 +723,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
         saved.append((await c.post(t.files, json=request(t.file, name))).json())
     root = await db.acquire_root_run(t.db, t.a, "bounded")
     _, view = _view(t, root)
-    monkeypatch.setattr(turn_workspace, "PROJECT_PAGE_SIZE", 2)
+    monkeypatch.setattr(project_files, "PROJECT_PAGE_SIZE", 2)
     async with AsyncExitStack() as stack:
         files = view(stack)
         listing = files.tools()[0].func
@@ -729,13 +734,13 @@ async def test_project_reads_are_bounded(project, monkeypatch):
         assert not second["next_cursor"]
         assert [row["path"] for row in (await listing("SOURCES B"))["items"]] == ["sources/b.csv"]
         assert not (await listing("100%"))["items"]
-        monkeypatch.setattr(turn_workspace, "PROJECT_OPENS_PER_TURN", 1)
+        monkeypatch.setattr(project_files, "PROJECT_OPENS_PER_TURN", 1)
         await files.open(UUID(saved[0]["id"]))
         with pytest.raises(ValueError, match="already opened"):
             await files.open(UUID(saved[1]["id"]))
     async with AsyncExitStack() as stack:
         files = view(stack)
-        monkeypatch.setattr(turn_workspace, "PROJECT_BYTES_PER_TURN", 4)
+        monkeypatch.setattr(project_files, "PROJECT_BYTES_PER_TURN", 4)
         with pytest.raises(ValueError, match="256 MiB"):
             await files.open(UUID(saved[0]["id"]))
     await db.finish_run(t.db, root.id, status="cancelled")
@@ -760,7 +765,7 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
         assert [
             m.id for m in await db.search_memories(t.db, t.a, marker, include_global=False)
         ] == [local.id]
-        records, _, supplied = await turn_context._retrieve_turn_memories(
+        records, _, supplied = await turn_memories.retrieve_turn_memories(
             SimpleNamespace(sessionmaker=t.db),
             SimpleNamespace(**vars(turn), pinned_skills=[], skills=SkillRegistry(())),
             [],
@@ -776,15 +781,15 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
             )
             await on_save(memory.MemoryCandidate("insert", "global", True, 0.95, True, "kept"))
 
-        monkeypatch.setattr(turn_context, "_effective_settings", AsyncMock(return_value=settings))
+        monkeypatch.setattr(turn_memories, "effective_settings", AsyncMock(return_value=settings))
         monkeypatch.setattr(
-            turn_context.opt_runner,
+            turn_memories.opt_runner,
             "resolve_active_artifacts",
             AsyncMock(return_value=SimpleNamespace(settings=settings, memory_decision_lm=object())),
         )
-        monkeypatch.setattr(turn_context.memory, "consolidate_memory", gate)
+        monkeypatch.setattr(turn_memories.memory, "consolidate_memory", gate)
         global_item = {"id": str(fact.id), "content": marker, "scope": "global", "approved": True}
-        await turn_context._consolidate_memory(
+        await turn_memories._consolidate_memory(
             SimpleNamespace(sessionmaker=t.db, settings=settings), turn, "answer", [global_item]
         )
         async with t.db() as conn:
@@ -972,7 +977,7 @@ async def test_sibling_context_and_retention(project):
     retained = await db.search_memories(t.db, peer.id, "Neptune", project_id=pid)
     assert [m.id for m in retained] == [fact.id]
     with activity.step("memory") as (row_id, _):
-        turn_context._record_memory_evidence(activity, row_id, retained, [], retained)
+        turn_memories.record_memory_evidence(activity, row_id, retained, [], retained)
     source = activity.rows()[-1]["evidence"]["outputs"]["Supplied sources"][0]
     assert source["scope"] == "project" and source["memory_id"] == str(fact.id)
     assert [m.id for m in await db.recall_procedures(t.db, peer.id, "Neptune", [], pid)] == [
@@ -997,7 +1002,7 @@ async def test_sibling_context_and_retention(project):
 
 
 async def test_project_skill_survives_source_thread(project):
-    from fleet_rlm.http.workspace import _install_project_skill
+    from fleet_rlm.http.skills import _install_project_skill
 
     t = project
     name = "cedar-check"
@@ -1404,9 +1409,9 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
     key = t.storage.new_key(t.a)
     content = b"30"
     t.storage.objects[key] = content
-    permit = turn_common._TurnPermit(asyncio.Semaphore(1))
+    permit = turn_state.TurnPermit(asyncio.Semaphore(1))
     await permit.semaphore.acquire()
-    current_turn = turn_common.Turn(
+    current_turn = turn_state.Turn(
         run_id=root.id,
         session_id=t.a,
         prompt="total",
@@ -1432,7 +1437,7 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
         "size_bytes": len(content),
     }
     finish_phases(execution, project_files, [artifact], "30", ["artifacts/total.csv"])
-    monkeypatch.setattr(turn, "_consolidate", AsyncMock())
+    monkeypatch.setattr(turn, "consolidate_turn", AsyncMock())
 
     await execution.execute()
     await background()
@@ -1449,9 +1454,9 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
     draft_root = await db.acquire_root_run(t.db, t.a, "draft")
     draft_key = t.storage.new_key(t.a)
     t.storage.objects[draft_key] = b"scratch"
-    draft_permit = turn_common._TurnPermit(asyncio.Semaphore(1))
+    draft_permit = turn_state.TurnPermit(asyncio.Semaphore(1))
     await draft_permit.semaphore.acquire()
-    draft_turn = turn_common.Turn(
+    draft_turn = turn_state.Turn(
         run_id=draft_root.id,
         session_id=t.a,
         prompt="draft",

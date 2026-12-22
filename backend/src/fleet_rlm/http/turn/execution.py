@@ -12,40 +12,41 @@ from fastapi import BackgroundTasks, Request
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from .. import agent, memory, opt_runner, rlm, tools, ui_stream, workspace_files
-from .. import db as store
-from ..activity import RunActivity, evidence_secrets
-from ..config import Settings
-from ..interpreter import (
+from ... import agent, memory, opt_runner, rlm, tools, ui_stream, workspace_files
+from ... import db as store
+from ...activity import RunActivity, evidence_secrets
+from ...config import Settings
+from ...interpreter import (
     AsyncSandbox,
     discard_sandbox,
     make_interpreter_factory,
     sandbox_cleanup_failed,
 )
-from ..skills import SkillSelection, load_host_tools, skill_read_tools
-from ..tracing import preview, record
-from ..tracing import span as workspace_span
-from .dependencies import Runtime, _session, _try_object_cleanup
-from .models import _effective_settings, _interactive_models
-from .publication import share_completed
-from .turn_common import Turn, _finish_root, _trace_link, _turn_failure_message
-from .turn_context import (
-    _consolidate,
-    _memory_context,
-    _record_memory_evidence,
-    _record_skill_route,
-    _retrieve_turn_memories,
-    _route_turn_skills,
+from ...runtime import Runtime
+from ...session_cleanup import try_object_cleanup
+from ...skills import SkillSelection, load_host_tools, skill_read_tools
+from ...tracing import preview, record
+from ...tracing import span as workspace_span
+from ..dependencies import require_session
+from ..models import effective_settings, interactive_models
+from ..publication import share_completed
+from .memories import (
+    consolidate_turn,
+    memory_context,
+    record_memory_evidence,
+    retrieve_turn_memories,
 )
-from .turn_workspace import (
-    ProjectFiles,
-    _chat_sandbox,
-    _file_manifest,
-    _hydrate_workspace,
-    _published_manifest,
-    _retain_inline_documents,
-    _session_tools,
-    _stage_turn_artifacts,
+from .project_files import ProjectFiles
+from .routing import record_skill_route, route_turn_skills
+from .state import Turn, finish_root, trace_link, turn_failure_message
+from .workspace import (
+    chat_sandbox,
+    file_manifest,
+    hydrate_workspace,
+    published_manifest,
+    retain_inline_documents,
+    session_tools,
+    stage_turn_artifacts,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ class _Prepared:
 
     @property
     def manifest(self) -> list[dict]:
-        return [_file_manifest(file) for file in self.files]
+        return [file_manifest(file) for file in self.files]
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,7 @@ class TurnExecution:
             "runtime": "dspy.RLM" if self.telemetry.started_at is not None else None,
             **self.counters(ending),
             "elapsed_ms": self.telemetry.elapsed_ms,
-            "trace_url": _trace_link(self.runtime, self.trace_id),
+            "trace_url": trace_link(self.runtime, self.trace_id),
         }
 
     async def start_child(self, child: tools.ChildRun) -> UUID:
@@ -196,13 +197,13 @@ class TurnExecution:
     async def prepare(self) -> _Prepared:
         await self.queue.put(self.stream.start())
         sessionmaker, turn = self.runtime.sessionmaker, self.turn
-        effective = await _effective_settings(self.runtime, turn.settings_snapshot)
+        effective = await effective_settings(self.runtime, turn.settings_snapshot)
         active = await opt_runner.resolve_active_artifacts(
             self.runtime, effective, targets=("skills", "rlm")
         )
         # Read history after acquiring the root so it includes the previous completed turn.
         async with sessionmaker() as db:
-            session = await _session(db, turn.session_id)
+            session = await require_session(db, turn.session_id)
         prior_turns = await store.get_session_prior_turns(
             sessionmaker,
             turn.session_id,
@@ -210,7 +211,7 @@ class TurnExecution:
             max_chars=active.settings.history_max_chars,
         )
         self.stage = "workspace.retain"
-        await _retain_inline_documents(self.runtime, turn)
+        await retain_inline_documents(self.runtime, turn)
         sandbox, files = await self.open_sandbox(session, active.settings)
         return _Prepared(active, session, prior_turns, sandbox, files)
 
@@ -223,7 +224,7 @@ class TurnExecution:
             self.activity.step("sandbox") as (row_id, info),
             workspace_span("daytona.sandbox.acquire") as span,
         ):
-            sandbox = await _chat_sandbox(
+            sandbox = await chat_sandbox(
                 self.runtime, session, settings, owner_run_id=self.turn.run_id
             )
             # The sandbox is discarded with this turn unless its files are restored.
@@ -241,7 +242,7 @@ class TurnExecution:
         with workspace_span(
             "fleet.workspace.hydrate", attributes={"fleet.file_count": len(files)}
         ) as span:
-            restored = await _hydrate_workspace(
+            restored = await hydrate_workspace(
                 self.runtime, sandbox, files, settings.daytona_exec_timeout_seconds, reused=reused
             )
             if span is not None:
@@ -273,7 +274,7 @@ class TurnExecution:
             workspace_span("fleet.skills.route") as span,
         ):
             with self.activity.models("decision", parent_id=row_id):
-                selection = await _route_turn_skills(
+                selection = await route_turn_skills(
                     self.runtime,
                     settings,
                     self.turn,
@@ -288,14 +289,14 @@ class TurnExecution:
                 pinned_skills=list(selection.pins),
                 routing_unavailable=not selection.automatic_available,
             )
-            _record_skill_route(self.activity, row_id, span, selection)
+            record_skill_route(self.activity, row_id, span, selection)
         self.stage = "memory.retrieve"
         with self.activity.step("memory") as (row_id, info):
-            memories, procedures, task_memories = await _retrieve_turn_memories(
+            memories, procedures, task_memories = await retrieve_turn_memories(
                 self.runtime, self.turn, skill_names
             )
             info.update(memories=len(task_memories), procedures=len(procedures))
-            _record_memory_evidence(self.activity, row_id, memories, procedures, task_memories)
+            record_memory_evidence(self.activity, row_id, memories, procedures, task_memories)
         self.activity.workspace_inputs = {
             "Workspace files": [file.path for file in prepared.files],
             "Selected skills": skill_names,
@@ -339,7 +340,7 @@ class TurnExecution:
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"
-        (root_lm, self.primary_model), self.turn.sub_lm = await _interactive_models(
+        (root_lm, self.primary_model), self.turn.sub_lm = await interactive_models(
             self.request,
             self.runtime,
             settings,
@@ -375,7 +376,7 @@ class TurnExecution:
                 emit=self.emitter(manifest, selection),
                 opened_files=self.project.opened if self.project else None,
                 session_tools=[
-                    *_session_tools(
+                    *session_tools(
                         self.runtime.sessionmaker,
                         self.turn.session_id,
                         sandbox,
@@ -404,7 +405,7 @@ class TurnExecution:
     async def publish(self, prepared: _Prepared) -> list[store.StagedFile]:
         self.stage = "workspace.publish"
         with self.activity.step("publish") as (row_id, info):
-            artifacts = await _stage_turn_artifacts(
+            artifacts = await stage_turn_artifacts(
                 self.runtime,
                 self.turn,
                 prepared.sandbox,
@@ -428,7 +429,7 @@ class TurnExecution:
         frames = self.activity_stream.close()
         draft = self.stream.snapshot(self.root_id)
         if artifacts:
-            manifest = _published_manifest(prepared.files, artifacts)
+            manifest = published_manifest(prepared.files, artifacts)
             frames.append(self.stream.file_tree(self.root_id, manifest))
         frames.append(self.stream.turn_details(self.details("completed")))
         frames.extend(self.stream.finish(result.answer))
@@ -437,7 +438,7 @@ class TurnExecution:
             result.answer,
             artifacts,
             tuple(declared or ()),
-            _memory_context(routed.memories),
+            memory_context(routed.memories),
             frames,
             draft,
         )
@@ -454,7 +455,7 @@ class TurnExecution:
             "cancelled" if cancelled else "failed",
             self.stage,
             error_type=type(cause).__name__,
-            message=None if cancelled else _turn_failure_message(error, self.primary_model),
+            message=None if cancelled else turn_failure_message(error, self.primary_model),
             timed_out=timed_out,
         )
 
@@ -463,7 +464,7 @@ class TurnExecution:
     ) -> bool:
         if self.project is not None:
             result["project_inputs"] = self.project.inputs()
-        return await _finish_root(
+        return await finish_root(
             self.runtime.sessionmaker, self.turn, status, ui_parts=parts, error=error, **result
         )
 
@@ -551,7 +552,7 @@ class TurnExecution:
         with workspace_span("fleet.workspace.cleanup"):
             if owned and self.turn.sandbox_for_cleanup is not None:
                 await discard_sandbox(self.runtime.daytona, self.turn.sandbox_for_cleanup)
-            await _try_object_cleanup(self.runtime, self.turn.session_id)
+            await try_object_cleanup(self.runtime, self.turn.session_id)
         self.record_outcome(outcome)
         return outcome, frames
 
@@ -580,7 +581,7 @@ class TurnExecution:
                 share_completed, self.runtime, turn.project_id, turn.session_id, turn.run_id
             )
         self.background.add_task(
-            _consolidate, self.runtime, turn, answer.text, answer.memories, self.trace_id
+            consolidate_turn, self.runtime, turn, answer.text, answer.memories, self.trace_id
         )
 
     async def execute(self) -> list[dict]:

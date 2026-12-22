@@ -14,17 +14,29 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import chatgpt_plan, llm_registry, opt_runner, rlm
+from . import chatgpt_plan, llm, opt_runner, rlm
 from . import db as store
 from .config import Settings
 from .db.projects import ProjectError
-from .http import chat, dependencies, optimizations, projects, providers, settings, workspace
-from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, Runtime, RuntimeDep, require_auth
+from .http import (
+    chat,
+    files,
+    memories,
+    optimizations,
+    projects,
+    providers,
+    sessions,
+    settings,
+    skills,
+)
+from .http.access import SettingsCORS, WorkspaceAccess, require_auth
+from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
 from .interpreter import (
     DaytonaError,
     SandboxStartupError,
     make_daytona_client,
 )
+from .runtime import Runtime
 from .skills import SkillRegistry
 from .storage import ObjectStorage, StorageError, StorageObjectMissing
 from .tracing import tracking_client
@@ -46,8 +58,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             sessionmaker, settings.optimization_heartbeat_stale_seconds
         )
         skills = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-        lm = llm_registry.settings_lm(settings, settings.llm_model)
-        sub_lm = llm_registry.settings_lm(settings, settings.sub_llm_model)
+        lm = llm.settings_lm(settings, settings.llm_model)
+        sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
         decision_lm = dspy.LM(settings.decision_model)
         optimized_program_state = (
             rlm.read_rlm_state(path, settings, sub_lm)
@@ -158,12 +170,15 @@ async def readiness(runtime: RuntimeDep, db: DbDep) -> dict[str, str]:
     return {"status": "ok"}
 
 
-app.add_middleware(dependencies._WorkspaceAccess)
-app.add_middleware(dependencies._SettingsCORS)
+app.add_middleware(WorkspaceAccess)
+app.add_middleware(SettingsCORS)
 
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (
-    workspace.router,
+    sessions.router,
+    files.router,
+    memories.router,
+    skills.router,
     projects.router,
     settings.router,
     providers.router,

@@ -13,9 +13,9 @@ from .. import db as store
 from .. import opt_runner
 from ..config import RLM_LIMITS
 from ..resources import source_files
-from ..skills import _host_tools_path
-from .dependencies import Runtime
-from .models import _chat_model, _effective_settings, _workspace_sub_lm
+from ..runtime import Runtime
+from ..skills import host_tools_path
+from .models import chat_model, effective_settings, workspace_sub_lm
 
 BENCHMARK = "web-truncation-v1"
 
@@ -102,14 +102,14 @@ def _model_state(model: dspy.LM):
 
 
 async def snapshot(runtime: Runtime):
-    effective = await _effective_settings(runtime)
+    effective = await effective_settings(runtime)
     active = await opt_runner.resolve_active_artifacts(runtime, effective, targets=("rlm",))
-    root, _ = await _chat_model(runtime, active.settings, None)
-    sub = await _workspace_sub_lm(runtime, active.settings)
+    root, _ = await chat_model(runtime, active.settings, None)
+    sub = await workspace_sub_lm(runtime, active.settings)
     if not isinstance(root, dspy.LM) or not isinstance(sub, dspy.LM):
         raise HTTPException(409, "Evaluation requires a serving model supported by the optimizer.")
     skill = runtime.skills.pin_names().get("web-research")
-    tools_path = _host_tools_path(skill) if skill is not None else None
+    tools_path = host_tools_path(skill) if skill is not None else None
     if skill is None or tools_path is None or skill.unavailable_reason(effective):
         raise HTTPException(409, "Evaluation requires the bundled web-research skill.")
     folder = opt_runner.memory_workflow()

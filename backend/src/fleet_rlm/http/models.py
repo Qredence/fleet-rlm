@@ -10,7 +10,7 @@ import dspy
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, StringConstraints
 
-from .. import chatgpt_plan, llm_registry
+from .. import chatgpt_plan, llm
 from .. import db as store
 from ..config import (
     ExecTimeoutSeconds,
@@ -23,7 +23,8 @@ from ..config import (
     Settings,
 )
 from ..dspy_internals import select_backend
-from .dependencies import Runtime, _local_chatgpt
+from ..runtime import Runtime
+from .access import local_chatgpt
 
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
@@ -72,7 +73,7 @@ class ChatModel(CatalogModel):
     effort: ReasoningEffort | None = None
 
 
-def _sanitize_overrides(raw: dict[str, Any]) -> dict[str, Any]:
+def sanitize_overrides(raw: dict[str, Any]) -> dict[str, Any]:
     return {
         key: value
         for key, value in raw.items()
@@ -80,41 +81,41 @@ def _sanitize_overrides(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _settings_fields(settings: Settings) -> WorkspaceSettingsFields:
+def settings_fields(settings: Settings) -> WorkspaceSettingsFields:
     return WorkspaceSettingsFields.model_validate(settings, from_attributes=True)
 
 
-def _merge_settings(base: Settings, overrides: dict[str, Any]) -> Settings:
-    clean = _sanitize_overrides(overrides)
+def merge_settings(base: Settings, overrides: dict[str, Any]) -> Settings:
+    clean = sanitize_overrides(overrides)
     return base.model_copy(update=clean) if clean else base
 
 
-async def _effective_settings(runtime: Runtime, snapshot: dict | None = None) -> Settings:
+async def effective_settings(runtime: Runtime, snapshot: dict | None = None) -> Settings:
     """Apply the overrides pinned at admission, or the current ones without a pin."""
     if snapshot is None:
         snapshot = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-    return _merge_settings(runtime.settings, snapshot)
+    return merge_settings(runtime.settings, snapshot)
 
 
 def _request_root_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.llm_model != runtime.settings.llm_model:
-        return llm_registry.settings_lm(effective, effective.llm_model)
+        return llm.settings_lm(effective, effective.llm_model)
     return runtime.lm
 
 
-async def _chat_model(
+async def chat_model(
     runtime: Runtime, effective: Settings, override: str | None, preference: dict | None = None
 ):
     selected = override or effective.llm_model
     effort = (
-        _applied_effort(await _primary_chat_model(runtime, effective, override), preference)
+        applied_effort(await primary_chat_model(runtime, effective, override), preference)
         if preference
         else None
     )
     if not selected.startswith("provider/"):
         endpoint = urlsplit(effective.llm_base_url or "").hostname or "workspace provider"
         model = (
-            llm_registry.settings_lm(effective, override)
+            llm.settings_lm(effective, override)
             if override
             else _request_root_lm(runtime, effective)
         )
@@ -124,7 +125,7 @@ async def _chat_model(
     return await _registered_chat_model(runtime, effective, selected, effort)
 
 
-def _registered_model_reference(selected: str) -> tuple[UUID, str]:
+def registered_model_reference(selected: str) -> tuple[UUID, str]:
     try:
         _, provider_id, name = selected.split("/", 2)
         if name.strip():
@@ -135,7 +136,7 @@ def _registered_model_reference(selected: str) -> tuple[UUID, str]:
 
 
 async def _registered_model(runtime: Runtime, selected: str) -> tuple[store.LLMProvider, str]:
-    provider_id, name = _registered_model_reference(selected)
+    provider_id, name = registered_model_reference(selected)
     provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
     if provider is None:
         raise ValueError("Selected provider or model is unavailable")
@@ -149,16 +150,16 @@ async def _registered_chat_model(
     base = provider.base_url
     if base:
         base = await asyncio.to_thread(
-            llm_registry.validate_endpoint_url,
+            llm.validate_endpoint_url,
             base,
             allow_private=effective.allow_private_llm_endpoints,
         )
     key = (
-        llm_registry.decrypt_secret(provider.api_key_ciphertext, effective)
+        llm.decrypt_secret(provider.api_key_ciphertext, effective)
         if provider.api_key_ciphertext
-        else llm_registry.KEYLESS_API_KEY
+        else llm.KEYLESS_API_KEY
     )
-    lm = llm_registry.build_dspy_lm(
+    lm = llm.build_dspy_lm(
         provider.dialect,
         provider.api_mode,
         name,
@@ -171,19 +172,19 @@ async def _registered_chat_model(
 
 def _request_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.sub_llm_model != runtime.settings.sub_llm_model:
-        return llm_registry.settings_lm(effective, effective.sub_llm_model)
+        return llm.settings_lm(effective, effective.sub_llm_model)
     return runtime.sub_lm
 
 
-async def _workspace_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
+async def workspace_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.sub_llm_model.startswith("provider/"):
         lm, _ = await _registered_chat_model(runtime, effective, effective.sub_llm_model)
         return lm
     return _request_sub_lm(runtime, effective)
 
 
-async def _chat_defaults(request: Request, runtime: Runtime):
-    plan = _local_chatgpt(request, runtime)
+async def chat_defaults(request: Request, runtime: Runtime):
+    plan = local_chatgpt(request, runtime)
     return plan, await asyncio.to_thread(plan.defaults) if plan else {}
 
 
@@ -192,7 +193,7 @@ def _chat_model_label(name: str) -> str:
     return re.sub(r"-(luna|sol|astra|terra)$", lambda match: " " + match[1].title(), label)
 
 
-async def _primary_chat_model(
+async def primary_chat_model(
     runtime: Runtime, effective: Settings, override: str | None, local_primary: str | None = None
 ) -> ChatModel:
     selected = override or local_primary or effective.llm_model
@@ -201,14 +202,14 @@ async def _primary_chat_model(
         return ChatModel(
             id=selected,
             label=_chat_model_label(name),
-            efforts=llm_registry.chat_reasoning_efforts("chatgpt", name),
+            efforts=llm.chat_reasoning_efforts("chatgpt", name),
         )
     if selected.startswith("provider/"):
         try:
             provider, name = await _registered_model(runtime, selected)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
-        lm = llm_registry.build_dspy_lm(
+        lm = llm.build_dspy_lm(
             provider.dialect,
             provider.api_mode,
             name,
@@ -216,20 +217,18 @@ async def _primary_chat_model(
         )
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
-        lm = llm_registry.settings_lm(effective, selected)
+        lm = llm.settings_lm(effective, selected)
     selection = select_backend(lm)
     efforts = ()
     if route := selection.resolution:
         name = route.model
         if selection.native:
             base = selection.clients.get("api_base") or selection.clients.get("base_url")
-            efforts = llm_registry.chat_reasoning_efforts(
-                route.provider.removesuffix("-chat"), name, base
-            )
+            efforts = llm.chat_reasoning_efforts(route.provider.removesuffix("-chat"), name, base)
     return ChatModel(id=selected, label=_chat_model_label(name), efforts=efforts)
 
 
-def _applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffort | None:
+def applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffort | None:
     if (
         preference
         and preference.get("model") == model.id
@@ -239,14 +238,14 @@ def _applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffor
     return None
 
 
-async def _interactive_models(
+async def interactive_models(
     request: Request,
     runtime: Runtime,
     effective: Settings,
     override: str | None,
     reasoning_override: dict | None = None,
 ):
-    plan, defaults = await _chat_defaults(request, runtime)
+    plan, defaults = await chat_defaults(request, runtime)
     root_selection = override or defaults.get("primary")
     if root_selection and chatgpt_plan.is_plan_model(root_selection):
         if plan is None:
@@ -255,15 +254,15 @@ async def _interactive_models(
             )
         effort = None
         if reasoning_override:
-            model = await _primary_chat_model(runtime, effective, root_selection)
-            effort = _applied_effort(model, reasoning_override)
+            model = await primary_chat_model(runtime, effective, root_selection)
+            effort = applied_effort(model, reasoning_override)
         root = chatgpt_plan.build_lm(plan, root_selection, effort)
     else:
-        root = await _chat_model(runtime, effective, root_selection, reasoning_override)
+        root = await chat_model(runtime, effective, root_selection, reasoning_override)
     if plan and (sub_reference := defaults.get("sub")):
         sub_lm, _ = chatgpt_plan.build_lm(plan, sub_reference)
     else:
-        sub_lm = await _workspace_sub_lm(runtime, effective)
+        sub_lm = await workspace_sub_lm(runtime, effective)
     return root, sub_lm
 
 
@@ -271,7 +270,7 @@ def _is_jev_model(model: str) -> bool:
     return re.fullmatch(r"(?:typesafe[:/])?jev(?:-[^\s/]+)?", model) is not None
 
 
-async def _validate_decision_model(runtime: Runtime, selection: str) -> None:
+async def validate_decision_model(runtime: Runtime, selection: str) -> None:
     if selection.startswith("typesafe:") and _is_jev_model(selection):
         return
     if selection.startswith("provider/"):
@@ -281,7 +280,7 @@ async def _validate_decision_model(runtime: Runtime, selection: str) -> None:
     raise ValueError("Select a compatible TypeSafe Jev decision model")
 
 
-async def _request_decision_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
+async def request_decision_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.decision_model.startswith("provider/"):
         lm, _ = await _registered_chat_model(runtime, effective, effective.decision_model)
         return lm
@@ -290,8 +289,5 @@ async def _request_decision_lm(runtime: Runtime, effective: Settings) -> dspy.Ba
     return runtime.decision_lm
 
 
-def cached_models(provider: store.LLMProvider) -> list[llm_registry.ProviderModel]:
-    return [
-        llm_registry.ProviderModel.model_validate(model)
-        for model in provider.cached_models_json or []
-    ]
+def cached_models(provider: store.LLMProvider) -> list[llm.ProviderModel]:
+    return [llm.ProviderModel.model_validate(model) for model in provider.cached_models_json or []]

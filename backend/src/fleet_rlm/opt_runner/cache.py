@@ -17,8 +17,9 @@ from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
 )
+from ..runtime import Runtime
 from ..storage import ObjectStorage, private_temp_path, write_private_file
-from .common import OptimizationRuntimeLike, resolve_eval_datasets_dir
+from .common import resolve_eval_datasets_dir
 
 _LOOP_SHA_LOCKS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, asyncio.Lock]
@@ -42,7 +43,7 @@ def ensure_private_cache_dir(cache_dir: Path) -> Path:
     return cache_dir
 
 
-def _verify_cached_file(path: Path, expected_sha256: str, expected_size: int | None = None) -> bool:
+def verify_cached_file(path: Path, expected_sha256: str, expected_size: int | None = None) -> bool:
     if not path.is_file():
         return False
     try:
@@ -66,7 +67,7 @@ async def _download_verified(
 
 
 async def materialize_artifact(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     *,
     object_key: str,
     sha256: str,
@@ -76,7 +77,7 @@ async def materialize_artifact(
     async with _sha_lock(f"artifact:{sha256}"):
         cache_dir = await asyncio.to_thread(ensure_private_cache_dir, runtime.artifact_cache_dir)
         cached = cache_dir / f"{sha256}.json"
-        if await asyncio.to_thread(_verify_cached_file, cached, sha256, size_bytes):
+        if await asyncio.to_thread(verify_cached_file, cached, sha256, size_bytes):
             return cached
         await _download_verified(runtime.storage, cached, object_key, sha256, size_bytes)
         return cached
@@ -92,7 +93,7 @@ def _matches_dataset(raw: bytes, record: store.OptimizationDataset) -> bool:
 
 
 async def materialize_dataset_bytes(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     record: store.OptimizationDataset,
 ) -> bytes:
     """Read dataset bytes from the host SHA cache, falling back to object storage."""
@@ -125,7 +126,7 @@ def builtin_dataset_path(
 
 
 async def store_dataset_bytes(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     *,
     dataset_id: UUID,
     raw_bytes: bytes,
