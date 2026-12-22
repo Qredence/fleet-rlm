@@ -1,0 +1,406 @@
+"""Memories: reviewing, refining, searching and saving after a turn."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID, uuid4
+
+import dspy
+import pytest
+from dspy.utils.dummies import DummyLM
+from support.api import PAYLOAD
+
+from fleet_rlm import agent, api, db, skills
+from fleet_rlm import memory as memories_api
+from fleet_rlm.http import models as http_models
+
+
+@pytest.mark.parametrize("decision_available", [True, False])
+async def test_refine_saved_turn_creates_one_reviewable_memory(
+    offline, monkeypatch, caplog, decision_available
+):
+    run_id = uuid4()
+    session_id = offline.store.session_id
+    run = db.Run(id=run_id, status="failed", prompt="x" * 2001, ui_parts=[])
+    lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(db, "get_turn_for_refinement", lookup)
+    content = "When an extract is truncated, search for a narrower source before opening it."
+    draft = {"content": content, "evidence_ref": "web_open.truncated", "skill_name": "table"}
+    model = DummyLM(
+        [
+            {"memory": None},
+            {"memory": {**draft, "content": " "}},
+            {"memory": {**draft, "evidence_ref": "nonexistent"}},
+            {"memory": {**draft, "skill_name": "unselected"}},
+            {"memory": {"content": " ", "evidence_ref": "nonexistent", "skill_name": "unselected"}},
+            {"memory": draft},
+        ]
+    )
+    global_scope = {"probabilities": {"global": 0.9, "session": 0.1}, "confidence": 0.9}
+    scope_model = DummyLM([{"scope": global_scope}] if decision_available else [])
+    api.app.state.runtime.sub_lm = model
+    api.app.state.runtime.decision_lm = scope_model
+    refine = memories_api.refine_turn
+
+    async def predict(*args, **kwargs):
+        assert offline.store.checkouts == 0
+        return await refine(*args, **kwargs)
+
+    monkeypatch.setattr(memories_api, "refine_turn", predict)
+
+    async def save(_db, sid, source_id, **fields):
+        assert (sid, source_id) == (session_id, run_id)
+        record = db.Memory(
+            session_id=sid,
+            source_run_id=source_id,
+            procedure_scope="session",
+            approved=False,
+            **fields,
+        )
+        offline.store.add(record)
+        lookup.return_value = run, record
+        return record
+
+    save_memory = AsyncMock(side_effect=save)
+    monkeypatch.setattr(db, "save_turn_memory", save_memory)
+    path = f"{offline.base}/runs/{run_id}/refine"
+
+    assert (await offline.client.post(path, headers={"Authorization": ""})).status_code == 401
+    assert (await offline.client.post(path)).status_code == 404
+    lookup.assert_awaited_once_with(offline.store, session_id, run_id)
+    lookup.return_value = run, None
+    assert (await offline.client.post(path)).status_code == 409
+    run.status = "completed"
+    assert (await offline.client.post(path)).status_code == 409
+    assert model.history == []
+
+    opened = {"tool": "web_open", "outcome": "truncated", "target": "PRIVATE_TARGET"}
+    run.ui_parts = [
+        {"type": "data-skills", "data": {"skills": [{"name": "table", "score": 1}]}},
+        {"type": "data-web-call", "data": {"tool": "web_search", "outcome": "results"}},
+        {"type": "data-web-call", "data": {**opened, "id": "first"}},
+        {"type": "data-web-call", "data": {**opened, "id": "second"}},
+        {"type": "reasoning", "text": "PRIVATE_NOTES"},
+        {"type": "tool-python_exec", "state": "output-error", "input": "PRIVATE_CODE"},
+        {
+            "type": "data-turn-details",
+            "data": {
+                "runtime": "dspy.RLM",
+                "completion": "submit",
+                "root_actions": 5,
+            },
+        },
+    ]
+    assert (await offline.client.post(path)).json() == {"memory": None}
+    assert not caplog.records
+    for reasons in (
+        "empty_memory_content",
+        "unknown_evidence_ref",
+        "unselected_skill",
+        "empty_memory_content, unknown_evidence_ref, unselected_skill",
+    ):
+        caplog.clear()
+        response = await offline.client.post(path)
+        assert response.status_code == 200
+        assert response.json() == {"memory": None}
+        assert caplog.messages == [f"Refinement rejected for {run_id} ({reasons})"]
+
+    for failure, status in (
+        (ValueError("Model output could not be parsed"), 502),
+        (TimeoutError(), 504),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=failure))
+            assert (await offline.client.post(path)).status_code == status
+    save_memory.assert_not_awaited()
+    assert scope_model.history == []
+    result = await offline.client.post(path)
+    assert result.status_code == 200
+    memory = result.json()["memory"]
+    assert memory["content"] == content
+    assert memory["approved"] is False
+    assert memory["procedure_scope"] == "session"
+    assert memory["suggested_scope"] == ("global" if decision_available else "session")
+    assert memory["skill_name"] == "table"
+    assert memory["source_run_id"] == str(run_id)
+    asked = len(scope_model.history)
+    assert asked > 0
+    assert (await offline.client.post(path)).json() == result.json()
+    save_memory.assert_awaited_once()
+    assert len(scope_model.history) == asked
+    if decision_available:
+        decision_input = scope_model.get_convo(-1)[0][-1]["content"]
+        assert content in decision_input and "table" in decision_input
+        assert "PRIVATE_" not in decision_input and "x" * 2000 not in decision_input
+
+    user_input = model.get_convo(-1)[0][-1]["content"]
+    assert '"web_open.truncated": 2' in user_input
+    assert '"web_open.repeated_displayed_targets": 1' in user_input
+    assert '"python.root_errors": 1' in user_input
+    assert '"rlm.completion": "submit"' in user_input
+    assert "x" * 2001 not in user_input and "x" * 2000 in user_input
+    assert "PRIVATE_" not in user_input
+    scoped = await offline.client.get(
+        "/api/memories", params={"session_id": str(session_id), "memory_id": memory["id"]}
+    )
+    assert scoped.json() == [memory]
+
+    memory_path = f"/api/memories/{memory['id']}"
+    assert (
+        await offline.client.patch(memory_path, json={"procedure_scope": "global"})
+    ).status_code == 422
+    approved = await offline.client.patch(memory_path, json={"approved": True})
+    assert approved.json() == {**memory, "approved": True}
+    promoted = await offline.client.patch(
+        memory_path, json={"approved": True, "procedure_scope": "global"}
+    )
+    assert promoted.json() == {**memory, "approved": True, "procedure_scope": "global"}
+    assert (await offline.client.post(path)).json() == {"memory": promoted.json()}
+    revoked = await offline.client.patch(memory_path, json={"approved": False})
+    assert revoked.json() == memory
+
+
+async def test_approving_legacy_memory_displays_only_the_fact(offline):
+    record = db.Memory(
+        id=uuid4(),
+        session_id=None,
+        content="Memory candidate (pending approval): Use code FIR-42 for the handoff.",
+        approved=False,
+    )
+    offline.store.add(record)
+    invalid = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"approved": True, "procedure_scope": "global"}
+    )
+    assert invalid.status_code == 422 and record.approved is False
+    response = await offline.client.patch(f"/api/memories/{record.id}", json={"approved": True})
+    assert response.status_code == 200
+    assert response.json()["approved"] is True
+    assert response.json()["content"] == "Use code FIR-42 for the handoff."
+
+
+async def test_consolidate_searches_prompt_and_answer_including_unapproved_memories(
+    offline, monkeypatch
+):
+    decision = SimpleNamespace(skill_scores={}, selected_skills=[])
+    monkeypatch.setattr(
+        skills.route, "build_skill_selector", Mock(return_value=Mock(return_value=decision))
+    )
+    pending_id = uuid4()
+    approved_id = uuid4()
+    pending_memory = db.Memory(
+        id=pending_id,
+        session_id=None,
+        content="The user's name is Zachary.",
+        approved=False,
+    )
+    approved_memory = db.Memory(
+        id=approved_id,
+        session_id=offline.store.session_id,
+        content="Prefix summaries with COBALT-QA.",
+        approved=True,
+    )
+    search_calls: list[dict] = []
+
+    async def fake_search(_sessionmaker, session_id, query, **kwargs):
+        search_calls.append({"session_id": session_id, "query": query, "kwargs": kwargs})
+        if kwargs.get("include_unapproved"):
+            return [pending_memory, approved_memory]
+        return [approved_memory]
+
+    monkeypatch.setattr(db, "search_memories", fake_search)
+    turn = AsyncMock(
+        return_value=dspy.Prediction(
+            answer="Remembered Zachary.", history=dspy.History(messages=[])
+        )
+    )
+    monkeypatch.setattr(agent, "run_workspace_task", turn)
+
+    response = await offline.client.post(
+        f"{offline.base}/chat",
+        json={"messages": [{"role": "user", "parts": [{"type": "text", "text": "remember it"}]}]},
+    )
+
+    assert response.status_code == 200
+    # Turn execution still receives approved memories only.
+    assert turn.await_args.args[0].inputs.memories == [approved_memory.content]
+    assert len(search_calls) == 2
+    assert search_calls[0]["query"] == "remember it"
+    assert not search_calls[0]["kwargs"].get("include_unapproved", False)
+    # Consolidation searches prompt + answer including pending unapproved candidates.
+    assert search_calls[1]["query"] == "remember it\nRemembered Zachary."
+    assert search_calls[1]["kwargs"] == {
+        "limit": 3,
+        "include_unapproved": True,
+        "include_global": True,
+        "project_id": None,
+    }
+    assert offline.memory.await_args.args[3] == [
+        {
+            "id": str(pending_id),
+            "content": "The user's name is Zachary.",
+            "scope": "global",
+            "approved": False,
+        },
+        {
+            "id": str(approved_id),
+            "content": "Prefix summaries with COBALT-QA.",
+            "scope": "session",
+            "approved": True,
+        },
+    ]
+
+
+async def test_memories_crud_filters_and_limit(offline):
+    assert (
+        await offline.client.get("/api/memories", headers={"Authorization": ""})
+    ).status_code == 401
+
+    other_session = uuid4()
+    m1 = db.Memory(
+        id=UUID("00000000-0000-0000-0000-000000000001"),
+        session_id=offline.store.session_id,
+        content="Session unapproved fact",
+        approved=False,
+    )
+    m2 = db.Memory(
+        id=UUID("00000000-0000-0000-0000-000000000002"),
+        session_id=offline.store.session_id,
+        content="Session approved fact",
+        approved=True,
+    )
+    m3 = db.Memory(
+        id=UUID("00000000-0000-0000-0000-000000000003"),
+        session_id=None,
+        content="Global approved fact",
+        approved=True,
+    )
+    m4 = db.Memory(
+        id=UUID("00000000-0000-0000-0000-000000000004"),
+        session_id=other_session,
+        content="Other session fact",
+        approved=False,
+    )
+    for memory in (m1, m2, m3, m4):
+        offline.store.add(memory)
+
+    all_resp = await offline.client.get("/api/memories")
+    assert all_resp.status_code == 200
+    assert [item["id"] for item in all_resp.json()] == [
+        str(m4.id),
+        str(m3.id),
+        str(m2.id),
+        str(m1.id),
+    ]
+
+    limited = await offline.client.get("/api/memories", params={"limit": 2})
+    assert limited.status_code == 200
+    assert [item["id"] for item in limited.json()] == [str(m4.id), str(m3.id)]
+    assert (await offline.client.get("/api/memories", params={"limit": 0})).status_code == 422
+    assert (await offline.client.get("/api/memories", params={"limit": 501})).status_code == 422
+
+    by_session = await offline.client.get(
+        "/api/memories", params={"session_id": str(offline.store.session_id)}
+    )
+    assert by_session.status_code == 200
+    assert [item["id"] for item in by_session.json()] == [str(m2.id), str(m1.id)]
+
+    only_approved = await offline.client.get("/api/memories", params={"approved": "true"})
+    assert only_approved.status_code == 200
+    assert [item["id"] for item in only_approved.json()] == [str(m3.id), str(m2.id)]
+
+    combined = await offline.client.get(
+        "/api/memories",
+        params={"session_id": str(offline.store.session_id), "approved": "false"},
+    )
+    assert combined.status_code == 200
+    assert [item["id"] for item in combined.json()] == [str(m1.id)]
+
+    for params in (
+        {"kind": "unknown"},
+        {"scope": "unknown"},
+        {"q": "x" * 201},
+        {"before_id": "not-a-uuid"},
+        {"q": "solar", "before_id": str(m3.id)},
+    ):
+        assert (await offline.client.get("/api/memories", params=params)).status_code == 422
+
+    # PATCH /api/memories/{id}
+    assert (await offline.client.patch(f"/api/memories/{m1.id}", json={})).status_code == 422
+    assert (
+        await offline.client.patch(f"/api/memories/{uuid4()}", json={"approved": True})
+    ).status_code == 404
+    patched = await offline.client.patch(
+        f"/api/memories/{m1.id}",
+        json={"content": "Updated fact", "approved": True},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["content"] == "Updated fact"
+    assert patched.json()["approved"] is True
+
+    # DELETE /api/memories/{id}
+    missing_memory = await offline.client.delete(f"/api/memories/{uuid4()}")
+    assert missing_memory.status_code == 404
+    deleted = await offline.client.delete(f"/api/memories/{m1.id}")
+    assert deleted.status_code == 204
+    assert m1.id not in offline.store.memories
+
+
+async def test_memories_bounds_ranked_search_without_affecting_browse(offline, monkeypatch):
+    query = AsyncMock(return_value=[])
+    monkeypatch.setattr(db, "list_memories", query)
+
+    for params, term, limit in (
+        ({"q": " solar ", "limit": 500}, "solar", 100),
+        ({"q": "solar", "limit": 7}, "solar", 7),
+        ({"q": " ", "limit": 500}, "", 500),
+        ({"limit": 101}, "", 101),
+    ):
+        response = await offline.client.get("/api/memories", params=params)
+        assert response.status_code == 200 and response.json() == []
+        assert query.await_args.kwargs["q"] == term
+        assert query.await_args.kwargs["limit"] == limit
+
+
+@pytest.mark.parametrize("selection", ["environment", "registered", "plan"])
+async def test_distillation_uses_turn_submodel(offline, monkeypatch, selection):
+    runtime = api.app.state.runtime
+    selected = DummyLM([])
+    if selection == "plan":
+        monkeypatch.setattr(
+            http_models, "chat_defaults", AsyncMock(return_value=(object(), {"sub": "local"}))
+        )
+        monkeypatch.setattr(http_models.chatgpt_plan, "build_lm", lambda *_: (selected, "local"))
+    elif selection == "registered":
+        offline.store.workspace_overrides["sub_llm_model"] = f"provider/{uuid4()}/model"
+        monkeypatch.setattr(
+            http_models, "_registered_chat_model", AsyncMock(return_value=(selected, "registered"))
+        )
+    else:
+        runtime.sub_lm = selected
+    observed = []
+
+    async def predict(self, **kwargs):
+        if self.signature is memories_api.MemoryGate:
+            return SimpleNamespace(
+                worth_saving=SimpleNamespace(value=True, probability=1),
+                action=SimpleNamespace(value="insert"),
+                scope=SimpleNamespace(value="session"),
+            )
+        if self.signature is memories_api.DistillMemory:
+            observed.append(dspy.settings.lm)
+            return SimpleNamespace(content="Retain currency", supersedes_id=None)
+        raise AssertionError(self.signature)
+
+    async def solve(workspace):
+        assert workspace.sub_lm is selected
+        return dspy.Prediction(answer="EUR", history=dspy.History(messages=[]))
+
+    monkeypatch.setattr(agent, "run_workspace_task", solve)
+    monkeypatch.setattr(dspy.Predict, "aforward", predict)
+    monkeypatch.setattr(db, "save_or_update_memory", AsyncMock())
+    offline.memory.side_effect = _real_consolidate
+    response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert response.status_code == 200
+    assert observed == [selected]
+
+
+_real_consolidate = memories_api.consolidate_memory

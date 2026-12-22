@@ -21,14 +21,14 @@ def serve():
     import dspy
     import pandas as pd
     import uvicorn
-    from fleet_rlm import agent, api
+    from fleet_rlm import agent, api, workspace_files
     from fleet_rlm.config import Settings
     from fleet_rlm.http.turn import execution as turn
     from fleet_rlm.http.turn import workspace as turn_workspace
 
     sys.path.insert(0, str(ROOT / "backend/tests"))
-    from test_phase3_api import OfflineStorage
-    from test_projects import _Sandbox
+    from support.api import OfflineStorage
+    from support.sandbox import MemorySandbox
 
     settings = Settings(_env_file=None, skills_dir=ROOT / "backend/skills")
     db = urlparse(settings.database_url)
@@ -59,7 +59,7 @@ def serve():
     current = ContextVar("offline_sandbox")
 
     async def sandbox(*args, owner_run_id, **kwargs):
-        vm = _Sandbox()
+        vm = MemorySandbox()
         vm.id = str(owner_run_id)
         current.set(vm)
         return vm
@@ -91,7 +91,6 @@ def serve():
         return dspy.Prediction(
             answer=f"Offline simulation · {scope} {total} units · saved gross {saved} units "
             f"· difference {total - saved:+d} units",
-            history=workspace.inputs.history,
         )
 
     async def discover(vm, *args, **kwargs):
@@ -113,6 +112,7 @@ def serve():
     turn.consolidate_turn = AsyncMock()
     turn.chat_sandbox = sandbox
     turn.hydrate_workspace = AsyncMock(return_value=0)
+    workspace_files.stage_bundled_skill_files = AsyncMock(return_value={})
     turn_workspace.list_new_artifacts = discover
     turn_workspace.download_workspace_file = download
     agent.run_workspace_task = simulate

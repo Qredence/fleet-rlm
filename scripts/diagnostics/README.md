@@ -52,7 +52,7 @@ are unavailable to the commands.
   "criteria": ["Keep the agreed behavior for valid and invalid input"],
   "ui": false,
   "checks": [
-    {"argv": ["backend/.venv/bin/pytest", "backend/tests/test_phase2_engine.py"], "baseline": "pass"}
+    {"argv": ["backend/.venv/bin/pytest", "backend/tests/test_rlm.py"], "baseline": "pass"}
   ]
 }
 ```

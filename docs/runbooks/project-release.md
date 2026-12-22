@@ -88,7 +88,7 @@ serve_worker "$APP" 8001
 ```bash
 cd "$APP/backend"
 # Step 1, once in each mode
-FLEET_RUN_PHASE2_LIVE=1 uv run --locked pytest -q tests/test_phase2_engine.py -k 'live_daytona_enforces_worker_deadline or live_streamed_worker_failure_recovery'
+FLEET_RUN_PHASE2_LIVE=1 uv run --locked pytest -q tests/test_interpreter.py -k 'live_daytona_enforces_worker_deadline or live_streamed_worker_failure_recovery'
 cd "$REPO"
 uv run --locked --project "$APP/backend" python scripts/fleet_workflow_baseline.py --daytona-migration v2 --url "$FLEET_STAGING_URL" --repeats 5 --output-dir "$EVIDENCE/workflows"
 cd "$REPO/frontend"

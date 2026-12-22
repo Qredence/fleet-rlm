@@ -18,12 +18,7 @@ from dspy.primitives.sandbox_guest import CALL_TOOL
 from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
-from test_phase3_api import (
-    settings as settings,
-)
-from test_phase3_api import (
-    workspace_api as workspace_api,
-)
+from support.sandbox import MemorySandbox
 
 from fleet_rlm import agent, db, maintenance, memory
 from fleet_rlm.activity import RunActivity
@@ -588,28 +583,6 @@ async def test_lineage_marks_stale_and_unknown_results(project):
     assert pinned["results/total.txt"]["freshness"] == "current"
 
 
-class _Sandbox:
-    def __init__(self):
-        self.files = {}
-        self.removed = []
-
-        async def run(*, argv, **_options):
-            path, sha256, _size = argv[-3:]
-            matches = hashlib.sha256(self.files.get(path, b"")).hexdigest() == sha256
-            return SimpleNamespace(exit_code=0 if matches else 1)
-
-        async def remove(path, *, recursive):
-            assert recursive
-            self.removed.append(path)
-
-        async def upload(source, destination, *, atomic):
-            assert atomic
-            self.files[destination] = source.read_bytes()
-
-        self.process = SimpleNamespace(run=run)
-        self.fs = SimpleNamespace(upload_file=upload, remove=remove)
-
-
 def _view(t, root, selected=(), session_id=None):
     turn = SimpleNamespace(
         project_id=UUID(t.p),
@@ -617,7 +590,7 @@ def _view(t, root, selected=(), session_id=None):
         project_revision=root.project_revision,
         selected_project_files=selected,
     )
-    sandbox = _Sandbox()
+    sandbox = MemorySandbox()
     return sandbox, lambda stack, activity=None: project_files.ProjectFiles(
         t.runtime, turn, sandbox, stack, 5, activity
     )

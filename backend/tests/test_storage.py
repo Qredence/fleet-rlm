@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import threading
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from botocore.exceptions import ClientError
@@ -18,7 +20,11 @@ from fleet_rlm.datasets import (
     same_db_endpoint,
     validate_and_summarize_jsonl,
 )
-from fleet_rlm.storage import ObjectStorage, StorageError, StorageIntegrityError
+from fleet_rlm.storage import (
+    ObjectStorage,
+    StorageError,
+    StorageIntegrityError,
+)
 
 
 def _make_settings(**overrides: Any) -> Settings:
@@ -211,3 +217,91 @@ def test_opt_datasets_validation_secret_scan_scrub_and_endpoint_normalization() 
         rows, summary = validate_and_summarize_jsonl(raw, target, strict_secrets=False)  # type: ignore[arg-type]
         assert len(rows) == summary["row_count"]
         assert len(rows) >= (3 if target == "rlm" else 2)
+
+
+async def test_storage_checks_persisted_bytes_with_botocore_streaming_body(monkeypatch, tmp_path):
+    content = b"verified workspace file"
+    digest = hashlib.sha256(content).hexdigest()
+    source = tmp_path / "source.txt"
+    source.write_bytes(content)
+    target = tmp_path / "target.txt"
+    raw = BytesIO(content)
+    body = StreamingBody(raw, len(content))
+    sdk = Mock(
+        create_multipart_upload=Mock(return_value={"UploadId": "fixture-upload"}),
+        upload_part=Mock(return_value={"ETag": "fixture-etag"}),
+        get_object=Mock(return_value={"Body": body, "ContentLength": len(content)}),
+    )
+    monkeypatch.setattr("fleet_rlm.storage.boto3.client", Mock(return_value=sdk))
+    storage = ObjectStorage(
+        Settings(
+            _env_file=None,
+            database_url="postgresql://localhost/unused",
+            database_direct_url="postgresql://localhost/unused",
+            daytona_api_key="offline",
+            llm_model="openai/gpt-4o-mini",
+            sub_llm_model="openai/gpt-4o-mini",
+            llm_api_key="offline",
+            s3_endpoint_url="https://storage.example.test",
+            s3_access_key_id="fixture-key",
+            s3_secret_access_key="fixture-secret",
+        )
+    )
+
+    async def register(upload_id):
+        assert upload_id == "fixture-upload"
+        sdk.upload_part.assert_not_called()
+
+    saved = await storage.put("object", source, register=register)
+    assert saved == (digest, len(content))
+    sdk.complete_multipart_upload.assert_called_once()
+    assert raw.closed
+    sdk.get_object.assert_called_once_with(Bucket=storage.bucket, Key="object")
+    sdk.get_object.return_value["Body"] = StreamingBody(BytesIO(content), len(content))
+    await storage.download("object", target, sha256=digest, size=len(content))
+    assert target.read_bytes() == content
+
+    changed = BytesIO(b"x" * len(content))
+    sdk.get_object.return_value["Body"] = StreamingBody(changed, len(content))
+    sdk.upload_part.reset_mock()
+    with pytest.raises(StorageIntegrityError, match="hash"):
+        await storage.put("object", source, register=register)
+    assert changed.closed
+
+    sdk.delete_object.assert_not_called()  # The registered session owns reclamation.
+    sdk.upload_part.reset_mock()
+    sdk.abort_multipart_upload.side_effect = RuntimeError("abort failed")
+    with pytest.raises(RuntimeError, match="lease lost"):
+        await storage.put(
+            "object", source, register=AsyncMock(side_effect=RuntimeError("lease lost"))
+        )
+    sdk.upload_part.assert_not_called()
+    sdk.abort_multipart_upload.assert_called_once()
+    sdk.abort_multipart_upload.reset_mock(side_effect=True)
+
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def slow_initiation(**_kwargs):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=5)
+        return {"UploadId": "cancelled-upload"}
+
+    sdk.create_multipart_upload.side_effect = slow_initiation
+    sdk.upload_part.reset_mock()
+    register_cancelled = AsyncMock()
+    upload = asyncio.create_task(storage.put("object", source, register=register_cancelled))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        upload.cancel()
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await upload
+    register_cancelled.assert_not_awaited()
+    sdk.upload_part.assert_not_called()
+    sdk.abort_multipart_upload.assert_called_once_with(
+        Bucket=storage.bucket, Key="object", UploadId="cancelled-upload"
+    )
