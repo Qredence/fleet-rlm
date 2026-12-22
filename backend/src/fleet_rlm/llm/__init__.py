@@ -17,7 +17,6 @@ from .credentials import (
 from .dialects import PROVIDER_DIALECTS, chat_reasoning_efforts
 from .endpoints import EndpointValidationError, validate_database_url, validate_endpoint_url
 from .factory import (
-    FLOATING_DECISION_MODELS,
     KEYLESS_API_KEY,
     RoleModelConfig,
     build_dspy_lm,

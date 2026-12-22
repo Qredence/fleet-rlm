@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 from typing import Any
+from urllib.parse import urlsplit
 
 import dspy
 import httpx
@@ -560,18 +561,19 @@ def test_build_dspy_lm_routes_every_dialect_natively(
     assert lm.kwargs["timeout"] == 30
 
 
-def test_settings_lm_preserves_empty_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("base_url", "key"), [("", ""), ("https://gateway.invalid/v1", KEYLESS_API_KEY)]
+)
+def test_settings_lm_without_a_key_ignores_the_host_environment(
+    monkeypatch: pytest.MonkeyPatch, base_url: str, key: str
+) -> None:
     monkeypatch.setenv("XAI_API_KEY", "ambient-test-key")
-    settings = _make_settings(
-        llm_model="xai/grok-4.3",
-        llm_api_key="",
-        llm_base_url="https://gateway.invalid/v1",
-    )
+    settings = _make_settings(llm_model="xai/grok-4.3", llm_api_key="", llm_base_url=base_url)
 
     selection = select_backend(settings_lm(settings, settings.llm_model))
 
-    assert selection.clients["api_base"] == settings.llm_base_url
-    assert selection.clients["api_key"] == ""
+    assert selection.clients.get("api_base", "") == base_url
+    assert selection.clients["api_key"] == key
 
 
 def test_settings_lm_uses_chat_for_openai_compatible_gateways() -> None:
@@ -585,6 +587,56 @@ def test_settings_lm_uses_chat_for_openai_compatible_gateways() -> None:
     assert settings_lm(settings, "xai/grok-4.3").model_type == "auto"
     hosted = _make_settings(llm_model="openai/gpt-5.4", llm_api_key="test-key", llm_base_url="")
     assert settings_lm(hosted, hosted.llm_model).model_type == "auto"
+
+
+class _Sent(BaseException):
+    """Carries the request that would have left the process."""
+
+
+@pytest.fixture
+def sent_by(monkeypatch: pytest.MonkeyPatch):
+    def capture(_transport, request):
+        raise _Sent(urlsplit(request.url).path, json.loads(request.body)["model"])
+
+    monkeypatch.setattr(StdlibTransport, "stream", capture)
+
+    def send(lm: dspy.LM) -> tuple[str, str]:
+        with pytest.raises(_Sent) as sent:
+            lm.copy(cache=False, num_retries=0)("fixture")
+        return sent.value.args
+
+    return send
+
+
+@pytest.mark.parametrize("name", ["openai/org/model", "openai:org/model"])
+def test_workspace_gateway_always_uses_chat(sent_by, name: str) -> None:
+    settings = _make_settings(
+        llm_model=name, llm_api_key="test-key", llm_base_url="https://gateway.invalid/v1"
+    )
+    assert sent_by(settings_lm(settings, name)) == ("/v1/chat/completions", "org/model")
+
+
+def test_workspace_vllm_model_from_setup_is_routed(sent_by) -> None:
+    settings = _make_settings(
+        llm_model="vllm/org/model", llm_api_key="", llm_base_url="http://localhost:8000/v1"
+    )
+    sent = sent_by(settings_lm(settings, settings.llm_model))
+    assert sent == ("/v1/chat/completions", "org/model")
+
+
+@pytest.mark.parametrize(
+    ("dialect", "model"),
+    [
+        ("openai_compatible", "openai/gpt-oss-120b"),
+        ("openrouter", "openrouter/auto"),
+        ("groq", "groq/compound"),
+    ],
+)
+def test_registered_models_are_sent_as_the_provider_lists_them(
+    sent_by, dialect: str, model: str
+) -> None:
+    lm = build_dspy_lm(dialect, "auto", model, "test-key", "https://gateway.invalid/v1")
+    assert sent_by(lm)[1] == model
 
 
 async def test_keyless_promotion_provider_does_not_use_host_env_key(
@@ -638,31 +690,32 @@ def test_normalize_and_floating_decision_models() -> None:
     assert normalize_decision_model("   ") is None
     assert normalize_decision_model("typesafe:", dialect="typesafe") is None
     assert normalize_decision_model(" typesafe/jev-1.14.0 ") == "typesafe:jev-1.14.0"
-    assert normalize_decision_model("jev-1.14.0", dialect="typesafe") == "typesafe:jev-1.14.0"
-    assert (
-        normalize_decision_model("gateway-model", dialect="openai_compatible")
-        == "openai-chat:gateway-model"
-    )
-    for model, dialect in (
-        ("typesafe:jev-latest", None),
-        ("  typesafe:jev-latest  ", None),
-        ("typesafe/jev-preview", None),
-        ("jev-latest", None),
-        ("jev-preview", "typesafe"),
-        ("jev-latest", "openai_compatible"),
-        (f"provider/{uuid4()}/jev-latest", None),
-        (f"provider/{uuid4()}/typesafe/jev-preview", None),
+    for saved in ("jev-1.14.0", "typesafe:jev-1.14.0", "typesafe/jev-1.14.0"):
+        assert normalize_decision_model(saved, dialect="typesafe") == "typesafe:jev-1.14.0"
+    for saved in ("gateway-model", "openai-chat:gateway-model"):
+        gateway = normalize_decision_model(saved, dialect="openai_compatible")
+        assert gateway == "openai-chat:gateway-model"
+    for model in (
+        "typesafe:jev-latest",
+        "  typesafe:jev-latest  ",
+        "typesafe/jev-preview",
+        "TypeSafe:Jev-Latest",
+        "jev-latest",
+        "openai-chat:jev-latest",
+        f"provider/{uuid4()}/jev-latest",
+        f"provider/{uuid4()}/typesafe/jev-preview",
     ):
-        assert is_floating_decision_model(model, dialect=dialect), (model, dialect)
-    for model, dialect in (
-        ("typesafe:jev-1.14.0", None),
-        ("jev-1.14.0", "typesafe"),
-        ("typesafe:", "typesafe"),
-        (f"provider/{uuid4()}/jev-1.14.0", None),
-        (None, None),
-        ("   ", None),
+        assert is_floating_decision_model(model), model
+    for model in (
+        "typesafe:jev-1.14.0",
+        "jev-1.14.0",
+        "typesafe:",
+        f"provider/{uuid4()}/jev-1.14.0",
+        "my-jev-latest",
+        None,
+        "   ",
     ):
-        assert not is_floating_decision_model(model, dialect=dialect), (model, dialect)
+        assert not is_floating_decision_model(model), model
 
 
 @pytest.mark.parametrize("bad_model", ["   ", "jev-latest", "typesafe/jev-preview"])

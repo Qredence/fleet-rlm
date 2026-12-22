@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import cast
 
 from ..config import ProviderApiMode, ProviderDialect
 
@@ -15,10 +14,8 @@ class ProviderDialectSpec:
     label: str
     default_base_url: str | None
     default_api_mode: ProviderApiMode = "auto"
-    auth_scheme: Literal["bearer", "x-api-key", "x-goog-api-key"] = "bearer"
     requires_api_key: bool = True
     requires_base_url: bool = False
-    models_path: str = "/models"
     supports_api_mode: bool = False
 
     @property
@@ -41,14 +38,9 @@ PROVIDER_DIALECTS: dict[ProviderDialect, ProviderDialectSpec] = {
             requires_base_url=True,
             supports_api_mode=True,
         ),
+        ProviderDialectSpec("anthropic", "Anthropic", "https://api.anthropic.com/v1"),
         ProviderDialectSpec(
-            "anthropic", "Anthropic", "https://api.anthropic.com/v1", auth_scheme="x-api-key"
-        ),
-        ProviderDialectSpec(
-            "gemini",
-            "Google Gemini",
-            "https://generativelanguage.googleapis.com/v1beta",
-            auth_scheme="x-goog-api-key",
+            "gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta"
         ),
         ProviderDialectSpec("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
         ProviderDialectSpec("xai", "xAI", "https://api.x.ai/v1"),
@@ -68,76 +60,41 @@ PROVIDER_DIALECTS: dict[ProviderDialect, ProviderDialectSpec] = {
             default_api_mode="chat",
             requires_api_key=False,
         ),
-        ProviderDialectSpec(
-            "typesafe",
-            "TypeSafe (Jev)",
-            "https://api.typesafe.ai",
-            models_path="/v1/models",
-        ),
+        ProviderDialectSpec("typesafe", "TypeSafe (Jev)", "https://api.typesafe.ai"),
     )
 }
 
 
-_OPENAI_COMPAT_DIALECTS = frozenset({"openai_compatible", "openai-compatible", "openai-chat"})
-_OPENAI_MODEL_PREFIXES = ("openai-chat:", "openai-chat/", "openai:", "openai/")
-
-
-def _model_id_without_prefix(model: str, prefixes: Sequence[str]) -> str:
-    for prefix in prefixes:
-        if model.lower().startswith(prefix):
-            model = model[len(prefix) :]
-            break
-    if not model:
-        raise ValueError("model must include a non-empty model identifier")
-    return model
-
-
-def _openai_model_and_type(
-    model: str, api_mode: ProviderApiMode, *, compatible: bool
-) -> tuple[str, ProviderApiMode]:
-    bare = _model_id_without_prefix(model, _OPENAI_MODEL_PREFIXES)
-    chat_prefix = model.lower().startswith(("openai-chat:", "openai-chat/"))
-    if api_mode == "chat" or (api_mode == "auto" and (compatible or chat_prefix)):
-        return f"openai-chat:{bare}", "chat"
-    # Colon-qualified routing keeps a namespaced model ID intact for native Responses.
-    separator = ":" if "/" in bare else "/"
-    return f"openai{separator}{bare}", api_mode
+# Prefixes that name the route, or that a provider adds in front of its own model IDs.
+_OPENAI_PREFIXES = ("openai:", "openai-chat:")
+_ROUTE_PREFIXES = {
+    "openai": _OPENAI_PREFIXES,
+    "openai-chat": _OPENAI_PREFIXES,
+    "gemini": ("gemini:", "models/"),
+    "typesafe": ("typesafe:", "typesafe/"),
+}
 
 
 def format_model_and_type(
     dialect: str | None, api_mode: ProviderApiMode, model: str
 ) -> tuple[str, ProviderApiMode]:
-    cleaned = model.strip()
-    if not cleaned:
-        raise ValueError("model must be a non-empty string")
-
-    normalized = (dialect or "").strip().lower()
-    if not normalized:
-        # CLI credentials may already identify a native or configured DSPy route.
-        return cleaned, api_mode
-    if normalized == "openai" or normalized in _OPENAI_COMPAT_DIALECTS:
-        return _openai_model_and_type(cleaned, api_mode, compatible=normalized != "openai")
-
-    if normalized == "sglang":
-        # DSPy requires the colon form for this CLI-only dialect.
-        bare = _model_id_without_prefix(cleaned, ("sglang:", "sglang/"))
-        return f"sglang:{bare}", api_mode
-
-    if normalized not in PROVIDER_DIALECTS:
-        # The standalone CLI also accepts lm15/custom provider aliases outside the registry.
-        if cleaned.lower().startswith((f"{normalized}:", f"{normalized}/")):
-            return cleaned, api_mode
-        return f"{normalized}/{cleaned}", api_mode
-
-    spec = PROVIDER_DIALECTS[cast(ProviderDialect, normalized)]
-    prefix = spec.dspy_prefix
-    bare = _model_id_without_prefix(cleaned, (f"{prefix}:", f"{prefix}/"))
-    if normalized == "gemini":
-        bare = _model_id_without_prefix(bare, ("models/",))
-    mode = "auto" if api_mode == "responses" and not spec.supports_api_mode else api_mode
-    # lm15 resolves `provider:model` for every built-in provider; vLLM, SGLang and
-    # TypeSafe do not resolve the slash form natively.
-    return f"{prefix}:{bare}", mode
+    """Name a model as DSPy's `provider:model`, which sends IDs with slashes unchanged."""
+    model = model.strip()
+    provider = dialect
+    if dialect in {"openai", "openai_compatible"}:
+        prefers_chat = dialect == "openai_compatible" or model.startswith("openai-chat:")
+        if api_mode == "auto" and prefers_chat:
+            api_mode = "chat"
+        provider = "openai-chat" if api_mode == "chat" else "openai"
+    elif dialect and api_mode == "responses":
+        api_mode = "auto"
+    if provider:
+        for prefix in _ROUTE_PREFIXES.get(provider, (f"{provider}:",)):
+            model = model.removeprefix(prefix)
+    if not model:
+        raise ValueError("model must include a non-empty model identifier")
+    # Without a dialect, CLI credentials already name a complete DSPy route.
+    return (f"{provider}:{model}" if provider else model), api_mode
 
 
 _STANDARD_EFFORTS = ("low", "medium", "high")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -82,15 +83,9 @@ def optimizer_secrets[K: str](
     return list(dict.fromkeys(s for s in secrets if len(s) >= 4))
 
 
-# Registered providers without a stored key send this placeholder so DSPy never falls
-# back to a host provider environment key.
+# Providers without a key send this placeholder, because DSPy refuses an empty key and would
+# otherwise read one from the host environment.
 KEYLESS_API_KEY = "fleet-keyless"
-
-
-FLOATING_DECISION_MODELS: frozenset[str] = frozenset(
-    {"typesafe:jev-latest", "typesafe:jev-preview"}
-)
-_FLOATING_JEV_ALIASES: frozenset[str] = frozenset({"jev-latest", "jev-preview"})
 
 
 def normalize_decision_model(
@@ -99,36 +94,18 @@ def normalize_decision_model(
     dialect: str | None = None,
     api_mode: ProviderApiMode = "auto",
 ) -> str | None:
-    if not isinstance(model, str):
+    cleaned = (model or "").strip()
+    if dialect is None and cleaned.lower().startswith(("typesafe:", "typesafe/")):
+        dialect, cleaned = "typesafe", cleaned[9:].strip()
+    try:
+        return format_model_and_type(dialect, api_mode, cleaned)[0]
+    except ValueError:
         return None
-    cleaned = model.strip()
-    if not cleaned:
-        return None
-    if dialect:
-        try:
-            normalized, _ = format_model_and_type(dialect, api_mode, cleaned)
-        except ValueError:
-            return None
-        return normalized
-    lower = cleaned.lower()
-    if lower.startswith(("typesafe:", "typesafe/")):
-        bare = cleaned[9:].strip()
-        return f"typesafe:{bare}" if bare else None
-    return cleaned
 
 
-def is_floating_decision_model(model: str | None, *, dialect: str | None = None) -> bool:
-    cleaned = normalize_decision_model(model, dialect=dialect)
-    if cleaned is None:
-        return False
-    lower = cleaned.lower()
-    if lower.startswith("provider/"):
-        parts = cleaned.split("/", 2)
-        return len(parts) == 3 and is_floating_decision_model(parts[2])
-    if lower in FLOATING_DECISION_MODELS or lower in _FLOATING_JEV_ALIASES:
-        return True
-    tail = lower.rsplit(":", 1)[-1].rsplit("/", 1)[-1]
-    return tail in _FLOATING_JEV_ALIASES
+def is_floating_decision_model(model: str | None) -> bool:
+    """Whether a model name follows new Jev releases instead of pinning one."""
+    return re.search(r"(^|[:/])\s*jev-(latest|preview)\s*$", (model or "").lower()) is not None
 
 
 def build_dspy_lm(
@@ -171,13 +148,18 @@ def resolve_decision_lm(
 
 
 def settings_lm(settings: Settings, name: str) -> dspy.LM:
-    # An explicit empty key prevents DSPy from falling back to provider environment keys.
-    api_key = settings.llm_api_key.get_secret_value()
+    # An explicit key, even an empty one, stops DSPy from reading provider environment keys.
+    options: dict[str, Any] = {"api_key": settings.llm_api_key.get_secret_value()}
     if settings.llm_base_url:
-        # OpenAI-compatible gateways reject Responses history, so multi-step RLM turns use Chat.
-        model_type = "chat" if name.lower().startswith(("openai/", "openai:")) else "auto"
-        return dspy.LM(name, api_key=api_key, api_base=settings.llm_base_url, model_type=model_type)
-    return dspy.LM(name, api_key=api_key)
+        options["api_base"] = settings.llm_base_url
+        options["api_key"] = options["api_key"] or KEYLESS_API_KEY
+        if name.lower().startswith(("openai/", "openai:")):
+            # OpenAI-compatible gateways reject Responses history, so multi-step RLM turns use
+            # Chat. DSPy applies the model type to the slash form only.
+            name, options["model_type"] = f"openai/{name[7:]}", "chat"
+    if name.startswith("vllm/"):
+        name = f"vllm:{name[5:]}"  # DSPy has no slash form for vLLM.
+    return dspy.LM(name, **options)
 
 
 def role_lm(spec: RoleModelConfig) -> dspy.LM:

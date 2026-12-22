@@ -14,9 +14,14 @@ All notable changes to this project are documented in this file.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
 - Several internal Python modules are now packages, so import paths such as `fleet_rlm.llm_registry` and `fleet_rlm.opt_datasets` changed. The `fleet-rlm` command, `fleet_rlm.api:app` and `python -m fleet_rlm.optimize` did not.
 - An RLM dataset with a malformed verifier, such as text where a list belongs, stops when a run loads it and names the line and field. Before, such a check compared single characters or failed in every case.
+- Registered models are sent under the exact name the provider lists. If you typed a provider's name in front of a model, such as `anthropic/claude-opus-5-6` on an Anthropic provider, remove it.
+- In the optimizer's credentials file, write the gateway dialect as `openai_compatible`. The spelling `openai-compatible` no longer works.
 
 ### Fixed
 
+- Models whose real name starts with their provider, such as `openai/gpt-oss-120b` on a gateway, `openrouter/auto` and `groq/compound`, no longer lose that part of the name.
+- A workspace gateway set with an `openai:` model name uses Chat Completions, as one set with `openai/` does.
+- A workspace that uses vLLM, or a gateway or local server without an API key, can answer. Before, every model call failed.
 - The model picker lists a gateway's models when the gateway labels them `"type": "model"`, as Anthropic's API does, or returns them under `models`.
 - A workspace file named like a Python module, such as `json.py`, no longer breaks file browsing, Python execution, and every later turn in its session.
 - A turn that fails while removing its temporary files no longer keeps an answer and files that were never saved.
