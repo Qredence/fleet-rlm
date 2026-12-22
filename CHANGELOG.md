@@ -11,6 +11,7 @@ All notable changes to this project are documented in this file.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Copying a conversation's files into a new sandbox takes fewer Daytona calls, so its first turn starts sooner.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
+- Several internal Python modules are now packages, so import paths such as `fleet_rlm.llm_registry` and `fleet_rlm.opt_datasets` changed. The `fleet-rlm` command, `fleet_rlm.api:app` and `python -m fleet_rlm.optimize` did not.
 - An RLM dataset with a malformed verifier, such as text where a list belongs, stops when a run loads it and names the line and field. Before, such a check compared single characters or failed in every case.
 
 ### Fixed

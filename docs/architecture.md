@@ -111,6 +111,8 @@ API optimization jobs use `<chat-experiment>-optimization`. The standalone optim
 
 Backend tests follow the code. [`tests/`](../backend/tests/) has files named after the module they cover, [`tests/api/`](../backend/tests/api/) sends requests to the whole application, and [`tests/optimization/`](../backend/tests/optimization/) covers datasets, the optimizer and its jobs. Fakes that several files share are in [`tests/support/`](../backend/tests/support/).
 
+The [import contracts](../backend/pyproject.toml) fix the order of the backend modules, and every new top-level module needs a place in it. Only the interpreter package may import Daytona, only the API module and the HTTP package may import FastAPI, and only the storage adapter may import the S3 SDK. Ruff limits each function in `backend/src/` to complexity 10.
+
 [CircleCI](../.circleci/continue-config.yml) runs both package checks for pull requests and main. The [release pipeline](../.circleci/deploy.yml) checks the built wheel and public PyPI download. See [Daytona v2 staging and rollout](daytona-v2-migration.md) for sandbox release checks and the [evaluation guide](evaluation.md#results-of-record) for model results.
 
 The [Neon role rehearsal](runbooks/operating-fleet-rlm.md#rehearse-neon-roles) covers runtime and migration permissions and the contention probe. [Open operational checks](runbooks/operating-fleet-rlm.md#open-operational-checks) lists outstanding deployment work.
