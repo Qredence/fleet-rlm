@@ -3427,6 +3427,29 @@ def test_daytona_sandbox_pool_concurrency_staging_and_partial_startup_cleanup(
     assert deleted_ids == ["sb-pool-1"]
 
 
+@pytest.mark.parametrize("body_fails", [False, True])
+def test_daytona_pool_cleanup_failure_never_hides_the_body_error(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog, body_fails: bool
+) -> None:
+    @asynccontextmanager
+    async def broken_cleanup(_daytona, _settings):
+        yield SimpleNamespace(id="sb")
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", lambda _s: nullcontext())
+    monkeypatch.setattr(interpreter, "ephemeral_sandbox", broken_cleanup)
+    monkeypatch.setattr(interpreter, "make_interpreter_factory", lambda *_args: None)
+
+    def use_pool():
+        with optimize.offline._ephemeral_daytona_pool(settings):
+            if body_fails:
+                raise RuntimeError("body failed")
+
+    with pytest.raises(RuntimeError, match="body failed" if body_fails else "cleanup failed"):
+        use_pool()
+    assert ("Daytona cleanup failed" in caplog.text) is body_fails
+
+
 def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
     settings: Settings,
     tmp_path: Path,

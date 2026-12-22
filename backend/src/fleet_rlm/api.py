@@ -19,7 +19,7 @@ from . import db as store
 from .config import Settings
 from .db.projects import ProjectError
 from .http import chat, dependencies, optimizations, projects, providers, settings, workspace
-from .http.dependencies import _WORKSPACE_STARTUP_HELP, DbDep, Runtime, RuntimeDep, require_auth
+from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, Runtime, RuntimeDep, require_auth
 from .interpreter import (
     DatasetVolumeError,
     DatasetVolumeObjectMissing,
@@ -150,7 +150,7 @@ async def session_not_found(_request: Request, _error: store.SessionNotFoundErro
 @app.exception_handler(SandboxStartupError)
 async def sandbox_startup_error(_request: Request, error: SandboxStartupError) -> JSONResponse:
     _LOG.warning("Workspace startup failed (%s)", type(error.__cause__ or error).__name__)
-    return JSONResponse({"detail": _WORKSPACE_STARTUP_HELP}, status_code=503)
+    return JSONResponse({"detail": WORKSPACE_STARTUP_HELP}, status_code=503)
 
 
 @app.exception_handler(DaytonaError)

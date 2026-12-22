@@ -15,7 +15,7 @@ from ..interpreter import SandboxStartupError
 from ..skills import SkillRegistry
 from ..tracing import active_span, experiment_link, record
 from ..workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
-from .dependencies import _WORKSPACE_STARTUP_HELP, Runtime
+from .dependencies import WORKSPACE_STARTUP_HELP, Runtime
 
 
 class _TurnPermit:
@@ -104,7 +104,7 @@ def _turn_failure_message(
     if isinstance(error, TimeoutError):
         return "Turn timed out"
     if isinstance(error, SandboxStartupError):
-        return _WORKSPACE_STARTUP_HELP
+        return WORKSPACE_STARTUP_HELP
     if isinstance(error, (ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch)):
         return str(error)
     return "Turn failed"

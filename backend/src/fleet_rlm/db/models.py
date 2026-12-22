@@ -36,7 +36,6 @@ _OPT_JOB_LOCK_INDEX = "uq_optimization_jobs_one_active_per_target"
 _ACTIVE_OPT_JOB = text("status IN ('queued', 'running')")
 _OPT_PROMOTION_LOCK_INDEX = "uq_optimization_promotions_one_active_per_target"
 _ACTIVE_OPT_PROMOTION = text("active = true")
-_RLM_PROMOTION_LOCK = (0x464C4545, 1)
 _LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 _OPT_DATASET_NAME_CONSTRAINT = "uq_optimization_datasets_name"
 _UPLOAD_LEASE = timedelta(minutes=5)

@@ -22,7 +22,6 @@ from .core import _on_conflict
 from .models import (
     _OPT_JOB_LOCK_INDEX,
     _OPT_PROMOTION_LOCK_INDEX,
-    _RLM_PROMOTION_LOCK,
     ACTIVE_JOBS,
     JsonObject,
     LLMProvider,
@@ -41,6 +40,8 @@ from .models import (
     StaleRlmIncumbentError,
     TerminalStatus,
 )
+
+_RLM_PROMOTION_LOCK = (0x464C4545, 1)
 
 
 async def create_optimization_dataset(

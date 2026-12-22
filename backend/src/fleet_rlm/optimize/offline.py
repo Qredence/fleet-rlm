@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -521,28 +521,22 @@ def _ephemeral_daytona_pool(
             ready.set_result(_DaytonaSandboxPool(slots, loop))
             await asyncio.wrap_future(release)
 
-    def serve() -> None:
-        try:
-            asyncio.run(lifecycle())
-        except BaseException as error:
-            if ready.done():
-                raise
-            ready.set_exception(error)
-
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="fleet-optimize-daytona") as worker:
-        finished = worker.submit(serve)
+        finished = worker.submit(lambda: asyncio.run(lifecycle()))
+        failed = True
         try:
-            failed = True
+            wait((ready, finished), return_when=FIRST_COMPLETED)
+            if not ready.done():
+                finished.result()  # Startup failed: raise its error.
             yield ready.result()
             failed = False
         finally:
             release.set_result(None)
-            try:
-                finished.result()
-            except BaseException:
-                if not failed:
-                    raise
-                _LOG.warning("Daytona cleanup failed after optimization error", exc_info=True)
+            error = finished.exception()
+            if error and not failed:
+                raise error
+            if error and ready.done():
+                _LOG.warning("Daytona cleanup failed after optimization error", exc_info=error)
 
 
 @contextmanager
