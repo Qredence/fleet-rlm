@@ -2,34 +2,61 @@
 
 import asyncio
 import re
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import dspy
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, StringConstraints
 
 from .. import chatgpt_plan, llm_registry
 from .. import db as store
-from ..config import Settings
+from ..config import (
+    ExecTimeoutSeconds,
+    HistoryMaxChars,
+    HistoryMaxTurns,
+    RlmMaxDepth,
+    RlmMaxIters,
+    RlmMaxLlmCalls,
+    RlmMaxOutputChars,
+    Settings,
+)
 from ..dspy_internals import select_backend
 from .dependencies import Runtime, _local_chatgpt
 
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
+ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class WorkspaceSettingsFields(BaseModel):
-    llm_model: str = Field(min_length=1)
-    sub_llm_model: str = Field(min_length=1)
-    decision_model: str = Field(min_length=1)
-    rlm_max_iters: int = Field(ge=1, le=100)
-    rlm_max_llm_calls: int = Field(ge=1, le=500)
-    rlm_max_depth: int = Field(ge=1, le=7)
-    rlm_max_output_chars: int = Field(ge=500, le=200_000)
-    history_max_turns: int = Field(ge=0, le=100)
-    history_max_chars: int = Field(ge=1_000, le=200_000)
-    daytona_exec_timeout_seconds: int = Field(ge=5, le=600)
+    llm_model: ModelName
+    sub_llm_model: ModelName
+    decision_model: ModelName
+    rlm_max_iters: RlmMaxIters
+    rlm_max_llm_calls: RlmMaxLlmCalls
+    rlm_max_depth: RlmMaxDepth
+    rlm_max_output_chars: RlmMaxOutputChars
+    history_max_turns: HistoryMaxTurns
+    history_max_chars: HistoryMaxChars
+    daytona_exec_timeout_seconds: ExecTimeoutSeconds
+
+
+class WorkspaceSettingsPatch(BaseModel, extra="forbid"):
+    """Fields to override. Null removes an override."""
+
+    llm_model: ModelName | None = None
+    sub_llm_model: ModelName | None = None
+    decision_model: ModelName | None = None
+    rlm_max_iters: RlmMaxIters | None = None
+    rlm_max_llm_calls: RlmMaxLlmCalls | None = None
+    rlm_max_depth: RlmMaxDepth | None = None
+    rlm_max_output_chars: RlmMaxOutputChars | None = None
+    history_max_turns: HistoryMaxTurns | None = None
+    history_max_chars: HistoryMaxChars | None = None
+    daytona_exec_timeout_seconds: ExecTimeoutSeconds | None = None
 
 
 _EDITABLE_SETTINGS_FIELDS = frozenset(WorkspaceSettingsFields.model_fields)
@@ -54,9 +81,7 @@ def _sanitize_overrides(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _settings_fields(settings: Settings) -> WorkspaceSettingsFields:
-    return WorkspaceSettingsFields(
-        **{field: getattr(settings, field) for field in _EDITABLE_SETTINGS_FIELDS}
-    )
+    return WorkspaceSettingsFields.model_validate(settings, from_attributes=True)
 
 
 def _merge_settings(base: Settings, overrides: dict[str, Any]) -> Settings:
@@ -265,24 +290,8 @@ async def _request_decision_lm(runtime: Runtime, effective: Settings) -> dspy.Ba
     return runtime.decision_lm
 
 
-class LLMProviderModelItem(BaseModel):
-    id: str
-    label: str | None = None
-    owned_by: str | None = None
-
-
-def cached_models(provider: store.LLMProvider) -> list[LLMProviderModelItem]:
-    raw_models = provider.cached_models_json or []
-    models: list[LLMProviderModelItem] = []
-    for entry in raw_models:
-        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]:
-            models.append(
-                LLMProviderModelItem(
-                    id=entry["id"],
-                    label=entry.get("label") if isinstance(entry.get("label"), str) else None,
-                    owned_by=(
-                        entry.get("owned_by") if isinstance(entry.get("owned_by"), str) else None
-                    ),
-                )
-            )
-    return models
+def cached_models(provider: store.LLMProvider) -> list[llm_registry.ProviderModel]:
+    return [
+        llm_registry.ProviderModel.model_validate(model)
+        for model in provider.cached_models_json or []
+    ]

@@ -16,8 +16,8 @@ from ..db import projects as catalog
 from ..db.models import Deliverable, Project, ProjectFile, ProjectSkill
 from .dependencies import (
     DbDep,
+    DisplayName,
     RuntimeDep,
-    _clean_display_name,
     _skill_registry,
     _TemporaryFileResponse,
 )
@@ -38,12 +38,12 @@ Revision = Annotated[int, Field(ge=0, le=2**63 - 1)]
 
 
 class ProjectCreate(BaseModel, extra="forbid"):
-    name: str
+    name: DisplayName
 
 
 class ProjectEdit(BaseModel, extra="forbid"):
     expected_revision: Revision
-    name: str | None = None
+    name: DisplayName | None = None
     archive: bool = False
 
 
@@ -71,7 +71,7 @@ class Page(BaseModel):
 @router.post("", status_code=201)
 async def create_project(payload: ProjectCreate, db: DbDep) -> ProjectView:
     async with db.begin():
-        project = Project(name=_clean_display_name(payload.name, field_label="Name"))
+        project = Project(name=payload.name)
         db.add(project)
     return ProjectView.model_validate(project)
 
@@ -102,11 +102,10 @@ async def get_project(project_id: UUID, db: DbDep) -> ProjectView:
 async def edit_project(project_id: UUID, payload: ProjectEdit, db: DbDep) -> ProjectView:
     if not payload.archive and payload.name is None:
         raise HTTPException(422, "Choose a name or archive the project")
-    name = (
-        _clean_display_name(payload.name, field_label="Name") if payload.name is not None else None
-    )
     return ProjectView.model_validate(
-        await catalog.edit_project(db, project_id, payload.expected_revision, name, payload.archive)
+        await catalog.edit_project(
+            db, project_id, payload.expected_revision, payload.name, payload.archive
+        )
     )
 
 

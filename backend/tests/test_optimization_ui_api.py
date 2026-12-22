@@ -1206,8 +1206,8 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     async def fake_fetch(dialect, base_url, api_key=None, *, allow_private=False, timeout=8.0):
         observed_probe.update({"dialect": dialect, "base_url": base_url, "api_key": api_key})
         return [
-            {"id": "gpt-4.1", "label": "GPT-4.1", "owned_by": "openai"},
-            {"id": "gpt-4.1-mini", "label": "GPT-4.1 Mini"},
+            llm_registry.ProviderModel(id="gpt-4.1", label="GPT-4.1", owned_by="openai"),
+            llm_registry.ProviderModel(id="gpt-4.1-mini", label="GPT-4.1 Mini"),
         ]
 
     monkeypatch.setattr(llm_registry, "fetch_provider_models", fake_fetch)
@@ -1298,6 +1298,52 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     mem_store.promotions.clear()
     deleted_resp = await client.delete(f"/api/optimizations/providers/{provider_id}")
     assert deleted_resp.status_code == 204
+
+
+async def test_provider_edits_keep_replace_or_clear_the_saved_key(opt_app) -> None:
+    created = await opt_app.client.post(
+        "/api/optimizations/providers",
+        json={
+            "name": "  Gateway  ",
+            "dialect": "openai_compatible",
+            "base_url": "https://one.example/v1",
+            "api_key": "sk-proj-first-key-1111",
+            "default_model": "  ",
+        },
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["name"] == "Gateway"
+    assert created.json()["default_model"] is None
+    url = f"/api/optimizations/providers/{created.json()['id']}"
+    row = opt_app.store.providers[UUID(created.json()["id"])]
+
+    async def edit(**changes):
+        response = await opt_app.client.patch(url, json=changes)
+        key = row.api_key_ciphertext
+        return response.status_code, key and llm_registry.decrypt_secret(key, opt_app.settings)
+
+    first = "sk-proj-first-key-1111"
+    for changes in (
+        {"name": None},
+        {"dialect": None},
+        {"api_mode": None},
+        {"name": " "},
+        {"name": "bell\x07"},
+        {"name": "x" * 121},
+        {"base_url": ""},
+        {"base_url": "https://two.example/v1"},
+        {"base_url": "https://two.example/v1", "api_key": " "},
+        {"unknown": 1},
+    ):
+        assert await edit(**changes) == (422, first), changes
+    assert await edit(api_key=" ", default_model="gpt-4.1") == (200, first)
+    assert await edit(base_url="https://one.example/v1") == (200, first)
+    second = "sk-proj-second-key-2222"
+    assert await edit(base_url="https://two.example/v1", api_key=f" {second} ") == (200, second)
+    assert row.base_url == "https://two.example/v1"
+    assert await edit(clear_api_key=True, api_key=first) == (200, None)
+    assert await edit(api_key=first) == (200, first)
+    assert await edit(base_url="https://three.example/v1", api_key=None) == (200, None)
 
 
 @pytest.mark.parametrize(

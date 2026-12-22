@@ -16,6 +16,8 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import AfterValidator
+from pydantic_core import PydanticCustomError
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -130,13 +132,24 @@ def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
-def _clean_display_name(raw: str, *, field_label: str, max_length: int = 120) -> str:
-    cleaned = raw.strip()
-    if not cleaned or len(cleaned) > max_length:
-        raise HTTPException(422, f"{field_label} must be between 1 and {max_length} characters")
-    if _has_control_chars(cleaned):
-        raise HTTPException(422, f"{field_label} must not contain control characters")
-    return cleaned
+def _display_name(value: str) -> str:
+    name = value.strip()
+    if not 1 <= len(name) <= 120 or _has_control_chars(name):
+        raise PydanticCustomError(
+            "display_name", "Use a name of 1 to 120 characters without control characters"
+        )
+    return name
+
+
+def _refuse_null(value: Any) -> Any:
+    if value is None:
+        raise PydanticCustomError("null", "Leave this field out instead of sending null")
+    return value
+
+
+DisplayName = Annotated[str, AfterValidator(_display_name)]
+# Blank text means the same as null.
+OptionalText = Annotated[str | None, AfterValidator(lambda value: (value or "").strip() or None)]
 
 
 WORKSPACE_STARTUP_HELP = (

@@ -15,12 +15,21 @@ from math import ceil
 from pathlib import Path, PurePosixPath
 from time import monotonic
 from types import MappingProxyType
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 import dspy
 import yaml
 from dspy.experimental import Noul
-from pydantic import BaseModel, Field
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    Strict,
+    StringConstraints,
+    ValidationError,
+)
 
 from .config import Settings
 from .llm_registry import (
@@ -182,7 +191,7 @@ def parse_installed_skill(content: bytes) -> SkillDefinition:
     """Installed skills are data only, so their path never names a shipped skill directory."""
     if b"\x00" in content:
         raise ValueError("SKILL.md must not contain NUL characters")
-    skill = _parse_skill(content, Path("SKILL.md"), strict=True)
+    skill = parse_skill(content, Path("SKILL.md"))
     return replace(
         skill,
         path=Path("installed") / skill.name / "SKILL.md",
@@ -312,16 +321,37 @@ def load_host_tools(
 
 
 def _load_skill(path: Path, *, bundled: bool = False) -> SkillDefinition:
-    skill = _parse_skill(path.read_bytes(), path, strict=bundled)
+    skill = parse_skill(path.read_bytes(), path, strict=bundled)
     if bundled and skill.name != path.parent.name:
         raise ValueError(f"{path}: skill name must match its directory")
     return skill
 
 
-def _parse_skill(content: bytes, path: Path, *, strict: bool) -> SkillDefinition:
-    if strict and len(content) > MAX_SKILL_BYTES:
-        raise ValueError("SKILL.md must be at most 64 KiB")
-    lines = content.decode("utf-8").splitlines(keepends=True)
+def _split_names(value: object) -> object:
+    return value.split() if isinstance(value, str) else value
+
+
+_NonEmptyText = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1)]
+_Names = Annotated[
+    list[_NonEmptyText],
+    Strict(),
+    BeforeValidator(_split_names),
+    AfterValidator(lambda names: list(dict.fromkeys(names))),
+]
+
+
+class _Frontmatter(BaseModel):
+    name: _NonEmptyText
+    description: _NonEmptyText
+    allowed_tools: _Names = Field(
+        default=[], validation_alias=AliasChoices("allowed_tools", "allowed-tools")
+    )
+    mcp_servers: _Names = []
+
+
+def _read_frontmatter(text: str, path: Path) -> tuple[_Frontmatter, str]:
+    """Split a SKILL.md document into its validated YAML header and its instructions."""
+    lines = text.splitlines(keepends=True)
     if not lines or lines[0].strip() != "---":
         raise ValueError(f"{path}: expected YAML frontmatter")
     try:
@@ -331,41 +361,38 @@ def _parse_skill(content: bytes, path: Path, *, strict: bool) -> SkillDefinition
         raise ValueError(f"{path}: invalid YAML frontmatter") from error
     if not isinstance(metadata, dict):
         raise ValueError(f"{path}: expected a frontmatter mapping")
+    try:
+        header = _Frontmatter.model_validate(metadata)
+    except ValidationError as error:
+        field = error.errors()[0]["loc"][0]
+        rule = (
+            "be a nonempty string" if field in {"name", "description"} else "contain nonempty names"
+        )
+        raise ValueError(f"{path}: {field} must {rule}") from error
+    return header, "".join(lines[end + 1 :]).strip()
 
-    def required(key: str) -> str:
-        value = metadata.get(key)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{path}: {key} must be a nonempty string")
-        return value.strip()
 
-    def names(key: str) -> tuple[str, ...]:
-        value = metadata.get(key, [])
-        if isinstance(value, str):
-            value = value.split()
-        if not isinstance(value, list) or any(
-            not isinstance(item, str) or not item.strip() for item in value
-        ):
-            raise ValueError(f"{path}: {key} must contain nonempty names")
-        return tuple(dict.fromkeys(item.strip() for item in value))
-
-    name, description = required("name"), required("description")
-    body = "".join(lines[end + 1 :]).strip()
+def parse_skill(content: bytes, path: Path, *, strict: bool = True) -> SkillDefinition:
+    """Read a SKILL.md document. Bundled and installed Skills must meet the strict rules."""
+    if strict and len(content) > MAX_SKILL_BYTES:
+        raise ValueError("SKILL.md must be at most 64 KiB")
+    header, body = _read_frontmatter(content.decode("utf-8"), path)
     if strict:
-        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) or len(name) > 64:
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", header.name) or len(header.name) > 64:
             raise ValueError(
                 "Skill name must be a lowercase kebab-case name of up to 64 characters"
             )
-        if len(description) > 1024:
+        if len(header.description) > 1024:
             raise ValueError("Skill description must be at most 1024 characters")
         if not body:
             raise ValueError("SKILL.md must include instructions after its frontmatter")
     return SkillDefinition(
-        name,
-        description,
+        header.name,
+        header.description,
         body,
         path,
-        names("allowed_tools" if "allowed_tools" in metadata else "allowed-tools"),
-        names("mcp_servers"),
+        tuple(header.allowed_tools),
+        tuple(header.mcp_servers),
         revision=hashlib.sha256(content).hexdigest(),
     )
 

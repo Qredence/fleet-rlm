@@ -779,6 +779,7 @@ async def test_models_reads_the_configured_gateway(offline, monkeypatch):
                     {"id": "openai/a-model", "architecture": {"output_modalities": ["text"]}},
                     {"id": "org/z-model"},
                     {"id": "org/chat-model", "type": "language"},
+                    {"id": "claude-model", "display_name": "Claude", "type": "model"},
                     {"id": "bfl/flux-2-pro", "type": "image"},
                     {"id": "openai/text-embedding-3-small", "type": "embedding"},
                     {"id": "image-only", "architecture": {"output_modalities": ["image"]}},
@@ -801,6 +802,7 @@ async def test_models_reads_the_configured_gateway(offline, monkeypatch):
         "workspace_default": "openai/default",
         "catalog_status": "ready",
         "models": [
+            {"id": "openai/claude-model", "label": "claude-model"},
             {"id": "openai/openai/a-model", "label": "openai/a-model"},
             {"id": "openai/org/chat-model", "label": "org/chat-model"},
             {"id": "openai/org/z-model", "label": "org/z-model"},

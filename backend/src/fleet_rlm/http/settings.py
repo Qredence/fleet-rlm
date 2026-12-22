@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, Field
 
 from .. import chatgpt_plan, llm_registry
 from .. import db as store
@@ -23,6 +23,7 @@ from .dependencies import (
 from .models import (
     CatalogModel,
     WorkspaceSettingsFields,
+    WorkspaceSettingsPatch,
     _effective_settings,
     _merge_settings,
     _registered_model_reference,
@@ -33,38 +34,6 @@ from .models import (
 )
 
 router = APIRouter()
-
-
-_NON_EMPTY_SETTINGS_FIELDS = (
-    "llm_model",
-    "sub_llm_model",
-    "decision_model",
-)
-
-
-class WorkspaceSettingsPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    llm_model: str | None = None
-    sub_llm_model: str | None = None
-    decision_model: str | None = None
-    rlm_max_iters: int | None = Field(default=None, ge=1, le=100)
-    rlm_max_llm_calls: int | None = Field(default=None, ge=1, le=500)
-    rlm_max_depth: int | None = Field(default=None, ge=1, le=7)
-    rlm_max_output_chars: int | None = Field(default=None, ge=500, le=200_000)
-    history_max_turns: int | None = Field(default=None, ge=0, le=100)
-    history_max_chars: int | None = Field(default=None, ge=1_000, le=200_000)
-    daytona_exec_timeout_seconds: int | None = Field(default=None, ge=5, le=600)
-
-    @field_validator(*_NON_EMPTY_SETTINGS_FIELDS)
-    @classmethod
-    def validate_non_empty(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Must not be empty")
-        return cleaned
 
 
 GateState = Literal["none", "verified", "floating", "mismatch", "unknown"]
@@ -325,7 +294,7 @@ async def _workspace_settings_view(
     )
 
 
-async def _gateway_model_labels(base_url: str, api_key: str) -> list[str]:
+async def _gateway_models(base_url: str, api_key: str) -> list[str]:
     base = httpx.URL(base_url)
     if (
         base.scheme not in {"http", "https"}
@@ -340,28 +309,7 @@ async def _gateway_model_labels(base_url: str, api_key: str) -> list[str]:
         response = await client.get(url, headers={"Authorization": f"Bearer {api_key}"})
         response.raise_for_status()
         payload = response.json()
-
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
-        raise ValueError("Invalid model catalog response")
-    labels: set[str] = set()
-    for entry in payload["data"]:
-        if not isinstance(entry, dict) or not isinstance(label := entry.get("id"), str):
-            continue
-        if not label or any(char.isspace() or not char.isprintable() for char in label):
-            continue
-        model_type = entry.get("type")
-        if (
-            isinstance(model_type, str)
-            and model_type
-            and model_type not in {"language", "chat", "text"}
-        ):
-            continue
-        architecture = entry.get("architecture")
-        output = architecture.get("output_modalities") if isinstance(architecture, dict) else None
-        if isinstance(output, list) and output and "text" not in output:
-            continue
-        labels.add(label)
-    return sorted(labels, key=lambda label: (label.casefold(), label))
+    return [model.id for model in llm_registry.parse_models(payload)]
 
 
 @router.get("/models")
@@ -389,12 +337,18 @@ async def list_models(runtime: RuntimeDep, response: Response, request: Request)
     status: Literal["ready", "unavailable", "unconfigured"] = "unconfigured"
     if effective.llm_base_url:
         try:
-            labels = await _gateway_model_labels(
+            names = await _gateway_models(
                 effective.llm_base_url, effective.llm_api_key.get_secret_value()
             )
-            models.extend(CatalogModel(id=f"openai/{label}", label=label) for label in labels)
+            models.extend(CatalogModel(id=f"openai/{name}", label=name) for name in names)
             status = "ready"
-        except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
+        except (
+            httpx.HTTPError,
+            httpx.InvalidURL,
+            llm_registry.ProviderProbeError,
+            TimeoutError,
+            ValueError,
+        ):
             status = "unavailable"
     return ModelCatalog(
         workspace_default=local_default or effective.llm_model,
@@ -413,7 +367,7 @@ async def get_settings(runtime: RuntimeDep) -> WorkspaceSettingsView:
 async def patch_settings(
     payload: WorkspaceSettingsPatch, runtime: RuntimeDep
 ) -> WorkspaceSettingsView:
-    changes = {field: getattr(payload, field) for field in payload.model_fields_set}
+    changes = payload.model_dump(exclude_unset=True)
     if any(
         chatgpt_plan.is_plan_model(changes.get(role))
         for role in (

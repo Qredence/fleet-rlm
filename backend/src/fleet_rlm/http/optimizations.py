@@ -27,8 +27,8 @@ from ..storage import StorageError
 from .dependencies import (
     Runtime,
     RuntimeDep,
-    _clean_display_name,
     _display_endpoint_url,
+    _display_name,
     _safe_component,
     _skill_registry,
 )
@@ -506,11 +506,10 @@ async def upload_optimization_dataset(
     filename = file.filename or "dataset.jsonl"
     if not _safe_component(filename) or not filename.endswith(".jsonl"):
         raise HTTPException(422, "Dataset filename must be a clean .jsonl filename")
-    resolved_name = _clean_display_name(
-        name if isinstance(name, str) and name.strip() else filename,
-        field_label="Dataset name",
-        max_length=120,
-    )
+    try:
+        resolved_name = _display_name((name or "").strip() or filename)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
     if "/" in resolved_name or "\\" in resolved_name:
         raise HTTPException(422, "Dataset name must not contain path separators")
 
