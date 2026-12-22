@@ -4,7 +4,9 @@ import hashlib
 import importlib.util
 import json
 import logging
+import os
 import re
+import stat
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
@@ -98,11 +100,7 @@ class SkillRegistry:
         return registry.with_installed(read_installed_snapshot(settings.installed_skills_file))
 
     def pin_names(self) -> dict[str, SkillDefinition]:
-        by_name = {skill.name: skill for skill in self.skills}
-        workbook = by_name.get("xlsx")
-        if workbook and workbook.path.parent.parent.resolve() == bundled_skills_dir().resolve():
-            by_name.setdefault("spreadsheet-audit", workbook)
-        return by_name
+        return {skill.name: skill for skill in self.skills}
 
     def label_names(self, settings: Settings | None) -> SkillLabelNames:
         return {
@@ -137,7 +135,7 @@ class SkillRegistry:
         return SkillRegistry(tuple(sorted(skills.values(), key=lambda skill: skill.name)))
 
     def validate_install(self, content: bytes) -> SkillDefinition:
-        """Parse a candidate install. Bundled names and their aliases stay reserved."""
+        """Parse a candidate install. Bundled names stay reserved."""
         skill = parse_installed_skill(content)
         if skill.name in self.pin_names():
             raise FileExistsError(f"Skill '{skill.name}' already exists")
@@ -217,9 +215,68 @@ class SkillSelection:
     decision_model: str | None = None
 
 
-def _host_tools_path(skill: SkillDefinition) -> Path | None:
+_EXCLUDED_SUPPORT_SUFFIXES = frozenset({".pyc", ".pyo"})
+
+
+def _bundled_skill_dir(skill: SkillDefinition) -> Path | None:
+    if skill.path.parent.name != skill.name:
+        return None
+    bundled_root = bundled_skills_dir().resolve()
+    if skill.path.parent.parent.resolve() != bundled_root:
+        return None
     directory = skill.path.parent.resolve()
-    if directory.parent != bundled_skills_dir().resolve() or directory.name != skill.name:
+    if directory.parent != bundled_root or directory.name != skill.name or not directory.is_dir():
+        return None
+    return directory
+
+
+def _is_excluded_support_path(relative: PurePosixPath) -> bool:
+    if relative.as_posix() == "scripts/host_tools.py":
+        return True
+    if relative.suffix in _EXCLUDED_SUPPORT_SUFFIXES:
+        return True
+    return any(part.startswith(".") or part == "__pycache__" for part in relative.parts)
+
+
+def _is_allowed_support_dir(current: Path, name: str) -> bool:
+    return not name.startswith(".") and name != "__pycache__" and not (current / name).is_symlink()
+
+
+def _collect_support_tree(root: Path, folder: str, out: dict[str, bytes]) -> None:
+    subdir = root / folder
+    if subdir.is_symlink() or not subdir.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(subdir, followlinks=False):
+        current = Path(dirpath)
+        dirnames[:] = sorted(name for name in dirnames if _is_allowed_support_dir(current, name))
+        for name in sorted(filenames):
+            path = current / name
+            rel = PurePosixPath(path.relative_to(root).as_posix())
+            if _is_excluded_support_path(rel) or not stat.S_ISREG(path.lstat().st_mode):
+                continue
+            out[rel.as_posix()] = path.read_bytes()
+
+
+def skill_support_files(skill: SkillDefinition) -> dict[str, bytes]:
+    """Return bundled support files under scripts/ and references/ as sorted POSIX relpaths."""
+    directory = _bundled_skill_dir(skill)
+    if directory is None:
+        return {}
+    collected: dict[str, bytes] = {}
+    for folder in ("references", "scripts"):
+        _collect_support_tree(directory, folder, collected)
+    return dict(sorted(collected.items()))
+
+
+def skill_support_digest(files: Mapping[str, bytes]) -> str:
+    """Deterministic SHA-256 over sorted (relpath, sha256(content)) pairs."""
+    pairs = [[relpath, hashlib.sha256(files[relpath]).hexdigest()] for relpath in sorted(files)]
+    return hashlib.sha256(_json_text(pairs).encode("utf-8")).hexdigest()
+
+
+def _host_tools_path(skill: SkillDefinition) -> Path | None:
+    directory = _bundled_skill_dir(skill)
+    if directory is None:
         return None
     path = directory / "scripts" / "host_tools.py"
     return path if path.is_file() else None
@@ -652,16 +709,24 @@ def select_skills(
 
 
 _SKILL_PREVIEW_CHARS = 4000
+_SKILL_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 class _ActiveSkills(str, dspy.SandboxSerializable):
     """Give DSPy whole sections to preview while the sandbox receives the full string."""
 
     _preview: str
+    _named_spans: tuple[tuple[str, int, int], ...]
 
-    def __new__(cls, value: str, preview: str | None = None) -> Self:
+    def __new__(
+        cls,
+        value: str,
+        preview: str | None = None,
+        named_spans: Sequence[tuple[str, int, int]] = (),
+    ) -> Self:
         instance = super().__new__(cls, value)
         instance._preview = value if preview is None else preview
+        instance._named_spans = tuple(named_spans)
         return instance
 
     def sandbox_setup(self) -> str:
@@ -678,30 +743,133 @@ class _ActiveSkills(str, dspy.SandboxSerializable):
         return self._preview
 
 
-def render_active_skills(skills: Sequence[SkillDefinition]) -> str:
-    if not skills:
-        return ""
-    sections = [f"## {skill.name}\n{skill.body}" for skill in skills]
-    full_text = "\n\n".join(sections)
-    if len(full_text) <= _SKILL_PREVIEW_CHARS:
-        return _ActiveSkills(full_text)
+_SKILL_DIR_NOTE = "run scripts directly, do not dump source/refs unless stuck"
 
+
+def _skill_dir_line(skill: SkillDefinition, skill_dirs: Mapping[str, str] | None) -> str:
+    skill_dir = skill_dirs.get(skill.name) if skill_dirs else None
+    if not skill_dir:
+        return ""
+    files = skill_support_files(skill)
+    if not files:
+        return ""
+    return f"Skill dir: {skill_dir} ({', '.join(sorted(files))}; {_SKILL_DIR_NOTE})\n"
+
+
+def _render_skill_section(
+    skill: SkillDefinition,
+    skill_dirs: Mapping[str, str] | None,
+) -> str:
+    return f"## {skill.name}\n{_skill_dir_line(skill, skill_dirs)}{skill.body}"
+
+
+def _split_named_sections(
+    text: str,
+    known_names: Collection[str] = (),
+) -> list[tuple[str, int, int]]:
+    """Return `(name, start, end)` slices for top-level `## <name>` sections."""
+    starts: list[tuple[str, int]] = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        if line.startswith("## "):
+            name = line[3:].strip()
+            if name and (name in known_names or bool(_SKILL_NAME_RE.fullmatch(name))):
+                starts.append((name, pos))
+        pos += len(line)
+    spans: list[tuple[str, int, int]] = []
+    for idx, (name, start) in enumerate(starts):
+        end = starts[idx + 1][1] if idx + 1 < len(starts) else len(text)
+        # Exclude trailing separator blank lines so slice offsets match section content.
+        while end > start and text[end - 1] == "\n":
+            end -= 1
+        spans.append((name, start, end))
+    return spans
+
+
+def _build_active_skills(
+    full_text: str,
+    named_spans: Sequence[tuple[str, int, int]],
+) -> str:
+    if len(full_text) <= _SKILL_PREVIEW_CHARS or not named_spans:
+        return _ActiveSkills(full_text, named_spans=named_spans)
     notice = "Read omitted skill bodies from the full active_skills string in bounded slices."
     preview = [notice]
-    offset = 0
-    for skill, section in zip(skills, sections, strict=True):
-        end = offset + len(section)
-        preview.append(
-            f"## {skill.name}\nOmitted. Read active_skills[{offset}:{end}] in bounded slices."
-        )
-        offset = end + 2
-
+    for name, start, end in named_spans:
+        preview.append(f"## {name}\nOmitted. Read active_skills[{start}:{end}] in bounded slices.")
     size = len("\n\n".join(preview))
     if size > _SKILL_PREVIEW_CHARS:
-        return _ActiveSkills(full_text, f"{notice}\nFull length: {len(full_text)} characters.")
-    for index, section in enumerate(sections, start=1):
+        return _ActiveSkills(
+            full_text,
+            f"{notice}\nFull length: {len(full_text)} characters.",
+            named_spans=named_spans,
+        )
+    for index, (_name, start, end) in enumerate(named_spans, start=1):
+        section = full_text[start:end]
         updated_size = size + len(section) - len(preview[index])
         if updated_size <= _SKILL_PREVIEW_CHARS:
             preview[index] = section
             size = updated_size
-    return _ActiveSkills(full_text, "\n\n".join(preview))
+    return _ActiveSkills(full_text, "\n\n".join(preview), named_spans=named_spans)
+
+
+def inject_skill_dirs(
+    active_skills: str,
+    skills: Sequence[SkillDefinition],
+    skill_dirs: Mapping[str, str],
+) -> str:
+    """Attach Skill dir lines to existing skill sections without replacing custom bodies."""
+    if not active_skills:
+        return render_active_skills(skills, skill_dirs=skill_dirs)
+    updated = str(active_skills)
+    spans = list(active_skills._named_spans) if isinstance(active_skills, _ActiveSkills) else []
+    for skill in skills:
+        dir_line = _skill_dir_line(skill, skill_dirs)
+        if not dir_line:
+            continue
+        heading = f"## {skill.name}\n"
+        start = updated.find(heading)
+        if start == -1:
+            continue
+        if start > 0 and updated[start - 1] != "\n":
+            continue
+        after_heading = start + len(heading)
+        if updated.startswith("Skill dir: ", after_heading):
+            line_end = updated.find("\n", after_heading)
+            replace_end = len(updated) if line_end == -1 else line_end + 1
+            updated = updated[:after_heading] + dir_line + updated[replace_end:]
+        else:
+            replace_end = after_heading
+            updated = updated[:after_heading] + dir_line + updated[after_heading:]
+        delta = len(dir_line) - (replace_end - after_heading)
+        if spans and delta:
+            spans = [
+                (name, s + delta, e + delta)
+                if s > after_heading
+                else (name, s, e + delta)
+                if s < after_heading <= e
+                else (name, s, e)
+                for name, s, e in spans
+            ]
+    if isinstance(active_skills, _ActiveSkills):
+        return _build_active_skills(
+            updated, spans or _split_named_sections(updated, {s.name for s in skills})
+        )
+    return updated
+
+
+def render_active_skills(
+    skills: Sequence[SkillDefinition],
+    *,
+    skill_dirs: Mapping[str, str] | None = None,
+) -> str:
+    if not skills:
+        return ""
+    sections = [_render_skill_section(skill, skill_dirs) for skill in skills]
+    full_text = "\n\n".join(sections)
+    named_spans: list[tuple[str, int, int]] = []
+    offset = 0
+    for skill, section in zip(skills, sections, strict=True):
+        end = offset + len(section)
+        named_spans.append((skill.name, offset, end))
+        offset = end + 2
+    return _build_active_skills(full_text, named_spans)

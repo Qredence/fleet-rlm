@@ -163,6 +163,9 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
 
         async def turn(prompt, files, active_selection):
             manifest = await workspace_files.stage_workspace_bytes(sandbox, files, timeout=timeout)
+            skill_dirs = await workspace_files.stage_bundled_skill_files(
+                sandbox, active_selection.active_skills, timeout=timeout
+            )
             telemetry = rlm.TurnTelemetry()
             prediction = await agent.run_workspace_task(
                 agent.Workspace(
@@ -172,6 +175,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
                     run_id=str(uuid4()),
                     emit=emit,
                     selection=active_selection,
+                    skill_dirs=skill_dirs,
                     root_lm=root,
                     sub_lm=sub,
                     telemetry=telemetry,

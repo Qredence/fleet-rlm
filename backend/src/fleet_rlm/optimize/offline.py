@@ -363,6 +363,32 @@ class _OfflineWorkspaceProgram(dspy.Module):
         copied.rlm = self.rlm.deepcopy()
         return copied
 
+    def _stage_case_skills(
+        self,
+        slot: _SandboxSlot,
+        spec: opt_datasets.CaseSpec | None,
+        active_skills: str,
+    ) -> str:
+        if spec is None or not spec.skill_names or self._pool is None:
+            return active_skills
+        # Align with optimize/datasets.py so settings.skills_dir overrides are preserved.
+        by_name = skills.SkillRegistry.discover(self._settings).pin_names()
+        resolved = [by_name[name] for name in spec.skill_names if name in by_name]
+        if not resolved:
+            return active_skills
+        skill_dirs = self._pool.run_coro(
+            workspace_files.stage_bundled_skill_files(
+                slot.sandbox,
+                resolved,
+                timeout=self._settings.daytona_exec_timeout_seconds,
+            )
+        )
+        if not skill_dirs or len(resolved) != len(spec.skill_names):
+            return active_skills
+        if not active_skills:
+            return skills.render_active_skills(resolved, skill_dirs=skill_dirs)
+        return skills.inject_skill_dirs(active_skills, resolved, skill_dirs)
+
     def forward(
         self,
         task: str,
@@ -407,6 +433,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
         web_session = _OfflineWebResearch(resolved_web or {}, telemetry) if web_enabled else None
         collected_artifacts: dict[str, bytes] = {}
 
+        resolved_skills = active_skills
         with self._pool.checkout() if self._pool else nullcontext(None) as slot:
             if slot is not None and self._pool is not None:
                 staged_manifest = self._pool.run_coro(
@@ -418,6 +445,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 )
                 if staged_files or not resolved_manifest:
                     resolved_manifest = staged_manifest
+                resolved_skills = self._stage_case_skills(slot, spec, resolved_skills)
 
             scoped = rlm.scope_tools(self.rlm, spawn_enabled, web_enabled)
             state = _RolloutState(
@@ -430,7 +458,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
                 workspace=dict(
                     files_manifest=resolved_manifest,
                     memories=list(memories or []),
-                    active_skills=active_skills,
+                    active_skills=resolved_skills,
                     project_instructions=project_instructions,
                 ),
                 slot=slot,

@@ -1,12 +1,17 @@
 ---
 name: scientific-computing
-description: Run statistical tests, regression, numerical optimization, or equation solving when the answer depends on inference or numerical accuracy.
+description: Run statistical hypothesis tests, regression, uncertainty estimation, numerical optimization, ODE integration, or equation solving when the answer depends on inference, assumption checks, or numerical accuracy — not simple arithmetic.
 ---
 
-Respect the task's dependency constraints. Use NumPy or SciPy when allowed and helpful. Check finite inputs, sample size, units and the assumptions that affect interpretation. For example, check independence before applying a two-sample Welch test.
+## Input rigor & helper API
+Do not print `scripts/` source or `references/` files unless stuck. Respect dependency constraints; use `numpy`/`scipy` (plus `mpmath`/`gmpy2` for high precision). Never impute NaNs unless asked; drop NaNs per group/row and report analyzed sample sizes and dropped counts. Check finite inputs, sample sizes (`n >= 2` per group for Welch), non-zero variances, units, and assumptions (e.g., independence for Welch) before inference; refuse invalid inputs explicitly (`valid: false`, `p: null`). Import helpers directly:
+`sys.path.insert(0, f"{skill_dir}/scripts"); from stats_tools import welch_ttest_guarded, ols_with_diagnostics, check_root_residual`
+- `welch_ttest_guarded(control, treatment, alpha=0.05)`
+- `ols_with_diagnostics(X, y, feature_names)`
+- `check_root_residual(fn, root, tol=1e-9)`
 
-When the task preview has all required inputs, use them directly in the solver cell. If the work fits in one cell, solve, run the requested independent checks, write and check the artifacts, and call SUBMIT with the computed results and artifact paths in that cell. Require agreement before reporting validation success. Across cells, retain and reuse the validated results, check status and paths.
+## Single-cell execution & dispatch sensitivity
+When the task preview supplies all inputs, use them directly in the solver cell. If work fits in one cell, solve, run independent checks, write/check artifacts, and call `SUBMIT` in that cell; require agreement before reporting validation success. Across cells, reuse validated results and check status/paths. For dispatch sensitivity analysis, compare full validated action sequences in Python (`==`), generate one comparison sentence from equality or changed steps, and reuse that exact sentence in both report and `SUBMIT` — equal sequences mean the same dispatch even if cost differs.
 
-For sensitivity analysis, compare the full validated action sequences in Python. Generate one comparison sentence from equality or the changed steps. Use that sentence in both the report and SUBMIT. Equal sequences mean the same dispatch, even when the cost differs.
-
-For a root, substitute the solution into the original equation and check the residual at the problem’s scale. For inference, check the estimate, sample sizes and uncertainty using the chosen method. Report the method and relevant diagnostics, including uncertainty or convergence where applicable. Explain how invalid inputs limit the conclusion.
+## Verification & reporting
+Substitute roots into the original equation (`check_root_residual`) at problem scale. For OLS, verify residuals sum to ~0 and report `R²` and p-values. Report method, estimates, sample sizes, uncertainty, and convergence.

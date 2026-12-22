@@ -764,7 +764,7 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
     registry = SkillRegistry((*runtime.skills.skills, bundled.pin_names()["xlsx"]))
     api.app.state.runtime = replace(runtime, skills=registry)
     path = tmp_path / "leading-pins.jsonl"
-    row = {"task": "@spreadsheet-audit Inspect the workbook"}
+    row = {"task": "@xlsx Inspect the workbook"}
     unpinned = {"task": "Describe what @xlsx can do"}
 
     async def upload(first_row):
@@ -795,9 +795,10 @@ async def test_skill_dataset_upload_and_cli_agree_on_leading_pins(opt_app, tmp_p
     assert examples[0].pinned_skills == ["xlsx"]
 
     updated_labels = registry.label_names(opt_app.settings)
-    without_alias = dict(updated_labels)
-    del without_alias["spreadsheet-audit"]
-    for labels, count in ((without_alias, 0), (updated_labels, 1)):
+    assert "spreadsheet-audit" not in updated_labels
+    without_xlsx = dict(updated_labels)
+    del without_xlsx["xlsx"]
+    for labels, count in ((without_xlsx, 0), (updated_labels, 1)):
         summary = optimization_routes._summarize_builtin("skills", "builtin:skills", path, labels)
         assert summary is not None and summary.summary_json["positive_count"] == count
 

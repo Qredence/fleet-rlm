@@ -20,6 +20,7 @@ RUN uv pip uninstall --system pip \
     && ln -s pip /usr/local/bin/pip3.13
 
 COPY backend/skills/ /opt/skills/
-RUN chmod -R a-w /opt/skills \
+RUN rm -f /opt/skills/*/scripts/host_tools.py \
+    && chmod -R a-w /opt/skills \
     && mkdir -p /workspace/files /workspace/artifacts
 WORKDIR /workspace

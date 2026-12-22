@@ -128,7 +128,7 @@ def study(repeats, seed, smoke=False):
 
 
 TRANSFER_SKILL = "data-analysis"
-TRANSFER_DIGEST = "9b2452ee97d3139b7b3113bbaf80aaddfe09353a2980f2754020f7a61e3e1eeb"
+TRANSFER_DIGEST = "879933e6ca971b09184050b38415ec51f7d9a538d78278d97a85850187393f98"
 TRANSFER_TASKS = ("gross", "update", "net")
 # Development only. Never use these records for a held-out comparison.
 TRANSFER_PROJECTS = {

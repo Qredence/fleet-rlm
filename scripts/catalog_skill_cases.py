@@ -104,7 +104,7 @@ def catalog_cases():
             "plain-text-evidence",
             "Extract the dispatch count from findings.txt. "
             "Return JSON with count and source_section as an integer.",
-            ("document-extraction",),
+            (),
             {"count": 42, "source_section": 2},
             "findings.txt",
             findings,
@@ -145,7 +145,7 @@ def catalog_cases():
         Case(
             "pdf-scan",
             "Read the scanned note in depot.pdf. Return JSON with its seal_code and physical page.",
-            ("document-extraction",),
+            ("pdf",),
             {"seal_code": "VA74", "page": 2},
             "depot.pdf",
             _pdf(),
@@ -182,7 +182,7 @@ def catalog_cases():
             "Audit ledger.xlsx. Return JSON with the faulty_cell (sheet!cell), "
             "expected_total from the detail rows, and cached_value (null if "
             "absent).",
-            ("spreadsheet-audit",),
+            ("xlsx",),
             {"faulty_cell": "Detail!A4", "expected_total": 20, "cached_value": None},
             "ledger.xlsx",
             ledger,
@@ -587,7 +587,7 @@ def review_catalog(output, *, merged_formats=False, combined_workbook=False):
     )
 
 
-def evaluate_routing(output, *, merged_pdf=False):
+def evaluate_routing(output):
     """Run five independent selector passes, including multi-turn holdout prompts."""
     import json
     from concurrent.futures import ThreadPoolExecutor
@@ -599,8 +599,6 @@ def evaluate_routing(output, *, merged_pdf=False):
 
     settings = Settings()
     registry = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-    names = {skill.name for skill in registry.skills}
-    merged_workbook = "xlsx" in names and "spreadsheet-audit" not in names
     tasks = []
     path = settings.eval_datasets_dir / "skills.jsonl"
     for line in path.read_text().splitlines():
@@ -612,24 +610,11 @@ def evaluate_routing(output, *, merged_pdf=False):
             for name in (row["expected_skill"], *row.get("secondary_skills", []))
             if name
         ]
-        if "spreadsheet-audit" in names and not merged_workbook:
-            expected = [
-                "spreadsheet-audit" if name == "xlsx" else name for name in expected
-            ]
-        if merged_pdf and ".pdf" in row["task"].lower():
-            expected = [
-                "pdf" if name == "document-extraction" else name for name in expected
-            ]
         tasks.append(
             (row["lineage"], row["task"], expected, row.get("prior_turns", []))
         )
     for case in catalog_cases():
-        expected = list(case.skills)
-        if case.id == "xlsx-audit" and merged_workbook:
-            expected = ["xlsx"]
-        if case.id == "pdf-scan" and merged_pdf:
-            expected = ["pdf"]
-        tasks.append((case.id, case.prompt, expected, []))
+        tasks.append((case.id, case.prompt, list(case.skills), []))
 
     dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
     lm = dspy.LM(settings.decision_model, cache=False)
@@ -674,7 +659,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.routing:
-        evaluate_routing(args.output, merged_pdf=args.merged_formats)
+        evaluate_routing(args.output)
         raise SystemExit(0)
     review_catalog(
         args.output,

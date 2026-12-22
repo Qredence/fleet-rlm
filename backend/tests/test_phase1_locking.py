@@ -840,7 +840,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             )
         recalled = await recall_procedures(db, session.id, query, ["web-research"])
         assert [memory.id for memory in recalled] == [targeted.id, general.id]
-        recalled = await recall_procedures(db, session.id, query, ["spreadsheet-audit"])
+        recalled = await recall_procedures(db, session.id, query, ["xlsx"])
         assert [memory.id for memory in recalled] == [general.id]
         assert targeted.id not in {
             memory.id
@@ -862,7 +862,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
         assert recalled[0].source_run_id == typed.id
         for task, skills in (
             (procedure_query, []),
-            (procedure_query, ["spreadsheet-audit"]),
+            (procedure_query, ["xlsx"]),
             ("Count wild orchid species", ["web-research"]),
         ):
             assert targeted.id not in {

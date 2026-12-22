@@ -573,6 +573,7 @@ class CaseSpec:
     web_fixtures: dict[str, Any] | None = None
     enable_web_tools: bool = False
     enable_spawn_agent: bool = True
+    skill_names: tuple[str, ...] = ()
 
 
 def _example_split(example: dspy.Example) -> str | None:

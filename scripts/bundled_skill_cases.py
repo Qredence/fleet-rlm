@@ -93,7 +93,7 @@ def cases(*, vision_fallback: bool = False) -> list[Case]:
             "pdf-page-evidence",
             "Read depot.pdf. Return JSON only with crates, the 1-based source_page for that "
             "figure, and ocr_pages (the 1-based pages requiring OCR).",
-            ("document-extraction",),
+            ("pdf",),
             {"crates": 42, "source_page": 1, "ocr_pages": [2]},
             "depot.pdf",
             _pdf(),
@@ -104,7 +104,7 @@ def cases(*, vision_fallback: bool = False) -> list[Case]:
             "Return JSON only with total, hidden_rows (row numbers in Detail), formula (exact "
             "Detail!A4 formula), cached_value (null if absent), and `discrepancy` "
             "(number: Detail minus Summary).",
-            ("spreadsheet-audit",),
+            ("xlsx",),
             {
                 "total": 20,
                 "hidden_rows": [3],
@@ -188,7 +188,7 @@ def cases(*, vision_fallback: bool = False) -> list[Case]:
             "route-workbook",
             "Audit the sheets in ledger.xlsx and reconcile line-item totals. Identify any "
             "hidden rows and cells with formulas whose cached results are missing.",
-            ("spreadsheet-audit",),
+            ("xlsx",),
             filename="ledger.xlsx",
             contents=_workbook(),
             automatic=True,
