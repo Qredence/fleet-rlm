@@ -75,7 +75,8 @@ Check the [publication defaults](runbooks/operating-fleet-rlm.md#limit-artifact-
 on every worker. Include a warm turn that rejects 33 new outputs, then reload
 and download the previous committed file by digest. Verify no partial batch
 appears in Postgres or storage. A fast SDK lookup alone cannot clear the warm
-turn latency gate.
+turn latency gate. All gates last passed on 22 December 2026 for `b7e69aba9`
+([results](PRD/PROGRESS.md#hosted-release-checks--22-december-2026)).
 
 - **Go/no-go.** Require all sandbox, host S3, scripted trajectory, and full-stack correctness checks to pass with no missing trace or surviving test worker. Require five successful repetitions per real-model workflow and use the 120-second startup bound. When the deployed v2 release has evidence from the same workflows, models, and cache settings, flag any warm execution median more than 25% slower for review before rollout. A skipped required run leaves its gate pending.
 - **Rollout.** Promote the verified backend, image, and host configuration together. Smoke-test session creation, recursive execution, MLflow trace, artifact download, forced VM replacement, and clean deletion. Roll back to the last verified compatible backend and image if startup or deletion gates fail in production.

@@ -1,13 +1,13 @@
 # Project release rehearsal
 
-**Local two-worker qualification with hosted services authorized · 17 December 2026. Production and external hosting remain outside this run.**
+**Passed on 22 December 2026 ([results](../PRD/PROGRESS.md#hosted-release-checks--22-december-2026)). Production and external hosting were outside this run. A new run needs its own approval.**
 The [release checklist](../PRD/PROGRESS.md) tracks decisions. This sheet covers one synthetic staging window. Do not rerun the 144-attempt study.
 
 Cedar moved to the [efficiency backlog](../PRD/PROGRESS.md#milestone-c--efficiency-backlog) on 18 December. The original cost envelope below includes five turns no longer scheduled.
 
 ## Approval envelope
 
-Allow **$2.58 expected or $9.39 conservative** with the Ashburn 2× multiplier on sandbox compute, plus image build and storage. Cap **$15 total**, including a $3 cleanup reserve. These are planning quantities, not invoices. Validate account rates, capacity, current usage, region and model access before admission. Do not purchase subscriptions or infrastructure at this checkpoint.
+Allow **$2.58 expected or $9.39 conservative** with the Ashburn 2× multiplier on sandbox compute, plus image build and storage. Cap **$15 total**, including a $3 cleanup reserve. These are planning quantities, not invoices. Validate account rates, capacity, current usage, region and model access before admission. Linux VMs can be billed at twice the listed CPU price. The four expected sandbox-hours then cost about $2.13, not $1.07. Do not purchase subscriptions or infrastructure at this checkpoint.
 
 | Incremental resource | Expected | Conservative | Rate and basis |
 | --- | ---: | ---: | --- |
@@ -32,7 +32,7 @@ Release engineer owns the schedule, host, credentials, resource limits and clean
 
 1. Use a fresh private directory and empty environment without developer dotenv files. Set REPO to a clean copy of the reviewed tooling without a backend/.env file, APP and FALLBACK to empty directories, EVIDENCE to a new private directory and STAGE to an absolute, mode-600 shell-compatible staging env file. In STAGE, set FLEET_STAGING_REVISION to the last serving-code change and FLEET_FALLBACK_REVISION to the change that adds migration `0022`, both as full commit hashes ([why](../PRD/PROGRESS.md#current-release-status)). Run from a trusted host. Record the tooling Git SHA and diff digest separately. The offline tooling fingerprint below covers the tooling as committed with this runbook. Recompute it whenever those three files change.
 2. For a future external deployment only, after separate approval, assign an existing TLS hostname to the temporary host. Serve the built frontend at / and proxy /api, /healthz and /readyz without SSE buffering to loopback ports 8001 and 8002. Preserve host and scheme. Keep direct worker probes and MLflow on loopback. Restrict ingress to testers. Use distinct workspace and provider administrator tokens and FLEET_SHARED_DEPLOYMENT=true.
-3. Configure an isolated Neon PostgreSQL 18 branch with pgvector, private branch-local S3 credentials, pooled runtime and direct migrator URLs. Validate matching targets, grants and synthetic data before migration. Use a dedicated Daytona v2 project with a recorded immutable image ID, region and scoped credentials. Set provider keys on the host only. Export FLEET_DATABASE_URL, FLEET_DATABASE_DIRECT_URL, FLEET_S3_BUCKET, FLEET_S3_ENDPOINT_URL, FLEET_S3_REGION, the S3 access pair, FLEET_DAYTONA_API_KEY, FLEET_DAYTONA_IMAGE, FLEET_DAYTONA_REGION and the model settings from backend/.env.example. Ensure the temporary host has Bash, Git, uv, pnpm and a Playwright-compatible browser. Confirm DeepSeek V4.1 Flash for both roles, typesafe:jev-1.14.0, eleven bundled Skills, default routing, no added pins, compatible calibration and unchanged incumbent. Use the frozen worker limits 20/50/4/10000 on both workers. Record effective settings, provider snapshots and image IDs before testing.
+3. Configure an isolated Neon PostgreSQL 18 branch with pgvector, private branch-local S3 credentials, pooled runtime and direct migrator URLs. Validate matching targets, grants and synthetic data before migration. Use a dedicated Daytona v2 project with a recorded immutable image ID, region and scoped credentials. Set provider keys on the host only. Export FLEET_DATABASE_URL, FLEET_DATABASE_DIRECT_URL, FLEET_S3_BUCKET, FLEET_S3_ENDPOINT_URL, FLEET_S3_REGION, the S3 access pair, FLEET_DAYTONA_API_KEY, FLEET_DAYTONA_IMAGE, FLEET_DAYTONA_REGION and the model settings from backend/.env.example. Also export `TAVILY_API_KEY`. Without it the app hides `web-research` and lists ten Skills. Ensure the temporary host has Bash, Git, uv, pnpm and a Playwright-compatible browser. Confirm DeepSeek V4.1 Flash for both roles, typesafe:jev-1.14.0, eleven bundled Skills, default routing, no added pins, compatible calibration and unchanged incumbent. Use the frozen worker limits 20/50/4/10000 on both workers. Record effective settings, provider snapshots and image IDs before testing.
 4. Provide FLEET_STAGING_URL, FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001 and a unique FLEET_MLFLOW_EXPERIMENT. Keep keys out of commands, reports and browser traces. Use the [operator guide](operating-fleet-rlm.md) for provider and storage configuration.
 
 For a separately authorized new schedule only. Use Bash with pipefail and private file permissions.
@@ -48,14 +48,17 @@ cd "$REPO"
 git rev-parse HEAD > "$EVIDENCE/tooling-head"
 git diff HEAD | shasum -a 256 > "$EVIDENCE/tooling-diff"
 shasum -a 256 scripts/daytona_migration_cases.py backend/tests/test_skill_workflow_fixtures.py frontend/e2e/project-workspace.spec.ts | shasum -a 256
-# 56d9858e3788bf3efa8e19ea1776ca189feb3315c89936765465a9e205a9c719
+# 9698b9f74b8af6dd8067bca7b2ecbc130acb4e9b97424fefcafd90ee30a9b5be
 git archive "$FLEET_STAGING_REVISION" | tar -x -C "$APP"
 git archive "$FLEET_FALLBACK_REVISION" | tar -x -C "$FALLBACK"
+# uv ignores the root .python-version when it runs in backend/
+export UV_PYTHON="$(cat "$REPO/.python-version")"
 for tree in "$APP" "$FALLBACK"; do
   (cd "$tree/backend" && uv sync --locked)
   (cd "$tree/frontend" && pnpm install --frozen-lockfile && pnpm build)
 done
 cd "$APP/backend"
+uv run --locked python --version  # Must match .python-version
 uv run --locked alembic current
 # After confirming isolated 0015 with synthetic standalone data and drained workers
 uv run --locked alembic upgrade head
