@@ -6,6 +6,7 @@ import os
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
@@ -1508,3 +1509,508 @@ async def test_thread_results_keeps_older_pending_deliverables_beyond_published_
     assert all(row["path"] != "artifacts/published-000.csv" for row in rows)
     ids = [UUID(row["id"]) for row in rows]
     assert ids == sorted(ids, reverse=True)
+
+
+async def test_session_file_edit_preserves_kind_guards_conflicts_and_protects_skill(project):
+    t = project
+    # Input file edit (files/notes.md) preserves kind="input" and clears origin_run_id.
+    uploaded = await t.client.post(f"{t.session}/files", files={"file": ("notes.md", b"# v1\n")})
+    assert uploaded.status_code == 201
+    notes = uploaded.json()
+
+    edited = await t.client.put(
+        f"{t.session}/files/files/notes.md",
+        data={"expected_sha256": notes["sha256"]},
+        files={"file": ("notes.md", b"# v2\n")},
+    )
+    assert edited.status_code == 200
+    notes_v2 = edited.json()
+    assert notes_v2["kind"] == "input"
+    assert notes_v2["origin_run_id"] is None
+    assert notes_v2["sha256"] == hashlib.sha256(b"# v2\n").hexdigest()
+    assert notes_v2["version"] != notes["version"]
+
+    # Stale expected_sha256 returns 409 Conflict (not 404).
+    stale = await t.client.put(
+        f"{t.session}/files/files/notes.md",
+        data={"expected_sha256": notes["sha256"]},
+        files={"file": ("notes.md", b"# v3\n")},
+    )
+    assert stale.status_code == 409
+
+    # Missing path returns 404.
+    missing = await t.client.put(
+        f"{t.session}/files/files/missing.md",
+        data={"expected_sha256": "0" * 64},
+        files={"file": ("missing.md", b"hi")},
+    )
+    assert missing.status_code == 404
+
+    # SKILL.md artifacts and inline messages are rejected with 422.
+    skill_reject = await t.client.put(
+        f"{t.session}/files/artifacts/demo/SKILL.md",
+        data={"expected_sha256": "0" * 64},
+        files={"file": ("SKILL.md", b"---\nname: demo\n---\n")},
+    )
+    assert skill_reject.status_code == 422
+    inline_reject = await t.client.put(
+        f"{t.session}/files/files/inline-message-abc.txt",
+        data={"expected_sha256": "0" * 64},
+        files={"file": ("inline-message-abc.txt", b"x")},
+    )
+    assert inline_reject.status_code == 422
+
+    # Artifact edit preserves kind="artifact" and clears origin_run_id.
+    root, _art_key = await _finish_artifact(t, "artifacts/report.md", b"old report")
+    async with t.db() as conn:
+        art = await conn.scalar(
+            select(db.File).where(db.File.session_id == t.a, db.File.path == "artifacts/report.md")
+        )
+    assert art is not None and art.origin_run_id == root.id
+    art_edit = await t.client.put(
+        f"{t.session}/files/artifacts/report.md",
+        data={"expected_sha256": art.sha256},
+        files={"file": ("report.md", b"new report")},
+    )
+    assert art_edit.status_code == 200
+    assert art_edit.json()["kind"] == "artifact"
+    assert art_edit.json()["origin_run_id"] is None
+
+    # Active upload lease blocks edits with 409.
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(db.Session)
+            .where(db.Session.id == t.a)
+            .values(upload_key="active-upload", upload_started_at=func.now())
+        )
+    try:
+        busy = await t.client.put(
+            f"{t.session}/files/files/notes.md",
+            data={"expected_sha256": notes_v2["sha256"]},
+            files={"file": ("notes.md", b"# blocked\n")},
+        )
+        assert busy.status_code == 409
+    finally:
+        async with t.db.begin() as conn:
+            await conn.execute(
+                update(db.Session)
+                .where(db.Session.id == t.a)
+                .values(upload_key=None, upload_started_at=None)
+            )
+
+
+async def test_project_file_direct_edit_versions_freshness_and_markdown_search(project):
+    t = project
+    # Upload sources/spec.markdown and derive results/summary.md from it.
+    md_upload = await t.client.post(
+        f"{t.session}/files", files={"file": ("spec.markdown", b"# AlphaSpec\nuniquealpha\n")}
+    )
+    assert md_upload.status_code == 201
+    source_saved = await t.client.post(
+        t.files, json=request(md_upload.json(), path="sources/spec.markdown")
+    )
+    assert source_saved.status_code == 201
+    source_v1 = source_saved.json()
+
+    # Create a dependent result referencing source_v1.
+    res_id = uuid4()
+    async with t.db.begin() as conn:
+        conn.add(
+            ProjectFile(
+                id=res_id,
+                project_id=UUID(t.p),
+                path="results/summary.md",
+                request_id=uuid4(),
+                request_digest="a" * 64,
+                expected_file_id=None,
+                object_key=f"projects/{t.p}/objects/{res_id}",
+                sha256=hashlib.sha256(b"summary").hexdigest(),
+                size_bytes=7,
+                source_session_id=None,
+                source_file_id=None,
+                source_run_id=None,
+                source_version=None,
+                source_kind="artifact",
+                dependency_ids=[source_v1["id"]],
+                state="committed",
+                retry_at=func.now(),
+                revision=source_v1["revision"] + 1,
+            )
+        )
+        await conn.execute(
+            update(Project)
+            .where(Project.id == UUID(t.p))
+            .values(revision=source_v1["revision"] + 1)
+        )
+
+    # Save a direct edit version (no session required, source_session_id=None, source_kind="edit").
+    req_id = str(uuid4())
+    edit_bytes = b"# AlphaSpec\nupdatedunique\n"
+    edit_resp = await t.client.post(
+        f"{t.files}/{source_v1['id']}/versions",
+        data={"request_id": req_id},
+        files={"file": ("spec.markdown", edit_bytes)},
+    )
+    assert edit_resp.status_code == 201
+    source_v2 = edit_resp.json()
+    assert source_v2["source_session_id"] is None
+    assert source_v2["source_kind"] == "edit"
+    assert source_v2["freshness"] == "source"
+    assert source_v2["revision"] > source_v1["revision"]
+
+    # Idempotent replay returns 200 with identical file id/revision.
+    replay = await t.client.post(
+        f"{t.files}/{source_v1['id']}/versions",
+        data={"request_id": req_id},
+        files={"file": ("spec.markdown", edit_bytes)},
+    )
+    assert replay.status_code == 200
+    assert replay.json()["id"] == source_v2["id"]
+
+    # Editing the superseded source_v1 returns 412 Precondition Failed.
+    stale_head = await t.client.post(
+        f"{t.files}/{source_v1['id']}/versions",
+        data={"request_id": str(uuid4())},
+        files={"file": ("spec.markdown", b"stale")},
+    )
+    assert stale_head.status_code == 412
+
+    # Downstream results/summary.md is now stale.
+    listed = (await t.client.get(t.files)).json()["files"]
+    summary = next(row for row in listed if row["path"] == "results/summary.md")
+    assert summary["freshness"] == "stale"
+
+    # .markdown edits are indexed in project search.
+    hits = (await t.client.get(f"/api/projects/{t.p}/search", params={"q": "updatedunique"})).json()
+    assert any(hit["title"] == "sources/spec.markdown" for hit in hits)
+
+
+async def test_project_file_direct_edit_idempotency_guards_and_races(project):
+    t = project
+    c = t.client
+    src_upload = await t.client.post(f"{t.session}/files", files={"file": ("spec.md", b"# v1\n")})
+    assert src_upload.status_code == 201
+    source_v1 = (
+        await c.post(t.files, json=request(src_upload.json(), path="sources/spec.md"))
+    ).json()
+
+    # Publish a deliverable result, then edit it directly.
+    endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
+    await _finish_artifact(t, "artifacts/doc.csv", b"r1")
+    [item1] = (await c.get(endpoint)).json()
+    doc_v1 = (await c.post(f"{endpoint}/{item1['id']}/retry")).json()
+    assert doc_v1["path"].startswith("results/doc-")
+
+    doc_edit_req = str(uuid4())
+    doc_edit_bytes = b"r1-edited"
+    doc_v2_resp = await c.post(
+        f"{t.files}/{doc_v1['id']}/versions",
+        data={"request_id": doc_edit_req},
+        files={"file": ("doc.csv", doc_edit_bytes)},
+    )
+    assert doc_v2_resp.status_code == 201
+    doc_v2 = doc_v2_resp.json()
+    assert doc_v2["source_kind"] == "edit"
+    assert doc_v2["source_session_id"] is None
+    assert doc_v2["source_file_id"] == doc_v1["id"]
+    assert doc_v2["dependency_ids"] is None
+    assert doc_v2["freshness"] == "unknown"
+
+    # retry_result refuses to overwrite a direct edit at the path head.
+    await _finish_artifact(t, "artifacts/doc.csv", b"r2")
+    pending_items = [row for row in (await c.get(endpoint)).json() if row["published_id"] is None]
+    assert len(pending_items) == 1
+    assert (await c.post(f"{endpoint}/{pending_items[0]['id']}/retry")).status_code == 409
+
+    # Reusing request_id with different bytes or different file_id returns 409.
+    assert (
+        await c.post(
+            f"{t.files}/{doc_v1['id']}/versions",
+            data={"request_id": doc_edit_req},
+            files={"file": ("doc.csv", b"different")},
+        )
+    ).status_code == 409
+    assert (
+        await c.post(
+            f"{t.files}/{source_v1['id']}/versions",
+            data={"request_id": doc_edit_req},
+            files={"file": ("spec.md", doc_edit_bytes)},
+        )
+    ).status_code == 409
+
+    # In-flight staging replay returns 202 + Retry-After; abandoned replay returns 410.
+    replay_req = uuid4()
+    replay_bytes = b"# staged\n"
+    replay_sha = hashlib.sha256(replay_bytes).hexdigest()
+    replay_digest = hashlib.sha256(
+        f"edit:{source_v1['id']}:{replay_sha}:{len(replay_bytes)}".encode()
+    ).hexdigest()
+    staged_id = uuid4()
+    async with t.db.begin() as conn:
+        conn.add(
+            ProjectFile(
+                id=staged_id,
+                project_id=UUID(t.p),
+                path="sources/spec.md",
+                request_id=replay_req,
+                request_digest=replay_digest,
+                expected_file_id=UUID(source_v1["id"]),
+                object_key=f"projects/{t.p}/objects/{staged_id}",
+                sha256=replay_sha,
+                size_bytes=len(replay_bytes),
+                source_session_id=None,
+                source_file_id=UUID(source_v1["id"]),
+                source_version=source_v1["sha256"],
+                source_kind="edit",
+                source_run_id=None,
+                dependency_ids=[],
+                state="staging",
+                retry_at=func.clock_timestamp() + timedelta(minutes=5),
+            )
+        )
+    inflight = await c.post(
+        f"{t.files}/{source_v1['id']}/versions",
+        data={"request_id": str(replay_req)},
+        files={"file": ("spec.md", replay_bytes)},
+    )
+    assert inflight.status_code == 202
+    assert inflight.headers.get("Retry-After") == "2"
+
+    async with t.db.begin() as conn:
+        await conn.execute(
+            update(ProjectFile)
+            .where(ProjectFile.id == staged_id)
+            .values(state="abandoned", retry_at=func.now())
+        )
+    abandoned = await c.post(
+        f"{t.files}/{source_v1['id']}/versions",
+        data={"request_id": str(replay_req)},
+        files={"file": ("spec.md", replay_bytes)},
+    )
+    assert abandoned.status_code == 410
+
+    # Missing and cross-project file_id return 404.
+    assert (
+        await c.post(
+            f"{t.files}/{uuid4()}/versions",
+            data={"request_id": str(uuid4())},
+            files={"file": ("spec.md", b"x")},
+        )
+    ).status_code == 404
+    assert (
+        await c.post(
+            f"/api/projects/{t.q}/files/{source_v1['id']}/versions",
+            data={"request_id": str(uuid4())},
+            files={"file": ("spec.md", b"x")},
+        )
+    ).status_code == 404
+
+    # Head moving during transfer fails with 412, abandons the row for GC, and cleans up spool.
+    original_put = t.storage.put_object
+    spools: list[Path] = []
+    race_req = uuid4()
+    moved = False
+
+    async def racing_put(key, path):
+        nonlocal moved
+        assert isinstance(path, Path) and path.exists()
+        spools.append(path)
+        result = await original_put(key, path)
+        if not moved:
+            moved = True
+            winner_row, should_upload = await projects.reserve_edit(
+                t.db,
+                UUID(t.p),
+                file_id=UUID(source_v1["id"]),
+                request_id=uuid4(),
+                sha256=hashlib.sha256(b"# winner\n").hexdigest(),
+                size_bytes=9,
+            )
+            assert should_upload
+            t.storage.objects[winner_row.object_key] = b"# winner\n"
+            await projects.publish_edit(t.db, winner_row)
+        return result
+
+    t.storage.put_object = racing_put
+    try:
+        raced = await c.post(
+            f"{t.files}/{source_v1['id']}/versions",
+            data={"request_id": str(race_req)},
+            files={"file": ("spec.md", b"# loser\n")},
+        )
+    finally:
+        t.storage.put_object = original_put
+    assert raced.status_code == 412
+    assert len(spools) == 1 and not spools[0].exists()
+    async with t.db() as conn:
+        loser = await conn.scalar(
+            select(ProjectFile).where(
+                ProjectFile.project_id == UUID(t.p), ProjectFile.request_id == race_req
+            )
+        )
+        assert loser is not None and loser.state == "abandoned"
+        winner = await conn.scalar(
+            select(ProjectFile)
+            .where(
+                ProjectFile.project_id == UUID(t.p),
+                ProjectFile.path == "sources/spec.md",
+                ProjectFile.state == "committed",
+            )
+            .order_by(ProjectFile.revision.desc())
+            .limit(1)
+        )
+        assert winner is not None
+
+    # Archived project blocks direct edits with 409.
+    current_rev = (await c.get(f"/api/projects/{t.p}")).json()["revision"]
+    archived = await c.patch(
+        f"/api/projects/{t.p}", json={"expected_revision": current_rev, "archive": True}
+    )
+    assert archived.status_code == 200
+    assert (
+        await c.post(
+            f"{t.files}/{winner.id}/versions",
+            data={"request_id": str(uuid4())},
+            files={"file": ("spec.md", b"# blocked\n")},
+        )
+    ).status_code == 409
+
+
+async def test_session_file_edit_edge_cases_and_deliverable_preservation(project, monkeypatch):
+    t = project
+    c = t.client
+    uploaded = await c.post(f"{t.session}/files", files={"file": ("notes.md", b"# v1\n")})
+    assert uploaded.status_code == 201
+    notes = uploaded.json()
+
+    # Path traversal, disallowed root, and invalid expected_sha256 are rejected.
+    assert (
+        await c.put(
+            f"{t.session}/files/files/%2e%2e/secret.txt",
+            data={"expected_sha256": notes["sha256"]},
+            files={"file": ("secret.txt", b"x")},
+        )
+    ).status_code == 400
+    assert (
+        await c.put(
+            f"{t.session}/files/other/notes.md",
+            data={"expected_sha256": notes["sha256"]},
+            files={"file": ("notes.md", b"x")},
+        )
+    ).status_code == 400
+    assert (
+        await c.put(
+            f"{t.session}/files/files/notes.md",
+            data={"expected_sha256": "not-a-hex-digest"},
+            files={"file": ("notes.md", b"x")},
+        )
+    ).status_code == 422
+
+    # Running turn blocks session file edit with 409.
+    root = await db.acquire_root_run(t.db, t.a, "running turn")
+    try:
+        assert (
+            await c.put(
+                f"{t.session}/files/files/notes.md",
+                data={"expected_sha256": notes["sha256"]},
+                files={"file": ("notes.md", b"# blocked\n")},
+            )
+        ).status_code == 409
+    finally:
+        await db.finish_run(t.db, root.id, status="cancelled")
+
+    # Lease-expiry race inside replace_file_record returns 409 and reclaims the uploaded object.
+    real_replace = db.replace_file_record
+    raced_keys: list[str] = []
+
+    async def expire_before_replace(factory, session_id, **kwargs):
+        raced_keys.append(kwargs["object_key"])
+        async with factory.begin() as conn:
+            await conn.execute(
+                update(db.Session)
+                .where(db.Session.id == session_id)
+                .values(upload_key=None, upload_started_at=None)
+            )
+        return await real_replace(factory, session_id, **kwargs)
+
+    monkeypatch.setattr(db, "replace_file_record", expire_before_replace)
+    raced = await c.put(
+        f"{t.session}/files/files/notes.md",
+        data={"expected_sha256": notes["sha256"]},
+        files={"file": ("notes.md", b"# raced\n")},
+    )
+    monkeypatch.setattr(db, "replace_file_record", real_replace)
+    assert raced.status_code == 409
+    assert len(raced_keys) == 1
+    assert raced_keys[0] not in t.storage.objects
+    async with t.db() as conn:
+        assert (
+            await conn.scalar(
+                select(db.ObjectCleanup).where(db.ObjectCleanup.object_key == raced_keys[0])
+            )
+            is None
+        )
+
+    # Replacing an artifact referenced by an unpublished Deliverable preserves its object.
+    _, orig_key = await _finish_artifact(t, "artifacts/kept.csv", b"original", declare=True)
+    async with t.db() as conn:
+        art = await conn.scalar(
+            select(db.File).where(db.File.session_id == t.a, db.File.path == "artifacts/kept.csv")
+        )
+    assert art is not None
+    replaced = await c.put(
+        f"{t.session}/files/artifacts/kept.csv",
+        data={"expected_sha256": art.sha256},
+        files={"file": ("kept.csv", b"edited")},
+    )
+    assert replaced.status_code == 200
+    assert orig_key in t.storage.objects
+    discarded = await db.list_discarded_objects(t.db, t.a)
+    assert all(row.object_key != orig_key for row in discarded)
+
+
+async def test_edit_routes_multipart_body_limits(project):
+    t = project
+    c = t.client
+    exact_limit = projects.MAX_EDIT_BYTES
+    exact_bytes = b"a" * exact_limit
+    over_bytes = exact_bytes + b"!"
+
+    uploaded = await c.post(f"{t.session}/files", files={"file": ("big.bin", b"seed")})
+    assert uploaded.status_code == 201
+    seed_file = uploaded.json()
+    project_file = (await c.post(t.files, json=request(seed_file, path="sources/big.bin"))).json()
+
+    # Exact 20 MiB multipart uploads succeed on both routes (proving > 1 MiB override and headroom).
+    session_ok = await c.put(
+        f"{t.session}/files/files/big.bin",
+        data={"expected_sha256": seed_file["sha256"]},
+        files={"file": ("big.bin", exact_bytes)},
+    )
+    assert session_ok.status_code == 200
+    assert session_ok.json()["size_bytes"] == exact_limit
+
+    project_ok = await c.post(
+        f"{t.files}/{project_file['id']}/versions",
+        data={"request_id": str(uuid4())},
+        files={"file": ("big.bin", exact_bytes)},
+    )
+    assert project_ok.status_code == 201
+    assert project_ok.json()["size_bytes"] == exact_limit
+
+    # 20 MiB + 1 byte returns 413 JSON from the payload check on both routes.
+    session_over = await c.put(
+        f"{t.session}/files/files/big.bin",
+        data={"expected_sha256": session_ok.json()["sha256"]},
+        files={"file": ("big.bin", over_bytes)},
+    )
+    assert session_over.status_code == 413
+    assert session_over.json()["detail"] == "File exceeds 20 MiB"
+
+    project_over = await c.post(
+        f"{t.files}/{project_ok.json()['id']}/versions",
+        data={"request_id": str(uuid4())},
+        files={"file": ("big.bin", over_bytes)},
+    )
+    assert project_over.status_code == 413
+    assert project_over.json()["detail"] == "File exceeds 20 MiB"

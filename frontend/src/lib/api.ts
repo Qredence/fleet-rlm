@@ -68,8 +68,8 @@ export interface ProjectFile {
   revision: number | null
   sha256: string
   size_bytes: number
-  source_kind: 'input' | 'artifact' | 'answer'
-  source_session_id: string
+  source_kind: 'input' | 'artifact' | 'answer' | 'edit'
+  source_session_id: string | null
   source_file_id: string | null
   source_run_id: string | null
   dependency_ids: string[] | null
@@ -644,15 +644,15 @@ export function createApi(token?: string) {
   async function getFile(id: string, path: string, signal?: AbortSignal) {
     const encoded = path.split('/').map(encodeURIComponent).join('/')
     const registered = `${sessionPath(id)}/files/${encoded}`
-    if (path.startsWith('artifacts/')) return request(registered, { signal })
+    if (path.startsWith('artifacts/')) return request(registered, { signal, cache: 'no-store' })
     if (path.startsWith('files/')) {
       try {
-        return await request(registered, { signal })
+        return await request(registered, { signal, cache: 'no-store' })
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 404) throw error
       }
     }
-    return request(`${sessionPath(id)}/workspace/${encoded}`, { signal })
+    return request(`${sessionPath(id)}/workspace/${encoded}`, { signal, cache: 'no-store' })
   }
 
   return {
@@ -724,6 +724,16 @@ export function createApi(token?: string) {
       const response = await request(`${projectPath(id)}/files`, writeJson('POST', save))
       return { file: await response.json() as ProjectFile, pending: response.status === 202 }
     },
+    async saveProjectFileVersion(id: string, fileId: string, content: Blob, filename: string, requestId: string) {
+      const body = new FormData()
+      body.append('file', content, filename)
+      body.append('request_id', requestId)
+      const response = await request(`${projectPath(id)}/files/${encodeURIComponent(fileId)}/versions`, {
+        method: 'POST',
+        body,
+      })
+      return { file: await response.json() as ProjectFile, pending: response.status === 202 }
+    },
     getProjectFile: (projectId: string, fileId: string, signal?: AbortSignal) =>
       request(`${projectPath(projectId)}/files/${encodeURIComponent(fileId)}`, { signal }),
     updateSession: (id: string, changes: SessionUpdate) =>
@@ -749,6 +759,14 @@ export function createApi(token?: string) {
       const body = new FormData()
       body.append('file', file)
       return json<WorkspaceFile>(`${sessionPath(id)}/files`, { method: 'POST', body, signal })
+    },
+    saveFile(id: string, path: string, content: Blob, expectedSha256: string, signal?: AbortSignal) {
+      const encoded = path.split('/').map(encodeURIComponent).join('/')
+      const filename = path.split('/').at(-1) ?? 'document'
+      const body = new FormData()
+      body.append('file', content, filename)
+      body.append('expected_sha256', expectedSha256)
+      return json<WorkspaceFile>(`${sessionPath(id)}/files/${encoded}`, { method: 'PUT', body, signal })
     },
     getFile,
     async downloadFile(id: string, path: string) {

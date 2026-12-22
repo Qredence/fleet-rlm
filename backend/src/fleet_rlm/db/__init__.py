@@ -2,6 +2,7 @@
 
 from .core import alembic_config_path, check_schema_revision, create_db
 from .files import (
+    FileConflictError,
     forget_discarded_objects,
     inline_document_path,
     list_discarded_objects,
@@ -10,6 +11,7 @@ from .files import (
     publish_root_inputs,
     register_object_write,
     release_upload,
+    replace_file_record,
     replaced_file_paths,
     upsert_file_record,
 )

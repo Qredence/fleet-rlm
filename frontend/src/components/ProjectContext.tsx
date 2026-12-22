@@ -11,6 +11,7 @@ import { ProjectMemories, ProjectSkills, ProjectSkillView } from '@/components/P
 import type { Removal } from '@/components/RemoveKnowledgeDialog'
 import { buttonVariants } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import type { EditorDraftStore } from '@/hooks/use-editor-drafts'
 import { useProjectKnowledge, useProjectSearch, type Conversations, type Knowledge } from '@/hooks/use-project-knowledge'
 import type { useProjectFiles } from '@/hooks/use-projects'
 import { errorMessage, type FleetApi, type Project, type ProjectFile } from '@/lib/api'
@@ -46,6 +47,9 @@ interface ProjectContextProps extends FileChoice {
   onCloseFile: () => void
   onRecompute: (file: ProjectFile) => void
   onEditInstructions?: (trigger: HTMLElement) => void
+  editorDrafts?: EditorDraftStore
+  guardNavigation?: (action: () => void) => void
+  onProjectFileSaved?: (previous: ProjectFile, saved: ProjectFile) => void
   /** The open thread's own workspace, when the panel sits beside a thread. */
   thread?: ThreadFiles
   /** Uploads and errors shown above the list. */
@@ -74,13 +78,41 @@ function latestOf(file?: ProjectFile, heads?: ProjectFile[]) {
   return { shown: file, newer: (head.revision ?? 0) > (file.revision ?? 0) ? head : undefined }
 }
 
+function runGuarded(guard: ((action: () => void) => void) | undefined, action: () => void) {
+  if (guard) guard(action)
+  else action()
+}
+
+function projectEditProps(editorDrafts?: EditorDraftStore, shown?: ProjectFile) {
+  if (!editorDrafts || !shown) return {}
+  const key = `project:${shown.id}`
+  return {
+    editing: editorDrafts.isEditing(key),
+    onEditingChange: (editing: boolean, sha?: string) => editorDrafts.setEditing(key, editing, sha),
+    onSavingChange: (saving: boolean) => editorDrafts.setSaving(key, saving),
+    draft: editorDrafts.getDraft(key),
+    onDraftChange: (next: Parameters<typeof editorDrafts.setDraft>[1]) => editorDrafts.setDraft(key, next),
+  }
+}
+
+function projectSaveHandler(
+  editorDrafts?: EditorDraftStore,
+  onProjectFileSaved?: (previous: ProjectFile, saved: ProjectFile) => void,
+) {
+  if (!onProjectFileSaved) return undefined
+  return (previous: ProjectFile, saved: ProjectFile) => {
+    editorDrafts?.clearKey(`project:${previous.id}`)
+    onProjectFileSaved(previous, saved)
+  }
+}
+
 /**
  * The Context tab. It opens on every folder the project shares and drills into one at a time,
  * with the path back on top. Opening a file adds it to the same path.
  */
 export function ProjectContext({
   api, project, files, threadTitles, place, onPlaceChange, file, onOpenFile, onCloseFile, selected, onToggle, onRecompute,
-  onEditInstructions, thread, children,
+  onEditInstructions, editorDrafts, guardNavigation, onProjectFileSaved, thread, children,
 }: ProjectContextProps) {
   // Ages are measured from when the panel opened, so rows stay stable while it is shown.
   const [now] = useState(() => Date.now())
@@ -122,15 +154,19 @@ export function ProjectContext({
   }
 
   function go(next: ContextPlace, focus = placeKey(next)) {
-    leave(focus)
-    if (file || threadFile) onCloseFile()
-    onPlaceChange(next)
+    runGuarded(guardNavigation, () => {
+      leave(focus)
+      if (file || threadFile) onCloseFile()
+      onPlaceChange(next)
+    })
   }
 
   function openFile(next: ProjectFile, versions = false) {
-    leave(`file:${next.path}`)
-    setShowVersions(versions)
-    onOpenFile(next)
+    runGuarded(guardNavigation, () => {
+      leave(`file:${next.path}`)
+      setShowVersions(versions)
+      onOpenFile(next)
+    })
   }
 
   function act(action: Promise<unknown>) {
@@ -148,6 +184,9 @@ export function ProjectContext({
   const heads = files.page?.files
   const { shown, newer } = latestOf(file, heads)
   const error = actionError || files.error || shared.error
+
+  const editProps = projectEditProps(editorDrafts, shown)
+  const handleProjectSaved = projectSaveHandler(editorDrafts, onProjectFileSaved)
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
@@ -172,6 +211,9 @@ export function ProjectContext({
             history={files.history} selected={selected} onToggle={onToggle}
             showVersions={showVersions} onShowVersions={setShowVersions} onDownload={download}
             onRecompute={onRecompute}
+            archived={Boolean(project.archived_at)}
+            {...editProps}
+            onSaved={handleProjectSaved}
           />
         ) : threadFile ? threadFile.preview : (
           <ScrollArea className="min-h-0 flex-1">

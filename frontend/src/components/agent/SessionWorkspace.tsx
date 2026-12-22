@@ -2,10 +2,21 @@ import { lazy, useEffect, useMemo, useRef, useState, type RefObject } from 'reac
 import { useLocation } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
 import { ProjectThreads } from '@/components/ProjectThreads'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { DeferredSheet } from '@/components/ui/deferred-sheet'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useChatDraft } from '@/hooks/use-chat-draft'
 import { useChatModel } from '@/hooks/use-chat-model'
+import { useEditorDrafts } from '@/hooks/use-editor-drafts'
 import { chatMinSize, filesMinSize, useFilesPanel } from '@/hooks/use-files-panel'
 import { useProjectSharing } from '@/hooks/use-project-sharing'
 import { useProjectFiles } from '@/hooks/use-projects'
@@ -95,6 +106,8 @@ export function SessionWorkspace({
   const launched = useRef(!launch)
   const [contextPlace, setContextPlace] = useState<ContextPlace>(contextRoot)
   const [completedTurns, setCompletedTurns] = useState(0)
+  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null)
+  const editorDrafts = useEditorDrafts()
 
   const transcript = useTranscript(api, session.id)
   const draft = useChatDraft({ launch, visible })
@@ -173,6 +186,18 @@ export function SessionWorkspace({
       onShare={projectId ? shareUpload : undefined}
     />
   )
+  const activeEditKey = panel.selection.projectFile
+    ? `project:${panel.selection.projectFile.id}`
+    : panel.selection.path
+      ? `thread:${panel.selection.path}`
+      : null
+  function guardNavigation(action: () => void) {
+    if (editorDrafts.isDirty(activeEditKey) || editorDrafts.isSaving(activeEditKey)) {
+      setPendingNav(() => action)
+    } else {
+      action()
+    }
+  }
   const inspector = (
     <WorkspaceInspector
       api={api} session={session} project={project} panel={panel} files={files} projectFiles={projectFiles} threadTitles={threadTitles}
@@ -180,6 +205,14 @@ export function SessionWorkspace({
       tab={threadsTab ? 'threads' : 'context'} onTabChange={(tab) => onThreadsTabChange?.(tab === 'threads')}
       threads={<ProjectThreads sessions={projectThreads ?? []} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />}
       attachments={attachments} canUpload={!busy} onUpload={upload} onReview={sharing.review} onSkillInstalled={onSkillInstalled}
+      editorDrafts={editorDrafts}
+      guardNavigation={guardNavigation}
+      onReplaceProjectChoice={(previous, next) => {
+        if (draft.choice.has(previous.id)) {
+          draft.toggleFile(previous)
+          draft.toggleFile(next)
+        }
+      }}
     />
   )
 
@@ -197,10 +230,13 @@ export function SessionWorkspace({
             <ChatTranscript
               transcript={transcript} messages={messages} status={chat.status} linkedRun={linkedRun} hasSkills={skills.length > 0}
               context={{
-                api, session, projectId, download: files.download, review: sharing.review, openInline: panel.openInline,
+                api, session, projectId, download: files.download, review: sharing.review,
+                openInline: (inline, trigger) => guardNavigation(() => panel.openInline(inline, trigger)),
                 openFile(path) {
-                  panel.openFromChat(path)
-                  onThreadsTabChange?.(false)
+                  guardNavigation(() => {
+                    panel.openFromChat(path)
+                    onThreadsTabChange?.(false)
+                  })
                 },
               }}
             />
@@ -228,7 +264,7 @@ export function SessionWorkspace({
         )}
       </ResizablePanelGroup>
       <DeferredSheet
-        open={panel.drawerOpen} onOpenChange={(open) => { if (!open) panel.closeDrawer() }} title="Workspace"
+        open={panel.drawerOpen} onOpenChange={(open) => { if (!open) guardNavigation(panel.closeDrawer) }} title="Workspace"
         headerClassName="sr-only"
         content={{
           ref: panel.drawer, side: 'right', initialFocus: panel.drawerInitialFocus, finalFocus: panel.drawerFinalFocus,
@@ -237,6 +273,32 @@ export function SessionWorkspace({
       >
         {panel.drawerOpen && inspector}
       </DeferredSheet>
+      <AlertDialog open={pendingNav !== null} onOpenChange={(open) => { if (!open) setPendingNav(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Leaving this file will discard your unsaved edits.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep editing</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={editorDrafts.isSaving()}
+              onClick={() => {
+                if (editorDrafts.isSaving()) return
+                const action = pendingNav
+                setPendingNav(null)
+                if (activeEditKey) editorDrafts.clearKey(activeEditKey)
+                action?.()
+              }}
+            >
+              Discard
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {projectId && (
         <DeferredOverlay open={Boolean(sharing.draft)}>
           <SaveToProjectDialog

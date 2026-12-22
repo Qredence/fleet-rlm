@@ -21,6 +21,11 @@ export function useWorkspaceFiles(api: FleetApi, sessionId: string, onFilesUploa
   const uploadRequest = useRef<AbortController | null>(null)
   const nextId = useRef(0)
 
+  const replace = useCallback((record: WorkspaceFile) => {
+    listRequest.current?.abort()
+    setFiles((current) => [...(current ?? []).filter(({ path }) => path !== record.path), record])
+  }, [])
+
   const refresh = useCallback(() => {
     listRequest.current?.abort()
     const request = new AbortController()
@@ -77,8 +82,7 @@ export function useWorkspaceFiles(api: FleetApi, sessionId: string, onFilesUploa
           const record = await api.uploadFile(sessionId, entry.file, request.signal)
           if (request.signal.aborted) break
           uploaded = true
-          listRequest.current?.abort()
-          setFiles((current) => [...(current ?? []).filter(({ path }) => path !== record.path), record])
+          replace(record)
           update({ state: 'done', record })
           if (entry.share) shared.push({ ...entry, state: 'done', record })
         } catch (failure) {
@@ -119,7 +123,7 @@ export function useWorkspaceFiles(api: FleetApi, sessionId: string, onFilesUploa
   }
 
   return {
-    files, error, attachments, add, retry, dismiss, download, refresh, markSaved,
+    files, error, attachments, add, retry, dismiss, download, refresh, replace, markSaved,
     uploading: attachments.some(({ state }) => state === 'uploading' || state === 'idle'),
     hasFailed: attachments.some(({ state }) => state === 'error'),
     isUploading: () => uploadRequest.current !== null,
