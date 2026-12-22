@@ -704,7 +704,8 @@ class DaytonaCodeInterpreter:
         return output.finish()
 
 
-class _InterpreterFactory(partial[DaytonaCodeInterpreter]):
+# CodeQL misreads a subscripted base, partial[...], and reports every factory call.
+class _InterpreterFactory(partial):
     """A constructor that also carries the instructions DSPy reads from its factory."""
 
     execution_instructions: str
