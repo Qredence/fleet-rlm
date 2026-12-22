@@ -21,8 +21,7 @@ from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import (
     db,
-    eval_metrics,
-    eval_qualification,
+    evals,
     interpreter,
     llm,
     opt_datasets,
@@ -34,6 +33,7 @@ from fleet_rlm import (
 from fleet_rlm import memory as memories_api
 from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import ProviderApiMode, Settings, scrub_secrets
+from fleet_rlm.evals import judge
 from fleet_rlm.opt_spec import RlmIncumbent, snapshot
 
 _BRANCH_URL = (
@@ -103,7 +103,7 @@ def _exact_holdout(case_id, lineage, task, answer, *, blocking=False):
 
 
 def _holdout_at_score(devset, score: float) -> EvaluationResult:
-    outcome = eval_metrics.RlmCaseOutcome(score / 100, 1.0, True, "Checked", False, {})
+    outcome = evals.RlmCaseOutcome(score / 100, 1.0, True, "Checked", False, {})
     return EvaluationResult(
         score,
         [
@@ -236,10 +236,10 @@ def test_classification_control_rejects_an_exact_total_from_wrong_labels(monkeyp
         pred = dspy.Prediction(
             answer='{"open_count":' + answer + "}", artifacts={"artifacts/labels.json": payload}
         )
-        result = eval_metrics.rlm_metric(gold, pred)
+        result = evals.rlm_metric(gold, pred)
         assert result.outcome.telemetry["classification"][field] == value
         assert result.outcome.passed == (field == "passed")
-        assert eval_metrics.rlm_metric(gold, pred, graded=True).score == result.score
+        assert evals.rlm_metric(gold, pred, graded=True).score == result.score
 
 
 @pytest.mark.parametrize("wrong", [0, 1, 2, 4])
@@ -261,15 +261,15 @@ def test_graded_search_preserves_exact_gate(wrong):
         answer=json.dumps({"total": list(observed.values()).count("open")}),
         artifacts={"artifacts/labels.json": json.dumps(observed)},
     )
-    graded = eval_metrics.rlm_metric(gold, pred, graded=True, objectives=True)
+    graded = evals.rlm_metric(gold, pred, graded=True, objectives=True)
     assert graded.score == pytest.approx((24 - wrong) / 24)
     assert graded.objective_scores["correctness"] == graded.score
     assert graded.outcome.passed == (wrong == 0)
-    assert eval_metrics.rlm_metric(gold, pred).score == float(wrong == 0)
+    assert evals.rlm_metric(gold, pred).score == float(wrong == 0)
     penalized = dspy.Prediction(
         answer=pred.answer, artifacts=pred.artifacts, telemetry={"python_errors": 1}
     )
-    assert eval_metrics.rlm_metric(gold, penalized, graded=True).score == pytest.approx(
+    assert evals.rlm_metric(gold, penalized, graded=True).score == pytest.approx(
         graded.score - 0.05
     )
 
@@ -354,7 +354,7 @@ def test_luna_ablation_schedule_gate_and_native_feedback():
     example = examples["fresh:long-context:0"]
     prediction = dspy.Prediction(answer="{'counts': {}}")
     action = ablation["ACTION"]
-    ordinary = eval_metrics.rlm_metric(example, prediction)
+    ordinary = evals.rlm_metric(example, prediction)
     enriched = ablation["feedback_metric"](example, prediction, pred_name=action)
     assert ordinary.score == enriched.score
     assert "failed strict JSON" in enriched.feedback
@@ -422,7 +422,7 @@ def test_direct_evaluation_runs_each_repeat_once_per_arm(settings, monkeypatch):
         ],
         repeats=2,
     )
-    metric = MagicMock(wraps=eval_metrics.rlm_metric)
+    metric = MagicMock(wraps=evals.rlm_metric)
     evaluate = optimize.rlm_search._arm_evaluator(
         examples, metric, MagicMock(), "holdout", 2, "qualify"
     )
@@ -758,11 +758,9 @@ def test_canonical_structured_claim_rejects_unsupported_source_or_invalid_value(
             "expected": {"source": "verified#p2", "count": 1},
         }
     )
-    assert eval_metrics.rlm_metric(gold, dspy.Prediction(answer=answer)).score == 0.0
+    assert evals.rlm_metric(gold, dspy.Prediction(answer=answer)).score == 0.0
     assert (
-        eval_metrics.rlm_metric(
-            gold, dspy.Prediction(answer='{"source":"verified#p2","count":1}')
-        ).score
+        evals.rlm_metric(gold, dspy.Prediction(answer='{"source":"verified#p2","count":1}')).score
         == 1.0
     )
 
@@ -784,14 +782,14 @@ def test_predictor_feedback_preserves_verifier_evidence(verifier, answer, eviden
     pred = dspy.Prediction(
         answer=answer, telemetry={"error_samples": ["[Error] ValueError: bad row"]}
     )
-    base = eval_metrics.rlm_metric(gold, pred)
+    base = evals.rlm_metric(gold, pred)
     trace = [(None, {}, {"code": "SUBMIT(answer)"})]
     assert evidence in base.feedback
     for name in ("rlm.generate_action", "rlm.extract"):
-        result = eval_metrics.rlm_metric(gold, pred, pred_name=name, pred_trace=trace)
+        result = evals.rlm_metric(gold, pred, pred_name=name, pred_trace=trace)
         assert result.feedback.startswith(base.feedback + " ")
         assert result.score == base.score
-    action = eval_metrics.rlm_metric(gold, pred, pred_name="generate_action", pred_trace=trace)
+    action = evals.rlm_metric(gold, pred, pred_name="generate_action", pred_trace=trace)
     assert "[Error] ValueError: bad row" in action.feedback
     for name, selected, diagnostics in (
         ("other", trace, True),
@@ -799,7 +797,7 @@ def test_predictor_feedback_preserves_verifier_evidence(verifier, answer, eviden
         ("rlm.extract", [], True),
         ("rlm.generate_action", trace, False),
     ):
-        result = eval_metrics.rlm_metric(
+        result = evals.rlm_metric(
             gold, pred, pred_name=name, pred_trace=selected, diagnostics=diagnostics
         )
         assert result.feedback == base.feedback
@@ -817,7 +815,7 @@ def test_predictor_feedback_preserves_verifier_evidence(verifier, answer, eviden
 def test_predictor_feedback_detects_submit_in_trace_code(as_prediction, code, has_submit):
     output = dspy.Prediction(code=code) if as_prediction else {"code": code}
     gold = dspy.Example(verifier={"type": "exact", "expected": "42"})
-    result = eval_metrics.rlm_metric(
+    result = evals.rlm_metric(
         gold,
         dspy.Prediction(answer="41"),
         pred_name="generate_action",
@@ -849,7 +847,7 @@ def test_native_gepa_reflection_records_keep_verifier_evidence(submit):
     )
     with dspy.context(lm=DummyLM(replies * 8)):
         dspy.GEPA(
-            metric=eval_metrics.rlm_metric,
+            metric=evals.rlm_metric,
             max_metric_calls=3,
             reflection_minibatch_size=1,
             num_threads=1,
@@ -895,7 +893,7 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
             student,
             trainset=[case],
             valset=[case],
-            metric=eval_metrics.rlm_metric,
+            metric=evals.rlm_metric,
             reflection_lm=DummyLM(
                 [{"new_instruction": "Check the row count before submission."}] * budget
             ),
@@ -1006,7 +1004,7 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
             student,
             trainset=[case],
             valset=[case],
-            metric=eval_metrics.rlm_metric,
+            metric=evals.rlm_metric,
             reflection_lm=lm,
             num_threads=1,
             log_dir=None,
@@ -1021,20 +1019,20 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
 def test_native_predictor_feedback_shares_one_judge_result(monkeypatch):
     calls = []
 
-    def judge(*_args):
+    def judged(*_args):
         calls.append(True)
         return 0.82, "Useful source and caveat."
 
-    monkeypatch.setattr(eval_metrics, "_judge_rubric", judge)
+    monkeypatch.setattr(judge, "_judge_rubric", judged)
     gold = dspy.Example(verifier={"type": "rubric"})
     pred = dspy.Prediction(
         answer="Checked evidence", telemetry={"root_actions": 3, "python_errors": 1}
     )
-    base = eval_metrics.rlm_metric(gold, pred, objectives=True)
-    action = eval_metrics.rlm_metric(
+    base = evals.rlm_metric(gold, pred, objectives=True)
+    action = evals.rlm_metric(
         gold, pred, pred_name="rlm.generate_action", pred_trace=[(None, {}, pred)], objectives=True
     )
-    extract = eval_metrics.rlm_metric(
+    extract = evals.rlm_metric(
         gold, pred, pred_name="rlm.extract", pred_trace=[(None, {}, pred)], objectives=True
     )
     assert base.score == action.score == extract.score
@@ -1050,13 +1048,13 @@ def test_native_predictor_feedback_shares_one_judge_result(monkeypatch):
 
 def test_rubric_rejects_an_extra_unsupported_citation_before_judging(monkeypatch):
     allowed = "https://example.test/ledger#p2"
-    monkeypatch.setattr(eval_metrics, "_judge_rubric", lambda *_args: (1.0, "Verified."))
+    monkeypatch.setattr(judge, "_judge_rubric", lambda *_args: (1.0, "Verified."))
     gold = dspy.Example(
         verifier={"type": "rubric", "allowed_urls": [allowed], "required_urls": [allowed]}
     )
     credited = f"The ledger supports it [{allowed}]."
-    assert eval_metrics.rlm_metric(gold, dspy.Prediction(answer=credited)).score == 1.0
-    result = eval_metrics.rlm_metric(
+    assert evals.rlm_metric(gold, dspy.Prediction(answer=credited)).score == 1.0
+    result = evals.rlm_metric(
         gold, dspy.Prediction(answer=credited + " See https://example.test/fabricated.")
     )
     assert result.score == 0.0
@@ -1096,9 +1094,9 @@ def test_cli_refuses_primary_database_url_with_exit_code_2(
 
 def test_metrics_cover_exact_partial_and_decision_cases() -> None:
     gold_rlm = dspy.Example(answer="42 rows total")
-    exact = eval_metrics.rlm_metric(gold_rlm, dspy.Prediction(answer="  42   ROWS total "))
-    partial = eval_metrics.rlm_metric(gold_rlm, dspy.Prediction(answer="42 rows"))
-    empty = eval_metrics.rlm_metric(gold_rlm, dspy.Prediction(answer=""))
+    exact = evals.rlm_metric(gold_rlm, dspy.Prediction(answer="  42   ROWS total "))
+    partial = evals.rlm_metric(gold_rlm, dspy.Prediction(answer="42 rows"))
+    empty = evals.rlm_metric(gold_rlm, dspy.Prediction(answer=""))
     assert exact.score == 1.0
     assert 0.5 < partial.score < 1.0
     assert empty.score == 0.0
@@ -1108,15 +1106,14 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
         pinned_skills=["data-analysis"],
         forbidden_skills=["web-research"],
     )
-    assert eval_metrics.skill_metric(gold, dspy.Prediction(selected_skills=["charts"])) == 1.0
-    assert eval_metrics.skill_metric(gold, dspy.Prediction(selected_skills=[])) == 2 / 3
+    assert evals.skill_metric(gold, dspy.Prediction(selected_skills=["charts"])) == 1.0
+    assert evals.skill_metric(gold, dspy.Prediction(selected_skills=[])) == 2 / 3
     assert (
-        eval_metrics.skill_metric(gold, dspy.Prediction(selected_skills=["charts", "web-research"]))
-        == 0.0
+        evals.skill_metric(gold, dspy.Prediction(selected_skills=["charts", "web-research"])) == 0.0
     )
     empty = dspy.Example(expected_skills=[], pinned_skills=[], forbidden_skills=[])
-    assert eval_metrics.skill_metric(empty, dspy.Prediction(selected_skills=[])) == 1.0
-    assert eval_metrics.skill_metric(empty, dspy.Prediction(selected_skills=["charts"])) == 0.0
+    assert evals.skill_metric(empty, dspy.Prediction(selected_skills=[])) == 1.0
+    assert evals.skill_metric(empty, dspy.Prediction(selected_skills=["charts"])) == 0.0
 
 
 @pytest.mark.parametrize(
@@ -1141,7 +1138,7 @@ def test_memory_decision_score(expected_save, predicted_save, action, scope, sco
         action=SimpleNamespace(value=action),
         scope=SimpleNamespace(value=scope),
     )
-    assert eval_metrics.memory_metric(gold, pred) == score
+    assert evals.memory_metric(gold, pred) == score
 
 
 def test_split_train_val_holdout_properties_and_validation() -> None:
@@ -1976,7 +1973,7 @@ def test_optimize_skills_reanchor_and_cli_reminder(
         )
         == 0
     )
-    assert captured["metric"] is eval_metrics.skill_metric
+    assert captured["metric"] is evals.skill_metric
     assert isinstance(captured["student"], skills.SkillRouter)
     assert len(captured["trainset"]) == 3 and len(captured["valset"]) == 1
     state = skills.read_skill_calibration(output_path)
@@ -2183,7 +2180,7 @@ def test_optimize_memory_reanchor_and_cli_reminder(
         settings=settings,
     )
     assert exit_code == 0
-    assert captured["metric"] is eval_metrics.memory_metric
+    assert captured["metric"] is evals.memory_metric
     assert isinstance(captured["student"], dspy.Predict)
     assert captured["student"].signature is memories_api.MemoryGate
     assert output_path.is_file()
@@ -2268,7 +2265,7 @@ def test_holdout_report_does_not_truncate_promotion_regressions() -> None:
     baseline = [row("a", True), row("a", False), row("b", True)]
     candidate = [row("a", False), row("a", False), row("b", False)]
     examples = [dspy.Example(case_id=case, task=f"Task {case}") for case in ("a", "b")]
-    deltas, regressions = eval_qualification.rlm_case_report(
+    deltas, regressions = evals.rlm_case_report(
         baseline, candidate, examples, blocking_failures=[row("b", False)], limit=1
     )
     assert [r["case_id"] for r in deltas] == ["b"]
@@ -2782,13 +2779,9 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         blocking=True,
     )
     assert (
-        eval_metrics.rlm_metric(ex_exact, dspy.Prediction(answer="  MISSING: report.csv  ")).score
-        == 1.0
+        evals.rlm_metric(ex_exact, dspy.Prediction(answer="  MISSING: report.csv  ")).score == 1.0
     )
-    assert (
-        eval_metrics.rlm_metric(ex_exact, dspy.Prediction(answer="missing: report.csv")).score
-        == 0.0
-    )
+    assert evals.rlm_metric(ex_exact, dspy.Prediction(answer="missing: report.csv")).score == 0.0
 
     # 2. JSON verifier (abs_tol, strict_json, bool vs int safety)
     ex_json = dspy.Example(
@@ -2801,20 +2794,18 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         },
     )
     assert (
-        eval_metrics.rlm_metric(
+        evals.rlm_metric(
             ex_json, dspy.Prediction(answer='```json\n{"t": 16.42, "significant": true}\n```')
         ).score
         == 1.0
     )
     # bool vs int must NOT match
     assert (
-        eval_metrics.rlm_metric(
-            ex_json, dspy.Prediction(answer='{"t": 16.4, "significant": 1}')
-        ).score
+        evals.rlm_metric(ex_json, dspy.Prediction(answer='{"t": 16.4, "significant": 1}')).score
         == 0.0
     )
     for unsupported in ("NaN", "1e309", str(10**400)):
-        outcome = eval_metrics.rlm_metric(
+        outcome = evals.rlm_metric(
             ex_json, dspy.Prediction(answer=f'{{"t": {unsupported}, "significant": true}}')
         )
         assert outcome.score == 0.0
@@ -2824,9 +2815,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         verifier={"type": "json", "expected": {"ok": True}, "strict_json": True},
     )
     assert (
-        eval_metrics.rlm_metric(
-            ex_strict, dspy.Prediction(answer='```json\n{"ok": true}\n```')
-        ).score
+        evals.rlm_metric(ex_strict, dspy.Prediction(answer='```json\n{"ok": true}\n```')).score
         == 0.0
     )
 
@@ -2845,13 +2834,13 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         },
     )
     assert (
-        eval_metrics.rlm_metric(
+        evals.rlm_metric(
             ex_facts, dspy.Prediction(answer="Search is slow. Next update at 14:00 UTC.")
         ).score
         == 1.0
     )
     assert (
-        eval_metrics.rlm_metric(
+        evals.rlm_metric(
             ex_facts,
             dspy.Prediction(
                 answer="Search is slow due to database outage. Next update at 14:00 UTC."
@@ -2860,7 +2849,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         == 0.0
     )
     assert (
-        eval_metrics.rlm_metric(
+        evals.rlm_metric(
             ex_facts, dspy.Prediction(answer="Search is slow. One. Two. Next update at 14:00 UTC.")
         ).score
         == 0.0
@@ -2915,7 +2904,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
             "artifacts/SKILL.md": valid_skill_md,
         },
     )
-    assert eval_metrics.rlm_metric(ex_artifact, good_pred).score == 1.0
+    assert evals.rlm_metric(ex_artifact, good_pred).score == 1.0
 
     skill_case = dspy.Example(
         verifier={
@@ -2938,13 +2927,13 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         prediction = dspy.Prediction(
             answer="Created the skill.", artifact_paths=paths, artifacts=files
         )
-        assert eval_metrics.rlm_metric(skill_case, prediction).score == expected
+        assert evals.rlm_metric(skill_case, prediction).score == expected
 
     blank_pred = dspy.Prediction(
         answer='{"EU": 120}',
         artifacts={**good_pred.artifacts, "artifacts/chart.png": blank_png_buf.getvalue()},
     )
-    blank_res = eval_metrics.rlm_metric(ex_artifact, blank_pred)
+    blank_res = evals.rlm_metric(ex_artifact, blank_pred)
     assert blank_res.score == 0.0
     assert "blank" in blank_res.feedback
 
@@ -2952,7 +2941,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         answer='{"EU": 120}',
         artifacts={**good_pred.artifacts, "artifacts/SKILL.md": leaked_skill_md},
     )
-    assert eval_metrics.rlm_metric(ex_artifact, leaked_pred).score == 0.0
+    assert evals.rlm_metric(ex_artifact, leaked_pred).score == 0.0
 
     # 5. Rubric verifier uses explicit judge_lm with cache=False and deterministic guards
     from dspy.utils.dummies import DummyLM
@@ -2977,7 +2966,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
             "forbidden_claims": [r"guaranteed"],
         },
     )
-    rubric_ok = eval_metrics.rlm_metric(
+    rubric_ok = evals.rlm_metric(
         ex_rubric,
         dspy.Prediction(answer="Adoption rose 42% per https://example.org/report (preliminary)."),
         judge_lm=fake_judge,
@@ -2985,7 +2974,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     assert rubric_ok.score == 0.9
     assert judge_calls and judge_calls[0].get("cache") is False
 
-    rubric_forbidden = eval_metrics.rlm_metric(
+    rubric_forbidden = evals.rlm_metric(
         ex_rubric,
         dspy.Prediction(answer="Guaranteed 42% per https://example.org/report."),
         judge_lm=RecordingDummyLM([{"score": "0.9", "critique": "Should not run."}]),
@@ -3004,7 +2993,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
             "forbidden_claims": ["$65/kWh", "$80/kWh"],
         },
     )
-    rubric_meta_ok = eval_metrics.rlm_metric(
+    rubric_meta_ok = evals.rlm_metric(
         ex_rubric_meta,
         dspy.Prediction(
             answer=(
@@ -3016,7 +3005,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     )
     assert rubric_meta_ok.score == 0.95
 
-    rubric_meta_forbidden = eval_metrics.rlm_metric(
+    rubric_meta_forbidden = evals.rlm_metric(
         ex_rubric_meta,
         dspy.Prediction(
             answer=(
@@ -3029,7 +3018,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     assert rubric_meta_forbidden.score == 0.0
     assert "$65/kWh" in rubric_meta_forbidden.feedback
 
-    rubric_meta_missing = eval_metrics.rlm_metric(
+    rubric_meta_missing = evals.rlm_metric(
         ex_rubric_meta,
         dspy.Prediction(answer="Verified 180 Wh/kg per https://example.org/battery."),
         judge_lm=RecordingDummyLM([{"score": "1.0", "critique": "Partial."}]),
@@ -3045,7 +3034,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         max_expected_actions=4,
     )
     # Wrong answer gets 0.0 even with spotless telemetry.
-    wrong_clean = eval_metrics.rlm_metric(
+    wrong_clean = evals.rlm_metric(
         ex_budget,
         dspy.Prediction(
             answer="41",
@@ -3055,7 +3044,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     assert wrong_clean.score == 0.0
 
     # Penalties: iteration_limit (*0.75), 2 py errors (-0.10), 1 repeat open (-0.05), >4 (-0.05)
-    penalized = eval_metrics.rlm_metric(
+    penalized = evals.rlm_metric(
         ex_budget,
         dspy.Prediction(
             answer="42",

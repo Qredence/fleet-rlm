@@ -15,13 +15,14 @@ import dspy
 import mlflow
 import mlflow.dspy
 
-from .. import eval_qualification, llm, opt_datasets, rlm
+from .. import evals, llm, opt_datasets, rlm
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings
-from ..eval_metrics import has_verified_ground_truth, rlm_metric
-from ..eval_qualification import (
+from ..evals import (
     HoldoutEvidence,
+    has_verified_ground_truth,
     rlm_case_report,
     rlm_gate_checks,
+    rlm_metric,
     summarize_families,
     summarize_holdout,
 )
@@ -67,8 +68,8 @@ from .rlm_gepa import (
 _LOG = logging.getLogger(__name__)
 
 
-def _source_sha256(name: str) -> str:
-    return hashlib.sha256(b"".join(source_files(name).values())).hexdigest()
+def _source_sha256(*names: str) -> str:
+    return hashlib.sha256(b"".join(source_files(*names).values())).hexdigest()
 
 
 def _finish_rlm_baseline(
@@ -192,7 +193,7 @@ def _bind_frozen_search(
     }
     provenance["search_binding"] = canonical_json_sha256(binding)
     if search is not None:
-        eval_qualification.verify_frozen_search(
+        evals.verify_frozen_search(
             search,
             candidate_sha256=compared_candidate_sha256,
             provenance=provenance,
@@ -201,9 +202,7 @@ def _bind_frozen_search(
         )
         provenance["search_run_id"] = search.get("mlflow_run_id")
         if experiment.mode == "qualify":
-            eval_qualification.verify_independence(
-                splits, provenance, verified_ground_truth, search
-            )
+            evals.verify_independence(splits, provenance, verified_ground_truth, search)
 
 
 def _experiment_models(
@@ -322,7 +321,7 @@ def _arm_evaluator(cases, metric, progress, split_label, num_threads, mode):
         nonlocal completed, arm, baseline_score
         completed, arm, baseline_score = 0, label, score
         report()
-        return eval_qualification.holdout_evidence(cases, evaluator(program))
+        return evals.holdout_evidence(cases, evaluator(program))
 
     return evaluate
 
@@ -440,8 +439,8 @@ def optimize_rlm(
         ),
         dspy_version=version("dspy"),
         gepa_version=version("gepa"),
-        metric_sha256=_source_sha256("eval_metrics"),
-        qualification_sha256=_source_sha256("eval_qualification"),
+        metric_sha256=_source_sha256("evals/judge", "evals/metrics", "evals/verifiers"),
+        qualification_sha256=_source_sha256("evals/gates"),
         dataset_source="jsonl" if dataset is not None else "db_runs",
         **({"skipped_cases": skipped_cases} if dataset is None else {}),
         benchmarks=sorted(

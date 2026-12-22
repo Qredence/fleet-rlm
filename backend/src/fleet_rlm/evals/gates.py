@@ -1,4 +1,4 @@
-"""Qualification of paired Fleet RLM holdout evaluations."""
+"""Decide whether holdout evidence qualifies a candidate."""
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -7,9 +7,9 @@ from typing import Any, Literal
 
 import dspy
 
-from .dspy_internals import ScoreWithFeedback
-from .eval_metrics import RlmCaseOutcome
-from .opt_datasets import example_lineage
+from ..dspy_internals import ScoreWithFeedback
+from ..opt_datasets import example_lineage
+from .metrics import RlmCaseOutcome
 
 
 @dataclass(frozen=True, slots=True)

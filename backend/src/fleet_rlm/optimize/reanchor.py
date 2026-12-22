@@ -18,13 +18,7 @@ from dspy.experimental import ReAnchor
 from .. import llm, opt_datasets, rlm, skills
 from .. import memory as memories_api
 from ..config import ProviderApiMode, Settings
-from ..eval_metrics import (
-    decision_probability,
-    decision_value,
-    memory_metric,
-    skill_metric,
-    skill_sets,
-)
+from ..evals import decision_probability, decision_value, memory_metric, skill_metric, skill_sets
 from ..llm import RoleModelConfig
 from ..opt_datasets import (
     example_lineage,

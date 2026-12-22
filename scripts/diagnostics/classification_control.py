@@ -15,7 +15,7 @@ import rlm_development_ablation as runtime
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from fleet_rlm import optimize
 from fleet_rlm.config import Settings
-from fleet_rlm.eval_metrics import _telemetry_dict, label_count_evidence
+from fleet_rlm.evals import label_count_evidence, telemetry_dict
 from fleet_rlm.opt_spec import RlmIncumbent
 
 ARTIFACT = "artifacts/labels.json"
@@ -423,7 +423,7 @@ def main():
                                     "labeled": ex.labeled,
                                     "repeat": ex.repeat,
                                     **score.outcome,
-                                    "telemetry": _telemetry_dict(pred),
+                                    "telemetry": telemetry_dict(pred),
                                 }
                             )
                         save()

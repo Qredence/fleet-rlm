@@ -24,7 +24,7 @@ from fleet_rlm import cli
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
 from fleet_rlm.db import alembic_config_path
-from fleet_rlm.eval_metrics import rlm_metric
+from fleet_rlm.evals import rlm_metric
 from fleet_rlm.opt_datasets import resolve_case_fixtures
 from fleet_rlm.opt_runner import resolve_eval_datasets_dir
 from fleet_rlm.optimize.datasets import load_memory_dataset, load_rlm_dataset, load_skills_dataset

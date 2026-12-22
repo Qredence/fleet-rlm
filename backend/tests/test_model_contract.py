@@ -17,9 +17,10 @@ from pydantic import SecretStr, TypeAdapter
 from test_phase2_engine import _LocalSandbox
 from test_phase2_engine import settings as settings
 
-from fleet_rlm import eval_metrics, memory, rlm, skills, tools
+from fleet_rlm import memory, rlm, skills, tools
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
+from fleet_rlm.evals import judge
 from fleet_rlm.http.turn.project_files import ProjectFiles
 from fleet_rlm.http.turn.workspace import session_tools
 from fleet_rlm.interpreter import make_interpreter_factory
@@ -158,7 +159,7 @@ def test_decision_and_judge_signatures(golden):
             "distill_memory": _signature(memory.DistillMemory),
             "procedure_scope": _signature(memory.ProcedureScopeGate),
             "refine_turn": _signature(memory.RefineTurn),
-            "rubric_judge": _signature(eval_metrics._RubricJudge),
+            "rubric_judge": _signature(judge._RubricJudge),
             "skill_router": _signature(skills.route._skill_predictor([skill], {}).signature),
         },
     )
