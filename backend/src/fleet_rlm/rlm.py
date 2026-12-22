@@ -1,6 +1,5 @@
 """Native workspace DSPy program, prompts and saved state."""
 
-import copy
 import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
@@ -13,15 +12,21 @@ from typing import Any, Literal, cast
 
 import dspy
 import mlflow
-from dspy.clients.call_context import adapter_fallback_scope
-from dspy.primitives.code_interpreter import CodeExecutionError
-from dspy.primitives.python_interpreter import PythonInterpreter
-from dspy.primitives.repl_types import REPL_ENTRY_KEY, ExtractFallbackMarker, REPLEntry
-from dspy.primitives.sandbox_guest import LM_TOOL, TAG, WIRE
-from dspy.utils.exceptions import AdapterParseError
+from dspy import AdapterParseError, CodeExecutionError
 
 from . import llm_registry, tracing
 from .config import Settings
+from .dspy_internals import (
+    LM_TOOL,
+    REPL_ENTRY_KEY,
+    ExtractFallbackMarker,
+    REPLEntry,
+    adapter_fallback_scope,
+    interpreter_rules,
+    replace_tools,
+    tool_docs,
+    unwrap,
+)
 
 
 class WorkspaceTask(dspy.Signature):
@@ -133,16 +138,11 @@ def build_program(
         assert action_signature is not None
         current_instructions = action_signature.instructions or ""
         base_instructions = strip_dynamic_tool_docs(current_instructions)
-        default_rules = program._format_interpreter_rules(
-            PythonInterpreter.execution_instructions, ""
-        )
-        runtime_rules = program._format_interpreter_rules(
-            program._initial_execution_instructions, ""
-        )
+        default_rules, runtime_rules = interpreter_rules(program)
         # A stock snapshot carries the native Python environment until bound to a runtime.
-        instructions = base_instructions.replace(
-            default_rules, runtime_rules, 1
-        ) + program._format_tool_docs(program.tools)
+        instructions = base_instructions.replace(default_rules, runtime_rules, 1) + tool_docs(
+            program, program.tools
+        )
         if instructions != current_instructions:
             program.generate_action.signature = action_signature.with_instructions(instructions)
     # DSPy's stock field requests a Markdown fence even on XML/JSON action turns.
@@ -512,25 +512,13 @@ def canonical_rlm_state(
 
 
 def scope_tools(program: dspy.RLM, spawn_enabled: bool, web_enabled: bool) -> dspy.RLM:
-    # Scope tools to this case while sharing GEPA's declared predictors.
-    rlm = copy.copy(program)
-    rlm._user_tools = program.tools
-    if not spawn_enabled:
-        rlm._user_tools.pop("spawn_agent", None)
+    """Scope tools to this case while sharing GEPA's declared predictors."""
+    hidden = set() if spawn_enabled else {"spawn_agent"}
     if not web_enabled:
-        rlm._user_tools.pop("web_search", None)
-        rlm._user_tools.pop("web_open", None)
-    # DSPy embeds tool docs at construction. Keep GEPA's predictors shared and
-    # replace only the docs on the signature DSPy resolves for this runtime.
-    tool_docs = rlm._format_tool_docs(rlm.tools)
-
-    def case_signature(factory, sub_agent_rules):
-        signature = program._action_signature_for_current_factory(factory, sub_agent_rules)
-        instructions = strip_dynamic_tool_docs(signature.instructions) + tool_docs
-        return signature.with_instructions(instructions)
-
-    rlm._action_signature_for_current_factory = case_signature
-    return rlm
+        hidden |= {"web_search", "web_open"}
+    tools = {name: tool for name, tool in program.tools.items() if name not in hidden}
+    docs = tool_docs(program, tools)
+    return replace_tools(program, tools, lambda text: strip_dynamic_tool_docs(text) + docs)
 
 
 @dataclass
@@ -597,9 +585,7 @@ class DelegationBudget:
             calls = max(1, int((options or {}).get("n") or 1))
         elif name in {"llm_query", "llm_query_batched"}:
             batched = name == "llm_query_batched"
-            argument = args[0] if args else kwargs.get("prompts" if batched else "prompt")
-            if isinstance(argument, dict) and argument.get(TAG) == WIRE:
-                argument = argument.get("value")
+            argument = unwrap(args[0] if args else kwargs.get("prompts" if batched else "prompt"))
             calls = len(argument) if batched and isinstance(argument, list) else 1
         else:
             return 0, None

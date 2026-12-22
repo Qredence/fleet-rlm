@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import dspy
-from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 
+from .dspy_internals import ScoreWithFeedback
 from .eval_metrics import RlmCaseOutcome
 from .opt_datasets import example_lineage
 

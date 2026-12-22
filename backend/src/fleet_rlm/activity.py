@@ -12,13 +12,12 @@ from time import monotonic
 from typing import Any, Literal, TypedDict, Unpack
 
 import dspy
-from dspy.adapters.xml_adapter import XMLAdapter
 from dspy.experimental import Choice, Noul, Score
-from dspy.primitives.repl_types import REPLVariable
-from dspy.utils.callback import BaseCallback
+from dspy.utils import BaseCallback
 from pydantic import SecretStr
 
 from .config import Settings, database_url_secrets
+from .dspy_internals import REPLVariable, unwrap
 from .tracing import ModelCallUsage, model_call_usage, model_option_secrets, payload
 
 TURN_BYTES = 128 * 1024
@@ -55,8 +54,8 @@ def _safe(value: Any, depth: int = 0) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, Mapping):
-        if value.get("__dspy__") == "wire" and value.keys() == {"__dspy__", "session", "value"}:
-            return _safe(value["value"], depth + 1)
+        if (plain := unwrap(value)) is not value:
+            return _safe(plain, depth + 1)
         return {
             k: _safe(v, depth + 1)
             for k, v in value.items()
@@ -667,7 +666,7 @@ class _ModelActivity(BaseCallback):
     def on_adapter_parse_start(self, call_id, instance, inputs):
         self._parses[call_id] = (
             type(instance).__name__,
-            isinstance(instance, XMLAdapter),
+            isinstance(instance, dspy.XMLAdapter),
             inputs.get("completion"),
         )
 

@@ -15,8 +15,6 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import dspy
 import mlflow
-from dspy.utils.exceptions import LMProviderError
-from dspy.utils.usage_tracker import UsageTracker
 from mlflow.dspy.callback import MlflowCallback
 from mlflow.entities import LiveSpan, SpanType
 from mlflow.entities.trace_location import MlflowExperimentLocation
@@ -30,6 +28,7 @@ from mlflow.tracing.provider import detach_span_from_context
 from pydantic import BaseModel, SecretStr
 
 from .config import Settings, database_url_secrets, scrub_secrets
+from .dspy_internals import UsageTracker
 
 
 def _reported_usage(response: Any) -> dict[str, int]:
@@ -351,7 +350,7 @@ class _ModelCall:
 
 
 def _record_provider_error(span: LiveSpan, error: BaseException | None) -> None:
-    if not isinstance(error, LMProviderError):
+    if not isinstance(error, dspy.LMProviderError):
         return
     if isinstance(error.status, int) and 100 <= error.status <= 599:
         span.set_attribute("fleet.model.http_status", error.status)

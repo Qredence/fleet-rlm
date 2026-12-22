@@ -118,7 +118,15 @@ async def snapshot(runtime: Runtime):
     for file in (*files, tools_path, skill.path):
         digest.update(file.read_bytes())
     for content in source_files(
-        "agent", "skills", "interpreter", "workspace_files", "memory", "tools", "rlm", "db"
+        "agent",
+        "skills",
+        "interpreter",
+        "workspace_files",
+        "memory",
+        "tools",
+        "rlm",
+        "dspy_internals",
+        "db",
     ).values():
         digest.update(content)
     states = {"root": _model_state(root), "sub": _model_state(sub)}

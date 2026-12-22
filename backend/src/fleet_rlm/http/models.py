@@ -7,13 +7,13 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import dspy
-from dspy.clients.backend_selection import select_backend
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .. import chatgpt_plan, llm_registry
 from .. import db as store
 from ..config import Settings
+from ..dspy_internals import select_backend
 from .dependencies import Runtime, _local_chatgpt
 
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]

@@ -33,10 +33,10 @@ from daytona.v2.errors import (
 from daytona.v2.errors import ConnectionError as DaytonaConnectionError
 from daytona.v2.process import AsyncProcessHandle
 from daytona.v2.types import StreamLogEvent
-from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
-from dspy.primitives.sandbox_guest import INTERPRETER_TOOL
+from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
 
 from ..config import Settings
+from ..dspy_internals import INTERPRETER_TOOL
 from ..tracing import active_span, record
 from ..tracing import payload as trace_payload
 from ..tracing import span as workspace_span

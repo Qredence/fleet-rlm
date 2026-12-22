@@ -10,7 +10,6 @@ from typing import Any
 
 import dspy
 from dspy.teleprompt.gepa import InstructionProposer
-from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from gepa.core.callbacks import (
     BudgetUpdatedEvent,
     CandidateAcceptedEvent,
@@ -24,6 +23,7 @@ from gepa.strategies.component_selector import RoundRobinReflectionComponentSele
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 
 from .. import rlm
+from ..dspy_internals import ScoreWithFeedback
 from .common import _ProgressEmitter
 from .rlm_cases import RlmExperiment
 
