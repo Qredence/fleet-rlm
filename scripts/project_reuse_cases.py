@@ -783,7 +783,7 @@ def run(args):
                 root / "backend/src/fleet_rlm/agent.py",
                 root / "backend/eval_datasets/project_routing.jsonl",
                 root / "backend/src/fleet_rlm/rlm.py",
-                root / "backend/src/fleet_rlm/skills.py",
+                *sorted((root / "backend/src/fleet_rlm/skills").glob("*.py")),
                 root / "scripts/workflow_http.py",
                 root / "scripts/workflow_evidence.py",
                 *sorted((root / "backend/skills").glob("*/SKILL.md")),

@@ -1737,7 +1737,7 @@ async def test_consolidate_searches_prompt_and_answer_including_unapproved_memor
 ):
     decision = SimpleNamespace(skill_scores={}, selected_skills=[])
     monkeypatch.setattr(
-        skills, "build_skill_selector", Mock(return_value=Mock(return_value=decision))
+        skills.route, "build_skill_selector", Mock(return_value=Mock(return_value=decision))
     )
     pending_id = uuid4()
     approved_id = uuid4()

@@ -14,7 +14,7 @@ from .. import opt_runner
 from ..config import RLM_LIMITS
 from ..resources import source_files
 from ..runtime import Runtime
-from ..skills import _host_tools_path
+from ..skills import host_tools_path
 from .models import _chat_model, _effective_settings, _workspace_sub_lm
 
 BENCHMARK = "web-truncation-v1"
@@ -109,7 +109,7 @@ async def snapshot(runtime: Runtime):
     if not isinstance(root, dspy.LM) or not isinstance(sub, dspy.LM):
         raise HTTPException(409, "Evaluation requires a serving model supported by the optimizer.")
     skill = runtime.skills.pin_names().get("web-research")
-    tools_path = _host_tools_path(skill) if skill is not None else None
+    tools_path = host_tools_path(skill) if skill is not None else None
     if skill is None or tools_path is None or skill.unavailable_reason(effective):
         raise HTTPException(409, "Evaluation requires the bundled web-research skill.")
     folder = opt_runner.memory_workflow()

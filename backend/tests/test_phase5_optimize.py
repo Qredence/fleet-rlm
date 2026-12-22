@@ -1913,7 +1913,7 @@ class _FakeSkillLM(BaseLM):
 
     def __init__(self, registry, route):
         super().__init__(model="typesafe:jev-1.14.0", cache=True)
-        self.names = {skills._field_name(skill): skill.name for skill in registry.skills}
+        self.names = {skills.route._field_name(skill): skill.name for skill in registry.skills}
         self.route = route
 
     def __call__(self, request, **kwargs):
@@ -1952,7 +1952,9 @@ def test_optimize_skills_reanchor_and_cli_reminder(
             captured["trainset"] = trainset
             captured["valset"] = valset
             compiled = student.deepcopy()
-            compiled.batches[0].fields[skills._field_name(registry.skills[0])]["threshold"] = 0.65
+            compiled.batches[0].fields[skills.route._field_name(registry.skills[0])][
+                "threshold"
+            ] = 0.65
             return compiled
 
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeReAnchor)
@@ -4403,7 +4405,7 @@ def test_reanchor_telemetry_eligible_gate_checks_param_diffs_case_deltas_and_for
         return 0.74 if name == "data-analysis" else 0.20
 
     fake_lm = _FakeSkillLM(registry, probabilities)
-    data_field = skills._field_name(registry.pin_names()["data-analysis"])
+    data_field = skills.route._field_name(registry.pin_names()["data-analysis"])
 
     class FakeQualifyingReAnchor:
         def __init__(self, _metric, **_kwargs):
@@ -4451,7 +4453,7 @@ def test_reanchor_telemetry_eligible_gate_checks_param_diffs_case_deltas_and_for
     class FakeRegressingReAnchor(FakeQualifyingReAnchor):
         def compile(self, student, *, trainset, valset=None):
             compiled = student.deepcopy()
-            compiled.batches[0].fields[skills._field_name(registry.pin_names()["charts"])][
+            compiled.batches[0].fields[skills.route._field_name(registry.pin_names()["charts"])][
                 "threshold"
             ] = 0.10
             return compiled

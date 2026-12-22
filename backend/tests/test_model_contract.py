@@ -159,7 +159,7 @@ def test_decision_and_judge_signatures(golden):
             "procedure_scope": _signature(memory.ProcedureScopeGate),
             "refine_turn": _signature(memory.RefineTurn),
             "rubric_judge": _signature(eval_metrics._RubricJudge),
-            "skill_router": _signature(skills._skill_predictor([skill], {}).signature),
+            "skill_router": _signature(skills.route._skill_predictor([skill], {}).signature),
         },
     )
 
@@ -174,7 +174,7 @@ def test_skill_routing(registry, settings, golden):
         pins=["pdf"],
         project=True,
     )
-    digests = {skill.name: skills._criteria_digest(skill) for skill in registry.skills}
+    digests = {skill.name: skills.route._criteria_digest(skill) for skill in registry.skills}
     golden("skill_routing", {"task": task, "digests": digests})
 
 

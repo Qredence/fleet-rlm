@@ -171,7 +171,7 @@ def test_skill_support_files_filters_exclusions_and_ignores_installed(
     (outside_dir / "leak.md").write_bytes(b"leak")
     (bundled_root / "demo-skill" / "references" / "linked_dir").symlink_to(outside_dir)
 
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_root)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
 
     support = skills.skill_support_files(skill)
     assert list(support) == [
@@ -203,10 +203,10 @@ def test_skill_support_files_filters_exclusions_and_ignores_installed(
 def test_render_active_skills_header_injection_and_preview_logic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert skills._SKILL_PREVIEW_CHARS == 4000
+    assert skills.render._SKILL_PREVIEW_CHARS == 4000
 
     bundled_root = tmp_path / "bundled"
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_root)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
     with_files = _create_bundled_demo_skill(
         bundled_root,
         "alpha",
@@ -246,7 +246,7 @@ def test_render_active_skills_header_injection_and_preview_logic(
         "Skill dir: /opt/skills/large-alpha (scripts/tool.py; "
         "run scripts directly, do not dump source/refs unless stuck)\n"
     )
-    assert isinstance(long_rendered, skills._ActiveSkills)
+    assert isinstance(long_rendered, skills.render._ActiveSkills)
     assert expected_large_header in long_rendered
     preview = long_rendered.rlm_preview()
     assert len(preview) <= 4000
@@ -269,10 +269,10 @@ def test_all_bundled_skill_pairs_fit_preview_budget_without_omission() -> None:
     }
     for first, second in combinations(bundled, 2):
         rendered = skills.render_active_skills([first, second], skill_dirs=skill_dirs)
-        assert isinstance(rendered, skills._ActiveSkills)
-        assert len(rendered) <= skills._SKILL_PREVIEW_CHARS, (
+        assert isinstance(rendered, skills.render._ActiveSkills)
+        assert len(rendered) <= skills.render._SKILL_PREVIEW_CHARS, (
             f"Pair ({first.name}, {second.name}) exceeded "
-            f"{skills._SKILL_PREVIEW_CHARS} chars: {len(rendered)}"
+            f"{skills.render._SKILL_PREVIEW_CHARS} chars: {len(rendered)}"
         )
         preview = rendered.rlm_preview()
         assert preview == rendered
@@ -285,7 +285,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
     bundled_root = tmp_path / "bundled"
     opt_root = tmp_path / "opt-skills"
     staged_root = tmp_path / "tmp-skills"
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_root)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
     monkeypatch.setattr(workspace_files, "OPT_SKILLS_ROOT", str(opt_root))
     monkeypatch.setattr(workspace_files, "STAGED_SKILLS_ROOT", str(staged_root))
 
@@ -437,7 +437,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bundled_root = tmp_path / "bundled"
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_root)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
     demo = _create_bundled_demo_skill(
         bundled_root,
         "demo-skill",
@@ -578,7 +578,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     assert staged_names == [["demo-skill"]]
 
     # Explicit active_skills body differing from registry is preserved while Skill dir is injected.
-    candidate_active = skills._ActiveSkills("## demo-skill\nCandidate instruction body.")
+    candidate_active = skills.render._ActiveSkills("## demo-skill\nCandidate instruction body.")
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", record_stage_skills)
     seen_active_skills.clear()
     pred = program(task="Run demo", active_skills=candidate_active, case_id="case-1")
@@ -589,13 +589,13 @@ def test_workspace_case_provenance_and_offline_wiring(
     assert "Skill dir: /opt/skills/demo-skill" in seen_active_skills[0]
 
     # Oversized _ActiveSkills retains section-aware rlm_preview() after directory injection.
-    long_active = skills._ActiveSkills(
+    long_active = skills.render._ActiveSkills(
         "## demo-skill\n## Workflow\n" + ("x" * 2500) + "\n\n## second-skill\n" + ("y" * 2500)
     )
     injected = skills.inject_skill_dirs(
         long_active, [demo], {"demo-skill": "/opt/skills/demo-skill"}
     )
-    assert isinstance(injected, skills._ActiveSkills)
+    assert isinstance(injected, skills.render._ActiveSkills)
     preview = injected.rlm_preview()
     assert "Skill dir: /opt/skills/demo-skill" in preview
     assert "## Workflow\nOmitted." not in preview
@@ -619,7 +619,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     rendered_injected = skills.inject_skill_dirs(
         rendered_active, [detailed_demo, second_skill], {"demo-skill": "/opt/skills/demo-skill"}
     )
-    assert isinstance(rendered_injected, skills._ActiveSkills)
+    assert isinstance(rendered_injected, skills.render._ActiveSkills)
     rendered_preview = rendered_injected.rlm_preview()
     assert "Skill dir: /opt/skills/demo-skill" in rendered_preview
     assert "## Details\nOmitted." not in rendered_preview
@@ -630,7 +630,7 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bundled_root = tmp_path / "bundled"
-    monkeypatch.setattr(skills, "bundled_skills_dir", lambda: bundled_root)
+    monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
     demo = _create_bundled_demo_skill(
         bundled_root,
         "skill-creator",

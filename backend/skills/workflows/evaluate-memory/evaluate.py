@@ -31,10 +31,10 @@ from fleet_rlm.optimize.offline import _ephemeral_daytona_pool
 from fleet_rlm.skills import (
     SkillDefinition,
     SkillRegistry,
-    _load_skill,
-    _selection,
+    build_selection,
     bundled_skills_dir,
     load_host_module,
+    load_skill,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -254,7 +254,7 @@ def propose(cases, current, lm, search):
         ]
         for split in ("train", "validation")
     ]
-    guidance = _load_skill(HERE / "SKILL.md", bundled=True).body
+    guidance = load_skill(HERE / "SKILL.md", bundled=True).body
     optimizer = dspy.GEPA(
         metric=feedback,
         reflection_lm=lm,
@@ -502,7 +502,7 @@ class Replay:
                 interpreter_factory=slot.factory,
                 run_id=str(uuid4()),
                 emit=emit,
-                selection=_selection(
+                selection=build_selection(
                     (self.web_skill,) if case.uses_web or case.mode == "exact" else (), {}
                 ),
                 host_tools=web.tools,
