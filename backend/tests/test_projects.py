@@ -571,20 +571,20 @@ class _Sandbox:
         self.removed = []
 
         async def run(*, argv, **_options):
-            if argv[0] == "rm":
-                self.removed.append(argv[-1])
-            if argv[0] == "python" and "file_digest" in argv[3]:
-                content = self.files.get(argv[-3], b"")
-                if hashlib.sha256(content).hexdigest() != argv[-2]:
-                    return SimpleNamespace(exit_code=1)
-            return SimpleNamespace(exit_code=0)
+            path, sha256, _size = argv[-3:]
+            matches = hashlib.sha256(self.files.get(path, b"")).hexdigest() == sha256
+            return SimpleNamespace(exit_code=0 if matches else 1)
+
+        async def remove(path, *, recursive):
+            assert recursive
+            self.removed.append(path)
 
         async def upload(source, destination, *, atomic):
             assert atomic
             self.files[destination] = source.read_bytes()
 
         self.process = SimpleNamespace(run=run)
-        self.fs = SimpleNamespace(upload_file=upload)
+        self.fs = SimpleNamespace(upload_file=upload, remove=remove)
 
 
 def _view(t, root, selected=(), session_id=None):

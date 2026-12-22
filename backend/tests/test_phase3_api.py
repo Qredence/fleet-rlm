@@ -578,7 +578,12 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     async def delete_sandbox(_sandbox, **_options):
         assert store.checkouts == 0
 
-    sandbox = SimpleNamespace(id="test-sandbox", state="started")
+    sandbox = SimpleNamespace(
+        id="test-sandbox",
+        state="started",
+        labels=None,
+        fs=SimpleNamespace(upload_file=AsyncMock()),
+    )
     daytona = SimpleNamespace(
         v2=SimpleNamespace(
             get=AsyncMock(return_value=sandbox),
@@ -599,7 +604,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(
         turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
     )
-    monkeypatch.setattr(turn_workspace, "upload_workspace_file", AsyncMock())
+    monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
     monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
@@ -1482,16 +1487,17 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
         return SimpleNamespace(exit_code=0, stdout=value)
 
     offline.sandbox.process = SimpleNamespace(run=AsyncMock(return_value=run_result("")))
-    offline.sandbox.fs = SimpleNamespace(upload_file=AsyncMock(), remove=AsyncMock())
+    files = offline.sandbox.fs
+    files.write_many = AsyncMock(return_value=SimpleNamespace(errors=()))
+    files.remove = AsyncMock()
     monkeypatch.setattr(db, "publish_root_inputs", publish)
-    restored = AsyncMock()
-    monkeypatch.setattr(turn_workspace, "upload_workspace_file", restored)
 
     async def run_workspace_task(workspace):
         path = db.inline_document_path(original_id)
         assert workspace.inputs.prior_turns == []
         assert any(entry["path"] == path for entry in workspace.inputs.files_manifest)
-        assert any(call.args[2] == path for call in restored.await_args_list)
+        restored = [call.args[1] for call in files.upload_file.await_args_list]
+        assert f"/workspace/{path}" in restored
         tools = {tool.name: tool.func for tool in workspace.session_tools}
         (saved,) = await tools["list_saved_results"]()
         assert saved["run_id"] == str(original_id)
@@ -1515,13 +1521,14 @@ async def test_chat_stages_full_prior_user_message_on_demand(offline, monkeypatc
     lookup = AsyncMock(return_value=prompt)
     monkeypatch.setattr(db, "get_session_prior_prompt", lookup)
 
-    async def upload(source, _path, *, atomic):
-        assert atomic and source.read_bytes() == prompt.encode()
+    async def write(files, *, atomic):
+        assert atomic and list(files.values()) == [prompt.encode()]
+        return SimpleNamespace(errors=())
 
     sandbox = offline.daytona.v2.get.return_value
     sandbox.process = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=0)))
     sandbox.fs = SimpleNamespace(
-        upload_file=AsyncMock(side_effect=upload),
+        write_many=AsyncMock(side_effect=write),
         remove=AsyncMock(side_effect=DaytonaError("remove failed") if cleanup_fails else None),
     )
 
@@ -1549,8 +1556,9 @@ async def test_chat_stages_full_prior_user_message_on_demand(offline, monkeypatc
         assert offline.finish.await_args.kwargs["status"] == "completed"
         assert "Verified" in response.text
     lookup.assert_awaited_once_with(offline.store, offline.store.session_id, prior_id)
-    sandbox.fs.upload_file.assert_awaited_once()
-    sandbox.fs.remove.assert_awaited_once_with(sandbox.fs.upload_file.await_args.args[1])
+    sandbox.fs.write_many.assert_awaited_once()
+    (staged,) = sandbox.fs.write_many.await_args.args[0]
+    sandbox.fs.remove.assert_awaited_once_with(staged, recursive=True)
 
 
 @pytest.mark.parametrize("decision_available", [True, False])
@@ -3933,7 +3941,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
 
     store = OfflineStore()
     engine = SimpleNamespace(dispose=AsyncMock())
-    sandbox = SimpleNamespace(id="test-sandbox", state="started", fs=SimpleNamespace())
+    sandbox = SimpleNamespace(id="test-sandbox", state="started", labels=None, fs=SimpleNamespace())
     daytona = SimpleNamespace(
         v2=SimpleNamespace(get=AsyncMock(return_value=sandbox), delete=AsyncMock())
     )
@@ -3949,7 +3957,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
     monkeypatch.setattr(
         turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
     )
-    monkeypatch.setattr(turn_workspace, "upload_workspace_file", AsyncMock())
+    monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
     monkeypatch.setattr(llm_registry, "settings_lm", lambda *_args: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
@@ -4195,7 +4203,9 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
             )
         )
         monkeypatch.setattr(db, "get_session_prior_turns", prior_spy)
-    monkeypatch.setattr(turns, "_chat_sandbox", AsyncMock(return_value=_LocalSandbox(tmp_path)))
+    sandbox = _LocalSandbox(tmp_path)
+    sandbox.upload_file = AsyncMock()  # The next turn restores this one's files.
+    monkeypatch.setattr(turns, "_chat_sandbox", AsyncMock(return_value=sandbox))
     response = await offline.client.post(route, json=payload)
     expected = {
         "search": ["search", "extract"],
@@ -4664,22 +4674,32 @@ async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):
         await asyncio.wait_for(four_started.wait(), timeout=2)
         path.write_text(key)
 
-    async def upload(sandbox, path, destination, **kwargs):
-        assert path.read_text() == destination
+    async def upload(path, destination, *, atomic):
+        assert atomic and f"/workspace/{path.read_text()}" == destination
         active.remove(path)
         restored.add(destination)
 
-    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
+    async def verify(_sandbox, expected, *, timeout):
+        # One check covers the whole batch, after its last upload.
+        assert restored == set(expected)
+        checks.append(expected)
+
+    checks = []
     monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(turn_workspace, "upload_workspace_file", upload)
+    monkeypatch.setattr(turn_workspace, "verify_staged_files", verify)
     files = [
-        SimpleNamespace(path=name, object_key=name, sha256="", size_bytes=0)
-        for name in (f"artifacts/{index}.csv" for index in range(6))
+        SimpleNamespace(path=f"artifacts/{index}.csv", sha256=f"digest-{index}", size_bytes=index)
+        for index in range(6)
     ]
+    for file in files:
+        file.object_key = file.path
     await turn_workspace._hydrate_workspace(
-        SimpleNamespace(storage=SimpleNamespace(download=download)), Mock(), files, 5
+        SimpleNamespace(storage=SimpleNamespace(download=download)),
+        SimpleNamespace(fs=SimpleNamespace(upload_file=upload)),
+        files,
+        5,
     )
-    assert restored == {file.path for file in files}
+    assert checks == [{f"/workspace/{file.path}": (file.sha256, file.size_bytes) for file in files}]
 
 
 async def test_memory_evaluation_approval_and_proposal_follow_exact_text(offline, monkeypatch):

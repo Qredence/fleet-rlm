@@ -13,6 +13,7 @@ from contextlib import (
     asynccontextmanager,
     suppress,
 )
+from itertools import batched
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -29,12 +30,11 @@ from .interpreter import (
     run_script,
     safe_workspace_component,
 )
-from .skills import SkillDefinition, skill_support_digest, skill_support_files
+from .skills import SkillDefinition, skill_support_files
 from .tracing import span as workspace_span
 
 OPT_SKILLS_ROOT = "/opt/skills"
 STAGED_SKILLS_ROOT = "/tmp/fleet-skills"
-_SKILL_DIGEST_FILENAME = ".fleet_digest"
 
 
 async def reset_managed_workspace(sandbox: AsyncSandbox, *, timeout: int) -> None:
@@ -81,6 +81,56 @@ def _normalize_input_path(raw_path: str) -> str:
     return "/".join(normalized_parts)
 
 
+async def _write_files(sandbox: AsyncSandbox, files: Mapping[str, bytes]) -> None:
+    """Write in-memory files to absolute paths. Daytona creates the missing folders."""
+    result = await sandbox.fs.write_many(files, atomic=True)
+    if result.errors:  # Daytona reports a file it couldn't write here and doesn't raise.
+        raise SandboxStartupError("Could not write every file to the Daytona workspace")
+
+
+async def verify_staged_files(
+    sandbox: AsyncSandbox, files: Mapping[str, tuple[str, int]], *, timeout: int
+) -> None:
+    """Check the SHA-256 and size of files at absolute paths, inside the sandbox."""
+    # Batches keep the command line within the system limit in very large sessions.
+    for batch in batched(files.items(), 200, strict=False):
+        async with asyncio.timeout(timeout):
+            await run_script(
+                sandbox,
+                "verify_files",
+                *(str(value) for path, expected in batch for value in (path, *expected)),
+                timeout=timeout,
+                error=SandboxStartupError("Daytona workspace file failed integrity verification"),
+            )
+
+
+async def _stage_bytes(sandbox: AsyncSandbox, files: Mapping[str, bytes], *, timeout: int) -> None:
+    """Write in-memory files to absolute paths and verify them there."""
+    expected = {path: (hashlib.sha256(data).hexdigest(), len(data)) for path, data in files.items()}
+    async with asyncio.timeout(timeout):
+        await _write_files(sandbox, files)
+        await verify_staged_files(sandbox, expected, timeout=timeout)
+
+
+async def stage_verified_file(
+    sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
+) -> None:
+    """Upload a local file to an absolute path and verify it there."""
+    async with asyncio.timeout(timeout):
+        await sandbox.fs.upload_file(source, destination, atomic=True)
+        await verify_staged_files(sandbox, {destination: (sha256, size)}, timeout=timeout)
+
+
+async def _remove_staged(sandbox: AsyncSandbox, path: str, *, timeout: int, failure: str) -> None:
+    try:
+        async with asyncio.timeout(min(timeout, 10)):
+            await sandbox.fs.remove(path, recursive=True)
+    except NotFoundError:
+        pass  # Nothing was staged, or it is already gone.
+    except (DaytonaError, TimeoutError) as error:
+        raise SandboxCleanupError(failure) from error
+
+
 async def stage_workspace_bytes(
     sandbox: AsyncSandbox,
     files: Mapping[str, bytes],
@@ -96,63 +146,38 @@ async def stage_workspace_bytes(
         staged[relative_path] = bytes(payload)
 
     await reset_managed_workspace(sandbox, timeout=timeout)
-    manifest: list[dict] = []
-    if not staged:
-        return manifest
-
-    with TemporaryDirectory(prefix="fleet-stage-") as temporary:
-        local = Path(temporary) / "file"
-        for relative_path in sorted(staged):
-            data = staged[relative_path]
-            digest = hashlib.sha256(data).hexdigest()
-            size = len(data)
-            local.write_bytes(data)
-            await upload_workspace_file(
-                sandbox,
-                local,
-                relative_path,
-                sha256=digest,
-                size=size,
-                timeout=timeout,
-            )
-            manifest.append(
-                {
-                    "path": relative_path,
-                    "kind": "input",
-                    "sha256": digest,
-                    "size_bytes": size,
-                }
-            )
-    return manifest
+    if staged:
+        absolute = {f"{interpreter.WORKSPACE}/{path}": data for path, data in staged.items()}
+        await _stage_bytes(sandbox, absolute, timeout=timeout)
+    return [
+        {
+            "path": path,
+            "kind": "input",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size_bytes": len(data),
+        }
+        for path, data in sorted(staged.items())
+    ]
 
 
-def _collect_skill_manifests(
+def _skill_files_to_stage(
     active_skills: Sequence[SkillDefinition],
-) -> dict[str, tuple[dict[str, bytes], str]]:
-    manifests: dict[str, tuple[dict[str, bytes], str]] = {}
+) -> dict[str, dict[str, bytes]]:
+    staged: dict[str, dict[str, bytes]] = {}
     for skill in active_skills:
-        if skill.name in manifests or not safe_workspace_component(skill.name):
+        if skill.name in staged or not safe_workspace_component(skill.name):
             continue
-        files = skill_support_files(skill)
-        if files:
-            manifests[skill.name] = (files, skill_support_digest(files))
-    return manifests
+        if files := skill_support_files(skill):
+            staged[skill.name] = files
+    return staged
 
 
 async def _probe_staged_skills(
-    sandbox: AsyncSandbox,
-    manifests: Mapping[str, tuple[dict[str, bytes], str]],
-    *,
-    timeout: int,
+    sandbox: AsyncSandbox, skill_files: Mapping[str, Mapping[str, bytes]], *, timeout: int
 ) -> dict[str, str]:
     expected = {
-        name: {
-            "digest": digest,
-            "files": {
-                relpath: hashlib.sha256(content).hexdigest() for relpath, content in files.items()
-            },
-        }
-        for name, (files, digest) in manifests.items()
+        name: {path: hashlib.sha256(data).hexdigest() for path, data in files.items()}
+        for name, files in skill_files.items()
     }
     async with asyncio.timeout(timeout):
         result = await run_script(
@@ -173,30 +198,19 @@ async def _probe_staged_skills(
 
 
 async def _stage_single_skill(
-    sandbox: AsyncSandbox,
-    name: str,
-    files: Mapping[str, bytes],
-    digest: str,
-    *,
-    timeout: int,
+    sandbox: AsyncSandbox, name: str, files: Mapping[str, bytes], *, timeout: int
 ) -> str:
-    target = f"{STAGED_SKILLS_ROOT.rstrip('/')}/{name}"
-    subdirs = sorted({parent for rel in files if (parent := str(PurePosixPath(rel).parent)) != "."})
+    target = f"{STAGED_SKILLS_ROOT}/{name}"
     async with asyncio.timeout(timeout):
         await run_script(
             sandbox,
             "prepare_skill",
             STAGED_SKILLS_ROOT,
             name,
-            json.dumps(subdirs, separators=(",", ":")),
             timeout=timeout,
             error=SandboxStartupError(f"Could not prepare staged skill directory for {name}"),
         )
-        for relpath in sorted(files):
-            await sandbox.fs.write_bytes(f"{target}/{relpath}", files[relpath], atomic=True)
-        await sandbox.fs.write_bytes(
-            f"{target}/{_SKILL_DIGEST_FILENAME}", digest.encode("utf-8"), atomic=True
-        )
+        await _write_files(sandbox, {f"{target}/{path}": data for path, data in files.items()})
         locked = await sandbox.process.run(
             argv=["chmod", "-R", "a-w", target],
             timeout=timeout,
@@ -214,35 +228,14 @@ async def stage_bundled_skill_files(
     timeout: int,
 ) -> dict[str, str]:
     """Ensure bundled skill support files exist in /opt/skills or /tmp/fleet-skills."""
-    manifests = _collect_skill_manifests(active_skills)
-    if not manifests:
+    skill_files = _skill_files_to_stage(active_skills)
+    if not skill_files:
         return {}
-    resolved = await _probe_staged_skills(sandbox, manifests, timeout=timeout)
-    for name, (files, digest) in manifests.items():
+    resolved = await _probe_staged_skills(sandbox, skill_files, timeout=timeout)
+    for name, files in skill_files.items():
         if name not in resolved:
-            resolved[name] = await _stage_single_skill(
-                sandbox, name, files, digest, timeout=timeout
-            )
+            resolved[name] = await _stage_single_skill(sandbox, name, files, timeout=timeout)
     return resolved
-
-
-async def upload_workspace_file(
-    sandbox: AsyncSandbox,
-    source: Path,
-    relative_path: str,
-    *,
-    sha256: str,
-    size: int,
-    timeout: int,
-) -> None:
-    await _upload_verified_file(
-        sandbox,
-        source,
-        f"{interpreter.WORKSPACE}/{relative_path}",
-        sha256=sha256,
-        size=size,
-        timeout=timeout,
-    )
 
 
 @asynccontextmanager
@@ -253,37 +246,24 @@ async def stage_prior_prompt(
     destination = f"/tmp/fleet-history-{uuid4().hex}.txt"
     data = prompt.encode("utf-8")
     try:
-        with (
-            TemporaryDirectory(prefix="fleet-history-") as temporary,
-            workspace_span(
-                "daytona.history.stage",
-                attributes={
-                    "daytona.sandbox_id": sandbox.id,
-                    "fleet.prior_run_id": run_id,
-                    "fleet.prompt_size_bytes": len(data),
-                    "fleet.session_source": source_kind,
-                },
-            ),
+        with workspace_span(
+            "daytona.history.stage",
+            attributes={
+                "daytona.sandbox_id": sandbox.id,
+                "fleet.prior_run_id": run_id,
+                "fleet.prompt_size_bytes": len(data),
+                "fleet.session_source": source_kind,
+            },
         ):
-            source = Path(temporary) / "prompt.txt"
-            source.write_bytes(data)
-            await _upload_verified_file(
-                sandbox,
-                source,
-                destination,
-                sha256=hashlib.sha256(data).hexdigest(),
-                size=len(data),
-                timeout=timeout,
-            )
+            await _stage_bytes(sandbox, {destination: data}, timeout=timeout)
         yield destination
     finally:
-        try:
-            async with asyncio.timeout(min(timeout, 10)):
-                await sandbox.fs.remove(destination)
-        except NotFoundError:
-            pass  # The staged file is already absent, so cleanup is complete.
-        except (DaytonaError, TimeoutError) as error:
-            raise SandboxCleanupError("Could not remove the staged prior message") from error
+        await _remove_staged(
+            sandbox,
+            destination,
+            timeout=timeout,
+            failure="Could not remove the staged prior message",
+        )
 
 
 @asynccontextmanager
@@ -293,53 +273,8 @@ async def project_staging_directory(sandbox: AsyncSandbox, *, timeout: int) -> A
     try:
         yield directory
     finally:
-        try:
-            async with asyncio.timeout(min(timeout, 10)):
-                result = await sandbox.process.run(
-                    argv=["rm", "-rf", directory], timeout=timeout, execution_timeout=timeout
-                )
-        except (DaytonaError, TimeoutError) as error:
-            raise SandboxCleanupError("Could not remove staged project files") from error
-        if result.exit_code != 0:
-            raise SandboxCleanupError("Could not remove staged project files")
-
-
-async def stage_verified_file(
-    sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
-) -> None:
-    """Upload bytes to an absolute sandbox path and verify their digest there."""
-    await _upload_verified_file(
-        sandbox, source, destination, sha256=sha256, size=size, timeout=timeout
-    )
-
-
-async def _upload_verified_file(
-    sandbox: AsyncSandbox, source: Path, destination: str, *, sha256: str, size: int, timeout: int
-) -> None:
-    async with asyncio.timeout(timeout):
-        result = await sandbox.process.run(
-            argv=["mkdir", "-p", str(PurePosixPath(destination).parent)],
-            timeout=timeout,
-            execution_timeout=timeout,
-        )
-        if result.exit_code != 0:
-            raise SandboxStartupError("Could not create the Daytona file directory")
-        await sandbox.fs.upload_file(source, destination, atomic=True)
-        await verify_staged_file(sandbox, destination, sha256, size, timeout)
-
-
-async def verify_staged_file(
-    sandbox: AsyncSandbox, destination: str, sha256: str, size: int, timeout: int
-) -> None:
-    async with asyncio.timeout(timeout):
-        await run_script(
-            sandbox,
-            "verify_file",
-            destination,
-            sha256,
-            str(size),
-            timeout=timeout,
-            error=SandboxStartupError("Daytona workspace file failed integrity verification"),
+        await _remove_staged(
+            sandbox, directory, timeout=timeout, failure="Could not remove staged project files"
         )
 
 

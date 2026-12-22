@@ -1,6 +1,5 @@
-"""Replace one staged Skill with empty folders. Arguments: staging root, name, JSON folders."""
+"""Replace one staged Skill with an empty folder. Arguments: the staging root and its name."""
 
-import json
 import os
 import shutil
 import stat
@@ -9,7 +8,6 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 target = root / sys.argv[2]
-subdirs = json.loads(sys.argv[3])
 
 if root.is_symlink() or (root.exists() and not root.is_dir()):
     root.unlink()
@@ -26,6 +24,4 @@ elif target.exists():
                 os.chmod(path, stat.S_IRWXU)
     shutil.rmtree(target)
 
-target.mkdir(parents=True, exist_ok=True)
-for rel_dir in subdirs:
-    (target / rel_dir).mkdir(parents=True, exist_ok=True)
+target.mkdir()

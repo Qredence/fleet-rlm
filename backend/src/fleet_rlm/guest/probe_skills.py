@@ -1,7 +1,7 @@
 """Print the folder of each Skill whose support files are already in the sandbox.
 
-Arguments: the image's Skill folder, the staging folder, and JSON that maps each Skill name to its
-digest and the SHA-256 of every support file.
+Arguments: the image's Skill folder, the staging folder, and JSON that maps each Skill name to the
+SHA-256 of every support file.
 """
 
 import hashlib
@@ -57,15 +57,6 @@ def matches(skill_dir, files, locked=False):
     return found == files
 
 
-def staged_digest(skill_dir):
-    try:
-        with open_regular(skill_dir / ".fleet_digest", locked=True) as handle:
-            data = handle.read(257)
-        return data.decode().strip() if len(data) <= 256 else None
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
 image_root, staged_root = (root.rstrip("/") for root in sys.argv[1:3])
 try:
     staged_root_ok = stat.S_ISDIR(os.lstat(staged_root).st_mode)
@@ -73,15 +64,10 @@ except OSError:
     staged_root_ok = False
 
 resolved = {}
-for name, skill in json.loads(sys.argv[3]).items():
-    staged = Path(staged_root, name)
-    if matches(Path(image_root, name), skill["files"]):
+for name, files in json.loads(sys.argv[3]).items():
+    if matches(Path(image_root, name), files):
         resolved[name] = f"{image_root}/{name}"
-    elif (
-        staged_root_ok
-        and staged_digest(staged) == skill["digest"]
-        and matches(staged, skill["files"], locked=True)
-    ):
+    elif staged_root_ok and matches(Path(staged_root, name), files, locked=True):
         resolved[name] = f"{staged_root}/{name}"
 
 print(json.dumps(resolved, separators=(",", ":")))

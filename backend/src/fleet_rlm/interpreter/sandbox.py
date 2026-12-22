@@ -3,16 +3,12 @@
 import asyncio
 import logging
 import os
-from collections.abc import (
-    AsyncGenerator,
-    Mapping,
-)
+from collections.abc import AsyncGenerator
 from contextlib import (
     asynccontextmanager,
     suppress,
 )
 from importlib.metadata import version
-from typing import Any
 from uuid import uuid4
 
 from daytona import AsyncDaytona, DaytonaConfig
@@ -74,92 +70,35 @@ def sandbox_cleanup_failed(error: BaseException) -> bool:
     return error.__cause__ is not None and sandbox_cleanup_failed(error.__cause__)
 
 
-async def _provision_sandbox(
-    daytona: AsyncDaytona, settings: Settings, *, spot: bool = False
+async def _create_sandbox(
+    daytona: AsyncDaytona, settings: Settings, name: str, *, spot: bool = False
 ) -> AsyncSandbox:
-    name = f"fleet-{uuid4().hex}"
-    sandbox = None
-    try:
-        async with asyncio.timeout(120):
-            sandbox = await _create_sandbox(daytona, settings, name, spot=spot)
-            await prepare_sandbox(sandbox)
-            return sandbox
-    except (Exception, asyncio.CancelledError) as error:
-        # A timed-out create may have allocated a sandbox before the response arrived.
-        try:
-            async with asyncio.timeout(20):
-                candidates = (sandbox,) if sandbox else ()
-                if sandbox is None:
-                    uncertain = isinstance(
-                        error,
-                        (
-                            asyncio.CancelledError,
-                            TimeoutError,
-                            SandboxCreateConnectionError,
-                            SandboxCreateRequestTimeoutError,
-                        ),
-                    )
-                    delays = (0, 0.5, 1.5, 3) if uncertain else (0,)
-                    for delay in delays:
-                        await asyncio.sleep(delay)
-                        candidates = await daytona.v2.find_by_name(
-                            name, region=settings.daytona_region
-                        )
-                        if candidates:
-                            break
-                for candidate in candidates:
-                    await delete_sandbox_by_id(daytona, candidate.id)
-        except (DaytonaError, TimeoutError) as cleanup_error:
-            _LOG.warning(
-                "Could not clean up Daytona allocation %s (%s)", name, type(cleanup_error).__name__
-            )
-        if isinstance(error, (DaytonaError, TimeoutError)):
-            raise SandboxStartupError("Daytona workspace startup failed") from error
-        raise
-
-
-async def create_sandbox(daytona: AsyncDaytona, settings: Settings, **options: Any) -> AsyncSandbox:
     """Create a sandbox, retrying capacity refusals and deleting one that fails to start."""
     try:
         return await daytona.v2.create(
             settings.daytona_image,
+            name=name,
             region=settings.daytona_region,
+            spot=spot,
             create_timeout_seconds=110,
             # Covers retries while Daytona is out of capacity. Zero would disable them.
             wait_seconds=30,
-            **options,
+            lifecycle_policy={
+                "idle_expiry_seconds": settings.daytona_idle_timeout_minutes * 60,
+                "on_idle_timeout": "delete",
+                "timeout_seconds": settings.daytona_max_lifetime_minutes * 60,
+                "on_timeout": "delete",
+            },
+            network_policy={
+                "block_all": True,
+                "allow_domains": settings.daytona_network_allow_domains,
+            },
+            labels={"fleet-runtime": "v2", "fleet-dspy": version("dspy")},
         )
     except SandboxTerminalStateError as error:
         # No handle is returned, and the failed sandbox holds its name's key until deleted.
-        try:
-            async with asyncio.timeout(20):
-                await delete_sandbox_by_id(daytona, error.sandbox_id)
-        except (DaytonaError, TimeoutError) as cleanup_error:
-            _LOG.warning(
-                "Could not delete failed Daytona sandbox %s (%s)",
-                error.sandbox_id,
-                type(cleanup_error).__name__,
-            )
+        await discard_sandbox(daytona, error.sandbox_id)
         raise
-
-
-async def _create_sandbox(
-    daytona: AsyncDaytona, settings: Settings, name: str, *, spot: bool = False
-) -> AsyncSandbox:
-    return await create_sandbox(
-        daytona,
-        settings,
-        name=name,
-        spot=spot,
-        lifecycle_policy={
-            "idle_expiry_seconds": settings.daytona_idle_timeout_minutes * 60,
-            "on_idle_timeout": "delete",
-            "timeout_seconds": settings.daytona_max_lifetime_minutes * 60,
-            "on_timeout": "delete",
-        },
-        network_policy={"block_all": True, "allow_domains": settings.daytona_network_allow_domains},
-        labels={"fleet-runtime": "v2", "fleet-dspy": version("dspy")},
-    )
 
 
 _STARTING_SANDBOX_STATES = frozenset({"queued", "creating", "starting"})
@@ -247,11 +186,52 @@ async def allocate_session_sandbox(
 async def ephemeral_sandbox(
     daytona: AsyncDaytona, settings: Settings
 ) -> AsyncGenerator[AsyncSandbox]:
-    sandbox = await _provision_sandbox(daytona, settings, spot=settings.daytona_optimize_spot)
+    """Hold a sandbox that no session owns, and delete it at the end."""
+    name = f"fleet-{uuid4().hex}"
+    sandbox = None
+    try:
+        async with asyncio.timeout(120):
+            sandbox = await _create_sandbox(
+                daytona, settings, name, spot=settings.daytona_optimize_spot
+            )
+            await prepare_sandbox(sandbox)
+    except (Exception, asyncio.CancelledError) as error:
+        if sandbox is None:
+            await _discard_failed_create(daytona, settings, name, error)
+        else:
+            await discard_sandbox(daytona, sandbox.id)
+        if isinstance(error, (DaytonaError, TimeoutError)):
+            raise SandboxStartupError("Daytona workspace startup failed") from error
+        raise
     try:
         yield sandbox
     finally:
         await delete_sandbox_by_id(daytona, sandbox.id)
+
+
+async def _discard_failed_create(
+    daytona: AsyncDaytona, settings: Settings, name: str, error: BaseException
+) -> None:
+    """Find by name what a failed create left behind. After a timeout it can appear late."""
+    uncertain = isinstance(
+        error,
+        (
+            asyncio.CancelledError,
+            TimeoutError,
+            SandboxCreateConnectionError,
+            SandboxCreateRequestTimeoutError,
+        ),
+    )
+    try:
+        async with asyncio.timeout(20):
+            for delay in (0, 0.5, 1.5, 3) if uncertain else (0,):
+                await asyncio.sleep(delay)
+                if await delete_pending_sandbox(daytona, settings, name):
+                    return
+    except (DaytonaError, TimeoutError) as cleanup_error:
+        _LOG.warning(
+            "Could not clean up Daytona allocation %s (%s)", name, type(cleanup_error).__name__
+        )
 
 
 async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
@@ -263,34 +243,23 @@ async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSa
 
 
 async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
+    """Return a session's sandbox if the next turn can use it. Otherwise delete it."""
     try:
         sandbox = await daytona.v2.get(sandbox_id)
-        if sandbox.state == "started":
-            labels = getattr(sandbox, "labels", None)
-            stamped = labels.get("fleet-dspy") if isinstance(labels, Mapping) else None
+        started = sandbox.state == "started"
+        if started or sandbox.state in _STARTING_SANDBOX_STATES:
+            stamped = (sandbox.labels or {}).get("fleet-dspy") if started else None
             if stamped == version("dspy"):
                 return sandbox
-            if stamped is not None:
-                await delete_sandbox_by_id(daytona, sandbox.id)
-                return None
-            try:
-                await prepare_sandbox(sandbox, refresh=False)
-            except StaleImageError:
-                await delete_sandbox_by_id(daytona, sandbox.id)
-                return None
-            return sandbox
-        if sandbox.state in _STARTING_SANDBOX_STATES:
-            try:
-                await prepare_sandbox(sandbox)
-            except StaleImageError:
-                await delete_sandbox_by_id(daytona, sandbox.id)
-                return None
-            return sandbox
-        if sandbox.state not in _TERMINAL_SANDBOX_STATES:
+            if stamped is None:
+                with suppress(StaleImageError):
+                    await prepare_sandbox(sandbox, refresh=False)
+                    return sandbox
+        elif sandbox.state not in _TERMINAL_SANDBOX_STATES:
             raise SandboxStartupError("Daytona workspace is in an unexpected state")
         await delete_sandbox_by_id(daytona, sandbox.id)
     except NotFoundError:
-        return None  # Daytona confirmed the binding is gone.
+        pass  # Daytona confirmed the binding is gone.
     except DaytonaError as error:
         raise SandboxStartupError("Daytona workspace startup failed") from error
     return None
@@ -301,9 +270,21 @@ async def delete_sandbox_by_id(daytona: AsyncDaytona, sandbox_id: str) -> None:
         await daytona.v2.delete(sandbox_id, timeout=30)
 
 
-async def delete_pending_sandbox(daytona: AsyncDaytona, settings: Settings, name: str) -> None:
-    for sandbox in await daytona.v2.find_by_name(name, region=settings.daytona_region):
+async def discard_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> None:
+    """Delete a sandbox that can't be used. A failure is only logged: idle sandboxes expire."""
+    try:
+        async with asyncio.timeout(30):
+            await delete_sandbox_by_id(daytona, sandbox_id)
+    except (DaytonaError, TimeoutError) as error:
+        _LOG.warning("Could not delete Daytona sandbox %s (%s)", sandbox_id, type(error).__name__)
+
+
+async def delete_pending_sandbox(daytona: AsyncDaytona, settings: Settings, name: str) -> bool:
+    """Delete every sandbox with this name. False if there was none."""
+    sandboxes = await daytona.v2.find_by_name(name, region=settings.daytona_region)
+    for sandbox in sandboxes:
         await delete_sandbox_by_id(daytona, sandbox.id)
+    return bool(sandboxes)
 
 
 def safe_workspace_component(name: str) -> bool:
