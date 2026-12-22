@@ -21,7 +21,6 @@ from .. import llm_registry, opt_datasets
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings, database_url_secrets, scrub_secrets
 from ..opt_spec import (
     JobOptions,
-    ProgramKind,
     RlmIncumbent,
     WorkerSpec,
 )
@@ -107,7 +106,6 @@ def build_subprocess_env(
     effective: Settings,
     *,
     target: store.OptimizationJobTarget,
-    program_kind: ProgramKind,
     local_interpreter: bool,
     decision_credential: ResolvedRoleCredential | None = None,
     database_required: bool = False,
@@ -156,7 +154,7 @@ def build_subprocess_env(
 
     # Daytona credentials ONLY for non-local dspy.RLM runs
     needs_daytona = target in {"procedure_memory", "skill_revision"} or (
-        target == "rlm" and program_kind == "rlm" and not local_interpreter
+        target == "rlm" and not local_interpreter
     )
     limits = RLM_LIMITS | ARTIFACT_LIMITS if needs_daytona else RLM_LIMITS
     for key, value in effective.model_dump(include=limits).items():
@@ -680,7 +678,6 @@ async def supervise_optimization_job(
                 build_subprocess_env(
                     effective,
                     target=spec.target,
-                    program_kind=spec.program_kind,
                     local_interpreter=spec.local_interpreter,
                     decision_credential=spec.role_credentials.get("decision_lm"),
                     database_required=db_url is not None,

@@ -77,12 +77,7 @@ function stagesForJob(job: OptimizationJobDetail): StageDefinition[] {
     if (job.config_json?.branch_mode === 'auto_neon') {
       base.unshift({ key: 'provisioning_branch', label: 'Provision Neon branch' })
     }
-    const programKind =
-      job.program_kind ??
-      (typeof job.config_json?.program_kind === 'string' ? job.config_json.program_kind : null)
-    const isFlex = programKind === 'flex'
-    const isLocal = job.config_json?.local_interpreter === true
-    if (!isFlex && !isLocal) {
+    if (job.config_json?.local_interpreter !== true) {
       base.push({ key: 'provisioning_sandboxes', label: 'Provision Daytona sandboxes' })
     }
     const phase = job.config_json?.rlm_experiment

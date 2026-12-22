@@ -389,7 +389,6 @@ export interface OptimizationPromotionView {
   resolved_decision_model: string | null
   decision_provider_id?: string | null
   decision_provider_name?: string | null
-  program_kind?: string | null
   optimized_score?: number | null
   baseline_score?: number | null
   active: boolean
@@ -423,7 +422,6 @@ export interface OptimizationJobProgress {
 export interface OptimizationJobSummary {
   id: string
   target: OptimizationJobTarget
-  program_kind: string | null
   status: OptimizationJobStatus
   stage: string
   dataset_source: 'builtin' | 'custom' | 'db'
@@ -522,7 +520,6 @@ export interface OptimizationDatasetPreview {
 export interface OptimizationJobCreate {
   target: OptimizationJobTarget
   dataset_id?: string | null
-  program_kind?: 'rlm' | 'flex'
   rlm_experiment?: 'qualify' | 'baseline' | 'search' | 'compare'
   gepa_component_selector?: 'default' | 'action'
   comparison_job_id?: string

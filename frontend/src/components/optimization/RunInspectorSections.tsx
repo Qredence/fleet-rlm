@@ -67,7 +67,6 @@ function RunBadges({ job, summary: { phase }, eligibility }: SectionProps & { el
   return (
     <>
       <Badge variant={STATUS_VARIANT[job.status]}>{job.status}</Badge>
-      {eligibility.isFlexEvaluationOnly && <Badge variant="outline">dspy.Flex · eval only</Badge>}
       {phase === 'baseline' && <Badge variant="outline">Development baseline</Badge>}
       {phase === 'search' && (
         <Badge variant="outline">

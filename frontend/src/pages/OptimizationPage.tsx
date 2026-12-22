@@ -100,7 +100,6 @@ function rerunDefaultsForJob(
   return {
     target: job.target,
     datasetId,
-    programKind: (job.program_kind === 'flex' ? 'flex' : 'rlm') as 'rlm' | 'flex',
     experiment: experiment === 'search' ? 'search' : 'baseline',
     componentSelector: cfg.gepa_component_selector === 'action' ? 'action' : 'default',
     comparisonJobId: typeof cfg.comparison_job_id === 'string' ? cfg.comparison_job_id : undefined,

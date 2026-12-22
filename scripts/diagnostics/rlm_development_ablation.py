@@ -386,7 +386,7 @@ class Meter:
 def sandbox(settings, lune, meter, report):
     meter.reserve(SANDBOX_CEILING, "Daytona sandbox")
     with optimize.offline._rlm_execution_context(
-        settings, lune, program_kind="rlm", local_interpreter=False, num_threads=1
+        settings, lune, local_interpreter=False, num_threads=1
     ) as pool:
         vm = pool.slots[0].sandbox
         pool.run_coro(vm.refresh_data())
@@ -559,8 +559,12 @@ def search(
             "gain": gain,
             "search_calls": detail.total_metric_calls,
             "reflection": progress.reflection,
-            "candidate_history": optimize.rlm_gepa._extract_gepa_candidate_history(detail),
-            "instruction_diffs": optimize.rlm_gepa._build_instruction_diffs(before, after),
+            "candidate_history": optimize.rlm_gepa._extract_gepa_candidate_history(
+                detail
+            ),
+            "instruction_diffs": optimize.rlm_gepa._build_instruction_diffs(
+                before, after
+            ),
             "embedded_training_values": leaks,
             "other_predictors_changed": other_changed,
         }
@@ -709,8 +713,10 @@ def main():
                 parent = program(settings, lune, None, examples, incumbent)
             original = instruction_set(parent)[ACTION]
             manual = original + "\n\n" + GUIDANCE
-            report["manual_instruction_diff"] = optimize.rlm_gepa._build_instruction_diffs(
-                {ACTION: original}, {ACTION: manual}
+            report["manual_instruction_diff"] = (
+                optimize.rlm_gepa._build_instruction_diffs(
+                    {ACTION: original}, {ACTION: manual}
+                )
             )
             report["ablation_gate"] = compare(
                 settings,

@@ -202,10 +202,6 @@ export function targetTitle(target: OptimizationJobDetail['target']): string {
   return target === 'memory' ? 'Memory Gate' : 'Root RLM'
 }
 
-function isFlexEvaluation(job: OptimizationJobDetail): boolean {
-  return job.target === 'rlm' && (job.program_kind ?? job.config_json?.program_kind) === 'flex'
-}
-
 export type VerdictKind = 'pass' | 'fail' | 'warn' | 'pending'
 
 interface RunVerdict {
@@ -256,9 +252,7 @@ export function runVerdict(job: OptimizationJobDetail, summary: ReportSummary): 
     return {
       kind: 'pass',
       title: 'Passed all promotion gates',
-      subtitle: isFlexEvaluation(job)
-        ? 'Passed holdout gates (dspy.Flex evaluation-only run).'
-        : 'Quality checks passed for this run.',
+      subtitle: 'Quality checks passed for this run.',
     }
   }
   return {
@@ -305,7 +299,6 @@ export function promotionEligibility(
   return {
     isBenchmark,
     isCurrentlyPromoted,
-    isFlexEvaluationOnly: isFlexEvaluation(job),
     canPromote: promotable && disabledReason === null,
     disabledReason,
     // A missing eligibility verdict counts as non-qualifying, as it does on the server.

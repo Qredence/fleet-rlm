@@ -66,13 +66,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--output", type=Path, help="Artifact path (default artifacts/<target>.json)."
     )
     parser.add_argument(
-        "--program",
-        dest="program_kind",
-        choices=("rlm", "flex"),
-        default="rlm",
-        help="Program for the rlm target.",
-    )
-    parser.add_argument(
         "--train-ratio", type=float, help="Training fraction (0.6 for RLM, 0.7 otherwise)."
     )
     parser.add_argument(
@@ -263,7 +256,6 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
                 **options,
                 **args.model_dump(
                     include={
-                        "program_kind",
                         "val_ratio",
                         "auto",
                         "max_metric_calls",

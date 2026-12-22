@@ -184,7 +184,6 @@ function makeJob(overrides: Partial<OptimizationJobDetail> = {}): OptimizationJo
   return {
     id: 'job-active',
     target: 'memory',
-    program_kind: null,
     status: 'running',
     stage: 'reanchor_cv',
     dataset_source: 'builtin',
@@ -698,15 +697,14 @@ describe('ModelCombobox & ActiveRunBanner static markup', () => {
     expect(html).toContain('aria-label="Browse models"')
   })
 
-  it('omits Daytona sandbox stage for flex/local runs, renders timeline durations, and drops Moonwalking', () => {
-    const flexFailedJob = makeJob({
-      id: 'job-flex-fail',
+  it('omits Daytona sandbox stage for local runs, renders timeline durations, and drops Moonwalking', () => {
+    const failedLocalJob = makeJob({
+      id: 'job-local-fail',
       target: 'rlm',
-      program_kind: 'flex',
       status: 'failed',
       stage: 'failed',
       error: 'Metric timeout',
-      config_json: { program_kind: 'flex', branch_mode: 'configured_branch' },
+      config_json: { local_interpreter: true, branch_mode: 'configured_branch' },
       progress_json: {
         stage: 'failed',
         label: 'Failed during GEPA prompt evolution',
@@ -723,7 +721,7 @@ describe('ModelCombobox & ActiveRunBanner static markup', () => {
         TooltipProvider,
         null,
         createElement(ActiveRunBanner, {
-          job: flexFailedJob,
+          job: failedLocalJob,
           onCancel: async () => {},
           onInspect: () => {},
           onDismiss: () => {},

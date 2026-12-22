@@ -25,17 +25,15 @@ from gepa.utils.stop_condition import MaxMetricCallsStopper
 
 from .. import rlm
 from .common import _ProgressEmitter
-from .offline import _OfflineWorkspaceProgram
 from .rlm_cases import RlmExperiment
 
 _MAX_CANDIDATE_HISTORY = 100
 
 
-def _extract_predictor_instructions(module: Any) -> dict[str, str]:
-    base = module.rlm if isinstance(module, _OfflineWorkspaceProgram) else module
+def _extract_predictor_instructions(program: Any) -> dict[str, str]:
     return {
         name: rlm.strip_dynamic_tool_docs(predictor.signature.instructions or "")
-        for name, predictor in base.named_predictors()
+        for name, predictor in program.rlm.named_predictors()
         if predictor.signature is not None
     }
 
@@ -102,8 +100,7 @@ def _extract_gepa_candidate_history(detailed: Any) -> list[dict[str, Any]]:
 
 def _save_candidate(compiled: Any, path: Path, frozen: bytes | None) -> str:
     if frozen is None:
-        target = compiled.rlm if isinstance(compiled, _OfflineWorkspaceProgram) else compiled
-        rlm.save_program(target, path)
+        rlm.save_program(compiled.rlm, path)
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(frozen)
@@ -247,9 +244,7 @@ def _compile_rlm_candidate(
         "seed": seed,
         "track_stats": True,
         "gepa_kwargs": options,
-        "add_format_failure_as_feedback": (
-            isinstance(student, _OfflineWorkspaceProgram) and experiment.variant != "standard"
-        ),
+        "add_format_failure_as_feedback": experiment.variant != "standard",
     }
     round_robin = RoundRobinReflectionComponentSelector()
     action_name = None

@@ -48,7 +48,6 @@ import { typeClass } from '@/lib/type-scale'
 export interface LaunchDefaults {
   target?: OptimizationJobTarget
   datasetId?: string
-  programKind?: 'rlm' | 'flex'
   experiment?: 'baseline' | 'search'
   componentSelector?: OptimizationJobCreate['gepa_component_selector']
   comparisonJobId?: string
@@ -296,7 +295,6 @@ export function LaunchOptimizationFormBody({
   const [componentSelector, setComponentSelector] = useState(defaults.componentSelector ?? 'default')
   const experiment = comparisonJobId ? 'compare' : isChallenge ? benchmarkPhase : 'qualify'
   const usesGepa = experiment === 'qualify' || experiment === 'search'
-  const [programKind, setProgramKind] = useState<'rlm' | 'flex'>(defaults.programKind ?? 'rlm')
   const [branchMode, setBranchMode] = useState<OptimizationBranchMode>(() =>
     defaultBranchForCapabilities(capabilities),
   )
@@ -476,7 +474,6 @@ export function LaunchOptimizationFormBody({
         setInvalidField('holdout_repeats')
         return
       }
-      payload.program_kind = isChallenge ? 'rlm' : programKind
       if (isChallenge) {
         payload.rlm_experiment = experiment
         payload.num_threads = defaults.numThreads ?? 2
@@ -828,33 +825,6 @@ export function LaunchOptimizationFormBody({
 
           {target === 'rlm' && (
             <>
-              {!isChallenge && <Field>
-                <FieldLabel htmlFor={`${formId}-program-kind`}>Program module</FieldLabel>
-                <Select
-                  value={programKind}
-                  onValueChange={(value) => setProgramKind((value || 'rlm') as 'rlm' | 'flex')}
-                >
-                  <SelectTrigger
-                    id={`${formId}-program-kind`}
-                    aria-label="RLM program kind"
-                    placeholder="Select program"
-                  />
-                  <SelectContent>
-                    <SelectItem index={0} value="rlm">
-                      dspy.RLM (Sandboxed Python workspace)
-                    </SelectItem>
-                    <SelectItem index={1} value="flex">
-                      dspy.Flex (Prompt-only · evaluation-only)
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-                <FieldDescription>
-                  {programKind === 'flex'
-                    ? 'dspy.Flex is evaluation-only for fast prompt experiments and cannot be promoted to live chat serving.'
-                    : 'dspy.RLM runs full sandboxed Python workspace rollouts and produces artifacts eligible for live chat promotion.'}
-                </FieldDescription>
-              </Field>}
-
               {experiment === 'search' && (
                 <Field>
                   <FieldLabel htmlFor={`${formId}-selector`}>GEPA component selector</FieldLabel>
