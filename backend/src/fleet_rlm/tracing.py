@@ -323,6 +323,33 @@ def span(
             stack.close()
 
 
+@contextmanager
+def root_trace(
+    settings: Settings,
+    name: str,
+    *,
+    enabled: bool,
+    session_id: str,
+    tags: dict[str, str],
+    attributes: dict[str, Any] | None = None,
+    request: str | None = None,
+) -> Generator[LiveSpan | None]:
+    """Run work in a trace of its own, or without tracing when no trace can start."""
+    if enabled:
+        with capture(settings), span(name, root=True, attributes=attributes) as trace:
+            if trace is not None:
+                record(
+                    mlflow.update_current_trace,
+                    tags=tags,
+                    session_id=session_id,
+                    request_preview=None if request is None else preview(request),
+                )
+                yield trace
+                return
+    with without_tracing():
+        yield None
+
+
 def _option_secrets(options: Any, depth: int = 0) -> Generator[str]:
     if depth >= _MAX_DEPTH or not isinstance(options, Mapping):
         return

@@ -98,6 +98,18 @@ def _file_manifest(file: store.File) -> dict:
     }
 
 
+def _published_manifest(files: list[store.File], artifacts: list[store.StagedFile]) -> list[dict]:
+    """List the session's files as they stand once these artifacts are committed."""
+    updated = {file.path: _file_manifest(file) for file in files}
+    for path in store.replaced_file_paths(updated, (artifact["path"] for artifact in artifacts)):
+        del updated[path]
+    for artifact in artifacts:
+        updated[artifact["path"]] = {
+            field: value for field, value in artifact.items() if field != "object_key"
+        }
+    return sorted(updated.values(), key=lambda file: file["path"])
+
+
 async def _hydrate_workspace(
     runtime: Runtime,
     sandbox: AsyncSandbox,

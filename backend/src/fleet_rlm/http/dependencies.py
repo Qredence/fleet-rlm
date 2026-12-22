@@ -72,6 +72,10 @@ class Runtime:
             min(4, self.settings.max_concurrent_turns_per_worker)
         )
 
+    @property
+    def tracing_enabled(self) -> bool:
+        return bool(self.settings.mlflow_tracking_uri) and not self.tracking_pending
+
 
 def get_runtime(request: Request) -> Runtime:
     runtime = getattr(request.app.state, "runtime", None)

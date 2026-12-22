@@ -137,7 +137,10 @@ class _Cell:
     """Count active Python time separately from the wall deadline during host calls."""
 
     def __init__(self, timeout, tools):
+        self.token = uuid4().hex
         self.tools = tools
+        self.active = True
+        self.wall_timeout = max(timeout * 4, 600)
         self.seen: set[str] = set()
         self.done: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         self.tasks: set[asyncio.Task[None]] = set()
@@ -146,7 +149,10 @@ class _Cell:
         self.changed = asyncio.Event()
         self.timed_out = False
 
-    def schedule(self, frame: dict, group: asyncio.TaskGroup, reply):
+    def receive(self, frame: dict, group: asyncio.TaskGroup, reply):
+        if frame.get("kind") == "done" and not self.done.done():
+            self.done.set_result(frame)
+            return
         request_id = frame.get("id")
         if (
             frame.get("kind") != "call"
@@ -484,68 +490,65 @@ class DaytonaCodeInterpreter:
             )
         return frame
 
-    async def _execute(
-        self, code: str, variables: dict, on_stdout: StdoutObserver | None
-    ) -> str | FinalOutput:
-        handle = self._handle
-        if handle is None:
-            raise CodeInterpreterError("Daytona worker is unavailable")
-        token = uuid4().hex
-        cell = _Cell(self._timeout, self.tools.copy())
-        active = True
-        loop = asyncio.get_running_loop()
-        done = cell.done
-
-        wall_timeout = max(self._timeout * 4, 600)
+    async def _run_cell(
+        self,
+        handle: AsyncProcessHandle,
+        cell: _Cell,
+        message: dict,
+        on_stdout: StdoutObserver | None,
+    ) -> _Output:
+        """Send one cell and serve its host calls until it ends or runs out of time."""
 
         async def reply(request: dict) -> None:
-            frame = await self._tool_reply(cell.tools, token, request)
-            if active and not self._closed:
+            frame = await self._tool_reply(cell.tools, cell.token, request)
+            if cell.active and not self._closed:
                 await self._send(handle, frame)
 
         def receive(frame: dict) -> None:
-            if not active or self._closed:
-                return
-            if frame.get("kind") == "done" and not done.done():
-                done.set_result(frame)
-                return
-            cell.schedule(frame, group, reply)
+            if cell.active and not self._closed:
+                cell.receive(frame, group, reply)
 
-        output = _Output(token, self._limit, receive)
+        output = _Output(cell.token, self._limit, receive)
+        async with asyncio.TaskGroup() as group:
+            await self._send(handle, message)
+            cell.resume()
+            background = []
+            if on_stdout is not None:
+                background.append(group.create_task(output.publish_stdout(on_stdout, cell.done)))
+            task = group.create_task(self._read_cell(handle, output, cell.done))
+            if self._timeout:
+                deadline = asyncio.get_running_loop().time() + cell.wall_timeout
+                background.append(group.create_task(cell.watch(task, deadline)))
+            try:
+                await task
+            except asyncio.CancelledError:
+                if not cell.timed_out:
+                    raise
+            finally:
+                cell.active = False
+                for pending in (*cell.tasks, *background):
+                    pending.cancel()
+        return output
+
+    async def _execute(
+        self, code: str, variables: dict, on_stdout: StdoutObserver | None
+    ) -> str | FinalOutput:
+        if self._handle is None:
+            raise CodeInterpreterError("Daytona worker is unavailable")
+        cell = _Cell(self._timeout, self.tools.copy())
         message = {
             "kind": "execute",
-            "token": token,
+            "token": cell.token,
             "code": code,
             "variables": variables,
             "fields": [field["name"] for field in self.output_fields],
             "tools": list(cell.tools),
-            "rpc_timeout": wall_timeout,
+            "rpc_timeout": cell.wall_timeout,
             "limit": self._limit,
             "frame_limit": _MAX_FRAME,
         }
         try:
-            async with asyncio.TaskGroup() as group:
-                await self._send(handle, message)
-                cell.resume()
-                background = (
-                    [group.create_task(output.publish_stdout(on_stdout, done))]
-                    if on_stdout is not None
-                    else []
-                )
-                task = group.create_task(self._read_cell(handle, output, done))
-                if self._timeout:
-                    background.append(
-                        group.create_task(cell.watch(task, loop.time() + wall_timeout))
-                    )
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    if not cell.timed_out:
-                        raise
-                finally:
-                    active = False
-                    for pending in (*cell.tasks, *background):
-                        pending.cancel()
+            output = await self._run_cell(self._handle, cell, message, on_stdout)
         except Exception as error:
             self._closed = True
             await self._reset()
@@ -557,7 +560,7 @@ class DaytonaCodeInterpreter:
                 f"Python execution timed out after {self._timeout}s; interpreter context was "
                 "reset (in-memory variables cleared, /workspace files preserved)."
             )
-        result = task.result()
+        result = cell.done.result()
         if "error" in result:
             raise CodeExecutionError(json.dumps(result["error"]))
         if "submission" in result:

@@ -2,7 +2,6 @@
 
 import asyncio
 from dataclasses import dataclass
-from typing import Literal
 from uuid import UUID
 
 import dspy
@@ -12,7 +11,7 @@ from .. import chatgpt_plan
 from .. import db as store
 from ..interpreter import SandboxStartupError
 from ..skills import SkillRegistry
-from ..tracing import active_span, experiment_link
+from ..tracing import experiment_link
 from ..workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
 from .dependencies import WORKSPACE_STARTUP_HELP, Runtime
 
@@ -80,24 +79,16 @@ def _trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
     )
 
 
-def _turn_failure_message(
-    error: Exception, billing_model: tuple[Literal["primary", "decision"], str] | None
-) -> str:
+def _turn_failure_message(error: Exception, primary_model: str | None) -> str:
     cause: BaseException | None = error
     while cause is not None:
         if isinstance(cause, chatgpt_plan.PlanError):
             return str(cause)
         cause = cause.__cause__
     if isinstance(error.__cause__ or error, (BillingError, dspy.LMBillingError)):
-        if billing_model is None:
+        if primary_model is None:
             return "Model billing failed. Check the workspace model settings."
-        role, label = billing_model
-        if role == "decision":
-            return (
-                f"Billing failed while using the Decision Model ({label}). "
-                "Update it in Settings → Models."
-            )
-        return f"Billing failed while using {label}. Choose another model and retry."
+        return f"Billing failed while using {primary_model}. Choose another model and retry."
     if isinstance(error, TimeoutError):
         return "Turn timed out"
     if isinstance(error, SandboxStartupError):
@@ -105,8 +96,3 @@ def _turn_failure_message(
     if isinstance(error, (ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch)):
         return str(error)
     return "Turn failed"
-
-
-def _active_trace_id() -> str | None:
-    active = active_span()
-    return active.trace_id if active is not None else None

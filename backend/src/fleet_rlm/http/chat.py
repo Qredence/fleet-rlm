@@ -13,6 +13,7 @@ from uuid import UUID
 import mlflow
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from mlflow.entities import Trace
 from mlflow.exceptions import MlflowException
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
@@ -25,8 +26,7 @@ from ..skills import (
     SkillRegistry,
     explicit_skill_pins,
 )
-from ..tracing import capture, preview, record, without_tracing
-from ..tracing import span as workspace_span
+from ..tracing import record, root_trace
 from .dependencies import (
     _STREAM_HEADER,
     Runtime,
@@ -151,9 +151,7 @@ async def _prepare_turn(
             asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - 5
         )
         selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
-        run, project_id = await _admit_root(
-            request, runtime, session_id, prompt, selected, admit, member
-        )
+        run = await _admit_root(request, runtime, member, prompt, selected, admit)
         skills, pins = admitted
         turn = Turn(
             run.id,
@@ -163,7 +161,7 @@ async def _prepare_turn(
             skills,
             deadline,
             permit,
-            project_id=project_id,
+            project_id=member.project_id,
             project_revision=run.project_revision,
             settings_snapshot=run.settings_snapshot,
             project_policy=run.project_policy,
@@ -208,56 +206,43 @@ def _project_skills(
 async def _admit_root(
     request: Request,
     runtime: Runtime,
-    session_id: UUID,
+    session: store.Session,
     prompt: str,
-    selected: tuple[UUID, ...] = (),
-    admit: Callable[[dict | None], None] | None = None,
-    session: store.Session | None = None,
-) -> tuple[store.Run, UUID | None]:
-    sessionmaker = runtime.sessionmaker
-    session = session or await store.get_session_or_raise(sessionmaker, session_id)
-    project_id = session.project_id
+    selected: tuple[UUID, ...],
+    admit: Callable[[dict | None], None],
+) -> store.Run:
     if selected:
-        if project_id is None:
+        if session.project_id is None:
             raise HTTPException(422, "Only project sessions can select project files")
-        await project_store.require_versions(sessionmaker, project_id, list(selected))
+        await project_store.require_versions(
+            runtime.sessionmaker, session.project_id, list(selected)
+        )
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
-    return await _acquire_root(runtime, session_id, prompt, admit), project_id
+    return await _acquire_root(runtime, session.id, prompt, admit)
 
 
 async def _acquire_root(
-    runtime: Runtime,
-    session_id: UUID,
-    prompt: str,
-    admit: Callable[[dict | None], None] | None = None,
+    runtime: Runtime, session_id: UUID, prompt: str, admit: Callable[[dict | None], None]
 ) -> store.Run:
     sessionmaker = runtime.sessionmaker
-    try:
+    reaped = False
+    while True:
         try:
             return await store.acquire_root_run(sessionmaker, session_id, prompt, admit)
-        except store.UploadConflictError:
-            raise
+        except store.UploadConflictError as error:
+            raise HTTPException(409, "Session already has an upload in progress") from error
         except store.TurnConflictError as error:
-            reaped = await store.reap_stale_runs(
-                sessionmaker,
-                runtime.settings.stale_run_timeout_seconds,
-                session_id=session_id,
-            )
-            if reaped <= 0:
+            # Try once more after ending a turn whose worker is gone.
+            if reaped or not await store.reap_stale_runs(
+                sessionmaker, runtime.settings.stale_run_timeout_seconds, session_id=session_id
+            ):
                 raise HTTPException(409, "Session already has a running turn") from error
-            try:
-                return await store.acquire_root_run(sessionmaker, session_id, prompt, admit)
-            except store.UploadConflictError:
-                raise
-            except store.TurnConflictError as retry_error:
-                raise HTTPException(409, "Session already has a running turn") from retry_error
-    except store.UploadConflictError as error:
-        raise HTTPException(409, "Session already has an upload in progress") from error
-    except IntegrityError:
-        # Resolve a deletion that raced the existence check.
-        await store.get_session_or_raise(sessionmaker, session_id)
-        raise
+            reaped = True
+        except IntegrityError:
+            # Resolve a deletion that raced the existence check.
+            await store.get_session_or_raise(sessionmaker, session_id)
+            raise
 
 
 async def _close_turn(sessionmaker: store.SessionFactory, turn: Turn) -> None:
@@ -279,62 +264,55 @@ async def _run_turn(
     queue: asyncio.Queue[dict],
     background: BackgroundTasks,
 ) -> list[dict]:
-    if runtime.tracking_pending or not runtime.settings.mlflow_tracking_uri:
-        with without_tracing():
-            return await TurnExecution(
-                request, runtime, turn, queue, background, trace=None
-            ).execute()
-    with (
-        capture(runtime.settings),
-        workspace_span(
-            "fleet.turn",
-            root=True,
-            attributes={"fleet.run_id": str(turn.run_id), "fleet.turn.status": "failed"},
-        ) as trace,
-    ):
-        if trace is None:
-            with without_tracing():
-                return await TurnExecution(
-                    request, runtime, turn, queue, background, trace=None
-                ).execute()
-        record(
-            mlflow.update_current_trace,
-            tags={"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "turn"},
-            session_id=str(turn.session_id),
-            request_preview=preview(turn.prompt),
-        )
+    with root_trace(
+        runtime.settings,
+        "fleet.turn",
+        enabled=runtime.tracing_enabled,
+        session_id=str(turn.session_id),
+        tags={"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "turn"},
+        attributes={"fleet.run_id": str(turn.run_id), "fleet.turn.status": "failed"},
+        request=turn.prompt,
+    ) as trace:
+        if trace is not None:
+            _LOG.info("Turn %s MLflow trace %s", turn.run_id, trace.trace_id)
         try:
             return await TurnExecution(
                 request, runtime, turn, queue, background, trace=trace
             ).execute()
         except Exception:
-            record(
-                mlflow.update_current_trace,
-                tags={"fleet.outcome": "failed", "fleet.error.stage": "turn.finalize"},
-                response_preview="failed during turn.finalize",
-            )
+            if trace is not None:
+                record(
+                    mlflow.update_current_trace,
+                    tags={"fleet.outcome": "failed", "fleet.error.stage": "turn.finalize"},
+                    response_preview="failed during turn.finalize",
+                )
             raise
-        finally:
-            _LOG.info("Turn %s MLflow trace %s", turn.run_id, trace.trace_id)
 
 
-@router.get("/traces/{trace_id}/link")
-async def resolve_trace_link(trace_id: str, runtime: RuntimeDep) -> dict[str, str | None]:
-    link = _trace_link(runtime, trace_id)
+async def _stored_trace(runtime: Runtime, trace_id: str) -> Trace | None:
+    """Read a trace of this workspace's experiment. None when MLflow can't provide it."""
     uri = runtime.settings.mlflow_tracking_uri
-    if not link or not uri or not re.fullmatch(r"tr-[a-f0-9]{32}", trace_id):
-        return {"url": None}
+    if not uri or not runtime.mlflow_experiment_id:
+        return None
     try:
         async with asyncio.timeout(3):
             trace = await asyncio.to_thread(
                 mlflow.MlflowClient(tracking_uri=uri).get_trace, trace_id, display=False
             )
     except (MlflowException, OSError, TimeoutError):
-        return {"url": None}
-    experiment = trace.info.trace_location.mlflow_experiment
+        return None
+    experiment = trace.info.trace_location.mlflow_experiment if trace is not None else None
     if experiment is None or experiment.experiment_id != runtime.mlflow_experiment_id:
+        return None
+    return trace
+
+
+@router.get("/traces/{trace_id}/link")
+async def resolve_trace_link(trace_id: str, runtime: RuntimeDep) -> dict[str, str | None]:
+    link = _trace_link(runtime, trace_id)
+    if not link or not re.fullmatch(r"tr-[a-f0-9]{32}", trace_id):
         return {"url": None}
-    return {"url": link}
+    return {"url": link if await _stored_trace(runtime, trace_id) is not None else None}
 
 
 @router.get("/sessions/{session_id}/runs/{run_id}/trace")
@@ -350,23 +328,12 @@ async def run_trace_evidence(
         None,
     )
     match = re.search(r"[?&]traceId=(tr-[a-f0-9]{32})\Z", trace_url or "")
-    uri = runtime.settings.mlflow_tracking_uri
-    if not match or not uri or not runtime.mlflow_experiment_id:
-        return {"spans": []}
-    try:
-        async with asyncio.timeout(3):
-            trace = await asyncio.to_thread(
-                mlflow.MlflowClient(tracking_uri=uri).get_trace, match[1], display=False
-            )
-    except (MlflowException, OSError, TimeoutError):
-        return {"spans": []}
-    experiment = trace.info.trace_location.mlflow_experiment if trace is not None else None
-    if not (
-        experiment
-        and experiment.experiment_id == runtime.mlflow_experiment_id
-        and trace.info.tags.get("fleet.run_id") == str(run_id)
-        and trace.info.tags.get("fleet.trace.kind") == "turn"
-        and trace.info.trace_metadata.get("mlflow.trace.session") == str(session_id)
+    trace = await _stored_trace(runtime, match[1]) if match else None
+    if (
+        trace is None
+        or trace.info.tags.get("fleet.run_id") != str(run_id)
+        or trace.info.tags.get("fleet.trace.kind") != "turn"
+        or trace.info.trace_metadata.get("mlflow.trace.session") != str(session_id)
     ):
         return {"spans": []}
     spans = historical_evidence(trace, prompt, evidence_secrets(runtime.settings), offset)

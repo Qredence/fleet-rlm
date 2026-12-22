@@ -19,6 +19,7 @@ import pytest
 from fleet_rlm import agent, opt_datasets, skill_revision_eval, skills, workspace_files
 from fleet_rlm.config import Settings
 from fleet_rlm.http import turn as turn_module
+from fleet_rlm.opt_runner import ActiveArtifacts
 from fleet_rlm.optimize import offline as offline_module
 from fleet_rlm.optimize import rlm_cases
 
@@ -693,21 +694,19 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         background=Mock(),
         trace=None,
     )
-    execution.sandbox = SimpleNamespace(id="sbx-1")
-    execution.effective = settings
-    execution.session = SimpleNamespace(model_override=None, reasoning_override=None)
-    execution.selection = selection
-    execution.manifest = []
-    execution.selected_inputs = []
-    execution.procedures = []
-    execution.task_memories = []
-    execution.prior_turns = []
-    execution.active_artifacts = SimpleNamespace(rlm_state=None)
+    prepared = turn_module._Prepared(
+        active=ActiveArtifacts(settings, None),
+        session=SimpleNamespace(model_override=None, reasoning_override=None),
+        prior_turns=[],
+        sandbox=SimpleNamespace(id="sbx-1"),
+        files=[],
+    )
+    routed = turn_module._Routed([], selection, [], [], [])
 
-    await execution.invoke(SimpleNamespace())
+    await execution.invoke(prepared, routed, SimpleNamespace())
     assert "fleet.skills.stage" in spans
     stage_mock.assert_awaited_once_with(
-        execution.sandbox,
+        prepared.sandbox,
         selection.active_skills,
         timeout=settings.daytona_exec_timeout_seconds,
     )

@@ -186,8 +186,11 @@ class UiStream:
         ]
         await self._forward(run_id, self._parts(run_id).data("skills", {"skills": skills}))
 
+    def file_tree(self, run_id: str, files: list[dict]) -> dict:
+        return self._parts(run_id).data("file-tree", {"files": files})
+
     async def files(self, run_id: str, files: list[dict]) -> None:
-        await self._forward(run_id, self._parts(run_id).data("file-tree", {"files": files}))
+        await self._forward(run_id, self.file_tree(run_id, files))
 
     async def web_call(self, event: tools.WebCallEvent) -> None:
         row = asdict(event)
@@ -208,6 +211,9 @@ class UiStream:
     def turn_details(self, details: dict) -> dict:
         return self._root.data("turn-details", details)
 
+    def finish(self, answer: str) -> list[dict]:
+        return list(self._root.finish(answer))
+
     def start(self) -> dict:
         self._started = True
         return self._root.start()
@@ -219,16 +225,23 @@ class UiStream:
         await self._emit(self.activity(row))
 
     @staticmethod
-    def _python_result(
-        parts: UiPartAccumulator,
-        event: tools.PythonExecCompletedEvent,
-    ) -> Iterator[dict]:
-        call_id = parts.python_calls.pop(event.execution_id)
-        # Record the terminal result before publishing the submission marker.
-        output = parts.tool_output(call_id, event.output)
-        if event.submission:
-            yield parts.data("python-submission", {"tool_call_id": call_id}, key=call_id)
-        yield output
+    def _python_frames(parts: UiPartAccumulator, event: tools.RunEvent) -> Iterator[dict]:
+        match event:
+            case tools.PythonExecStartedEvent(execution_id, code):
+                call_id = parts.new_id()
+                parts.python_calls[execution_id] = call_id
+                yield from parts.python(call_id, code)
+            case tools.PythonExecProgressEvent(execution_id, stdout):
+                yield parts.tool_output(parts.python_calls[execution_id], stdout, preliminary=True)
+            case tools.PythonExecCompletedEvent(execution_id, output, submission):
+                call_id = parts.python_calls.pop(execution_id)
+                # Record the terminal result before publishing the submission marker.
+                frame = parts.tool_output(call_id, output)
+                if submission:
+                    yield parts.data("python-submission", {"tool_call_id": call_id}, key=call_id)
+                yield frame
+            case tools.PythonExecFailedEvent(execution_id, error):
+                yield parts.tool_error(parts.python_calls.pop(execution_id), error)
 
     def _frames(self, parts: UiPartAccumulator, event: tools.RunEvent) -> Iterator[dict]:
         match event:
@@ -236,16 +249,6 @@ class UiStream:
                 yield parts.start()
             case tools.ReasoningEvent(text):
                 yield from parts.reasoning(text)
-            case tools.PythonExecStartedEvent(execution_id, code):
-                call_id = parts.new_id()
-                parts.python_calls[execution_id] = call_id
-                yield from parts.python(call_id, code)
-            case tools.PythonExecProgressEvent(execution_id, stdout):
-                yield parts.tool_output(parts.python_calls[execution_id], stdout, preliminary=True)
-            case tools.PythonExecCompletedEvent():
-                yield from self._python_result(parts, event)
-            case tools.PythonExecFailedEvent(execution_id, error):
-                yield parts.tool_error(parts.python_calls.pop(execution_id), error)
             case tools.SubagentStartedEvent(child):
                 yield parts.subagent(
                     self._children[child.id].call_id, {"task": child.prompt, "kind": child.kind}
@@ -257,6 +260,8 @@ class UiStream:
                 yield parts.tool_error(self._children.pop(child_id).call_id, error)
             case tools.RunResultEvent(answer):
                 yield from parts.finish(answer)
+            case _:
+                yield from self._python_frames(parts, event)
 
     async def publish(self, run_id: str, event: tools.RunEvent) -> None:
         if isinstance(event, tools.WebCallEvent):
