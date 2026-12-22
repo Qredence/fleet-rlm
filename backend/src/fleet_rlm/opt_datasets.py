@@ -20,6 +20,7 @@ import dspy
 
 from .config import Settings, contains_secret
 from .opt_spec import OptimizationTarget
+from .resources import BACKEND_ROOT, bundled
 from .skills import SkillLabelNames, leading_skill_pins
 
 type SplitKind = Literal["train", "val", "holdout"]
@@ -815,9 +816,6 @@ def _load_fixtures_module(module_path: Path) -> Any:
         return module
 
 
-BACKEND_ROOT = Path(__file__).resolve().parents[2]
-
-
 def fixture_search_paths(
     dataset_path: Path,
     settings: Settings | None = None,
@@ -829,7 +827,7 @@ def fixture_search_paths(
         directories.append(configured)
         if not configured.is_absolute():
             directories.append(BACKEND_ROOT / configured)
-    directories.extend((BACKEND_ROOT / "eval_datasets", Path(__file__).with_name("eval_datasets")))
+    directories.append(bundled("eval_datasets"))
     roots = dict.fromkeys((directory / "fixtures").resolve() for directory in directories)
     modules = (
         directory / name

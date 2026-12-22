@@ -25,6 +25,7 @@ from rich_toolkit import RichToolkit
 from . import onboarding
 from .config import Settings, image_name
 from .onboarding import ENV_FILE, toolkit, write_env
+from .resources import bundled
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
 IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
@@ -103,10 +104,7 @@ def image_context(root: Path) -> Path:
     """Lay out the build inputs at the repository paths the Dockerfile copies from."""
     from .skills import bundled_skills_dir
 
-    # The wheel packages snapshot/ inside fleet_rlm; a checkout keeps it in backend/.
-    source = Path(__file__).with_name("snapshot")
-    if not source.is_dir():
-        source = Path(__file__).resolve().parents[2] / "snapshot"
+    source = bundled("snapshot")
     snapshot = root / "backend/snapshot"
     snapshot.mkdir(parents=True)
     for name in ("Dockerfile", "requirements.lock"):

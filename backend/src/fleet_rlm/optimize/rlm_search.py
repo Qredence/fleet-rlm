@@ -15,7 +15,7 @@ import dspy
 import mlflow
 import mlflow.dspy
 
-from .. import eval_metrics, eval_qualification, llm_registry, opt_datasets, rlm
+from .. import eval_qualification, llm_registry, opt_datasets, rlm
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings
 from ..eval_metrics import has_verified_ground_truth, rlm_metric
 from ..eval_qualification import (
@@ -28,6 +28,7 @@ from ..eval_qualification import (
 from ..llm_registry import RoleModelConfig
 from ..opt_datasets import example_lineage
 from ..opt_spec import ProgramKind, RlmIncumbent, RoleName, canonical_json_sha256, snapshot
+from ..resources import source_files
 from .common import (
     DEFAULT_HOLDOUT_REPEATS,
     DEFAULT_MAX_METRIC_CALLS,
@@ -66,7 +67,8 @@ from .rlm_gepa import (
 _LOG = logging.getLogger(__name__)
 
 
-_PACKAGE = Path(__file__).resolve().parents[1]
+def _source_sha256(name: str) -> str:
+    return hashlib.sha256(b"".join(source_files(name).values())).hexdigest()
 
 
 def _finish_rlm_baseline(
@@ -423,29 +425,26 @@ def optimize_rlm(
         daytona_version=version("daytona"),
         runtime_sha256=canonical_json_sha256(
             {
-                path.relative_to(_PACKAGE).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for name in (
-                    "agent.py",
-                    "memory.py",
-                    "tools.py",
-                    "rlm.py",
+                path: hashlib.sha256(content).hexdigest()
+                for path, content in source_files(
+                    "agent",
+                    "memory",
+                    "tools",
+                    "rlm",
                     "interpreter",
-                    "workspace_files.py",
+                    "workspace_files",
                     "optimize",
-                    "opt_datasets.py",
-                    "opt_spec.py",
-                    "skills.py",
-                    "llm_registry.py",
-                )
-                for path in sorted((_PACKAGE / name).glob("*.py")) or [_PACKAGE / name]
+                    "opt_datasets",
+                    "opt_spec",
+                    "skills",
+                    "llm_registry",
+                ).items()
             }
         ),
         dspy_version=version("dspy"),
         gepa_version=version("gepa"),
-        metric_sha256=hashlib.sha256(Path(eval_metrics.__file__).read_bytes()).hexdigest(),
-        qualification_sha256=hashlib.sha256(
-            Path(eval_qualification.__file__).read_bytes()
-        ).hexdigest(),
+        metric_sha256=_source_sha256("eval_metrics"),
+        qualification_sha256=_source_sha256("eval_qualification"),
         dataset_source="jsonl" if dataset is not None else "db_runs",
         **({"skipped_cases": skipped_cases} if dataset is None else {}),
         benchmarks=sorted(

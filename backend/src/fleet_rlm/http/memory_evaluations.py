@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from pathlib import Path
 from uuid import UUID
 
 import dspy
@@ -10,10 +9,10 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import agent, interpreter, opt_runner, rlm, skills, tools, workspace_files
 from .. import db as store
-from .. import memory as memories_api
+from .. import opt_runner
 from ..config import RLM_LIMITS
+from ..resources import source_files
 from ..skills import _host_tools_path
 from .dependencies import Runtime
 from .models import _chat_model, _effective_settings, _workspace_sub_lm
@@ -116,20 +115,12 @@ async def snapshot(runtime: Runtime):
     folder = opt_runner.memory_workflow()
     files = tuple(folder / name for name in ("evaluate.py", "SKILL.md", f"{BENCHMARK}.jsonl"))
     digest = hashlib.sha256()
-    for file in (
-        *files,
-        tools_path,
-        skill.path,
-        Path(agent.__file__),
-        Path(skills.__file__),
-        *sorted(Path(interpreter.__file__).parent.glob("*.py")),
-        Path(workspace_files.__file__),
-        Path(memories_api.__file__),
-        Path(tools.__file__),
-        Path(rlm.__file__),
-        *sorted(Path(store.__file__).parent.glob("*.py")),
-    ):
+    for file in (*files, tools_path, skill.path):
         digest.update(file.read_bytes())
+    for content in source_files(
+        "agent", "skills", "interpreter", "workspace_files", "memory", "tools", "rlm", "db"
+    ).values():
+        digest.update(content)
     states = {"root": _model_state(root), "sub": _model_state(sub)}
     serving = {
         "models": {role: model["model"] for role, model in states.items()},

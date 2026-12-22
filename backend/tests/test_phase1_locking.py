@@ -1,11 +1,7 @@
 """Integration checks for run admission and Neon Postgres 18 persistence."""
 
 import asyncio
-import os
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,7 +22,6 @@ from fleet_rlm.db import (
     WorkspaceSettings,
     acquire_root_run,
     create_child_run,
-    create_db,
     create_llm_provider,
     create_session,
     delete_llm_provider,
@@ -119,25 +114,6 @@ def test_settings_accepts_boundary_values() -> None:
     settings = Settings(**kwargs)  # type: ignore[arg-type]
     assert settings.rlm_max_depth == 7
     assert settings.history_max_turns == 0
-
-
-@pytest.fixture
-async def db() -> AsyncIterator[SessionFactory]:
-    if not Path(".env").is_file() and "FLEET_DATABASE_URL" not in os.environ:
-        pytest.skip("Configure backend/.env with a migrated Neon Postgres 18 branch")
-
-    try:
-        settings = Settings()  # type: ignore[call-arg]
-    except ValidationError:
-        pytest.skip("Configure backend/.env with a migrated Neon Postgres 18 branch")
-    if (urlparse(settings.database_url).hostname or "").startswith("ep-example"):
-        pytest.skip("Configure backend/.env with a real Neon Postgres 18 branch URL")
-
-    engine, factory = create_db(settings)
-    try:
-        yield factory
-    finally:
-        await engine.dispose()
 
 
 async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> None:

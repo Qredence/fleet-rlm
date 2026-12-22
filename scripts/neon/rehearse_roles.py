@@ -340,6 +340,7 @@ def main(resources):
         "FLEET_LLM_API_KEY": "unused",
         "FLEET_DATABASE_URL": runtime.render_as_string(hide_password=False),
         "FLEET_DATABASE_DIRECT_URL": migrator.render_as_string(hide_password=False),
+        "FLEET_TEST_ISOLATED_DB": "1",
     }
     if before == head:
         print(

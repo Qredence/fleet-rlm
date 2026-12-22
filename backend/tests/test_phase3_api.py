@@ -22,7 +22,6 @@ import dspy
 import httpx
 import mlflow
 import pytest
-import test_phase1_locking
 from botocore.response import StreamingBody
 from dspy.utils.dummies import DummyLM
 from dspy.utils.exceptions import AdapterParseError
@@ -40,6 +39,7 @@ from fleet_rlm import (
     interpreter,
     llm_registry,
     opt_runner,
+    resources,
     skills,
     ui_stream,
     workspace_files,
@@ -61,7 +61,6 @@ from fleet_rlm.storage import (
     StorageObjectMissing,
 )
 
-postgres = test_phase1_locking.db
 _AUTH = {"Authorization": "Bearer offline-token"}
 _PAYLOAD = {
     "pinned_skills": ["table"],
@@ -4931,9 +4930,9 @@ async def test_memory_evaluation_fingerprint_includes_recall_code(offline, monke
     )
     monkeypatch.setattr(memory_evaluations, "_chat_model", AsyncMock(return_value=(model, "")))
     monkeypatch.setattr(memory_evaluations, "_workspace_sub_lm", AsyncMock(return_value=model))
-    package = shutil.copytree(Path(db.__file__).parent, tmp_path / "db")
-    source = package / "memories.py"
-    monkeypatch.setattr(db, "__file__", str(package / "__init__.py"))
+    package = shutil.copytree(resources.PACKAGE_ROOT, tmp_path / "fleet_rlm")
+    source = package / "db" / "memories.py"
+    monkeypatch.setattr(resources, "PACKAGE_ROOT", package)
     _, original = await memory_evaluations.snapshot(runtime)
     job = db.OptimizationJob(
         status="completed",

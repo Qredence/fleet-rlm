@@ -146,7 +146,7 @@ layers = [
     "fleet_rlm.dispatch_solver",
     "fleet_rlm.tracing",
     "fleet_rlm.llm_registry | fleet_rlm.opt_spec",
-    "fleet_rlm.config",
+    "fleet_rlm.config | fleet_rlm.resources",
 ]
 
 [[tool.importlinter.contracts]]

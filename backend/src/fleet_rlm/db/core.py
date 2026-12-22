@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from ..config import Settings
+from ..resources import bundled
 from .models import (
     SESSION_WRITE_LOCK,
     Run,
@@ -42,10 +43,7 @@ def create_db(settings: Settings) -> tuple[AsyncEngine, SessionFactory]:
 
 def alembic_config_path() -> Path:
     """The packaged alembic.ini in a wheel, or backend/alembic.ini in a checkout."""
-    config_path = Path(__file__).parent.with_name("alembic.ini")
-    if not config_path.is_file():
-        config_path = Path(__file__).resolve().parents[3] / "alembic.ini"
-    return config_path
+    return bundled("alembic.ini")
 
 
 def _schema_heads() -> tuple[Path, set[str]]:

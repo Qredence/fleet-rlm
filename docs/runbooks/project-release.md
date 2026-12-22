@@ -30,7 +30,7 @@ Use `http://localhost:5173` in the in-app Browser, with the frozen frontend poin
 
 Release engineer owns the schedule, host, credentials, resource limits and cleanup. QA owns browser evidence. An independent reviewer reconciles submitted answers, source bytes, traces and costs. The release owner decides separately on production.
 
-1. Use a fresh private directory and empty environment without developer dotenv files. Set REPO to a clean copy of the reviewed tooling without a backend/.env file, APP and FALLBACK to empty directories, EVIDENCE to a new private directory and STAGE to an absolute, mode-600 shell-compatible staging env file. Run from a trusted host. Record the tooling Git SHA and diff digest separately. The offline tooling fingerprint below covers the tooling as committed with this runbook. Recompute it whenever those three files change.
+1. Use a fresh private directory and empty environment without developer dotenv files. Set REPO to a clean copy of the reviewed tooling without a backend/.env file, APP and FALLBACK to empty directories, EVIDENCE to a new private directory and STAGE to an absolute, mode-600 shell-compatible staging env file. In STAGE, set FLEET_STAGING_REVISION to the last serving-code change and FLEET_FALLBACK_REVISION to the change that adds migration `0022`, both as full commit hashes ([why](../PRD/PROGRESS.md#current-release-status)). Run from a trusted host. Record the tooling Git SHA and diff digest separately. The offline tooling fingerprint below covers the tooling as committed with this runbook. Recompute it whenever those three files change.
 2. For a future external deployment only, after separate approval, assign an existing TLS hostname to the temporary host. Serve the built frontend at / and proxy /api, /healthz and /readyz without SSE buffering to loopback ports 8001 and 8002. Preserve host and scheme. Keep direct worker probes and MLflow on loopback. Restrict ingress to testers. Use distinct workspace and provider administrator tokens and FLEET_SHARED_DEPLOYMENT=true.
 3. Configure an isolated Neon PostgreSQL 18 branch with pgvector, private branch-local S3 credentials, pooled runtime and direct migrator URLs. Validate matching targets, grants and synthetic data before migration. Use a dedicated Daytona v2 project with a recorded immutable image ID, region and scoped credentials. Set provider keys on the host only. Export FLEET_DATABASE_URL, FLEET_DATABASE_DIRECT_URL, FLEET_S3_BUCKET, FLEET_S3_ENDPOINT_URL, FLEET_S3_REGION, the S3 access pair, FLEET_DAYTONA_API_KEY, FLEET_DAYTONA_IMAGE, FLEET_DAYTONA_REGION and the model settings from backend/.env.example. Ensure the temporary host has Bash, Git, uv, pnpm and a Playwright-compatible browser. Confirm DeepSeek V4.1 Flash for both roles, typesafe:jev-1.14.0, ten bundled Skills, default routing, no added pins, compatible calibration and unchanged incumbent. Use the frozen worker limits 20/50/4/10000 on both workers. Record effective settings, provider snapshots and image IDs before testing.
 4. Provide FLEET_STAGING_URL, FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001 and a unique FLEET_MLFLOW_EXPERIMENT. Keep keys out of commands, reports and browser traces. Use the [operator guide](operating-fleet-rlm.md) for provider and storage configuration.
@@ -43,7 +43,6 @@ umask 077
 set -a
 source "$STAGE"
 set +a
-export FLEET_STAGING_REVISION=dc2df2e4ccb1fec6717fb604bcacc82bbad8f42e
 mkdir -p "$APP" "$FALLBACK" "$EVIDENCE"
 cd "$REPO"
 git rev-parse HEAD > "$EVIDENCE/tooling-head"
@@ -51,7 +50,7 @@ git diff HEAD | shasum -a 256 > "$EVIDENCE/tooling-diff"
 shasum -a 256 scripts/daytona_migration_cases.py backend/tests/test_skill_workflow_fixtures.py frontend/e2e/project-workspace.spec.ts | shasum -a 256
 # e2edd65b822dc01eee18b64bc8962b2afe84aa7ab4fe86620dcb4ef0647fc89f
 git archive "$FLEET_STAGING_REVISION" | tar -x -C "$APP"
-git archive 1586b210e | tar -x -C "$FALLBACK"
+git archive "$FLEET_FALLBACK_REVISION" | tar -x -C "$FALLBACK"
 for tree in "$APP" "$FALLBACK"; do
   (cd "$tree/backend" && uv sync --locked)
   (cd "$tree/frontend" && pnpm install --frozen-lockfile && pnpm build)
@@ -81,7 +80,7 @@ serve_worker "$APP" 8001
 1. **Operator** verifies both readiness endpoints, pre-project row survival, direct and pooled permissions and artifact caps. Run one [SDK smoke cycle](../daytona-v2-migration.md#sdk-2100-readiness-and-deletion) per event mode. Restart both workers and the driver with DAYTONA_SANDBOX_EVENTS=0 for batch waits, then unset it everywhere and restore default events. In each mode run the two scripted deadline and worker recovery cases once. Verify dataset put/get/delete, VM replacement and deletion, event access and no orphan. These are smoke checks, separate from the scored workflows.
 2. **Operator** runs one five-repeat batch in default event mode. Each repeat contains three CSV turns (cold, warm and replaced) and one nested reconciliation. This schedules 20 roots across ten workflows. Record admission, stream, cold startup, image, VM IDs, worker ownership, run IDs and trace IDs. Require ten passes, complete usage, exact digests, raw [DONE], persisted success, startup ≤120 s and zero surviving test workers. Review warm median increases above 25% against a like-for-like deployment. Record absent comparable baselines explicitly.
 3. **QA and operator** run the two-tab spec once and each [staged application drill](../daytona-v2-migration.md#verify-the-staged-application) once. Include simultaneous direct requests to both workers for one session (one admission, one conflict), a concurrent independent session, nested Stop/retry, reload, keyboard, mobile, source links, Skill installation and stale digest rejection, approved memory scope, 33-output rejection, large-file bounds, partial publication failure and retryable deletion. Compare stored objects and SQL with the previous committed hashes. Use only disposable test prefixes for fault injection. Reserve up to 15 additional roots for smoke and operator drills. No replacements.
-4. **Operator** drains both workers, switches frontend and both APIs to FALLBACK with FLEET_PROJECTS_ENABLED=false, verifies standalone access and disabled projects, then restores APP and verifies unchanged project records, downloads, retained knowledge and schema. Never downgrade. A failed restoration blocks rollout.
+4. **Operator** drains both workers, switches frontend and both APIs to FALLBACK, verifies standalone and project access, then restores APP and verifies unchanged project records, downloads, retained knowledge and schema. Never downgrade. A failed restoration blocks rollout.
 
 ```bash
 cd "$APP/backend"

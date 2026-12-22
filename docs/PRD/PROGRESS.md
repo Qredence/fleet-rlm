@@ -19,6 +19,8 @@ The [tree](Fleet-RLM-Tree.html) maps the implementation. All 369 listed paths ex
 
 Use the [run sheet](../runbooks/project-release.md) to finish the two-worker lifecycle, concurrent admission, VM replacement, publication failure and recovery, browser and Skill controls, cleanup and schema-compatible rollback. Record the size variance below in the release decision. External deployment remains unverified.
 
+**22 December 2026 · Order changed.** Simplify the serving code first, then run the hosted checks once on the result. The last serving-code change becomes the candidate. The change that adds migration `0022` becomes the rollback build, because `1586b210e` starts only on schema 0019 and main is at 0021. Add no migration between the two. Optimizer, evaluation and test cleanup follows the checks.
+
 ## Milestone B · Demonstrate method transfer
 
 **Can a reviewed Skill help a user reconcile unfamiliar records and follow a change of scope?** The [five measure errors](#audit-of-all-ten-misses) motivate this test. The 144 attempts established shared reuse. They did not compare methods.
@@ -138,7 +140,7 @@ DeepSeek V4.1 Flash served both chat roles, with Jev 1.14.0 for Decision. The st
 
 Browser uploads publish project sources. Replacement requires confirmation. Artifacts and answers stay drafts until explicitly saved. Approved project knowledge survives thread deletion, while deleted exchanges leave search. Procedures require review. Projects ship enabled. The old flag only works on compatible older builds. Preserve schema and objects on rollback.
 
-Production Python grew by 2,200 net lines (2,404 additions, 204 removals under backend/src/fleet_rlm since 55d08ff), 1,400 over the proposed budget. The project catalog, HTTP router and workspace integration account for 1,313 net lines. Search, retention, project policies and replay extend the original scope. Defer simplification until after qualification.
+Production Python grew by 2,200 net lines (2,404 additions, 204 removals under backend/src/fleet_rlm since 55d08ff), 1,400 over the proposed budget. The project catalog, HTTP router and workspace integration account for 1,313 net lines. Search, retention, project policies and replay extend the original scope. Simplification now comes [before the hosted checks](#current-release-status).
 
 ### Offline rehearsal
 

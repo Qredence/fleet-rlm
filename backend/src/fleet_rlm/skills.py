@@ -27,6 +27,7 @@ from .llm_registry import (
     is_floating_decision_model,
     resolve_decision_lm,
 )
+from .resources import bundled
 
 MAX_SKILL_BYTES = 64 * 1024
 DEFAULT_SELECTION_THRESHOLD = 0.50
@@ -49,8 +50,7 @@ def leading_skill_pins(task: str, known: Collection[str]) -> Iterator[str]:
 
 
 def bundled_skills_dir() -> Path:
-    packaged = Path(__file__).with_name("bundled_skills")
-    return packaged if packaged.is_dir() else Path(__file__).resolve().parents[2] / "skills"
+    return bundled("bundled_skills", "skills")
 
 
 @dataclass(frozen=True, slots=True)
