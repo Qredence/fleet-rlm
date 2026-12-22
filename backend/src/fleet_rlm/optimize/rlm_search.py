@@ -283,7 +283,10 @@ def _bind_frozen_search(spec: WorkerSpec, plan: _Plan) -> _Plan:
     incumbent = plan.incumbent.identity.model_dump(mode="json")
     development = {name: plan.splits[name] for name in ("train", "val")}
     dev_cases = [*development["train"], *development["val"]]
-    dev_specs, _ = build_case_specs(dev_cases, freeze_fixtures=True)
+    case_specs = plan.case_specs
+    if spec.rlm_experiment == "compare":
+        # Only the holdout is open. Every other run already froze its development fixtures.
+        case_specs, _ = build_case_specs(dev_cases, freeze_fixtures=True)
     search = json.loads(spec.search_report.read_bytes()) if spec.search_report else None
     objective = spec.gepa_objective_version
     if search is not None:
@@ -293,7 +296,7 @@ def _bind_frozen_search(spec: WorkerSpec, plan: _Plan) -> _Plan:
     binding = {
         "gepa_objective": objective,
         "dataset_file": hashlib.sha256(spec.dataset.read_bytes()).hexdigest(),
-        "development": dataset_provenance(dev_cases, development, dev_specs),
+        "development": dataset_provenance(dev_cases, development, case_specs),
         "incumbent": incumbent,
         "models": plan.routes,
         "holdout_repeats": spec.holdout_repeats,

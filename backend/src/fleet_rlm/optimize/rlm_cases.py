@@ -106,10 +106,11 @@ def dataset_provenance(
     splits: Mapping[str, Sequence[dspy.Example]],
     specs: Mapping[str, datasets.CaseSpec],
 ) -> dict[str, Any]:
+    """Digest these examples. `specs` may hold other cases too."""
     cases: dict[str, str] = {}
     fixtures: dict[str, str] = {}
     instructions: dict[str, str] = {}
-    support = _skill_support_digests(specs)
+    support = _skill_support_digests({str(ex.case_id): specs[str(ex.case_id)] for ex in examples})
     for example in examples:
         case_id = str(example.case_id)
         spec = specs[case_id]

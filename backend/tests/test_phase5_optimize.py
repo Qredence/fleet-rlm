@@ -1,6 +1,7 @@
 """Offline verification for Phase 5 optimization CLI (GEPA, ReAnchor, Neon guard)."""
 
 import asyncio
+import itertools
 import json
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
@@ -129,6 +130,14 @@ def _holdout_at_score(devset, score: float) -> EvaluationResult:
             for ex in devset
         ],
     )
+
+
+def _tuned(student: dspy.Module) -> dspy.Module:
+    """Stand in for GEPA: the same program with one more instruction."""
+    candidate = student.deepcopy()
+    action = candidate.rlm.generate_action
+    action.signature = action.signature.append_instructions("Check row counts before submitting.")
+    return candidate
 
 
 def test_guard_database_url_rejects_configured_urls_unless_allowed(settings: Settings) -> None:
@@ -570,12 +579,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
 
     def compile_candidate(student, _spec, *, trainset, valset, **_kwargs):
         compile_splits.append(({case.split for case in trainset}, {case.split for case in valset}))
-        candidate = student.deepcopy()
-        action = candidate.rlm.generate_action
-        action.signature = action.signature.append_instructions(
-            "Check row counts before submitting."
-        )
-        return candidate
+        return _tuned(student)
 
     monkeypatch.setattr(dspy, "Evaluate", RecordedEvaluate)
     monkeypatch.setattr(optimize.rlm_search, "compile_rlm_candidate", compile_candidate)
@@ -741,6 +745,60 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     assert result.report["eligible"] and result.saved
     assert qualified.read_bytes() == original
     assert result.report["budget"]["search_metric_calls"] is None
+
+
+def test_frozen_search_binds_the_fixtures_that_the_run_uses(settings, tmp_path, monkeypatch):
+    splits = ("train", "val", "holdout")
+    for split in splits:
+        (tmp_path / "fixtures" / split).mkdir(parents=True)
+        (tmp_path / "fixtures" / split / "data.txt").write_text(split)
+    dataset = _write_jsonl(
+        tmp_path / "cases.jsonl",
+        [
+            {
+                "id": split,
+                "lineage": split,
+                "split": split,
+                "fixture_id": split,
+                "task": f"Return {split}",
+                "answer": split,
+                "verifier": {"type": "exact"},
+                # A Skill that only the holdout uses is no part of the search.
+                "skill_names": ["data-analysis"] if split == "holdout" else [],
+            }
+            for split in splits
+        ],
+    )
+    read = []
+    resolve = datasets.resolve_case_fixtures
+
+    def recorded(spec):
+        read.append(spec.case_id)
+        return resolve(spec)
+
+    scores = itertools.cycle((50.0, 60.0))
+    monkeypatch.setattr(datasets, "resolve_case_fixtures", recorded)
+    monkeypatch.setattr(
+        dspy,
+        "Evaluate",
+        lambda *, devset, **_: lambda _program: _holdout_at_score(devset, next(scores)),
+    )
+    monkeypatch.setattr(
+        optimize.rlm_search, "compile_rlm_candidate", lambda student, _spec, **_: _tuned(student)
+    )
+    candidate, logs = tmp_path / "search.json", tmp_path / "logs"
+    frozen = {"candidate": candidate, "search_report": logs / "report.json"}
+    for options in (
+        {"rlm_experiment": "search", "max_metric_calls": 5, "log_dir": logs, "output": candidate},
+        {"rlm_experiment": "compare", **frozen},
+        {"output": tmp_path / "qualified.json", **frozen},
+    ):
+        read.clear()
+        _optimize(
+            "rlm", settings, dataset=dataset, local_interpreter=True, holdout_repeats=1, **options
+        )
+        opened = splits[:2] if options.get("rlm_experiment") == "search" else splits
+        assert sorted(read) == sorted(opened)
 
 
 @pytest.mark.parametrize(
