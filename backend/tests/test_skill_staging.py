@@ -380,6 +380,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         sandbox.write_errors = ()
         assert expected_staged.stat().st_mode & 0o222
         dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        assert dirs == {"demo-skill": str(expected_staged)}
         assert expected_staged.stat().st_mode & 0o222 == 0
 
         # 7. Symlinked staging root is rejected before cache hits so all skills stay valid.
