@@ -1386,6 +1386,17 @@ async def test_deliverable_nfc_expansion_subdirs_and_unrelated_head(project):
     assert (await t.client.post(f"{endpoint}/{conflict_item['id']}/retry")).status_code == 409
 
 
+def finish_phases(execution, project_files, artifacts, answer, declared):
+    """Stand in for the phases that need a sandbox and a model."""
+    execution.project = project_files
+    execution.prepare = AsyncMock(return_value=SimpleNamespace(files=[]))
+    execution.route = AsyncMock(return_value=SimpleNamespace(memories=[]))
+    execution.invoke = AsyncMock(
+        return_value=SimpleNamespace(answer=answer, artifact_paths=declared)
+    )
+    execution.publish = AsyncMock(return_value=artifacts)
+
+
 async def test_turn_execution_auto_shares_declared_result_with_lineage(project, monkeypatch):
     t = project
     source = (await t.client.post(t.files, json=request(t.file))).json()
@@ -1410,24 +1421,17 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
     execution = turn.TurnExecution(
         SimpleNamespace(), t.runtime, current_turn, asyncio.Queue(), background, trace=None
     )
-    execution.prepare = AsyncMock()
-    execution.stage_and_route = AsyncMock()
-    execution.invoke = AsyncMock()
-    execution.publish = AsyncMock()
-    execution.project = SimpleNamespace(
+    project_files = SimpleNamespace(
         inputs=lambda: [{"id": source["id"], "path": source["path"], "revision": 1}]
     )
-    execution.artifacts = [
-        {
-            "path": "artifacts/total.csv",
-            "kind": "artifact",
-            "object_key": key,
-            "sha256": hashlib.sha256(content).hexdigest(),
-            "size_bytes": len(content),
-        }
-    ]
-    execution.result = SimpleNamespace(answer="30", artifact_paths=["artifacts/total.csv"])
-    execution.failure_parts = execution.stream.snapshot(execution.root_id)
+    artifact = {
+        "path": "artifacts/total.csv",
+        "kind": "artifact",
+        "object_key": key,
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "size_bytes": len(content),
+    }
+    finish_phases(execution, project_files, [artifact], "30", ["artifacts/total.csv"])
     monkeypatch.setattr(turn, "_consolidate", AsyncMock())
 
     await execution.execute()
@@ -1462,21 +1466,14 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
     draft_exec = turn.TurnExecution(
         SimpleNamespace(), t.runtime, draft_turn, asyncio.Queue(), draft_bg, trace=None
     )
-    draft_exec.prepare = AsyncMock()
-    draft_exec.stage_and_route = AsyncMock()
-    draft_exec.invoke = AsyncMock()
-    draft_exec.publish = AsyncMock()
-    draft_exec.artifacts = [
-        {
-            "path": "artifacts/draft.csv",
-            "kind": "artifact",
-            "object_key": draft_key,
-            "sha256": hashlib.sha256(b"scratch").hexdigest(),
-            "size_bytes": 7,
-        }
-    ]
-    draft_exec.result = SimpleNamespace(answer="scratch", artifact_paths=[])
-    draft_exec.failure_parts = draft_exec.stream.snapshot(draft_exec.root_id)
+    draft = {
+        "path": "artifacts/draft.csv",
+        "kind": "artifact",
+        "object_key": draft_key,
+        "sha256": hashlib.sha256(b"scratch").hexdigest(),
+        "size_bytes": 7,
+    }
+    finish_phases(draft_exec, SimpleNamespace(inputs=list), [draft], "scratch", [])
     share_spy = AsyncMock()
     monkeypatch.setattr(turn, "share_completed", share_spy)
 

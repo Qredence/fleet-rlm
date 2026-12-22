@@ -52,7 +52,7 @@ from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies, turn_common, turn_context, turn_workspace
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import turn as turns
-from fleet_rlm.interpreter import DaytonaError, NotFoundError
+from fleet_rlm.interpreter import DaytonaError, NotFoundError, SandboxCleanupError
 from fleet_rlm.skills import SkillDefinition, SkillRegistry
 from fleet_rlm.storage import (
     ObjectStorage,
@@ -2429,6 +2429,33 @@ async def test_artifact_activity_follows_the_commit_outcome(
     assert rows["sandbox"]["reused"] is False
     assert rows["publish"]["status"] == "failed"
     assert "artifacts" not in rows["publish"]
+
+
+async def test_failed_cleanup_after_publication_saves_no_answer(offline, monkeypatch):
+    def session_tools(_sessionmaker, _session_id, _sandbox, _prior_turns, staged, _timeout):
+        staged.push_async_callback(AsyncMock(side_effect=SandboxCleanupError("private path")))
+        return []
+
+    monkeypatch.setattr(turns, "_session_tools", session_tools)
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(
+            return_value=dspy.Prediction(answer="Verified", history=dspy.History(messages=[]))
+        ),
+    )
+
+    response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
+
+    assert response.text.endswith("data: [DONE]\n\n")
+    assert "Verified" not in response.text and "private path" not in response.text
+    offline.storage.put.assert_awaited_once()
+    offline.finish.assert_awaited_once()
+    final = offline.finish.await_args.kwargs
+    assert final["status"] == "failed" and final["retire_sandbox_id"] == "test-sandbox"
+    assert not {"answer", "files"} & final.keys()
+    # The answer and its files were never stored, so the transcript shows neither.
+    assert not {"text", "data-file-tree"} & {part["type"] for part in final["ui_parts"]}
 
 
 async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypatch):
@@ -5007,6 +5034,7 @@ async def workspace_api(postgres, monkeypatch, settings):
         settings=settings.model_copy(update={"api_bearer_token": SecretStr("offline-token")}),
         skills=SkillRegistry(()),
         turn_semaphore=asyncio.Semaphore(2),
+        mlflow_experiment_id=None,
     )
     monkeypatch.setattr(api.app.state, "runtime", runtime, raising=False)
     async with httpx.AsyncClient(

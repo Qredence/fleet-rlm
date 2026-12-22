@@ -23,7 +23,7 @@ from ..skills import (
     select_skills,
     unavailable_skill_selection,
 )
-from ..tracing import active_span, capture, record, without_tracing
+from ..tracing import active_span, record, root_trace
 from ..tracing import span as workspace_span
 from .dependencies import Runtime
 from .models import _effective_settings, _request_decision_lm
@@ -62,28 +62,22 @@ async def _consolidate(
         _LOG.info("Skipped memory consolidation for turn %s (worker at capacity)", turn.run_id)
         return
 
-    async def traced() -> None:
-        with (
-            capture(runtime.settings),
-            workspace_span("fleet.memory.consolidate", root=True) as active,
+    async def consolidate() -> None:
+        tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory"}
+        if trace_id:
+            tags["fleet.parent_trace_id"] = trace_id
+        with root_trace(
+            runtime.settings,
+            "fleet.memory.consolidate",
+            enabled=runtime.tracing_enabled,
+            session_id=str(turn.session_id),
+            tags=tags,
         ):
-            if active is None:
-                with without_tracing():
-                    await _consolidate_memory(runtime, turn, answer, memories)
-                return
-            tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory"}
-            if trace_id:
-                tags["fleet.parent_trace_id"] = trace_id
-            record(mlflow.update_current_trace, tags=tags, session_id=str(turn.session_id))
             await _consolidate_memory(runtime, turn, answer, memories)
 
     try:
         async with asyncio.timeout(_MEMORY_EXECUTION_SECONDS):
-            if runtime.tracking_pending or not runtime.settings.mlflow_tracking_uri:
-                with without_tracing():
-                    await _consolidate_memory(runtime, turn, answer, memories)
-            else:
-                await asyncio.create_task(traced(), context=Context())
+            await asyncio.create_task(consolidate(), context=Context())
     except TimeoutError:
         _LOG.warning("Memory consolidation timed out for turn %s", turn.run_id)
     finally:
@@ -167,7 +161,7 @@ async def _consolidate_memory(
         )
     except Exception as error:
         _LOG.warning("Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__)
-        if runtime.settings.mlflow_tracking_uri and (active := active_span()):
+        if active := active_span():
             record(active.set_status, "ERROR")
             record(active.set_attribute, "error.type", type(error).__name__)
             record(
@@ -175,14 +169,31 @@ async def _consolidate_memory(
                 tags={"fleet.outcome": "failed", "fleet.error.stage": "memory"},
             )
     else:
-        if runtime.settings.mlflow_tracking_uri and active_span() is not None:
+        if active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
 
 
-def _record_skill_route(routing: LiveSpan | None, selection: SkillSelection) -> None:
+def _record_skill_route(
+    activity: RunActivity, row_id: str | None, routing: LiveSpan | None, selection: SkillSelection
+) -> None:
+    selected = [skill.name for skill in selection.active_skills]
+    activity.evidence(
+        row_id,
+        inputs={"Pinned skills": list(selection.pins)},
+        outputs={
+            "Decision model": selection.decision_model,
+            "Model-selected skills": {
+                name: selection.scores[name] for name in selected if name not in selection.pins
+            },
+            "Selected skill revisions": {
+                skill.name: skill.revision
+                for skill in selection.active_skills
+                if skill.revision is not None
+            },
+        },
+    )
     if routing is None:
         return
-    selected = [skill.name for skill in selection.active_skills]
     mode = "automatic"
     if selection.pins:
         mode = "mixed" if len(selection.pins) < len(selected) else "pinned"
