@@ -1,11 +1,14 @@
 import { Check, Download, History, Plus } from 'lucide-react'
 import { lazy, useEffect, useState } from 'react'
 import { Deferred } from '@/components/Deferred'
+import type { EditorDraft } from '@/components/agent/editor/types'
 import { PanelError, PanelLoading } from '@/components/PanelStatus'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { saveEditedProjectFile } from '@/hooks/use-projects'
 import { errorMessage, type FleetApi, type ProjectFile } from '@/lib/api'
+import { fileName } from '@/lib/context-place'
 import { formatFileSize } from '@/lib/file-tree'
 import { typeClass } from '@/lib/type-scale'
 import { cn } from '@/lib/utils'
@@ -87,7 +90,26 @@ function Versions({ file, history, selected, onToggle, onDownload }: FileChoice 
 }
 
 /** One saved project file: its contents, its versions and what to do with it. */
-export function ProjectFileView({ api, projectId, file, newer, onOpenNewer, history, showVersions, onShowVersions, onDownload, onRecompute, ...choice }: FileChoice & {
+export function ProjectFileView({
+  api,
+  projectId,
+  file,
+  newer,
+  onOpenNewer,
+  history,
+  showVersions,
+  onShowVersions,
+  onDownload,
+  onRecompute,
+  archived = false,
+  editing,
+  onEditingChange,
+  onSavingChange,
+  draft,
+  onDraftChange,
+  onSaved,
+  ...choice
+}: FileChoice & {
   api: FleetApi
   projectId: string
   file: ProjectFile
@@ -99,7 +121,20 @@ export function ProjectFileView({ api, projectId, file, newer, onOpenNewer, hist
   onShowVersions: (show: boolean) => void
   onDownload: (file: ProjectFile) => void
   onRecompute: (file: ProjectFile) => void
+  archived?: boolean
+  editing?: boolean
+  onEditingChange?: (editing: boolean, expectedSha256?: string) => void
+  onSavingChange?: (saving: boolean) => void
+  draft?: EditorDraft
+  onDraftChange?: (draft: EditorDraft | undefined) => void
+  onSaved?: (previous: ProjectFile, saved: ProjectFile) => void
 }) {
+  const canEdit = Boolean(onSaved && !archived && !newer)
+  const editDisabledReason = archived
+    ? 'Archived project files are read-only.'
+    : newer
+      ? 'Open the latest revision before editing.'
+      : undefined
   return (
     <Deferred fallback={<PanelLoading label="Loading preview" />}>
       <FilePreview
@@ -107,6 +142,18 @@ export function ProjectFileView({ api, projectId, file, newer, onOpenNewer, hist
         load={(signal) => api.getProjectFile(projectId, file.id, signal)}
         onDownload={() => api.downloadProjectFile(projectId, file)}
         heading={`Revision ${file.revision} · ${formatFileSize(file.size_bytes)}`}
+        isProjectFile
+        canEdit={canEdit}
+        editDisabledReason={editDisabledReason}
+        editing={editing}
+        onEditingChange={onEditingChange}
+        onSavingChange={onSavingChange}
+        draft={draft}
+        onDraftChange={onDraftChange}
+        onSaveEdit={onSaved ? async (blob) => {
+          const saved = await saveEditedProjectFile(api, projectId, file.id, blob, fileName(file.path))
+          onSaved(file, saved)
+        } : undefined}
         actions={(
           <>
             <Button

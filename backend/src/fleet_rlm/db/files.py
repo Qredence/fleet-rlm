@@ -35,6 +35,10 @@ from .models import (
 from .projects import lock_member
 
 
+class FileConflictError(Exception):
+    """Raised when an edit conflicts with a newer file version or expired upload lease."""
+
+
 def inline_document_path(run_id: UUID) -> str:
     return f"{INLINE_DOCUMENT_PREFIX}{run_id}.txt"
 
@@ -82,12 +86,38 @@ async def upsert_file_record(
         return (await _publish_files(connection, session_id, [file]))[0]
 
 
+async def replace_file_record(
+    db: SessionFactory,
+    session_id: UUID,
+    *,
+    expected_upload: str,
+    expected_sha256: str,
+    **file: Unpack[StagedFile],
+) -> File:
+    async with db.begin() as connection:
+        session = await lock_member(connection, session_id)
+        if session.upload_key != expected_upload:
+            raise FileConflictError("Upload lease expired")
+        existing = await connection.scalar(
+            select(File)
+            .where(File.session_id == session_id, File.path == file["path"])
+            .with_for_update()
+        )
+        if existing is None:
+            raise FileNotFoundError(file["path"])
+        if existing.sha256 != expected_sha256:
+            raise FileConflictError("File changed since it was opened")
+        session.upload_key = session.upload_started_at = None
+        return (await _publish_files(connection, session_id, [file], origin_run_id=None))[0]
+
+
 def _file_upsert(session_id: UUID, *, path: str, **values: Any):
     return (
         insert(File)
         .values(session_id=session_id, path=path, **values)
         .on_conflict_do_update(constraint="uq_files_session_path", set_=values)
         .returning(File)
+        .execution_options(populate_existing=True)
     )
 
 

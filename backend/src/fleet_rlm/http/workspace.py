@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi import File as Upload
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, func, select, update
@@ -23,7 +23,7 @@ from .. import db as store
 from .. import memory as memories_api
 from ..activity import public_transcript
 from ..db.models import ProjectSkill
-from ..db.projects import lock_active_project, lock_member
+from ..db.projects import MAX_EDIT_BYTES, lock_active_project, lock_member
 from ..interpreter import (
     AsyncSandbox,
     DaytonaError,
@@ -418,6 +418,98 @@ async def upload_file(
             object_key=key,
             expected_upload=key,
         )
+    except (Exception, asyncio.CancelledError):
+        with suppress(SQLAlchemyError):
+            await store.release_upload(runtime.sessionmaker, session_id, key)
+        raise
+    finally:
+        await _try_object_cleanup(runtime, session_id)
+    return FileView.model_validate(record)
+
+
+def _validate_editable_path(file_path: str) -> None:
+    if not _valid_file_path(file_path):
+        raise HTTPException(400, "Invalid file path")
+    if file_path.startswith(store.INLINE_DOCUMENT_PREFIX):
+        raise HTTPException(422, "Inline messages cannot be edited")
+    if file_path.startswith("artifacts/") and file_path.rsplit("/", 1)[-1] == "SKILL.md":
+        raise HTTPException(422, "SKILL.md artifacts are read-only")
+
+
+async def _spool_bounded_upload(upload: UploadFile, destination_path: Path, limit: int) -> None:
+    total = 0
+    with destination_path.open("wb") as destination:
+        while chunk := await upload.read(1024 * 1024):
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(413, "File exceeds 20 MiB")
+            destination.write(chunk)
+
+
+async def _reserve_file_edit(
+    runtime: Runtime, session_id: UUID, file_path: str, expected_sha256: str, key: str
+) -> None:
+    async with runtime.sessionmaker() as db, db.begin():
+        session = await lock_member(db, session_id)
+        await _require_idle(db, session_id)
+        if store.upload_is_active(session):
+            raise HTTPException(409, "Session already has an upload in progress")
+        existing = await db.scalar(
+            select(store.File).where(
+                store.File.session_id == session_id, store.File.path == file_path
+            )
+        )
+        if existing is None:
+            raise HTTPException(404, "File not found")
+        if existing.sha256 != expected_sha256:
+            raise HTTPException(409, "File changed since it was opened")
+        session.upload_key = key
+        session.upload_started_at = datetime.now(UTC)
+
+
+@router.put(
+    "/sessions/{session_id}/files/{file_path:path}",
+    max_body_size=MAX_EDIT_BYTES + 128 * 1024,
+    form_limits={"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024},
+)
+async def save_edited_file(
+    session_id: UUID,
+    file_path: str,
+    file: Annotated[UploadFile, Upload()],
+    expected_sha256: Annotated[str, Form(pattern=r"^[0-9a-f]{64}$")],
+    runtime: RuntimeDep,
+) -> FileView:
+    _validate_editable_path(file_path)
+    key = ObjectStorage.new_key(session_id)
+    await _reserve_file_edit(runtime, session_id, file_path, expected_sha256, key)
+
+    async def register(upload_id: str) -> None:
+        await store.register_object_write(runtime.sessionmaker, session_id, key, upload_id)
+
+    try:
+        with TemporaryDirectory(prefix="fleet-edit-") as temporary:
+            local = Path(temporary) / "edit"
+            await _spool_bounded_upload(file, local, MAX_EDIT_BYTES)
+            digest, size = await runtime.storage.put(key, local, register=register)
+        record = await store.replace_file_record(
+            runtime.sessionmaker,
+            session_id,
+            expected_upload=key,
+            expected_sha256=expected_sha256,
+            path=file_path,
+            sha256=digest,
+            size_bytes=size,
+            kind="artifact" if file_path.startswith("artifacts/") else "input",
+            object_key=key,
+        )
+    except store.FileConflictError as error:
+        with suppress(SQLAlchemyError):
+            await store.release_upload(runtime.sessionmaker, session_id, key)
+        raise HTTPException(409, str(error)) from error
+    except FileNotFoundError as error:
+        with suppress(SQLAlchemyError):
+            await store.release_upload(runtime.sessionmaker, session_id, key)
+        raise HTTPException(404, "File not found") from error
     except (Exception, asyncio.CancelledError):
         with suppress(SQLAlchemyError):
             await store.release_upload(runtime.sessionmaker, session_id, key)

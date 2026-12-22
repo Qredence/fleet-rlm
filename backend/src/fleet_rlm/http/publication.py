@@ -7,10 +7,10 @@ import unicodedata
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import UUID, uuid4
 
-from fastapi import HTTPException, Response
+from fastapi import HTTPException, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -28,6 +28,21 @@ _TRANSFER_SECONDS = 240
 _transfers: set[asyncio.Task[None]] = set()
 
 
+_SEARCHABLE_SUFFIXES = {
+    ".txt",
+    ".md",
+    ".markdown",
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".py",
+    ".yaml",
+    ".yml",
+    ".log",
+}
+
+
 class Version(BaseModel, from_attributes=True):
     id: UUID
     project_id: UUID
@@ -38,7 +53,7 @@ class Version(BaseModel, from_attributes=True):
     sha256: str
     size_bytes: int
     source_kind: str
-    source_session_id: UUID
+    source_session_id: UUID | None
     source_file_id: UUID | None
     source_run_id: UUID | None
     dependency_ids: list[UUID] | None
@@ -70,11 +85,36 @@ async def _committed(factory: catalog.SessionFactory, row: ProjectFile) -> Versi
     return _version(row, verdicts[row.id])
 
 
-async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> None:
+def _read_search_preview(path: Path) -> bytes:
+    with path.open("rb") as handle:
+        preview = handle.read(65536)
+        if not preview or b"\x00" in preview:
+            return b""
+        while chunk := handle.read(1024 * 1024):
+            if b"\x00" in chunk:
+                return b""
+        return preview
+
+
+async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes | Path) -> None:
     if isinstance(source, str):
-        source = await runtime.storage.copy_verified(
+        preview = await runtime.storage.copy_verified(
             source, row.object_key, sha256=row.sha256, size=row.size_bytes
         )
+    elif isinstance(source, Path):
+        try:
+            if await runtime.storage.put_object(row.object_key, source) != (
+                row.sha256,
+                row.size_bytes,
+            ):
+                raise StorageIntegrityError("Edit verification failed")
+            preview = (
+                await asyncio.to_thread(_read_search_preview, source)
+                if Path(row.path).suffix.lower() in _SEARCHABLE_SUFFIXES
+                else b""
+            )
+        finally:
+            await asyncio.to_thread(source.unlink, missing_ok=True)
     else:
         with TemporaryDirectory(prefix="fleet-note-") as directory:
             path = Path(directory) / "answer.txt"
@@ -84,14 +124,10 @@ async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> 
                 row.size_bytes,
             ):
                 raise StorageIntegrityError("Note verification failed")
+        preview = b"" if b"\x00" in source else source[:65536]
 
-    if (
-        source
-        and b"\x00" not in source
-        and Path(row.path).suffix.lower()
-        in {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".py", ".yaml", ".yml", ".log"}
-    ):
-        row.search_text = source[:65536].decode("utf-8", "replace")
+    if preview and b"\x00" not in preview and Path(row.path).suffix.lower() in _SEARCHABLE_SUFFIXES:
+        row.search_text = preview[:65536].decode("utf-8", "replace")
 
 
 async def _save(
@@ -130,6 +166,70 @@ async def _save(
             ) from error
         raise
     return await _committed(factory, committed)
+
+
+async def _spool_edit(upload: UploadFile, destination_path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    total = 0
+    with destination_path.open("wb") as destination:
+        while chunk := await upload.read(1024 * 1024):
+            total += len(chunk)
+            if total > catalog.MAX_EDIT_BYTES:
+                raise HTTPException(413, "File exceeds 20 MiB")
+            digest.update(chunk)
+            destination.write(chunk)
+    return digest.hexdigest(), total
+
+
+async def _save_edit(
+    project_id: UUID,
+    file_id: UUID,
+    request_id: UUID,
+    upload: UploadFile,
+    response: Response,
+    runtime: Runtime,
+) -> Version:
+    with NamedTemporaryFile(prefix="fleet-edit-", delete=False) as temporary:
+        spool_path = Path(temporary.name)
+    handed_off = False
+    try:
+        sha256, size_bytes = await _spool_edit(upload, spool_path)
+        factory = runtime.sessionmaker
+        row, should_upload = await catalog.reserve_edit(
+            factory,
+            project_id,
+            file_id=file_id,
+            request_id=request_id,
+            sha256=sha256,
+            size_bytes=size_bytes,
+        )
+        if not should_upload:
+            response.status_code = 200 if row.state == "committed" else 202
+            if row.state == "staging":
+                response.headers["Retry-After"] = "2"
+            return await _committed(factory, row)
+        try:
+            transfer = asyncio.create_task(_transfer(runtime, row, spool_path))
+            handed_off = True
+            _transfers.add(transfer)
+            transfer.add_done_callback(_transfers.discard)
+            async with asyncio.timeout(_TRANSFER_SECONDS):
+                await asyncio.shield(transfer)
+            committed = await catalog.publish_edit(factory, row)
+        except (Exception, asyncio.CancelledError) as error:
+            with suppress(SQLAlchemyError):
+                await catalog.abandon(factory, row.id)
+            if isinstance(error, (StorageError, TimeoutError, SQLAlchemyError)):
+                raise HTTPException(
+                    503,
+                    "Save unavailable. Retry the same request to check its status.",
+                    headers={"Retry-After": "2"},
+                ) from error
+            raise
+        return await _committed(factory, committed)
+    finally:
+        if not handed_off:
+            await asyncio.to_thread(spool_path.unlink, missing_ok=True)
 
 
 def _results(project_id: UUID, session_id: UUID, *columns):

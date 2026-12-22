@@ -7,7 +7,8 @@ from tempfile import NamedTemporaryFile
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Form, HTTPException, Query, Response, UploadFile
+from fastapi import File as Upload
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
@@ -20,7 +21,15 @@ from .dependencies import (
     _skill_registry,
     _TemporaryFileResponse,
 )
-from .publication import Version, _path, _results, _save, _version, retry_result
+from .publication import (
+    Version,
+    _path,
+    _results,
+    _save,
+    _save_edit,
+    _version,
+    retry_result,
+)
 
 router = APIRouter(prefix="/projects")
 Limit = Annotated[int, Query(ge=1, le=100)]
@@ -156,6 +165,23 @@ async def save_file(
     if isinstance(payload.source, catalog.AnswerSource) and not payload.path.startswith("notes/"):
         raise HTTPException(422, "Save reviewed answers under notes/")
     return await _save(project_id, payload, response, runtime)
+
+
+@router.post(
+    "/{project_id}/files/{file_id}/versions",
+    status_code=201,
+    max_body_size=catalog.MAX_EDIT_BYTES + 128 * 1024,
+    form_limits={"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024},
+)
+async def save_file_version(
+    project_id: UUID,
+    file_id: UUID,
+    file: Annotated[UploadFile, Upload()],
+    request_id: Annotated[UUID, Form()],
+    response: Response,
+    runtime: RuntimeDep,
+) -> Version:
+    return await _save_edit(project_id, file_id, request_id, file, response, runtime)
 
 
 @router.get("/{project_id}/files/{file_id}")

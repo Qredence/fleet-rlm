@@ -112,7 +112,7 @@ class ProjectFile(Base):
     object_key: Mapped[str] = mapped_column(unique=True)
     sha256: Mapped[str] = mapped_column(CHAR(64))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
-    source_session_id: Mapped[UUID]
+    source_session_id: Mapped[UUID | None]
     source_file_id: Mapped[UUID | None]
     source_run_id: Mapped[UUID | None]
     source_version: Mapped[str | None]

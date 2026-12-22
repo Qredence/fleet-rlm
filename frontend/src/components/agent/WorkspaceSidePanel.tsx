@@ -34,7 +34,7 @@ export interface ProjectViews {
 
 export function WorkspaceSidePanel({
   session, files, error, canUpload, attachments, wide, tab, selectedPath, reveal, focusPath, onFocusRestored,
-  folderOverrides, preview, inlinePreview, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview, onFolderChange,
+  folderOverrides, preview, inlinePreview, editingPreview = false, onTabChange, onBack, filesToggle, onUpload, onDownload, onPreview, onFolderChange,
   project,
 }: {
   session: Session
@@ -52,6 +52,7 @@ export function WorkspaceSidePanel({
   folderOverrides: ReadonlyMap<string, boolean>
   preview?: ReactNode
   inlinePreview: boolean
+  editingPreview?: boolean
   onTabChange: (tab: WorkspaceTab) => void
   onBack: () => void
   filesToggle?: ReactNode
@@ -149,7 +150,7 @@ export function WorkspaceSidePanel({
         aria-label={previewOnly ? (inlinePreview ? 'Inline message' : 'File preview') : undefined}
         className={cn(
           'relative grid min-h-0 min-w-0 flex-1 overflow-hidden text-sm',
-          wide && !project ? 'grid-cols-[minmax(0,1fr)_clamp(11rem,32%,16rem)]' : 'grid-cols-[minmax(0,1fr)]',
+          wide && !project && !editingPreview ? 'grid-cols-[minmax(0,1fr)_clamp(11rem,32%,16rem)]' : 'grid-cols-[minmax(0,1fr)]',
         )}
       >
         {project ? (
@@ -159,7 +160,7 @@ export function WorkspaceSidePanel({
         ) : (
         <>
         {(wide || previewOnly) && (
-          <div className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden', wide && 'border-r')}>
+          <div className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden', wide && !editingPreview && 'border-r')}>
             {preview ?? (
               <Empty className="m-auto p-4">
                 <EmptyHeader>
@@ -173,7 +174,7 @@ export function WorkspaceSidePanel({
         <div
           className={cn(
             'flex min-h-0 min-w-0 flex-col overflow-hidden bg-background/30',
-            previewOnly && 'invisible pointer-events-none absolute inset-0',
+            (previewOnly || (wide && editingPreview)) && 'invisible pointer-events-none absolute inset-0',
             dropClass,
           )}
           {...dropZone}
