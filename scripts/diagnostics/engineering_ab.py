@@ -752,6 +752,7 @@ def complexity(repo, env, scope):
                         int(re.search(r"complexity of (\d+)", m)[1]) - 20 for m in found
                     )
             except (ValueError, TypeError, KeyError, IndexError):
+                # Unreadable linter output leaves the score unknown (None), not zero.
                 pass
     return scores
 

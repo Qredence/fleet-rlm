@@ -64,12 +64,12 @@ function render(){
  $('count').textContent=rows.length+' of '+cohort.length+' paths';$('tree').replaceChildren();
  const selected=rows.find(r=>r.path===chosen)||rows.find(r=>r.add)||rows[0];if(!rows.length){$('tree').append(field('div','','No paths match. Clear search or choose another filter.'));$('tree').firstChild.id='empty';inspect(null);return}
  const draw=(items,el,dir)=>{
-  const ds=new Map(),fs=[];for(const r of items){const rest=r.path.slice(dir.length);if(!rest.includes('/'))fs.push(r);else{const name=rest.split('/')[0];if(!ds.has(name))ds.set(name,[]);ds.get(name).push(r)}}
+  const ds=new Map(),fs=[];for(const r of items){const rest=r.path.slice(dir.length);if(!rest.includes('/'))fs.push(r);else{const name=rest.split('/')[0];if(!ds.has(name))ds.set(name,[]);ds.get(name).push(r);}}
   for(const [name,children] of ds){
    const folder=document.createElement('details'),head=document.createElement('summary'),box=field('div','children',''),path=dir+name+'/';
    head.append(icon(true),document.createTextNode(name),field('small','',children.length));folder.append(head,box);folder.open=!!q||mode!=='all'||selected.path.startsWith(path)||(!dir&&name==='frontend');el.append(folder);draw(children,box,path);
   }
-  for(const r of fs){const b=field('button','file','');b.dataset.path=r.path;b.title=r.path;b.append(icon(false),field('span','label',r.path.slice(dir.length)));const cls=classFor(r);if(cls!=='keep')b.append(field('span','tag '+cls,cls==='new'?'New':cls==='later'?(r.add?'Later +':'Later'):'Review'));if(r.link)b.append(field('span','tag keep','Link'));b.onclick=()=>inspect(r,true);el.append(b)}
+  for(const r of fs){const b=field('button','file','');b.dataset.path=r.path;b.title=r.path;b.append(icon(false),field('span','label',r.path.slice(dir.length)));const cls=classFor(r);if(cls!=='keep')b.append(field('span','tag '+cls,cls==='new'?'New':cls==='later'?(r.add?'Later +':'Later'):'Review'));if(r.link)b.append(field('span','tag keep','Link'));b.onclick=()=>inspect(r,true);el.append(b);}
  };
  draw(rows,$('tree'),'');inspect(selected);$('tree').scrollTop=0;
  const row=document.querySelector('.file.active');if(row){const rec=row.getBoundingClientRect(),box=$('tree').getBoundingClientRect();if(rec.bottom>box.bottom)$('tree').scrollTop=rec.top-box.top-box.height*.33}

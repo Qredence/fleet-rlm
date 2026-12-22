@@ -140,7 +140,7 @@ def _clean_display_name(raw: str, *, field_label: str, max_length: int = 120) ->
     return cleaned
 
 
-_WORKSPACE_STARTUP_HELP = (
+WORKSPACE_STARTUP_HELP = (
     "Fleet could not start the workspace. Try again. If the problem persists, "
     "ask your administrator to check the Daytona image and region."
 )

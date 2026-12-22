@@ -6,6 +6,7 @@ import { afterEach, vi } from 'vitest'
 // jsdom does not implement layout, resize observers, or media queries.
 Element.prototype.scrollIntoView = vi.fn()
 globalThis.ResizeObserver ??= class {
+  constructor(_callback: ResizeObserverCallback) {}
   observe() {}
   unobserve() {}
   disconnect() {}

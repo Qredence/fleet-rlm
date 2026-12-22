@@ -3421,7 +3421,7 @@ async def test_stale_image_delete_error_preserves_workspace_startup_help(offline
     response = await offline.client.post(f"{offline.base}/chat", json=_PAYLOAD)
     assert response.status_code == 200 and response.text.endswith("data: [DONE]\n\n")
     assert offline.finish.await_args.kwargs["status"] == "failed"
-    assert dependencies._WORKSPACE_STARTUP_HELP in response.text
+    assert dependencies.WORKSPACE_STARTUP_HELP in response.text
     assert offline.daytona.v2.delete.await_count == 1
 
 

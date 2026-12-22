@@ -218,7 +218,8 @@ async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
     result = request(artifact, "results/total.txt")
     for body in [result, note]:
         assert (await c.post(t.files, json=body)).status_code == 201
-    assert (await c.delete(t.session)).status_code == 204
+    deleted = await c.delete(t.session)
+    assert deleted.status_code == 204
     b = await db.create_session(t.db, project_id=UUID(t.p))
     assert not await db.list_session_files(t.db, b.id)
     for body, expected in [(payload, b"10,20"), (note, b"30"), (result, b"30")]:
@@ -320,7 +321,8 @@ async def test_pending_and_late_copy(project, event):
             new = await t.upload()
             assert new["id"] == t.file["id"] and new["version"] != t.file["version"]
         elif event == "delete":
-            assert (await c.delete(t.session)).status_code == 204
+            deleted = await c.delete(t.session)
+            assert deleted.status_code == 204
         else:
             await reap()
     finally:
@@ -994,7 +996,8 @@ async def test_project_skill_survives_source_thread(project):
     assert (await t.client.get(path)).json() == [name]
     for suffix, status in (("", 404), (f"?project_id={t.q}", 404), (f"?project_id={t.p}", 200)):
         assert (await t.client.get("/api/skills/" + name + suffix)).status_code == status
-    assert (await t.client.delete(path + "/" + name)).status_code == 204
+    deleted = await t.client.delete(path + "/" + name)
+    assert deleted.status_code == 204
     assert (await t.client.get(path)).json() == []
 
 
@@ -1145,17 +1148,14 @@ async def test_concurrent_deliverable_retry_deduplicates_staging_and_replays_fre
     [item] = (await t.client.get(endpoint)).json()
     retry = f"{endpoint}/{item['id']}/retry"
     started, release = asyncio.Event(), asyncio.Event()
-    calls = 0
     copy = t.storage.copy_verified
 
     async def blocked_copy(*args, **kwargs):
-        nonlocal calls
-        calls += 1
         started.set()
         await release.wait()
         return await copy(*args, **kwargs)
 
-    t.storage.copy_verified = blocked_copy
+    t.storage.copy_verified = AsyncMock(side_effect=blocked_copy)
     sharing = asyncio.create_task(routes.share_completed(t.runtime, UUID(t.p), t.a, root.id))
     await asyncio.wait_for(started.wait(), 5)
     try:
@@ -1163,7 +1163,7 @@ async def test_concurrent_deliverable_retry_deduplicates_staging_and_replays_fre
         assert pending.status_code == 202
         assert pending.headers["Retry-After"] == "2"
         assert pending.json()["state"] == "staging"
-        assert calls == 1
+        t.storage.copy_verified.assert_called_once()
     finally:
         release.set()
     await asyncio.wait_for(sharing, 5)
@@ -1172,7 +1172,7 @@ async def test_concurrent_deliverable_retry_deduplicates_staging_and_replays_fre
     assert replayed.status_code == 200
     assert replayed.json()["state"] == "committed"
     assert replayed.json()["freshness"] == "unknown"
-    assert calls == 1
+    t.storage.copy_verified.assert_called_once()
     t.storage.copy_verified = copy
 
     # Read-to-reserve race: another caller publishes between retry_result's read and reserve().
