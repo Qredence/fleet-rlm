@@ -1,9 +1,9 @@
 {
   "GET /api/chat-model": {
     "authenticated": true,
-    "parameters": [
-      "query model?"
-    ],
+    "parameters": {
+      "query model?": "string | null"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -37,7 +37,7 @@
   },
   "GET /api/chatgpt": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -50,11 +50,11 @@
   },
   "POST /api/chatgpt/authorize": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "profile_id?"
-      ]
+      "application/json": {
+        "profile_id?": "string:uuid | null"
+      }
     },
     "responses": {
       "200": {
@@ -68,12 +68,13 @@
   },
   "PATCH /api/chatgpt/defaults": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "primary?",
-        "sub?"
-      ]
+      "application/json": {
+        "primary?": "string | null",
+        "sub?": "string | null",
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "204": {},
@@ -82,9 +83,9 @@
   },
   "POST /api/chatgpt/profiles/{profile_id}/models": {
     "authenticated": true,
-    "parameters": [
-      "path profile_id"
-    ],
+    "parameters": {
+      "path profile_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "204": {},
@@ -93,9 +94,9 @@
   },
   "POST /api/chatgpt/profiles/{profile_id}/select": {
     "authenticated": true,
-    "parameters": [
-      "path profile_id"
-    ],
+    "parameters": {
+      "path profile_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "204": {},
@@ -104,9 +105,9 @@
   },
   "POST /api/chatgpt/profiles/{profile_id}/sign-out": {
     "authenticated": true,
-    "parameters": [
-      "path profile_id"
-    ],
+    "parameters": {
+      "path profile_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -120,17 +121,45 @@
   },
   "GET /api/memories": {
     "authenticated": true,
-    "parameters": [
-      "query session_id?",
-      "query project_id?",
-      "query approved?",
-      "query limit?",
-      "query memory_id?",
-      "query q?",
-      "query kind?",
-      "query scope?",
-      "query before_id?"
-    ],
+    "parameters": {
+      "query session_id?": "string:uuid | null",
+      "query project_id?": "string:uuid | null",
+      "query approved?": "boolean | null",
+      "query limit?": {
+        "type": "integer",
+        "default": 100
+      },
+      "query memory_id?": "string:uuid | null",
+      "query q?": {
+        "type": "string",
+        "default": ""
+      },
+      "query kind?": {
+        "any": [
+          {
+            "type": "string",
+            "enum": [
+              "fact",
+              "procedure"
+            ]
+          },
+          "null"
+        ]
+      },
+      "query scope?": {
+        "any": [
+          {
+            "enum": [
+              "session",
+              "global"
+            ],
+            "type": "string"
+          },
+          "null"
+        ]
+      },
+      "query before_id?": "string:uuid | null"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -182,9 +211,9 @@
   },
   "DELETE /api/memories/{memory_id}": {
     "authenticated": true,
-    "parameters": [
-      "path memory_id"
-    ],
+    "parameters": {
+      "path memory_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "204": {},
@@ -193,16 +222,28 @@
   },
   "PATCH /api/memories/{memory_id}": {
     "authenticated": true,
-    "parameters": [
-      "path memory_id"
-    ],
+    "parameters": {
+      "path memory_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "content?",
-        "approved?",
-        "use_proposal_from?",
-        "procedure_scope?"
-      ]
+      "application/json": {
+        "content?": "string | null",
+        "approved?": "boolean | null",
+        "use_proposal_from?": "string:uuid | null",
+        "procedure_scope?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "session",
+                "project",
+                "global"
+              ]
+            },
+            "null"
+          ]
+        }
+      }
     },
     "responses": {
       "200": {
@@ -252,9 +293,9 @@
   },
   "POST /api/memories/{memory_id}/evaluate": {
     "authenticated": true,
-    "parameters": [
-      "path memory_id"
-    ],
+    "parameters": {
+      "path memory_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "202": {
@@ -268,7 +309,7 @@
   },
   "GET /api/models": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -294,7 +335,7 @@
   },
   "GET /api/optimizations/datasets": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -341,14 +382,28 @@
   },
   "POST /api/optimizations/datasets": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "multipart/form-data": [
-        "file",
-        "target",
-        "name?",
-        "storage_backend?"
-      ]
+      "multipart/form-data": {
+        "file": {
+          "type": "string",
+          "contentMediaType": "application/octet-stream"
+        },
+        "target": {
+          "type": "string",
+          "enum": [
+            "rlm",
+            "skills",
+            "memory"
+          ]
+        },
+        "name?": "string | null",
+        "storage_backend?": {
+          "type": "string",
+          "const": "neon",
+          "default": "neon"
+        }
+      }
     },
     "responses": {
       "201": {
@@ -394,9 +449,9 @@
   },
   "DELETE /api/optimizations/datasets/{dataset_id}": {
     "authenticated": true,
-    "parameters": [
-      "path dataset_id"
-    ],
+    "parameters": {
+      "path dataset_id": "string"
+    },
     "body": {},
     "responses": {
       "204": {},
@@ -405,10 +460,13 @@
   },
   "GET /api/optimizations/datasets/{dataset_id}/preview": {
     "authenticated": true,
-    "parameters": [
-      "path dataset_id",
-      "query limit?"
-    ],
+    "parameters": {
+      "path dataset_id": "string",
+      "query limit?": {
+        "type": "integer",
+        "default": 25
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -462,11 +520,44 @@
   },
   "GET /api/optimizations/jobs": {
     "authenticated": true,
-    "parameters": [
-      "query target?",
-      "query status?",
-      "query limit?"
-    ],
+    "parameters": {
+      "query target?": {
+        "any": [
+          {
+            "type": "string",
+            "enum": [
+              "rlm",
+              "skills",
+              "memory"
+            ]
+          },
+          {
+            "const": "skill_revision",
+            "type": "string"
+          },
+          "null"
+        ]
+      },
+      "query status?": {
+        "any": [
+          {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "null"
+        ]
+      },
+      "query limit?": {
+        "type": "integer",
+        "default": 50
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -543,37 +634,246 @@
   },
   "POST /api/optimizations/jobs": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "program_kind?",
-        "rlm_experiment?",
-        "gepa_component_selector?",
-        "comparison_job_id?",
-        "train_ratio?",
-        "val_ratio?",
-        "seed?",
-        "auto?",
-        "max_metric_calls?",
-        "holdout_repeats?",
-        "disable_cache?",
-        "local_interpreter?",
-        "num_threads?",
-        "limit?",
-        "force?",
-        "reflection_lm?",
-        "judge_lm?",
-        "target",
-        "dataset_id?",
-        "branch_mode?",
-        "custom_database_url?",
-        "allow_direct_opt_in?",
-        "root_lm?",
-        "sub_lm?",
-        "reflection_lm_config?",
-        "judge_lm_config?",
-        "decision_lm?"
-      ]
+      "application/json": {
+        "program_kind?": {
+          "type": "string",
+          "enum": [
+            "rlm",
+            "flex"
+          ],
+          "default": "rlm"
+        },
+        "rlm_experiment?": {
+          "type": "string",
+          "enum": [
+            "qualify",
+            "baseline",
+            "search",
+            "compare"
+          ],
+          "default": "qualify"
+        },
+        "gepa_component_selector?": {
+          "type": "string",
+          "enum": [
+            "default",
+            "action"
+          ],
+          "default": "default"
+        },
+        "comparison_job_id?": "string:uuid | null",
+        "train_ratio?": "number | null",
+        "val_ratio?": "number | null",
+        "seed?": {
+          "type": "integer",
+          "default": 0
+        },
+        "auto?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "light",
+                "medium",
+                "heavy"
+              ]
+            },
+            "null"
+          ]
+        },
+        "max_metric_calls?": "integer | null",
+        "holdout_repeats?": {
+          "type": "integer",
+          "default": 3
+        },
+        "disable_cache?": {
+          "type": "boolean",
+          "default": true
+        },
+        "local_interpreter?": {
+          "type": "boolean",
+          "default": false
+        },
+        "num_threads?": "integer | null",
+        "limit?": {
+          "type": "integer",
+          "default": 200
+        },
+        "force?": {
+          "type": "boolean",
+          "default": false
+        },
+        "reflection_lm?": "string | null",
+        "judge_lm?": "string | null",
+        "target": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "rlm",
+                "skills",
+                "memory"
+              ]
+            },
+            {
+              "type": "string",
+              "const": "skill_revision"
+            }
+          ]
+        },
+        "dataset_id?": "string | null",
+        "branch_mode?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "auto_neon",
+                "configured_branch",
+                "custom_branch",
+                "direct_readonly"
+              ]
+            },
+            "null"
+          ]
+        },
+        "custom_database_url?": {
+          "any": [
+            {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "null"
+          ]
+        },
+        "allow_direct_opt_in?": {
+          "type": "boolean",
+          "default": false
+        },
+        "root_lm?": {
+          "any": [
+            {
+              "reasoning_effort?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "provider_id?": "string:uuid | null",
+              "model?": "string | null",
+              "other fields": "rejected"
+            },
+            "null"
+          ]
+        },
+        "sub_lm?": {
+          "any": [
+            {
+              "reasoning_effort?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "provider_id?": "string:uuid | null",
+              "model?": "string | null",
+              "other fields": "rejected"
+            },
+            "null"
+          ]
+        },
+        "reflection_lm_config?": {
+          "any": [
+            {
+              "reasoning_effort?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "provider_id?": "string:uuid | null",
+              "model?": "string | null",
+              "other fields": "rejected"
+            },
+            "null"
+          ]
+        },
+        "judge_lm_config?": {
+          "any": [
+            {
+              "reasoning_effort?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "provider_id?": "string:uuid | null",
+              "model?": "string | null",
+              "other fields": "rejected"
+            },
+            "null"
+          ]
+        },
+        "decision_lm?": {
+          "any": [
+            {
+              "reasoning_effort?": {
+                "any": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ]
+                  },
+                  "null"
+                ]
+              },
+              "provider_id?": "string:uuid | null",
+              "model?": "string | null",
+              "other fields": "rejected"
+            },
+            "null"
+          ]
+        },
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "201": {
@@ -663,9 +963,9 @@
   },
   "GET /api/optimizations/jobs/{job_id}": {
     "authenticated": true,
-    "parameters": [
-      "path job_id"
-    ],
+    "parameters": {
+      "path job_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -754,9 +1054,9 @@
   },
   "POST /api/optimizations/jobs/{job_id}/cancel": {
     "authenticated": true,
-    "parameters": [
-      "path job_id"
-    ],
+    "parameters": {
+      "path job_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -845,9 +1145,9 @@
   },
   "GET /api/optimizations/jobs/{job_id}/events": {
     "authenticated": true,
-    "parameters": [
-      "path job_id"
-    ],
+    "parameters": {
+      "path job_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -858,14 +1158,21 @@
   },
   "POST /api/optimizations/jobs/{job_id}/promote": {
     "authenticated": true,
-    "parameters": [
-      "path job_id"
-    ],
+    "parameters": {
+      "path job_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "confirm_non_qualifying?",
-        "pin_decision_model?"
-      ]
+      "application/json": {
+        "confirm_non_qualifying?": {
+          "type": "boolean",
+          "default": false
+        },
+        "pin_decision_model?": {
+          "type": "boolean",
+          "default": true
+        },
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -911,7 +1218,7 @@
   },
   "GET /api/optimizations/overview": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -1260,7 +1567,7 @@
   },
   "GET /api/optimizations/providers": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -1350,16 +1657,53 @@
   },
   "POST /api/optimizations/providers": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "api_mode?",
-        "base_url?",
-        "api_key?",
-        "name",
-        "dialect",
-        "default_model?"
-      ]
+      "application/json": {
+        "api_mode?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "null"
+          ]
+        },
+        "base_url?": "string | null",
+        "api_key?": {
+          "any": [
+            {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "null"
+          ]
+        },
+        "name": "string",
+        "dialect": {
+          "type": "string",
+          "enum": [
+            "openai",
+            "openai_compatible",
+            "anthropic",
+            "gemini",
+            "openrouter",
+            "xai",
+            "groq",
+            "deepseek",
+            "ollama",
+            "vllm",
+            "typesafe"
+          ]
+        },
+        "default_model?": "string | null",
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "201": {
@@ -1411,15 +1755,57 @@
   },
   "POST /api/optimizations/providers/probe": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "api_mode?",
-        "base_url?",
-        "api_key?",
-        "provider_id?",
-        "dialect?"
-      ]
+      "application/json": {
+        "api_mode?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "null"
+          ]
+        },
+        "base_url?": "string | null",
+        "api_key?": {
+          "any": [
+            {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "null"
+          ]
+        },
+        "provider_id?": "string:uuid | null",
+        "dialect?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "openai",
+                "openai_compatible",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "xai",
+                "groq",
+                "deepseek",
+                "ollama",
+                "vllm",
+                "typesafe"
+              ]
+            },
+            "null"
+          ]
+        },
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -1444,9 +1830,9 @@
   },
   "DELETE /api/optimizations/providers/{provider_id}": {
     "authenticated": true,
-    "parameters": [
-      "path provider_id"
-    ],
+    "parameters": {
+      "path provider_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "204": {},
@@ -1455,19 +1841,64 @@
   },
   "PATCH /api/optimizations/providers/{provider_id}": {
     "authenticated": true,
-    "parameters": [
-      "path provider_id"
-    ],
+    "parameters": {
+      "path provider_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "api_mode?",
-        "base_url?",
-        "api_key?",
-        "name?",
-        "dialect?",
-        "clear_api_key?",
-        "default_model?"
-      ]
+      "application/json": {
+        "api_mode?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "null"
+          ]
+        },
+        "base_url?": "string | null",
+        "api_key?": {
+          "any": [
+            {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "null"
+          ]
+        },
+        "name?": "string | null",
+        "dialect?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "openai",
+                "openai_compatible",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "xai",
+                "groq",
+                "deepseek",
+                "ollama",
+                "vllm",
+                "typesafe"
+              ]
+            },
+            "null"
+          ]
+        },
+        "clear_api_key?": {
+          "type": "boolean",
+          "default": false
+        },
+        "default_model?": "string | null",
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -1519,9 +1950,9 @@
   },
   "POST /api/optimizations/providers/{provider_id}/models": {
     "authenticated": true,
-    "parameters": [
-      "path provider_id"
-    ],
+    "parameters": {
+      "path provider_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -1583,13 +2014,28 @@
   },
   "POST /api/optimizations/targets/{target}/rollback": {
     "authenticated": true,
-    "parameters": [
-      "path target"
-    ],
+    "parameters": {
+      "path target": {
+        "enum": [
+          "rlm",
+          "skills",
+          "memory"
+        ],
+        "type": "string"
+      }
+    },
     "body": {
-      "application/json": [
-        "mode?"
-      ]
+      "application/json": {
+        "mode?": {
+          "type": "string",
+          "enum": [
+            "previous",
+            "env"
+          ],
+          "default": "previous"
+        },
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -1918,11 +2364,20 @@
   },
   "GET /api/projects": {
     "authenticated": true,
-    "parameters": [
-      "query limit?",
-      "query offset?",
-      "query archived?"
-    ],
+    "parameters": {
+      "query limit?": {
+        "type": "integer",
+        "default": 20
+      },
+      "query offset?": {
+        "type": "integer",
+        "default": 0
+      },
+      "query archived?": {
+        "type": "boolean",
+        "default": false
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -1954,11 +2409,12 @@
   },
   "POST /api/projects": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "name"
-      ]
+      "application/json": {
+        "name": "string",
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "201": {
@@ -1988,9 +2444,9 @@
   },
   "GET /api/projects/{project_id}": {
     "authenticated": true,
-    "parameters": [
-      "path project_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2020,15 +2476,19 @@
   },
   "PATCH /api/projects/{project_id}": {
     "authenticated": true,
-    "parameters": [
-      "path project_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "expected_revision",
-        "name?",
-        "archive?"
-      ]
+      "application/json": {
+        "expected_revision": "integer",
+        "name?": "string | null",
+        "archive?": {
+          "type": "boolean",
+          "default": false
+        },
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -2058,13 +2518,19 @@
   },
   "GET /api/projects/{project_id}/files": {
     "authenticated": true,
-    "parameters": [
-      "path project_id",
-      "query revision?",
-      "query path?",
-      "query limit?",
-      "query offset?"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid",
+      "query revision?": "integer | null",
+      "query path?": "string | null",
+      "query limit?": {
+        "type": "integer",
+        "default": 20
+      },
+      "query offset?": {
+        "type": "integer",
+        "default": 0
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2116,16 +2582,41 @@
   },
   "POST /api/projects/{project_id}/files": {
     "authenticated": true,
-    "parameters": [
-      "path project_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "request_id",
-        "path",
-        "expected_file_id",
-        "source"
-      ]
+      "application/json": {
+        "request_id": "string:uuid",
+        "path": "string",
+        "expected_file_id": "string:uuid | null",
+        "source": {
+          "any": [
+            {
+              "session_id": "string:uuid",
+              "sha256": "string",
+              "kind": {
+                "type": "string",
+                "const": "file"
+              },
+              "file_id": "string:uuid",
+              "version": "string",
+              "other fields": "rejected"
+            },
+            {
+              "session_id": "string:uuid",
+              "sha256": "string",
+              "kind": {
+                "type": "string",
+                "const": "answer"
+              },
+              "run_id": "string:uuid",
+              "other fields": "rejected"
+            }
+          ]
+        },
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "201": {
@@ -2172,10 +2663,10 @@
   },
   "GET /api/projects/{project_id}/files/{file_id}": {
     "authenticated": true,
-    "parameters": [
-      "path project_id",
-      "path file_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid",
+      "path file_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2186,15 +2677,18 @@
   },
   "POST /api/projects/{project_id}/files/{file_id}/versions": {
     "authenticated": true,
-    "parameters": [
-      "path project_id",
-      "path file_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid",
+      "path file_id": "string:uuid"
+    },
     "body": {
-      "multipart/form-data": [
-        "file",
-        "request_id"
-      ]
+      "multipart/form-data": {
+        "file": {
+          "type": "string",
+          "contentMediaType": "application/octet-stream"
+        },
+        "request_id": "string:uuid"
+      }
     },
     "responses": {
       "201": {
@@ -2241,16 +2735,29 @@
   },
   "PUT /api/projects/{project_id}/policy": {
     "authenticated": true,
-    "parameters": [
-      "path project_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "instructions?",
-        "skill_allowlist?",
-        "default_pins?",
-        "expected_version"
-      ]
+      "application/json": {
+        "instructions?": {
+          "type": "string",
+          "default": ""
+        },
+        "skill_allowlist?": {
+          "any": [
+            [
+              "string"
+            ],
+            "null"
+          ]
+        },
+        "default_pins?": [
+          "string"
+        ],
+        "expected_version": "integer",
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -2280,11 +2787,17 @@
   },
   "GET /api/projects/{project_id}/search": {
     "authenticated": true,
-    "parameters": [
-      "path project_id",
-      "query q?",
-      "query offset?"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid",
+      "query q?": {
+        "type": "string",
+        "default": ""
+      },
+      "query offset?": {
+        "type": "integer",
+        "default": 0
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2300,9 +2813,9 @@
   },
   "GET /api/projects/{project_id}/skills": {
     "authenticated": true,
-    "parameters": [
-      "path project_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2315,10 +2828,10 @@
   },
   "DELETE /api/projects/{project_id}/skills/{name}": {
     "authenticated": true,
-    "parameters": [
-      "path project_id",
-      "path name"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid",
+      "path name": "string"
+    },
     "body": {},
     "responses": {
       "204": {},
@@ -2327,11 +2840,14 @@
   },
   "GET /api/projects/{project_id}/threads/{session_id}/results": {
     "authenticated": true,
-    "parameters": [
-      "path project_id",
-      "path session_id",
-      "query limit?"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid",
+      "path session_id": "string:uuid",
+      "query limit?": {
+        "type": "integer",
+        "default": 100
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2349,11 +2865,11 @@
   },
   "POST /api/projects/{project_id}/threads/{session_id}/results/{item_id}/retry": {
     "authenticated": true,
-    "parameters": [
-      "path project_id",
-      "path session_id",
-      "path item_id"
-    ],
+    "parameters": {
+      "path project_id": "string:uuid",
+      "path session_id": "string:uuid",
+      "path item_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2400,12 +2916,21 @@
   },
   "GET /api/sessions": {
     "authenticated": true,
-    "parameters": [
-      "query limit?",
-      "query project_id?",
-      "query standalone?",
-      "query offset?"
-    ],
+    "parameters": {
+      "query limit?": {
+        "type": "integer",
+        "default": 100
+      },
+      "query project_id?": "string:uuid | null",
+      "query standalone?": {
+        "type": "boolean",
+        "default": false
+      },
+      "query offset?": {
+        "type": "integer",
+        "default": 0
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2430,7 +2955,8 @@
                       "xhigh",
                       "max"
                     ]
-                  }
+                  },
+                  "other fields": "rejected"
                 },
                 "null"
               ]
@@ -2464,12 +2990,20 @@
   },
   "POST /api/sessions": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "project_id?",
-        "title?"
-      ]
+      "application/json?": {
+        "any": [
+          {
+            "project_id?": "string:uuid | null",
+            "title?": {
+              "type": "string",
+              "default": "New session"
+            }
+          },
+          "null"
+        ]
+      }
     },
     "responses": {
       "201": {
@@ -2493,7 +3027,8 @@
                     "xhigh",
                     "max"
                   ]
-                }
+                },
+                "other fields": "rejected"
               },
               "null"
             ]
@@ -2526,9 +3061,9 @@
   },
   "DELETE /api/sessions/{session_id}": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "204": {},
@@ -2537,9 +3072,9 @@
   },
   "GET /api/sessions/{session_id}": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2563,7 +3098,8 @@
                     "xhigh",
                     "max"
                   ]
-                }
+                },
+                "other fields": "rejected"
               },
               "null"
             ]
@@ -2596,15 +3132,36 @@
   },
   "PATCH /api/sessions/{session_id}": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "title?",
-        "model_override?",
-        "reasoning_override?"
-      ]
+      "application/json": {
+        "title?": "string | null",
+        "model_override?": "string | null",
+        "reasoning_override?": {
+          "any": [
+            {
+              "model": "string",
+              "effort": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "other fields": "rejected"
+            },
+            "null"
+          ]
+        },
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -2628,7 +3185,8 @@
                     "xhigh",
                     "max"
                   ]
-                }
+                },
+                "other fields": "rejected"
               },
               "null"
             ]
@@ -2661,15 +3219,29 @@
   },
   "POST /api/sessions/{session_id}/chat": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "messages",
-        "pinned_skills?",
-        "selected_project_file_ids?"
-      ]
+      "application/json": {
+        "messages": [
+          {
+            "role": "string",
+            "parts": [
+              {
+                "type": "string",
+                "text?": "string | null"
+              }
+            ]
+          }
+        ],
+        "pinned_skills?": [
+          "string"
+        ],
+        "selected_project_file_ids?": [
+          "string:uuid"
+        ]
+      }
     },
     "responses": {
       "200": {
@@ -2682,9 +3254,9 @@
   },
   "GET /api/sessions/{session_id}/chat-model": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2718,9 +3290,9 @@
   },
   "GET /api/sessions/{session_id}/files": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2743,13 +3315,16 @@
   },
   "POST /api/sessions/{session_id}/files": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {
-      "multipart/form-data": [
-        "file"
-      ]
+      "multipart/form-data": {
+        "file": {
+          "type": "string",
+          "contentMediaType": "application/octet-stream"
+        }
+      }
     },
     "responses": {
       "201": {
@@ -2770,10 +3345,10 @@
   },
   "GET /api/sessions/{session_id}/files/{file_path}": {
     "authenticated": true,
-    "parameters": [
-      "path session_id",
-      "path file_path"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid",
+      "path file_path": "string"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2784,15 +3359,18 @@
   },
   "PUT /api/sessions/{session_id}/files/{file_path}": {
     "authenticated": true,
-    "parameters": [
-      "path session_id",
-      "path file_path"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid",
+      "path file_path": "string"
+    },
     "body": {
-      "multipart/form-data": [
-        "file",
-        "expected_sha256"
-      ]
+      "multipart/form-data": {
+        "file": {
+          "type": "string",
+          "contentMediaType": "application/octet-stream"
+        },
+        "expected_sha256": "string"
+      }
     },
     "responses": {
       "200": {
@@ -2813,11 +3391,11 @@
   },
   "GET /api/sessions/{session_id}/messages": {
     "authenticated": true,
-    "parameters": [
-      "path session_id",
-      "query limit?",
-      "query before?"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid",
+      "query limit?": "integer | null",
+      "query before?": "string:uuid | null"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2833,10 +3411,10 @@
   },
   "POST /api/sessions/{session_id}/runs/{run_id}/refine": {
     "authenticated": true,
-    "parameters": [
-      "path session_id",
-      "path run_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid",
+      "path run_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2893,11 +3471,14 @@
   },
   "GET /api/sessions/{session_id}/runs/{run_id}/trace": {
     "authenticated": true,
-    "parameters": [
-      "path session_id",
-      "path run_id",
-      "query offset?"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid",
+      "path run_id": "string:uuid",
+      "query offset?": {
+        "type": "integer",
+        "default": 0
+      }
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2911,14 +3492,14 @@
   },
   "POST /api/sessions/{session_id}/skills": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {
-      "application/json": [
-        "path",
-        "sha256"
-      ]
+      "application/json": {
+        "path": "string",
+        "sha256": "string"
+      }
     },
     "responses": {
       "201": {
@@ -2932,9 +3513,9 @@
   },
   "GET /api/sessions/{session_id}/workspace": {
     "authenticated": true,
-    "parameters": [
-      "path session_id"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2951,10 +3532,10 @@
   },
   "GET /api/sessions/{session_id}/workspace/{file_path}": {
     "authenticated": true,
-    "parameters": [
-      "path session_id",
-      "path file_path"
-    ],
+    "parameters": {
+      "path session_id": "string:uuid",
+      "path file_path": "string"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -2965,7 +3546,7 @@
   },
   "DELETE /api/settings": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -3155,7 +3736,7 @@
   },
   "GET /api/settings": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -3345,20 +3926,21 @@
   },
   "PATCH /api/settings": {
     "authenticated": true,
-    "parameters": [],
+    "parameters": {},
     "body": {
-      "application/json": [
-        "llm_model?",
-        "sub_llm_model?",
-        "decision_model?",
-        "rlm_max_iters?",
-        "rlm_max_llm_calls?",
-        "rlm_max_depth?",
-        "rlm_max_output_chars?",
-        "history_max_turns?",
-        "history_max_chars?",
-        "daytona_exec_timeout_seconds?"
-      ]
+      "application/json": {
+        "llm_model?": "string | null",
+        "sub_llm_model?": "string | null",
+        "decision_model?": "string | null",
+        "rlm_max_iters?": "integer | null",
+        "rlm_max_llm_calls?": "integer | null",
+        "rlm_max_depth?": "integer | null",
+        "rlm_max_output_chars?": "integer | null",
+        "history_max_turns?": "integer | null",
+        "history_max_chars?": "integer | null",
+        "daytona_exec_timeout_seconds?": "integer | null",
+        "other fields": "rejected"
+      }
     },
     "responses": {
       "200": {
@@ -3549,9 +4131,9 @@
   },
   "GET /api/skills": {
     "authenticated": true,
-    "parameters": [
-      "query project_id?"
-    ],
+    "parameters": {
+      "query project_id?": "string:uuid | null"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -3567,10 +4149,10 @@
   },
   "GET /api/skills/{name}": {
     "authenticated": true,
-    "parameters": [
-      "path name",
-      "query project_id?"
-    ],
+    "parameters": {
+      "path name": "string",
+      "query project_id?": "string:uuid | null"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -3585,9 +4167,9 @@
   },
   "GET /api/traces/{trace_id}/link": {
     "authenticated": true,
-    "parameters": [
-      "path trace_id"
-    ],
+    "parameters": {
+      "path trace_id": "string"
+    },
     "body": {},
     "responses": {
       "200": {
@@ -3601,7 +4183,7 @@
   },
   "GET /healthz": {
     "authenticated": false,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {
@@ -3614,7 +4196,7 @@
   },
   "GET /readyz": {
     "authenticated": false,
-    "parameters": [],
+    "parameters": {},
     "body": {},
     "responses": {
       "200": {

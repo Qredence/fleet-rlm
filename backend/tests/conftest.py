@@ -11,6 +11,13 @@ from fleet_rlm.config import Settings
 from fleet_rlm.db import SessionFactory, create_db
 
 
+@pytest.fixture(autouse=True)
+def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skill routing and memory read this key from the shell. Only live tests may spend it."""
+    if os.getenv("FLEET_RUN_PHASE2_LIVE") != "1":
+        monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+
+
 @pytest.fixture
 def isolated_settings() -> Settings:
     """Settings for a disposable, migrated Postgres branch. They never read backend/.env."""

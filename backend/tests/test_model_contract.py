@@ -43,6 +43,15 @@ def web_settings(settings):
     return settings.model_copy(update={"tavily_api_key": SecretStr("offline")})
 
 
+@pytest.fixture
+def selection(web_settings, registry):
+    """Only web-research, pinned. With no other Skill to choose, the router model never runs."""
+    pinned = tuple(skill for skill in registry.skills if skill.name == "web-research")
+    return skills.select_skills(
+        web_settings, skills.SkillRegistry(pinned), "Compare", ["web-research"]
+    )
+
+
 async def _unused(*_args, **_kwargs):
     pytest.fail("A golden test called a host tool")
 
@@ -53,9 +62,8 @@ def _session_and_project_tools() -> list[dspy.Tool]:
     return [*_session_tools(None, UUID(RUN_ID), None, history, None, 1), *files.tools()]
 
 
-async def test_turn_messages(web_settings, registry, tmp_path, golden):
+async def test_turn_messages(web_settings, registry, selection, tmp_path, golden):
     """A project turn with every input and host tool, then the child RLM it starts."""
-    selection = skills.select_skills(web_settings, registry, "Compare", ["web-research"])
     root = DummyLM(
         [
             {"plan": "Read the inputs", "code": "print(task, files_manifest)"},
@@ -187,8 +195,7 @@ def test_dataset_provenance(name, freeze, registry, settings, monkeypatch, golde
     golden(f"provenance_{Path(name).parts[0]}", provenance)
 
 
-async def test_host_tools(web_settings, registry, golden):
-    selection = skills.select_skills(web_settings, registry, "Compare", ["web-research"])
+async def test_host_tools(web_settings, registry, selection, golden):
     host = skills.load_host_tools(registry, selection, web_settings)
     groups = {
         "agent": [tools.delegation_tool(_unused)],
