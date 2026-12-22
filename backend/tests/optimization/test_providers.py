@@ -208,7 +208,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     created = created_resp.json()
     provider_id = created["id"]
     assert created["has_api_key"] is True
-    assert created["api_key_hint"] == "sk-proj-...9a4f"
+    assert created["api_key_hint"] == "sk-...9a4f"
     assert created["api_mode"] == "chat"
     assert "supersecretkey" not in json.dumps(created)
     stored_row = mem_store.providers[UUID(provider_id)]

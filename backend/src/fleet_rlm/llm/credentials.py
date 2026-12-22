@@ -7,52 +7,26 @@ import hashlib
 import secrets
 
 from cryptography.fernet import Fernet, InvalidToken
-from pydantic import SecretStr
 
 from ..config import Settings
-
-_KNOWN_KEY_PREFIXES: tuple[str, ...] = (
-    "sk-proj-",
-    "sk-ant-",
-    "sk-or-v1-",
-    "sk-or-",
-    "sk-",
-    "gsk_",
-    "xai-",
-    "AIza",
-    "ts_",
-    "napi_",
-    "dtn_",
-    "tvly-",
-)
 
 
 class CredentialEncryptionError(RuntimeError):
     """Raised when provider credentials cannot be encrypted or decrypted."""
 
 
-def _extract_raw_key(source: Settings | SecretStr | str | None) -> str | None:
-    if source is None:
-        return None
-    if isinstance(source, Settings):
-        if source.credentials_encryption_key is None:
-            return None
-        raw = source.credentials_encryption_key.get_secret_value().strip()
-        return raw or None
-    if isinstance(source, SecretStr):
-        raw = source.get_secret_value().strip()
-        return raw or None
-    raw = source.strip()
-    return raw or None
+def _encryption_key(settings: Settings) -> str:
+    key = settings.credentials_encryption_key
+    return key.get_secret_value().strip() if key else ""
 
 
-def encryption_configured(settings: Settings | SecretStr | str | None) -> bool:
+def encryption_configured(settings: Settings) -> bool:
     """Return True if a non-empty credentials encryption key is configured."""
-    return _extract_raw_key(settings) is not None
+    return bool(_encryption_key(settings))
 
 
-def _build_fernet(source: Settings | SecretStr | str | None, salt: bytes) -> Fernet:
-    raw = _extract_raw_key(source)
+def _build_fernet(settings: Settings, salt: bytes) -> Fernet:
+    raw = _encryption_key(settings)
     if not raw:
         raise CredentialEncryptionError(
             "FLEET_CREDENTIALS_ENCRYPTION_KEY must be configured to store encrypted API keys"
@@ -70,18 +44,18 @@ def _build_fernet(source: Settings | SecretStr | str | None, salt: bytes) -> Fer
         return Fernet(derived)
 
 
-def encrypt_secret(plaintext: str, key_source: Settings | SecretStr | str | None) -> str:
+def encrypt_secret(plaintext: str, settings: Settings) -> str:
     """Encrypt a plaintext API key using Fernet authenticated encryption."""
     cleaned = plaintext.strip()
     if not cleaned:
         raise CredentialEncryptionError("Cannot encrypt an empty secret")
     salt = secrets.token_bytes(16)
-    fernet = _build_fernet(key_source, salt)
+    fernet = _build_fernet(settings, salt)
     token = fernet.encrypt(cleaned.encode("utf-8")).decode("ascii")
     return f"v1.{salt.hex()}.{token}"
 
 
-def decrypt_secret(ciphertext: str, key_source: Settings | SecretStr | str | None) -> str:
+def decrypt_secret(ciphertext: str, settings: Settings) -> str:
     """Decrypt a stored Fernet ciphertext back to its plaintext API key."""
     cleaned = ciphertext.strip()
     if not cleaned:
@@ -93,7 +67,7 @@ def decrypt_secret(ciphertext: str, key_source: Settings | SecretStr | str | Non
             salt = bytes.fromhex(salt_hex)
             if len(salt) != 16:
                 raise ValueError("Invalid credential salt")
-        fernet = _build_fernet(key_source, salt)
+        fernet = _build_fernet(settings, salt)
         return fernet.decrypt(cleaned.encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError, UnicodeDecodeError) as error:
         raise CredentialEncryptionError(
@@ -101,18 +75,6 @@ def decrypt_secret(ciphertext: str, key_source: Settings | SecretStr | str | Non
         ) from error
 
 
-def mask_secret_hint(secret: str | None) -> str | None:
-    """Return a safe write-only hint (e.g. 'sk-...9a4f') without leaking the raw secret."""
-    if secret is None:
-        return None
-    cleaned = secret.strip()
-    if not cleaned:
-        return None
-    if len(cleaned) <= 4:
-        return "****"
-    if len(cleaned) <= 8:
-        return f"***{cleaned[-2:]}"
-    for prefix in _KNOWN_KEY_PREFIXES:
-        if cleaned.startswith(prefix) and len(cleaned) > len(prefix) + 4:
-            return f"{prefix}...{cleaned[-4:]}"
-    return f"{cleaned[:3]}...{cleaned[-4:]}"
+def mask_secret_hint(secret: str) -> str:
+    """Show only the ends of a key, such as 'sk-...9a4f', and nothing of a short one."""
+    return f"{secret[:3]}...{secret[-4:]}" if len(secret) > 8 else "****"
