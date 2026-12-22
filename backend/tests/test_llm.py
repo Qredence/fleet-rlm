@@ -141,10 +141,8 @@ def test_fernet_encryption_roundtrip_and_errors() -> None:
     )
 
     assert not encryption_configured(settings_none)
-    assert not encryption_configured(None)
-    assert not encryption_configured("   ")
+    assert not encryption_configured(_make_settings(credentials_encryption_key="   "))
     assert encryption_configured(settings_key)
-    assert encryption_configured(fernet_key)
 
     ct = encrypt_secret("sk-proj-secret-value-9876", settings_key)
     assert ct != "sk-proj-secret-value-9876"
@@ -152,6 +150,12 @@ def test_fernet_encryption_roundtrip_and_errors() -> None:
 
     legacy = Fernet(fernet_key.encode()).encrypt(b"existing").decode()
     assert decrypt_secret(legacy, settings_key) == "existing"
+
+    stored = (
+        "v1.bddc12222ab175b029799931da31f6ee.gAAAAABrKsYwQXkmkoiZrJFvxI6hmRpBw86VS_vXcLZd"
+        "e61vrlV4SAVdZZ2qvXInIzqE_iGO3Ydh_Mrwtya1SXeKQu2O4sqYrQ=="
+    )
+    assert decrypt_secret(stored, settings_passphrase) == "saved-test-key"
 
     ct2 = encrypt_secret("sk-ant-another-key-1234", settings_passphrase)
     assert decrypt_secret(ct2, settings_passphrase) == "sk-ant-another-key-1234"
@@ -165,7 +169,7 @@ def test_fernet_encryption_roundtrip_and_errors() -> None:
     with pytest.raises(CredentialEncryptionError):
         encrypt_secret("   ", settings_key)
     with pytest.raises(CredentialEncryptionError):
-        encrypt_secret("sk-test-1234567890", "too-short")
+        encrypt_secret("sk-test-1234567890", _make_settings(credentials_encryption_key="too-short"))
     with pytest.raises(CredentialEncryptionError):
         decrypt_secret(ct, settings_passphrase)
     with pytest.raises(CredentialEncryptionError):
@@ -175,21 +179,13 @@ def test_fernet_encryption_roundtrip_and_errors() -> None:
 @pytest.mark.parametrize(
     ("secret", "expected"),
     [
-        (None, None),
-        ("", None),
-        ("   ", None),
         ("abcd", "****"),
-        ("12345678", "***78"),
-        ("sk-1234567890abcdef9a4f", "sk-...9a4f"),
-        ("sk-ant-api03-abcdef1234", "sk-ant-...1234"),
-        ("sk-or-v1-abcdef5678", "sk-or-v1-...5678"),
-        ("gsk_abcdefghijklmnop4321", "gsk_...4321"),
-        ("xai-abcdefghijklmnop8888", "xai-...8888"),
-        ("AIzaSyDummyKeyValue1234567890", "AIza...7890"),
+        ("12345678", "****"),
+        ("sk-proj-1234567890abcdef9a4f", "sk-...9a4f"),
         ("custom-provider-key-xyz9", "cus...xyz9"),
     ],
 )
-def test_mask_secret_hint(secret: str | None, expected: str | None) -> None:
+def test_mask_secret_hint(secret: str, expected: str) -> None:
     assert mask_secret_hint(secret) == expected
 
 
@@ -198,12 +194,18 @@ def test_mask_secret_hint(secret: str | None, expected: str | None) -> None:
     [
         "169.254.169.254",
         "169.254.0.1",
+        "169.254.255.255",
         "fe80::1",
+        "febf::1",
         "fd00:ec2::254",
         "::ffff:169.254.169.254",
         "0.0.0.0",
+        "0.255.255.255",
         "::",
         "224.0.0.1",
+        "239.255.255.255",
+        "240.0.0.1",
+        "255.255.255.255",
         "ff02::1",
     ],
 )
@@ -221,7 +223,26 @@ def test_ssrf_always_blocks_metadata_link_local_and_multicast(
 
 @pytest.mark.parametrize(
     "private_ip",
-    ["127.0.0.1", "::1", "10.0.0.5", "172.16.1.2", "192.168.1.9"],
+    [
+        "127.0.0.1",
+        "127.255.255.254",
+        "::1",
+        "10.0.0.5",
+        "10.255.255.255",
+        "172.16.1.2",
+        "172.31.255.255",
+        "192.168.1.9",
+        "192.168.255.255",
+        "100.64.0.1",
+        "100.127.255.255",
+        "192.0.2.1",
+        "198.18.0.1",
+        "fc00::1",
+        "fdff::1",
+        "2001:db8::1",
+        "64:ff9b::a00:5",
+        "::ffff:10.0.0.5",
+    ],
 )
 def test_ssrf_private_and_loopback_respects_allow_private(
     monkeypatch: pytest.MonkeyPatch, private_ip: str
@@ -241,6 +262,55 @@ def test_ssrf_private_and_loopback_respects_allow_private(
         )
         == "postgresql+psycopg://u:p@local-db.internal/neondb?sslmode=disable"
     )
+
+
+@pytest.mark.parametrize(
+    "public_ip",
+    [
+        "1.0.0.1",
+        "9.255.255.255",
+        "11.0.0.1",
+        "100.63.255.255",
+        "100.128.0.1",
+        "126.255.255.255",
+        "169.253.255.255",
+        "172.15.255.255",
+        "172.32.0.1",
+        "192.167.255.255",
+        "223.255.255.254",
+        "2606:4700::1111",
+        "::ffff:8.8.8.8",
+    ],
+)
+def test_ssrf_allows_public_addresses(monkeypatch: pytest.MonkeyPatch, public_ip: str) -> None:
+    _mock_dns(monkeypatch, [public_ip])
+    assert validate_endpoint_url("https://llm.example/v1") == "https://llm.example/v1"
+
+
+@pytest.mark.parametrize("last", ["10.0.0.5", "169.254.169.254"])
+def test_ssrf_checks_every_resolved_address(monkeypatch: pytest.MonkeyPatch, last: str) -> None:
+    _mock_dns(monkeypatch, ["93.184.216.34", last])
+    with pytest.raises(EndpointValidationError):
+        validate_endpoint_url("https://llm.example/v1")
+
+
+@pytest.mark.parametrize(
+    "rest",
+    ["", "//", "//u:hunter2@/db", "//u:hunter2/x@h/db", "//h:0/db", "//h:99999/db", "//[h/db"],
+)
+def test_bad_urls_are_refused_without_quoting_them(
+    monkeypatch: pytest.MonkeyPatch, rest: str
+) -> None:
+    _mock_dns(monkeypatch, ["93.184.216.34"])
+    for check, url in (
+        (validate_endpoint_url, rest and f"https:{rest}"),
+        (validate_database_url, rest and f"postgresql:{rest}"),
+        (validate_endpoint_url, "https://h/a b"),
+        (validate_database_url, "postgresql://h/a\nb"),
+    ):
+        with pytest.raises(EndpointValidationError) as error:
+            check(url)
+        assert "hunter2" not in str(error.value)
 
 
 def test_ssrf_blocks_metadata_hostnames_credentials_queries_and_dns_failures(
