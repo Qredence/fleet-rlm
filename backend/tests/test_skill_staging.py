@@ -19,6 +19,7 @@ import pytest
 from fleet_rlm import agent, opt_datasets, skill_revision_eval, skills, workspace_files
 from fleet_rlm.config import Settings
 from fleet_rlm.http.turn import execution as turn_module
+from fleet_rlm.interpreter import SandboxStartupError
 from fleet_rlm.opt_runner import ActiveArtifacts
 from fleet_rlm.optimize import offline as offline_module
 from fleet_rlm.optimize import rlm_cases
@@ -265,7 +266,8 @@ def test_all_bundled_skill_pairs_fit_preview_budget_without_omission() -> None:
     assert len(bundled) == 11
 
     skill_dirs = {
-        skill.name: f"{workspace_files.STAGED_SKILLS_ROOT}/{skill.name}" for skill in bundled
+        skill.name: f"{workspace_files.staging.STAGED_SKILLS_ROOT}/{skill.name}"
+        for skill in bundled
     }
     for first, second in combinations(bundled, 2):
         rendered = skills.render_active_skills([first, second], skill_dirs=skill_dirs)
@@ -286,8 +288,8 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
     opt_root = tmp_path / "opt-skills"
     staged_root = tmp_path / "tmp-skills"
     monkeypatch.setattr(skills.definition, "bundled", lambda *_: bundled_root)
-    monkeypatch.setattr(workspace_files, "OPT_SKILLS_ROOT", str(opt_root))
-    monkeypatch.setattr(workspace_files, "STAGED_SKILLS_ROOT", str(staged_root))
+    monkeypatch.setattr(workspace_files.staging, "OPT_SKILLS_ROOT", str(opt_root))
+    monkeypatch.setattr(workspace_files.staging, "STAGED_SKILLS_ROOT", str(staged_root))
 
     empty_skill = _create_bundled_demo_skill(bundled_root, "plain-skill")
     installed_skill = skills.parse_installed_skill(_make_skill_md("custom-skill"))
@@ -376,7 +378,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         # A partly written Skill never counts as staged.
         _unlock_tree(expected_staged)
         sandbox.write_errors = ("scripts/recalc.py: disk full",)
-        with pytest.raises(workspace_files.SandboxStartupError, match="write every file"):
+        with pytest.raises(SandboxStartupError, match="write every file"):
             await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         sandbox.write_errors = ()
         assert expected_staged.stat().st_mode & 0o222
