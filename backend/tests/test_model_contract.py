@@ -188,12 +188,12 @@ def test_dataset_provenance(name, freeze, registry, settings, monkeypatch, golde
     )
     path = BACKEND_ROOT / "eval_datasets" / f"{name}.jsonl"
     examples = load_rlm_dataset(path, settings=settings, registry=registry)
-    specs, _ = rlm_cases._build_case_specs(examples, freeze_fixtures=freeze)
+    specs, _ = rlm_cases.build_case_specs(examples, freeze_fixtures=freeze)
     splits = {
         split: [example for example in examples if example.split == split]
         for split in ("train", "val", "holdout")
     }
-    provenance = rlm_cases._dataset_provenance(examples, splits, specs)
+    provenance = rlm_cases.dataset_provenance(examples, splits, specs)
     golden(f"provenance_{Path(name).parts[0]}", provenance)
 
 

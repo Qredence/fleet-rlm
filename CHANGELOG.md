@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file.
 - The model picker lists a gateway's models when the gateway labels them `"type": "model"`, as Anthropic's API does, or returns them under `models`.
 - A workspace file named like a Python module, such as `json.py`, no longer breaks file browsing, Python execution, and every later turn in its session.
 - A turn that fails while removing its temporary files no longer keeps an answer and files that were never saved.
+- An evaluation-only optimization whose sandbox cleanup fails is reported as failed. Before, its progress said it was complete first.
+- A frozen RLM candidate can be qualified when a holdout case uses a Skill with supporting files. Before, the run stopped with a configuration mismatch.
 
 ### Removed
 

@@ -13,7 +13,7 @@ from dspy_baseline import INPUTS, example_from_trace
 from fleet_rlm import llm, rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.optimize.common import guard_database_url
-from fleet_rlm.optimize.offline import _ephemeral_daytona_interpreter
+from fleet_rlm.optimize.offline import ephemeral_daytona_pool
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 from mlflow import MlflowClient
 from workflow_evidence import CASES, answer_passes
@@ -208,8 +208,8 @@ def run(output: Path, database_url: str) -> None:
     output.mkdir(parents=True, exist_ok=True)
 
     with (
-        _ephemeral_daytona_interpreter(settings) as factory,
-        dspy.context(lm=root, interpreter_factory=factory),
+        ephemeral_daytona_pool(settings, pool_size=1) as pool,
+        dspy.context(lm=root, interpreter_factory=pool.interpreter_factory),
         mlflow.start_run(run_name="fleet-rlm-gepa-50") as tracking,
     ):
         student = rlm.build_program(

@@ -1,16 +1,16 @@
-"""RLM experiment settings, case specs, and dataset provenance."""
+"""RLM experiment rules, case specs, and dataset provenance."""
 
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, NamedTuple
 
 import dspy
 
 from .. import datasets, rlm, skills
-from ..opt_spec import canonical_json_sha256
+from ..opt_spec import WorkerSpec, canonical_json_sha256
 
 
 def _example_skill_names(example: dspy.Example) -> tuple[str, ...]:
@@ -20,7 +20,7 @@ def _example_skill_names(example: dspy.Example) -> tuple[str, ...]:
     )
 
 
-def _build_case_specs(
+def build_case_specs(
     examples: Sequence[dspy.Example],
     *,
     freeze_fixtures: bool = False,
@@ -53,7 +53,7 @@ def _build_case_specs(
     return by_id, any_web
 
 
-def _with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]:
+def with_case_id_inputs(examples: Sequence[dspy.Example]) -> list[dspy.Example]:
     wrapped: list[dspy.Example] = []
     for index, ex in enumerate(examples, 1):
         copied = ex.copy()
@@ -101,15 +101,16 @@ def _case_provenance_sha256(
     return canonical_json_sha256(payload, allow_nan=True)
 
 
-def _dataset_provenance(
+def dataset_provenance(
     examples: Sequence[dspy.Example],
     splits: Mapping[str, Sequence[dspy.Example]],
     specs: Mapping[str, datasets.CaseSpec],
 ) -> dict[str, Any]:
+    """Digest these examples. `specs` may hold other cases too."""
     cases: dict[str, str] = {}
     fixtures: dict[str, str] = {}
     instructions: dict[str, str] = {}
-    support = _skill_support_digests(specs)
+    support = _skill_support_digests({str(ex.case_id): specs[str(ex.case_id)] for ex in examples})
     for example in examples:
         case_id = str(example.case_id)
         spec = specs[case_id]
@@ -156,7 +157,7 @@ def _dataset_provenance(
     }
 
 
-def _repeat_holdout_examples(
+def repeat_holdout_examples(
     holdout: Sequence[dspy.Example],
     *,
     repeats: int,
@@ -178,7 +179,7 @@ def _repeat_holdout_examples(
     return repeated
 
 
-def _program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
+def program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
     def state(program):
         return [
             (
@@ -193,69 +194,63 @@ def _program_changed(student: dspy.Module, compiled: dspy.Module) -> bool:
     return state(student) != state(compiled)
 
 
+class SplitUse(NamedTuple):
+    """The splits an experiment may open, those that score its arms, and their name."""
+
+    opened: tuple[str, ...]
+    scored: tuple[str, ...]
+    label: str
+
+
+SPLIT_USE = {
+    "baseline": SplitUse(("train", "val"), ("train", "val"), "development"),
+    "search": SplitUse(("train", "val"), ("val",), "validation"),
+    "compare": SplitUse(("holdout",), ("holdout",), "holdout"),
+    "qualify": SplitUse(("train", "val", "holdout"), ("holdout",), "holdout"),
+}
+
+
+def runs_gepa(spec: WorkerSpec) -> bool:
+    """A frozen candidate or a baseline run has nothing to compile."""
+    return spec.candidate is None and spec.rlm_experiment != "baseline"
+
+
+def check_experiment(spec: WorkerSpec) -> None:
+    """Refuse options that would weaken the comparison this run is meant to make."""
+    if spec.auto is not None and spec.max_metric_calls is not None:
+        raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
+    if spec.holdout_repeats < 1:
+        raise ValueError("holdout_repeats must be positive")
+    if spec.candidate is None:
+        if spec.search_report:
+            raise ValueError("An independent comparison requires a JSON candidate artifact")
+        return
+    if spec.rlm_experiment not in {"compare", "qualify"} or spec.candidate.suffix != ".json":
+        raise ValueError("Frozen evaluation requires a JSON candidate artifact")
+    if spec.search_report and spec.allow_direct:
+        raise ValueError("Frozen search evaluation requires an isolated branch")
+    if spec.rlm_experiment == "qualify" and (
+        not spec.search_report
+        or spec.force
+        or not spec.disable_cache
+        or spec.auto
+        or spec.max_metric_calls is not None
+    ):
+        raise ValueError("Use an isolated uncached run and a search report without budget or force")
+
+
 @dataclass(frozen=True, slots=True)
-class RlmExperiment:
-    mode: Literal["qualify", "baseline", "search", "compare"] = "qualify"
-    objective: Literal["strict", "graded"] = "strict"
-    variant: Literal["standard", "diagnostic", "guided"] = "diagnostic"
-    frontier: Literal["instance", "hybrid"] = "instance"
-    candidate: Path | None = None
-    search_report: Path | None = None
-    component_selector: Literal["default", "action"] = "default"
+class FrozenCandidate:
+    """An exported program, kept as the exact bytes that a qualified run saves again."""
 
-    @property
-    def objective_version(self) -> str:
-        return f"{self.objective}-v1"
+    artifact: bytes
+    state: dict[str, Any]
+    sha256: str
 
-    def cases(self, splits: Mapping[str, list[dspy.Example]]) -> list[dspy.Example]:
-        if self.mode == "baseline":
-            return [*splits["train"], *splits["val"]]
-        return splits["val" if self.mode == "search" else "holdout"]
 
-    def fixture_splits(
-        self, splits: Mapping[str, list[dspy.Example]]
-    ) -> Mapping[str, list[dspy.Example]]:
-        if self.mode in {"baseline", "search"}:
-            return {"train": splits["train"], "val": splits["val"]}
-        if self.mode == "compare":
-            return {"holdout": splits["holdout"]}
-        return splits
-
-    def validate(
-        self,
-        repeats: int,
-        auto: str | None,
-        budget: int | None,
-        force: bool,
-        disable_cache: bool,
-        allow_direct: bool,
-    ) -> None:
-        if auto is not None and budget is not None:
-            raise ValueError("Specify at most one of 'auto' and 'max_metric_calls'")
-        if repeats < 1:
-            raise ValueError("holdout_repeats must be positive")
-        if self.objective != "strict" and (self.objective != "graded" or self.mode != "search"):
-            raise ValueError("Graded scoring requires --search-only")
-        if self.candidate is None:
-            if self.mode == "compare" or self.search_report:
-                raise ValueError("An independent comparison requires a JSON candidate artifact")
-            return
-        if self.mode not in {"compare", "qualify"} or self.candidate.suffix != ".json":
-            raise ValueError("Frozen evaluation requires a JSON candidate artifact")
-        if self.search_report and allow_direct:
-            raise ValueError("Frozen search evaluation requires an isolated branch")
-        if self.mode == "qualify" and (
-            not self.search_report or force or not disable_cache or auto or budget is not None
-        ):
-            raise ValueError(
-                "Use an isolated uncached run and a search report without budget or force"
-            )
-
-    def read_candidate(self) -> tuple[dict[str, Any] | None, bytes | None, str | None]:
-        if self.candidate is None:
-            return None, None, None
-        artifact = self.candidate.read_bytes()
-        state = json.loads(artifact)
-        if not isinstance(state, dict):
-            raise ValueError("Candidate artifact must contain a JSON object")
-        return state, artifact, hashlib.sha256(artifact).hexdigest()
+def read_candidate(path: Path) -> FrozenCandidate:
+    artifact = path.read_bytes()
+    state = json.loads(artifact)
+    if not isinstance(state, dict):
+        raise ValueError("Candidate artifact must contain a JSON object")
+    return FrozenCandidate(artifact, state, hashlib.sha256(artifact).hexdigest())

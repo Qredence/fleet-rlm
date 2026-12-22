@@ -304,7 +304,7 @@ def _build_offline_tools(
     return tools
 
 
-class _OfflineWorkspaceProgram(dspy.Module):
+class OfflineWorkspaceProgram(dspy.Module):
     """Full-fidelity offline RLM wrapper preserving GEPA signature.equals invariants."""
 
     def __init__(
@@ -344,7 +344,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
     def extract(self) -> dspy.Predict:
         return self.rlm.extract
 
-    def __deepcopy__(self, memo: dict[int, Any]) -> "_OfflineWorkspaceProgram":
+    def __deepcopy__(self, memo: dict[int, Any]) -> "OfflineWorkspaceProgram":
         copied = copy.copy(self)
         memo[id(self)] = copied
         copied._compiled = getattr(self, "_compiled", False)
@@ -486,7 +486,7 @@ class _OfflineWorkspaceProgram(dspy.Module):
 
 
 @contextmanager
-def _ephemeral_daytona_pool(
+def ephemeral_daytona_pool(
     settings: Settings,
     *,
     pool_size: int = 1,
@@ -529,15 +529,6 @@ def _ephemeral_daytona_pool(
                 _LOG.warning("Daytona cleanup failed after optimization error", exc_info=error)
 
 
-@contextmanager
-def _ephemeral_daytona_interpreter(
-    settings: Settings,
-) -> Generator[Callable[..., interpreter.DaytonaCodeInterpreter]]:
-    """Run an ephemeral Daytona sandbox on a background event loop and always delete it."""
-    with _ephemeral_daytona_pool(settings, pool_size=1) as pool:
-        yield pool.interpreter_factory
-
-
 class _CorrectiveActionXMLAdapter(rlm.WorkspaceAdapter):
     def on_action_error(self, error, signature, inputs) -> None:
         # DSPy matches terminal format failures to the declared predictor by
@@ -552,7 +543,7 @@ class _CorrectiveActionXMLAdapter(rlm.WorkspaceAdapter):
 
 
 @contextmanager
-def _rlm_execution_context(
+def rlm_execution_context(
     settings: Settings,
     root_lm: dspy.BaseLM,
     *,
@@ -564,7 +555,7 @@ def _rlm_execution_context(
         pool = None
         if not local_interpreter:
             pool = stack.enter_context(
-                _ephemeral_daytona_pool(settings, pool_size=max(1, min(num_threads or 2, 4)))
+                ephemeral_daytona_pool(settings, pool_size=max(1, min(num_threads or 2, 4)))
             )
             options["interpreter_factory"] = pool.interpreter_factory
         with dspy.context(lm=root_lm, track_usage=True, **options):

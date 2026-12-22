@@ -378,8 +378,11 @@ def main():
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
 
     os.chdir(output)
-    with meter.serve() as base, optimize.common._mlflow_tracking(settings, "rlm"):
-        report["mlflow_run_id"] = optimize.common._active_mlflow_run_id()
+    with (
+        meter.serve() as base,
+        optimize.common.mlflow_tracking(settings, "rlm") as run_id,
+    ):
+        report["mlflow_run_id"] = run_id
         luna = dspy.LM(
             f"openai-chat:{runtime.LUNA}",
             api_base=base,

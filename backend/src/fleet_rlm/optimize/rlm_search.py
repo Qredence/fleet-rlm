@@ -6,15 +6,12 @@ import json
 import logging
 import threading
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from importlib.metadata import version
-from pathlib import Path
-from typing import Any, Literal
+from typing import Any, NamedTuple
 
 import dspy
-import mlflow
-import mlflow.dspy
 
 from .. import datasets, evals, llm, rlm
 from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings
@@ -29,104 +26,85 @@ from ..evals import (
     summarize_families,
     summarize_holdout,
 )
-from ..llm import RoleModelConfig
-from ..opt_spec import RlmIncumbent, RoleName, canonical_json_sha256, snapshot
+from ..opt_spec import RlmIncumbent, RoleName, WorkerSpec, canonical_json_sha256, snapshot
 from ..resources import source_files
 from .common import (
-    DEFAULT_HOLDOUT_REPEATS,
     DEFAULT_MAX_METRIC_CALLS,
-    DEFAULT_OUTPUTS,
     OptimizationResult,
-    _active_mlflow_run_id,
-    _mlflow_tracking,
-    _ProgressEmitter,
-    _role_provenance,
-    _write_report_artifact,
-    guard_database_url,
+    Outcome,
+    WorkerRun,
+    run_tracked,
 )
 from .datasets import HISTORICAL_SKIP_REASONS, load_rlm_dataset, load_rlm_examples_from_db
-from .offline import (
-    _OfflineWorkspaceProgram,
-    _rlm_execution_context,
-)
+from .offline import OfflineWorkspaceProgram, rlm_execution_context
 from .rlm_cases import (
-    RlmExperiment,
-    _build_case_specs,
-    _dataset_provenance,
-    _program_changed,
-    _repeat_holdout_examples,
-    _with_case_id_inputs,
+    SPLIT_USE,
+    FrozenCandidate,
+    build_case_specs,
+    check_experiment,
+    dataset_provenance,
+    program_changed,
+    read_candidate,
+    repeat_holdout_examples,
+    runs_gepa,
+    with_case_id_inputs,
 )
 from .rlm_gepa import (
-    _bind_gepa_log_dir,
-    _build_instruction_diffs,
-    _compile_rlm_candidate,
-    _extract_gepa_candidate_history,
-    _extract_predictor_instructions,
-    _GepaProgress,
-    _save_candidate,
+    GepaProgress,
+    bind_gepa_log_dir,
+    build_instruction_diffs,
+    compile_rlm_candidate,
+    extract_gepa_candidate_history,
+    extract_predictor_instructions,
+    save_candidate,
 )
 
 _LOG = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    """Everything an RLM run settles before it pays for a rollout."""
+
+    splits: dict[str, list[dspy.Example]]
+    opened: dict[str, list[dspy.Example]]
+    cases: list[dspy.Example]
+    split_label: str
+    budget: int | None
+    models: dict[str, dspy.BaseLM]
+    routes: dict[str, dict[str, Any]]
+    incumbent: RlmIncumbent
+    candidate: FrozenCandidate | None
+    case_specs: dict[str, datasets.CaseSpec]
+    web_tools: bool
+    provenance: dict[str, Any]
+    verified_ground_truth: bool
+
+    @property
+    def frozen_sha256(self) -> str | None:
+        return self.candidate.sha256 if self.candidate else None
+
+
+class _Arm(NamedTuple):
+    program: dspy.Module
+    evidence: HoldoutEvidence
+
+
+@dataclass(frozen=True, slots=True)
+class _Comparison:
+    """Both arms on the same cases, and the checks that decide between them."""
+
+    complete: bool
+    baseline: dict[str, Any]
+    candidate: dict[str, Any]
+    blocking_failures: list[dict[str, Any]]
+    case_deltas: list[dict[str, Any]]
+    regressions: list[dict[str, Any]]
+    checks: list[GateCheck]
+
+
 def _source_sha256(*names: str) -> str:
     return hashlib.sha256(b"".join(source_files(*names).values())).hexdigest()
-
-
-def _finish_rlm_baseline(
-    baseline: HoldoutEvidence,
-    *,
-    models: dict[str, dspy.BaseLM],
-    splits: Mapping[str, list[dspy.Example]],
-    report: dict[str, Any],
-    target_path: Path,
-    log_dir: Path | None,
-    mlflow_active: bool,
-    progress: _ProgressEmitter,
-) -> OptimizationResult:
-    families = summarize_families(baseline.rows)
-    score = baseline.score if baseline.complete else None
-    report.update(
-        saved=False,
-        eligible=False,
-        model_usage={role: _reported_model_usage(lm) for role, lm in models.items()},
-        baseline_cases=baseline.rows,
-        baseline_evidence={"complete": baseline.complete, "issues": baseline.issues},
-        baseline_families=families,
-    )
-    _write_report_artifact(report, log_dir=log_dir, mlflow_active=mlflow_active)
-    if mlflow_active:
-        mlflow.log_params(
-            {"target": "rlm", "evaluation_mode": "baseline", "evaluation_split": "development"}
-        )
-        metrics = {
-            f"{family}.{name}": value
-            for family, summary in families.items()
-            for name, value in summary.items()
-            if isinstance(value, (int, float))
-        }
-        if score is not None:
-            metrics["baseline_development_score"] = score
-        mlflow.log_metrics(metrics)
-    progress.emit(
-        "completed",
-        "Incumbent evaluation complete",
-        status="completed",
-        baseline_score=score,
-    )
-    return OptimizationResult(
-        target="rlm",
-        output_path=target_path,
-        saved=False,
-        baseline_score=score,
-        optimized_score=None,
-        train_size=len(splits["train"]),
-        val_size=len(splits["val"]),
-        holdout_size=len(splits["holdout"]),
-        mlflow_run_id=report["mlflow_run_id"],
-        report=report,
-    )
 
 
 def _reported_model_usage(lm: dspy.BaseLM) -> dict[str, int | float | None]:
@@ -141,111 +119,48 @@ def _reported_model_usage(lm: dspy.BaseLM) -> dict[str, int | float | None]:
     }
 
 
-def _bind_frozen_search(
-    experiment: RlmExperiment,
-    provenance: dict[str, Any],
-    splits: dict[str, list[dspy.Example]],
-    case_specs_by_id: dict[str, datasets.CaseSpec],
-    *,
-    dataset: Path | None,
-    incumbent: RlmIncumbent,
-    model_roles: dict[str, Any],
-    holdout_repeats: int,
-    disable_cache: bool,
-    verified_ground_truth: bool,
-    compared_candidate_sha256: str | None,
-) -> None:
-    """Bind the same development inputs and runtime before opening either evaluation arm."""
-    if experiment.mode != "search" and not experiment.search_report:
-        return
-    if dataset is None:
-        raise ValueError("Frozen search requires an explicit dataset")
-    development = {k: splits[k] for k in ("train", "val")}
-    dev_cases = [*splits["train"], *splits["val"]]
-    dev_specs = case_specs_by_id
-    if experiment.mode == "compare":
-        dev_specs, _ = _build_case_specs(dev_cases, freeze_fixtures=True)
-    search = json.loads(experiment.search_report.read_bytes()) if experiment.search_report else None
-    objective = experiment.objective_version
-    if search is not None:
-        objective = search.get("provenance", {}).get("gepa_objective")
-        if objective not in ("strict-v1", "graded-v1"):
-            raise ValueError("Unsupported search objective")
-    provenance["gepa_objective"] = objective
-    binding = {
-        "gepa_objective": objective,
-        "dataset_file": hashlib.sha256(dataset.read_bytes()).hexdigest(),
-        "development": _dataset_provenance(dev_cases, development, dev_specs),
-        "incumbent": incumbent.identity.model_dump(mode="json"),
-        "models": model_roles,
-        "holdout_repeats": holdout_repeats,
-        "disable_cache": disable_cache,
-        **{
-            k: provenance[k]
-            for k in (
-                "execution",
-                "runtime_sha256",
-                "metric_sha256",
-                "qualification_sha256",
-                "dspy_version",
-                "gepa_version",
-                "daytona_version",
-            )
-        },
-    }
-    provenance["search_binding"] = canonical_json_sha256(binding)
-    if search is not None:
-        evals.verify_frozen_search(
-            search,
-            candidate_sha256=compared_candidate_sha256,
-            provenance=provenance,
-            incumbent=incumbent.identity.model_dump(mode="json"),
-            models=model_roles,
-        )
-        provenance["search_run_id"] = search.get("mlflow_run_id")
-        if experiment.mode == "qualify":
-            evals.verify_independence(splits, provenance, verified_ground_truth, search)
-
-
 def _experiment_models(
-    settings, role_models, reflection_lm, judge_lm, disable_cache, extra_secrets
-):
+    run: WorkerRun,
+) -> tuple[dict[str, dspy.BaseLM], dict[str, dict[str, Any]]]:
+    spec, settings = run.spec, run.settings
     defaults: dict[RoleName, str] = {
         "root_lm": settings.llm_model,
         "sub_lm": settings.sub_llm_model,
-        "reflection_lm": reflection_lm or settings.llm_model,
-        "judge_lm": judge_lm or settings.llm_model,
+        "reflection_lm": spec.reflection_lm or settings.llm_model,
+        "judge_lm": spec.judge_lm or settings.llm_model,
     }
-    active_models: dict[str, dspy.BaseLM] = {}
-    model_roles: dict[str, dict[str, Any]] = {}
+    models: dict[str, dspy.BaseLM] = {}
+    routes: dict[str, dict[str, Any]] = {}
     for role, name in defaults.items():
-        spec = (role_models or {}).get(role)
-        lm = llm.role_lm(spec) if spec else llm.settings_lm(settings, name)
-        if disable_cache or role == "judge_lm":
+        credential = run.role_models.get(role)
+        lm = llm.role_lm(credential) if credential else llm.settings_lm(settings, name)
+        if spec.disable_cache or role == "judge_lm":
             lm.cache = False
-        active_models[role] = lm
-        route = _role_provenance(lm.model if spec else name, spec, extra_secrets)
-        if spec:
-            route.update(api_mode=spec.api_mode, timeout=spec.timeout)
-            if spec.reasoning_effort:
-                route["reasoning_effort"] = spec.reasoning_effort
-        model_roles[role] = route
-
-    return active_models, model_roles
+        models[role] = lm
+        routes[role] = run.route(role, lm.model if credential else name)
+        if credential:
+            routes[role].update(api_mode=credential.api_mode, timeout=credential.timeout)
+            if credential.reasoning_effort:
+                routes[role]["reasoning_effort"] = credential.reasoning_effort
+    return models, routes
 
 
-def _experiment_examples(settings, dataset, database_url, allow_direct, limit):
-    database_url = guard_database_url(
-        database_url, settings, allow_direct=allow_direct and dataset is not None
-    )
-    if dataset is None:
+def _experiment_examples(run: WorkerRun) -> tuple[list[dspy.Example], dict[str, int]]:
+    """Load the labeled dataset, or unverified past runs with a count of the unusable ones."""
+    spec = run.spec
+    skipped: dict[str, int] = {}
+    if spec.dataset is not None:
+        examples = load_rlm_dataset(spec.dataset, settings=run.settings)
+        if not examples:
+            raise ValueError("No labeled RLM examples found")
+    else:
         _LOG.warning(
             "Running --target rlm without --dataset falls back to unverified past DB runs "
             "(missing ground-truth verifiers, memories, skills, and prior_turns). "
             "Pass --dataset <path.jsonl> for reliable optimization."
         )
         examples, skipped = asyncio.run(
-            load_rlm_examples_from_db(database_url, settings, limit=limit)
+            load_rlm_examples_from_db(run.database_url, run.settings, limit=spec.limit)
         )
         if skipped:
             _LOG.warning(
@@ -264,18 +179,10 @@ def _experiment_examples(settings, dataset, database_url, allow_direct, limit):
                 f"No replayable historical RLM runs found.{detail} "
                 "Pass --dataset <path.jsonl> with explicit fixtures instead."
             )
-    else:
-        examples = load_rlm_dataset(dataset, settings=settings)
-        skipped = {}
-
-    if not examples:
-        raise ValueError("No labeled RLM examples found")
-    examples = [
+    return [
         example if getattr(example, "case_id", None) else example.copy(case_id=f"row-{index}")
         for index, example in enumerate(examples, 1)
-    ]
-
-    return examples, skipped
+    ], skipped
 
 
 def _describe_skipped(skipped: Mapping[str, int]) -> str:
@@ -283,6 +190,197 @@ def _describe_skipped(skipped: Mapping[str, int]) -> str:
         f"{count} because {HISTORICAL_SKIP_REASONS.get(reason, reason)}"
         for reason, count in skipped.items()
     )
+
+
+def _split_examples(
+    spec: WorkerSpec, examples: list[dspy.Example]
+) -> dict[str, list[dspy.Example]]:
+    train_ratio = 0.6 if spec.train_ratio is None else spec.train_ratio
+    val_ratio = (1.0 - train_ratio) / 2.0 if spec.val_ratio is None else spec.val_ratio
+    train, val, holdout = datasets.split_train_val_holdout(
+        examples, train_ratio=train_ratio, val_ratio=val_ratio, seed=spec.seed
+    )
+    return {"train": train, "val": val, "holdout": holdout}
+
+
+def _metric_budget(spec: WorkerSpec, val_size: int) -> int | None:
+    """Return GEPA's metric call limit, or None if it picks its own or does not run."""
+    if spec.auto is not None:
+        return None
+    budget = DEFAULT_MAX_METRIC_CALLS if spec.max_metric_calls is None else spec.max_metric_calls
+    minimum = max(1, val_size) if runs_gepa(spec) else 1
+    if budget < minimum:
+        raise ValueError(f"max_metric_calls must be at least {minimum} for this run")
+    return budget if runs_gepa(spec) else None
+
+
+def _configured_incumbent(settings: Settings, sub_lm: dspy.BaseLM) -> RlmIncumbent:
+    path = settings.optimized_program_path
+    configured = rlm.read_rlm_state(path, settings, sub_lm) if path is not None else None
+    return snapshot(
+        rlm.canonical_rlm_state(settings, sub_lm, configured),
+        source="configured" if configured is not None else "default",
+    )
+
+
+def _run_provenance(
+    run: WorkerRun, examples: list[dspy.Example], skipped: Mapping[str, int]
+) -> dict[str, Any]:
+    """Record the versions, sources and limits that two comparable runs must share."""
+    spec, settings = run.spec, run.settings
+    local = spec.local_interpreter
+    return {
+        "daytona_version": version("daytona"),
+        "runtime_sha256": canonical_json_sha256(
+            {
+                path: hashlib.sha256(content).hexdigest()
+                for path, content in source_files(
+                    "agent",
+                    "memory",
+                    "tools",
+                    "rlm",
+                    "dspy_internals",
+                    "interpreter",
+                    "guest",
+                    "workspace_files",
+                    "optimize",
+                    "datasets",
+                    "opt_spec",
+                    "skills",
+                    "llm",
+                ).items()
+            }
+        ),
+        "dspy_version": version("dspy"),
+        "gepa_version": version("gepa"),
+        "metric_sha256": _source_sha256(
+            "datasets/verifiers", "evals/judge", "evals/metrics", "evals/verifiers"
+        ),
+        "qualification_sha256": _source_sha256("evals/gates"),
+        "dataset_source": "jsonl" if spec.dataset is not None else "db_runs",
+        **({"skipped_cases": skipped} if spec.dataset is None else {}),
+        "benchmarks": sorted({ex.benchmark for ex in examples if getattr(ex, "benchmark", None)}),
+        "execution": {
+            "seed": spec.seed,
+            "num_threads": spec.num_threads or dspy.settings.num_threads,
+            "local_interpreter": local,
+            "daytona_pool_size": 0 if local else max(1, min(spec.num_threads or 2, 4)),
+            "daytona_image": None if local else settings.daytona_image,
+            "daytona_region": settings.daytona_region,
+            "network_allow_domains": sorted(settings.daytona_network_allow_domains),
+            "daytona_optimize_spot": settings.daytona_optimize_spot,
+            **settings.model_dump(include=RLM_LIMITS | ARTIFACT_LIMITS),
+        },
+    }
+
+
+def _bind_frozen_search(spec: WorkerSpec, plan: _Plan) -> _Plan:
+    """Bind the same development inputs and runtime before opening either evaluation arm."""
+    if spec.rlm_experiment != "search" and not spec.search_report:
+        return plan
+    if spec.dataset is None:
+        raise ValueError("Frozen search requires an explicit dataset")
+    incumbent = plan.incumbent.identity.model_dump(mode="json")
+    development = {name: plan.splits[name] for name in ("train", "val")}
+    dev_cases = [*development["train"], *development["val"]]
+    case_specs = plan.case_specs
+    if spec.rlm_experiment == "compare":
+        # Only the holdout is open. Every other run already froze its development fixtures.
+        case_specs, _ = build_case_specs(dev_cases, freeze_fixtures=True)
+    search = json.loads(spec.search_report.read_bytes()) if spec.search_report else None
+    objective = spec.gepa_objective_version
+    if search is not None:
+        objective = search.get("provenance", {}).get("gepa_objective")
+        if objective not in ("strict-v1", "graded-v1"):
+            raise ValueError("Unsupported search objective")
+    binding = {
+        "gepa_objective": objective,
+        "dataset_file": hashlib.sha256(spec.dataset.read_bytes()).hexdigest(),
+        "development": dataset_provenance(dev_cases, development, case_specs),
+        "incumbent": incumbent,
+        "models": plan.routes,
+        "holdout_repeats": spec.holdout_repeats,
+        "disable_cache": spec.disable_cache,
+        **{
+            name: plan.provenance[name]
+            for name in (
+                "execution",
+                "runtime_sha256",
+                "metric_sha256",
+                "qualification_sha256",
+                "dspy_version",
+                "gepa_version",
+                "daytona_version",
+            )
+        },
+    }
+    provenance = plan.provenance | {
+        "gepa_objective": objective,
+        "search_binding": canonical_json_sha256(binding),
+    }
+    if search is None:
+        return replace(plan, provenance=provenance)
+    evals.verify_frozen_search(
+        search,
+        candidate_sha256=plan.frozen_sha256,
+        provenance=provenance,
+        incumbent=incumbent,
+        models=plan.routes,
+    )
+    if spec.rlm_experiment == "qualify":
+        evals.verify_independence(plan.splits, provenance, plan.verified_ground_truth, search)
+    return replace(plan, provenance=provenance | {"search_run_id": search.get("mlflow_run_id")})
+
+
+def _plan_run(run: WorkerRun) -> _Plan:
+    """Settle the cases, models and provenance, so that a refusal costs no rollout."""
+    spec = run.spec
+    incumbent = (
+        RlmIncumbent.model_validate_json(spec.incumbent_file.read_bytes())
+        if spec.incumbent_file
+        else None
+    )
+    check_experiment(spec)
+    if spec.log_dir is not None and runs_gepa(spec):
+        bind_gepa_log_dir(spec.log_dir, spec)
+
+    run.progress.emit("loading_dataset", "Loading evaluation dataset")
+    examples, skipped = _experiment_examples(run)
+    splits = _split_examples(spec, examples)
+    budget = _metric_budget(spec, len(splits["val"]))
+    models, routes = _experiment_models(run)
+    if incumbent is None:
+        incumbent = _configured_incumbent(run.settings, models["sub_lm"])
+    if len({ex.case_id for ex in examples}) != len(examples):
+        raise ValueError("RLM case IDs must be unique across splits")
+
+    use = SPLIT_USE[spec.rlm_experiment]
+    opened = {name: splits[name] for name in use.opened}
+    opened_ids = {ex.case_id for cases in opened.values() for ex in cases}
+    active = [ex for ex in examples if ex.case_id in opened_ids]
+    case_specs, web_tools = build_case_specs(active, freeze_fixtures=True)
+    plan = _Plan(
+        splits=splits,
+        opened=opened,
+        cases=repeat_holdout_examples(
+            [ex for name in use.scored for ex in splits[name]],
+            repeats=spec.holdout_repeats,
+            experimental=spec.rlm_experiment != "qualify",
+        ),
+        split_label=use.label,
+        budget=budget,
+        models=models,
+        routes=routes,
+        incumbent=incumbent,
+        candidate=read_candidate(spec.candidate) if spec.candidate else None,
+        case_specs=case_specs,
+        web_tools=web_tools,
+        provenance=dataset_provenance(active, opened, case_specs)
+        | _run_provenance(run, active, skipped),
+        verified_ground_truth=spec.dataset is not None
+        and all(has_verified_ground_truth(parse_verifier(ex.verifier), ex.answer) for ex in active),
+    )
+    return _bind_frozen_search(spec, plan)
 
 
 def _arm_evaluator(cases, metric, progress, split_label, num_threads, mode):
@@ -328,439 +426,293 @@ def _arm_evaluator(cases, metric, progress, split_label, num_threads, mode):
     return evaluate
 
 
-def _configured_incumbent(settings, sub_lm):
-    path = settings.optimized_program_path
-    configured = rlm.read_rlm_state(path, settings, sub_lm) if path is not None else None
-    return snapshot(
-        rlm.canonical_rlm_state(settings, sub_lm, configured),
-        source="configured" if configured is not None else "default",
-    )
-
-
-def optimize_rlm(
-    settings: Settings,
-    *,
-    database_url: str | None = None,
-    dataset: Path | None = None,
-    output_path: Path | None = None,
-    train_ratio: float = 0.6,
-    val_ratio: float | None = None,
-    seed: int = 0,
-    auto: Literal["light", "medium", "heavy"] | None = None,
-    max_metric_calls: int | None = None,
-    reflection_lm: str | None = None,
-    judge_lm: str | None = None,
-    holdout_repeats: int = DEFAULT_HOLDOUT_REPEATS,
-    disable_cache: bool = True,
-    num_threads: int | None = None,
-    limit: int = 200,
-    force: bool = False,
-    allow_direct: bool = False,
-    local_interpreter: bool = False,
-    log_dir: Path | None = None,
-    progress: _ProgressEmitter | None = None,
-    role_models: Mapping[RoleName, RoleModelConfig] | None = None,
-    incumbent: RlmIncumbent | None = None,
-    experiment: RlmExperiment = RlmExperiment(),
-) -> OptimizationResult:
-    """Compare native GEPA's candidate against a frozen incumbent on paired holdout cases."""
-    experiment.validate(
-        holdout_repeats,
-        auto,
-        max_metric_calls,
-        force,
-        disable_cache,
-        allow_direct,
-    )
-    frozen = experiment.candidate is not None
-    if log_dir is not None and not frozen and experiment.mode in {"search", "qualify"}:
-        _bind_gepa_log_dir(log_dir, experiment)
-
-    extra_secrets = llm.optimizer_secrets(settings, database_url, role_models)
-    progress = progress or _ProgressEmitter(None)
-    progress.add_secrets(extra_secrets)
-    progress.emit("loading_dataset", "Loading evaluation dataset")
-    examples, skipped_cases = _experiment_examples(
-        settings, dataset, database_url, allow_direct, limit
-    )
-
-    resolved_val_ratio = val_ratio if val_ratio is not None else (1.0 - train_ratio) / 2.0
-    trainset, valset, holdout = datasets.split_train_val_holdout(
-        examples,
-        train_ratio=train_ratio,
-        val_ratio=resolved_val_ratio,
-        seed=seed,
-    )
-    resolved_max_metric_calls = (
-        (DEFAULT_MAX_METRIC_CALLS if max_metric_calls is None else max_metric_calls)
-        if auto is None
-        else None
-    )
-    compiling = not frozen and experiment.mode != "baseline"
-    minimum_budget = max(1, len(valset)) if compiling else 1
-    if resolved_max_metric_calls is not None and resolved_max_metric_calls < minimum_budget:
-        raise ValueError(f"max_metric_calls must be at least {minimum_budget} for this run")
-
-    target_path = output_path or DEFAULT_OUTPUTS["rlm"]
-    active_models, model_roles = _experiment_models(
-        settings, role_models, reflection_lm, judge_lm, disable_cache, extra_secrets
-    )
-
-    root_lm, sub_lm = active_models["root_lm"], active_models["sub_lm"]
-    if incumbent is None:
-        incumbent = _configured_incumbent(settings, sub_lm)
-    splits = {"train": trainset, "val": valset, "holdout": holdout}
-    active_splits = experiment.fixture_splits(splits)
-    if len({ex.case_id for ex in examples}) != len(examples):
-        raise ValueError("RLM case IDs must be unique across splits")
-    active_ids = {id(example) for members in active_splits.values() for example in members}
-    active_examples = [example for example in examples if id(example) in active_ids]
-    case_specs_by_id, any_web_tools = _build_case_specs(active_examples, freeze_fixtures=True)
-    provenance = _dataset_provenance(active_examples, active_splits, case_specs_by_id)
-    provenance.update(
-        daytona_version=version("daytona"),
-        runtime_sha256=canonical_json_sha256(
-            {
-                path: hashlib.sha256(content).hexdigest()
-                for path, content in source_files(
-                    "agent",
-                    "memory",
-                    "tools",
-                    "rlm",
-                    "dspy_internals",
-                    "interpreter",
-                    "guest",
-                    "workspace_files",
-                    "optimize",
-                    "datasets",
-                    "opt_spec",
-                    "skills",
-                    "llm",
-                ).items()
-            }
-        ),
-        dspy_version=version("dspy"),
-        gepa_version=version("gepa"),
-        metric_sha256=_source_sha256(
-            "datasets/verifiers", "evals/judge", "evals/metrics", "evals/verifiers"
-        ),
-        qualification_sha256=_source_sha256("evals/gates"),
-        dataset_source="jsonl" if dataset is not None else "db_runs",
-        **({"skipped_cases": skipped_cases} if dataset is None else {}),
-        benchmarks=sorted(
-            {ex.benchmark for ex in active_examples if getattr(ex, "benchmark", None)}
-        ),
-        execution={
-            "seed": seed,
-            "num_threads": num_threads or dspy.settings.num_threads,
-            "local_interpreter": local_interpreter,
-            "daytona_pool_size": 0 if local_interpreter else max(1, min(num_threads or 2, 4)),
-            "daytona_image": None if local_interpreter else settings.daytona_image,
-            "daytona_region": settings.daytona_region,
-            "network_allow_domains": sorted(settings.daytona_network_allow_domains),
-            "daytona_optimize_spot": settings.daytona_optimize_spot,
-            **settings.model_dump(include=RLM_LIMITS | ARTIFACT_LIMITS),
-        },
-    )
-    verified_ground_truth = dataset is not None and all(
-        has_verified_ground_truth(parse_verifier(example.verifier), example.answer)
-        for example in active_examples
-    )
-    metric = partial(rlm_metric, judge_lm=active_models["judge_lm"])
-    search_metric = partial(
-        rlm_metric,
-        judge_lm=active_models["judge_lm"],
-        diagnostics=experiment.variant != "standard",
-        objectives=experiment.frontier == "hybrid",
-        graded=experiment.objective == "graded",
-    )
-    candidate_state, candidate_bytes, compared_candidate_sha256 = experiment.read_candidate()
-    _bind_frozen_search(
-        experiment,
-        provenance,
-        splits,
-        case_specs_by_id,
-        dataset=dataset,
-        incumbent=incumbent,
-        model_roles=model_roles,
-        holdout_repeats=holdout_repeats,
-        disable_cache=disable_cache,
-        verified_ground_truth=verified_ground_truth,
-        compared_candidate_sha256=compared_candidate_sha256,
-    )
-    eval_cases = experiment.cases(splits)
-    split_label = {"baseline": "development", "search": "validation"}.get(
-        experiment.mode, "holdout"
-    )
-
-    repeated_holdout = _repeat_holdout_examples(
-        eval_cases,
-        repeats=holdout_repeats,
-        experimental=experiment.mode != "qualify",
-    )
-    mlflow_run_id: str | None = None
-    with _mlflow_tracking(settings, "rlm") as mlflow_active:
-        mlflow_run_id = _active_mlflow_run_id()
-        if not local_interpreter:
-            progress.emit(
-                "provisioning_sandboxes",
-                "Provisioning ephemeral Daytona sandboxes",
-                message=f"train={len(trainset)} val={len(valset)} holdout={len(holdout)}",
-            )
-        with _rlm_execution_context(
-            settings,
-            root_lm,
-            local_interpreter=local_interpreter,
-            num_threads=num_threads,
-        ) as pool:
-            workspace_program = partial(
-                _OfflineWorkspaceProgram,
-                settings,
-                sub_lm=sub_lm,
-                pool=pool,
-                include_web_tools=any_web_tools,
-                case_specs=case_specs_by_id,
-            )
-            student = workspace_program(optimized_state=incumbent.state)
-            evaluate = _arm_evaluator(
-                repeated_holdout, metric, progress, split_label, num_threads, experiment.mode
-            )
-            baseline = evaluate(student, "baseline")
-            baseline_score = baseline.score
-
-            report: dict[str, Any] = {
-                "target": "rlm",
-                "evaluation_mode": experiment.mode,
-                "evaluation_split": "val" if experiment.mode == "search" else split_label,
-                "rlm_incumbent": incumbent.identity.model_dump(mode="json"),
-                "provenance": provenance,
-                "models": model_roles,
-                "mlflow_run_id": mlflow_run_id,
-            }
-            if experiment.mode == "baseline":
-                return _finish_rlm_baseline(
-                    baseline,
-                    splits=splits,
-                    target_path=target_path,
-                    log_dir=log_dir,
-                    mlflow_active=mlflow_active,
-                    progress=progress,
-                    report=report,
-                    models=active_models,
-                )
-            search_progress = _GepaProgress(progress, baseline_score, resolved_max_metric_calls)
-            if candidate_state is not None:
-                compiled = workspace_program(optimized_state=candidate_state)
-            else:
-                compiled = _compile_rlm_candidate(
-                    student,
-                    trainset=_with_case_id_inputs(trainset),
-                    valset=_with_case_id_inputs(valset),
-                    metric=search_metric,
-                    reflection_lm=active_models["reflection_lm"],
-                    num_threads=num_threads,
-                    log_dir=log_dir,
-                    seed=seed,
-                    auto=auto,
-                    budget=resolved_max_metric_calls,
-                    experiment=experiment,
-                    progress=search_progress,
-                )
-
-            candidate = evaluate(compiled, "candidate", baseline_score)
-            optimized_score = candidate.score
-
-        instructions_changed = _program_changed(student, compiled)
-        baseline_instructions = _extract_predictor_instructions(student)
-        optimized_instructions = _extract_predictor_instructions(compiled)
-        instruction_diffs = _build_instruction_diffs(baseline_instructions, optimized_instructions)
-        complete = baseline.complete and candidate.complete
-        baseline_summary = summarize_holdout(baseline.rows) if baseline.complete else {}
-        candidate_summary = summarize_holdout(candidate.rows) if candidate.complete else {}
-        blocking_failures = [
-            row for row in candidate.rows if row["blocking"] and row["passed"] is False
-        ]
-        if complete:
-            assert baseline_score is not None and optimized_score is not None
-            case_deltas, paired_regressions = rlm_case_report(
-                baseline.rows, candidate.rows, eval_cases, blocking_failures=blocking_failures
-            )
-            gate_checks = rlm_gate_checks(
-                instructions_changed=instructions_changed,
-                baseline_score=baseline_score,
-                optimized_score=optimized_score,
-                baseline_correctness=baseline_summary["correctness"],
-                candidate_correctness=candidate_summary["correctness"],
-                blocking_failure_count=len(blocking_failures),
-                paired_regression_count=len(paired_regressions),
-                split_label=split_label,
-            )
-        else:
-            case_deltas, paired_regressions = [], []
-            gate_checks = [
-                GateCheck(
-                    name="complete_holdout_evidence",
-                    label=f"All {split_label} repeats produced evidence",
-                    passed=False,
-                    actual=False,
-                    threshold=True,
-                    reason=f"A {split_label} arm has missing or invalid evaluation evidence.",
-                )
-            ]
-        if complete and frozen and experiment.mode == "qualify":
-            reliable = (
-                candidate_summary["pass_rate"] == candidate_summary["submit_rate"] == 1
-                and candidate_summary["py_errors"] <= baseline_summary["py_errors"]
-            )
-            gate_checks.append(
-                GateCheck(
-                    name="frozen_reliability",
-                    label="All repeats pass by submission without added Python errors",
-                    passed=reliable,
-                    actual=reliable,
-                    threshold=True,
-                    reason="Require full passes, submission and no added Python errors.",
-                )
-            )
-        comparison_passed = all(check.passed for check in gate_checks)
-        eligible = comparison_passed and verified_ground_truth and experiment.mode == "qualify"
-        saved = complete and (comparison_passed or force) and experiment.mode != "compare"
-        comparison_message = (
-            f"{split_label.capitalize()} comparison {'passed' if comparison_passed else 'failed'}"
-        )
-        progress.emit(
-            "saving_artifact",
-            f"Checking {split_label} results",
-            baseline_score=baseline_score,
-            best_score=optimized_score,
-            message=comparison_message,
-        )
-        candidate_sha256 = (
-            _save_candidate(compiled, target_path, candidate_bytes) if saved else None
-        )
-
-        detailed = getattr(compiled, "detailed_results", None)
-        search_metric_calls = getattr(detailed, "total_metric_calls", None)
-        search_metric_calls = (
-            search_metric_calls
-            if isinstance(search_metric_calls, int) and not isinstance(search_metric_calls, bool)
-            else None
-        )
-        candidate_history = _extract_gepa_candidate_history(detailed)
-        report |= {
-            "instructions_changed": instructions_changed,
-            "baseline_instructions": baseline_instructions,
-            "optimized_instructions": optimized_instructions,
-            "instruction_diffs": instruction_diffs,
-            "eligible": eligible,
-            "comparison_passed": comparison_passed,
-            "verified_ground_truth": verified_ground_truth,
-            "gepa_variant": experiment.variant if not frozen else None,
-            "gepa_frontier": experiment.frontier if not frozen else None,
-            "gepa_component_selector": (experiment.component_selector if not frozen else None),
-            "reflection_outcomes": search_progress.reflection,
-            "compared_candidate_sha256": compared_candidate_sha256,
-            "model_usage": {role: _reported_model_usage(lm) for role, lm in active_models.items()},
-            "baseline_families": summarize_families(baseline.rows),
-            "candidate_families": summarize_families(candidate.rows),
-            "validation_objectives": getattr(detailed, "val_aggregate_subscores", None),
-            "gate_checks": [asdict(check) for check in gate_checks],
-            "saved": saved,
-            "force": force,
-            "candidate_sha256": candidate_sha256,
-            "mlflow_experiment": settings.mlflow_experiment if mlflow_active else None,
-            "holdout_repeats": holdout_repeats,
-            "disable_cache": disable_cache,
-            "budget": {
-                "auto": auto if not frozen else None,
-                "max_metric_calls": resolved_max_metric_calls if not frozen else None,
-                "search_metric_calls": search_metric_calls,
-            },
-            "candidate_history": candidate_history,
-            "lineages": {
-                split: sorted({name for ex in cases if (name := example_lineage(ex))})
-                for split, cases in active_splits.items()
-            },
-            "metrics": {
-                "baseline_holdout_score": baseline_score,
-                "optimized_holdout_score": optimized_score,
-                **{
-                    f"{arm}_{key}": summary.get(key)
-                    for arm, summary in (
-                        ("baseline", baseline_summary),
-                        ("optimized", candidate_summary),
-                    )
-                    for key in (
-                        "correctness",
-                        "pass_rate",
-                        "submit_rate",
-                        "mean_actions",
-                        "py_errors",
-                    )
-                },
-                "paired_regressions": len(paired_regressions),
-                "blocking_failures": len(blocking_failures),
-            },
-            "blocking_failures": blocking_failures,
-            "paired_regressions": paired_regressions,
-            "case_deltas": case_deltas,
-            "baseline_cases": baseline.rows,
-            "candidate_cases": candidate.rows,
-            "holdout_evidence": {
-                "complete": complete,
-                "baseline_issues": baseline.issues,
-                "candidate_issues": candidate.issues,
-            },
-        }
-
-        _write_report_artifact(report, log_dir=log_dir, mlflow_active=mlflow_active)
-
-        if mlflow_active:
-            mlflow.log_params(
-                {
-                    "target": "rlm",
-                    "evaluation_mode": experiment.mode,
-                    "gepa_variant": report["gepa_variant"],
-                    "gepa_frontier": report["gepa_frontier"],
-                    "gepa_component_selector": report["gepa_component_selector"],
-                    "auto": auto if auto is not None else "budget",
-                    "max_metric_calls": report["budget"]["max_metric_calls"],
-                    "holdout_repeats": holdout_repeats,
-                    "disable_cache": disable_cache,
-                    "reflection_lm": model_roles["reflection_lm"]["model"],
-                    "judge_lm": model_roles["judge_lm"]["model"],
-                    "train_size": len(trainset),
-                    "val_size": len(valset),
-                    "holdout_size": len(holdout),
-                    "local_interpreter": local_interpreter,
-                    "force": force,
-                }
-            )
-            mlflow.log_metrics(
-                {key: value for key, value in report["metrics"].items() if value is not None}
-                | {"instructions_changed": float(instructions_changed), "saved": float(saved)}
-            )
-            if saved:
-                mlflow.log_artifact(str(target_path))
-
-    progress.emit(
-        "completed",
-        "Optimization complete",
-        status="completed",
-        baseline_score=baseline_score,
-        best_score=optimized_score,
-        message="Artifact saved" if saved else comparison_message,
-    )
-
-    return OptimizationResult(
+def _outcome(
+    run: WorkerRun,
+    plan: _Plan,
+    report: dict[str, Any],
+    scores: tuple[float | None, float | None],
+    **recorded: Any,
+) -> Outcome:
+    train, val, holdout = (len(cases) for cases in plan.splits.values())
+    result = OptimizationResult(
         target="rlm",
-        output_path=target_path,
-        saved=saved,
-        baseline_score=baseline_score,
-        optimized_score=optimized_score,
-        train_size=len(trainset),
-        holdout_size=len(holdout),
-        val_size=len(valset),
-        mlflow_run_id=mlflow_run_id,
+        output_path=run.output_path,
+        saved=report["saved"],
+        baseline_score=scores[0],
+        optimized_score=scores[1],
+        train_size=train,
+        holdout_size=holdout,
+        val_size=val,
+        mlflow_run_id=report["mlflow_run_id"],
         report=report,
     )
+    return Outcome(result, **recorded)
+
+
+def _baseline_outcome(
+    run: WorkerRun, plan: _Plan, report: dict[str, Any], baseline: HoldoutEvidence
+) -> Outcome:
+    families = summarize_families(baseline.rows)
+    score = baseline.score if baseline.complete else None
+    report |= {
+        "saved": False,
+        "eligible": False,
+        "model_usage": {role: _reported_model_usage(lm) for role, lm in plan.models.items()},
+        "baseline_cases": baseline.rows,
+        "baseline_evidence": {"complete": baseline.complete, "issues": baseline.issues},
+        "baseline_families": families,
+    }
+    metrics = {
+        f"{family}.{name}": value
+        for family, summary in families.items()
+        for name, value in summary.items()
+        if isinstance(value, (int, float))
+    }
+    return _outcome(
+        run,
+        plan,
+        report,
+        (score, None),
+        params={"target": "rlm", "evaluation_mode": "baseline", "evaluation_split": "development"},
+        metrics=metrics | {"baseline_development_score": score},
+        label="Incumbent evaluation complete",
+    )
+
+
+def _compare(
+    spec: WorkerSpec,
+    plan: _Plan,
+    baseline: HoldoutEvidence,
+    candidate: HoldoutEvidence,
+    changed: bool,
+) -> _Comparison:
+    before = summarize_holdout(baseline.rows) if baseline.complete else {}
+    after = summarize_holdout(candidate.rows) if candidate.complete else {}
+    blocking = [row for row in candidate.rows if row["blocking"] and row["passed"] is False]
+    if not (baseline.complete and candidate.complete):
+        missing = GateCheck(
+            name="complete_holdout_evidence",
+            label=f"All {plan.split_label} repeats produced evidence",
+            passed=False,
+            actual=False,
+            threshold=True,
+            reason=f"A {plan.split_label} arm has missing or invalid evaluation evidence.",
+        )
+        return _Comparison(False, before, after, blocking, [], [], [missing])
+
+    assert baseline.score is not None and candidate.score is not None
+    deltas, regressions = rlm_case_report(
+        baseline.rows, candidate.rows, plan.cases, blocking_failures=blocking
+    )
+    checks = rlm_gate_checks(
+        instructions_changed=changed,
+        baseline_score=baseline.score,
+        optimized_score=candidate.score,
+        baseline_correctness=before["correctness"],
+        candidate_correctness=after["correctness"],
+        blocking_failure_count=len(blocking),
+        paired_regression_count=len(regressions),
+        split_label=plan.split_label,
+    )
+    if plan.candidate and spec.rlm_experiment == "qualify":
+        reliable = (
+            after["pass_rate"] == after["submit_rate"] == 1
+            and after["py_errors"] <= before["py_errors"]
+        )
+        checks.append(
+            GateCheck(
+                name="frozen_reliability",
+                label="All repeats pass by submission without added Python errors",
+                passed=reliable,
+                actual=reliable,
+                threshold=True,
+                reason="Require full passes, submission and no added Python errors.",
+            )
+        )
+    return _Comparison(True, before, after, blocking, deltas, regressions, checks)
+
+
+def _comparison_outcome(
+    run: WorkerRun,
+    plan: _Plan,
+    report: dict[str, Any],
+    baseline: _Arm,
+    candidate: _Arm,
+    reflection: list[dict[str, Any]],
+) -> Outcome:
+    spec = run.spec
+    before, after = baseline.evidence, candidate.evidence
+    scores = before.score, after.score
+    changed = program_changed(baseline.program, candidate.program)
+    comparison = _compare(spec, plan, before, after, changed)
+    passed = all(check.passed for check in comparison.checks)
+    saved = comparison.complete and (passed or spec.force) and spec.rlm_experiment != "compare"
+    verdict = f"{plan.split_label.capitalize()} comparison {'passed' if passed else 'failed'}"
+    run.progress.emit(
+        "saving_artifact",
+        f"Checking {plan.split_label} results",
+        baseline_score=scores[0],
+        best_score=scores[1],
+        message=verdict,
+    )
+    frozen = plan.candidate.artifact if plan.candidate else None
+    candidate_sha256 = save_candidate(candidate.program, run.output_path, frozen) if saved else None
+
+    instructions = extract_predictor_instructions(baseline.program)
+    optimized = extract_predictor_instructions(candidate.program)
+    detailed = getattr(candidate.program, "detailed_results", None)
+    search_options: dict[str, Any] = {
+        "gepa_variant": spec.gepa_variant,
+        "gepa_frontier": spec.gepa_frontier,
+        "gepa_component_selector": spec.gepa_component_selector,
+    }
+    if plan.candidate:
+        search_options = dict.fromkeys(search_options)
+    metrics: dict[str, Any] = {
+        "baseline_holdout_score": scores[0],
+        "optimized_holdout_score": scores[1],
+        **{
+            f"{arm}_{key}": summary.get(key)
+            for arm, summary in (
+                ("baseline", comparison.baseline),
+                ("optimized", comparison.candidate),
+            )
+            for key in ("correctness", "pass_rate", "submit_rate", "mean_actions", "py_errors")
+        },
+        "paired_regressions": len(comparison.regressions),
+        "blocking_failures": len(comparison.blocking_failures),
+    }
+    report |= {
+        "instructions_changed": changed,
+        "baseline_instructions": instructions,
+        "optimized_instructions": optimized,
+        "instruction_diffs": build_instruction_diffs(instructions, optimized),
+        "eligible": passed and plan.verified_ground_truth and spec.rlm_experiment == "qualify",
+        "comparison_passed": passed,
+        "verified_ground_truth": plan.verified_ground_truth,
+        **search_options,
+        "reflection_outcomes": reflection,
+        "compared_candidate_sha256": plan.frozen_sha256,
+        "model_usage": {role: _reported_model_usage(lm) for role, lm in plan.models.items()},
+        "baseline_families": summarize_families(before.rows),
+        "candidate_families": summarize_families(after.rows),
+        "validation_objectives": getattr(detailed, "val_aggregate_subscores", None),
+        "gate_checks": [asdict(check) for check in comparison.checks],
+        "saved": saved,
+        "force": spec.force,
+        "candidate_sha256": candidate_sha256,
+        "mlflow_experiment": run.settings.mlflow_experiment if report["mlflow_run_id"] else None,
+        "holdout_repeats": spec.holdout_repeats,
+        "disable_cache": spec.disable_cache,
+        "budget": {
+            "auto": None if plan.candidate else spec.auto,
+            "max_metric_calls": plan.budget,
+            "search_metric_calls": getattr(detailed, "total_metric_calls", None),
+        },
+        "candidate_history": extract_gepa_candidate_history(detailed),
+        "lineages": {
+            split: sorted({name for ex in cases if (name := example_lineage(ex))})
+            for split, cases in plan.opened.items()
+        },
+        "metrics": metrics,
+        "blocking_failures": comparison.blocking_failures,
+        "paired_regressions": comparison.regressions,
+        "case_deltas": comparison.case_deltas,
+        "baseline_cases": before.rows,
+        "candidate_cases": after.rows,
+        "holdout_evidence": {
+            "complete": comparison.complete,
+            "baseline_issues": before.issues,
+            "candidate_issues": after.issues,
+        },
+    }
+    sizes = {f"{name}_size": len(cases) for name, cases in plan.splits.items()}
+    return _outcome(
+        run,
+        plan,
+        report,
+        scores,
+        params={
+            "target": "rlm",
+            "evaluation_mode": spec.rlm_experiment,
+            **search_options,
+            "auto": spec.auto or "budget",
+            "max_metric_calls": plan.budget,
+            "holdout_repeats": spec.holdout_repeats,
+            "disable_cache": spec.disable_cache,
+            "reflection_lm": plan.routes["reflection_lm"]["model"],
+            "judge_lm": plan.routes["judge_lm"]["model"],
+            **sizes,
+            "local_interpreter": spec.local_interpreter,
+            "force": spec.force,
+        },
+        metrics=metrics | {"instructions_changed": float(changed), "saved": float(saved)},
+        message="Artifact saved" if saved else verdict,
+    )
+
+
+def _evaluate_arms(run: WorkerRun, plan: _Plan, mlflow_run_id: str | None) -> Outcome:
+    """Score the incumbent, obtain a candidate, and score that on the same cases."""
+    spec, models = run.spec, plan.models
+    report = {
+        "target": "rlm",
+        "evaluation_mode": spec.rlm_experiment,
+        "evaluation_split": "val" if spec.rlm_experiment == "search" else plan.split_label,
+        "rlm_incumbent": plan.incumbent.identity.model_dump(mode="json"),
+        "provenance": plan.provenance,
+        "models": plan.routes,
+        "mlflow_run_id": mlflow_run_id,
+    }
+    if not spec.local_interpreter:
+        run.progress.emit(
+            "provisioning_sandboxes",
+            "Provisioning ephemeral Daytona sandboxes",
+            message=" ".join(f"{name}={len(cases)}" for name, cases in plan.splits.items()),
+        )
+    with rlm_execution_context(
+        run.settings,
+        models["root_lm"],
+        local_interpreter=spec.local_interpreter,
+        num_threads=spec.num_threads,
+    ) as pool:
+        workspace_program = partial(
+            OfflineWorkspaceProgram,
+            run.settings,
+            sub_lm=models["sub_lm"],
+            pool=pool,
+            include_web_tools=plan.web_tools,
+            case_specs=plan.case_specs,
+        )
+        evaluate = _arm_evaluator(
+            plan.cases,
+            partial(rlm_metric, judge_lm=models["judge_lm"]),
+            run.progress,
+            plan.split_label,
+            spec.num_threads,
+            spec.rlm_experiment,
+        )
+        student = workspace_program(optimized_state=plan.incumbent.state)
+        baseline = _Arm(student, evaluate(student, "baseline"))
+        baseline_score = baseline.evidence.score
+        if spec.rlm_experiment == "baseline":
+            return _baseline_outcome(run, plan, report, baseline.evidence)
+        search = GepaProgress(run.progress, baseline_score, plan.budget)
+        if plan.candidate is not None:
+            compiled = workspace_program(optimized_state=plan.candidate.state)
+        else:
+            compiled = compile_rlm_candidate(
+                student,
+                spec,
+                trainset=with_case_id_inputs(plan.splits["train"]),
+                valset=with_case_id_inputs(plan.splits["val"]),
+                judge_lm=models["judge_lm"],
+                reflection_lm=models["reflection_lm"],
+                progress=search,
+            )
+        candidate = _Arm(compiled, evaluate(compiled, "candidate", baseline_score))
+    return _comparison_outcome(run, plan, report, baseline, candidate, search.reflection)
+
+
+def optimize_rlm(run: WorkerRun) -> OptimizationResult:
+    """Compare native GEPA's candidate against a frozen incumbent on paired holdout cases."""
+    return run_tracked(run, partial(_evaluate_arms, run, _plan_run(run)))
