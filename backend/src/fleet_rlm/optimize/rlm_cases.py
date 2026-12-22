@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 import dspy
 
-from .. import opt_datasets, rlm, skills
+from .. import datasets, rlm, skills
 from ..opt_spec import canonical_json_sha256
 
 
@@ -24,8 +24,8 @@ def _build_case_specs(
     examples: Sequence[dspy.Example],
     *,
     freeze_fixtures: bool = False,
-) -> tuple[dict[str, opt_datasets.CaseSpec], bool]:
-    by_id: dict[str, opt_datasets.CaseSpec] = {}
+) -> tuple[dict[str, datasets.CaseSpec], bool]:
+    by_id: dict[str, datasets.CaseSpec] = {}
     any_web = False
     for index, example in enumerate(examples, 1):
         case_id = str(getattr(example, "case_id", None) or f"row-{index}")
@@ -35,7 +35,7 @@ def _build_case_specs(
         raw_fallback_dirs = getattr(example, "fixtures_fallback_dirs", None) or ()
         enable_web = bool(getattr(example, "enable_web_tools", False))
         any_web = any_web or enable_web
-        spec = opt_datasets.CaseSpec(
+        spec = datasets.CaseSpec(
             case_id=case_id,
             fixture_id=getattr(example, "fixture_id", None),
             fixtures_module_path=Path(raw_mod_path) if raw_mod_path else None,
@@ -47,7 +47,7 @@ def _build_case_specs(
             skill_names=_example_skill_names(example),
         )
         if freeze_fixtures and spec.fixture_id is not None:
-            files, web = opt_datasets.resolve_case_fixtures(spec)
+            files, web = datasets.resolve_case_fixtures(spec)
             spec = replace(spec, fixture_id=None, input_files=files, web_fixtures=web)
         by_id[case_id] = spec
     return by_id, any_web
@@ -72,7 +72,7 @@ def _bundled_support_digests() -> dict[str, str]:
     }
 
 
-def _skill_support_digests(specs: Mapping[str, opt_datasets.CaseSpec]) -> dict[str, str]:
+def _skill_support_digests(specs: Mapping[str, datasets.CaseSpec]) -> dict[str, str]:
     if not any(spec.skill_names for spec in specs.values()):
         return {}
     by_skill = _bundled_support_digests()
@@ -104,7 +104,7 @@ def _case_provenance_sha256(
 def _dataset_provenance(
     examples: Sequence[dspy.Example],
     splits: Mapping[str, Sequence[dspy.Example]],
-    specs: Mapping[str, opt_datasets.CaseSpec],
+    specs: Mapping[str, datasets.CaseSpec],
 ) -> dict[str, Any]:
     cases: dict[str, str] = {}
     fixtures: dict[str, str] = {}

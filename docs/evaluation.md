@@ -23,8 +23,8 @@ previously read page counts toward the repeated-open penalty.
 
 ## What Fleet measures
 
-[The metrics](../backend/src/fleet_rlm/eval_metrics.py) score a DSPy prediction
-against its example. RLM verifiers cover exact answers, legacy token overlap,
+[The metrics](../backend/src/fleet_rlm/evals/metrics.py) score a DSPy prediction
+against its example. [RLM verifiers](../backend/src/fleet_rlm/evals/verifiers.py) cover exact answers, legacy token overlap,
 structured JSON with numeric tolerances, fact checklists, and rubric judgments.
 Artifact verifiers inspect collected bytes: structured data, nonblank PNGs, SVG
 labels and bar geometry, and valid skill documents. Structured answers reject
@@ -85,7 +85,7 @@ The same metric supplies GEPA feedback and the case outcome in
 ```python
 import dspy
 
-from fleet_rlm.eval_metrics import rlm_metric
+from fleet_rlm.evals import rlm_metric
 
 case = dspy.Example(
     task="What is 6 × 7?",
@@ -107,7 +107,7 @@ At admission the API snapshots the verified active promotion, the JSON state
 loaded at startup, or the native default. The worker evaluates that incumbent,
 runs GEPA on an independent copy with the training and validation splits, then
 evaluates the selected candidate on the same holdout cases and repeats.
-[Qualification](../backend/src/fleet_rlm/eval_qualification.py) requires changed
+[Qualification](../backend/src/fleet_rlm/evals/gates.py) requires changed
 instructions, a higher composite holdout score, correctness at least equal to
 the incumbent's, zero blocking failures and zero paired pass-rate regressions.
 The report binds results to the incumbent, candidate digest, dataset and split
@@ -127,8 +127,10 @@ Use a versioned dataset with verified answers and disjoint lineages. Run
 `--search-only` with an explicit metric budget and cache disabled. Before
 opening the holdout, review validation coverage, paired losses and the
 instruction diff. Freeze the candidate and keep the original report read-only.
-With identical dataset, incumbent, roles, repeats, seed, workers and settings,
-replace the search arguments with these and use fresh output paths:
+The code must match too. A search from a revision with different optimizer or
+evaluation code fails with `Frozen candidate or search configuration mismatch` and
+needs a new search. With identical dataset, incumbent, roles, repeats, seed, workers
+and settings, replace the search arguments with these and use fresh output paths:
 
 ```bash
 --qualify-candidate /private/search/candidate.json \

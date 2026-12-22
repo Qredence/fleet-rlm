@@ -18,7 +18,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from .. import chatgpt_plan, llm, opt_datasets, opt_runner
+from .. import chatgpt_plan, datasets, llm, opt_runner
 from .. import db as store
 from ..config import Settings
 from ..opt_spec import IncumbentIdentity, JobOptions, RoleName
@@ -38,7 +38,7 @@ router = APIRouter()
 _LOG = logging.getLogger(__name__)
 
 
-OptimizationTarget = opt_datasets.OptimizationTarget
+OptimizationTarget = datasets.rows.OptimizationTarget
 
 
 OptimizationBranchMode = opt_runner.OptimizationBranchMode
@@ -332,7 +332,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
         )
 
     targets: list[TargetStatusSummary] = []
-    for target in opt_datasets.VALID_OPT_TARGETS:
+    for target in datasets.VALID_OPT_TARGETS:
         t_data = data.targets[target]
         active_promo = t_data.active_promotion
         prev_promo = t_data.previous_promotion
@@ -370,7 +370,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
         ),
         configured_branch_enabled=bool(opt_db and opt_db.get_secret_value()),
         configured_branch_label=(
-            opt_datasets.redact_db_label(opt_db.get_secret_value())
+            datasets.redact_db_label(opt_db.get_secret_value())
             if opt_db and opt_db.get_secret_value()
             else None
         ),
@@ -389,7 +389,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
 
 
 def _preview_rows(raw, target, skill_names):
-    return opt_datasets.validate_and_summarize_jsonl(
+    return datasets.validate_and_summarize_jsonl(
         raw, target, skill_names, strict_secrets=False, enforce_min_rows=False
     )
 
@@ -399,8 +399,8 @@ def _read_builtin(target, dataset_id, path, labels):
     rows, summary = _preview_rows(raw, target, labels)
     dataset = OptimizationDatasetSummary(
         id=dataset_id,
-        name=opt_datasets.CHALLENGE_DATASET_NAME
-        if dataset_id == opt_datasets.CHALLENGE_DATASET_ID
+        name=datasets.CHALLENGE_DATASET_NAME
+        if dataset_id == datasets.CHALLENGE_DATASET_ID
         else path.name,
         target=target,
         source="builtin",
@@ -441,7 +441,7 @@ async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDa
     labels = (await skill_registry(runtime)).label_names(runtime.settings)
     folder = opt_runner.resolve_eval_datasets_dir(runtime.settings)
     items = []
-    for key, (target, filename) in opt_datasets.BUILTIN_DATASETS.items():
+    for key, (target, filename) in datasets.BUILTIN_DATASETS.items():
         try:
             summary = await asyncio.to_thread(
                 _summarize_builtin, target, key, folder / filename, labels
@@ -449,7 +449,7 @@ async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDa
             items.append(summary)
         except (FileNotFoundError, IsADirectoryError):
             continue
-        except opt_datasets.DatasetValidationError as error:
+        except datasets.DatasetValidationError as error:
             _LOG.warning("Skipping unavailable dataset %s: %s", key, error)
     custom = await store.list_optimization_datasets(runtime.sessionmaker)
     return [*items, *map(_custom_dataset_summary, custom)]
@@ -483,9 +483,9 @@ async def preview_optimization_dataset(
             target = opt_runner.coerce_target(record.target)
             dataset = _custom_dataset_summary(record)
             rows, _ = await asyncio.to_thread(_preview_rows, raw, target, labels)
-    except opt_datasets.DatasetValidationError as error:
+    except datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
-    if dataset_id == opt_datasets.CHALLENGE_DATASET_ID:
+    if dataset_id == datasets.CHALLENGE_DATASET_ID:
         rows = [row for row in rows if row.get("split") != "holdout"]
     return OptimizationDatasetPreview(dataset=dataset, rows=rows[:limit])
 
@@ -514,19 +514,19 @@ async def upload_optimization_dataset(
         raise HTTPException(422, "Dataset name must not contain path separators")
 
     raw_bytes = await file.read()
-    if len(raw_bytes) > opt_datasets.MAX_DATASET_BYTES:
+    if len(raw_bytes) > datasets.MAX_DATASET_BYTES:
         raise HTTPException(413, "Dataset exceeds 10 MiB limit")
 
     registry = await skill_registry(runtime)
     skill_names = registry.label_names(runtime.settings)
     try:
         rows, summary = await asyncio.to_thread(
-            opt_datasets.validate_and_summarize_jsonl,
+            datasets.validate_and_summarize_jsonl,
             raw_bytes,
             target,
             skill_names,
         )
-    except opt_datasets.DatasetValidationError as error:
+    except datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
 
     existing_dataset = await store.get_optimization_dataset_by_name(
@@ -710,7 +710,7 @@ async def list_optimization_jobs(
 
 def _validate_rlm_experiment(payload: OptimizationJobCreate) -> None:
     experiment = payload.rlm_experiment
-    challenge = payload.dataset_id == opt_datasets.CHALLENGE_DATASET_ID
+    challenge = payload.dataset_id == datasets.CHALLENGE_DATASET_ID
     frozen = payload.comparison_job_id is not None
     if experiment != "qualify" or frozen:
         if (

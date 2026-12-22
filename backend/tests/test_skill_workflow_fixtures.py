@@ -12,7 +12,7 @@ import pytest
 
 from fleet_rlm import skill_revision_eval
 from fleet_rlm.config import Settings
-from fleet_rlm.eval_metrics import has_verified_ground_truth, rlm_metric
+from fleet_rlm.evals import has_verified_ground_truth, rlm_metric
 from fleet_rlm.skill_revision_eval import (
     ARTIFACT_PATH,
     behavior_verdict,

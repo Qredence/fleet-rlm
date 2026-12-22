@@ -11,8 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
 
+from .. import datasets
 from .. import db as store
-from .. import opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
@@ -118,7 +118,7 @@ async def materialize_dataset_bytes(
 def builtin_dataset_path(
     settings: Settings, dataset_id: str
 ) -> tuple[OptimizationTarget, Path] | None:
-    builtin = opt_datasets.BUILTIN_DATASETS.get(dataset_id)
+    builtin = datasets.BUILTIN_DATASETS.get(dataset_id)
     if builtin is None:
         return None
     target, filename = builtin

@@ -16,7 +16,7 @@ from uuid import uuid4
 import dspy
 import pytest
 
-from fleet_rlm import agent, opt_datasets, skill_revision_eval, skills, workspace_files
+from fleet_rlm import agent, datasets, skill_revision_eval, skills, workspace_files
 from fleet_rlm.config import Settings
 from fleet_rlm.http.turn import execution as turn_module
 from fleet_rlm.interpreter import SandboxStartupError
@@ -481,7 +481,7 @@ def test_workspace_case_provenance_and_offline_wiring(
         project_instructions="",
         skill_names=["demo-skill"],
     ).with_inputs("task", "files_manifest", "memories", "active_skills", "prior_turns")
-    assert opt_datasets.CaseSpec(case_id="empty").skill_names == ()
+    assert datasets.CaseSpec(case_id="empty").skill_names == ()
     specs, _ = rlm_cases._build_case_specs([example])
     assert specs["case-1"].skill_names == ("demo-skill",)
 
@@ -533,7 +533,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     assert expected_demo_section in seen_active_skills[0]
 
     # Partially unresolved skill_names must still stage resolved skills without dropping text.
-    mixed_spec = opt_datasets.CaseSpec(
+    mixed_spec = datasets.CaseSpec(
         case_id="case-mixed",
         skill_names=("demo-skill", "missing-skill"),
     )
@@ -558,7 +558,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     # settings.skills_dir override without support files must not be replaced by bundled copy.
     override_dir = tmp_path / "override-skills"
     _create_bundled_demo_skill(override_dir, "demo-skill", body="Override body.")
-    override_spec = opt_datasets.CaseSpec(case_id="case-override", skill_names=("demo-skill",))
+    override_spec = datasets.CaseSpec(case_id="case-override", skill_names=("demo-skill",))
     override_program = offline_module._OfflineWorkspaceProgram(
         _test_settings(override_dir),
         sub_lm=lm,

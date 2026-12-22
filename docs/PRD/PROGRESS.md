@@ -2,7 +2,7 @@
 
 ## Current release status
 
-**18 December 2026 · Workspace implemented through slices 0–4. Shared reuse qualified. Release verification remains open.** Production requires a separate decision. Cedar efficiency belongs to Milestone C. This checklist supersedes earlier dated gates.
+**22 December 2026 · [Every release check](#hosted-release-checks--22-december-2026) passed on `b7e69aba9`. The independent review and the release decision are open.** Production requires a separate decision. Cedar efficiency belongs to Milestone C. This checklist supersedes earlier dated gates.
 
 ## Milestone A · Close the workspace PRD
 
@@ -13,13 +13,13 @@ The [tree](Fleet-RLM-Tree.html) maps the implementation before the [December ref
 | Standalone sessions, project ownership and publication | Implemented through migrations 0016–0019. [Local checks](#offline-rehearsal) cover isolation, races, verified bytes, retention and rollback. |
 | Chat and browser workflow | Implemented. [Browser evidence](#application-evidence) covers discovery, revisions, Stop and reload. Repeat on staging. |
 | Shared reuse | Qualified under the [approved telemetry exception](#live-project-reuse-study--17-december-2026). 69/72 shared vs 65/72 manual, zero vs 160 reuploads. No interval or exact cost claim. |
-| Hosted migration and recovery | Isolated migration and two-worker readiness passed. Full role drills and hosted rollback remain pending. |
-| Hosted runtime, browser and cleanup | Open. Complete [all hosted checks](../daytona-v2-migration.md#release-gates) including five repetitions per real-model workflow, trace ownership and worker cleanup. |
+| Hosted migration and recovery | [Passed](#hosted-release-checks--22-december-2026). Migration from 0015 to 0022 kept existing data. Rolling back and restoring left every record unchanged. |
+| Hosted runtime, browser and cleanup | [Passed](#hosted-release-checks--22-december-2026). All [release gates](../daytona-v2-migration.md#release-gates) were met, with five repetitions per real-model workflow. |
 | Production | Withheld. Review evidence, exceptions and costs before separately authorizing migration, deployment and monitoring. |
 
-Use the [run sheet](../runbooks/project-release.md) to finish the two-worker lifecycle, concurrent admission, VM replacement, publication failure and recovery, browser and Skill controls, cleanup and schema-compatible rollback. Record the size variance below in the release decision. External deployment remains unverified.
+Record the size variance below in the release decision. External deployment remains unverified.
 
-**22 December 2026 · Order changed.** Simplify the serving code first, then run the hosted checks once on the result. The last serving-code change becomes the candidate. The change that adds migration `0022` becomes the rollback build, because `1586b210e` starts only on schema 0019 and main is at 0021. Add no migration between the two. Optimizer, evaluation and test cleanup follows the checks.
+**Candidate and rollback build.** The serving code was simplified first, then checked once. The candidate `b7e69aba9` is the last serving-code change. The rollback build `3b58e7f6b` adds migration `0022`, so both start on the same schema. A database on an earlier schema needs `fleet-rlm migrate` first. The result covers the candidate. Optimizer, evaluation and test cleanup follows it.
 
 ## Milestone B · Demonstrate method transfer
 
@@ -121,6 +121,20 @@ Cedar is a diagnostic. Its efficiency thresholds do not block workspace release 
 - Investigate repeated reads, the study’s roughly 13% input overhead, unnecessary Skill activation and recursive work. Consider ReAnchor or GEPA only for a repeatable failure with independent evaluation.
 
 ## Release evidence
+
+### Hosted release checks · 22 December 2026
+
+The [run sheet](../runbooks/project-release.md) ran once on candidate `b7e69aba9` with rollback build `3b58e7f6b`. Two local workers used an isolated Neon branch with private storage, a dedicated Daytona project, DeepSeek V4.1 Flash and Jev 1.14.0. Model caches were off.
+
+- **Migration.** 0015 to 0022 kept the existing session, run, files and memory. The runtime role was refused every schema change.
+- **Scored batch.** 10 of 10 workflows and 20 of 20 turns passed, with complete usage and matching digests. The slowest cold start took 4.1 s against the 120 s limit.
+- **Latency.** Median stream time was 42.0 s cold, 16.2 s warm, 20.4 s on a replaced VM and 138.9 s for the nested reconciliation. No earlier deployment ran the same workflows, so the warm comparison has no baseline.
+- **Drills.** Passed: files without a VM, two workers contending for one session, project sources, memory scope, a failed publication and its retry, 33 refused outputs, a generated Skill, nested Stop and retry, and session deletion. The two-tab spec and the browser checks passed too, including 390 px and keyboard use.
+- **Rollback.** The rollback build served existing and project threads on both workers. After the candidate was restored, all records, stored objects and the schema were unchanged.
+- **Wrong checks.** Three checks failed because they expected the wrong thing: a full stop copied from a memory, an identical Skill install, which is allowed, and a cleanup request with the wrong field name. A corrected check passed each time. The original failures are kept.
+- **Cost and cleanup.** 35 turns for an estimated $1.25 under the $15 cap. The Daytona project, image, Neon branch and credentials are deleted, and the credentials are refused.
+- **Not covered.** External hosting, production, and optimizer ownership loss. Each drill ran once.
+- **Evidence.** Private files in `backend/artifacts/release-b7e69aba9-dec22/` and local MLflow experiment 115. Retain until 21 January 2027.
 
 ### Phase 4 · 17 December 2026 · Historical stop
 

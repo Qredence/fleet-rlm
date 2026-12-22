@@ -9,8 +9,8 @@ from uuid import UUID
 
 from pydantic import Field
 
+from .. import datasets, llm
 from .. import db as store
-from .. import llm, opt_datasets
 from ..config import Settings
 from ..opt_spec import (
     JobOptions,
@@ -81,7 +81,7 @@ def resolve_skills_dir(settings: Settings) -> Path:
 
 
 def coerce_target(value: str) -> OptimizationTarget:
-    if value in opt_datasets.VALID_OPT_TARGETS:
+    if value in datasets.VALID_OPT_TARGETS:
         return value
     raise ValueError(f"Unsupported optimization target: {value!r}")
 

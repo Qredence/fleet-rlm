@@ -13,8 +13,8 @@ from uuid import UUID
 import dspy
 from sqlalchemy import or_, select, tuple_
 
+from .. import datasets, llm, memory, rlm
 from .. import db as store
-from .. import llm, memory, opt_datasets, rlm
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
@@ -300,7 +300,7 @@ async def load_overview_data(sessionmaker: store.SessionFactory) -> OverviewData
             provider_names = dict(rows.all())
 
     targets: dict[OptimizationTarget, OverviewTargetData] = {}
-    for target in opt_datasets.VALID_OPT_TARGETS:
+    for target in datasets.VALID_OPT_TARGETS:
         targets[target] = OverviewTargetData(
             target=target,
             active_promotion=active_by_target.get(target),

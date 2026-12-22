@@ -1,4 +1,4 @@
-"""Tests for storage.py multipart uploads and opt_datasets.py validation."""
+"""Tests for storage.py multipart uploads and dataset validation."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 
 from fleet_rlm.config import Settings, scrub_secrets
-from fleet_rlm.opt_datasets import (
+from fleet_rlm.datasets import (
     DatasetValidationError,
     same_db_endpoint,
     validate_and_summarize_jsonl,
