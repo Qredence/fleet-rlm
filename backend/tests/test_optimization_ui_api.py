@@ -29,8 +29,8 @@ from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
-from fleet_rlm.http.dependencies import Runtime
 from fleet_rlm.optimize.datasets import load_rlm_dataset, load_skills_dataset
+from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import SkillRegistry, build_skill_selector
 from fleet_rlm.storage import ObjectStorage, StorageError
 

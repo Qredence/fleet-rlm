@@ -12,17 +12,10 @@ from typing import Any
 from . import db as store
 from .config import Settings
 from .db.projects import claim_cleanup, finish_cleanup, retry_cleanup
-from .http.dependencies import release_deleting_session
-from .interpreter import AsyncDaytona, DaytonaError, SandboxStartupError, make_daytona_client
+from .interpreter import DaytonaError, SandboxStartupError, make_daytona_client
+from .runtime import Services
+from .session_cleanup import release_deleting_session
 from .storage import ObjectStorage, StorageError
-
-
-@dataclass
-class _CleanupRuntime:
-    settings: Settings
-    sessionmaker: store.SessionFactory
-    daytona: AsyncDaytona
-    storage: ObjectStorage
 
 
 @dataclass
@@ -36,7 +29,7 @@ class DeleteReport:
         return not self.failed
 
 
-async def resume_session_deletes(runtime: _CleanupRuntime, limit: int) -> DeleteReport:
+async def resume_session_deletes(runtime: Services, limit: int) -> DeleteReport:
     """Finish at most `limit` sessions already marked deleting, oldest first.
 
     This reuses the API's cleanup order and holds no transaction across provider calls.
@@ -85,7 +78,7 @@ async def delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str
         await store.check_schema_revision(engine)
         with closing(ObjectStorage(settings)) as storage:
             async with make_daytona_client(settings) as daytona:
-                runtime = _CleanupRuntime(settings, sessionmaker, daytona, storage)
+                runtime = Services(settings, sessionmaker, daytona, storage)
                 report = await resume_session_deletes(runtime, limit)
     finally:
         await engine.dispose()

@@ -13,16 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from .. import chatgpt_plan, llm_registry
 from .. import db as store
 from ..config import scrub_secrets
-from .dependencies import (
-    _PROXY_HEADERS,
-    DisplayName,
-    OptionalText,
-    Runtime,
-    RuntimeDep,
-    _local_chatgpt,
-    _refuse_null,
-    require_provider_admin,
-)
+from ..runtime import Runtime
+from .access import PROXY_HEADERS, local_chatgpt, require_provider_admin
+from .dependencies import DisplayName, OptionalText, RuntimeDep, refuse_null
 from .models import cached_models
 
 router = APIRouter()
@@ -30,7 +23,7 @@ callback_router = APIRouter()
 
 
 def _chatgpt_admin(request: Request, runtime: RuntimeDep) -> chatgpt_plan.ChatGPTPlan:
-    service = _local_chatgpt(request, runtime)
+    service = local_chatgpt(request, runtime)
     if service is None:
         raise HTTPException(403, "ChatGPT plan usage requires an enabled local Fleet installation")
     require_provider_admin(request, runtime)
@@ -54,7 +47,7 @@ class ChatGPTDefaults(BaseModel):
 @router.get("/chatgpt")
 def chatgpt_status(request: Request, runtime: RuntimeDep, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    service = _local_chatgpt(request, runtime)
+    service = local_chatgpt(request, runtime)
     return {"enabled": True, **service.status()} if service else {"enabled": False}
 
 
@@ -83,7 +76,7 @@ def chatgpt_callback(
         or request.client is None
         or request.client.host != "127.0.0.1"
         or request.url.netloc != "127.0.0.1:8000"
-        or any(name in request.headers for name in _PROXY_HEADERS)
+        or any(name in request.headers for name in PROXY_HEADERS)
     ):
         raise HTTPException(404)
     success, message = runtime.chatgpt.callback(state, code, client_id, error)
@@ -176,7 +169,7 @@ class LLMProviderUpdate(_ProviderEndpoint):
     clear_api_key: bool = False
     default_model: OptionalText = None
 
-    _not_null = field_validator("name", "dialect", "api_mode", mode="before")(_refuse_null)
+    _not_null = field_validator("name", "dialect", "api_mode", mode="before")(refuse_null)
 
     @property
     def clears_key(self) -> bool:

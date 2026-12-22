@@ -18,13 +18,15 @@ from . import chatgpt_plan, llm_registry, opt_runner, rlm
 from . import db as store
 from .config import Settings
 from .db.projects import ProjectError
-from .http import chat, dependencies, optimizations, projects, providers, settings, workspace
-from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, Runtime, RuntimeDep, require_auth
+from .http import chat, optimizations, projects, providers, settings, workspace
+from .http.access import SettingsCORS, WorkspaceAccess, require_auth
+from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
 from .interpreter import (
     DaytonaError,
     SandboxStartupError,
     make_daytona_client,
 )
+from .runtime import Runtime
 from .skills import SkillRegistry
 from .storage import ObjectStorage, StorageError, StorageObjectMissing
 from .tracing import tracking_client
@@ -158,8 +160,8 @@ async def readiness(runtime: RuntimeDep, db: DbDep) -> dict[str, str]:
     return {"status": "ok"}
 
 
-app.add_middleware(dependencies._WorkspaceAccess)
-app.add_middleware(dependencies._SettingsCORS)
+app.add_middleware(WorkspaceAccess)
+app.add_middleware(SettingsCORS)
 
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (

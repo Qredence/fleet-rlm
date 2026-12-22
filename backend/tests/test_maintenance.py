@@ -14,6 +14,7 @@ from fleet_rlm import db as store
 from fleet_rlm import maintenance
 from fleet_rlm.interpreter import DaytonaError
 from fleet_rlm.opt_runner import supervisor
+from fleet_rlm.runtime import Services
 from fleet_rlm.skills import SkillRegistry
 
 
@@ -109,7 +110,7 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_sett
 
     storage = _FakeStorage()
     daytona = SimpleNamespace(v2=SimpleNamespace(delete=delete_vm))
-    runtime = maintenance._CleanupRuntime(isolated_settings, db, daytona, storage)  # type: ignore[arg-type]
+    runtime = Services(isolated_settings, db, daytona, storage)  # type: ignore[arg-type]
     try:
         first = await maintenance.resume_session_deletes(runtime, limit=2)
         assert first.completed == [str(healthy.id)]

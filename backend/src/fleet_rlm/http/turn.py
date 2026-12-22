@@ -22,10 +22,12 @@ from ..interpreter import (
     make_interpreter_factory,
     sandbox_cleanup_failed,
 )
+from ..runtime import Runtime
+from ..session_cleanup import try_object_cleanup
 from ..skills import SkillSelection, load_host_tools, skill_read_tools
 from ..tracing import preview, record
 from ..tracing import span as workspace_span
-from .dependencies import Runtime, _session, _try_object_cleanup
+from .dependencies import require_session
 from .models import _effective_settings, _interactive_models
 from .publication import share_completed
 from .turn_common import Turn, _finish_root, _trace_link, _turn_failure_message
@@ -202,7 +204,7 @@ class TurnExecution:
         )
         # Read history after acquiring the root so it includes the previous completed turn.
         async with sessionmaker() as db:
-            session = await _session(db, turn.session_id)
+            session = await require_session(db, turn.session_id)
         prior_turns = await store.get_session_prior_turns(
             sessionmaker,
             turn.session_id,
@@ -551,7 +553,7 @@ class TurnExecution:
         with workspace_span("fleet.workspace.cleanup"):
             if owned and self.turn.sandbox_for_cleanup is not None:
                 await discard_sandbox(self.runtime.daytona, self.turn.sandbox_for_cleanup)
-            await _try_object_cleanup(self.runtime, self.turn.session_id)
+            await try_object_cleanup(self.runtime, self.turn.session_id)
         self.record_outcome(outcome)
         return outcome, frames
 

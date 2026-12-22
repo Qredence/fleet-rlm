@@ -14,13 +14,7 @@ from sqlalchemy import select
 
 from ..db import projects as catalog
 from ..db.models import Deliverable, Project, ProjectFile, ProjectSkill
-from .dependencies import (
-    DbDep,
-    DisplayName,
-    RuntimeDep,
-    _skill_registry,
-    _TemporaryFileResponse,
-)
+from .dependencies import DbDep, DisplayName, RuntimeDep, TemporaryFileResponse, skill_registry
 from .publication import (
     Version,
     _path,
@@ -114,7 +108,7 @@ async def edit_policy(
     project_id: UUID, payload: PolicyEdit, db: DbDep, runtime: RuntimeDep
 ) -> ProjectView:
     """Replace the reviewed instructions and Skill policy. Names resolve to installed Skills."""
-    known = (await _skill_registry(runtime, project_id)).pin_names()
+    known = (await skill_registry(runtime, project_id)).pin_names()
 
     def canonical(names: list[str]) -> list[str]:
         if unknown := sorted(set(names) - known.keys()):
@@ -199,7 +193,7 @@ async def download(project_id: UUID, file_id: UUID, runtime: RuntimeDep) -> Resp
         path = Path(temporary.name)
     try:
         await runtime.storage.download(row.object_key, path, sha256=row.sha256, size=row.size_bytes)
-        return _TemporaryFileResponse(
+        return TemporaryFileResponse(
             path, filename=row.path.split("/")[1], media_type="application/octet-stream"
         )
     except (Exception, asyncio.CancelledError):

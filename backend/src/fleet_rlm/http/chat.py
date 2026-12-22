@@ -22,17 +22,14 @@ from .. import db as store
 from ..activity import evidence_secrets, historical_evidence
 from ..config import Settings
 from ..db import projects as project_store
+from ..runtime import Runtime
 from ..skills import (
     SkillRegistry,
     explicit_skill_pins,
 )
 from ..tracing import record, root_trace
-from .dependencies import (
-    _STREAM_HEADER,
-    Runtime,
-    RuntimeDep,
-    _skill_registry,
-)
+from .access import STREAM_HEADER
+from .dependencies import RuntimeDep, skill_registry
 from .turn import TurnExecution
 from .turn_common import Turn, _finish_root, _trace_link, _TurnPermit
 
@@ -131,7 +128,7 @@ async def _prepare_turn(
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
         member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-        registry = await _skill_registry(runtime, member.project_id)
+        registry = await skill_registry(runtime, member.project_id)
         skills_by_name = registry.pin_names()
         pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
         if set(pinned) - skills_by_name.keys():
@@ -167,7 +164,7 @@ async def _prepare_turn(
             project_policy=run.project_policy,
             selected_project_files=selected,
         )
-        response.headers[_STREAM_HEADER] = "v1"
+        response.headers[STREAM_HEADER] = "v1"
         try:
             yield turn
         finally:

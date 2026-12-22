@@ -13,8 +13,8 @@ from .. import db as store
 from .. import opt_runner
 from ..config import RLM_LIMITS
 from ..resources import source_files
+from ..runtime import Runtime
 from ..skills import _host_tools_path
-from .dependencies import Runtime
 from .models import _chat_model, _effective_settings, _workspace_sub_lm
 
 BENCHMARK = "web-truncation-v1"

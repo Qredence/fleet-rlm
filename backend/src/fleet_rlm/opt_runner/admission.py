@@ -19,6 +19,7 @@ from ..opt_spec import (
     OptimizationTarget,
     RlmIncumbent,
 )
+from ..runtime import Runtime
 from ..storage import (
     StorageError,
 )
@@ -28,7 +29,6 @@ from .common import (
     JobAdmissionError,
     JobRunSpec,
     OptimizationBranchMode,
-    OptimizationRuntimeLike,
     optimization_experiment,
 )
 from .supervisor import supervise_optimization_job
@@ -37,9 +37,7 @@ _LOG = logging.getLogger(__name__)
 SKILL_REVISION_BENCHMARK = "route-skill-revision"
 
 
-async def _admission_incumbent(
-    runtime: OptimizationRuntimeLike, spec: JobRunSpec
-) -> RlmIncumbent | None:
+async def _admission_incumbent(runtime: Runtime, spec: JobRunSpec) -> RlmIncumbent | None:
     if spec.target != "rlm":
         return None
     try:
@@ -50,7 +48,7 @@ async def _admission_incumbent(
 
 
 async def _comparison_candidate(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     job_id: UUID | None,
     incumbent: RlmIncumbent | None,
     *,
@@ -134,7 +132,7 @@ def _select_builtin_job_dataset(
 
 
 async def _resolve_job_dataset(
-    runtime: OptimizationRuntimeLike, target: OptimizationTarget, requested: str | None
+    runtime: Runtime, target: OptimizationTarget, requested: str | None
 ) -> _JobDataset:
     if requested == "db":
         if target != "rlm":
@@ -276,7 +274,7 @@ def _job_config_snapshot(
 
 
 async def admit_optimization_job(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     spec: JobRunSpec,
     *,
     effective: Settings,

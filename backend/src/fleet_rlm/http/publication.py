@@ -20,8 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import projects as catalog
 from ..db.models import Deliverable, ProjectFile, Run, Session
+from ..runtime import Runtime
+from ..session_cleanup import try_object_cleanup
 from ..storage import StorageError, StorageIntegrityError, StorageObjectMissing
-from .dependencies import Runtime, _safe_component, _try_object_cleanup
+from .dependencies import safe_component
 
 _TRANSFER_SECONDS = 240
 _transfers: set[asyncio.Task[str | None]] = set()
@@ -65,7 +67,7 @@ def _path(raw: str) -> str:
     folder, _, name = path.partition("/")
     if (
         folder not in {"sources", "results", "notes"}
-        or not _safe_component(name)
+        or not safe_component(name)
         or name.startswith("inline-message-")
     ):
         raise HTTPException(422, "Use sources, results or notes followed by one safe filename")
@@ -222,7 +224,7 @@ async def retry_result(
         filename = unicodedata.normalize("NFC", f"{stem}-{suffix}{name.suffix[:16].rstrip()}")
         if filename.startswith("inline-message-"):
             filename = f"result-{filename}"
-        if not _safe_component(filename):
+        if not safe_component(filename):
             filename = f"result-{suffix}"
         path = _path(f"results/{filename}")
         head = await db.scalar(
@@ -255,7 +257,7 @@ async def retry_result(
         )
     saved = await _save(project_id, payload, response or Response(), runtime, item.id)
     if saved.state == "committed":
-        await _try_object_cleanup(runtime, session_id)
+        await try_object_cleanup(runtime, session_id)
     return saved
 
 

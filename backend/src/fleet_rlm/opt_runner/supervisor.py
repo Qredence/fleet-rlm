@@ -32,6 +32,7 @@ from ..opt_spec import (
     WorkerSpec,
 )
 from ..resources import BACKEND_ROOT
+from ..runtime import Runtime
 from ..storage import (
     write_private_file,
 )
@@ -39,7 +40,6 @@ from .cache import _verify_cached_file, materialize_dataset_bytes
 from .common import (
     JobRunSpec,
     OptimizationBranchMode,
-    OptimizationRuntimeLike,
     ResolvedRoleCredential,
     memory_workflow,
     optimization_experiment,
@@ -285,9 +285,7 @@ async def _stop_monitor_task(task: asyncio.Task[None]) -> None:
 class _WorkerMonitor:
     """Track one job's ownership, worker activity and terminal publication."""
 
-    def __init__(
-        self, runtime: OptimizationRuntimeLike, job_id: UUID, spec: JobRunSpec, db_url: str | None
-    ):
+    def __init__(self, runtime: Runtime, job_id: UUID, spec: JobRunSpec, db_url: str | None):
         self.runtime = runtime
         self.job_id = job_id
         self.cancel = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
@@ -494,7 +492,7 @@ def _worker_command(
 
 
 async def _publish_worker_artifact(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     job_id: UUID,
     target: store.OptimizationJobTarget,
     path: Path,
@@ -593,7 +591,7 @@ async def _complete_worker(
 
 
 async def _installed_skills_snapshot(
-    runtime: OptimizationRuntimeLike, work_dir: Path
+    runtime: Runtime, work_dir: Path
 ) -> tuple[Path, dict[str, str]]:
     """Hand the worker the serving catalog's installed skills and record their revisions."""
     rows = await store.list_installed_skills(runtime.sessionmaker)
@@ -613,7 +611,7 @@ async def _installed_skills_snapshot(
 
 
 async def _installed_skills_env(
-    runtime: OptimizationRuntimeLike, target: str, work_dir: Path
+    runtime: Runtime, target: str, work_dir: Path
 ) -> tuple[dict[str, str], dict[str, str] | None]:
     if target not in {"rlm", "skills", "skill_revision"}:
         return {}, None
@@ -633,7 +631,7 @@ async def _worker_dataset(runtime, work_dir, builtin, custom) -> Path | None:
 
 
 async def supervise_optimization_job(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     job_id: UUID,
     *,
     spec: JobRunSpec,
@@ -763,7 +761,7 @@ async def supervise_optimization_job(
             await delete_ephemeral_neon_branch(runtime.settings, ephemeral_branch_id)
 
 
-async def shutdown_optimization_runtime(runtime: OptimizationRuntimeLike) -> None:
+async def shutdown_optimization_runtime(runtime: Runtime) -> None:
     """Gracefully unblock SSE streams and stop subprocesses."""
     runtime.shutdown_event.set()
     tasks = list(runtime.optimization_tasks.values())

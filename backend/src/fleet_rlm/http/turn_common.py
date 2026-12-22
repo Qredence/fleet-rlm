@@ -10,10 +10,11 @@ from dspy.lm15 import BillingError
 from .. import chatgpt_plan
 from .. import db as store
 from ..interpreter import SandboxStartupError
+from ..runtime import Runtime
 from ..skills import SkillRegistry
 from ..tracing import experiment_link
 from ..workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
-from .dependencies import WORKSPACE_STARTUP_HELP, Runtime
+from .dependencies import WORKSPACE_STARTUP_HELP
 
 
 class _TurnPermit:

@@ -21,9 +21,9 @@ from ..opt_spec import (
     RlmIncumbent,
     snapshot,
 )
+from ..runtime import Runtime
 from ..skills import read_skill_calibration
 from .cache import materialize_artifact
-from .common import OptimizationRuntimeLike
 
 _LOG = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class OverviewData:
 
 
 async def _promoted_rlm_state(
-    runtime: OptimizationRuntimeLike, settings: Settings, promotion: store.OptimizationPromotion
+    runtime: Runtime, settings: Settings, promotion: store.OptimizationPromotion
 ) -> dict[str, Any]:
     digest = promotion.artifact_sha256
     cached = runtime.rlm_state_cache.get(digest)
@@ -79,7 +79,7 @@ async def _promoted_rlm_state(
     return state
 
 
-async def fallback_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbent:
+async def fallback_rlm_incumbent(runtime: Runtime) -> RlmIncumbent:
     state = runtime.optimized_program_state
     canonical = await asyncio.to_thread(
         rlm.canonical_rlm_state, runtime.settings, runtime.sub_lm, state
@@ -87,7 +87,7 @@ async def fallback_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbe
     return snapshot(canonical, source="configured" if state is not None else "default")
 
 
-async def _resolve_rlm_incumbent(runtime: OptimizationRuntimeLike) -> RlmIncumbent:
+async def _resolve_rlm_incumbent(runtime: Runtime) -> RlmIncumbent:
     promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
     if (promotion := promotions.get("rlm")) is None:
         return await fallback_rlm_incumbent(runtime)
@@ -128,7 +128,7 @@ def _validate_artifact_sync(
 
 
 async def validate_artifact_before_promote(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     *,
     target: OptimizationTarget,
     object_key: str,
@@ -155,7 +155,7 @@ async def validate_artifact_before_promote(
 
 
 async def _resolve_promotion_decision_lm(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     promo: store.OptimizationPromotion,
 ) -> dspy.BaseLM:
     """Resolve a ReAnchor promotion's pinned (decision_provider_id, resolved_decision_model)."""
@@ -184,7 +184,7 @@ async def _resolve_promotion_decision_lm(
 
 
 async def resolve_active_artifacts(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     effective: Settings,
     *,
     targets: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm"),

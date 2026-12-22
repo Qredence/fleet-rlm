@@ -22,15 +22,15 @@ from .. import chatgpt_plan, llm_registry, opt_datasets, opt_runner
 from .. import db as store
 from ..config import Settings
 from ..opt_spec import IncumbentIdentity, JobOptions, RoleName
+from ..runtime import Runtime
 from ..skills import SkillLabelNames
 from ..storage import StorageError
 from .dependencies import (
-    Runtime,
     RuntimeDep,
-    _display_endpoint_url,
-    _display_name,
-    _safe_component,
-    _skill_registry,
+    display_endpoint_url,
+    display_name,
+    safe_component,
+    skill_registry,
 )
 from .models import _effective_settings, _merge_settings, _registered_model_reference
 
@@ -374,7 +374,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
             if opt_db and opt_db.get_secret_value()
             else None
         ),
-        mlflow_tracking_uri=_display_endpoint_url(runtime.settings.mlflow_tracking_uri),
+        mlflow_tracking_uri=display_endpoint_url(runtime.settings.mlflow_tracking_uri),
         mlflow_experiment=opt_runner.optimization_experiment(runtime.settings),
         daytona_configured=bool(runtime.settings.daytona_api_key.get_secret_value()),
         decision_model=effective.decision_model,
@@ -438,7 +438,7 @@ def _summarize_builtin(
 
 @router.get("/optimizations/datasets")
 async def list_optimization_datasets(runtime: RuntimeDep) -> list[OptimizationDatasetSummary]:
-    labels = (await _skill_registry(runtime)).label_names(runtime.settings)
+    labels = (await skill_registry(runtime)).label_names(runtime.settings)
     folder = opt_runner.resolve_eval_datasets_dir(runtime.settings)
     items = []
     for key, (target, filename) in opt_datasets.BUILTIN_DATASETS.items():
@@ -461,7 +461,7 @@ async def preview_optimization_dataset(
     runtime: RuntimeDep,
     limit: Annotated[int, Query(ge=1, le=50)] = 25,
 ) -> OptimizationDatasetPreview:
-    labels = (await _skill_registry(runtime)).label_names(runtime.settings)
+    labels = (await skill_registry(runtime)).label_names(runtime.settings)
     builtin = opt_runner.builtin_dataset_path(runtime.settings, dataset_id)
     try:
         if builtin:
@@ -504,10 +504,10 @@ async def upload_optimization_dataset(
     storage_backend: Annotated[Literal["neon"], Form()] = "neon",
 ) -> OptimizationDatasetSummary:
     filename = file.filename or "dataset.jsonl"
-    if not _safe_component(filename) or not filename.endswith(".jsonl"):
+    if not safe_component(filename) or not filename.endswith(".jsonl"):
         raise HTTPException(422, "Dataset filename must be a clean .jsonl filename")
     try:
-        resolved_name = _display_name((name or "").strip() or filename)
+        resolved_name = display_name((name or "").strip() or filename)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     if "/" in resolved_name or "\\" in resolved_name:
@@ -517,7 +517,7 @@ async def upload_optimization_dataset(
     if len(raw_bytes) > opt_datasets.MAX_DATASET_BYTES:
         raise HTTPException(413, "Dataset exceeds 10 MiB limit")
 
-    registry = await _skill_registry(runtime)
+    registry = await skill_registry(runtime)
     skill_names = registry.label_names(runtime.settings)
     try:
         rows, summary = await asyncio.to_thread(

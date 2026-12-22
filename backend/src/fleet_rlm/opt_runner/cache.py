@@ -17,8 +17,9 @@ from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
 )
+from ..runtime import Runtime
 from ..storage import ObjectStorage, private_temp_path, write_private_file
-from .common import OptimizationRuntimeLike, resolve_eval_datasets_dir
+from .common import resolve_eval_datasets_dir
 
 _LOOP_SHA_LOCKS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, weakref.WeakValueDictionary[str, asyncio.Lock]
@@ -66,7 +67,7 @@ async def _download_verified(
 
 
 async def materialize_artifact(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     *,
     object_key: str,
     sha256: str,
@@ -92,7 +93,7 @@ def _matches_dataset(raw: bytes, record: store.OptimizationDataset) -> bool:
 
 
 async def materialize_dataset_bytes(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     record: store.OptimizationDataset,
 ) -> bytes:
     """Read dataset bytes from the host SHA cache, falling back to object storage."""
@@ -125,7 +126,7 @@ def builtin_dataset_path(
 
 
 async def store_dataset_bytes(
-    runtime: OptimizationRuntimeLike,
+    runtime: Runtime,
     *,
     dataset_id: UUID,
     raw_bytes: bytes,

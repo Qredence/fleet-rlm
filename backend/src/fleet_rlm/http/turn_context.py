@@ -17,6 +17,7 @@ from .. import db as store
 from .. import memory, opt_runner
 from ..activity import RunActivity
 from ..config import Settings
+from ..runtime import Runtime
 from ..skills import (
     SkillSelection,
     pinned_skills_for_request,
@@ -25,7 +26,6 @@ from ..skills import (
 )
 from ..tracing import active_span, record, root_trace
 from ..tracing import span as workspace_span
-from .dependencies import Runtime
 from .models import _effective_settings, _request_decision_lm
 from .turn_common import Turn
 

@@ -27,6 +27,7 @@ from ..interpreter import (
     prepare_sandbox,
     reusable_session_sandbox,
 )
+from ..runtime import Runtime
 from ..storage import ObjectStorage, StorageError
 from ..tracing import record
 from ..tracing import span as workspace_span
@@ -42,7 +43,7 @@ from ..workspace_files import (
     stage_verified_file,
     verify_staged_files,
 )
-from .dependencies import Runtime, _valid_file_path
+from .dependencies import valid_file_path
 from .turn_common import Turn
 
 
@@ -118,7 +119,7 @@ async def _hydrate_workspace(
     *,
     reused: bool = False,
 ) -> int:
-    if any(not _valid_file_path(file.path) for file in files):
+    if any(not valid_file_path(file.path) for file in files):
         raise StorageError("Invalid durable workspace path")
     if reused and files:
         matched = await reconcile_managed_workspace(

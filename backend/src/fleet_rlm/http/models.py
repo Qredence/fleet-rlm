@@ -23,7 +23,8 @@ from ..config import (
     Settings,
 )
 from ..dspy_internals import select_backend
-from .dependencies import Runtime, _local_chatgpt
+from ..runtime import Runtime
+from .access import local_chatgpt
 
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
@@ -183,7 +184,7 @@ async def _workspace_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseL
 
 
 async def _chat_defaults(request: Request, runtime: Runtime):
-    plan = _local_chatgpt(request, runtime)
+    plan = local_chatgpt(request, runtime)
     return plan, await asyncio.to_thread(plan.defaults) if plan else {}
 
 

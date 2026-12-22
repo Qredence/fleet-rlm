@@ -39,6 +39,8 @@ from ..interpreter import (
     SandboxStartupError,
     get_running_sandbox,
 )
+from ..runtime import Runtime
+from ..session_cleanup import release_deleting_session, try_object_cleanup
 from ..skills import MAX_SKILL_BYTES
 from ..storage import ObjectStorage, StorageError, StorageIntegrityError, StorageObjectMissing
 from ..workspace_files import (
@@ -47,21 +49,18 @@ from ..workspace_files import (
     read_browsable_workspace_file,
 )
 from . import memory_evaluations
+from .access import local_chatgpt
 from .dependencies import (
     DbDep,
     OptionalText,
-    Runtime,
     RuntimeDep,
-    _local_chatgpt,
-    _refuse_null,
-    _safe_component,
-    _session,
-    _skill_registry,
-    _TemporaryFileResponse,
-    _try_object_cleanup,
-    _valid_file_path,
-    release_deleting_session,
+    TemporaryFileResponse,
+    refuse_null,
+    require_session,
+    safe_component,
+    skill_registry,
     spool_upload,
+    valid_file_path,
 )
 from .models import (
     ChatModel,
@@ -102,7 +101,7 @@ class SessionEdit(BaseModel):
     model_override: OptionalText = None
     reasoning_override: ReasoningOverride | None = None
 
-    _not_null = field_validator("title", mode="before")(_refuse_null)
+    _not_null = field_validator("title", mode="before")(refuse_null)
 
     @model_validator(mode="after")
     def _has_changes(self) -> Self:
@@ -291,7 +290,7 @@ async def edit_session(
 ) -> SessionView:
     changes = payload.model_dump(exclude_unset=True)
     if payload.model_override and chatgpt_plan.is_plan_model(payload.model_override):
-        service = _local_chatgpt(request, runtime)
+        service = local_chatgpt(request, runtime)
         if service is None:
             raise HTTPException(403, "ChatGPT plan models are available on local Fleet only")
         await asyncio.to_thread(service.validate_model, payload.model_override)
@@ -408,7 +407,7 @@ async def _stored_upload(
             await store.release_upload(runtime.sessionmaker, session_id, key)
         raise
     finally:
-        await _try_object_cleanup(runtime, session_id)
+        await try_object_cleanup(runtime, session_id)
 
 
 @router.post(
@@ -421,7 +420,7 @@ async def upload_file(
     session_id: UUID, file: Annotated[UploadFile, Upload()], runtime: RuntimeDep
 ) -> FileView:
     name = file.filename or ""
-    if not _safe_component(name):
+    if not safe_component(name):
         raise HTTPException(400, "Invalid filename")
     path = f"files/{name}"
     if path.startswith(store.INLINE_DOCUMENT_PREFIX):
@@ -439,7 +438,7 @@ async def upload_file(
 
 
 def _validate_editable_path(file_path: str) -> None:
-    if not _valid_file_path(file_path):
+    if not valid_file_path(file_path):
         raise HTTPException(400, "Invalid file path")
     if file_path.startswith(store.INLINE_DOCUMENT_PREFIX):
         raise HTTPException(422, "Inline messages cannot be edited")
@@ -476,7 +475,7 @@ async def save_edited_file(
 
 @router.get("/sessions/{session_id}/files")
 async def session_files(session_id: UUID, db: DbDep) -> list[FileView]:
-    await _session(db, session_id)
+    await require_session(db, session_id)
     files = await db.scalars(
         select(store.File).where(store.File.session_id == session_id).order_by(store.File.path)
     )
@@ -491,12 +490,12 @@ class WorkspaceEntry(BaseModel):
 
 def _browsable_workspace_path(path: str) -> bool:
     parts = path.split("/")
-    return parts[0] != "artifacts" and ".git" not in parts and all(map(_safe_component, parts))
+    return parts[0] != "artifacts" and ".git" not in parts and all(map(safe_component, parts))
 
 
 async def _browse_sandbox(runtime: Runtime, session_id: UUID) -> tuple[AsyncSandbox | None, int]:
     async with runtime.sessionmaker() as db:
-        session = await _session(db, session_id)
+        session = await require_session(db, session_id)
         sandbox_id = session.daytona_sandbox_id
     if sandbox_id is None or session.sandbox_needs_cleanup:
         return None, 0
@@ -539,7 +538,7 @@ async def download_workspace_entry(
 ) -> Response:
     if not _browsable_workspace_path(file_path):
         raise HTTPException(400, "Invalid workspace path")
-    if _valid_file_path(file_path):
+    if valid_file_path(file_path):
         try:
             stored = await _workspace_file(runtime, session_id, file_path)
         except HTTPException as error:
@@ -563,7 +562,7 @@ async def download_workspace_entry(
 
 
 async def _workspace_file(runtime: Runtime, session_id: UUID, file_path: str) -> store.File:
-    if not _valid_file_path(file_path):
+    if not valid_file_path(file_path):
         raise HTTPException(400, "Invalid workspace path")
     async with runtime.sessionmaker() as db:
         file = await db.scalar(
@@ -576,7 +575,7 @@ async def _workspace_file(runtime: Runtime, session_id: UUID, file_path: str) ->
             )
         )
         if file is None:
-            await _session(db, session_id)
+            await require_session(db, session_id)
     if file is None:
         raise HTTPException(404, "File not found")
     return file
@@ -644,7 +643,7 @@ async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -
     except (Exception, asyncio.CancelledError):
         await asyncio.to_thread(path.unlink, missing_ok=True)
         raise
-    return _TemporaryFileResponse(
+    return TemporaryFileResponse(
         path,
         headers=_attachment_headers(file_path),
         media_type="application/octet-stream",
@@ -916,7 +915,7 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
 
 @router.get("/skills")
 async def list_skills(runtime: RuntimeDep, project_id: UUID | None = None) -> list[SkillView]:
-    registry = await _skill_registry(runtime, project_id)
+    registry = await skill_registry(runtime, project_id)
     return [
         SkillView.model_validate(skill) for skill in registry.available_skills(runtime.settings)
     ]
@@ -924,7 +923,7 @@ async def list_skills(runtime: RuntimeDep, project_id: UUID | None = None) -> li
 
 @router.get("/skills/{name}")
 async def get_skill(name: str, runtime: RuntimeDep, project_id: UUID | None = None) -> SkillDetail:
-    registry = await _skill_registry(runtime, project_id)
+    registry = await skill_registry(runtime, project_id)
     skill = registry.pin_names().get(name)
     if skill and not skill.unavailable_reason(runtime.settings):
         return SkillDetail.model_validate(skill)
@@ -972,7 +971,7 @@ async def install_skill(session_id: UUID, payload: SkillInstall, runtime: Runtim
 async def _install_project_skill(
     runtime: RuntimeDep, session_id: UUID, project_id: UUID, name: str, content: bytes
 ) -> None:
-    registry = await _skill_registry(runtime)
+    registry = await skill_registry(runtime)
     if name in registry.pin_names():
         raise HTTPException(409, "Skill already exists in the workspace")
     async with runtime.sessionmaker.begin() as db:

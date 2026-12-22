@@ -12,14 +12,10 @@ from pydantic import BaseModel, Field
 from .. import chatgpt_plan, llm_registry
 from .. import db as store
 from ..config import Settings
+from ..runtime import Runtime
 from ..skills import read_skill_calibration
-from .dependencies import (
-    Runtime,
-    RuntimeDep,
-    _display_endpoint_url,
-    _local_chatgpt,
-    _skill_registry,
-)
+from .access import local_chatgpt
+from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
     CatalogModel,
     WorkspaceSettingsFields,
@@ -262,11 +258,11 @@ async def _workspace_settings_view(
             daytona_max_lifetime_minutes=base.daytona_max_lifetime_minutes,
             storage_bucket=base.s3_bucket,
             llm_api_key_configured=bool(base.llm_api_key.get_secret_value()),
-            llm_base_url=_display_endpoint_url(base.llm_base_url),
+            llm_base_url=display_endpoint_url(base.llm_base_url),
             bearer_auth_enabled=base.api_bearer_token is not None
             and bool(base.api_bearer_token.get_secret_value()),
             max_concurrent_turns_per_worker=base.max_concurrent_turns_per_worker,
-            mlflow_tracking_uri=_display_endpoint_url(base.mlflow_tracking_uri),
+            mlflow_tracking_uri=display_endpoint_url(base.mlflow_tracking_uri),
             mlflow_experiment=base.mlflow_experiment,
             optimized_program_path=(
                 f"promoted:{rlm_promo.artifact_sha256[:12]}"
@@ -289,7 +285,7 @@ async def _workspace_settings_view(
             memory_gate_calibration=await _gate_calibration(
                 runtime, effective, "memory", memory_promo, base.memory_gate_path
             ),
-            skills_count=len((await _skill_registry(runtime)).available_skills(base)),
+            skills_count=len((await skill_registry(runtime)).available_skills(base)),
         ),
     )
 
@@ -318,7 +314,7 @@ async def list_models(runtime: RuntimeDep, response: Response, request: Request)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
     local_default = None
-    if service := _local_chatgpt(request, runtime):
+    if service := local_chatgpt(request, runtime):
         try:
             plan = await asyncio.to_thread(service.status)
             models.extend(CatalogModel.model_validate(model) for model in plan["models"])

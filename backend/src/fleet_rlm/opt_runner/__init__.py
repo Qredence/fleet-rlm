@@ -22,7 +22,6 @@ from .common import (
     JobAdmissionError,
     JobRunSpec,
     OptimizationBranchMode,
-    OptimizationRuntimeLike,
     ResolvedRoleCredential,
     coerce_target,
     env_path_for_target,

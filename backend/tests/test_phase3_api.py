@@ -1198,7 +1198,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
         skills=skills.SkillRegistry.load(other_dir, fallback_to_bundled=True),
         sessionmaker=offline.store,
     )
-    shared = (await dependencies._skill_registry(worker_b)).pin_names()["receipt-check"]
+    shared = (await dependencies.skill_registry(worker_b)).pin_names()["receipt-check"]
     assert (shared.body, shared.revision) == ("Use code RC-29.", digest)
     assert (await offline.client.get("/api/settings")).status_code == 200
     preview = await offline.client.get("/api/skills/receipt-check")
