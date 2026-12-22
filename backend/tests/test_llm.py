@@ -1,4 +1,4 @@
-"""Unit tests for fleet_rlm.llm: Fernet crypto, SSRF guards, /models probing, and DSPy 3.5 LM."""
+"""Unit tests for fleet_rlm.llm: Fernet crypto, SSRF guards, model lists, and DSPy 3.5 LM."""
 
 from __future__ import annotations
 
@@ -7,11 +7,11 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import dspy
-import httpx
 import pytest
 from cryptography.fernet import Fernet
 from dspy._vendor.lm15.transports import StdlibTransport
@@ -27,13 +27,12 @@ from fleet_rlm.llm import (
     ProviderModel,
     ProviderProbeError,
     build_dspy_lm,
-    chat_reasoning_efforts,
+    catalog_efforts,
     decrypt_secret,
     encrypt_secret,
     encryption_configured,
-    fetch_provider_models,
+    list_models,
     mask_secret_hint,
-    parse_models,
     resolve_decision_lm,
     settings_lm,
     validate_database_url,
@@ -65,8 +64,6 @@ def test_chat_effort_uses_the_provider_wire_format(monkeypatch, dialect, model, 
         raise Captured(json.loads(request.body))
 
     monkeypatch.setattr(StdlibTransport, "stream", capture)
-    assert effort in chat_reasoning_efforts(dialect, model)
-    assert chat_reasoning_efforts(dialect, model, "https://unknown.test/v1") == ()
     for selection in (None, effort):
         options = {"reasoning_effort": selection} if selection is not None else {}
         lm = build_dspy_lm(dialect, "auto", model, "stub", cache=False, **options)
@@ -289,89 +286,24 @@ def test_provider_dialects_registry_complete() -> None:
     assert PROVIDER_DIALECTS["openai_compatible"].default_api_mode == "chat"
 
 
-async def test_fetch_provider_models_all_auth_dialects(monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_dns(monkeypatch, ["93.184.216.34"])
-    seen_requests: list[httpx.Request] = []
+@pytest.mark.parametrize("dialect", PROVIDER_DIALECTS)
+@pytest.mark.parametrize("key", ["test-key", None])
+async def test_model_list_request(monkeypatch, model_server, dialect, key) -> None:
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "TYPESAFE_API_KEY"):
+        monkeypatch.setenv(name, "host-key")
+    entry = {"id": "a", "name": "a"}
+    model_server.reply = {"data": [entry]}
+    if dialect in {"gemini", "typesafe"}:
+        model_server.reply = {"models": [entry]}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_requests.append(request)
-        if request.url.host == "api.anthropic.com":
-            assert request.headers["x-api-key"] == "ant-key"
-            assert request.headers["anthropic-version"] == "2023-06-01"
-            assert request.url.params["limit"] == "1000"
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        {"id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5"},
-                        {"id": "claude-haiku-4-5", "display_name": "Claude Haiku 4.5"},
-                    ]
-                },
-            )
-        if request.url.host == "generativelanguage.googleapis.com":
-            assert request.headers["x-goog-api-key"] == "gem-key"
-            assert request.url.params["pageSize"] == "1000"
-            return httpx.Response(
-                200,
-                json={
-                    "models": [
-                        {
-                            "name": "models/gemini-2.5-pro",
-                            "displayName": "Gemini 2.5 Pro",
-                            "supportedGenerationMethods": ["generateContent"],
-                        },
-                        {
-                            "name": "models/text-embedding-004",
-                            "displayName": "Embedding",
-                            "supportedGenerationMethods": ["embedContent"],
-                        },
-                    ]
-                },
-            )
-        if request.url.host == "api.typesafe.ai":
-            assert request.headers["authorization"] == "Bearer ts-key"
-            assert request.url.path == "/v1/models"
-            return httpx.Response(200, json={"data": [{"id": "jev-latest"}]})
-        if request.url.host == "gw.example.test":
-            assert request.headers["authorization"] == "Bearer gw-key"
-            assert request.url.path == "/v1/models"
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        {"id": "gpt-4o-mini", "type": "language"},
-                        {"id": "text-embedding-3-small", "type": "embedding"},
-                        {"id": "dall-e-3", "architecture": {"output_modalities": ["image"]}},
-                    ]
-                },
-            )
-        return httpx.Response(404)
+    assert await list_models(dialect, model_server.url, key) == [ProviderModel(id="a", label="a")]
 
-    transport = httpx.MockTransport(handler)
-    original_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        lambda **kw: original_client(transport=transport, **kw),
-    )
-
-    ant_models = await fetch_provider_models("anthropic", None, "ant-key")
-    assert [model.id for model in ant_models] == ["claude-haiku-4-5", "claude-sonnet-4-5"]
-
-    gem_models = await fetch_provider_models("gemini", None, "gem-key")
-    assert gem_models == [ProviderModel(id="gemini-2.5-pro", label="Gemini 2.5 Pro")]
-
-    ts_models = await fetch_provider_models("typesafe", None, "ts-key")
-    assert ts_models == [ProviderModel(id="jev-latest", label="jev-latest")]
-
-    # TypeSafe with /v1 already on base_url must not double /v1/v1/models
-    ts_models_v1 = await fetch_provider_models("typesafe", "https://api.typesafe.ai/v1", "ts-key")
-    assert ts_models_v1 == ts_models
-
-    gw_models = await fetch_provider_models(
-        "openai_compatible", "https://gw.example.test/v1", "gw-key"
-    )
-    assert gw_models == [ProviderModel(id="gpt-4o-mini", label="gpt-4o-mini")]
+    [(path, headers)] = model_server.requests
+    query = {"anthropic": "?limit=1000", "gemini": "?pageSize=1000"}.get(dialect, "")
+    assert path == f"/v1/models{query}"
+    header = {"anthropic": "x-api-key", "gemini": "x-goog-api-key"}.get(dialect, "authorization")
+    assert headers[header].removeprefix("Bearer ") == (key or KEYLESS_API_KEY)
+    assert "host-key" not in str(headers)
 
 
 @pytest.mark.parametrize(
@@ -380,57 +312,121 @@ async def test_fetch_provider_models_all_auth_dialects(monkeypatch: pytest.Monke
         ({"id": "a", "name": "A"}, ProviderModel(id="a", label="A")),
         ({"id": "a", "display_name": "A", "name": "b"}, ProviderModel(id="a", label="A")),
         ({"id": "a", "owned_by": " acme "}, ProviderModel(id="a", label="a", owned_by="acme")),
-        ({"name": "models/a"}, ProviderModel(id="a", label="a")),
         ({"id": "a", "type": 3, "architecture": "x"}, ProviderModel(id="a", label="a")),
+        ({"id": "a", "type": "language"}, ProviderModel(id="a", label="a")),
+        ({"id": "a", "type": "model"}, ProviderModel(id="a", label="a")),
         ({"id": "two words"}, None),
         ({"id": "a\u200b"}, None),
         ({"id": "a", "type": "image"}, None),
-        ({}, None),
+        ({"id": "a", "architecture": {"output_modalities": ["image"]}}, None),
+        ({"id": 1}, None),
         ("a", None),
     ],
 )
-def test_parse_models_reads_what_providers_send(entry, expected) -> None:
-    found = [expected] if expected else []
-    assert parse_models({"data": [entry]}) == found
-    assert parse_models({"models": [entry]}) == found
+async def test_model_list_keeps_models_that_answer_in_text(model_server, entry, expected) -> None:
+    kept = ProviderModel(id="kept", label="kept")
+    model_server.reply = {"data": [{"id": "kept"}, entry, entry]}
+    found = await list_models("openai_compatible", model_server.url, "k")
+    assert found == [expected, kept] if expected else [kept]
 
 
-@pytest.mark.parametrize("payload", [[], None, {}, {"data": {}}, {"data": None}, {"models": "a"}])
-def test_parse_models_refuses_a_payload_without_a_list(payload) -> None:
-    with pytest.raises(ProviderProbeError):
-        parse_models(payload)
+async def test_gemini_model_list(model_server) -> None:
+    model_server.reply = {
+        "models": [
+            {
+                "name": "models/gemini-3.8-flash",
+                "displayName": "Gemini 3.8 Flash",
+                "supportedGenerationMethods": ["generateContent"],
+            },
+            {"name": "models/embed", "supportedGenerationMethods": ["embedContent"]},
+        ]
+    }
+    assert await list_models("gemini", model_server.url, "k") == [
+        ProviderModel(id="gemini-3.8-flash", label="Gemini 3.8 Flash")
+    ]
 
 
-async def test_fetch_provider_models_blocks_redirects_and_oversized_responses(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("dialect", "entry", "efforts"),
+    [
+        (
+            "anthropic",
+            {
+                "capabilities": {
+                    "effort": {
+                        "supported": True,
+                        "max": {"supported": True},
+                        "low": {"supported": True},
+                        "xhigh": {"supported": False},
+                    }
+                }
+            },
+            ("low", "max"),
+        ),
+        (
+            "openrouter",
+            {"reasoning": {"supported_efforts": ["high", "none"]}},
+            ("none", "high"),
+        ),
+        ("xai", {"capabilities": {"reasoning_effort": ["none", "low", "high"]}}, ("low", "high")),
+        (
+            "deepseek",
+            {"effort": {"supported_levels": ["low", "high", "max"]}},
+            ("low", "high", "max"),
+        ),
+        ("openai", {}, ()),
+        ("openai", {"reasoning": {"supported_efforts": ["new-level", "low", 3]}}, ("low",)),
+        ("openai", {"reasoning": {"supported_efforts": "low"}}, ()),
+        ("openai", {"reasoning": None, "capabilities": ["effort"]}, ()),
+    ],
+)
+async def test_model_list_reads_effort_levels(model_server, dialect, entry, efforts) -> None:
+    model_server.reply = {"data": [{"id": "a", **entry}]}
+    [model] = await list_models(dialect, model_server.url, "k")
+    assert model.efforts == efforts
+    assert ProviderModel.model_validate(json.loads(model.model_dump_json())) == model
+
+
+@pytest.mark.parametrize("dialect", ["openai", "openai_compatible"])
+@pytest.mark.parametrize(
+    ("status", "reply", "reason"),
+    [
+        (302, {}, None),
+        (401, {"error": {"message": "private upstream error"}}, "HTTP 401"),
+        (200, b"private upstream error", None),
+        (200, {"private upstream error": True}, None),
+        (200, {"data": []}, "listed no models"),
+    ],
+)
+async def test_model_list_failures_hide_the_reply(
+    model_server, dialect, status, reply, reason
 ) -> None:
-    _mock_dns(monkeypatch, ["93.184.216.34"])
+    model_server.status, model_server.reply = status, reply
+    with pytest.raises(ProviderProbeError, match=reason) as error:
+        await list_models(dialect, model_server.url, "test-key")
+    assert "private" not in str(error.value) and "test-key" not in str(error.value)
+    assert len(model_server.requests) == 1
 
-    def redirect_handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data"})
 
-    original_client = httpx.AsyncClient
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        lambda **kw: original_client(transport=httpx.MockTransport(redirect_handler), **kw),
+async def test_model_list_stops_waiting(monkeypatch, model_server) -> None:
+    monkeypatch.setattr("fleet_rlm.llm.catalog._TIMEOUT_SECONDS", 0.1)
+    model_server.before_reply = lambda: time.sleep(0.5)
+    with pytest.raises(ProviderProbeError, match="Timeout"):
+        await list_models("openai", model_server.url, "k")
+
+
+def test_catalog_efforts() -> None:
+    assert catalog_efforts("openai", "gpt-6-luna") == (
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
     )
-    with pytest.raises(ProviderProbeError, match="redirect"):
-        await fetch_provider_models("openai", "https://api.openai.com/v1", "sk-test-secret-12345")
-
-    big_payload = json.dumps({"data": [{"id": "m" * 1024} for _ in range(2500)]}).encode("utf-8")
-    assert len(big_payload) > 2 * 1024 * 1024
-
-    def oversized_handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=big_payload)
-
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        lambda **kw: original_client(transport=httpx.MockTransport(oversized_handler), **kw),
-    )
-    with pytest.raises(ProviderProbeError, match="2 MiB"):
-        await fetch_provider_models("openai", "https://api.openai.com/v1", "sk-test-secret-12345")
+    assert catalog_efforts("anthropic", "claude-opus-4-8")[:3] == ("low", "medium", "high")
+    assert catalog_efforts("openai", "gpt-4.1") == ()
+    assert catalog_efforts("openai", "unknown") == ()
 
 
 @pytest.mark.parametrize(

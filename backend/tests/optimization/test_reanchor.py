@@ -1,16 +1,16 @@
 """Calibrating the Skill selector and the memory gate with ReAnchor."""
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import dspy
-import httpx
 import pytest
 from pydantic import SecretStr
 from support.optimizer import BRANCH_URL, FakeMemoryLM, FakeSkillLM, run_optimizer, write_jsonl
 
-from fleet_rlm import evals, optimize, skills
+from fleet_rlm import evals, llm, optimize, skills
 from fleet_rlm import memory as memories_api
 from fleet_rlm.config import Settings
 from fleet_rlm.resources import BACKEND_ROOT
@@ -281,7 +281,7 @@ def test_optimize_production_skill_catalog_with_reanchor(
 
 
 def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
-    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_server
 ) -> None:
     dataset = write_jsonl(
         tmp_path / "memory_gate.jsonl",
@@ -421,14 +421,9 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
 
     # 4. Diagnostics capture auto_approve_fp_count (>=0.90) & Jev metadata safely.
     monkeypatch.setenv("TYPESAFE_API_KEY", "fake-key")
-    monkeypatch.setattr(
-        httpx,
-        "get",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            raise_for_status=lambda: None,
-            json=lambda: {"data": [{"id": "jev-latest", "release_date": "2026-10-22"}]},
-        ),
-    )
+    model_server.reply = {"models": [{"name": "jev-latest", "release_date": "2026-10-22"}]}
+    typesafe = replace(llm.PROVIDER_DIALECTS["typesafe"], default_base_url=model_server.url)
+    monkeypatch.setitem(llm.PROVIDER_DIALECTS, "typesafe", typesafe)
     fake_mem_lm = FakeMemoryLM(remember=0.96, other=0.94)
     fake_mem_lm.history = [{"response_model": "jev-2026-10-22"}]
     log_dir = tmp_path / "mem-logs"
@@ -461,10 +456,7 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
     assert (log_dir / "report.json").is_file()
 
     # Metadata network failure is non-fatal.
-    def fail_http(*_args, **_kwargs):
-        raise RuntimeError("network offline")
-
-    monkeypatch.setattr(httpx, "get", fail_http)
+    model_server.status = 503
     meta = optimize.reanchor._decision_model_metadata(fake_mem_lm, None)
     assert meta["configured_model"] == "typesafe:jev-latest"
     assert meta["resolved_model"] == "jev-2026-10-22"

@@ -3,7 +3,6 @@
 import json
 
 import dspy
-import httpx
 import pytest
 from dspy.utils.dummies import DummyLM
 from support.api import PAYLOAD
@@ -13,40 +12,22 @@ from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 
 
-async def test_models_reads_the_configured_gateway(offline, monkeypatch):
-    offline.settings.llm_base_url = "https://gateway.example/openai/v1/"
+async def test_models_reads_the_configured_gateway(offline, model_server):
+    offline.settings.llm_base_url = f"{model_server.url}/"
     offline.store.workspace_overrides = {"llm_model": "openai/default"}
-    requests = []
-
-    def gateway(request):
-        requests.append(request)
-        assert offline.store.checkouts == 0
-        assert request.url == httpx.URL("https://gateway.example/openai/v1/models")
-        assert request.headers["authorization"] == "Bearer offline"
-        return httpx.Response(
-            200,
-            json={
-                "data": [
-                    {"id": "org/z-model"},
-                    {"id": "openai/a-model", "architecture": {"output_modalities": ["text"]}},
-                    {"id": "org/z-model"},
-                    {"id": "org/chat-model", "type": "language"},
-                    {"id": "claude-model", "display_name": "Claude", "type": "model"},
-                    {"id": "bfl/flux-2-pro", "type": "image"},
-                    {"id": "openai/text-embedding-3-small", "type": "embedding"},
-                    {"id": "image-only", "architecture": {"output_modalities": ["image"]}},
-                    {"id": "invalid id"},
-                    {},
-                ]
-            },
-        )
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(gateway), follow_redirects=False)
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    model_server.reply = {
+        "data": [
+            {"id": "org/z-model"},
+            {"id": "openai/a-model", "display_name": "A"},
+            {"id": "org/image-model", "type": "image"},
+        ]
+    }
+    checkouts = []
+    model_server.before_reply = lambda: checkouts.append(offline.store.checkouts)
     assert (
         await offline.client.get("/api/models", headers={"Authorization": ""})
     ).status_code == 401
-    assert not requests
+    assert not model_server.requests
     response = await offline.client.get("/api/models")
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "private, no-store"
@@ -54,41 +35,26 @@ async def test_models_reads_the_configured_gateway(offline, monkeypatch):
         "workspace_default": "openai/default",
         "catalog_status": "ready",
         "models": [
-            {"id": "openai/claude-model", "label": "claude-model"},
             {"id": "openai/openai/a-model", "label": "openai/a-model"},
-            {"id": "openai/org/chat-model", "label": "org/chat-model"},
             {"id": "openai/org/z-model", "label": "org/z-model"},
         ],
     }
-    assert len(requests) == 1
+    [(path, headers)] = model_server.requests
+    assert path == "/v1/models" and headers["authorization"] == "Bearer offline"
+    assert checkouts == [0]
 
 
-@pytest.mark.parametrize("failure", ["unconfigured", "redirect", "bad-shape", "timeout"])
-async def test_models_falls_back_to_default(offline, monkeypatch, failure):
-    offline.settings.llm_base_url = (
-        None if failure == "unconfigured" else "https://gateway.example/v1"
-    )
-    requests = []
-
-    def gateway(request):
-        requests.append(request)
-        if failure == "timeout":
-            raise httpx.ReadTimeout("private upstream error", request=request)
-        if failure == "redirect":
-            return httpx.Response(302, headers={"Location": "https://other.example/models"})
-        return httpx.Response(200, json={"private upstream response": True})
-
-    client = httpx.AsyncClient(transport=httpx.MockTransport(gateway), follow_redirects=False)
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+@pytest.mark.parametrize("configured", [False, True])
+async def test_models_falls_back_to_default(offline, model_server, configured):
+    offline.settings.llm_base_url = model_server.url if configured else None
+    model_server.status = 500
     response = await offline.client.get("/api/models")
-    unconfigured = failure == "unconfigured"
     assert response.status_code == 200
     assert response.json() == {
         "workspace_default": offline.settings.llm_model,
-        "catalog_status": "unconfigured" if unconfigured else "unavailable",
+        "catalog_status": "unavailable" if configured else "unconfigured",
         "models": [],
     }
-    assert len(requests) == (0 if unconfigured else 1)
 
 
 @pytest.mark.parametrize("model_id", ["openai/gpt-6-luna", "gpt-6-luna"])
@@ -130,6 +96,8 @@ async def test_chat_model_reports_and_persists_model_bound_effort(offline, model
     cleared = await offline.client.patch(offline.base, json={"reasoning_override": None})
     assert cleared.json()["reasoning_override"] is None
     assert (await offline.client.get(url)).json()["effort"] is None
+    offline.settings.llm_base_url = "https://gateway.example/v1"
+    assert (await offline.client.get(url)).json()["efforts"] == []
 
 
 _NO_GATE = {

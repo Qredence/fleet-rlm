@@ -1618,7 +1618,10 @@
                 {
                   "id": "string",
                   "label?": "string | null",
-                  "owned_by?": "string | null"
+                  "owned_by?": "string | null",
+                  "efforts?": [
+                    "string"
+                  ]
                 }
               ],
               "last_tested_at?": "string:date-time | null",
@@ -1719,7 +1722,10 @@
             {
               "id": "string",
               "label?": "string | null",
-              "owned_by?": "string | null"
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
             }
           ],
           "last_tested_at?": "string:date-time | null",
@@ -1792,7 +1798,10 @@
             {
               "id": "string",
               "label?": "string | null",
-              "owned_by?": "string | null"
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
             }
           ],
           "count?": {
@@ -1914,7 +1923,10 @@
             {
               "id": "string",
               "label?": "string | null",
-              "owned_by?": "string | null"
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
             }
           ],
           "last_tested_at?": "string:date-time | null",
@@ -1969,7 +1981,10 @@
               {
                 "id": "string",
                 "label?": "string | null",
-                "owned_by?": "string | null"
+                "owned_by?": "string | null",
+                "efforts?": [
+                  "string"
+                ]
               }
             ],
             "last_tested_at?": "string:date-time | null",
@@ -1980,7 +1995,10 @@
             {
               "id": "string",
               "label?": "string | null",
-              "owned_by?": "string | null"
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
             }
           ],
           "count": "integer"

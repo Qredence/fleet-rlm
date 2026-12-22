@@ -5,7 +5,6 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
@@ -288,24 +287,6 @@ async def _workspace_settings_view(
     )
 
 
-async def _gateway_models(base_url: str, api_key: str) -> list[str]:
-    base = httpx.URL(base_url)
-    if (
-        base.scheme not in {"http", "https"}
-        or not base.host
-        or base.userinfo
-        or base.query
-        or base.fragment
-    ):
-        raise ValueError("Invalid model gateway base URL")
-    url = base.copy_with(raw_path=base.raw_path.rstrip(b"/") + b"/models")
-    async with asyncio.timeout(5), httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
-        response = await client.get(url, headers={"Authorization": f"Bearer {api_key}"})
-        response.raise_for_status()
-        payload = response.json()
-    return [model.id for model in llm.parse_models(payload)]
-
-
 @router.get("/models")
 async def list_models(runtime: RuntimeDep, response: Response, request: Request) -> ModelCatalog:
     effective = await effective_settings(runtime)
@@ -331,18 +312,14 @@ async def list_models(runtime: RuntimeDep, response: Response, request: Request)
     status: Literal["ready", "unavailable", "unconfigured"] = "unconfigured"
     if effective.llm_base_url:
         try:
-            names = await _gateway_models(
-                effective.llm_base_url, effective.llm_api_key.get_secret_value()
+            found = await llm.list_models(
+                "openai_compatible",
+                effective.llm_base_url,
+                effective.llm_api_key.get_secret_value(),
             )
-            models.extend(CatalogModel(id=f"openai/{name}", label=name) for name in names)
+            models.extend(CatalogModel(id=f"openai/{model.id}", label=model.id) for model in found)
             status = "ready"
-        except (
-            httpx.HTTPError,
-            httpx.InvalidURL,
-            llm.ProviderProbeError,
-            TimeoutError,
-            ValueError,
-        ):
+        except llm.ProviderProbeError:
             status = "unavailable"
     return ModelCatalog(
         workspace_default=local_default or effective.llm_model,

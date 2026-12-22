@@ -16,6 +16,7 @@ from ..config import (
     ExecTimeoutSeconds,
     HistoryMaxChars,
     HistoryMaxTurns,
+    ProviderDialect,
     RlmMaxDepth,
     RlmMaxIters,
     RlmMaxLlmCalls,
@@ -193,38 +194,45 @@ def _chat_model_label(name: str) -> str:
     return re.sub(r"-(luna|sol|astra|terra)$", lambda match: " " + match[1].title(), label)
 
 
+def _catalog_route(lm: dspy.LM, name: str) -> tuple[str, str | None]:
+    """The model name DSPy sends, and its catalog provider when it goes to that provider itself."""
+    selection = select_backend(lm)
+    if (route := selection.resolution) is None:
+        return name, None
+    provider = route.provider.removesuffix("-chat")
+    spec = llm.PROVIDER_DIALECTS.get(cast(ProviderDialect, provider))
+    base = selection.clients.get("api_base") or selection.clients.get("base_url")
+    direct = spec and (not base or base.rstrip("/") == spec.default_base_url)
+    return route.model, provider if direct and selection.native else None
+
+
 async def primary_chat_model(
     runtime: Runtime, effective: Settings, override: str | None, local_primary: str | None = None
 ) -> ChatModel:
     selected = override or local_primary or effective.llm_model
+    efforts: tuple[str, ...] = ()
     if chatgpt_plan.is_plan_model(selected):
         name = selected.split("/", 2)[-1]
-        return ChatModel(
-            id=selected,
-            label=_chat_model_label(name),
-            efforts=llm.chat_reasoning_efforts("chatgpt", name),
-        )
-    if selected.startswith("provider/"):
-        try:
-            provider, name = await _registered_model(runtime, selected)
-        except ValueError as error:
-            raise HTTPException(409, str(error)) from error
-        lm = llm.build_dspy_lm(
-            provider.dialect,
-            provider.api_mode,
-            name,
-            base_url=provider.base_url,
-        )
+        catalog = "openai"
     else:
-        name = re.split(r"[/:]", selected, maxsplit=1)[-1]
-        lm = llm.settings_lm(effective, selected)
-    selection = select_backend(lm)
-    efforts = ()
-    if route := selection.resolution:
-        name = route.model
-        if selection.native:
-            base = selection.clients.get("api_base") or selection.clients.get("base_url")
-            efforts = llm.chat_reasoning_efforts(route.provider.removesuffix("-chat"), name, base)
+        if selected.startswith("provider/"):
+            try:
+                provider, name = await _registered_model(runtime, selected)
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from error
+            efforts = next((m.efforts for m in cached_models(provider) if m.id == name), ())
+            lm = llm.build_dspy_lm(
+                provider.dialect,
+                provider.api_mode,
+                name,
+                base_url=provider.base_url,
+            )
+        else:
+            name = re.split(r"[/:]", selected, maxsplit=1)[-1]
+            lm = llm.settings_lm(effective, selected)
+        name, catalog = _catalog_route(lm, name)
+    if catalog and not efforts:
+        efforts = await asyncio.to_thread(llm.catalog_efforts, catalog, name)
     return ChatModel(id=selected, label=_chat_model_label(name), efforts=efforts)
 
 

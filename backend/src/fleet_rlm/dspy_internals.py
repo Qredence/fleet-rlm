@@ -10,6 +10,7 @@ from typing import Any
 import dspy
 from dspy.clients.backend_selection import select_backend
 from dspy.clients.call_context import adapter_fallback_scope
+from dspy.clients.model_metadata import model_info
 from dspy.primitives.repl_types import (
     REPL_ENTRY_KEY,
     ExtractFallbackMarker,
@@ -32,6 +33,7 @@ __all__ = [
     "UsageTracker",
     "adapter_fallback_scope",
     "interpreter_rules",
+    "model_info",
     "replace_tools",
     "select_backend",
     "tool_docs",

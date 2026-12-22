@@ -1,5 +1,6 @@
 """ReAnchor calibration for the skill selector and memory gate."""
 
+import asyncio
 import logging
 import os
 import threading
@@ -11,7 +12,6 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import dspy
-import httpx
 from dspy.experimental import ReAnchor
 
 from .. import datasets, llm, rlm, skills
@@ -276,15 +276,8 @@ def _typesafe_catalog_entry(model: str, credential: RoleModelConfig | None) -> d
     if not model.startswith("typesafe:") or not api_key:
         return {}
     model_id = model.removeprefix("typesafe:").strip()
-    base_url = (url or "https://api.typesafe.ai/v1").rstrip("/").removesuffix("/models")
     try:
-        response = httpx.get(
-            f"{base_url}/models",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=5.0,
-        )
-        response.raise_for_status()
-        listed = llm.listed_models(response.json())
+        listed = asyncio.run(llm.listed_models("typesafe", url, api_key))
     except Exception as error:
         _LOG.debug("Skipping non-fatal TypeSafe model metadata lookup: %s", error)
         return {}
