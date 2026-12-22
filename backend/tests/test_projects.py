@@ -231,6 +231,24 @@ async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
     assert (await c.get(f"{t.files}/{file_id}")).status_code == 503
 
 
+async def test_edit_survives_a_lost_commit_acknowledgement(project, monkeypatch):
+    t = project
+    head = (await t.client.post(t.files, json=request(t.file))).json()
+    url = f"{t.files}/{head['id']}/versions"
+    edit = dict(data={"request_id": str(uuid4())}, files={"file": ("rows.csv", b"30,40")})
+    publish = projects.publish_edit
+
+    async def lose_ack(*args, **kwargs):
+        await publish(*args, **kwargs)
+        raise OperationalError("commit", {}, RuntimeError("ack lost"))
+
+    monkeypatch.setattr(projects, "publish_edit", lose_ack)
+    assert (await t.client.post(url, **edit)).status_code == 503
+    replay = await t.client.post(url, **edit)
+    assert replay.status_code == 200
+    assert (await t.client.get(f"{t.files}/{replay.json()['id']}")).content == b"30,40"
+
+
 async def test_session_lists_report_the_latest_turn(project):
     t = project
     other = (await t.client.post("/api/sessions", json={"project_id": t.p})).json()["id"]

@@ -4,29 +4,27 @@ import asyncio
 import hashlib
 import logging
 import unicodedata
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import projects as catalog
 from ..db.models import Deliverable, ProjectFile, Run, Session
 from ..storage import StorageError, StorageIntegrityError, StorageObjectMissing
-from .dependencies import (
-    Runtime,
-    _safe_component,
-    _try_object_cleanup,
-    spool_upload,
-)
+from .dependencies import Runtime, _safe_component, _try_object_cleanup
 
 _TRANSFER_SECONDS = 240
-_transfers: set[asyncio.Task[None]] = set()
+_transfers: set[asyncio.Task[str | None]] = set()
 
 
 _SEARCHABLE_SUFFIXES = {
@@ -78,57 +76,79 @@ def _version(row: ProjectFile, freshness: catalog.Freshness | None = None) -> Ve
     return Version.model_validate(row).model_copy(update={"freshness": freshness})
 
 
-async def _committed(factory: catalog.SessionFactory, row: ProjectFile) -> Version:
+async def _committed(db: AsyncSession, row: ProjectFile) -> Version:
     if row.revision is None:
         return _version(row)
-    async with factory() as db:
-        verdicts = await catalog.freshness(db, row.project_id, row.revision, [row])
+    verdicts = await catalog.freshness(db, row.project_id, row.revision, [row])
     return _version(row, verdicts[row.id])
 
 
-def _read_search_preview(path: Path) -> bytes:
-    with path.open("rb") as handle:
-        preview = handle.read(65536)
-        if not preview or b"\x00" in preview:
-            return b""
-        while chunk := handle.read(1024 * 1024):
-            if b"\x00" in chunk:
-                return b""
-        return preview
-
-
-async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes | Path) -> None:
+async def _transfer(runtime: Runtime, row: ProjectFile, source: str | bytes) -> str | None:
+    """Copy a stored object or upload new content, and return the text that search may show."""
     if isinstance(source, str):
         preview = await runtime.storage.copy_verified(
             source, row.object_key, sha256=row.sha256, size=row.size_bytes
         )
-    elif isinstance(source, Path):
-        try:
-            if await runtime.storage.put_object(row.object_key, source) != (
-                row.sha256,
-                row.size_bytes,
-            ):
-                raise StorageIntegrityError("Edit verification failed")
-            preview = (
-                await asyncio.to_thread(_read_search_preview, source)
-                if Path(row.path).suffix.lower() in _SEARCHABLE_SUFFIXES
-                else b""
-            )
-        finally:
-            await asyncio.to_thread(source.unlink, missing_ok=True)
     else:
-        with TemporaryDirectory(prefix="fleet-note-") as directory:
-            path = Path(directory) / "answer.txt"
+        with TemporaryDirectory(prefix="fleet-save-") as directory:
+            path = Path(directory) / "content"
             await asyncio.to_thread(path.write_bytes, source)
-            if await runtime.storage.put_object(row.object_key, path) != (
-                row.sha256,
-                row.size_bytes,
-            ):
-                raise StorageIntegrityError("Note verification failed")
+            stored = await runtime.storage.put_object(row.object_key, path)
+        if stored != (row.sha256, row.size_bytes):
+            raise StorageIntegrityError("Save verification failed")
         preview = b"" if b"\x00" in source else source[:65536]
+    searchable = Path(row.path).suffix.lower() in _SEARCHABLE_SUFFIXES
+    if not searchable or not preview or b"\x00" in preview:
+        return None
+    return preview.decode("utf-8", "replace")
 
-    if preview and b"\x00" not in preview and Path(row.path).suffix.lower() in _SEARCHABLE_SUFFIXES:
-        row.search_text = preview[:65536].decode("utf-8", "replace")
+
+async def _copy_and_commit(
+    runtime: Runtime,
+    row: ProjectFile,
+    source: str | bytes,
+    publish: Callable[..., Awaitable[ProjectFile]],
+) -> ProjectFile:
+    # The blocking SDK can outlive the deadline. Only this request may commit.
+    transfer = asyncio.create_task(_transfer(runtime, row, source))
+    _transfers.add(transfer)
+    transfer.add_done_callback(_transfers.discard)
+    try:
+        search_text = await asyncio.wait_for(asyncio.shield(transfer), _TRANSFER_SECONDS)
+        return await publish(search_text=search_text)
+    except (Exception, asyncio.CancelledError) as error:
+        # A lost commit acknowledgement must never cause deletion of a committed object.
+        with suppress(SQLAlchemyError):
+            await catalog.abandon(runtime.sessionmaker, row.id)
+        # An edit brings its own content, so it has no source to lose.
+        if isinstance(error, StorageObjectMissing) and row.source_kind != "edit":
+            raise HTTPException(409, "Source unavailable. Refresh before retrying.") from error
+        if isinstance(error, (StorageError, TimeoutError, SQLAlchemyError)):
+            raise HTTPException(
+                503,
+                "Save unavailable. Retry the same request to check its status.",
+                headers={"Retry-After": "2"},
+            ) from error
+        raise
+
+
+async def _finish(
+    runtime: Runtime,
+    response: Response,
+    row: ProjectFile,
+    source: str | bytes | None,
+    publish: Callable[..., Awaitable[ProjectFile]],
+) -> Version:
+    """Commit a new receipt, or report the earlier save when there is nothing to copy."""
+    if source is not None:
+        row = await _copy_and_commit(runtime, row, source, publish)
+    elif row.state == "staging":
+        response.status_code = 202
+        response.headers["Retry-After"] = "2"
+    else:
+        response.status_code = 200
+    async with runtime.sessionmaker() as db:
+        return await _committed(db, row)
 
 
 async def _save(
@@ -140,38 +160,8 @@ async def _save(
 ) -> Version:
     factory = runtime.sessionmaker
     row, source = await catalog.reserve(factory, project_id, payload, deliverable=deliverable)
-    if source is None:
-        response.status_code = 200 if row.state == "committed" else 202
-        if row.state == "staging":
-            response.headers["Retry-After"] = "2"
-        return await _committed(factory, row)
-    try:
-        # The blocking SDK can outlive the deadline. Only this request may commit.
-        transfer = asyncio.create_task(_transfer(runtime, row, source))
-        _transfers.add(transfer)
-        transfer.add_done_callback(_transfers.discard)
-        async with asyncio.timeout(_TRANSFER_SECONDS):
-            await asyncio.shield(transfer)
-        committed = await catalog.publish(factory, row, payload, deliverable=deliverable)
-    except (Exception, asyncio.CancelledError) as error:
-        # A lost commit acknowledgement must never cause deletion of a committed object.
-        with suppress(SQLAlchemyError):
-            await catalog.abandon(factory, row.id)
-        if isinstance(error, StorageObjectMissing):
-            raise HTTPException(409, "Source unavailable. Refresh before retrying.") from error
-        if isinstance(error, (StorageError, TimeoutError, SQLAlchemyError)):
-            raise HTTPException(
-                503,
-                "Save unavailable. Retry the same request to check its status.",
-                headers={"Retry-After": "2"},
-            ) from error
-        raise
-    return await _committed(factory, committed)
-
-
-def _measure(path: Path) -> tuple[str, int]:
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest(), file.tell()
+    publish = partial(catalog.publish, factory, row, payload, deliverable=deliverable)
+    return await _finish(runtime, response, row, source, publish)
 
 
 async def _save_edit(
@@ -182,48 +172,19 @@ async def _save_edit(
     response: Response,
     runtime: Runtime,
 ) -> Version:
-    with NamedTemporaryFile(prefix="fleet-edit-", delete=False) as temporary:
-        spool_path = Path(temporary.name)
-    handed_off = False
-    try:
-        await spool_upload(upload, spool_path, catalog.MAX_EDIT_BYTES)
-        sha256, size_bytes = await asyncio.to_thread(_measure, spool_path)
-        factory = runtime.sessionmaker
-        row, should_upload = await catalog.reserve_edit(
-            factory,
-            project_id,
-            file_id=file_id,
-            request_id=request_id,
-            sha256=sha256,
-            size_bytes=size_bytes,
-        )
-        if not should_upload:
-            response.status_code = 200 if row.state == "committed" else 202
-            if row.state == "staging":
-                response.headers["Retry-After"] = "2"
-            return await _committed(factory, row)
-        try:
-            transfer = asyncio.create_task(_transfer(runtime, row, spool_path))
-            handed_off = True
-            _transfers.add(transfer)
-            transfer.add_done_callback(_transfers.discard)
-            async with asyncio.timeout(_TRANSFER_SECONDS):
-                await asyncio.shield(transfer)
-            committed = await catalog.publish_edit(factory, row)
-        except (Exception, asyncio.CancelledError) as error:
-            with suppress(SQLAlchemyError):
-                await catalog.abandon(factory, row.id)
-            if isinstance(error, (StorageError, TimeoutError, SQLAlchemyError)):
-                raise HTTPException(
-                    503,
-                    "Save unavailable. Retry the same request to check its status.",
-                    headers={"Retry-After": "2"},
-                ) from error
-            raise
-        return await _committed(factory, committed)
-    finally:
-        if not handed_off:
-            await asyncio.to_thread(spool_path.unlink, missing_ok=True)
+    content = await upload.read()  # The route bounds the body.
+    digest = await asyncio.to_thread(hashlib.sha256, content)
+    factory = runtime.sessionmaker
+    row, created = await catalog.reserve_edit(
+        factory,
+        project_id,
+        file_id=file_id,
+        request_id=request_id,
+        sha256=digest.hexdigest(),
+        size_bytes=len(content),
+    )
+    publish = partial(catalog.publish_edit, factory, row)
+    return await _finish(runtime, response, row, content if created else None, publish)
 
 
 def _results(project_id: UUID, session_id: UUID, *columns):
@@ -253,15 +214,8 @@ async def retry_result(
         item = await db.scalar(_results(project_id, session_id).where(Deliverable.id == item_id))
         if item is None:
             raise HTTPException(404, "Thread result not found")
-        if item.published_id:
-            saved = await db.get(ProjectFile, item.published_id)
-            if saved is not None:
-                verdicts = (
-                    await catalog.freshness(db, saved.project_id, saved.revision, [saved])
-                    if saved.revision is not None
-                    else {}
-                )
-                return _version(saved, verdicts.get(saved.id))
+        if item.published_id and (saved := await db.get(ProjectFile, item.published_id)):
+            return await _committed(db, saved)
         name = Path(item.path)
         suffix = hashlib.sha256(f"{session_id}/{item.path}".encode()).hexdigest()[:20]
         stem = name.stem.encode()[:140].decode(errors="ignore")
@@ -295,7 +249,7 @@ async def retry_result(
                 kind="file",
                 session_id=session_id,
                 file_id=item.file_id,
-                version=hashlib.sha256(item.object_key.encode()).hexdigest(),
+                version=item.version,
                 sha256=item.sha256,
             ),
         )

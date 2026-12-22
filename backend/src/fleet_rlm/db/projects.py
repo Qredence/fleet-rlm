@@ -20,6 +20,7 @@ from .models import (
     File,
     Project,
     ProjectFile,
+    ProjectFileSource,
     Run,
     Session,
     SessionFactory,
@@ -158,17 +159,58 @@ class Save(BaseModel, extra="forbid"):
 
 
 @dataclass(frozen=True)
-class _Answer:
-    """Reviewed answer bytes and the project versions its run opened."""
+class _Source:
+    """Reviewed content and the turn or file it came from."""
 
-    content: bytes
-    run_id: UUID
-    inputs: list[dict] | None
+    content: str | bytes  # The key of a stored object, or a saved answer.
+    size_bytes: int
+    kind: ProjectFileSource
+    run_id: UUID | None
+    file_id: UUID | None = None
+    version: str | None = None
 
 
-async def _deliverable_item(
-    db: AsyncSession, session_id: UUID, deliverable: UUID
-) -> Deliverable | None:
+async def _lock_source_session(db: AsyncSession, project_id: UUID, session_id: UUID) -> None:
+    if (await _lock_session(db, session_id)).project_id != project_id:
+        raise ProjectError("Source not found", 404)
+
+
+async def _source(db: AsyncSession, project_id: UUID, source: FileSource | AnswerSource) -> _Source:
+    await _lock_source_session(db, project_id, source.session_id)
+    if isinstance(source, FileSource):
+        file = await db.scalar(
+            select(File)
+            .where(File.id == source.file_id, File.session_id == source.session_id)
+            .with_for_update()
+        )
+        if file is None:
+            raise ProjectError("File not found", 404)
+        if file.path.startswith(INLINE_DOCUMENT_PREFIX):
+            raise ProjectError("Inline messages cannot be published", 422)
+        if file.version != source.version or file.sha256 != source.sha256:
+            raise ProjectError("Source file changed")
+        return _Source(
+            file.object_key, file.size_bytes, file.kind, file.origin_run_id, file.id, file.version
+        )
+    run = await db.scalar(
+        select(Run)
+        .where(Run.id == source.run_id, Run.session_id == source.session_id, Run.kind == "root")
+        .with_for_update()
+    )
+    if run is None:
+        raise ProjectError("Answer not found", 404)
+    if run.status != "completed" or not run.answer:
+        raise ProjectError("A completed answer is required")
+    content = run.answer.encode()
+    if hashlib.sha256(content).hexdigest() != source.sha256:
+        raise ProjectError("Reviewed answer changed")
+    return _Source(content, len(content), "answer", run.id)
+
+
+async def _thread_result(
+    db: AsyncSession, project_id: UUID, session_id: UUID, deliverable: UUID
+) -> Deliverable:
+    await _lock_source_session(db, project_id, session_id)
     query = (
         select(Deliverable)
         .join(Run)
@@ -180,84 +222,43 @@ async def _deliverable_item(
         )
         .with_for_update(of=Deliverable)
     )
-    return (await db.scalars(query)).one_or_none()
+    item = await db.scalar(query)
+    if item is None:
+        raise ProjectError("Thread result not found", 404)
+    return item
 
 
-def _deliverable_file(
-    session_id: UUID, item: Deliverable, source: FileSource | AnswerSource
-) -> File:
-    file = File(
-        id=item.file_id,
-        session_id=session_id,
-        path=item.path,
-        kind="artifact",
-        origin_run_id=item.run_id,
-        object_key=item.object_key,
-        size_bytes=item.size_bytes,
-        sha256=item.sha256,
-    )
-    if (
-        not isinstance(source, FileSource)
-        or source.file_id != file.id
-        or source.version != file.version
-        or source.sha256 != file.sha256
-    ):
-        raise ProjectError("Source file changed")
-    return file
+async def _published(db: AsyncSession, item: Deliverable) -> ProjectFile | None:
+    return await db.get(ProjectFile, item.published_id) if item.published_id else None
 
 
-async def _source(
-    db: AsyncSession,
-    project_id: UUID,
-    source: FileSource | AnswerSource,
-) -> File | _Answer:
-    member = await _lock_session(db, source.session_id)
-    if member.project_id != project_id:
-        raise ProjectError("Source not found", 404)
-    if isinstance(source, FileSource):
-        file = await db.scalar(
-            select(File)
-            .where(File.id == source.file_id, File.session_id == member.id)
-            .with_for_update()
+async def _in_flight(
+    db: AsyncSession, project_id: UUID, path: str, item: Deliverable
+) -> ProjectFile | None:
+    """Find another request that is still saving this thread result."""
+    return await db.scalar(
+        select(ProjectFile)
+        .where(
+            ProjectFile.project_id == project_id,
+            ProjectFile.path == path,
+            ProjectFile.source_version == item.version,
+            ProjectFile.state == "staging",
+            ProjectFile.retry_at > func.clock_timestamp(),
         )
-        if file is None:
-            raise ProjectError("File not found", 404)
-        if file.path.startswith(INLINE_DOCUMENT_PREFIX):
-            raise ProjectError("Inline messages cannot be published", 422)
-        if file.version != source.version or file.sha256 != source.sha256:
-            raise ProjectError("Source file changed")
-        return file
-    run = await db.scalar(
-        select(Run)
-        .where(Run.id == source.run_id, Run.session_id == member.id, Run.kind == "root")
-        .with_for_update()
+        .order_by(ProjectFile.created_at.desc())
+        .limit(1)
     )
-    if run is None:
-        raise ProjectError("Answer not found", 404)
-    if run.status != "completed" or not run.answer:
-        raise ProjectError("A completed answer is required")
-    content = run.answer.encode()
-    if hashlib.sha256(content).hexdigest() != source.sha256:
-        raise ProjectError("Reviewed answer changed")
-    return _Answer(content, run.id, run.project_inputs)
 
 
-async def _lineage(db: AsyncSession, source: File | _Answer) -> list[str] | None:
+async def _lineage(db: AsyncSession, source: _Source) -> list[str] | None:
     """Record opened versions conservatively. None means the inputs are unknown."""
-    if isinstance(source, File):
-        if source.kind == "input" and source.origin_run_id is None:
-            return []  # A person's upload is a primary source.
-        inputs = (
-            await db.scalar(select(Run.project_inputs).where(Run.id == source.origin_run_id))
-            if source.origin_run_id is not None
-            else None
-        )
-    else:
-        inputs = source.inputs
+    if source.run_id is None:
+        return [] if source.kind == "input" else None  # A person's upload is a primary source.
+    inputs = await db.scalar(select(Run.project_inputs).where(Run.id == source.run_id))
     return sorted({str(item["id"]) for item in inputs}) if inputs else None
 
 
-async def _check_head_path(
+async def _check_head(
     db: AsyncSession, project_id: UUID, path: str, expected_file_id: UUID | None
 ) -> None:
     head = await db.scalar(
@@ -277,186 +278,142 @@ async def _check_head_path(
         )
 
 
-async def _check_head(db: AsyncSession, project_id: UUID, save: Save) -> None:
-    await _check_head_path(db, project_id, save.path, save.expected_file_id)
+async def _can_commit(db: AsyncSession, receipt: ProjectFile) -> bool:
+    return receipt.state == "staging" and bool(
+        await db.scalar(select(func.clock_timestamp() < receipt.retry_at))
+    )
 
 
-async def _existing_receipt(
+async def _lock_request(
     db: AsyncSession, project_id: UUID, request_id: UUID, digest: str
-) -> ProjectFile | None:
+) -> tuple[Project, ProjectFile | None]:
+    """Lock the project and find what an earlier attempt at this request saved."""
+    project = await db.get(Project, project_id, with_for_update=True)
+    if project is None:
+        raise ProjectError("Project not found", 404)
     receipt = await db.scalar(
         select(ProjectFile).where(
             ProjectFile.project_id == project_id, ProjectFile.request_id == request_id
         )
     )
-    if receipt is None:
-        return None
-    if receipt.request_digest != digest:
-        raise ProjectError("Request ID already used for a different save")
-    if receipt.state == "staging" and await db.scalar(
-        select(func.clock_timestamp() >= receipt.retry_at)
-    ):
-        # The writer's lease ended. Its commit now fails, so report the outcome.
-        receipt.state = "abandoned"
-    if receipt.state == "abandoned":
-        # 410 tells the client this receipt can never commit, so a new one is safe.
-        raise ProjectError("Save abandoned. Retry with a new request ID.", 410)
-    return receipt
+    if receipt is not None:
+        if receipt.request_digest != digest:
+            raise ProjectError("Request ID already used for a different save")
+        if receipt.state != "committed" and not await _can_commit(db, receipt):
+            # 410 tells the client this receipt can never commit, so a new one is safe.
+            raise ProjectError("Save abandoned. Retry with a new request ID.", 410)
+    return project, receipt
 
 
-async def _reserve_deliverable(
-    db: AsyncSession, project: Project, project_id: UUID, save: Save, deliverable: UUID
-) -> tuple[ProjectFile | None, File | None]:
-    member = await _lock_session(db, save.source.session_id)
-    if member.project_id != project_id:
-        raise ProjectError("Source not found", 404)
-    item = await _deliverable_item(db, member.id, deliverable)
-    if item is None:
-        raise ProjectError("Thread result not found", 404)
-    if item.published_id is not None and (saved := await db.get(ProjectFile, item.published_id)):
-        return saved, None
-    source = _deliverable_file(member.id, item, save.source)
-    active = await db.scalar(
-        select(ProjectFile)
-        .where(
-            ProjectFile.project_id == project_id,
-            ProjectFile.state == "staging",
-            ProjectFile.retry_at > func.clock_timestamp(),
-            ProjectFile.path == save.path,
-            ProjectFile.source_session_id == member.id,
-            ProjectFile.source_run_id == item.run_id,
-            ProjectFile.source_file_id == item.file_id,
-            ProjectFile.source_version == source.version,
-            ProjectFile.sha256 == item.sha256,
-        )
-        .order_by(ProjectFile.created_at.desc())
-        .limit(1)
+def _new_receipt(project_id: UUID, **columns) -> ProjectFile:
+    """Reserve an object key. Its writer has five minutes to copy the content and commit."""
+    file_id = uuid4()
+    return ProjectFile(
+        id=file_id,
+        project_id=project_id,
+        object_key=f"projects/{project_id}/objects/{file_id}",
+        state="staging",
+        retry_at=func.clock_timestamp() + timedelta(minutes=5),
+        **columns,
     )
-    if active is not None:
-        return active, None
-    if project.archived_at:
-        raise ProjectError("Project is archived")
-    return None, source
 
 
 async def reserve(
     factory: SessionFactory, project_id: UUID, save: Save, *, deliverable: UUID | None = None
 ) -> tuple[ProjectFile, str | bytes | None]:
+    """Return a new receipt with the content to copy, or an existing save without any."""
     digest = hashlib.sha256(save.model_dump_json().encode()).hexdigest()
     async with factory.begin() as db:
-        project = await db.get(Project, project_id, with_for_update=True)
-        if project is None:
-            raise ProjectError("Project not found", 404)
-        if existing := await _existing_receipt(db, project_id, save.request_id, digest):
-            return existing, None
-        if deliverable is not None:
-            reused, deliverable_source = await _reserve_deliverable(
-                db, project, project_id, save, deliverable
+        project, existing = await _lock_request(db, project_id, save.request_id, digest)
+        item = None
+        if existing is None and deliverable is not None:
+            item = await _thread_result(db, project_id, save.source.session_id, deliverable)
+            existing = await _published(db, item) or await _in_flight(
+                db, project_id, save.path, item
             )
-            if reused is not None:
-                return reused, None
-            assert deliverable_source is not None
-            source: File | _Answer = deliverable_source
-        else:
-            if project.archived_at:
-                raise ProjectError("Project is archived")
+        if existing is not None:
+            return existing, None
+        if project.archived_at:
+            raise ProjectError("Project is archived")
+        if item is None:
             source = await _source(db, project_id, save.source)
-        await _check_head(db, project_id, save)
-        size = source.size_bytes if isinstance(source, File) else len(source.content)
-        if size > 256 * 1024**2:
+        else:
+            source = _Source(
+                item.object_key,
+                item.size_bytes,
+                "artifact",
+                item.run_id,
+                item.file_id,
+                item.version,
+            )
+        await _check_head(db, project_id, save.path, save.expected_file_id)
+        if source.size_bytes > 256 * 1024**2:
             raise ProjectError("Project file exceeds 256 MiB", 413)
-        file_id = uuid4()
-        dependencies = await _lineage(db, source)
-        receipt = ProjectFile(
-            id=file_id,
-            project_id=project_id,
+        receipt = _new_receipt(
+            project_id,
             path=save.path,
             request_id=save.request_id,
             request_digest=digest,
             expected_file_id=save.expected_file_id,
-            object_key=f"projects/{project_id}/objects/{file_id}",
             sha256=save.source.sha256,
-            size_bytes=size,
+            size_bytes=source.size_bytes,
             source_session_id=save.source.session_id,
-            source_file_id=source.id if isinstance(source, File) else None,
-            source_version=source.version if isinstance(source, File) else None,
-            source_kind=source.kind if isinstance(source, File) else "answer",
-            source_run_id=source.origin_run_id if isinstance(source, File) else source.run_id,
-            dependency_ids=dependencies,
-            state="staging",
-            retry_at=func.clock_timestamp() + timedelta(minutes=5),
+            source_file_id=source.file_id,
+            source_version=source.version,
+            source_kind=source.kind,
+            source_run_id=source.run_id,
+            dependency_ids=await _lineage(db, source),
         )
         db.add(receipt)
-        return receipt, source.object_key if isinstance(source, File) else source.content
+        return receipt, source.content
 
 
-async def _publish_deliverable(
-    db: AsyncSession, project_id: UUID, save: Save, row: ProjectFile, deliverable: UUID
-) -> tuple[ProjectFile | None, File | None]:
-    try:
-        member = await _lock_session(db, save.source.session_id)
-        if member.project_id != project_id:
-            raise ProjectError("Source not found", 404)
-        item = await _deliverable_item(db, member.id, deliverable)
-    except (SessionNotFoundError, ProjectError) as error:
-        raise ProjectError("Source changed during save") from error
-    if item is None:
-        raise ProjectError("Source changed during save")
-    if item.published_id is not None and (saved := await db.get(ProjectFile, item.published_id)):
-        receipt = await db.get(ProjectFile, row.id, with_for_update=True)
-        if receipt is not None and receipt.state == "staging":
-            receipt.state = "abandoned"
-            receipt.retry_at = func.now()
-        return saved, None
-    try:
-        return None, _deliverable_file(member.id, item, save.source)
-    except ProjectError as error:
-        raise ProjectError("Source changed during save") from error
+async def _commit(
+    db: AsyncSession, project: Project, row: ProjectFile, search_text: str | None
+) -> ProjectFile:
+    receipt = await db.get(ProjectFile, row.id, with_for_update=True)
+    await _check_head(db, project.id, row.path, row.expected_file_id)
+    if receipt is None or not await _can_commit(db, receipt):
+        raise ProjectError("Save expired. Retry with a new request ID.", 410)
+    project.revision += 1
+    receipt.revision = project.revision
+    receipt.search_text = search_text
+    receipt.state = "committed"
+    return receipt
 
 
 async def publish(
-    factory: SessionFactory, row: ProjectFile, save: Save, *, deliverable: UUID | None = None
+    factory: SessionFactory,
+    row: ProjectFile,
+    save: Save,
+    *,
+    deliverable: UUID | None = None,
+    search_text: str | None = None,
 ) -> ProjectFile:
     async with factory.begin() as db:
         project = await lock_active_project(db, row.project_id, exclusive=True)
-        if deliverable is not None:
-            saved, deliverable_source = await _publish_deliverable(
-                db, project.id, save, row, deliverable
-            )
-            if saved is not None:
-                return saved
-            assert deliverable_source is not None
-            source: File | _Answer = deliverable_source
-        else:
-            try:
-                source = await _source(db, project.id, save.source)
-            except (SessionNotFoundError, ProjectError) as error:
-                raise ProjectError("Source changed during save") from error
-        receipt = await db.get(ProjectFile, row.id, with_for_update=True)
-        await _check_head(db, project.id, save)
-        if (
-            receipt is None
-            or receipt.state != "staging"
-            or await db.scalar(select(func.clock_timestamp() >= receipt.retry_at))
-        ):
-            raise ProjectError("Save expired. Retry with a new request ID.", 410)
-        project.revision += 1
-        receipt.revision = project.revision
-        receipt.search_text = row.search_text if "search_text" in vars(row) else None
-        receipt.state = "committed"
-        if deliverable is not None:
-            await db.execute(
-                update(Deliverable).where(Deliverable.id == deliverable).values(published_id=row.id)
-            )
+        item = None
+        try:
+            if deliverable is None:
+                await _source(db, project.id, save.source)
+            else:
+                item = await _thread_result(db, project.id, save.source.session_id, deliverable)
+        except (SessionNotFoundError, ProjectError) as error:
+            raise ProjectError("Source changed during save") from error
+        if item is not None and (saved := await _published(db, item)):
+            await _abandon(db, row.id)
+            return saved
+        receipt = await _commit(db, project, row, search_text)
+        if item is not None:
+            item.published_id = receipt.id
             # A newer head makes older retries for this thread path impossible.
-            assert isinstance(source, File) and source.origin_run_id is not None
             older = select(Run.id).where(
-                Run.session_id == source.session_id, Run.id < source.origin_run_id
+                Run.session_id == save.source.session_id, Run.id < item.run_id
             )
             await db.execute(
                 delete(Deliverable).where(
                     Deliverable.run_id.in_(older),
-                    Deliverable.path == source.path,
+                    Deliverable.path == item.path,
                     Deliverable.published_id.is_(None),
                 )
             )
@@ -472,17 +429,16 @@ async def reserve_edit(
     sha256: str,
     size_bytes: int,
 ) -> tuple[ProjectFile, bool]:
+    """Return a receipt and whether its content still needs to be uploaded."""
+    if size_bytes > MAX_EDIT_BYTES:
+        raise ProjectError("File exceeds 20 MiB", 413)
     digest = hashlib.sha256(f"edit:{file_id}:{sha256}:{size_bytes}".encode()).hexdigest()
     async with factory.begin() as db:
-        project = await db.get(Project, project_id, with_for_update=True)
-        if project is None:
-            raise ProjectError("Project not found", 404)
-        if existing := await _existing_receipt(db, project_id, request_id, digest):
+        project, existing = await _lock_request(db, project_id, request_id, digest)
+        if existing is not None:
             return existing, False
         if project.archived_at:
             raise ProjectError("Project is archived")
-        if size_bytes > MAX_EDIT_BYTES:
-            raise ProjectError("File exceeds 20 MiB", 413)
         base = await db.scalar(
             select(ProjectFile).where(
                 ProjectFile.id == file_id,
@@ -492,56 +448,43 @@ async def reserve_edit(
         )
         if base is None:
             raise ProjectError("File not found", 404)
-        await _check_head_path(db, project_id, base.path, file_id)
-        new_id = uuid4()
-        receipt = ProjectFile(
-            id=new_id,
-            project_id=project_id,
+        await _check_head(db, project_id, base.path, file_id)
+        receipt = _new_receipt(
+            project_id,
             path=base.path,
             request_id=request_id,
             request_digest=digest,
             expected_file_id=file_id,
-            object_key=f"projects/{project_id}/objects/{new_id}",
             sha256=sha256,
             size_bytes=size_bytes,
-            source_session_id=None,
             source_file_id=file_id,
             source_version=base.sha256,
             source_kind="edit",
-            source_run_id=None,
             dependency_ids=[] if base.path.startswith("sources/") else None,
-            state="staging",
-            retry_at=func.clock_timestamp() + timedelta(minutes=5),
         )
         db.add(receipt)
         return receipt, True
 
 
-async def publish_edit(factory: SessionFactory, row: ProjectFile) -> ProjectFile:
+async def publish_edit(
+    factory: SessionFactory, row: ProjectFile, *, search_text: str | None = None
+) -> ProjectFile:
     async with factory.begin() as db:
         project = await lock_active_project(db, row.project_id, exclusive=True)
-        receipt = await db.get(ProjectFile, row.id, with_for_update=True)
-        await _check_head_path(db, project.id, row.path, row.expected_file_id)
-        if (
-            receipt is None
-            or receipt.state != "staging"
-            or await db.scalar(select(func.clock_timestamp() >= receipt.retry_at))
-        ):
-            raise ProjectError("Save expired. Retry with a new request ID.", 410)
-        project.revision += 1
-        receipt.revision = project.revision
-        receipt.search_text = row.search_text if "search_text" in vars(row) else None
-        receipt.state = "committed"
-    return receipt
+        return await _commit(db, project, row, search_text)
+
+
+async def _abandon(db: AsyncSession, file_id: UUID) -> None:
+    await db.execute(
+        update(ProjectFile)
+        .where(ProjectFile.id == file_id, ProjectFile.state == "staging")
+        .values(state="abandoned", retry_at=func.now())
+    )
 
 
 async def abandon(factory: SessionFactory, file_id: UUID) -> None:
     async with factory.begin() as db:
-        await db.execute(
-            update(ProjectFile)
-            .where(ProjectFile.id == file_id, ProjectFile.state == "staging")
-            .values(state="abandoned", retry_at=func.now())
-        )
+        await _abandon(db, file_id)
 
 
 # A transfer stops within minutes. Deleting once after this window removes any late copy.

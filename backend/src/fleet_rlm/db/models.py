@@ -255,6 +255,10 @@ class Deliverable(Base):
         ForeignKey("project_files.id", ondelete="SET NULL")
     )
 
+    @property
+    def version(self) -> str:
+        return hashlib.sha256(self.object_key.encode()).hexdigest()
+
 
 class StoredObject(TypedDict):
     object_key: str
