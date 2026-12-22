@@ -23,7 +23,6 @@ from mlflow.entities import LiveSpan
 from . import tools
 from .activity import RunActivity
 from .config import Settings
-from .dispatch import ModelCallBudget, budgeted_model
 from .rlm import (
     DelegationBudget,
     TurnTelemetry,
@@ -110,8 +109,6 @@ class Workspace:
     run_id: str
     emit: tools.EventSink
     interpreter_factory: Callable[..., _AbortableInterpreter]
-    adapter: dspy.Adapter | None = None
-    budget: ModelCallBudget | None = None
     host_tools: Mapping[str, Callable | dspy.Tool] = field(default_factory=dict)
     selection: SkillSelection | None = None
     skill_dirs: Mapping[str, str] = field(default_factory=dict)
@@ -122,7 +119,7 @@ class Workspace:
     activity: RunActivity | None = None
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
     tool_skills: Mapping[str, str] | None = None
-    validate_action: Callable[[str], None] = lambda _code: None
+    adapter: dspy.Adapter = field(init=False)
     web_progress: tools.WebProgress = field(init=False, default_factory=tools.WebProgress)
     delegation: DelegationBudget = field(init=False)
     tools_for_run: list[dspy.Tool] = field(init=False, default_factory=list)
@@ -130,10 +127,7 @@ class Workspace:
 
     def __post_init__(self):
         self.delegation = DelegationBudget(self.settings.rlm_max_llm_calls)
-        self.root_lm = budgeted_model(self.root_lm, self.budget, "action")
-        self.sub_lm = budgeted_model(self.sub_lm, self.budget, "submodel")
-        if self.adapter is None:
-            self.adapter = dspy.settings.adapter or WorkspaceAdapter()
+        self.adapter = dspy.settings.adapter or WorkspaceAdapter()
         if self.selection:
             self.active_skills = render_active_skills(
                 self.selection.active_skills, skill_dirs=self.skill_dirs
@@ -309,7 +303,6 @@ class _Run:
         self.action.evidence(action=execution_id, code=current.code, status="running")
         await self.workspace.emit(self.id, tools.PythonExecStartedEvent(execution_id, current.code))
         try:
-            self.workspace.validate_action(current.code)
             output = await execute(
                 lambda stdout: self.workspace.emit(
                     self.id, tools.PythonExecProgressEvent(execution_id, stdout)

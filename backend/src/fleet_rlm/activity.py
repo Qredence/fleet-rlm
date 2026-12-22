@@ -95,7 +95,7 @@ def signature_details(signature: Any) -> dict[str, list[dict[str, str]]]:
 
 def predict_inputs(inputs: Mapping, task: str) -> dict:
     values: dict = {}
-    for name in ("iteration", "files_manifest", "dispatch_inputs"):
+    for name in ("iteration", "files_manifest"):
         if name in inputs:
             values[name] = inputs[name]
     variables = inputs.get("variables_info", ())

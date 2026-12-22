@@ -255,7 +255,6 @@ async def _stage_turn_artifacts(
     sandbox: AsyncSandbox,
     settings: Settings,
     known_files: dict[str, tuple[str, int]],
-    required_paths: set[str] | None = None,
 ) -> list[store.StagedFile]:
     artifacts: list[store.StagedFile] = []
 
@@ -291,8 +290,6 @@ async def _stage_turn_artifacts(
             )
         if publication is not None:
             record(publication.set_attribute, "fleet.file_count", len(artifacts))
-        if required_paths is not None and required_paths != {item["path"] for item in artifacts}:
-            raise StorageError("Dispatch artifacts were unavailable for publication")
     return artifacts
 
 

@@ -37,7 +37,6 @@ from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreter
 from dspy.primitives.sandbox_guest import INTERPRETER_TOOL
 
 from ..config import Settings
-from ..dispatch import DISPATCH_INSTRUCTIONS, DispatchRequest
 from ..tracing import active_span, record
 from ..tracing import payload as trace_payload
 from ..tracing import span as workspace_span
@@ -70,8 +69,6 @@ pending = {}
 pending_lock = threading.Lock()
 output_lock = threading.Lock()
 namespace = {"__name__": "__main__"}
-if len(sys.argv) > 1:
-    exec(compile(sys.argv[1], "<fleet-dispatch>", "exec"), namespace)
 
 
 def read_requests():
@@ -360,7 +357,6 @@ class DaytonaCodeInterpreter:
         on_execution: ExecutionObserver | None = None,
         on_tool: ToolObserver | None = None,
         observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
-        worker_arguments: tuple[str, ...] = (),
     ):
         self.tools: dict[str, Callable] = {}
         self.output_fields: list[dict] = []
@@ -372,7 +368,6 @@ class DaytonaCodeInterpreter:
         self._on_execution = on_execution
         self._on_tool = on_tool
         self._observe_startup = observe_startup
-        self._worker_arguments = worker_arguments
         self._tag: str | None = None
         self._cursor: str | None = None
         self._handle: AsyncProcessHandle | None = None
@@ -465,7 +460,7 @@ class DaytonaCodeInterpreter:
                 ) as span,
             ):
                 self._handle = await self._sandbox.process.start(
-                    argv=["python", "-u", "-c", _WORKER, *self._worker_arguments],
+                    argv=["python", "-u", "-c", _WORKER],
                     cwd=WORKSPACE,
                     stdin="open",
                     tag=self._tag,
@@ -708,7 +703,7 @@ class DaytonaCodeInterpreter:
 class _InterpreterFactory(partial):
     """A constructor that also carries the instructions DSPy reads from its factory."""
 
-    execution_instructions: str
+    execution_instructions = DaytonaCodeInterpreter.execution_instructions
 
 
 def make_interpreter_factory(
@@ -718,9 +713,8 @@ def make_interpreter_factory(
     *,
     turn_deadline: float | None = None,
     observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
-    dispatch: DispatchRequest | None = None,
 ) -> Callable[..., DaytonaCodeInterpreter]:
-    factory = _InterpreterFactory(
+    return _InterpreterFactory(
         DaytonaCodeInterpreter,
         sandbox,
         loop,
@@ -728,9 +722,4 @@ def make_interpreter_factory(
         max_output_chars=settings.rlm_max_output_chars,
         turn_deadline=turn_deadline,
         observe_startup=observe_startup,
-        worker_arguments=(dispatch.bootstrap(),) if dispatch else (),
     )
-    factory.execution_instructions = (
-        DISPATCH_INSTRUCTIONS if dispatch else DaytonaCodeInterpreter.execution_instructions
-    )
-    return factory

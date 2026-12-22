@@ -6,14 +6,12 @@ from typing import Literal
 from uuid import UUID
 
 import dspy
-from mlflow.entities import LiveSpan
 
 from .. import chatgpt_plan
 from .. import db as store
-from ..dispatch import ModelBudgetExceeded, ModelCallBudget
 from ..interpreter import SandboxStartupError
 from ..skills import SkillRegistry
-from ..tracing import active_span, experiment_link, record
+from ..tracing import active_span, experiment_link
 from ..workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
 from .dependencies import WORKSPACE_STARTUP_HELP, Runtime
 
@@ -86,8 +84,6 @@ def _turn_failure_message(
 ) -> str:
     cause: BaseException | None = error
     while cause is not None:
-        if isinstance(cause, ModelBudgetExceeded):
-            return "The dispatch model-call budget was exhausted before validation completed."
         if isinstance(cause, chatgpt_plan.PlanError):
             return str(cause)
         cause = cause.__cause__
@@ -113,8 +109,3 @@ def _turn_failure_message(
 def _active_trace_id() -> str | None:
     active = active_span()
     return active.trace_id if active is not None else None
-
-
-def _record_budget(span: LiveSpan | None, budget: ModelCallBudget | None) -> None:
-    if span is not None and budget is not None:
-        record(span.set_attributes, budget.attributes())

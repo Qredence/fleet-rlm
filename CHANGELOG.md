@@ -11,6 +11,10 @@ All notable changes to this project are documented in this file.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
 
+### Removed
+
+- The fixed solver for one microgrid battery scheduling prompt. Requests like it now run like any other task.
+
 ### Security
 
 - Update pypdf and PyYAML in the sandbox image, and PyYAML in the backend. Rebuild the sandbox image to apply them.

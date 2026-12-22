@@ -6,7 +6,7 @@
 
 ## Milestone A · Close the workspace PRD
 
-The [tree](Fleet-RLM-Tree.html) maps the implementation. All 369 listed paths exist, including the 12 proposed additions. The [Codex brief](Fleet-RLM-Codex.pdf) also requires behavioral evidence. Keep the functional checks for current versus saved revisions, provenance after reload, stale or unknown dependencies, deleted sources, conflicting edits, draft recovery and project isolation.
+The [tree](Fleet-RLM-Tree.html) maps the implementation before the [December refactor](#current-release-status). All 369 listed paths existed then, including the 12 proposed additions. The [Codex brief](Fleet-RLM-Codex.pdf) also requires behavioral evidence. Keep the functional checks for current versus saved revisions, provenance after reload, stale or unknown dependencies, deleted sources, conflicting edits, draft recovery and project isolation.
 
 | Gate | Decision and evidence |
 | --- | --- |

@@ -1,4 +1,4 @@
-"""Skill routing, dispatch selection, and memory retrieval and consolidation for a chat turn."""
+"""Skill routing, memory retrieval, and memory consolidation for a chat turn."""
 
 import asyncio
 import functools
@@ -14,29 +14,20 @@ import mlflow
 from mlflow.entities import LiveSpan
 
 from .. import db as store
-from .. import memory, opt_runner, rlm
+from .. import memory, opt_runner
 from ..activity import RunActivity
 from ..config import Settings
-from ..dispatch import (
-    DISPATCH_SKILL,
-    DispatchRequest,
-    ModelCallBudget,
-    budgeted_model,
-    parse_dispatch_request,
-)
 from ..skills import (
-    SkillRegistry,
     SkillSelection,
     pinned_skills_for_request,
     select_skills,
     unavailable_skill_selection,
 )
-from ..storage import StorageError
 from ..tracing import active_span, capture, record, without_tracing
 from ..tracing import span as workspace_span
 from .dependencies import Runtime
 from .models import _effective_settings, _request_decision_lm
-from .turn_common import Turn, _record_budget
+from .turn_common import Turn
 
 _LOG = logging.getLogger(__name__)
 
@@ -60,7 +51,6 @@ async def _consolidate(
     answer: str,
     memories: list[dict],
     trace_id: str | None,
-    budget: ModelCallBudget | None = None,
 ) -> None:
     if turn.sub_lm is None:
         _LOG.info("Skipped memory consolidation for %s (no admitted submodel)", turn.run_id)
@@ -79,19 +69,19 @@ async def _consolidate(
         ):
             if active is None:
                 with without_tracing():
-                    await _consolidate_memory(runtime, turn, answer, memories, budget)
+                    await _consolidate_memory(runtime, turn, answer, memories)
                 return
             tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory"}
             if trace_id:
                 tags["fleet.parent_trace_id"] = trace_id
             record(mlflow.update_current_trace, tags=tags, session_id=str(turn.session_id))
-            await _consolidate_memory(runtime, turn, answer, memories, budget)
+            await _consolidate_memory(runtime, turn, answer, memories)
 
     try:
         async with asyncio.timeout(_MEMORY_EXECUTION_SECONDS):
             if runtime.tracking_pending or not runtime.settings.mlflow_tracking_uri:
                 with without_tracing():
-                    await _consolidate_memory(runtime, turn, answer, memories, budget)
+                    await _consolidate_memory(runtime, turn, answer, memories)
             else:
                 await asyncio.create_task(traced(), context=Context())
     except TimeoutError:
@@ -138,11 +128,7 @@ async def _consolidate_memory(
     turn: Turn,
     answer: str,
     memories: list[dict],
-    budget: ModelCallBudget | None = None,
 ) -> None:
-    if budget is not None and not budget.allows("memory_gate"):
-        _record_budget(active_span(), budget)
-        return
     answer = store.transcript_value(answer)
     project = turn.project_id is not None
     try:
@@ -178,7 +164,6 @@ async def _consolidate_memory(
             on_save=functools.partial(_save_memory, runtime, turn),
             sub_lm=turn.sub_lm,
             decision_lm=decision_lm,
-            budget=budget,
         )
     except Exception as error:
         _LOG.warning("Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__)
@@ -192,34 +177,6 @@ async def _consolidate_memory(
     else:
         if runtime.settings.mlflow_tracking_uri and active_span() is not None:
             record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
-    finally:
-        _record_budget(active_span(), budget)
-
-
-def _select_dispatch(
-    turn: Turn, files: list[store.File], prior_turns: list[dict]
-) -> DispatchRequest | None:
-    if (
-        turn.project_id
-        or files
-        or prior_turns
-        or set(turn.pinned_skills) - {DISPATCH_SKILL, f"@{DISPATCH_SKILL}"}
-    ):
-        return None
-    return parse_dispatch_request(turn.prompt)
-
-
-def _required_dispatch_paths(
-    dispatch: DispatchRequest | None,
-    result: dspy.Prediction,
-    telemetry: rlm.TurnTelemetry,
-) -> set[str] | None:
-    if dispatch is None:
-        return None
-    paths = {dispatch.csv_path, dispatch.report_path}
-    if telemetry.completion != "submit" or set(result.artifact_paths) != paths:
-        raise StorageError("Dispatch did not submit both validated artifacts")
-    return paths
 
 
 def _record_skill_route(routing: LiveSpan | None, selection: SkillSelection) -> None:
@@ -250,15 +207,10 @@ async def _route_turn_skills(
     turn: Turn,
     prior_turns: list[dict[str, str]],
     files: list[store.File],
-    budget: ModelCallBudget | None,
     promoted_decision_lm: dspy.BaseLM | None,
     selected_inputs: Sequence[dict] = (),
 ) -> SkillSelection:
     registry = turn.skills
-    if budget is not None:
-        registry = SkillRegistry(
-            tuple(skill for skill in registry.skills if skill.name == DISPATCH_SKILL)
-        )
     pinned = pinned_skills_for_request(registry, turn.pinned_skills)
     if all(skill in pinned for skill in registry.available_skills(effective)):
         return select_skills(effective, registry, turn.prompt, turn.pinned_skills)
@@ -279,13 +231,13 @@ async def _route_turn_skills(
                 project=turn.project_id is not None,
                 files=[{"path": file.path, "kind": file.kind} for file in files]
                 + [{"path": entry["project_path"], "kind": "input"} for entry in selected_inputs],
-                decision_lm=budgeted_model(lm, budget, "skill"),
+                decision_lm=lm,
                 deadline=deadline,
             )
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
         return unavailable_skill_selection(
-            turn.skills, turn.pinned_skills, getattr(lm, "model", effective.decision_model)
+            registry, turn.pinned_skills, getattr(lm, "model", effective.decision_model)
         )
 
 
