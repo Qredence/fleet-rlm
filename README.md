@@ -49,7 +49,7 @@ On generated 1.059M-token file sets, too large for GPT-6 Luna’s context window
 | **API keys** | Daytona v2 and an LLM provider |
 | **Optional** | TypeSafe for automatic skill selection and memory, Tavily for web research |
 
-**1. Install and configure**
+**1. Install and configure.** `init` asks for a pooled and a direct Postgres URL. Both must point to the same Neon branch and database.
 
 ```bash
 git clone https://github.com/Qredence/fleet-rlm.git
@@ -88,9 +88,16 @@ The `fleet-rlm` package contains the API without the web workspace. Install it w
 
 <br>
 
-Run `uv run fleet-rlm migrate` from `backend/`, then restart the backend. If startup reports a database newer than your installed version, deploy a Fleet-RLM version that supports it.
+Coming from 0.14.0? [Back up your workspace](./CHANGELOG.md#upgrade-from-0140) first. Then run these from `backend/` and restart Fleet:
 
-Coming from 0.14.0? [Back up your workspace](./CHANGELOG.md#upgrade-from-0140) before migrating.
+```bash
+uv sync --locked
+uv run fleet-rlm sandbox   # build the sandbox image for this version
+uv run fleet-rlm migrate   # apply database migrations
+```
+
+- **Installed skills:** migrating doesn't copy skills that older releases stored on disk. [Import them](./docs/runbooks/operating-fleet-rlm.md#share-installed-skills-across-workers) with `uv run fleet-rlm import-installed-skills`.
+- **Newer database:** if startup reports a database newer than your installed version, deploy a Fleet-RLM version that supports it.
 
 </details>
 
