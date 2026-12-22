@@ -573,7 +573,7 @@ class _Sandbox:
         async def run(*, argv, **_options):
             if argv[0] == "rm":
                 self.removed.append(argv[-1])
-            if argv[0] == "python" and "file_digest" in argv[2]:
+            if argv[0] == "python" and "file_digest" in argv[3]:
                 content = self.files.get(argv[-3], b"")
                 if hashlib.sha256(content).hexdigest() != argv[-2]:
                     return SimpleNamespace(exit_code=1)

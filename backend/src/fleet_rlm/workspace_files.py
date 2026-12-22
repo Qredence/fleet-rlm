@@ -26,9 +26,9 @@ from .interpreter import (
     SandboxCleanupError,
     SandboxStartupError,
     TransferCancelledError,
+    run_script,
     safe_workspace_component,
 )
-from .resources import guest_script
 from .skills import SkillDefinition, skill_support_digest, skill_support_files
 from .tracing import span as workspace_span
 
@@ -39,18 +39,13 @@ _SKILL_DIGEST_FILENAME = ".fleet_digest"
 
 async def reset_managed_workspace(sandbox: AsyncSandbox, *, timeout: int) -> None:
     # Running workers are closed before the next root can reconcile this private disk.
-    result = await sandbox.process.run(
-        argv=[
-            "python",
-            "-c",
-            guest_script("reset_workspace"),
-            interpreter.WORKSPACE,
-        ],
-        execution_timeout=timeout,
+    await run_script(
+        sandbox,
+        "reset_workspace",
+        interpreter.WORKSPACE,
         timeout=timeout,
+        error=SandboxStartupError("Could not reset the Daytona workspace"),
     )
-    if result.exit_code != 0:
-        raise SandboxStartupError("Could not reset the Daytona workspace")
 
 
 async def reconcile_managed_workspace(
@@ -62,13 +57,14 @@ async def reconcile_managed_workspace(
         # Avoid platform argument limits for unusually large manifests.
         await reset_managed_workspace(sandbox, timeout=timeout)
         return set()
-    result = await sandbox.process.run(
-        argv=["python", "-c", guest_script("reconcile_workspace"), interpreter.WORKSPACE, encoded],
-        execution_timeout=timeout,
+    result = await run_script(
+        sandbox,
+        "reconcile_workspace",
+        interpreter.WORKSPACE,
+        encoded,
         timeout=timeout,
+        error=SandboxStartupError("Could not reconcile the Daytona workspace"),
     )
-    if result.exit_code != 0:
-        raise SandboxStartupError("Could not reconcile the Daytona workspace")
     return set(json.loads(result.stdout))
 
 
@@ -159,20 +155,17 @@ async def _probe_staged_skills(
         for name, (files, digest) in manifests.items()
     }
     async with asyncio.timeout(timeout):
-        result = await sandbox.process.run(
-            argv=[
-                "python",
-                "-c",
-                guest_script("probe_skills"),
-                OPT_SKILLS_ROOT,
-                STAGED_SKILLS_ROOT,
-                json.dumps(expected, separators=(",", ":")),
-            ],
+        result = await run_script(
+            sandbox,
+            "probe_skills",
+            OPT_SKILLS_ROOT,
+            STAGED_SKILLS_ROOT,
+            json.dumps(expected, separators=(",", ":")),
             timeout=timeout,
-            execution_timeout=timeout,
+            error=SandboxStartupError(
+                "Could not probe bundled skill files in the Daytona workspace"
+            ),
         )
-    if result.exit_code != 0:
-        raise SandboxStartupError("Could not probe bundled skill files in the Daytona workspace")
     parsed = json.loads(result.stdout)
     if not isinstance(parsed, dict):
         raise SandboxStartupError("Invalid bundled skill probe result from Daytona workspace")
@@ -190,20 +183,15 @@ async def _stage_single_skill(
     target = f"{STAGED_SKILLS_ROOT.rstrip('/')}/{name}"
     subdirs = sorted({parent for rel in files if (parent := str(PurePosixPath(rel).parent)) != "."})
     async with asyncio.timeout(timeout):
-        prepared = await sandbox.process.run(
-            argv=[
-                "python",
-                "-c",
-                guest_script("prepare_skill"),
-                STAGED_SKILLS_ROOT,
-                name,
-                json.dumps(subdirs, separators=(",", ":")),
-            ],
+        await run_script(
+            sandbox,
+            "prepare_skill",
+            STAGED_SKILLS_ROOT,
+            name,
+            json.dumps(subdirs, separators=(",", ":")),
             timeout=timeout,
-            execution_timeout=timeout,
+            error=SandboxStartupError(f"Could not prepare staged skill directory for {name}"),
         )
-        if prepared.exit_code != 0:
-            raise SandboxStartupError(f"Could not prepare staged skill directory for {name}")
         for relpath in sorted(files):
             await sandbox.fs.write_bytes(f"{target}/{relpath}", files[relpath], atomic=True)
         await sandbox.fs.write_bytes(
@@ -344,20 +332,15 @@ async def verify_staged_file(
     sandbox: AsyncSandbox, destination: str, sha256: str, size: int, timeout: int
 ) -> None:
     async with asyncio.timeout(timeout):
-        result = await sandbox.process.run(
-            argv=[
-                "python",
-                "-c",
-                guest_script("verify_file"),
-                destination,
-                sha256,
-                str(size),
-            ],
+        await run_script(
+            sandbox,
+            "verify_file",
+            destination,
+            sha256,
+            str(size),
             timeout=timeout,
-            execution_timeout=timeout,
+            error=SandboxStartupError("Daytona workspace file failed integrity verification"),
         )
-        if result.exit_code != 0:
-            raise SandboxStartupError("Daytona workspace file failed integrity verification")
 
 
 class ArtifactSizeMismatch(RuntimeError):
@@ -401,22 +384,14 @@ class WorkspaceBrowseLimit(RuntimeError):
     pass
 
 
-async def _workspace_query(sandbox: AsyncSandbox, code: str, timeout: int, *args: str):
-    result = await sandbox.process.run(
-        argv=["python", "-c", code, *args], timeout=timeout, execution_timeout=timeout
-    )
-    if result.exit_code != 0:
-        raise RuntimeError("Could not read the Daytona workspace")
+async def _workspace_query(sandbox: AsyncSandbox, name: str, *args: str, timeout: int):
+    error = RuntimeError("Could not read the Daytona workspace")
+    result = await run_script(sandbox, name, *args, timeout=timeout, error=error)
     return json.loads(result.stdout)
 
 
 async def list_workspace_files(sandbox: AsyncSandbox, *, timeout: int) -> list[dict]:
-    entries = await _workspace_query(
-        sandbox,
-        guest_script("list_files"),
-        timeout,
-        interpreter.WORKSPACE,
-    )
+    entries = await _workspace_query(sandbox, "list_files", interpreter.WORKSPACE, timeout=timeout)
     if entries is None:
         raise WorkspaceBrowseLimit("Workspace browsing supports up to 5,000 files")
     return entries
@@ -425,14 +400,8 @@ async def list_workspace_files(sandbox: AsyncSandbox, *, timeout: int) -> list[d
 async def read_browsable_workspace_file(
     sandbox: AsyncSandbox, relative_path: str, *, timeout: int
 ) -> bytes | None:
-    # Open each component relative to an already-open directory. A symlink
-    # swap cannot redirect the read to another mount or outside the volume.
     result = await _workspace_query(
-        sandbox,
-        guest_script("read_file"),
-        timeout,
-        interpreter.WORKSPACE,
-        relative_path,
+        sandbox, "read_file", interpreter.WORKSPACE, relative_path, timeout=timeout
     )
     if result is None:
         return None
@@ -463,12 +432,12 @@ async def list_new_artifacts(
             await sandbox.fs.write_bytes(manifest, json.dumps(known).encode(), atomic=True)
             result = await _workspace_query(
                 sandbox,
-                guest_script("scan_artifacts"),
-                60,
+                "scan_artifacts",
                 interpreter.ARTIFACTS,
                 manifest,
                 str(max_entries),
                 str(max_bytes),
+                timeout=60,
             )
     except (Exception, asyncio.CancelledError):
         with suppress(DaytonaError):

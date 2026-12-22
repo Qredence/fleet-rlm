@@ -100,6 +100,8 @@ from fleet_rlm.workspace_files import (
     collect_workspace_artifacts,
     download_workspace_file,
     list_new_artifacts,
+    list_workspace_files,
+    read_browsable_workspace_file,
     reconcile_managed_workspace,
     stage_workspace_bytes,
     upload_workspace_file,
@@ -606,6 +608,7 @@ class _LocalSandbox:
         executable = [sys.executable, *argv[1:]] if argv[0] == "python" else list(argv)
         process = await asyncio.create_subprocess_exec(
             *executable,
+            cwd=self.cwd,
             stdout=asyncio.subprocess.PIPE,
         )
         stdout, _ = await process.communicate()
@@ -2145,6 +2148,38 @@ async def test_artifact_scan_budgets_include_unchanged_files_and_skipped_entries
         await list_new_artifacts(
             sandbox, known, settings=settings.model_copy(update={"artifact_scan_max_bytes": 5})
         )
+
+
+async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatch, settings):
+    """A json.py beside the user's files used to break every script and cell in the sandbox."""
+    sandbox = _LocalSandbox(tmp_path)
+    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
+    monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(tmp_path / "artifacts"))
+    (tmp_path / "artifacts").mkdir()
+    report = tmp_path / "artifacts" / "report.txt"
+    report.write_bytes(b"done")
+    saved = (hashlib.sha256(b"done").hexdigest(), 4)
+    for module in ("json", "hashlib", "stat", "queue"):
+        (tmp_path / f"{module}.py").write_text("raise SystemExit('replaced')")
+    (tmp_path / "helper.py").write_text("VALUE = 7")
+
+    listed = await list_workspace_files(sandbox, timeout=10)
+    assert {"helper.py", "json.py"} <= {entry["path"] for entry in listed}
+    assert await read_browsable_workspace_file(sandbox, "helper.py", timeout=10) == b"VALUE = 7"
+    [found] = await list_new_artifacts(sandbox, {}, settings=settings)
+    assert (found["sha256"], found["size_bytes"]) == saved
+    await verify_staged_file(sandbox, str(report), *saved, timeout=10)
+
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    interpreter.output_fields = [{"name": "answer"}]
+    try:
+        code = "import json, helper; print(json.dumps([helper.VALUE]))"
+        assert await asyncio.to_thread(interpreter.execute, code) == "[7]\n"
+    finally:
+        await asyncio.to_thread(interpreter.shutdown)
+
+    known = {"artifacts/report.txt": saved}
+    assert await reconcile_managed_workspace(sandbox, known, timeout=10) == set(known)
 
 
 async def test_artifact_scan_bounds_directory_depth(tmp_path, monkeypatch, settings):

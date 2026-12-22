@@ -325,7 +325,8 @@ class DaytonaCodeInterpreter:
                 ) as span,
             ):
                 self._handle = await self._sandbox.process.start(
-                    argv=["python", "-u", "-c", guest_script("worker")],
+                    # -P: the worker adds /workspace to the import path once it has its own modules.
+                    argv=["python", "-P", "-u", "-c", guest_script("worker")],
                     cwd=WORKSPACE,
                     stdin="open",
                     tag=self._tag,

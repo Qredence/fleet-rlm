@@ -11,6 +11,10 @@ All notable changes to this project are documented in this file.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
 
+### Fixed
+
+- A workspace file named like a Python module, such as `json.py`, no longer breaks file browsing, Python execution, and every later turn in its session.
+
 ### Removed
 
 - The fixed solver for one microgrid battery scheduling prompt. Requests like it now run like any other task.

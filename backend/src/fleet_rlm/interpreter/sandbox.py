@@ -24,6 +24,7 @@ from daytona.v2.errors import (
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
 )
+from daytona.v2.types import ProcessResult
 from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 
@@ -180,6 +181,21 @@ async def _prepare_toolbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> No
         await asyncio.sleep(0.5)
 
 
+async def run_script(
+    sandbox: AsyncSandbox, name: str, *args: str, timeout: int, error: Exception | None = None
+) -> ProcessResult:
+    """Run guest/<name>.py to completion. With `error`, a script that fails raises it."""
+    result = await sandbox.process.run(
+        # -I keeps /workspace off the import path. A json.py there would replace the module.
+        argv=["python", "-I", "-c", guest_script(name), *args],
+        timeout=timeout,
+        execution_timeout=timeout,
+    )
+    if error is not None and result.exit_code != 0:
+        raise error
+    return result
+
+
 class StaleImageError(SandboxStartupError):
     """The guest environment predates the current dependency lock."""
 
@@ -188,18 +204,13 @@ async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> Non
     try:
         async with asyncio.timeout(120):
             await _prepare_toolbox(sandbox, refresh=refresh)
-            result = await sandbox.process.run(
-                argv=[
-                    "python",
-                    "-I",
-                    "-c",
-                    guest_script("prepare_workspace"),
-                    version("dspy"),
-                    f"{WORKSPACE}/files",
-                    ARTIFACTS,
-                ],
+            result = await run_script(
+                sandbox,
+                "prepare_workspace",
+                version("dspy"),
+                f"{WORKSPACE}/files",
+                ARTIFACTS,
                 timeout=10,
-                execution_timeout=10,
             )
             if result.exit_code == 42:
                 raise StaleImageError("Rebuild the Daytona image with the host DSPy version")

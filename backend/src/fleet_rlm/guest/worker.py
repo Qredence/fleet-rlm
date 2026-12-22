@@ -13,6 +13,9 @@ import threading
 import traceback
 import uuid
 
+# Cells may import the files beside them. This comes after the imports above, so that a json.py in
+# the workspace can't replace the worker's own modules.
+sys.path.insert(0, "")
 stdin, stdout, stderr = sys.stdin, sys.stdout, sys.stderr
 sys.stdin = io.StringIO("")
 cells = queue.Queue()
