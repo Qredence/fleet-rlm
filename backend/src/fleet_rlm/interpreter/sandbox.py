@@ -183,17 +183,25 @@ class StaleImageError(SandboxStartupError):
     """The guest environment predates the current dependency lock."""
 
 
-_PREPARE_SCRIPT = (
-    "from importlib.metadata import PackageNotFoundError, version; import os, sys\n"
-    "try:\n"
-    "    ok = version('dspy') == sys.argv[1]\n"
-    "except PackageNotFoundError:\n"
-    "    ok = False\n"
-    "if not ok:\n"
-    "    sys.exit(42)\n"
-    "os.makedirs(sys.argv[2], exist_ok=True)\n"
-    "os.makedirs(sys.argv[3], exist_ok=True)\n"
-)
+_PREPARE_SCRIPT = r'''
+"""Create the managed folders, or exit with 42 when the image has another DSPy version.
+
+Arguments: the expected DSPy version and the two folders.
+"""
+
+import os
+import sys
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    ok = version("dspy") == sys.argv[1]
+except PackageNotFoundError:
+    ok = False
+if not ok:
+    sys.exit(42)
+os.makedirs(sys.argv[2], exist_ok=True)
+os.makedirs(sys.argv[3], exist_ok=True)
+'''
 
 
 async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> None:

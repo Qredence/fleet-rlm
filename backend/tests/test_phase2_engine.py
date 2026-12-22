@@ -824,7 +824,7 @@ async def test_daytona_prepares_sparse_create_handle(
             assert path == "/test-sandbox/processes" and request.method == "POST"
             argv = json.loads(request.content)["argv"]
             assert argv[:3] == ["python", "-I", "-c"]
-            assert "version('dspy')" in argv[3]
+            assert 'version("dspy")' in argv[3]
             assert argv[4:] == ["3.5.1", "/workspace/files", "/workspace/artifacts"]
             body = {
                 "id": "probe",

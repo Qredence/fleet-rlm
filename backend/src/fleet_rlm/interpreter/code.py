@@ -52,7 +52,13 @@ ExecutionObserver = Callable[[str, Execution], Awaitable[str | FinalOutput]]
 ToolObserver = Callable[[str, list, dict, Callable[[], Awaitable[Any]]], Awaitable[Any]]
 
 
-_WORKER = r"""
+_WORKER = r'''
+"""Run the host's cells one at a time in one namespace.
+
+Requests arrive on stdin as JSON lines. A record for the host starts with a control character and
+the cell's token. Any other output is the cell's own.
+"""
+
 import contextlib
 import io
 import json
@@ -68,7 +74,7 @@ cells = queue.Queue()
 pending = {}
 pending_lock = threading.Lock()
 output_lock = threading.Lock()
-namespace = {"__name__": "__main__"}
+namespace: dict = {"__name__": "__main__"}
 
 
 def read_requests():
@@ -85,7 +91,7 @@ def read_requests():
 
 
 class Submitted(BaseException):
-    pass
+    """Ends the cell. Its argument holds the submitted values."""
 
 
 class BoundedWriter:
@@ -96,44 +102,50 @@ class BoundedWriter:
     def write(self, text):
         with output_lock:
             if self.remaining > 0:
-                self.stream.write(text[:self.remaining])
+                self.stream.write(text[: self.remaining])
                 self.remaining -= len(text)
         return len(text)
+
+    def flush(self):
+        self.stream.flush()
 
     def __getattr__(self, name):
         return getattr(self.stream, name)
 
 
-def run(request):
-    token = request["token"]
-    fields = request["fields"]
-    limit = request["limit"]
-    frame_limit = request["frame_limit"]
-    active = True
-    submitted = None
+class Cell:
+    """What one execution exchanges with the host."""
 
-    def emit(data):
+    def __init__(self, request):
+        self.token = request["token"]
+        self.fields = request["fields"]
+        self.frame_limit = request["frame_limit"]
+        self.rpc_timeout = request["rpc_timeout"]
+        self.active = True
+
+    def emit(self, data):
         payload = json.dumps(data, allow_nan=False, separators=(",", ":"))
-        if len(payload) > frame_limit:
+        if len(payload) > self.frame_limit:
             raise ValueError("Interpreter message exceeds the size limit")
         with output_lock:
-            stdout.write("\x1e" + token + " " + payload + "\n")
+            stdout.write("\x1e" + self.token + " " + payload + "\n")
             stdout.flush()
 
-    def tool(name):
+    def tool(self, name):
         def call(*args, **kwargs):
-            if not active:
+            if not self.active:
                 raise RuntimeError("Tool call belongs to a finished execution")
             request_id = uuid.uuid4().hex
-            key = (token, request_id)
+            key = (self.token, request_id)
             reply = queue.Queue()
             with pending_lock:
                 pending[key] = reply
             try:
-                emit({"kind": "call", "id": request_id, "name": name,
-                      "args": args, "kwargs": kwargs})
+                self.emit(
+                    {"kind": "call", "id": request_id, "name": name, "args": args, "kwargs": kwargs}
+                )
                 try:
-                    response = reply.get(timeout=request["rpc_timeout"])
+                    response = reply.get(timeout=self.rpc_timeout)
                 except queue.Empty:
                     raise TimeoutError("Host tool response timed out") from None
             finally:
@@ -142,25 +154,28 @@ def run(request):
             if "error" in response:
                 raise RuntimeError(response["error"])
             return response["value"]
+
         return call
 
-    def submit(*args, **kwargs):
-        nonlocal submitted
-        if len(args) > len(fields):
+    def submit(self, /, *args, **kwargs):
+        if len(args) > len(self.fields):
             raise TypeError("Too many positional SUBMIT arguments")
-        values = dict(zip(fields, args))
-        if values.keys() & kwargs.keys() or kwargs.keys() - set(fields):
+        values = dict(zip(self.fields, args, strict=False))
+        if values.keys() & kwargs.keys() or kwargs.keys() - set(self.fields):
             raise TypeError("Invalid SUBMIT arguments")
         values.update(kwargs)
         serialized = json.dumps(values, allow_nan=False)
-        if len(serialized) > frame_limit // 2:
+        if len(serialized) > self.frame_limit // 2:
             raise ValueError("Interpreter submission exceeds the size limit")
-        submitted = json.loads(serialized)
-        raise Submitted()
+        raise Submitted(json.loads(serialized))
 
+
+def run(request):
+    cell = Cell(request)
+    limit = request["limit"]
     namespace.update(request["variables"])
-    namespace.update({name: tool(name) for name in request["tools"]})
-    namespace["SUBMIT"] = submit
+    namespace.update({name: cell.tool(name) for name in request["tools"]})
+    namespace["SUBMIT"] = cell.submit
     terminal = {"kind": "done"}
     try:
         with (
@@ -168,24 +183,24 @@ def run(request):
             contextlib.redirect_stderr(BoundedWriter(stderr, limit)),
         ):
             exec(compile(request["code"], "<workspace>", "exec"), namespace)
-    except Submitted:
-        terminal["submission"] = submitted
+    except Submitted as submission:
+        terminal["submission"] = submission.args[0]
     except BaseException as error:
-        budget = max(256, min(limit, frame_limit // 16))
+        budget = max(256, min(limit, cell.frame_limit // 16))
         terminal["error"] = {
             "name": type(error).__name__[:128],
             "message": str(error)[:budget],
             "traceback": traceback.format_exc()[-budget:],
         }
     finally:
-        active = False
-    emit(terminal)
+        cell.active = False
+    cell.emit(terminal)
 
 
 threading.Thread(target=read_requests, daemon=True).start()
 while (request := cells.get()) is not None:
     run(request)
-"""
+'''
 
 
 class _Output:
