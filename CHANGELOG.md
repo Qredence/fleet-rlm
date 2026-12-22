@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
+- Settings shows newly saved provider keys as `sk-...9a4f`, without the longer prefix such as `sk-proj-`. A key of eight characters or fewer shows none of its characters.
 - Opening and closing a folder in the file tree is now animated, unless reduced motion is on.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Copying a conversation's files into a new sandbox takes fewer Daytona calls, so its first turn starts sooner.
