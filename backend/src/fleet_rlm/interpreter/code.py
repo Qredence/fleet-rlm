@@ -20,6 +20,7 @@ from contextlib import (
     suppress,
 )
 from contextvars import Context, copy_context
+from functools import partial
 from typing import Any, cast
 from uuid import uuid4
 
@@ -703,6 +704,12 @@ class DaytonaCodeInterpreter:
         return output.finish()
 
 
+class _InterpreterFactory(partial[DaytonaCodeInterpreter]):
+    """A constructor that also carries the instructions DSPy reads from its factory."""
+
+    execution_instructions: str
+
+
 def make_interpreter_factory(
     sandbox: AsyncSandbox,
     settings: Settings,
@@ -712,29 +719,17 @@ def make_interpreter_factory(
     observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
     dispatch: DispatchRequest | None = None,
 ) -> Callable[..., DaytonaCodeInterpreter]:
-    worker_arguments = (dispatch.bootstrap(),) if dispatch else ()
-
-    class Factory:
-        execution_instructions = (
-            DISPATCH_INSTRUCTIONS if dispatch else DaytonaCodeInterpreter.execution_instructions
-        )
-
-        def __call__(
-            self,
-            *,
-            on_execution: ExecutionObserver | None = None,
-            on_tool: ToolObserver | None = None,
-        ):
-            return DaytonaCodeInterpreter(
-                sandbox,
-                loop,
-                timeout=settings.daytona_exec_timeout_seconds,
-                max_output_chars=settings.rlm_max_output_chars,
-                turn_deadline=turn_deadline,
-                observe_startup=observe_startup,
-                worker_arguments=worker_arguments,
-                on_execution=on_execution,
-                on_tool=on_tool,
-            )
-
-    return Factory()
+    factory = _InterpreterFactory(
+        DaytonaCodeInterpreter,
+        sandbox,
+        loop,
+        timeout=settings.daytona_exec_timeout_seconds,
+        max_output_chars=settings.rlm_max_output_chars,
+        turn_deadline=turn_deadline,
+        observe_startup=observe_startup,
+        worker_arguments=(dispatch.bootstrap(),) if dispatch else (),
+    )
+    factory.execution_instructions = (
+        DISPATCH_INSTRUCTIONS if dispatch else DaytonaCodeInterpreter.execution_instructions
+    )
+    return factory
