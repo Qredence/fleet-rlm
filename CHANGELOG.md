@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file.
 - `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
 - Opening and closing a folder in the file tree is now animated, unless reduced motion is on.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
+- Copying a conversation's files into a new sandbox takes fewer Daytona calls, so its first turn starts sooner.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
 
 ### Fixed

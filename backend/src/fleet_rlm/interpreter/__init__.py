@@ -28,6 +28,7 @@ from .sandbox import (
     allocate_session_sandbox,
     delete_pending_sandbox,
     delete_sandbox_by_id,
+    discard_sandbox,
     ephemeral_sandbox,
     get_running_sandbox,
     make_daytona_client,

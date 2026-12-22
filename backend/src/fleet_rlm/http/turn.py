@@ -16,7 +16,12 @@ from sqlalchemy.exc import DataError, DBAPIError, StatementError
 from .. import agent, memory, opt_runner, rlm, tools, ui_stream, workspace_files
 from .. import db as store
 from ..activity import RunActivity, evidence_secrets
-from ..interpreter import AsyncSandbox, make_interpreter_factory, sandbox_cleanup_failed
+from ..interpreter import (
+    AsyncSandbox,
+    discard_sandbox,
+    make_interpreter_factory,
+    sandbox_cleanup_failed,
+)
 from ..skills import load_host_tools, skill_read_tools
 from ..tracing import preview, record
 from ..tracing import span as workspace_span
@@ -44,7 +49,6 @@ from .turn_workspace import (
     _file_manifest,
     _hydrate_workspace,
     _retain_inline_documents,
-    _retire_workspace,
     _session_tools,
     _stage_turn_artifacts,
 )
@@ -591,7 +595,7 @@ class TurnExecution:
             publication = await self.finalize()
             with workspace_span("fleet.workspace.cleanup"):
                 if publication.owns_outcome and self.turn.sandbox_for_cleanup is not None:
-                    await _retire_workspace(self.runtime, self.turn.sandbox_for_cleanup)
+                    await discard_sandbox(self.runtime.daytona, self.turn.sandbox_for_cleanup)
                 await _try_object_cleanup(self.runtime, self.turn.session_id)
             self.record_outcome(publication.committed)
 

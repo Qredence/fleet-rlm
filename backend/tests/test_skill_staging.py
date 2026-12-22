@@ -64,11 +64,15 @@ class _SkillStageSandbox:
         self.fs = self
         self.commands: list[list[str]] = []
         self.writes: list[tuple[str, bytes, bool]] = []
+        self.write_errors: tuple[str, ...] = ()
 
-    async def write_bytes(self, path: str, data: bytes, *, atomic: bool = False) -> None:
+    async def write_many(self, files: dict[str, bytes], *, atomic: bool = False):
         assert atomic is True
-        self.writes.append((path, bytes(data), atomic))
-        Path(path).write_bytes(data)
+        for path, data in files.items():
+            self.writes.append((path, bytes(data), atomic))
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_bytes(data)
+        return SimpleNamespace(errors=self.write_errors)
 
     async def run(self, *, argv: list[str], timeout: int, execution_timeout: int):
         self.commands.append(list(argv))
@@ -334,13 +338,10 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         assert written_paths == [
             f"{expected_staged}/references/recipes.md",
             f"{expected_staged}/scripts/recalc.py",
-            f"{expected_staged}/.fleet_digest",
         ]
         assert (expected_staged / "scripts" / "recalc.py").read_bytes() == b"print(1)\n"
         assert (expected_staged / "references" / "recipes.md").read_bytes() == b"# Recipes\n"
         assert not (expected_staged / "scripts" / "host_tools.py").exists()
-        expected_digest = skills.skill_support_digest(skills.skill_support_files(demo))
-        assert (expected_staged / ".fleet_digest").read_text(encoding="utf-8") == expected_digest
         assert ["chmod", "-R", "a-w", str(expected_staged)] in sandbox.commands
         assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
         assert expected_staged.stat().st_mode & 0o222 == 0
@@ -360,9 +361,6 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
         assert dirs == {"demo-skill": str(expected_staged)}
         assert (expected_staged / "scripts" / "recalc.py").read_bytes() == b"print(2)\n"
-        new_digest = skills.skill_support_digest(skills.skill_support_files(demo))
-        assert new_digest != expected_digest
-        assert (expected_staged / ".fleet_digest").read_text(encoding="utf-8") == new_digest
         assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
 
         # 6. Writable /tmp/fleet-skills cache entry is rejected and restaged read-only.
@@ -373,6 +371,16 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         assert dirs == {"demo-skill": str(expected_staged)}
         assert sandbox.writes
         assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
+
+        # A partly written Skill never counts as staged.
+        _unlock_tree(expected_staged)
+        sandbox.write_errors = ("scripts/recalc.py: disk full",)
+        with pytest.raises(workspace_files.SandboxStartupError, match="write every file"):
+            await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        sandbox.write_errors = ()
+        assert expected_staged.stat().st_mode & 0o222
+        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        assert expected_staged.stat().st_mode & 0o222 == 0
 
         # 7. Symlinked staging root is rejected before cache hits so all skills stay valid.
         other = _create_bundled_demo_skill(

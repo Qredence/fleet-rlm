@@ -56,7 +56,6 @@ from fleet_rlm.interpreter import (
     prepare_sandbox,
     reusable_session_sandbox,
 )
-from fleet_rlm.interpreter.sandbox import _provision_sandbox
 from fleet_rlm.memory import DistillMemory, MemoryGate, consolidate_memory
 from fleet_rlm.rlm import (
     _ACTION_FORMAT_GUIDANCE,
@@ -103,9 +102,9 @@ from fleet_rlm.workspace_files import (
     list_workspace_files,
     read_browsable_workspace_file,
     reconcile_managed_workspace,
+    stage_verified_file,
     stage_workspace_bytes,
-    upload_workspace_file,
-    verify_staged_file,
+    verify_staged_files,
 )
 
 
@@ -573,12 +572,25 @@ class _LocalSandbox:
         self.worker_timeouts = []
         self.state = "started"
         self.id = "test-sandbox"
+        self.labels = None
         self.wait = AsyncMock()
         self.refresh_data = AsyncMock()
 
     async def write_bytes(self, path, data, *, atomic):
         assert atomic
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_bytes(data)
+
+    async def write_many(self, files, *, atomic):
+        for path, data in files.items():
+            await self.write_bytes(path, data, atomic=atomic)
+        return SimpleNamespace(errors=())
+
+    async def upload_file(self, source, destination, *, atomic):
+        await self.write_bytes(destination, Path(source).read_bytes(), atomic=atomic)
+
+    async def download_file(self, source, destination, **_options):
+        Path(destination).write_bytes(Path(source).read_bytes())
 
     async def remove(self, path):
         Path(path).unlink(missing_ok=True)
@@ -708,7 +720,8 @@ async def test_prepare_sandbox_missing_dspy_raises_stale_and_provision_cleans_up
         )
     )
     with pytest.raises(StaleImageError, match="host DSPy version"):
-        await _provision_sandbox(daytona, settings)
+        async with ephemeral_sandbox(daytona, settings):
+            pytest.fail("a stale image must not yield")
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
 
@@ -2168,7 +2181,7 @@ async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatc
     assert await read_browsable_workspace_file(sandbox, "helper.py", timeout=10) == b"VALUE = 7"
     [found] = await list_new_artifacts(sandbox, {}, settings=settings)
     assert (found["sha256"], found["size_bytes"]) == saved
-    await verify_staged_file(sandbox, str(report), *saved, timeout=10)
+    await verify_staged_files(sandbox, {str(report): saved}, timeout=10)
 
     interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
     interpreter.output_fields = [{"name": "answer"}]
@@ -2312,17 +2325,14 @@ async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeyp
     source = tmp_path / "a.csv"
     source.write_bytes(b"abc")
     digest = hashlib.sha256(b"abc").hexdigest()
-    await upload_workspace_file(sandbox, source, "files/a.csv", sha256=digest, size=3, timeout=30)
-    sandbox.fs.upload_file.assert_awaited_once_with(source, "/workspace/files/a.csv", atomic=True)
-    make_directory, verify_contents = sandbox.process.run.await_args_list
-    assert make_directory.kwargs["argv"] == ["mkdir", "-p", "/workspace/files"]
-    assert verify_contents.kwargs["argv"][-3:] == ["/workspace/files/a.csv", digest, "3"]
+    path = "/tmp/fleet-project/a.csv"
+    await stage_verified_file(sandbox, source, path, sha256=digest, size=3, timeout=30)
+    sandbox.fs.upload_file.assert_awaited_once_with(source, path, atomic=True)
+    (verify_contents,) = sandbox.process.run.await_args_list
+    assert verify_contents.kwargs["argv"][-3:] == [path, digest, "3"]
     sandbox.process.run.return_value = SimpleNamespace(exit_code=1)
-    with pytest.raises(SandboxStartupError, match="file directory"):
-        await upload_workspace_file(
-            sandbox, source, "files/b.csv", sha256=digest, size=3, timeout=15
-        )
-    sandbox.fs.upload_file.assert_awaited_once()
+    with pytest.raises(SandboxStartupError, match="integrity"):
+        await stage_verified_file(sandbox, source, path, sha256=digest, size=3, timeout=15)
     destination = tmp_path / "out.txt"
     await download_workspace_file(sandbox, "artifacts/out.txt", destination, timeout=20)
     sandbox.fs.download_file.assert_awaited_once_with("/workspace/artifacts/out.txt", destination)
@@ -3700,26 +3710,7 @@ def test_format_selector_task_bounds_context_and_prioritizes_the_current_request
 async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
     tmp_path, monkeypatch, settings
 ):
-    class _StageableLocalSandbox(_LocalSandbox):
-        async def upload_file(self, source, destination, *, atomic=False):
-            assert atomic
-            dest = Path(destination)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(Path(source).read_bytes())
-
-        async def download_file(self, source, destination, **kwargs):
-            Path(destination).write_bytes(Path(source).read_bytes())
-
-        async def run(self, *, argv, timeout, execution_timeout):
-            if argv[:2] == ["mkdir", "-p"]:
-                for directory in argv[2:]:
-                    Path(directory).mkdir(parents=True, exist_ok=True)
-                return SimpleNamespace(exit_code=0, stdout="")
-            return await super().run(
-                argv=argv, timeout=timeout, execution_timeout=execution_timeout
-            )
-
-    sandbox = _StageableLocalSandbox(tmp_path)
+    sandbox = _LocalSandbox(tmp_path)
     monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(tmp_path))
     monkeypatch.setattr("fleet_rlm.interpreter.ARTIFACTS", str(tmp_path / "artifacts"))
 
@@ -3830,43 +3821,56 @@ async def test_stage_workspace_bytes_and_collect_workspace_artifacts(
     )
     assert collected_after_update["artifacts/existing.txt"] == b"v2-updated"
 
+    # Daytona reports a file it can't write instead of raising.
+    sandbox.write_many = AsyncMock(return_value=SimpleNamespace(errors=("b.csv: disk full",)))
+    with pytest.raises(SandboxStartupError, match="write every file"):
+        await stage_workspace_bytes(sandbox, {"b.csv": csv_bytes}, timeout=20)
+
     # Staging empty dict resets /workspace and returns [].
     assert await stage_workspace_bytes(sandbox, {}, timeout=20) == []
     assert list((tmp_path / "files").iterdir()) == []
     assert list((tmp_path / "artifacts").iterdir()) == []
 
 
-async def test_verify_staged_file_rejects_tampered_symlink_fifo_and_size_mismatch(tmp_path):
+async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismatch(tmp_path):
     sandbox = _LocalSandbox(tmp_path)
-    regular = tmp_path / "verified.csv"
     content = b"col\n42\n"
-    regular.write_bytes(content)
-    digest = hashlib.sha256(content).hexdigest()
+    good = (hashlib.sha256(content).hexdigest(), len(content))
+    # More than one batch, so a bad file must be found wherever it is.
+    files = {str(tmp_path / f"{index}.csv"): good for index in range(201)}
+    for path in files:
+        Path(path).write_bytes(content)
+    await verify_staged_files(sandbox, files, timeout=10)
 
-    await verify_staged_file(sandbox, str(regular), digest, len(content), timeout=10)
+    first, last = Path(next(iter(files))), Path(list(files)[-1])
 
-    # Modified bytes with identical length fail SHA-256 verification.
-    regular.write_bytes(b"col\n99\n")
-    with pytest.raises(SandboxStartupError, match="integrity"):
-        await verify_staged_file(sandbox, str(regular), digest, len(content), timeout=10)
+    async def rejected(expected=files):
+        with pytest.raises(SandboxStartupError, match="integrity"):
+            await verify_staged_files(sandbox, expected, timeout=10)
 
-    # Size mismatch fails before hashing.
-    regular.write_bytes(content + b"extra")
-    with pytest.raises(SandboxStartupError, match="integrity"):
-        await verify_staged_file(sandbox, str(regular), digest, len(content), timeout=10)
+    for regular in (first, last):
+        # Modified bytes with identical length fail SHA-256 verification.
+        regular.write_bytes(b"col\n99\n")
+        await rejected()
 
-    # Symlink to a valid regular file is refused by O_NOFOLLOW.
-    regular.write_bytes(content)
-    link = tmp_path / "linked.csv"
-    link.symlink_to(regular)
-    with pytest.raises(SandboxStartupError, match="integrity"):
-        await verify_staged_file(sandbox, str(link), digest, len(content), timeout=10)
+        # Size mismatch fails before hashing.
+        regular.write_bytes(content + b"extra")
+        await rejected()
+
+        # Symlink to a valid regular file is refused by O_NOFOLLOW.
+        regular.unlink()
+        regular.symlink_to(tmp_path / "1.csv")
+        await rejected()
+
+        regular.unlink()
+        await rejected()
+        regular.write_bytes(content)
 
     # FIFO is refused immediately by O_NONBLOCK + S_ISREG without blocking.
     fifo = tmp_path / "pipe.csv"
     os.mkfifo(fifo)
-    with pytest.raises(SandboxStartupError, match="integrity"):
-        await verify_staged_file(sandbox, str(fifo), digest, 0, timeout=5)
+    await rejected({str(fifo): (good[0], 0)})
+    await verify_staged_files(sandbox, files, timeout=10)
 
 
 @pytest.mark.parametrize("case", ["single_cell", "disagreement", "xml_fallback", "file_backed"])

@@ -1,7 +1,6 @@
 """Sandbox, workspace files, and artifact staging for a chat turn."""
 
 import asyncio
-import logging
 import re
 from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
@@ -17,12 +16,14 @@ from ..activity import Fields, Kind, RunActivity
 from ..config import Settings
 from ..db import projects as project_store
 from ..interpreter import (
+    WORKSPACE,
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
     StaleImageError,
     allocate_session_sandbox,
     delete_sandbox_by_id,
+    discard_sandbox,
     prepare_sandbox,
     reusable_session_sandbox,
 )
@@ -39,13 +40,10 @@ from ..workspace_files import (
     reset_managed_workspace,
     stage_prior_prompt,
     stage_verified_file,
-    upload_workspace_file,
-    verify_staged_file,
+    verify_staged_files,
 )
 from .dependencies import Runtime, _valid_file_path
 from .turn_common import Turn
-
-_LOG = logging.getLogger(__name__)
 
 
 async def _chat_sandbox(
@@ -75,14 +73,7 @@ async def _chat_sandbox(
         await prepare_sandbox(sandbox)
     except StaleImageError:
         # Release the pending name so the next turn can create from the corrected image.
-        try:
-            await delete_sandbox_by_id(runtime.daytona, sandbox.id)
-        except (DaytonaError, TimeoutError) as cleanup_error:
-            _LOG.warning(
-                "Could not delete stale Daytona sandbox %s (%s)",
-                sandbox.id,
-                type(cleanup_error).__name__,
-            )
+        await discard_sandbox(runtime.daytona, sandbox.id)
         raise
     # A stale worker leaves the reservation for the next owner to reconcile.
     _, won = await store.rebind_session_sandbox(
@@ -124,23 +115,18 @@ async def _hydrate_workspace(
         files = [file for file in files if file.path not in matched]
     else:
         await reset_managed_workspace(sandbox, timeout=timeout)
+    targets = {f"{WORKSPACE}/{file.path}": file for file in files}
     with TemporaryDirectory(prefix="fleet-hydrate-") as temporary:
-        remaining = iter(files)
+        remaining = iter(targets.items())
 
         async def restore(worker: int) -> None:
-            path = Path(temporary) / str(worker)
-            for file in remaining:
+            local = Path(temporary) / str(worker)
+            for path, file in remaining:
                 await runtime.storage.download(
-                    file.object_key, path, sha256=file.sha256, size=file.size_bytes
+                    file.object_key, local, sha256=file.sha256, size=file.size_bytes
                 )
-                await upload_workspace_file(
-                    sandbox,
-                    path,
-                    file.path,
-                    sha256=file.sha256,
-                    size=file.size_bytes,
-                    timeout=timeout,
-                )
+                async with asyncio.timeout(timeout):
+                    await sandbox.fs.upload_file(local, path, atomic=True)
 
         try:
             async with asyncio.TaskGroup() as workers:
@@ -150,6 +136,8 @@ async def _hydrate_workspace(
             # Preserve the transfer error and its cause after sibling transfers stop.
             error = failures.exceptions[0]
             raise error from error.__cause__
+    expected = {path: (file.sha256, file.size_bytes) for path, file in targets.items()}
+    await verify_staged_files(sandbox, expected, timeout=timeout)
     return len(files)
 
 
@@ -242,13 +230,6 @@ def _session_tools(
     return [*tools, dspy.Tool(open_prior_user_message)]
 
 
-async def _retire_workspace(runtime: Runtime, sandbox_id: str) -> None:
-    try:
-        await delete_sandbox_by_id(runtime.daytona, sandbox_id)
-    except DaytonaError as error:
-        _LOG.warning("Could not retire Daytona VM %s (%s)", sandbox_id, type(error).__name__)
-
-
 async def _stage_turn_artifacts(
     runtime: Runtime,
     turn: Turn,
@@ -339,12 +320,10 @@ class ProjectFiles:
                     revision=entry["revision"] or 0,
                     freshness=entry["freshness"],
                 ):
-                    await verify_staged_file(
+                    await verify_staged_files(
                         self.sandbox,
-                        entry["path"],
-                        entry["sha256"],
-                        entry["size_bytes"],
-                        self.timeout,
+                        {entry["path"]: (entry["sha256"], entry["size_bytes"])},
+                        timeout=self.timeout,
                     )
                 return entry
             if len(self.opened) >= PROJECT_OPENS_PER_TURN:
