@@ -17,6 +17,73 @@ from typing import Any
 
 from PIL import Image
 
+_C_NS = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+
+
+def _extract_category_levels(plot: Any) -> list[list[tuple[int, str]]]:
+    """Extract bottom-up `<c:multiLvlStrRef>` levels from a chart plot XML element, if present."""
+    plot_el = getattr(plot, "_element", None)
+    if plot_el is None:
+        return []
+    cache = plot_el.find(f".//{_C_NS}multiLvlStrRef/{_C_NS}multiLvlStrCache")
+    if cache is None:
+        return []
+    levels: list[list[tuple[int, str]]] = []
+    for lvl in cache.findall(f"{_C_NS}lvl"):
+        pts: list[tuple[int, str]] = []
+        for pt in lvl.findall(f"{_C_NS}pt"):
+            idx_attr = pt.get("idx")
+            val_el = pt.find(f"{_C_NS}v")
+            if idx_attr is None:
+                continue
+            pts.append((int(idx_attr), (val_el.text or "") if val_el is not None else ""))
+        pts.sort(key=lambda item: item[0])
+        if pts:
+            levels.append(pts)
+    return levels
+
+
+def _populate_multilevel_categories(
+    levels: Sequence[Sequence[tuple[int, str]]],
+    leaf_count: int,
+    parent: Any,
+    *,
+    level_idx: int | None = None,
+    start: int = 0,
+    end: int | None = None,
+) -> None:
+    """Populate `CategoryChartData.categories` from bottom-up `<c:lvl>` entries."""
+    cur_level = len(levels) - 1 if level_idx is None else level_idx
+    stop = leaf_count if end is None else end
+    entries = [(idx, label) for idx, label in levels[cur_level] if start <= idx < stop]
+    for pos, (idx, label) in enumerate(entries):
+        next_stop = entries[pos + 1][0] if pos + 1 < len(entries) else stop
+        node = (
+            parent.add_category(label)
+            if hasattr(parent, "add_category")
+            else parent.add_sub_category(label)
+        )
+        if cur_level > 0:
+            _populate_multilevel_categories(
+                levels,
+                leaf_count,
+                node,
+                level_idx=cur_level - 1,
+                start=idx,
+                end=next_stop,
+            )
+
+
+def _apply_chart_categories(
+    chart_data: Any,
+    flat_categories: Sequence[str],
+    levels: Sequence[Sequence[tuple[int, str]]],
+) -> None:
+    if len(levels) > 1 and flat_categories:
+        _populate_multilevel_categories(levels, len(flat_categories), chart_data)
+    else:
+        chart_data.categories = list(flat_categories)
+
 
 def resolve_chart_series_updates(
     categories: Sequence[str],
@@ -168,12 +235,14 @@ def update_chart_series(
         )
 
     chart = charts[chart_index]
-    categories = [c.label for c in chart.plots[0].categories]
+    plot = chart.plots[0]
+    categories = [c.label for c in plot.categories]
+    category_levels = _extract_category_levels(plot)
     existing_series = [(ser.name, list(ser.values)) for ser in chart.series]
     merged_series = resolve_chart_series_updates(categories, existing_series, series_updates)
 
     chart_data = CategoryChartData()
-    chart_data.categories = categories
+    _apply_chart_categories(chart_data, categories, category_levels)
     for name, values in merged_series:
         chart_data.add_series(name, values)
     chart.replace_data(chart_data)
@@ -182,19 +251,26 @@ def update_chart_series(
     destination.parent.mkdir(parents=True, exist_ok=True)
     deck.save(str(destination))
 
-    # Reopen and verify updated chart values, category order, and slide count.
+    # Reopen and verify updated chart values, category order/hierarchy, and slide count.
     reopened = Presentation(str(destination))
     reopened_charts = [
         shape.chart for shape in reopened.slides[slide_index].shapes if shape.has_chart
     ]
     verified_chart = reopened_charts[chart_index]
-    verified_categories = [c.label for c in verified_chart.plots[0].categories]
+    verified_plot = verified_chart.plots[0]
+    verified_categories = [c.label for c in verified_plot.categories]
+    verified_levels = _extract_category_levels(verified_plot)
     verified_series = [
         {"name": ser.name, "values": list(ser.values)} for ser in verified_chart.series
     ]
     if verified_categories != categories:
         raise RuntimeError(
             f"Category order changed on reopen: expected {categories}, got {verified_categories}"
+        )
+    if len(category_levels) > 1 and verified_levels != category_levels:
+        raise RuntimeError(
+            "Category hierarchy changed on reopen: "
+            f"expected {category_levels}, got {verified_levels}"
         )
 
     return {
@@ -253,11 +329,14 @@ def render_pptx_slides(
     env = os.environ.copy()
     env.setdefault("SAL_USE_VCLPLUGIN", "svp")
 
+    pdf_path = destination / f"{source.stem}.pdf"
+    if pdf_path.is_file() or pdf_path.is_symlink():
+        pdf_path.unlink()
+
     with tempfile.TemporaryDirectory(prefix="pptx-lo-profile-") as profile:
         cmd = build_soffice_pdf_cmd(source, destination, Path(profile))
         subprocess.run(cmd, capture_output=True, text=True, env=env, check=True, timeout=timeout)
 
-    pdf_path = destination / f"{source.stem}.pdf"
     if not pdf_path.is_file():
         raise RuntimeError(f"LibreOffice did not produce expected PDF: {pdf_path}")
 

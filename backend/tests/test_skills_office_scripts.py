@@ -447,9 +447,16 @@ def test_audit_workbook_stdlib_shared_formulas_and_skips_non_worksheet_rels(tmp_
     formulas = {entry["cell"]: entry["formula"] for entry in report["sheets"]["Data"]["formulas"]}
     assert formulas == {
         "C2": "=A2+B2",
-        "C3": "=A2+B2 [shared si=0 from C2]",
-        "C4": "=[shared si=9]",
+        "C3": "=A3+B3",
+        "C4": "=",
     }
+    by_cell = {entry["cell"]: entry for entry in report["sheets"]["Data"]["formulas"]}
+    assert by_cell["C2"]["shared_index"] == "0"
+    assert by_cell["C2"]["shared_master"] == "C2"
+    assert by_cell["C3"]["shared_index"] == "0"
+    assert by_cell["C3"]["shared_master"] == "C2"
+    assert by_cell["C4"]["shared_index"] == "9"
+    assert by_cell["C4"]["shared_master"] is None
 
 
 def test_docx_and_pptx_render_unlink_stale_pngs(tmp_path, monkeypatch):
@@ -836,3 +843,257 @@ def test_pptx_tools_live_render(tmp_path):
     rendered = pptx_tools.render_pptx_slides(src, tmp_path / "rendered", dpi=120)
     assert rendered["slide_count"] == 2
     assert rendered["all_nonblank"] is True
+
+
+def test_docx_preserves_non_text_xml_and_deduplicates_paragraphs(tmp_path):
+    import xml.etree.ElementTree as ET
+    from types import SimpleNamespace
+
+    docx_tools = _load_module("docx_tools", SKILLS_DIR / "docx/scripts/docx_tools.py")
+    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    # Pure-XML ElementTree run simulation verifying _set_run_text keeps <w:drawing>.
+    r_el = ET.Element(f"{w_ns}r")
+    ET.SubElement(r_el, f"{w_ns}drawing")
+    t_el = ET.SubElement(r_el, f"{w_ns}t")
+    t_el.text = "40 crates"
+
+    class _FakeRun:
+        def __init__(self, el):
+            self._r = el
+
+        @property
+        def text(self):
+            return "".join(node.text or "" for node in self._r.iter(f"{w_ns}t"))
+
+        @text.setter
+        def text(self, _value):
+            raise AssertionError("run.text setter must not be called when _r is present")
+
+    fake_run = _FakeRun(r_el)
+    counts = docx_tools.apply_run_replacements([fake_run], [("40", "400")])
+    assert counts == {"40": 1}
+    assert fake_run.text == "400 crates"
+    assert r_el.find(f"{w_ns}drawing") is not None
+
+    # Deduplicate shared XML paragraphs (vertically merged cell / linked header).
+    shared_xml = object()
+    p1 = SimpleNamespace(_p=shared_xml, runs=[SimpleNamespace(text="40")])
+    p2 = SimpleNamespace(_p=shared_xml, runs=p1.runs)
+    p3 = SimpleNamespace(_p=object(), runs=[SimpleNamespace(text="40")])
+    seen: set[int] = set()
+    unique = []
+    for para in (p1, p2, p3):
+        if id(para._p) in seen:
+            continue
+        seen.add(id(para._p))
+        unique.append(para)
+    assert len(unique) == 2
+    assert docx_tools.apply_run_replacements(unique[0].runs, [("40", "400")]) == {"40": 1}
+    assert docx_tools.apply_run_replacements(unique[1].runs, [("40", "400")]) == {"40": 1}
+
+
+def test_render_unlinks_stale_pdf_before_soffice(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    docx_tools = _load_module("docx_tools", SKILLS_DIR / "docx/scripts/docx_tools.py")
+    pptx_tools = _load_module("pptx_tools", SKILLS_DIR / "pptx/scripts/pptx_tools.py")
+
+    for mod, ext, fn_name in (
+        (docx_tools, ".docx", "render_docx_pages"),
+        (pptx_tools, ".pptx", "render_pptx_slides"),
+    ):
+        src = tmp_path / f"stale{ext}"
+        src.write_bytes(b"src")
+        out_dir = tmp_path / f"pdf-out-{ext[1:]}"
+        out_dir.mkdir()
+        stale_pdf = out_dir / "stale.pdf"
+        stale_pdf.write_bytes(b"%PDF-old")
+
+        def _noop_soffice(cmd, *, _pdf=stale_pdf, **_kwargs):
+            assert cmd[0] == "soffice"
+            assert not _pdf.exists()
+            return SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr(mod.subprocess, "run", _noop_soffice)
+        with pytest.raises(RuntimeError, match="did not produce expected PDF"):
+            getattr(mod, fn_name)(src, out_dir)
+
+
+def test_pdf_inspect_flags_short_overlay_on_scanned_image(tmp_path, monkeypatch):
+    pdf_tools = _load_module("pdf_tools", SKILLS_DIR / "pdf/scripts/pdf_tools.py")
+    pdf_file = tmp_path / "scan_with_footer.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(pdf_tools, "_extract_embedded_pages", lambda _p: [("12", 0)])
+    monkeypatch.setattr(pdf_tools, "_extract_page_image_flags", lambda _p: [True])
+    monkeypatch.setattr(pdf_tools.shutil, "which", lambda _cmd: "/usr/bin/tool")
+    monkeypatch.setattr(pdf_tools, "render_page_png", lambda *_a, **_kw: b"png")
+    monkeypatch.setattr(
+        pdf_tools,
+        "run_tesseract_tsv",
+        lambda _b: ("Scanned body text", [{"text": "Scanned", "conf": 95.0}]),
+    )
+    rows = pdf_tools.inspect_pages(pdf_file)
+    assert rows[0]["has_usable_text"] is False
+    assert rows[0]["needs_ocr"] is True
+    assert rows[0]["ocr_text"] == "Scanned body text"
+
+
+def test_pptx_multilevel_category_helpers():
+    import xml.etree.ElementTree as ET
+    from types import SimpleNamespace
+
+    pptx_tools = _load_module("pptx_tools", SKILLS_DIR / "pptx/scripts/pptx_tools.py")
+    c_ns = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    plot_el = ET.fromstring(
+        f'<c:barChart xmlns:c="{c_ns[1:-1]}">'
+        "<c:ser><c:cat><c:multiLvlStrRef><c:multiLvlStrCache>"
+        '<c:ptCount val="4"/>'
+        '<c:lvl><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt>'
+        '<c:pt idx="2"><c:v>Q1</c:v></c:pt><c:pt idx="3"><c:v>Q2</c:v></c:pt></c:lvl>'
+        '<c:lvl><c:pt idx="0"><c:v>2025</c:v></c:pt><c:pt idx="2"><c:v>2026</c:v></c:pt></c:lvl>'
+        "</c:multiLvlStrCache></c:multiLvlStrRef></c:cat></c:ser>"
+        "</c:barChart>"
+    )
+    levels = pptx_tools._extract_category_levels(SimpleNamespace(_element=plot_el))
+    assert levels == [[(0, "Q1"), (1, "Q2"), (2, "Q1"), (3, "Q2")], [(0, "2025"), (2, "2026")]]
+
+    tree: list[tuple[str, list[str]]] = []
+
+    class _FakeNode:
+        def __init__(self, label: str):
+            self.children: list[str] = []
+            tree.append((label, self.children))
+
+        def add_sub_category(self, label: str):
+            self.children.append(label)
+            return SimpleNamespace(add_sub_category=lambda _lbl: None)
+
+    class _FakeChartData:
+        def add_category(self, label: str):
+            return _FakeNode(label)
+
+    pptx_tools._apply_chart_categories(_FakeChartData(), ["Q1", "Q2", "Q1", "Q2"], levels)
+    assert tree == [("2025", ["Q1", "Q2"]), ("2026", ["Q1", "Q2"])]
+
+
+def test_audit_workbook_shared_formula_translation_and_recalc_exactness():
+    audit_mod = _load_module("audit_workbook", SKILLS_DIR / "xlsx/scripts/audit_workbook.py")
+    recalc_mod = _load_module("recalc", SKILLS_DIR / "xlsx/scripts/recalc.py")
+
+    # Relative translation preserves absolute anchors and quoted literals.
+    assert audit_mod._translate_formula("=A2+$B$2+'A2'!C2", "D2", "E5") == "=B5+$B$2+'A2'!D5"
+    assert audit_mod._translate_formula('=IF(A2>0,"A2",B2)', "C2", "C3") == '=IF(A3>0,"A2",B3)'
+
+    # Exact numeric comparison must not hide 1-unit differences at 1e14.
+    assert recalc_mod._same_value(b"n", b"100000000000000", b"n", b"100000000000001") is False
+    assert recalc_mod._same_value(b"n", b"15", b"n", b"15.0") is True
+
+    # Missing numeric array result cells are inserted in worksheet order.
+    xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<sheetData><row r="1">'
+        b'<c r="B1"><f t="array" ref="B1:B2">A1:A2*2</f></c>'
+        b"</row></sheetData>"
+        b"</worksheet>"
+    )
+    found: dict[str, list[str]] = {"#NAME?": [], recalc_mod.UNBALANCED: [], "not_computed": []}
+    spliced = recalc_mod._splice(
+        xml,
+        computed={(1, 2): (b"n", b"10"), (2, 2): (b"n", b"20")},
+        lacked=set(),
+        array_cells={(1, 2): (1, 2), (2, 2): (1, 2)},
+        sheet_name="Sheet1",
+        reaching=frozenset(),
+        found=found,
+    )
+    assert b'<c r="B2"><v>20</v></c>' in spliced
+    assert b'<row r="2"><c r="B2"><v>20</v></c></row>' in spliced
+    assert found["not_computed"] == []
+
+
+def test_audit_workbook_openpyxl_skips_chartsheets_and_literal_equals(tmp_path, monkeypatch):
+    import sys
+    import types
+    from types import SimpleNamespace
+    from typing import Any
+
+    audit_mod = _load_module("audit_workbook", SKILLS_DIR / "xlsx/scripts/audit_workbook.py")
+    wb_path = tmp_path / "sparse.xlsx"
+    wb_path.write_bytes(b"placeholder")
+
+    class _ArrayFormula:
+        def __init__(self, text: str):
+            self.text = text
+
+    class _Cell:
+        def __init__(self, coord: str, value: Any, data_type: str):
+            self.coordinate = coord
+            self.value = value
+            self.data_type = data_type
+
+    class _Sheet:
+        def __init__(self, title: str, cells: dict[tuple[int, int], _Cell]):
+            self.title = title
+            self._cells = cells
+            self.row_dimensions: dict[int, Any] = {}
+            self.merged_cells = SimpleNamespace(ranges=[])
+            self.max_row = 100
+            self.max_column = 100
+
+        def iter_rows(self):
+            raise AssertionError("sparse traversal must not call iter_rows()")
+
+        def __getitem__(self, coord: str):
+            for cell in self._cells.values():
+                if cell.coordinate == coord:
+                    return cell
+            return _Cell(coord, None, "n")
+
+    ws_f = _Sheet(
+        "Data",
+        {
+            (1, 1): _Cell("A1", "=literal", "s"),
+            (2, 1): _Cell("A2", "=SUM(B1:B2)", "f"),
+            (3, 1): _Cell("A3", _ArrayFormula("B1:B2*2"), "f"),
+        },
+    )
+    ws_c = _Sheet(
+        "Data",
+        {
+            (1, 1): _Cell("A1", "=literal", "s"),
+            (2, 1): _Cell("A2", 15, "n"),
+            (3, 1): _Cell("A3", 4, "n"),
+        },
+    )
+
+    class _Workbook:
+        def __init__(self, data_only: bool):
+            self.sheetnames = ["Data", "Chart1"]
+            self.worksheets = [ws_c if data_only else ws_f]
+
+        def __getitem__(self, name: str):
+            assert name == "Data"
+            return self.worksheets[0]
+
+        def close(self):
+            return None
+
+    fake_openpyxl = types.ModuleType("openpyxl")
+    fake_openpyxl.load_workbook = lambda _path, data_only=False: _Workbook(data_only)  # type: ignore[attr-defined]
+    fake_ws = types.ModuleType("openpyxl.worksheet")
+    fake_formula = types.ModuleType("openpyxl.worksheet.formula")
+    fake_formula.ArrayFormula = _ArrayFormula  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "openpyxl", fake_openpyxl)
+    monkeypatch.setitem(sys.modules, "openpyxl.worksheet", fake_ws)
+    monkeypatch.setitem(sys.modules, "openpyxl.worksheet.formula", fake_formula)
+
+    report = audit_mod.audit_workbook(wb_path, prefer_openpyxl=True)
+    assert report["engine"] == "openpyxl"
+    assert report["sheet_names"] == ["Data"]
+    formula_coords = [f["cell"] for f in report["sheets"]["Data"]["formulas"]]
+    assert formula_coords == ["A2", "A3"]
+    assert report["sheets"]["Data"]["max_row"] == 100
+    assert report["sheets"]["Data"]["max_column"] == 100

@@ -562,3 +562,103 @@ def test_validate_skill_valid_invalid_and_token_rules(tmp_path: Path, capsys) ->
     assert json.loads(capsys.readouterr().out)["valid"] is True
     assert mod.main([str(leaked_file), "--forbidden-tokens", "GLOBAL-BANNER-44"]) == 1
     assert json.loads(capsys.readouterr().out)["valid"] is False
+
+
+def test_coderabbit_core_regressions(tmp_path: Path) -> None:
+    # 1. verify_chart: transparent PNG, non-SVG XML root, negative bars, zero-slot position shift.
+    chart_mod = _load_script("chart-visualization", "verify_chart.py")
+    transparent = tmp_path / "transparent.png"
+    rgba = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
+    rgba.putpixel((10, 10), (255, 0, 0, 0))
+    rgba.save(transparent)
+    assert chart_mod.verify_png(transparent)["valid"] is False
+
+    html_svg = tmp_path / "not_svg.svg"
+    html_svg.write_text("<html><body>hello</body></html>", encoding="utf-8")
+    assert chart_mod.verify_svg(html_svg)["valid"] is False
+
+    import matplotlib.pyplot as plt
+
+    def _bar_svg(name: str, values: list[float]) -> Path:
+        fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
+        ax.bar(["A", "B", "C"], values)
+        out = tmp_path / name
+        fig.savefig(out, format="svg")
+        plt.close(fig)
+        return out
+
+    correct_zero = _bar_svg("correct_zero.svg", [10, 0, 20])
+    shifted_zero = _bar_svg("shifted_zero.svg", [0, 10, 20])
+    assert chart_mod.verify_svg(correct_zero, expected_bars={"A": 10, "B": 0, "C": 20})["valid"]
+    assert chart_mod.verify_svg(correct_zero, expected_bars=[10, 0, 20])["valid"]
+    assert not chart_mod.verify_svg(shifted_zero, expected_bars={"A": 10, "B": 0, "C": 20})["valid"]
+    assert not chart_mod.verify_svg(shifted_zero, expected_bars=[10, 0, 20])["valid"]
+    assert not chart_mod.verify_svg(correct_zero, expected_bars={"A": -10, "B": 0, "C": 20})[
+        "valid"
+    ]
+    assert not chart_mod.verify_svg(correct_zero, expected_bars=[-10, 0, -20])["valid"]
+
+    # 2. tabular_audit: temp column collision, mixed timestamps, exact-rounded fsum conservation.
+    tab_mod = _load_script("data-analysis", "tabular_audit.py")
+    collision_df = pd.DataFrame(
+        {
+            "_orig_pos": ["k1", "k1", "k2"],
+            "_sort_key": ["2026-04-01", "2026-04-02 12:00:00", "2026-04-01"],
+            "val": [1, 2, 3],
+        }
+    )
+    deduped, removed = tab_mod.deduplicate_latest(
+        collision_df, key_cols=["_orig_pos"], order_col="_sort_key"
+    )
+    assert deduped["val"].tolist() == [2, 3]
+    assert removed.tolist() == [True, False, False]
+
+    cancel_df = pd.DataFrame({"amount": [1e12, 0.01, -1e12]})
+    audit = tab_mod.reconcile_partition(
+        cancel_df,
+        pd.Series([False, True, False], index=cancel_df.index),
+        "amount",
+        {"offset": pd.Series([True, False, True], index=cancel_df.index)},
+    )
+    assert audit["reconciled"] is True
+    assert math.isclose(audit["included_total"], 0.01, abs_tol=1e-12)
+
+    # 3. stats_tools: extreme-scale Welch df, translation-invariant OLS SE, zero residual p=None.
+    stats_mod = _load_script("scientific-computing", "stats_tools.py")
+    big_w = stats_mod.welch_ttest_guarded([1e80, 2e80, 3e80], [2e80, 3e80, 4e80])
+    tiny_w = stats_mod.welch_ttest_guarded([1e-100, 2e-100, 3e-100], [2e-100, 3e-100, 4e-100])
+    assert big_w["valid"] is True and math.isclose(big_w["df"], 4.0)
+    assert tiny_w["valid"] is True and math.isclose(tiny_w["df"], 4.0)
+
+    base_ols = stats_mod.ols_with_diagnostics([[-0.001], [0.0], [0.001]], [1.0, -2.0, 1.0])
+    shift_ols = stats_mod.ols_with_diagnostics(
+        [[1e6 - 0.001], [1e6], [1e6 + 0.001]], [1.0, -2.0, 1.0]
+    )
+    assert base_ols["valid"] is True and shift_ols["valid"] is True
+    assert math.isclose(base_ols["std_errors"]["x0"], shift_ols["std_errors"]["x0"], rel_tol=1e-5)
+
+    zero_ols = stats_mod.ols_with_diagnostics([[0], [1], [2], [3]], [0, 0, 0, 0])
+    assert zero_ols["valid"] is True
+    assert zero_ols["t_stats"]["x0"] is None
+    assert zero_ols["p_values"]["x0"] is None
+
+    # Residual check failure returns valid=False dict rather than raising AssertionError.
+    orig_lstsq = np.linalg.lstsq
+    try:
+        np.linalg.lstsq = lambda a, b, rcond=None: (np.array([1e16]), None, 1, None)
+        bad_ols = stats_mod.ols_with_diagnostics(
+            [[1e5], [1e5 + 1], [1e5 + 2], [1e5 + 4]], [1, 2, 3, 4]
+        )
+    finally:
+        np.linalg.lstsq = orig_lstsq
+    assert bad_ols["valid"] is False
+    assert bad_ols["residuals_sum_zero"] is False
+
+    # 4. validate_skill: folded YAML scalar caught by forbidden_tokens.
+    val_mod = _load_script("skill-creator", "validate_skill.py")
+    folded = (
+        b"---\nname: demo-skill\ndescription: >-\n  Customer Private\n  Example\n---\nBody text.\n"
+    )
+    folded_res = val_mod.validate_skill_bytes(folded, forbidden_tokens=["Private Example"])
+    assert folded_res["valid"] is False
+    assert folded_res["scope_check"] == "scope check failed"

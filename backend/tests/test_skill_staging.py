@@ -365,7 +365,39 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         assert (expected_staged / ".fleet_digest").read_text(encoding="utf-8") == new_digest
         assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
 
-        # 6. Stale symlink and stale regular file at staged target are replaced safely.
+        # 6. Writable /tmp/fleet-skills cache entry is rejected and restaged read-only.
+        _unlock_tree(expected_staged)
+        sandbox.commands.clear()
+        sandbox.writes.clear()
+        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo], timeout=10)
+        assert dirs == {"demo-skill": str(expected_staged)}
+        assert sandbox.writes
+        assert (expected_staged / "scripts" / "recalc.py").stat().st_mode & 0o222 == 0
+
+        # 7. Symlinked staging root is rejected before cache hits so all skills stay valid.
+        other = _create_bundled_demo_skill(
+            bundled_root,
+            "other-skill",
+            scripts={"helper.py": b"print(9)\n"},
+        )
+        real_cache = tmp_path / "symlink-cache"
+        real_cache.mkdir()
+        _unlock_tree(staged_root)
+        shutil.move(str(expected_staged), str(real_cache / "demo-skill"))
+        shutil.rmtree(staged_root)
+        staged_root.symlink_to(real_cache)
+        sandbox.commands.clear()
+        sandbox.writes.clear()
+        dirs = await workspace_files.stage_bundled_skill_files(sandbox, [demo, other], timeout=10)
+        assert dirs == {
+            "demo-skill": str(staged_root / "demo-skill"),
+            "other-skill": str(staged_root / "other-skill"),
+        }
+        assert not staged_root.is_symlink() and staged_root.is_dir()
+        assert (staged_root / "demo-skill" / "scripts" / "recalc.py").is_file()
+        assert (staged_root / "other-skill" / "scripts" / "helper.py").is_file()
+
+        # 8. Stale symlink and stale regular file at staged target are replaced safely.
         _unlock_tree(expected_staged)
         shutil.rmtree(expected_staged)
         outside_dir = tmp_path / "outside-target"
@@ -529,10 +561,22 @@ def test_workspace_case_provenance_and_offline_wiring(
         return {}
 
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", empty_stage_skills)
+    monkeypatch.setattr(override_program.rlm, "forward", fake_rlm_forward)
     assert override_program._stage_case_skills(slot, override_spec, override_active) == (
         override_active
     )
     assert staged_names == [["demo-skill"]]
+
+    # Explicit active_skills body differing from registry is preserved while Skill dir is injected.
+    candidate_active = "## demo-skill\nCandidate instruction body."
+    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", record_stage_skills)
+    seen_active_skills.clear()
+    pred = program(task="Run demo", active_skills=candidate_active, case_id="case-1")
+    assert pred.answer == "ok"
+    assert len(seen_active_skills) == 1
+    assert "Candidate instruction body." in seen_active_skills[0]
+    assert "Use recalc." not in seen_active_skills[0]
+    assert "Skill dir: /opt/skills/demo-skill" in seen_active_skills[0]
 
 
 async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(

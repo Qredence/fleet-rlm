@@ -73,7 +73,19 @@ def verify_png(path: str | Path, min_size: int = 100) -> dict[str, Any]:
                 errors.append(f"Image size {(width, height)} smaller than min_size={min_size}")
             img.verify()
         with Image.open(target) as img:
-            rgb = img.convert("RGB")
+            has_alpha = img.mode in ("RGBA", "LA") or (
+                img.mode == "P" and "transparency" in img.info
+            )
+            if has_alpha:
+                rgba = img.convert("RGBA")
+                if rgba.getchannel("A").getextrema()[1] == 0:
+                    rgb = Image.new("RGB", rgba.size, "white")
+                else:
+                    background = Image.new("RGBA", rgba.size, "white")
+                    background.alpha_composite(rgba)
+                    rgb = background.convert("RGB")
+            else:
+                rgb = img.convert("RGB")
             extrema = rgb.getextrema()
             nonblank = any(low != high for low, high in extrema)
             stddev = [round(v, 4) for v in ImageStat.Stat(rgb).stddev]
@@ -115,6 +127,31 @@ def _extract_svg_labels(root: ElementTree.Element) -> list[tuple[str, float | No
         if text:
             items.append((text, _text_x_position(node)))
     return items
+
+
+def _extract_xtick_positions(root: ElementTree.Element) -> list[tuple[str, float]]:
+    ticks: list[tuple[str, float]] = []
+    for group in root.findall(".//{*}g"):
+        if not group.get("id", "").startswith("xtick_"):
+            continue
+        x_pos: float | None = None
+        text = ""
+        for node in group.findall(".//{*}text"):
+            candidate_text = "".join(node.itertext()).strip()
+            candidate_x = _text_x_position(node)
+            if candidate_x is not None:
+                x_pos = candidate_x
+                text = candidate_text
+                break
+        if x_pos is not None:
+            ticks.append((text, x_pos))
+    return sorted(ticks, key=lambda item: item[1])
+
+
+def _slot_tolerance(positions: Sequence[float]) -> float | None:
+    ordered = sorted(positions)
+    gaps = [b - a for a, b in zip(ordered, ordered[1:], strict=False) if b - a > 1e-6]
+    return 0.45 * min(gaps) if gaps else None
 
 
 def _extract_matplotlib_bar_patches(root: ElementTree.Element) -> list[tuple[float, float]]:
@@ -202,26 +239,49 @@ def _match_bars_mapping(
     labels: Sequence[tuple[str, float | None]],
     expected_bars: Mapping[str, float],
     rel_tol: float,
+    *,
+    xticks: Sequence[tuple[str, float]] = (),
 ) -> list[str]:
-    nonzero_expected = {cat: float(val) for cat, val in expected_bars.items() if float(val) != 0.0}
+    negatives = [str(cat) for cat, val in expected_bars.items() if float(val) < 0.0]
+    if negatives:
+        return [
+            f"Negative expected bar values are not supported for ratio verification: {negatives}"
+        ]
+    nonzero_expected = {cat: float(val) for cat, val in expected_bars.items() if float(val) > 0.0}
     if errors := _check_bar_count(len(bars), len(nonzero_expected), len(expected_bars)):
         return errors
     if not nonzero_expected:
         return []
     label_x: dict[str, float] = {}
+    for text, x_pos in xticks:
+        if text:
+            label_x.setdefault(text, x_pos)
     for text, x_pos in labels:
         if x_pos is not None:
             label_x.setdefault(text, x_pos)
+    all_positions: list[float] = []
+    category_xs: dict[str, float] = {}
+    for category in expected_bars:
+        x_pos = _lookup_category_x(category, label_x)
+        if x_pos is not None:
+            category_xs[category] = x_pos
+            all_positions.append(x_pos)
+    slot_tol = _slot_tolerance(all_positions)
     paired: list[tuple[str, float, float]] = []
     used: set[int] = set()
     for category, value in nonzero_expected.items():
-        x_pos = _lookup_category_x(category, label_x)
+        x_pos = category_xs.get(category)
         if x_pos is None:
             return [f"Cannot locate x-position for bar category {category!r}"]
         best_idx = min(
             (i for i in range(len(bars)) if i not in used),
             key=lambda i: abs(bars[i][0] - x_pos),
         )
+        if slot_tol is not None and abs(bars[best_idx][0] - x_pos) > slot_tol:
+            return [
+                f"No plotted bar aligned with category {category!r} at x={x_pos:.2f} "
+                f"(nearest bar at x={bars[best_idx][0]:.2f}, tol={slot_tol:.2f})"
+            ]
         used.add(best_idx)
         paired.append((str(category), bars[best_idx][1], value))
     return _check_height_ratios(paired, rel_tol)
@@ -241,12 +301,46 @@ def _match_bars_sequence(
     bars: Sequence[tuple[float, float]],
     expected_bars: Sequence[float],
     rel_tol: float,
+    *,
+    slot_xs: Sequence[float] | None = None,
 ) -> list[str]:
+    negatives = [idx for idx, val in enumerate(expected_bars) if float(val) < 0.0]
+    if negatives:
+        return [
+            f"Negative expected bar values are not supported for ratio verification: "
+            f"indices {negatives}"
+        ]
     nonzero_expected = [
-        (idx, float(val)) for idx, val in enumerate(expected_bars) if float(val) != 0.0
+        (idx, float(val)) for idx, val in enumerate(expected_bars) if float(val) > 0.0
     ]
     if errors := _check_bar_count(len(bars), len(nonzero_expected), len(expected_bars)):
         return errors
+    if not nonzero_expected:
+        return []
+    has_zeros = len(nonzero_expected) != len(expected_bars)
+    if has_zeros:
+        if slot_xs is None or len(slot_xs) != len(expected_bars):
+            return [
+                "Cannot verify sequence bar positions with zero-value slots without matching "
+                "x-tick positions"
+            ]
+        slot_tol = _slot_tolerance(slot_xs)
+        used: set[int] = set()
+        paired: list[tuple[str, float, float]] = []
+        for orig_idx, val in nonzero_expected:
+            target_x = slot_xs[orig_idx]
+            best_idx = min(
+                (i for i in range(len(bars)) if i not in used),
+                key=lambda i: abs(bars[i][0] - target_x),
+            )
+            if slot_tol is not None and abs(bars[best_idx][0] - target_x) > slot_tol:
+                return [
+                    f"No plotted bar aligned with bar[{orig_idx}] at x={target_x:.2f} "
+                    f"(nearest bar at x={bars[best_idx][0]:.2f}, tol={slot_tol:.2f})"
+                ]
+            used.add(best_idx)
+            paired.append((f"bar[{orig_idx}]", bars[best_idx][1], val))
+        return _check_height_ratios(paired, rel_tol)
     paired = [
         (f"bar[{orig_idx}]", bar[1], val)
         for bar, (orig_idx, val) in zip(bars, nonzero_expected, strict=True)
@@ -270,7 +364,16 @@ def verify_svg(
     except ElementTree.ParseError as error:
         return {"valid": False, "path": str(target), "errors": [f"Invalid SVG XML: {error}"]}
 
+    root_tag = root.tag.rsplit("}", 1)[-1]
+    if root_tag.lower() != "svg":
+        return {
+            "valid": False,
+            "path": str(target),
+            "errors": [f"Expected <svg> root element, got <{root_tag}>"],
+        }
+
     labels = _extract_svg_labels(root)
+    xticks = _extract_xtick_positions(root)
     label_texts = {text for text, _ in labels}
     errors: list[str] = []
     missing_labels = [
@@ -291,9 +394,10 @@ def verify_svg(
     )
     if expected_bars is not None:
         if isinstance(expected_bars, Mapping):
-            errors.extend(_match_bars_mapping(bars, labels, expected_bars, rel_tol))
+            errors.extend(_match_bars_mapping(bars, labels, expected_bars, rel_tol, xticks=xticks))
         else:
-            errors.extend(_match_bars_sequence(bars, expected_bars, rel_tol))
+            slot_xs = [x for _, x in xticks] or None
+            errors.extend(_match_bars_sequence(bars, expected_bars, rel_tol, slot_xs=slot_xs))
 
     return {
         "valid": not errors,

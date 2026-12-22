@@ -12,7 +12,7 @@ Use `numpy`, `scipy`, `pandas`, `mpmath`/`gmpy2`, and `scripts/stats_tools.py`. 
 | 3+ independent group means | One-way ANOVA | `stats.f_oneway` (check variance with `stats.levene`) | `n >= 2` per group, finite values, report group sizes and variance screen |
 | 2 categorical variables (counts) | Chi-square independence | `stats.chi2_contingency` | Non-negative counts, report minimum expected cell count (flag if `< 5`) |
 | 2 independent proportions | Two-proportion z-test | Pooled SE `sqrt(p_hat*(1-p_hat)*(1/n1+1/n2))` | Finite binary counts, `0 < p_hat < 1`, non-zero SE |
-| Linear relationship (1+ predictors) | OLS regression | `stats_tools.ols_with_diagnostics` | Drop NaN rows, `n > k`, full rank, verify `abs(residuals.sum()) < 1e-8`, report `R²` & p-values |
+| Linear relationship (1+ predictors) | OLS regression | `stats_tools.ols_with_diagnostics` | Drop NaN rows, `n > k`, full rank, verify `residuals_sum_zero` (`abs(residuals.sum()) < max(1e-8, 1e-10 * sum(abs(y)))`), report `R²` & p-values |
 
 ## 2. Nonlinear Regression, Roots, Optimization & ODEs
 

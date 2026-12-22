@@ -783,7 +783,7 @@ def hash_regular(path: Path) -> str | None:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def read_small_text(path: Path) -> str | None:
+def read_small_text(path: Path, *, require_readonly: bool = False) -> str | None:
     try:
         fd = os.open(path, file_flags)
     except OSError:
@@ -792,18 +792,22 @@ def read_small_text(path: Path) -> str | None:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > 256:
             return None
+        if require_readonly and (stat.S_IMODE(info.st_mode) & 0o222):
+            return None
         try:
             return handle.read().decode("utf-8", errors="strict").strip()
         except UnicodeDecodeError:
             return None
 
 
-def scan_support_tree(skill_dir: Path) -> dict[str, str] | None:
+def scan_support_tree(skill_dir: Path, *, require_readonly: bool = False) -> dict[str, str] | None:
     try:
         info = skill_dir.lstat()
     except OSError:
         return None
     if not stat.S_ISDIR(info.st_mode):
+        return None
+    if require_readonly and (stat.S_IMODE(info.st_mode) & 0o222):
         return None
     found: dict[str, str] = {}
     for folder in ("references", "scripts"):
@@ -816,8 +820,16 @@ def scan_support_tree(skill_dir: Path) -> dict[str, str] | None:
             return None
         if not stat.S_ISDIR(sub_info.st_mode):
             return None
+        if require_readonly and (stat.S_IMODE(sub_info.st_mode) & 0o222):
+            return None
         for dirpath, dirnames, filenames in os.walk(sub, followlinks=False):
             current = Path(dirpath)
+            if require_readonly:
+                try:
+                    if stat.S_IMODE(current.lstat().st_mode) & 0o222:
+                        return None
+                except OSError:
+                    return None
             kept = []
             for entry in sorted(dirnames):
                 if entry == "__pycache__":
@@ -830,6 +842,12 @@ def scan_support_tree(skill_dir: Path) -> dict[str, str] | None:
                 if name.endswith((".pyc", ".pyo")):
                     continue
                 file_path = current / name
+                if require_readonly:
+                    try:
+                        if stat.S_IMODE(file_path.lstat().st_mode) & 0o222:
+                            return None
+                    except OSError:
+                        return None
                 digest = hash_regular(file_path)
                 if digest is None:
                     return None
@@ -837,16 +855,23 @@ def scan_support_tree(skill_dir: Path) -> dict[str, str] | None:
     return found
 
 
+try:
+    staged_root_ok = stat.S_ISDIR(staged_root.lstat().st_mode)
+except OSError:
+    staged_root_ok = False
+
 resolved: dict[str, str] = {}
 for name, spec in expected.items():
     files = spec["files"]
     if scan_support_tree(opt_root / name) == files:
         resolved[name] = f"{opt_root_str}/{name}"
         continue
+    if not staged_root_ok:
+        continue
     staged_dir = staged_root / name
     if (
-        read_small_text(staged_dir / ".fleet_digest") == spec["digest"]
-        and scan_support_tree(staged_dir) == files
+        read_small_text(staged_dir / ".fleet_digest", require_readonly=True) == spec["digest"]
+        and scan_support_tree(staged_dir, require_readonly=True) == files
     ):
         resolved[name] = f"{staged_root_str}/{name}"
 

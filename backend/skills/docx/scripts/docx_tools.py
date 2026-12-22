@@ -17,6 +17,36 @@ from typing import Any
 
 from PIL import Image
 
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+
+def _set_run_text(run: Any, new_text: str) -> None:
+    """Update a run's text nodes in place without deleting drawings or other XML children."""
+    run_el = getattr(run, "_r", None)
+    if run_el is None:
+        run.text = new_text
+        return
+    t_nodes = list(run_el.iter(f"{_W_NS}t"))
+    if not t_nodes:
+        if not new_text:
+            return
+        from docx.oxml import OxmlElement
+
+        node = OxmlElement("w:t")
+        run_el.append(node)
+        t_nodes = [node]
+    first = t_nodes[0]
+    first.text = new_text
+    if new_text and (new_text[0].isspace() or new_text[-1].isspace() or "  " in new_text):
+        first.set(_XML_SPACE, "preserve")
+    elif _XML_SPACE in first.attrib:
+        del first.attrib[_XML_SPACE]
+    for extra in t_nodes[1:]:
+        parent = extra.getparent()
+        if parent is not None:
+            parent.remove(extra)
+
 
 def _minimal_diff_span(old: str, new: str) -> tuple[int, int, str]:
     """Return `(prefix_len, suffix_len, minimal_new)` stripping shared prefix and suffix."""
@@ -79,22 +109,23 @@ def apply_run_replacements(
                 else:
                     target_run, insert_at = len(runs) - 1, len(runs[-1].text)
                 text = runs[target_run].text
-                runs[target_run].text = text[:insert_at] + minimal_new + text[insert_at:]
+                _set_run_text(runs[target_run], text[:insert_at] + minimal_new + text[insert_at:])
             else:
                 first_run, first_offset = char_map[edit_start]
                 last_run, last_offset = char_map[edit_end - 1]
                 if first_run == last_run:
                     text = runs[first_run].text
-                    runs[first_run].text = (
-                        text[:first_offset] + minimal_new + text[last_offset + 1 :]
+                    _set_run_text(
+                        runs[first_run],
+                        text[:first_offset] + minimal_new + text[last_offset + 1 :],
                     )
                 else:
                     first_text = runs[first_run].text
                     last_text = runs[last_run].text
-                    runs[first_run].text = first_text[:first_offset] + minimal_new
+                    _set_run_text(runs[first_run], first_text[:first_offset] + minimal_new)
                     for mid_idx in range(first_run + 1, last_run):
-                        runs[mid_idx].text = ""
-                    runs[last_run].text = last_text[last_offset + 1 :]
+                        _set_run_text(runs[mid_idx], "")
+                    _set_run_text(runs[last_run], last_text[last_offset + 1 :])
 
             counts[old] += 1
             search_from = idx + len(new)
@@ -211,7 +242,13 @@ def replace_run_text(
                 for table in container.tables:
                     paragraphs.extend(_iter_table_paragraphs(table))
 
+    seen_paragraphs: set[int] = set()
     for para in paragraphs:
+        para_el = getattr(para, "_p", para)
+        para_id = id(para_el)
+        if para_id in seen_paragraphs:
+            continue
+        seen_paragraphs.add(para_id)
         counts = apply_run_replacements(para.runs, pairs)
         for key, count in counts.items():
             totals[key] = totals.get(key, 0) + count
@@ -273,11 +310,14 @@ def render_docx_pages(
     env = os.environ.copy()
     env.setdefault("SAL_USE_VCLPLUGIN", "svp")
 
+    pdf_path = destination / f"{source.stem}.pdf"
+    if pdf_path.is_file() or pdf_path.is_symlink():
+        pdf_path.unlink()
+
     with tempfile.TemporaryDirectory(prefix="docx-lo-profile-") as profile:
         cmd = build_soffice_pdf_cmd(source, destination, Path(profile))
         subprocess.run(cmd, capture_output=True, text=True, env=env, check=True, timeout=timeout)
 
-    pdf_path = destination / f"{source.stem}.pdf"
     if not pdf_path.is_file():
         raise RuntimeError(f"LibreOffice did not produce expected PDF: {pdf_path}")
 

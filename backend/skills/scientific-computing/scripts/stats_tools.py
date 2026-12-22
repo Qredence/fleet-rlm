@@ -71,12 +71,18 @@ def welch_ttest_guarded(
 
     se_c = var_c / n_c
     se_t = var_t / n_t
-    se_total = math.sqrt(se_c + se_t)
+    scale = max(se_c, se_t)
+    sc = se_c / scale
+    st = se_t / scale
+    se_total = math.sqrt(scale) * math.sqrt(sc + st)
     mean_c = float(np.mean(c))
     mean_t = float(np.mean(t))
     t_stat = (mean_c - mean_t) / se_total
-    df = ((se_c + se_t) ** 2) / ((se_c**2) / (n_c - 1) + (se_t**2) / (n_t - 1))
-    p_val = float(2.0 * stats.t.sf(abs(t_stat), df))
+    denom = (sc**2) / (n_c - 1) + (st**2) / (n_t - 1)
+    df = ((sc + st) ** 2) / denom if denom > 0.0 else math.nan
+    p_val = float(2.0 * stats.t.sf(abs(t_stat), df)) if math.isfinite(df) else math.nan
+    if not (math.isfinite(t_stat) and math.isfinite(df) and math.isfinite(p_val)):
+        return _invalid_welch(n_c, n_t, dropped, alpha, "non_finite_result")
 
     return {
         "valid": True,
@@ -154,25 +160,52 @@ def ols_with_diagnostics(
             "reason": "insufficient_df_or_rank_deficient",
         }
 
-    beta, *_ = np.linalg.lstsq(design, y_clean, rcond=None)
-    residuals = y_clean - design @ beta
+    x_mean = np.mean(x_clean, axis=0)
+    y_mean = float(np.mean(y_clean))
+    x_centered = x_clean - x_mean
+    y_centered = y_clean - y_mean
+    slopes, *_ = np.linalg.lstsq(x_centered, y_centered, rcond=None)
+    intercept = float(y_mean - float(x_mean @ slopes))
+    beta = np.concatenate(([intercept], slopes))
+    residuals = y_clean - (intercept + x_clean @ slopes)
     residual_sum = float(residuals.sum())
     resid_tol = max(1e-8, 1e-10 * float(np.sum(np.abs(y_clean))))
     if abs(residual_sum) >= resid_tol:
-        raise AssertionError(f"OLS residual sum invariant failed: {residual_sum}")
+        return {
+            "valid": False,
+            "n_used": n_used,
+            "dropped_rows": dropped_rows,
+            "residual_sum": residual_sum,
+            "residuals_sum_zero": False,
+            "reason": (
+                f"numerical_failure: OLS residual sum {residual_sum} exceeds tolerance {resid_tol}"
+            ),
+        }
 
     df_resid = n_used - k
     sse = float(np.sum(residuals**2))
-    sst = float(np.sum((y_clean - float(np.mean(y_clean))) ** 2))
+    sst = float(np.sum(y_centered**2))
     r_squared = 1.0 - sse / sst if sst > 0.0 else (1.0 if sse == 0.0 else 0.0)
     adj_r_squared = 1.0 - (1.0 - r_squared) * (n_used - 1) / df_resid
 
     sigma2 = sse / df_resid
-    cov = sigma2 * np.linalg.inv(design.T @ design)
-    se = np.sqrt(np.maximum(np.diag(cov), 0.0))
-    t_stats = np.divide(beta, se, out=np.full_like(beta, np.inf), where=se > 0)
-    p_vals = 2.0 * stats.t.sf(np.abs(t_stats), df=df_resid)
+    _, singular, vt = np.linalg.svd(x_centered, full_matrices=False)
+    inv_xx = (vt.T / (singular**2)) @ vt
+    slope_cov = sigma2 * inv_xx
+    intercept_var = sigma2 * (1.0 / n_used + float(x_mean @ inv_xx @ x_mean))
+    se = np.sqrt(np.maximum(np.concatenate(([intercept_var], np.diag(slope_cov))), 0.0))
     all_names = ["intercept", *names]
+    t_out: dict[str, float | None] = {}
+    p_out: dict[str, float | None] = {}
+    for name, coef, err in zip(all_names, beta, se, strict=True):
+        if err > 0.0 and math.isfinite(err):
+            t_val = float(coef / err)
+            p_val = float(2.0 * stats.t.sf(abs(t_val), df=df_resid))
+            t_out[name] = t_val if math.isfinite(t_val) else None
+            p_out[name] = p_val if math.isfinite(p_val) else None
+        else:
+            t_out[name] = None
+            p_out[name] = None
 
     return {
         "valid": True,
@@ -182,8 +215,8 @@ def ols_with_diagnostics(
         "intercept": float(beta[0]),
         "slopes": {name: float(val) for name, val in zip(names, beta[1:], strict=True)},
         "std_errors": {name: float(val) for name, val in zip(all_names, se, strict=True)},
-        "t_stats": {name: float(val) for name, val in zip(all_names, t_stats, strict=True)},
-        "p_values": {name: float(val) for name, val in zip(all_names, p_vals, strict=True)},
+        "t_stats": t_out,
+        "p_values": p_out,
         "r_squared": float(r_squared),
         "adj_r_squared": float(adj_r_squared),
         "residual_sum": residual_sum,

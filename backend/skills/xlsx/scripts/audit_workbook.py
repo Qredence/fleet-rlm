@@ -27,6 +27,9 @@ _SIMPLE_SUM_RE = re.compile(
 _CROSS_SHEET_REF_RE = re.compile(
     r"(?:'((?:[^']|'')+)'|([A-Za-z_][A-Za-z0-9_.]*))!(\$?[A-Z]{1,3}\$?[0-9]+(?::\$?[A-Z]{1,3}\$?[0-9]+)?)"
 )
+_FORMULA_TOKEN_RE = re.compile(
+    r'"(?:""|[^"])*"|\'(?:\'\'|[^\'])*\'|(?<![A-Za-z0-9_])(\$?)([A-Z]{1,3})(\$?)([0-9]+)(?![A-Za-z0-9_(])'
+)
 
 
 def _col_to_index(col: str) -> int:
@@ -70,6 +73,26 @@ def _extract_cross_sheet_refs(formula: str) -> list[str]:
         if ref not in refs:
             refs.append(ref)
     return refs
+
+
+def _translate_formula(master_formula: str, master_coord: str, target_coord: str) -> str:
+    """Translate relative cell references in a shared master formula to `target_coord`."""
+    m_col, m_row = _parse_coord(master_coord)
+    t_col, t_row = _parse_coord(target_coord)
+    dcol = _col_to_index(t_col) - _col_to_index(m_col)
+    drow = t_row - m_row
+
+    def _shift(match: re.Match[str]) -> str:
+        col_abs, col_str, row_abs, row_str = match.groups()
+        if col_str is None:
+            return match.group(0)
+        new_col_idx = _col_to_index(col_str) + (0 if col_abs else dcol)
+        new_row_idx = int(row_str) + (0 if row_abs else drow)
+        if new_col_idx < 1 or new_row_idx < 1:
+            return match.group(0)
+        return f"{col_abs}{_index_to_col(new_col_idx)}{row_abs}{new_row_idx}"
+
+    return _FORMULA_TOKEN_RE.sub(_shift, master_formula)
 
 
 def _check_sum_range_omission(
@@ -150,6 +173,7 @@ def analyze_sheet_data(
     merged_ranges: Sequence[str],
     max_row: int,
     max_column: int,
+    shared_meta: Mapping[str, Mapping[str, str | None]] | None = None,
 ) -> dict[str, Any]:
     """Build the standardized audit dictionary for a single worksheet."""
     hidden_sorted = sorted({int(r) for r in hidden_rows})
@@ -169,16 +193,17 @@ def analyze_sheet_data(
         cached_val = cached_cells.get(coord)
         refs = _extract_cross_sheet_refs(formula_str)
         omission = _check_sum_range_omission(coord, formula_str, raw_cells, formula_coords)
-        formulas.append(
-            {
-                "cell": coord,
-                "formula": formula_str,
-                "cached_value": cached_val,
-                "cache_missing": cached_val is None,
-                "cross_sheet_refs": refs,
-                "suspected_range_omission": omission,
-            }
-        )
+        item: dict[str, Any] = {
+            "cell": coord,
+            "formula": formula_str,
+            "cached_value": cached_val,
+            "cache_missing": cached_val is None,
+            "cross_sheet_refs": refs,
+            "suspected_range_omission": omission,
+        }
+        if shared_meta and coord in shared_meta:
+            item.update(shared_meta[coord])
+        formulas.append(item)
         if refs:
             cross_sheet_refs.append({"cell": coord, "formula": formula_str, "targets": refs})
 
@@ -221,33 +246,33 @@ def _load_sheets_openpyxl(path: Path) -> tuple[list[str], dict[str, dict[str, An
     wb_formula = load_workbook(path, data_only=False)
     wb_cached = load_workbook(path, data_only=True)
     try:
-        sheet_names = list(wb_formula.sheetnames)
+        worksheets = list(wb_formula.worksheets)
+        sheet_names = [ws.title for ws in worksheets]
         sheets: dict[str, dict[str, Any]] = {}
-        for name in sheet_names:
-            ws_f = wb_formula[name]
+        for ws_f in worksheets:
+            name = ws_f.title
             ws_c = wb_cached[name]
             raw_cells: dict[str, Any] = {}
             cached_cells: dict[str, Any] = {}
             formula_cells: dict[str, str] = {}
 
-            for row in ws_f.iter_rows():
-                for cell in row:
-                    val = cell.value
-                    if val is None:
-                        continue
-                    coord = cell.coordinate
-                    if isinstance(val, ArrayFormula):
-                        text = val.text if val.text.startswith("=") else f"={val.text}"
-                        formula_cells[coord] = text
-                        raw_cells[coord] = text
-                        cached_cells[coord] = ws_c[coord].value
-                    elif isinstance(val, str) and val.startswith("="):
-                        formula_cells[coord] = val
-                        raw_cells[coord] = val
-                        cached_cells[coord] = ws_c[coord].value
-                    else:
-                        raw_cells[coord] = val
-                        cached_cells[coord] = ws_c[coord].value
+            for (_, _), cell in sorted(ws_f._cells.items()):
+                val = cell.value
+                if val is None:
+                    continue
+                coord = cell.coordinate
+                if isinstance(val, ArrayFormula):
+                    text = val.text if val.text.startswith("=") else f"={val.text}"
+                    formula_cells[coord] = text
+                    raw_cells[coord] = text
+                    cached_cells[coord] = ws_c[coord].value
+                elif cell.data_type == "f" and isinstance(val, str):
+                    formula_cells[coord] = val
+                    raw_cells[coord] = val
+                    cached_cells[coord] = ws_c[coord].value
+                else:
+                    raw_cells[coord] = val
+                    cached_cells[coord] = ws_c[coord].value
 
             hidden_rows = [
                 int(row_idx)
@@ -314,6 +339,7 @@ def _load_sheets_stdlib(path: Path) -> tuple[list[str], dict[str, dict[str, Any]
             cached_cells: dict[str, Any] = {}
             formula_cells: dict[str, str] = {}
             shared_formulas: dict[str, tuple[str, str]] = {}
+            shared_meta: dict[str, dict[str, str | None]] = {}
             hidden_rows: list[int] = []
             max_row = 0
             max_col = 0
@@ -359,14 +385,26 @@ def _load_sheets_stdlib(path: Path) -> tuple[list[str], dict[str, dict[str, Any]
                                 formula = f_text if f_text.startswith("=") else f"={f_text}"
                                 if f_type == "shared" and f_si is not None:
                                     shared_formulas[f_si] = (coord, formula)
+                                    shared_meta[coord] = {
+                                        "shared_index": f_si,
+                                        "shared_master": coord,
+                                    }
                             elif f_type == "shared" and f_si is not None:
                                 if f_si in shared_formulas:
                                     master_coord, master_formula = shared_formulas[f_si]
-                                    formula = (
-                                        f"{master_formula} [shared si={f_si} from {master_coord}]"
+                                    formula = _translate_formula(
+                                        master_formula, master_coord, coord
                                     )
+                                    shared_meta[coord] = {
+                                        "shared_index": f_si,
+                                        "shared_master": master_coord,
+                                    }
                                 else:
-                                    formula = f"=[shared si={f_si}]"
+                                    formula = "="
+                                    shared_meta[coord] = {
+                                        "shared_index": f_si,
+                                        "shared_master": None,
+                                    }
                             else:
                                 formula = "="
                             formula_cells[coord] = formula
@@ -390,6 +428,7 @@ def _load_sheets_stdlib(path: Path) -> tuple[list[str], dict[str, dict[str, Any]
                 merged_ranges=merged_ranges,
                 max_row=max_row,
                 max_column=max_col,
+                shared_meta=shared_meta,
             )
     return sheet_names, sheets
 

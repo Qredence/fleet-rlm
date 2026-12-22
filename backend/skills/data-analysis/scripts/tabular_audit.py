@@ -93,6 +93,14 @@ def clean_numeric(series: pd.Series) -> tuple[pd.Series, pd.Series]:
     return numeric, invalid_mask
 
 
+def _temp_col_name(existing: set[str], base: str) -> str:
+    candidate = base
+    while candidate in existing:
+        candidate = f"_{candidate}_"
+    existing.add(candidate)
+    return candidate
+
+
 def deduplicate_latest(
     df: pd.DataFrame,
     key_cols: Sequence[str],
@@ -102,17 +110,23 @@ def deduplicate_latest(
     if not key_cols:
         raise ValueError("key_cols must contain at least one column name")
     work = df.copy()
-    work["_orig_pos"] = np.arange(len(work))
+    existing_cols = {str(col) for col in work.columns}
+    pos_col = _temp_col_name(existing_cols, "__fleet_orig_pos__")
+    work[pos_col] = np.arange(len(work))
     if order_col is not None:
-        sort_key = pd.to_datetime(work[order_col], errors="coerce")
-        work["_sort_key"] = sort_key if sort_key.notna().any() else work[order_col]
+        sort_col = _temp_col_name(existing_cols, "__fleet_sort_key__")
+        try:
+            sort_key = pd.to_datetime(work[order_col], errors="coerce", format="mixed")
+        except (TypeError, ValueError):
+            sort_key = pd.to_datetime(work[order_col], errors="coerce")
+        work[sort_col] = sort_key if sort_key.notna().any() else work[order_col]
         work = work.sort_values(
-            ["_sort_key", "_orig_pos"],
+            [sort_col, pos_col],
             ascending=[True, True],
             na_position="first",
             kind="mergesort",
         )
-    keep_pos = set(work.drop_duplicates(subset=list(key_cols), keep="last")["_orig_pos"].tolist())
+    keep_pos = set(work.drop_duplicates(subset=list(key_cols), keep="last")[pos_col].tolist())
     removed_values = np.array([pos not in keep_pos for pos in range(len(df))], dtype=bool)
     removed_mask = pd.Series(removed_values, index=df.index, dtype=bool)
     return df.iloc[~removed_values].copy(), removed_mask
@@ -175,17 +189,17 @@ def reconcile_partition(
         raise ValueError(f"Included partition contains {bad_count} row(s) with invalid amounts")
 
     valid_mask = ~invalid_mask
-    source_valid_total = float(numeric[valid_mask].sum())
-    included_total = float(numeric[included & valid_mask].sum())
+    source_valid_total = math.fsum(numeric[valid_mask])
+    included_total = math.fsum(numeric[included & valid_mask])
     excluded_rows = {name: int(mask.sum()) for name, mask in buckets.items()}
     excluded_totals = {
-        name: float(numeric[mask & valid_mask].sum()) for name, mask in buckets.items()
+        name: math.fsum(numeric[mask & valid_mask]) for name, mask in buckets.items()
     }
 
     row_sum = int(included.sum()) + sum(excluded_rows.values())
     if row_sum != len(source_df):
         raise ValueError(f"Row conservation failed: {row_sum} != {len(source_df)}")
-    amount_sum = included_total + sum(excluded_totals.values())
+    amount_sum = math.fsum([included_total, *excluded_totals.values()])
     if not math.isclose(amount_sum, source_valid_total, rel_tol=0.0, abs_tol=abs_tol):
         raise ValueError(
             f"Amount conservation failed: {amount_sum} != {source_valid_total} (tol={abs_tol})"

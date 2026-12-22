@@ -738,17 +738,50 @@ class _ActiveSkills(str, dspy.SandboxSerializable):
 _SKILL_DIR_NOTE = "run scripts directly, do not dump source/refs unless stuck"
 
 
+def _skill_dir_line(skill: SkillDefinition, skill_dirs: Mapping[str, str] | None) -> str:
+    skill_dir = skill_dirs.get(skill.name) if skill_dirs else None
+    if not skill_dir:
+        return ""
+    files = skill_support_files(skill)
+    if not files:
+        return ""
+    return f"Skill dir: {skill_dir} ({', '.join(sorted(files))}; {_SKILL_DIR_NOTE})\n"
+
+
 def _render_skill_section(
     skill: SkillDefinition,
     skill_dirs: Mapping[str, str] | None,
 ) -> str:
-    header = f"## {skill.name}\n"
-    skill_dir = skill_dirs.get(skill.name) if skill_dirs else None
-    if skill_dir:
-        files = skill_support_files(skill)
-        if files:
-            header += f"Skill dir: {skill_dir} ({', '.join(sorted(files))}; {_SKILL_DIR_NOTE})\n"
-    return f"{header}{skill.body}"
+    return f"## {skill.name}\n{_skill_dir_line(skill, skill_dirs)}{skill.body}"
+
+
+def inject_skill_dirs(
+    active_skills: str,
+    skills: Sequence[SkillDefinition],
+    skill_dirs: Mapping[str, str],
+) -> str:
+    """Attach Skill dir lines to existing skill sections without replacing custom bodies."""
+    if not active_skills:
+        return render_active_skills(skills, skill_dirs=skill_dirs)
+    updated = active_skills
+    for skill in skills:
+        dir_line = _skill_dir_line(skill, skill_dirs)
+        if not dir_line:
+            continue
+        heading = f"## {skill.name}\n"
+        start = updated.find(heading)
+        if start == -1:
+            continue
+        if start > 0 and updated[start - 1] != "\n":
+            continue
+        after_heading = start + len(heading)
+        if updated.startswith("Skill dir: ", after_heading):
+            line_end = updated.find("\n", after_heading)
+            replace_end = len(updated) if line_end == -1 else line_end + 1
+            updated = updated[:after_heading] + dir_line + updated[replace_end:]
+        else:
+            updated = updated[:after_heading] + dir_line + updated[after_heading:]
+    return updated
 
 
 def render_active_skills(

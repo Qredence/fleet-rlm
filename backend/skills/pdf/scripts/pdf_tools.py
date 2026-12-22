@@ -21,6 +21,8 @@ from typing import Any
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
 _MIN_EMBEDDED_ALNUM = 2
+_SHORT_OVERLAY_MAX_ALNUM = 80
+_MIN_SCAN_IMAGE_DIM = 150
 _MIN_OCR_CONFIDENCE = 45.0
 
 
@@ -150,6 +152,29 @@ def run_tesseract_line(png_bytes: bytes, *, psm: int = 7) -> str:
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 
+def _page_has_substantial_image(page: Any) -> bool:
+    """Return True when a PDF page contains a large embedded raster image XObject."""
+    try:
+        resources = page.get("/Resources")
+        if resources is None:
+            return False
+        resources_obj = resources.get_object()
+        xobjects = resources_obj.get("/XObject") if hasattr(resources_obj, "get") else None
+        if xobjects is None:
+            return False
+        xobjects_obj = xobjects.get_object()
+        for entry in xobjects_obj.values():
+            obj = entry.get_object()
+            if obj.get("/Subtype") == "/Image":
+                width = int(obj.get("/Width") or 0)
+                height = int(obj.get("/Height") or 0)
+                if width >= _MIN_SCAN_IMAGE_DIM and height >= _MIN_SCAN_IMAGE_DIM:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
 def _extract_embedded_pages(pdf_path: Path) -> list[tuple[str, int]]:
     """Return `(embedded_text, rotation)` per page using `pypdf` or Poppler fallback."""
     try:
@@ -164,6 +189,16 @@ def _extract_embedded_pages(pdf_path: Path) -> list[tuple[str, int]]:
         rotation = int(page.rotation or 0) % 360
         pages.append((text, rotation))
     return pages
+
+
+def _extract_page_image_flags(pdf_path: Path) -> list[bool]:
+    """Return per-page booleans indicating substantial embedded raster image content."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return []
+    reader = PdfReader(str(pdf_path))
+    return [_page_has_substantial_image(page) for page in reader.pages]
 
 
 def _extract_embedded_pages_poppler(pdf_path: Path) -> list[tuple[str, int]]:
@@ -202,11 +237,15 @@ def inspect_pages(pdf_path: str | Path, ocr_dpi: int = 200) -> list[dict[str, An
         raise FileNotFoundError(f"PDF not found: {source}")
 
     embedded_pages = _extract_embedded_pages(source)
+    image_flags = _extract_page_image_flags(source)
     has_ocr_tools = shutil.which("pdftoppm") is not None and shutil.which("tesseract") is not None
     rows: list[dict[str, Any]] = []
 
     for page_num, (embedded_text, rotation) in enumerate(embedded_pages, start=1):
-        usable = is_usable_embedded_text(embedded_text)
+        has_image = image_flags[page_num - 1] if page_num - 1 < len(image_flags) else False
+        alnum_count = sum(ch.isalnum() for ch in embedded_text)
+        short_overlay_on_scan = has_image and alnum_count < _SHORT_OVERLAY_MAX_ALNUM
+        usable = is_usable_embedded_text(embedded_text) and not short_overlay_on_scan
         ocr_text = ""
         needs_ocr = False
         if not usable:

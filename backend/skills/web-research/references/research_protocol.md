@@ -6,13 +6,13 @@ Parent and child agents share one provider call allowance (`budget["limit"]`, no
 
 | Task Shape | Call Plan | Notes |
 | --- | --- | --- |
-| User supplies exact URL | 1 `web_open(url)` (+1 follow-up link only if truncated/missing) | Never `web_search` a URL you were already given. |
+| User supplies exact URL | 1 `web_open(url)` (+ follow-up links required by the user's task within budget) | Never `web_search` a URL you were already given. |
 | Single-fact lookup / follow-up | 1 `web_search(query)` + 1 `web_open(primary_url)` | Print `results[:2]`; open the official/primary hit first. |
 | 3-entity synthesis (tight 5–8 call budget) | 1 combined `web_search` + 3 direct `web_open` calls on primary operator/regulator URLs | Scan titles/URLs in `search.get("results", [])` before opening; skip aggregators/roundups when primary bulletins are already listed! |
 
 Always inspect `res.get("budget")` (`used` / `limit`) before issuing the next call:
 ```python
-budget = page.get("budget", {})
+budget = latest_result.get("budget", {})  # latest web_search or web_open dict
 remaining = budget.get("limit", 8) - budget.get("used", 0)
 ```
 
@@ -24,7 +24,7 @@ remaining = budget.get("limit", 8) - budget.get("used", 0)
    - If the target passage is missing, **open the linked primary reference URL** or run one narrowed `web_search` — do **not** reopen the truncated URL repeatedly!
    - A truncated URL allows at most **one** free cached verification reopen (`reused=True`, 0 budget spent); a second reopen returns `error_code == "repeat_open_suppressed"` with no Markdown.
 3. **If `error` is present** (extraction failure or empty text):
-   - Try at most one relevant alternative primary source if budget permits.
+   - Try additional relevant primary sources while budget remains if the first page and an alternative fail extraction.
    - Never fabricate a missing value or quote a search snippet as confirmed — explicitly state the figure could not be verified and name the failed extraction.
 
 ## 3. Source Authority & Triangulation

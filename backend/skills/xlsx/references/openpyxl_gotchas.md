@@ -46,5 +46,5 @@ Practical rules for building, editing, auditing, and recalculating `.xlsx`/`.xls
 ```
 
 - `"error"` key present (no `"status"`): LibreOffice failed and the file was NOT recalculated (non-zero exit).
-- `"status": "errors_found"`: exits 0, so always check `result["status"] == "success"` and `result["total_errors"] == 0` explicitly!
-- `"not_computed"`: lists formulas LibreOffice could not evaluate (unsupported function or external workbook link). Replace unsupported functions with Excel-2007 equivalents whenever possible.
+- `"status": "errors_found"`: exits 0, so always check `result["status"] == "success"`, `result["total_errors"] == 0`, and `not result.get("not_computed")` explicitly!
+- `"not_computed"`: lists formulas LibreOffice could not evaluate (unsupported function, external workbook link, or uninserted sparse array result). Replace unsupported functions with Excel-2007 equivalents whenever possible; before `SUBMIT`, either clear `not_computed` or explicitly identify every affected cell as unverified (do not treat an independent local-total perturbation as verification of `not_computed` cells).

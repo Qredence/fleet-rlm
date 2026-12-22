@@ -385,7 +385,9 @@ class _OfflineWorkspaceProgram(dspy.Module):
         )
         if not skill_dirs or len(resolved) != len(spec.skill_names):
             return active_skills
-        return skills.render_active_skills(resolved, skill_dirs=skill_dirs)
+        if not active_skills:
+            return skills.render_active_skills(resolved, skill_dirs=skill_dirs)
+        return skills.inject_skill_dirs(active_skills, resolved, skill_dirs)
 
     def forward(
         self,

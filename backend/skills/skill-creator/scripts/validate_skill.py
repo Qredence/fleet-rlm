@@ -49,16 +49,39 @@ def _parse_tool_names(metadata: dict[str, Any], key: str, errors: list[str]) -> 
     return list(dict.fromkeys(item.strip() for item in value))
 
 
+def _iter_strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        items: list[str] = []
+        for k, v in value.items():
+            items.extend(_iter_strings(k))
+            items.extend(_iter_strings(v))
+        return items
+    if isinstance(value, list):
+        items = []
+        for entry in value:
+            items.extend(_iter_strings(entry))
+        return items
+    return []
+
+
 def _check_tokens(
     decoded: str,
     required_tokens: Sequence[str],
     forbidden_tokens: Sequence[str],
+    metadata: dict[str, Any] | None = None,
 ) -> tuple[list[str], str | None]:
     errors: list[str] = []
     missing = [tok for tok in required_tokens if tok not in decoded]
     if missing:
         errors.append(f"Missing required tokens: {missing}")
-    present_forbidden = [tok for tok in forbidden_tokens if tok in decoded]
+    parsed_strings = _iter_strings(metadata) if metadata is not None else []
+    present_forbidden = [
+        tok
+        for tok in forbidden_tokens
+        if tok in decoded or any(tok in value for value in parsed_strings)
+    ]
     if present_forbidden:
         errors.append(f"Contains forbidden tokens: {present_forbidden}")
     scope_check = None
@@ -152,7 +175,9 @@ def validate_skill_bytes(
         info, meta_errors, warnings = _validate_metadata(metadata, body, parent_dir, max_body_chars)
         errors.extend(meta_errors)
 
-    token_errors, scope_check = _check_tokens(decoded, required_tokens, forbidden_tokens)
+    token_errors, scope_check = _check_tokens(
+        decoded, required_tokens, forbidden_tokens, metadata=metadata
+    )
     errors.extend(token_errors)
 
     result: dict[str, Any] = {

@@ -18,7 +18,6 @@ import copy
 import html
 import io
 import json
-import math
 import os
 import platform
 import posixpath
@@ -30,6 +29,8 @@ import sys
 import tempfile
 import time
 import zipfile
+from collections.abc import Sequence
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
@@ -766,9 +767,11 @@ def _same_value(old_kind: bytes, old: bytes | None, kind: bytes, text: bytes) ->
     if (old_kind, old) == (kind, text):
         return True
     if {old_kind, kind} <= {b"n", b"b"}:
+        if old_kind != kind:
+            return False
         try:
-            return math.isclose(float(old), float(text), rel_tol=1e-14, abs_tol=1e-12)
-        except ValueError:
+            return Decimal(old.decode()) == Decimal(text.decode())
+        except (InvalidOperation, UnicodeDecodeError):
             return False
     return old_kind == kind and html.unescape(old.decode()) == html.unescape(text.decode())
 
@@ -867,6 +870,115 @@ def _verdict(formula: str, reaching: set[str] | frozenset[str] = frozenset()) ->
     return "lacks" if True in lacking else None
 
 
+_ROW_BLOCK_RE = re.compile(
+    rb"<((?:\w+:)?row)(?=[\s/>])" + _ATTRS + rb"(?:/>|>(.*?)</\1\s*>)", re.DOTALL
+)
+
+
+def _new_cell_xml(prefix: bytes, row: int, column: int, kind: bytes, text: bytes) -> bytes:
+    coord = _coordinate(row, column).encode()
+    type_attr = b"" if kind == b"n" else b' t="' + kind + b'"'
+    return b'<%sc r="%s"%s><%sv>%s</%sv></%sc>' % (
+        prefix,
+        coord,
+        type_attr,
+        prefix,
+        text,
+        prefix,
+        prefix,
+    )
+
+
+def _insert_cells_in_row(
+    row_xml: bytes, prefix: bytes, row: int, to_insert: Sequence[tuple[int, bytes, bytes]]
+) -> bytes:
+    row_match = _ROW_BLOCK_RE.fullmatch(row_xml)
+    if row_match is None:
+        return row_xml
+    tag, attrs, body = row_match[1], row_match[2], row_match[3]
+    if body is None:
+        inserted = b"".join(
+            _new_cell_xml(prefix, row, col, kind, text) for col, kind, text in to_insert
+        )
+        return b"<%s%s>%s</%s>" % (tag, attrs, inserted, tag)
+    out: list[bytes] = []
+    pos = 0
+    pending = list(sorted(to_insert, key=lambda item: item[0]))
+    p_idx = 0
+    for c_match in re.finditer(
+        rb"<((?:\w+:)?c)(?=[\s/>])" + _ATTRS + rb"(?:/>|>(.*?)</\1\s*>)", body, re.DOTALL
+    ):
+        ref = _attr(_R_RE, c_match[2])
+        if ref:
+            ref_match = _CELL_REF_RE.fullmatch(ref.decode("ascii", errors="ignore"))
+            if ref_match:
+                col_num = 0
+                for ch in ref_match[1]:
+                    col_num = col_num * 26 + (ord(ch) - ord("A") + 1)
+                while p_idx < len(pending) and pending[p_idx][0] < col_num:
+                    col, kind, text = pending[p_idx]
+                    out.append(body[pos : c_match.start()])
+                    pos = c_match.start()
+                    out.append(_new_cell_xml(prefix, row, col, kind, text))
+                    p_idx += 1
+    out.append(body[pos:])
+    while p_idx < len(pending):
+        col, kind, text = pending[p_idx]
+        out.append(_new_cell_xml(prefix, row, col, kind, text))
+        p_idx += 1
+    return b"<%s%s>%s</%s>" % (tag, attrs, b"".join(out), tag)
+
+
+def _insert_missing_array_cells(
+    xml: bytes, missing: dict[tuple[int, int], tuple[bytes, bytes]]
+) -> bytes | None:
+    sd_match = re.search(
+        rb"<((?:\w+:)?sheetData)(?=[\s/>])" + _ATTRS + rb"(?:/>|>(.*?)</\1\s*>)", xml, re.DOTALL
+    )
+    if sd_match is None:
+        return None
+    sd_tag, sd_attrs, sd_body = sd_match[1], sd_match[2], sd_match[3]
+    prefix = sd_tag[:-9]
+    by_row: dict[int, list[tuple[int, bytes, bytes]]] = {}
+    for (row, col), (kind, text) in sorted(missing.items()):
+        by_row.setdefault(row, []).append((col, kind, text))
+    pending_rows = sorted(by_row)
+    r_idx = 0
+    out: list[bytes] = []
+    pos = 0
+    body = sd_body or b""
+    for row_match in _ROW_BLOCK_RE.finditer(body):
+        r_attr = _attr(_R_RE, row_match[2])
+        if not r_attr or not r_attr.isdigit():
+            continue
+        cur_row = int(r_attr)
+        while r_idx < len(pending_rows) and pending_rows[r_idx] < cur_row:
+            new_row = pending_rows[r_idx]
+            cells = b"".join(
+                _new_cell_xml(prefix, new_row, col, kind, text)
+                for col, kind, text in by_row[new_row]
+            )
+            out.append(body[pos : row_match.start()])
+            pos = row_match.start()
+            out.append(b'<%srow r="%d">%s</%srow>' % (prefix, new_row, cells, prefix))
+            r_idx += 1
+        if r_idx < len(pending_rows) and pending_rows[r_idx] == cur_row:
+            out.append(body[pos : row_match.start()])
+            out.append(_insert_cells_in_row(row_match[0], prefix, cur_row, by_row[cur_row]))
+            pos = row_match.end()
+            r_idx += 1
+    out.append(body[pos:])
+    while r_idx < len(pending_rows):
+        new_row = pending_rows[r_idx]
+        cells = b"".join(
+            _new_cell_xml(prefix, new_row, col, kind, text) for col, kind, text in by_row[new_row]
+        )
+        out.append(b'<%srow r="%d">%s</%srow>' % (prefix, new_row, cells, prefix))
+        r_idx += 1
+    new_sd = b"<%s%s>%s</%s>" % (sd_tag, sd_attrs, b"".join(out), sd_tag)
+    return xml[: sd_match.start()] + new_sd + xml[sd_match.end() :]
+
+
 def _splice(
     xml: bytes,
     computed: dict[tuple[int, int], tuple[bytes, bytes]],
@@ -916,17 +1028,30 @@ def _splice(
             continue
         out += [xml[done : match.start()], _cell_with_value(match, formula, *new)]
         done = match.end()
+    missing_values: dict[tuple[int, int], tuple[bytes, bytes]] = {}
     for cell, first in array_cells.items():
         new = computed.get(cell)
         held_by_the_sheet = cell == first or cell in filled
-        if first in filling and not held_by_the_sheet and new and new[0] == b"e":
+        if first not in filling or held_by_the_sheet:
+            continue
+        if new is None:
+            found["not_computed"].append(f"{sheet_name}!{_coordinate(*cell)}")
+        elif new[0] == b"e":
             error = new[1].decode()
             if error != "#NAME?" and error in EXCEL_ERRORS:
                 found.setdefault(error, []).append(f"{sheet_name}!{_coordinate(*cell)}")
-    if not out:
-        return xml
-    out.append(xml[done:])
-    return b"".join(out)
+            missing_values[cell] = new
+        else:
+            missing_values[cell] = new
+    result = b"".join([*out, xml[done:]]) if out else xml
+    if missing_values:
+        patched = _insert_missing_array_cells(result, missing_values)
+        if patched is None:
+            for cell in sorted(missing_values):
+                found["not_computed"].append(f"{sheet_name}!{_coordinate(*cell)}")
+        else:
+            result = patched
+    return result
 
 
 def _replace_parts(path: str | Path, parts: dict[str, bytes]) -> None:
