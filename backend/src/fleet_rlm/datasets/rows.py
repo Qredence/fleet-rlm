@@ -26,7 +26,6 @@ from .verifiers import AnyText, Flag, NonBlank, known_verifier, nonblank
 
 type SplitKind = Literal["train", "val", "holdout"]
 
-VALID_OPT_TARGETS: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm")
 CHALLENGE_DATASET_ID = "builtin:rlm:challenge-v1"
 CHALLENGE_DATASET_NAME = "Fleet Challenge v1"
 BUILTIN_DATASETS: dict[str, tuple[OptimizationTarget, str]] = {

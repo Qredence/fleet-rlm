@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, delete, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from fleet_rlm import db
 from fleet_rlm.config import Settings
@@ -428,6 +429,85 @@ async def test_rollback_steps_strictly_backward_and_promote_maps_conflict() -> N
             artifact_size_bytes=5,
             resolved_decision_model=None,
         )
+
+
+async def test_overview_reads_the_newest_rows_for_each_target(postgres) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    provider = db.LLMProvider(id=uuid4(), name=str(uuid4()), dialect="typesafe", api_mode="auto")
+
+    def job(target, minute: int, status="completed", score: float | None = None):
+        return db.OptimizationJob(
+            id=uuid4(),
+            target=target,
+            status=status,
+            dataset_source="builtin",
+            optimized_score=score,
+            created_at=start + timedelta(minutes=minute),
+        )
+
+    def promotion(job, minute: int, *, active=False, model: str | None = "typesafe:jev-1.14.0"):
+        return db.OptimizationPromotion(
+            id=uuid4(),
+            target=job.target,
+            job_id=job.id,
+            artifact_object_key="key",
+            artifact_sha256="a" * 64,
+            artifact_size_bytes=1,
+            resolved_decision_model=model,
+            decision_provider_id=provider.id if model else None,
+            active=active,
+            promoted_at=start + timedelta(minutes=minute),
+        )
+
+    scored, latest, running = job("skills", 1, score=80), job("skills", 2), job("memory", 3)
+    running.status = "running"
+    program = job("rlm", 1, score=70)
+    jobs = [scored, latest, running, program, job("skill_revision", 9, score=99)]
+    previous = promotion(scored, 2)
+    active = promotion(latest, 4, active=True)
+    # An older promotion, a floating model and a later promotion are not the one to roll back to.
+    skipped = [
+        promotion(scored, 1),
+        promotion(scored, 3, model="typesafe:jev-latest"),
+        promotion(scored, 5),
+    ]
+    old_program = promotion(program, 1, model=None)
+    new_program = promotion(program, 2, active=True, model=None)
+
+    # Everything happens in one transaction that is rolled back, so other rows are untouched.
+    async with postgres.kw["bind"].connect() as connection:
+        await connection.begin()
+        factory = async_sessionmaker(
+            connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
+        async with factory.begin() as session:
+            for model in (db.OptimizationPromotion, db.OptimizationJob, db.WorkspaceSettings):
+                await session.execute(delete(model))
+            session.add_all([provider, db.WorkspaceSettings(id=1, overrides_json={"a": 1})])
+            await session.flush()
+            session.add_all(jobs)
+            await session.flush()
+            session.add_all([previous, active, *skipped, old_program, new_program])
+        overview = await db.load_overview_data(factory)
+        await connection.rollback()
+
+    def ids(target) -> list[UUID | None]:
+        found = overview.targets[target]
+        rows = (
+            found.active_promotion,
+            found.previous_promotion,
+            found.latest_scored_job,
+            found.latest_job,
+            found.active_job,
+        )
+        return [row and row.id for row in rows]
+
+    assert ids("skills") == [active.id, previous.id, scored.id, latest.id, None]
+    assert ids("memory") == [None, None, None, running.id, running.id]
+    assert ids("rlm") == [new_program.id, old_program.id, program.id, program.id, None]
+    assert overview.jobs_by_id.keys() == {row.id for row in jobs}
+    assert overview.provider_names == {provider.id: provider.name}
+    assert overview.workspace_overrides == {"a": 1}
 
 
 def _isolated_db():

@@ -1,4 +1,4 @@
-"""Promoted incumbents, active artifacts and the optimization overview."""
+"""Promoted incumbents and the artifacts that serve chat turns."""
 
 from __future__ import annotations
 
@@ -8,13 +8,11 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
 import dspy
-from sqlalchemy import or_, select, tuple_
 
-from .. import datasets, llm, memory, rlm
 from .. import db as store
+from .. import llm, memory, rlm
 from ..config import Settings
 from ..opt_spec import (
     OptimizationTarget,
@@ -36,27 +34,6 @@ class ActiveArtifacts:
     rlm_state: dict[str, Any] | None
     skills_decision_lm: dspy.BaseLM | None = None
     memory_decision_lm: dspy.BaseLM | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class OverviewTargetData:
-    target: OptimizationTarget
-    active_promotion: store.OptimizationPromotion | None
-    previous_promotion: store.OptimizationPromotion | None
-    latest_scored_job: store.OptimizationJob | None
-    latest_job: store.OptimizationJob | None
-    active_job: store.OptimizationJob | None
-
-
-@dataclass(frozen=True, slots=True)
-class OverviewData:
-    workspace_overrides: dict[str, Any]
-    targets: dict[OptimizationTarget, OverviewTargetData]
-    jobs_by_id: dict[UUID, store.OptimizationJob]
-    provider_names: dict[UUID, str]
-
-
-# Per-turn active artifact & per-target ReAnchor decision LM resolution
 
 
 async def _promoted_rlm_state(
@@ -235,83 +212,4 @@ async def resolve_active_artifacts(
         rlm_state=rlm_state,
         skills_decision_lm=decisions.get("skills"),
         memory_decision_lm=decisions.get("memory"),
-    )
-
-
-# Single-session overview query (no N+1, no 100-row cutoff)
-
-
-async def load_overview_data(sessionmaker: store.SessionFactory) -> OverviewData:
-    """Fetch workspace overrides, active/previous promotions, latest & active jobs in 1 session."""
-    async with sessionmaker() as db:
-        settings_row = await db.get(store.WorkspaceSettings, 1)
-        overrides = dict(settings_row.overrides_json or {}) if settings_row else {}
-
-        async def by_target(query):
-            return {row.target: row for row in await db.scalars(query)}
-
-        promo = store.OptimizationPromotion
-        active_by_target = await by_target(select(promo).where(promo.active.is_(True)))
-        previous_by_target = {}
-        if active_by_target:
-            earlier = [
-                (promo.target == target)
-                & (tuple_(promo.promoted_at, promo.id) < tuple_(active.promoted_at, active.id))
-                for target, active in active_by_target.items()
-            ]
-            previous_by_target = await by_target(
-                select(promo)
-                .distinct(promo.target)
-                .where(
-                    promo.active.is_(False),
-                    or_(*earlier),
-                    (promo.target == "rlm") | store.eligible_reanchor_promotion_clause(),
-                )
-                .order_by(promo.target, promo.promoted_at.desc(), promo.id.desc())
-            )
-
-        job = store.OptimizationJob
-        latest_query = (
-            select(job)
-            .distinct(job.target)
-            .order_by(job.target, job.created_at.desc(), job.id.desc())
-        )
-        latest_by_target = await by_target(latest_query)
-        scored_by_target = await by_target(
-            latest_query.where(job.status == "completed", job.optimized_score.is_not(None))
-        )
-        active_job_by_target = await by_target(select(job).where(store.ACTIVE_JOBS))
-        jobs_by_id = {
-            row.id: row for row in (*latest_by_target.values(), *active_job_by_target.values())
-        }
-        promotions = (*active_by_target.values(), *previous_by_target.values())
-        missing = {row.job_id for row in promotions} - jobs_by_id.keys()
-        if missing:
-            for row in await db.scalars(select(job).where(job.id.in_(missing))):
-                jobs_by_id[row.id] = row
-
-        provider = store.LLMProvider
-        provider_ids = {row.decision_provider_id for row in promotions} - {None}
-        provider_names = {}
-        if provider_ids:
-            rows = await db.execute(
-                select(provider.id, provider.name).where(provider.id.in_(provider_ids))
-            )
-            provider_names = dict(rows.all())
-
-    targets: dict[OptimizationTarget, OverviewTargetData] = {}
-    for target in datasets.VALID_OPT_TARGETS:
-        targets[target] = OverviewTargetData(
-            target=target,
-            active_promotion=active_by_target.get(target),
-            previous_promotion=previous_by_target.get(target),
-            latest_job=latest_by_target.get(target),
-            latest_scored_job=scored_by_target.get(target),
-            active_job=active_job_by_target.get(target),
-        )
-    return OverviewData(
-        workspace_overrides=overrides,
-        targets=targets,
-        jobs_by_id=jobs_by_id,
-        provider_names=provider_names,
     )

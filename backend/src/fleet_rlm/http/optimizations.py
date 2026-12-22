@@ -21,11 +21,18 @@ from sqlalchemy.exc import IntegrityError
 from .. import chatgpt_plan, datasets, llm, opt_runner
 from .. import db as store
 from ..config import Settings
-from ..opt_spec import IncumbentIdentity, JobOptions, RoleName
+from ..opt_spec import (
+    OPTIMIZATION_TARGETS,
+    IncumbentIdentity,
+    JobOptions,
+    OptimizationTarget,
+    RoleName,
+)
 from ..runtime import Runtime
 from ..skills import SkillLabelNames
 from ..storage import StorageError
 from .dependencies import (
+    OptionalText,
     RuntimeDep,
     display_endpoint_url,
     display_name,
@@ -36,9 +43,6 @@ from .models import effective_settings, merge_settings, registered_model_referen
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
-
-
-OptimizationTarget = datasets.rows.OptimizationTarget
 
 
 OptimizationBranchMode = opt_runner.OptimizationBranchMode
@@ -160,7 +164,7 @@ class LMRoleSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider_id: UUID | None = None
-    model: str | None = None
+    model: OptionalText = None
 
 
 class OptimizationJobCreate(JobOptions):
@@ -317,7 +321,7 @@ def _custom_dataset_summary(row: store.OptimizationDataset) -> OptimizationDatas
 
 @router.get("/optimizations/overview")
 async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
-    data = await opt_runner.load_overview_data(runtime.sessionmaker)
+    data = await store.load_overview_data(runtime.sessionmaker)
     effective = merge_settings(runtime.settings, data.workspace_overrides)
 
     def promotion_view(promo: store.OptimizationPromotion | None):
@@ -332,7 +336,7 @@ async def optimization_overview(runtime: RuntimeDep) -> OptimizationOverview:
         )
 
     targets: list[TargetStatusSummary] = []
-    for target in datasets.VALID_OPT_TARGETS:
+    for target in OPTIMIZATION_TARGETS:
         t_data = data.targets[target]
         active_promo = t_data.active_promotion
         prev_promo = t_data.previous_promotion
@@ -586,23 +590,20 @@ async def delete_optimization_dataset(dataset_id: str, runtime: RuntimeDep) -> N
 
 def _optimization_role_selection(
     selection: LMRoleSelection | None, fallback_model: str
-) -> LMRoleSelection | None:
-    model = (selection.model or "").strip() if selection else ""
-    reference = model or fallback_model
+) -> LMRoleSelection:
+    """Read a `provider/<id>/<model>` name, or the workspace default, as a provider choice."""
+    selection = selection or LMRoleSelection()
+    reference = selection.model or fallback_model
     if chatgpt_plan.is_plan_model(reference):
         raise HTTPException(422, "ChatGPT plan models are available for interactive chat only")
-    if selection and selection.provider_id is not None:
-        return selection
-    if not reference.startswith("provider/"):
+    if selection.provider_id is not None or not reference.startswith("provider/"):
         return selection
     try:
         provider_id, model = registered_model_reference(reference)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return LMRoleSelection(
-        provider_id=provider_id,
-        model=model,
-        reasoning_effort=selection.reasoning_effort if selection else None,
+        provider_id=provider_id, model=model, reasoning_effort=selection.reasoning_effort
     )
 
 
@@ -615,78 +616,75 @@ def _requested_roles(
             ("decision_lm", None, effective.decision_model),
         ]
     if payload.target == "rlm":
-
-        def selected(config, name):
-            return config or (LMRoleSelection(model=name) if name and name.strip() else None)
-
-        reflection_sel = selected(payload.reflection_lm_config, payload.reflection_lm)
-        judge_sel = selected(payload.judge_lm_config, payload.judge_lm)
+        reflection = payload.reflection_lm_config or LMRoleSelection(model=payload.reflection_lm)
+        judge = payload.judge_lm_config or LMRoleSelection(model=payload.judge_lm)
         return [
             ("root_lm", payload.root_lm, effective.llm_model),
             ("sub_lm", payload.sub_lm, effective.sub_llm_model),
-            ("reflection_lm", reflection_sel, effective.llm_model),
-            ("judge_lm", judge_sel, effective.llm_model),
+            ("reflection_lm", reflection, effective.llm_model),
+            ("judge_lm", judge, effective.llm_model),
         ]
-    else:
-        return [("decision_lm", payload.decision_lm, effective.decision_model)]
+    return [("decision_lm", payload.decision_lm, effective.decision_model)]
+
+
+def _provider_credential(
+    settings: Settings, role: RoleName, selection: LMRoleSelection, provider: store.LLMProvider
+) -> opt_runner.ResolvedRoleCredential:
+    model = selection.model or (provider.default_model or "").strip()
+    if not model:
+        raise HTTPException(
+            422, f"Select a model or set a default model on provider '{provider.name}' for {role}"
+        )
+    try:
+        api_key = (
+            llm.decrypt_secret(provider.api_key_ciphertext, settings)
+            if provider.api_key_ciphertext
+            else None
+        )
+    except llm.CredentialEncryptionError as error:
+        raise HTTPException(400, str(error)) from error
+    if selection.reasoning_effort and provider.dialect != "openai":
+        raise HTTPException(422, "Reasoning effort requires an OpenAI provider")
+    return opt_runner.ResolvedRoleCredential(
+        model=model,
+        reasoning_effort=selection.reasoning_effort,
+        dialect=provider.dialect,
+        api_mode=provider.api_mode,
+        api_key=api_key,
+        base_url=provider.base_url,
+        provider_id=provider.id,
+        provider_name=provider.name,
+    )
 
 
 async def _resolve_role_credentials(
-    runtime: Runtime,
-    effective: Settings,
-    payload: OptimizationJobCreate,
+    runtime: Runtime, effective: Settings, payload: OptimizationJobCreate
 ) -> tuple[dict[RoleName, opt_runner.ResolvedRoleCredential], UUID | None]:
-    provider_cache: dict[UUID, store.LLMProvider] = {}
+    providers: dict[UUID, store.LLMProvider] = {}
     resolved: dict[RoleName, opt_runner.ResolvedRoleCredential] = {}
 
     for role, requested, fallback_model in _requested_roles(effective, payload):
         selection = _optimization_role_selection(requested, fallback_model)
-        if selection is None:
-            continue
-        cleaned_model = (selection.model or "").strip() or None
-        if selection.reasoning_effort and (selection.provider_id is None or role == "decision_lm"):
-            raise HTTPException(422, "Reasoning effort requires an OpenAI provider and RLM role")
         provider_id = selection.provider_id
+        if selection.reasoning_effort and (provider_id is None or role == "decision_lm"):
+            raise HTTPException(422, "Reasoning effort requires an OpenAI provider and RLM role")
         if provider_id is None:
-            if cleaned_model:
+            if selection.model:
+                # Decision models use their own key, never the workspace one.
+                workspace = role != "decision_lm"
                 resolved[role] = opt_runner.ResolvedRoleCredential(
-                    model=cleaned_model,
-                    api_key=None
-                    if role == "decision_lm"
-                    else effective.llm_api_key.get_secret_value(),
-                    base_url=None if role == "decision_lm" else effective.llm_base_url,
+                    model=selection.model,
+                    api_key=effective.llm_api_key.get_secret_value() if workspace else None,
+                    base_url=effective.llm_base_url if workspace else None,
                 )
             continue
-
-        if provider_id not in provider_cache:
-            fetched = await store.get_llm_provider(runtime.sessionmaker, provider_id)
-            if fetched is None:
+        if provider_id not in providers:
+            provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
+            if provider is None:
                 raise HTTPException(404, f"LLM provider {provider_id} not found")
-            provider_cache[provider_id] = fetched
-        provider = provider_cache[provider_id]
-        effective_model = cleaned_model or (provider.default_model or "").strip() or None
-        if effective_model is None:
-            raise HTTPException(
-                422,
-                f"Select a model or set a default model on provider '{provider.name}' for {role}",
-            )
-        decrypted_key: str | None = None
-        if provider.api_key_ciphertext:
-            try:
-                decrypted_key = llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
-            except llm.CredentialEncryptionError as error:
-                raise HTTPException(400, str(error)) from error
-        if selection.reasoning_effort and provider.dialect != "openai":
-            raise HTTPException(422, "Reasoning effort requires an OpenAI provider")
-        resolved[role] = opt_runner.ResolvedRoleCredential(
-            reasoning_effort=selection.reasoning_effort,
-            model=effective_model,
-            dialect=provider.dialect,
-            api_mode=provider.api_mode,
-            api_key=decrypted_key,
-            base_url=provider.base_url,
-            provider_id=provider.id,
-            provider_name=provider.name,
+            providers[provider_id] = provider
+        resolved[role] = _provider_credential(
+            runtime.settings, role, selection, providers[provider_id]
         )
 
     if payload.target == "skill_revision":
@@ -759,7 +757,7 @@ async def create_optimization_job(
         if payload.model_fields_set - {"target", "root_lm"}:
             raise HTTPException(422, "A skill revision evaluation accepts only a root model")
         model = payload.root_lm
-        if model is None or model.provider_id is None or not (model.model or "").strip():
+        if model is None or model.provider_id is None or model.model is None:
             raise HTTPException(422, "Select a registered provider and model for this evaluation")
     if payload.local_interpreter and not runtime.settings.allow_local_interpreter:
         raise HTTPException(

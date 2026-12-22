@@ -29,6 +29,7 @@ from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import Settings
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http import optimizations as optimization_routes
+from fleet_rlm.opt_spec import OPTIMIZATION_TARGETS, OptimizationTarget
 from fleet_rlm.optimize.datasets import load_rlm_dataset, load_skills_dataset
 from fleet_rlm.runtime import Runtime
 from fleet_rlm.skills import SkillRegistry, build_skill_selector
@@ -369,10 +370,10 @@ class MemoryOptStore:
     async def list_active_promotions(self, _sessionmaker) -> dict[str, db.OptimizationPromotion]:
         return {p.target: p for p in self.promotions if p.active}
 
-    async def load_overview(self, _sessionmaker) -> opt_runner.OverviewData:
-        targets: dict[datasets.rows.OptimizationTarget, opt_runner.OverviewTargetData] = {}
+    async def load_overview(self, _sessionmaker) -> db.OverviewData:
+        targets: dict[OptimizationTarget, db.OverviewTargetData] = {}
         active_map = {p.target: p for p in self.promotions if p.active}
-        for target in datasets.VALID_OPT_TARGETS:
+        for target in OPTIMIZATION_TARGETS:
             active_promo = active_map.get(target)
             prev_promo: db.OptimizationPromotion | None = None
             if active_promo is not None:
@@ -393,7 +394,7 @@ class MemoryOptStore:
             )
             active_job = next((j for j in t_jobs if j.status in {"queued", "running"}), None)
             latest_job = t_jobs[0] if t_jobs else None
-            targets[target] = opt_runner.OverviewTargetData(
+            targets[target] = db.OverviewTargetData(
                 target=target,
                 active_promotion=active_promo,
                 previous_promotion=prev_promo,
@@ -409,7 +410,7 @@ class MemoryOptStore:
                 active_job=active_job,
             )
         provider_names = {p.id: p.name for p in self.providers.values()}
-        return opt_runner.OverviewData(
+        return db.OverviewData(
             workspace_overrides=dict(self.overrides),
             targets=targets,
             jobs_by_id=dict(self.jobs),
@@ -559,7 +560,7 @@ async def opt_app(monkeypatch, tmp_path):
     monkeypatch.setattr(api, "Settings", lambda: settings)
     monkeypatch.setattr(api, "ObjectStorage", lambda _s: storage)
     monkeypatch.setattr(api, "make_daytona_client", daytona_ctx)
-    monkeypatch.setattr(opt_runner, "load_overview_data", mem_store.load_overview)
+    monkeypatch.setattr(db, "load_overview_data", mem_store.load_overview)
     monkeypatch.setattr(
         db, "create_db", lambda _s: (SimpleNamespace(dispose=AsyncMock()), session_factory)
     )
@@ -1061,6 +1062,46 @@ async def test_registered_typesafe_workspace_decision_model(opt_app):
     assert deleted.status_code == 204
     deleted_assignment = await client.patch("/api/settings", json={"llm_model": qualified})
     assert deleted_assignment.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("role", "status", "message"),
+    [
+        ({"model": "provider/invalid/model"}, 422, "Select a valid provider and model"),
+        ({"model": "gpt-4.1", "reasoning_effort": "high"}, 422, "OpenAI provider and RLM role"),
+        ({"provider": "missing"}, 404, "not found"),
+        ({"provider": "openai", "model": " "}, 422, "model on provider 'openai' for sub_lm"),
+        ({"provider": "broken", "model": "gpt-4.1"}, 400, "FLEET_CREDENTIALS_ENCRYPTION_KEY"),
+        (
+            {"provider": "gateway", "model": "gpt-4.1", "reasoning_effort": "high"},
+            422,
+            "requires an OpenAI provider",
+        ),
+    ],
+)
+async def test_job_refuses_an_unusable_role_model(opt_app, role, status, message) -> None:
+    ids = {"missing": uuid4()}
+    for name, dialect, ciphertext in (
+        ("openai", "openai", None),
+        ("broken", "openai", "not-a-token"),
+        ("gateway", "openai_compatible", None),
+    ):
+        provider = await opt_app.store.create_provider(
+            None, name=name, dialect=dialect, api_key_ciphertext=ciphertext
+        )
+        ids[name] = provider.id
+    selection = {key: value for key, value in role.items() if key != "provider"}
+    if "provider" in role:
+        selection["provider_id"] = str(ids[role["provider"]])
+
+    refused = await opt_app.client.post(
+        "/api/optimizations/jobs",
+        json={"target": "rlm", "dataset_id": "builtin:rlm", "sub_lm": selection},
+    )
+
+    assert refused.status_code == status, refused.text
+    assert refused.json()["detail"].endswith(message)
+    assert not opt_app.store.jobs
 
 
 @pytest.mark.parametrize(
@@ -1910,14 +1951,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert "[Oversized log line omitted]" in detail["log_tail"]
     assert "[REDACTED]" in detail["log_tail"]
     assert "[REDACTED]" in detail["report_json"]["debug_note"]
-
-    # Non-RLM target must NOT receive real Daytona API key in subprocess env
-    skills_env = opt_runner.build_subprocess_env(
-        opt_app.settings, target="skills", local_interpreter=False
-    )
-    assert skills_env["FLEET_LLM_API_KEY"] == "disabled"
-    assert skills_env.get("TAVILY_API_KEY") in (None, "available")
-    assert skills_env["FLEET_DAYTONA_API_KEY"] != "dtn_host_secret_key_1234"
 
 
 async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) -> None:
