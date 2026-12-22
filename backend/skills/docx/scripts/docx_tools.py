@@ -21,31 +21,61 @@ _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 
+_TEXT_EQUIV_TAGS = frozenset({f"{_W_NS}t", f"{_W_NS}tab", f"{_W_NS}cr"})
+_BR_TAG = f"{_W_NS}br"
+_BR_TYPE_ATTR = f"{_W_NS}type"
+
+
+def _is_text_equiv(node: Any) -> bool:
+    return node.tag in _TEXT_EQUIV_TAGS or (
+        node.tag == _BR_TAG and node.get(_BR_TYPE_ATTR) in (None, "textWrapping")
+    )
+
+
 def _set_run_text(run: Any, new_text: str) -> None:
-    """Update a run's text nodes in place without deleting drawings or other XML children."""
+    """Update text, tab, and line-break nodes in place without deleting drawings or page breaks."""
     run_el = getattr(run, "_r", None)
     if run_el is None:
         run.text = new_text
         return
-    t_nodes = list(run_el.iter(f"{_W_NS}t"))
-    if not t_nodes:
-        if not new_text:
-            return
-        from docx.oxml import OxmlElement
 
-        node = OxmlElement("w:t")
-        run_el.append(node)
-        t_nodes = [node]
-    first = t_nodes[0]
-    first.text = new_text
-    if new_text and (new_text[0].isspace() or new_text[-1].isspace() or "  " in new_text):
-        first.set(_XML_SPACE, "preserve")
-    elif _XML_SPACE in first.attrib:
-        del first.attrib[_XML_SPACE]
-    for extra in t_nodes[1:]:
-        parent = extra.getparent()
-        if parent is not None:
-            parent.remove(extra)
+    from docx.oxml import OxmlElement
+
+    equiv_nodes = [child for child in list(run_el) if _is_text_equiv(child)]
+    if equiv_nodes:
+        insert_at = list(run_el).index(equiv_nodes[0])
+        for node in equiv_nodes:
+            run_el.remove(node)
+    else:
+        insert_at = len(run_el)
+
+    parts: list[Any] = []
+    buf: list[str] = []
+
+    def _flush_buf() -> None:
+        if not buf:
+            return
+        segment = "".join(buf)
+        buf.clear()
+        t_el = OxmlElement("w:t")
+        t_el.text = segment
+        if segment[0].isspace() or segment[-1].isspace() or "  " in segment:
+            t_el.set(_XML_SPACE, "preserve")
+        parts.append(t_el)
+
+    for ch in new_text:
+        if ch == "\t":
+            _flush_buf()
+            parts.append(OxmlElement("w:tab"))
+        elif ch == "\n":
+            _flush_buf()
+            parts.append(OxmlElement("w:br"))
+        else:
+            buf.append(ch)
+    _flush_buf()
+
+    for offset, node in enumerate(parts):
+        run_el.insert(insert_at + offset, node)
 
 
 def _minimal_diff_span(old: str, new: str) -> tuple[int, int, str]:

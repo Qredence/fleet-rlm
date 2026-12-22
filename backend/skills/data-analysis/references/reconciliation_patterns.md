@@ -9,10 +9,16 @@ from pathlib import Path
 
 # 1. Inspect files_manifest first for attached workspace inputs.
 # 2. If a requested project source is absent from files_manifest, discover and open it:
-#    catalog = list_project_files()
-#    entry = next(f for f in catalog["items"] if f["path"] == "sources/ledger.csv")
-#    opened = open_project_file(file_id=entry["file_id"])
-#    local_path = Path(opened["path"])
+#    entry, cursor = None, ""
+#    while entry is None:
+#        catalog = list_project_files(cursor=cursor)
+#        entry = next((f for f in catalog["items"] if f["path"] == "sources/ledger.csv"), None)
+#        cursor = catalog.get("next_cursor") or ""
+#        if not cursor:
+#            break
+#    if entry is not None:
+#        opened = open_project_file(file_id=entry["file_id"])
+#        local_path = Path(opened["path"])
 # 3. If a requested file is missing from /workspace/files (and project files), stop and
 #    return the exact missing-file refusal without fabricating rows.
 ```

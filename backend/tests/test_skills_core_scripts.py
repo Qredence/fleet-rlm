@@ -567,6 +567,7 @@ def test_validate_skill_valid_invalid_and_token_rules(tmp_path: Path, capsys) ->
 def test_coderabbit_core_regressions(tmp_path: Path) -> None:
     # 1. verify_chart: transparent PNG, non-SVG XML root, negative bars, zero-slot position shift.
     chart_mod = _load_script("chart-visualization", "verify_chart.py")
+    chart_mod.apply_clean_style(svg_text=True)
     transparent = tmp_path / "transparent.png"
     rgba = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
     rgba.putpixel((10, 10), (255, 0, 0, 0))
@@ -662,3 +663,9 @@ def test_coderabbit_core_regressions(tmp_path: Path) -> None:
     folded_res = val_mod.validate_skill_bytes(folded, forbidden_tokens=["Private Example"])
     assert folded_res["valid"] is False
     assert folded_res["scope_check"] == "scope check failed"
+
+    # YAML alias cycles must not raise RecursionError.
+    cyclic = b"---\nname: demo-skill\ndescription: Safe.\nextra: &loop [*loop]\n---\nBody text.\n"
+    cyclic_res = val_mod.validate_skill_bytes(cyclic, forbidden_tokens=["secret"])
+    assert cyclic_res["valid"] is True
+    assert cyclic_res["scope_check"] == "scope check passed"

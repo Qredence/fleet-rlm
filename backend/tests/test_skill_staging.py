@@ -568,7 +568,7 @@ def test_workspace_case_provenance_and_offline_wiring(
     assert staged_names == [["demo-skill"]]
 
     # Explicit active_skills body differing from registry is preserved while Skill dir is injected.
-    candidate_active = "## demo-skill\nCandidate instruction body."
+    candidate_active = skills._ActiveSkills("## demo-skill\nCandidate instruction body.")
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", record_stage_skills)
     seen_active_skills.clear()
     pred = program(task="Run demo", active_skills=candidate_active, case_id="case-1")
@@ -577,6 +577,43 @@ def test_workspace_case_provenance_and_offline_wiring(
     assert "Candidate instruction body." in seen_active_skills[0]
     assert "Use recalc." not in seen_active_skills[0]
     assert "Skill dir: /opt/skills/demo-skill" in seen_active_skills[0]
+
+    # Oversized _ActiveSkills retains section-aware rlm_preview() after directory injection.
+    long_active = skills._ActiveSkills(
+        "## demo-skill\n## Workflow\n" + ("x" * 2500) + "\n\n## second-skill\n" + ("y" * 2500)
+    )
+    injected = skills.inject_skill_dirs(
+        long_active, [demo], {"demo-skill": "/opt/skills/demo-skill"}
+    )
+    assert isinstance(injected, skills._ActiveSkills)
+    preview = injected.rlm_preview()
+    assert "Skill dir: /opt/skills/demo-skill" in preview
+    assert "## Workflow\nOmitted." not in preview
+    assert "## second-skill\nOmitted. Read active_skills[" in preview
+    assert "Skill dir: /opt/skills/demo-skill" in injected
+
+    # Rendered _ActiveSkills keeps top-level spans across inject_skill_dirs with ## headings.
+    detailed_demo = skills.SkillDefinition(
+        name=demo.name,
+        description=demo.description,
+        body="## Details\n" + ("x" * 2500),
+        path=demo.path,
+    )
+    second_skill = skills.SkillDefinition(
+        name="second-skill",
+        description="Second.",
+        body="y" * 2500,
+        path=demo.path,
+    )
+    rendered_active = skills.render_active_skills([detailed_demo, second_skill])
+    rendered_injected = skills.inject_skill_dirs(
+        rendered_active, [detailed_demo, second_skill], {"demo-skill": "/opt/skills/demo-skill"}
+    )
+    assert isinstance(rendered_injected, skills._ActiveSkills)
+    rendered_preview = rendered_injected.rlm_preview()
+    assert "Skill dir: /opt/skills/demo-skill" in rendered_preview
+    assert "## Details\nOmitted." not in rendered_preview
+    assert "## second-skill\nOmitted. Read active_skills[" in rendered_preview
 
 
 async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(

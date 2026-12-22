@@ -846,35 +846,93 @@ def test_pptx_tools_live_render(tmp_path):
 
 
 def test_docx_preserves_non_text_xml_and_deduplicates_paragraphs(tmp_path):
+    import sys
+    import types
     import xml.etree.ElementTree as ET
     from types import SimpleNamespace
 
     docx_tools = _load_module("docx_tools", SKILLS_DIR / "docx/scripts/docx_tools.py")
     w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-    # Pure-XML ElementTree run simulation verifying _set_run_text keeps <w:drawing>.
-    r_el = ET.Element(f"{w_ns}r")
-    ET.SubElement(r_el, f"{w_ns}drawing")
-    t_el = ET.SubElement(r_el, f"{w_ns}t")
-    t_el.text = "40 crates"
+    fake_docx = types.ModuleType("docx")
+    fake_oxml = types.ModuleType("docx.oxml")
+    fake_oxml.OxmlElement = lambda tag: ET.Element(f"{w_ns}{tag.split(':', 1)[-1]}")  # type: ignore[attr-defined]
+    prev_docx = sys.modules.get("docx")
+    prev_oxml = sys.modules.get("docx.oxml")
+    sys.modules["docx"] = fake_docx
+    sys.modules["docx.oxml"] = fake_oxml
+    try:
+        # Pure-XML ElementTree run simulation verifying _set_run_text keeps <w:drawing>.
+        r_el = ET.Element(f"{w_ns}r")
+        ET.SubElement(r_el, f"{w_ns}drawing")
+        t_el = ET.SubElement(r_el, f"{w_ns}t")
+        t_el.text = "40 crates"
 
-    class _FakeRun:
-        def __init__(self, el):
-            self._r = el
+        class _FakeRun:
+            def __init__(self, el):
+                self._r = el
 
-        @property
-        def text(self):
-            return "".join(node.text or "" for node in self._r.iter(f"{w_ns}t"))
+            @property
+            def text(self):
+                return "".join(node.text or "" for node in self._r.iter(f"{w_ns}t"))
 
-        @text.setter
-        def text(self, _value):
-            raise AssertionError("run.text setter must not be called when _r is present")
+            @text.setter
+            def text(self, _value):
+                raise AssertionError("run.text setter must not be called when _r is present")
 
-    fake_run = _FakeRun(r_el)
-    counts = docx_tools.apply_run_replacements([fake_run], [("40", "400")])
-    assert counts == {"40": 1}
-    assert fake_run.text == "400 crates"
-    assert r_el.find(f"{w_ns}drawing") is not None
+        fake_run = _FakeRun(r_el)
+        counts = docx_tools.apply_run_replacements([fake_run], [("40", "400")])
+        assert counts == {"40": 1}
+        assert fake_run.text == "400 crates"
+        assert r_el.find(f"{w_ns}drawing") is not None
+
+        # Tab and line-break elements are rebuilt alongside text while page breaks stay intact.
+        tab_r = ET.Element(f"{w_ns}r")
+        ET.SubElement(tab_r, f"{w_ns}drawing")
+        ET.SubElement(tab_r, f"{w_ns}br", {f"{w_ns}type": "page"})
+        t1 = ET.SubElement(tab_r, f"{w_ns}t")
+        t1.text = "40"
+        ET.SubElement(tab_r, f"{w_ns}tab")
+        t2 = ET.SubElement(tab_r, f"{w_ns}t")
+        t2.text = "crates"
+
+        class _TabRun:
+            def __init__(self, el):
+                self._r = el
+
+            @property
+            def text(self):
+                out = []
+                for child in self._r:
+                    if child.tag == f"{w_ns}t":
+                        out.append(child.text or "")
+                    elif child.tag == f"{w_ns}tab":
+                        out.append("\t")
+                    elif child.tag == f"{w_ns}cr" or (
+                        child.tag == f"{w_ns}br"
+                        and child.get(f"{w_ns}type") in (None, "textWrapping")
+                    ):
+                        out.append("\n")
+                return "".join(out)
+
+        tab_run = _TabRun(tab_r)
+        assert docx_tools.apply_run_replacements([tab_run], [("40", "41")]) == {"40": 1}
+        assert tab_run.text == "41\tcrates"
+        assert docx_tools.apply_run_replacements([tab_run], [("\t", "")]) == {"\t": 1}
+        assert tab_run.text == "41crates"
+        assert tab_r.find(f"{w_ns}drawing") is not None
+        assert any(
+            child.tag == f"{w_ns}br" and child.get(f"{w_ns}type") == "page" for child in tab_r
+        )
+    finally:
+        if prev_docx is None:
+            sys.modules.pop("docx", None)
+        else:
+            sys.modules["docx"] = prev_docx
+        if prev_oxml is None:
+            sys.modules.pop("docx.oxml", None)
+        else:
+            sys.modules["docx.oxml"] = prev_oxml
 
     # Deduplicate shared XML paragraphs (vertically merged cell / linked header).
     shared_xml = object()
@@ -982,9 +1040,10 @@ def test_audit_workbook_shared_formula_translation_and_recalc_exactness():
     audit_mod = _load_module("audit_workbook", SKILLS_DIR / "xlsx/scripts/audit_workbook.py")
     recalc_mod = _load_module("recalc", SKILLS_DIR / "xlsx/scripts/recalc.py")
 
-    # Relative translation preserves absolute anchors and quoted literals.
+    # Relative translation preserves absolute anchors, quoted literals, sheets, and table refs.
     assert audit_mod._translate_formula("=A2+$B$2+'A2'!C2", "D2", "E5") == "=B5+$B$2+'A2'!D5"
     assert audit_mod._translate_formula('=IF(A2>0,"A2",B2)', "C2", "C3") == '=IF(A3>0,"A2",B3)'
+    assert audit_mod._translate_formula("=S1!A2+Table1[A2]", "C2", "C3") == "=S1!A3+Table1[A2]"
 
     # Exact numeric comparison must not hide 1-unit differences at 1e14.
     assert recalc_mod._same_value(b"n", b"100000000000000", b"n", b"100000000000001") is False
@@ -1012,6 +1071,29 @@ def test_audit_workbook_shared_formula_translation_and_recalc_exactness():
     assert b'<c r="B2"><v>20</v></c>' in spliced
     assert b'<row r="2"><c r="B2"><v>20</v></c></row>' in spliced
     assert found["not_computed"] == []
+
+    # Implicit row numbers (no r attr) are tracked, and inserted error cells are not double-counted.
+    implicit_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b"<sheetData>"
+        b'<row><c r="B1"><f t="array" ref="B1:B2">A1:A2/0</f></c></row>'
+        b"<row><c><v>1</v></c></row>"
+        b"</sheetData></worksheet>"
+    )
+    err_found: dict[str, list[str]] = {"#NAME?": [], recalc_mod.UNBALANCED: [], "not_computed": []}
+    err_spliced = recalc_mod._splice(
+        implicit_xml,
+        computed={(1, 2): (b"n", b"10"), (2, 2): (b"e", b"#DIV/0!")},
+        lacked=set(),
+        array_cells={(1, 2): (1, 2), (2, 2): (1, 2)},
+        sheet_name="Sheet1",
+        reaching=frozenset(),
+        found=err_found,
+    )
+    assert err_spliced.count(b"<row") == 2
+    assert b'<c r="B2" t="e"><v>#DIV/0!</v></c>' in err_spliced
+    assert "#DIV/0!" not in err_found
 
 
 def test_audit_workbook_openpyxl_skips_chartsheets_and_literal_equals(tmp_path, monkeypatch):

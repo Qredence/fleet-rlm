@@ -905,22 +905,27 @@ def _insert_cells_in_row(
     pos = 0
     pending = list(sorted(to_insert, key=lambda item: item[0]))
     p_idx = 0
+    prev_col = 0
     for c_match in re.finditer(
         rb"<((?:\w+:)?c)(?=[\s/>])" + _ATTRS + rb"(?:/>|>(.*?)</\1\s*>)", body, re.DOTALL
     ):
         ref = _attr(_R_RE, c_match[2])
+        col_num: int | None = None
         if ref:
             ref_match = _CELL_REF_RE.fullmatch(ref.decode("ascii", errors="ignore"))
             if ref_match:
                 col_num = 0
                 for ch in ref_match[1]:
                     col_num = col_num * 26 + (ord(ch) - ord("A") + 1)
-                while p_idx < len(pending) and pending[p_idx][0] < col_num:
-                    col, kind, text = pending[p_idx]
-                    out.append(body[pos : c_match.start()])
-                    pos = c_match.start()
-                    out.append(_new_cell_xml(prefix, row, col, kind, text))
-                    p_idx += 1
+        if col_num is None:
+            col_num = prev_col + 1
+        prev_col = col_num
+        while p_idx < len(pending) and pending[p_idx][0] < col_num:
+            col, kind, text = pending[p_idx]
+            out.append(body[pos : c_match.start()])
+            pos = c_match.start()
+            out.append(_new_cell_xml(prefix, row, col, kind, text))
+            p_idx += 1
     out.append(body[pos:])
     while p_idx < len(pending):
         col, kind, text = pending[p_idx]
@@ -947,11 +952,11 @@ def _insert_missing_array_cells(
     out: list[bytes] = []
     pos = 0
     body = sd_body or b""
+    prev_row = 0
     for row_match in _ROW_BLOCK_RE.finditer(body):
         r_attr = _attr(_R_RE, row_match[2])
-        if not r_attr or not r_attr.isdigit():
-            continue
-        cur_row = int(r_attr)
+        cur_row = int(r_attr) if r_attr and r_attr.isdigit() else prev_row + 1
+        prev_row = cur_row
         while r_idx < len(pending_rows) and pending_rows[r_idx] < cur_row:
             new_row = pending_rows[r_idx]
             cells = b"".join(
@@ -1029,6 +1034,7 @@ def _splice(
         out += [xml[done : match.start()], _cell_with_value(match, formula, *new)]
         done = match.end()
     missing_values: dict[tuple[int, int], tuple[bytes, bytes]] = {}
+    deferred_errors: list[tuple[str, str]] = []
     for cell, first in array_cells.items():
         new = computed.get(cell)
         held_by_the_sheet = cell == first or cell in filled
@@ -1039,7 +1045,7 @@ def _splice(
         elif new[0] == b"e":
             error = new[1].decode()
             if error != "#NAME?" and error in EXCEL_ERRORS:
-                found.setdefault(error, []).append(f"{sheet_name}!{_coordinate(*cell)}")
+                deferred_errors.append((error, f"{sheet_name}!{_coordinate(*cell)}"))
             missing_values[cell] = new
         else:
             missing_values[cell] = new
@@ -1047,6 +1053,8 @@ def _splice(
     if missing_values:
         patched = _insert_missing_array_cells(result, missing_values)
         if patched is None:
+            for error, loc in deferred_errors:
+                found.setdefault(error, []).append(loc)
             for cell in sorted(missing_values):
                 found["not_computed"].append(f"{sheet_name}!{_coordinate(*cell)}")
         else:

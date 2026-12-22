@@ -49,19 +49,28 @@ def _parse_tool_names(metadata: dict[str, Any], key: str, errors: list[str]) -> 
     return list(dict.fromkeys(item.strip() for item in value))
 
 
-def _iter_strings(value: Any) -> list[str]:
+def _iter_strings(value: Any, seen: set[int] | None = None) -> list[str]:
     if isinstance(value, str):
         return [value]
+    if seen is None:
+        seen = set()
+    obj_id = id(value)
     if isinstance(value, dict):
+        if obj_id in seen:
+            return []
+        seen.add(obj_id)
         items: list[str] = []
         for k, v in value.items():
-            items.extend(_iter_strings(k))
-            items.extend(_iter_strings(v))
+            items.extend(_iter_strings(k, seen))
+            items.extend(_iter_strings(v, seen))
         return items
     if isinstance(value, list):
+        if obj_id in seen:
+            return []
+        seen.add(obj_id)
         items = []
         for entry in value:
-            items.extend(_iter_strings(entry))
+            items.extend(_iter_strings(entry, seen))
         return items
     return []
 
@@ -76,7 +85,7 @@ def _check_tokens(
     missing = [tok for tok in required_tokens if tok not in decoded]
     if missing:
         errors.append(f"Missing required tokens: {missing}")
-    parsed_strings = _iter_strings(metadata) if metadata is not None else []
+    parsed_strings = _iter_strings(metadata) if forbidden_tokens and metadata is not None else []
     present_forbidden = [
         tok
         for tok in forbidden_tokens
