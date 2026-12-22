@@ -1,18 +1,16 @@
-"""Tests for migration 0009, LLMProvider CRUD, heartbeat reaping, rollback stepping, and locking."""
+"""Optimization jobs, promotions and model providers in the database: migrations, locks, races."""
 
 from __future__ import annotations
 
 import asyncio
 import importlib
 import importlib.util
-import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import pytest
@@ -527,25 +525,9 @@ async def test_overview_reads_the_newest_rows_for_each_target(postgres) -> None:
     assert overview.workspace_overrides == {"a": 1}
 
 
-def _isolated_db():
-    url = os.environ.get("FLEET_TEST_OPTIMIZATION_DATABASE_URL")
-    if not url:
-        pytest.skip("Requires a disposable, migrated PostgreSQL 18 fleet_incumbent_test DB")
-    parsed = urlsplit(url)
-    assert parsed.path == "/fleet_incumbent_test"
-    host = parsed.hostname or ""
-    if host not in {"127.0.0.1", "localhost"}:
-        endpoint = os.environ["FLEET_TEST_NEON_ENDPOINT"]
-        assert endpoint.startswith("ep-") and host.endswith(".neon.tech")
-        assert host.split(".")[0] in {endpoint, f"{endpoint}-pooler"}
-        assert parsed.query in {"sslmode=require", "sslmode=require&channel_binding=require"}
-    return db.create_db(_base_settings(database_url=url, database_direct_url=url))
-
-
-async def test_partial_provider_update_preserves_credentials_and_fences_old_versions():
-    engine, factory = _isolated_db()
+async def test_partial_provider_update_preserves_credentials_and_fences_old_versions(postgres):
     provider = await db.create_llm_provider(
-        factory,
+        postgres,
         name=str(uuid4()),
         dialect="openai",
         api_key_ciphertext="stored",
@@ -553,30 +535,30 @@ async def test_partial_provider_update_preserves_credentials_and_fences_old_vers
     )
     try:
         updated = await db.update_llm_provider(
-            factory, provider.id, expected_updated_at=provider.updated_at, default_model=None
+            postgres, provider.id, expected_updated_at=provider.updated_at, default_model=None
         )
         assert updated is not None and updated.default_model is None
         assert updated.api_key_ciphertext == "stored"
         with pytest.raises(db.OptimizationConflictError, match="Provider changed"):
             await db.update_llm_provider(
-                factory,
+                postgres,
                 provider.id,
                 expected_updated_at=provider.updated_at,
                 api_key_ciphertext=None,
             )
     finally:
-        await db.delete_llm_provider(factory, provider.id)
-        await engine.dispose()
+        await db.delete_llm_provider(postgres, provider.id)
 
 
-async def test_rlm_promotion_serializes_first_activation_replacement_and_rollback() -> None:
-    engine, factory = _isolated_db()
+async def test_rlm_promotion_serializes_first_activation_replacement_and_rollback(
+    postgres,
+) -> None:
     fallback = snapshot({"test": "default"}, source="default").identity
     job_ids = []
 
     async def completed(incumbent: IncumbentIdentity) -> UUID:
         job = await db.create_optimization_job(
-            factory,
+            postgres,
             target="rlm",
             dataset_source="builtin",
             dataset_name="rlm.jsonl",
@@ -586,12 +568,12 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
             rlm_incumbent=incumbent,
         )
         job_ids.append(job.id)
-        await db.finish_optimization_job(factory, job.id, status="completed", stage="completed")
+        await db.finish_optimization_job(postgres, job.id, status="completed", stage="completed")
         return job.id
 
     def promote(job_id: UUID, incumbent: IncumbentIdentity):
         return db.promote_optimization_artifact(
-            factory,
+            postgres,
             target="rlm",
             job_id=job_id,
             artifact_object_key=str(job_id),
@@ -610,7 +592,7 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
         winners = [item for item in results if isinstance(item, db.OptimizationPromotion)]
         assert len(winners) == 1
         assert sum(isinstance(item, db.StaleRlmIncumbentError) for item in results) == 1
-        assert (await db.list_active_optimization_promotions(factory))["rlm"].id == winners[0].id
+        assert (await db.list_active_optimization_promotions(postgres))["rlm"].id == winners[0].id
         return winners[0]
 
     def identity(promotion: db.OptimizationPromotion) -> IncumbentIdentity:
@@ -621,8 +603,10 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
             artifact_sha256=promotion.artifact_sha256,
         ).identity
 
+    # A branch starts with its parent's promotions.
+    await db.rollback_optimization_target(postgres, "rlm", mode="env")
     try:
-        assert "rlm" not in await db.list_active_optimization_promotions(factory)
+        assert "rlm" not in await db.list_active_optimization_promotions(postgres)
         first = await race(fallback)
         with pytest.raises(db.StaleRlmIncumbentError, match="serving RLM changed"):
             await completed(fallback)
@@ -631,7 +615,7 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
         candidate = await completed(next_incumbent)
         promoted, rolled_back = await asyncio.gather(
             promote(candidate, next_incumbent),
-            db.rollback_optimization_target(factory, "rlm"),
+            db.rollback_optimization_target(postgres, "rlm"),
             return_exceptions=True,
         )
         assert isinstance(rolled_back, db.OptimizationPromotion)
@@ -640,16 +624,16 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
         else:
             assert isinstance(promoted, db.OptimizationPromotion)
             assert rolled_back.id == second.id
-        assert (await db.list_active_optimization_promotions(factory))["rlm"].id == rolled_back.id
-        assert await db.rollback_optimization_target(factory, "rlm", mode="env") is None
-        assert "rlm" not in await db.list_active_optimization_promotions(factory)
+        assert (await db.list_active_optimization_promotions(postgres))["rlm"].id == rolled_back.id
+        assert await db.rollback_optimization_target(postgres, "rlm", mode="env") is None
+        assert "rlm" not in await db.list_active_optimization_promotions(postgres)
 
         # A restarted worker with different configured state also fences a first promotion.
         candidate = await completed(fallback)
         changed = snapshot({"test": "updated"}, source="configured").identity
         with pytest.raises(db.StaleRlmIncumbentError, match="serving RLM changed"):
             await db.promote_optimization_artifact(
-                factory,
+                postgres,
                 target="rlm",
                 job_id=candidate,
                 artifact_object_key=str(candidate),
@@ -660,14 +644,13 @@ async def test_rlm_promotion_serializes_first_activation_replacement_and_rollbac
                 rlm_fallback=changed,
             )
     finally:
-        async with factory.begin() as connection:
+        async with postgres.begin() as connection:
             await connection.execute(
                 delete(db.OptimizationPromotion).where(db.OptimizationPromotion.job_id.in_(job_ids))
             )
             await connection.execute(
                 delete(db.OptimizationJob).where(db.OptimizationJob.id.in_(job_ids))
             )
-        await engine.dispose()
 
 
 async def test_llm_provider_delete_conflict_checks_and_crud() -> None:
