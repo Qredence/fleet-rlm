@@ -17,8 +17,15 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from .. import db as store
-from .. import llm_registry, opt_datasets
-from ..config import ARTIFACT_LIMITS, RLM_LIMITS, Settings, database_url_secrets, scrub_secrets
+from .. import llm_registry
+from ..config import (
+    ARTIFACT_LIMITS,
+    RLM_LIMITS,
+    Settings,
+    database_url_secrets,
+    psycopg_url,
+    scrub_secrets,
+)
 from ..opt_spec import (
     JobOptions,
     RlmIncumbent,
@@ -91,7 +98,7 @@ _SUBPROCESS_ENV_PASSTHROUGH: tuple[str, ...] = (
 def _credential_free_pg_url(raw_url: str) -> str:
     """Return a psycopg URL retaining host/port/db for guard_database_url without credentials."""
     try:
-        parsed = urlsplit(opt_datasets.normalize_pg_url(raw_url))
+        parsed = urlsplit(psycopg_url(raw_url))
     except ValueError:
         return "postgresql+psycopg://redacted@blocked.invalid/blocked"
     host = parsed.hostname or "blocked.invalid"

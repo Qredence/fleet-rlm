@@ -96,13 +96,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await engine.dispose()
 
 
-app = FastAPI(title="Fleet RLM", lifespan=lifespan, max_body_size=1 * 1024 * 1024)
-
-
-@app.exception_handler(RequestValidationError)
-async def _request_validation_error(
-    _request: Request, error: RequestValidationError
-) -> JSONResponse:
+async def _invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
     details = []
     for issue in error.errors():
         kind, location, message = issue["type"], issue["loc"], issue["msg"]
@@ -114,43 +108,38 @@ async def _request_validation_error(
     return JSONResponse({"detail": details}, status_code=422)
 
 
-@app.exception_handler(chatgpt_plan.PlanError)
-async def _chatgpt_plan_error(request: Request, error: chatgpt_plan.PlanError) -> JSONResponse:
-    return JSONResponse(
-        {"detail": str(error)}, status_code=409, headers={"Cache-Control": "no-store"}
-    )
-
-
-@app.exception_handler(ProjectError)
-async def project_error(_request: Request, error: ProjectError) -> JSONResponse:
+async def _project_error(_request: Request, error: ProjectError) -> JSONResponse:
     return JSONResponse({"detail": str(error)}, status_code=error.status)
 
 
-@app.exception_handler(store.SessionNotFoundError)
-async def session_not_found(_request: Request, _error: store.SessionNotFoundError) -> JSONResponse:
-    return JSONResponse({"detail": "Session not found"}, status_code=404)
+def _answer(status: int, detail: str = "", *, log: str = "", headers: dict[str, str] | None = None):
+    """Answer an error with this detail, or with its own message when there is none."""
+
+    async def handler(_request: Request, error: Exception) -> JSONResponse:
+        if log:  # Type names only. A message can hold an address or a path.
+            names = [type(item).__name__ for item in (error, error.__cause__) if item]
+            _LOG.warning("%s (%s)", log, " from ".join(names))
+        return JSONResponse({"detail": detail or str(error)}, status_code=status, headers=headers)
+
+    return handler
 
 
-@app.exception_handler(SandboxStartupError)
-async def sandbox_startup_error(_request: Request, error: SandboxStartupError) -> JSONResponse:
-    _LOG.warning("Workspace startup failed (%s)", type(error.__cause__ or error).__name__)
-    return JSONResponse({"detail": WORKSPACE_STARTUP_HELP}, status_code=503)
-
-
-@app.exception_handler(DaytonaError)
-async def daytona_error(_request: Request, error: DaytonaError) -> JSONResponse:
-    _LOG.warning("Daytona request failed (%s)", type(error).__name__)
-    return JSONResponse({"detail": "Workspace service unavailable"}, status_code=502)
-
-
-@app.exception_handler(StorageObjectMissing)
-async def missing_storage_object(_request: Request, _error: StorageObjectMissing) -> JSONResponse:
-    return JSONResponse({"detail": "File not found"}, status_code=404)
-
-
-@app.exception_handler(StorageError)
-async def storage_error(_request: Request, _error: StorageError) -> JSONResponse:
-    return JSONResponse({"detail": "Workspace storage unavailable"}, status_code=503)
+app = FastAPI(
+    title="Fleet RLM",
+    lifespan=lifespan,
+    max_body_size=1 * 1024 * 1024,
+    exception_handlers={
+        RequestValidationError: _invalid_request,
+        ProjectError: _project_error,
+        store.OptimizationConflictError: _answer(409),
+        chatgpt_plan.PlanError: _answer(409, headers={"Cache-Control": "no-store"}),
+        store.SessionNotFoundError: _answer(404, "Session not found"),
+        StorageObjectMissing: _answer(404, "File not found"),
+        StorageError: _answer(503, "Workspace storage unavailable"),
+        SandboxStartupError: _answer(503, WORKSPACE_STARTUP_HELP, log="Workspace startup failed"),
+        DaytonaError: _answer(502, "Workspace service unavailable", log="Daytona request failed"),
+    },
+)
 
 
 @app.get("/healthz")

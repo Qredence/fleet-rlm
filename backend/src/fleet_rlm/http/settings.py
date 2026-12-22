@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -106,7 +106,7 @@ async def _workspace_decision_route(runtime: Runtime, effective: Settings) -> _R
             model = llm_registry.normalize_decision_model(
                 raw_model,
                 dialect=provider.dialect,
-                api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
+                api_mode=provider.api_mode,
             )
             return _Route(model=model, provider_id=str(provider.id), provider_name=provider.name)
         return _Route(
@@ -159,9 +159,7 @@ async def _promoted_gate(
     pinned = llm_registry.normalize_decision_model(
         promo.resolved_decision_model,
         dialect=provider.dialect if provider is not None else None,
-        api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode)
-        if provider is not None
-        else "auto",
+        api_mode=provider.api_mode if provider is not None else "auto",
     )
     # Mirrors opt_runner.artifacts._resolve_promotion_decision_lm.
     if provider is not None:
@@ -431,12 +429,7 @@ async def patch_settings(
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
     if changes:
-        try:
-            overrides = await store.update_workspace_settings_overrides(
-                runtime.sessionmaker, changes
-            )
-        except store.OptimizationConflictError as error:
-            raise HTTPException(409, str(error)) from error
+        overrides = await store.update_workspace_settings_overrides(runtime.sessionmaker, changes)
     else:
         overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
     return await _workspace_settings_view(runtime, overrides)

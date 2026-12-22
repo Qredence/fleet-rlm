@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import dspy
 
-from .config import Settings, contains_secret
+from .config import Settings, contains_secret, psycopg_url
 from .opt_spec import OptimizationTarget
 from .resources import BACKEND_ROOT, bundled
 from .skills import SkillLabelNames, leading_skill_pins
@@ -46,19 +46,9 @@ class DatasetValidationError(ValueError):
     """Raised when an optimization JSONL dataset fails schema, split, size, or secret validation."""
 
 
-def normalize_pg_url(url: str) -> str:
-    """Normalize a PostgreSQL URL to use the psycopg driver prefix."""
-    raw = url.strip()
-    if raw.startswith("postgresql://"):
-        raw = raw.replace("postgresql://", "postgresql+psycopg://", 1)
-    if not raw.startswith("postgresql+psycopg://"):
-        raise ValueError("Database URL must start with postgresql:// or postgresql+psycopg://")
-    return raw
-
-
 def db_endpoint_key(url: str) -> tuple[str | None, int, str]:
     """Return canonical (host, port, path) normalizing default port 5432 and trailing '.'."""
-    parsed = urlsplit(normalize_pg_url(url))
+    parsed = urlsplit(psycopg_url(url))
     host = parsed.hostname.lower().rstrip(".") if parsed.hostname else None
     port = parsed.port if parsed.port is not None else 5432
     path = parsed.path.rstrip("/") or "/"

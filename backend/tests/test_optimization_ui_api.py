@@ -2816,7 +2816,7 @@ async def test_memory_evaluation_timeout_allows_pool_cleanup(opt_app, monkeypatc
     assert opt_app.store.jobs[job.id].error == "Evaluation timed out"
 
 
-async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app, monkeypatch):
+async def test_job_stream_sends_updates_and_a_terminal_event(opt_app, monkeypatch):
     job = await opt_app.store.create_job(
         None,
         target="memory",
@@ -2831,9 +2831,9 @@ async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app
     async def tick():
         nonlocal ticks
         ticks += 1
-        if ticks == 31:
+        if ticks == 2:  # The first check finds nothing new and sends nothing.
             job.stage = "evaluating"
-        elif ticks == 32:
+        elif ticks == 3:
             job.status = "completed"
 
     monkeypatch.setattr(api.app.state.runtime.shutdown_event, "wait", tick)
@@ -2845,7 +2845,6 @@ async def test_job_stream_serializes_idle_ping_update_and_terminal_event(opt_app
         "event: update",
         "event: done",
     ]
-    assert ": ping" in lines
     assert [line for line in lines if line.startswith("id: ")] == [
         f"id: {job.id}:{index}" for index in range(3)
     ]

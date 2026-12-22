@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 from html import escape
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -192,8 +192,8 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
     return LLMProviderView(
         id=provider.id,
         name=provider.name,
-        dialect=cast(llm_registry.ProviderDialect, provider.dialect),
-        api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
+        dialect=provider.dialect,
+        api_mode=provider.api_mode,
         base_url=provider.base_url,
         has_api_key=bool(provider.api_key_ciphertext),
         api_key_hint=provider.api_key_hint,
@@ -274,19 +274,16 @@ async def create_optimization_provider(
     raw_key = payload.api_key.get_secret_value().strip() if payload.api_key is not None else ""
     ciphertext, hint = _protected_key(runtime, raw_key)
     default_model = (payload.default_model or "").strip() or None
-    try:
-        created = await store.create_llm_provider(
-            runtime.sessionmaker,
-            name=name,
-            dialect=payload.dialect,
-            api_mode=api_mode,
-            base_url=validated_base,
-            api_key_ciphertext=ciphertext,
-            api_key_hint=hint,
-            default_model=default_model,
-        )
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
+    created = await store.create_llm_provider(
+        runtime.sessionmaker,
+        name=name,
+        dialect=payload.dialect,
+        api_mode=api_mode,
+        base_url=validated_base,
+        api_key_ciphertext=ciphertext,
+        api_key_hint=hint,
+        default_model=default_model,
+    )
     return _provider_view(created)
 
 
@@ -321,12 +318,7 @@ async def update_optimization_provider(
             payload.name, field_label="Provider name", max_length=120
         )
 
-    effective_dialect = cast(
-        llm_registry.ProviderDialect,
-        payload.dialect
-        if ("dialect" in payload.model_fields_set and payload.dialect is not None)
-        else existing.dialect,
-    )
+    effective_dialect = payload.dialect or existing.dialect
     if "dialect" in payload.model_fields_set:
         if payload.dialect is None:
             raise HTTPException(422, "Provider dialect cannot be null")
@@ -373,14 +365,11 @@ async def update_optimization_provider(
     if "default_model" in payload.model_fields_set:
         changes["default_model"] = (payload.default_model or "").strip() or None
 
-    try:
-        if endpoint_changed or "api_key_ciphertext" in changes:
-            changes.update(cached_models_json=[], last_tested_at=None)
-        updated = await store.update_llm_provider(
-            runtime.sessionmaker, provider_id, expected_updated_at=existing.updated_at, **changes
-        )
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
+    if endpoint_changed or "api_key_ciphertext" in changes:
+        changes.update(cached_models_json=[], last_tested_at=None)
+    updated = await store.update_llm_provider(
+        runtime.sessionmaker, provider_id, expected_updated_at=existing.updated_at, **changes
+    )
     if updated is None:
         raise HTTPException(404, "LLM provider not found")
     return _provider_view(updated)
@@ -392,10 +381,7 @@ async def update_optimization_provider(
     dependencies=[Depends(require_provider_admin)],
 )
 async def delete_optimization_provider(provider_id: UUID, runtime: RuntimeDep) -> None:
-    try:
-        deleted = await store.delete_llm_provider(runtime.sessionmaker, provider_id)
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
+    deleted = await store.delete_llm_provider(runtime.sessionmaker, provider_id)
     if deleted is None:
         raise HTTPException(404, "LLM provider not found")
 
@@ -414,9 +400,7 @@ async def probe_optimization_provider(
         if stored is None:
             raise HTTPException(404, "LLM provider not found")
 
-    dialect = payload.dialect or (
-        cast(llm_registry.ProviderDialect, stored.dialect) if stored is not None else None
-    )
+    dialect = payload.dialect or (stored.dialect if stored is not None else None)
     if dialect is None:
         raise HTTPException(422, "Provide dialect or an existing provider_id to probe")
 
@@ -485,7 +469,7 @@ async def refresh_optimization_provider_models(
     extra_secrets = [raw_key] if raw_key else []
     try:
         raw_models = await llm_registry.fetch_provider_models(
-            cast(llm_registry.ProviderDialect, provider.dialect),
+            provider.dialect,
             provider.base_url,
             raw_key,
             allow_private=runtime.settings.allow_private_llm_endpoints,
@@ -495,16 +479,13 @@ async def refresh_optimization_provider_models(
     except llm_registry.ProviderProbeError as error:
         raise HTTPException(502, scrub_secrets(str(error), extra_secrets)) from error
 
-    try:
-        updated = await store.update_llm_provider(
-            runtime.sessionmaker,
-            provider_id,
-            expected_updated_at=provider_version,
-            cached_models_json=raw_models,
-            last_tested_at=datetime.now(UTC),
-        )
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
+    updated = await store.update_llm_provider(
+        runtime.sessionmaker,
+        provider_id,
+        expected_updated_at=provider_version,
+        cached_models_json=raw_models,
+        last_tested_at=datetime.now(UTC),
+    )
     if updated is None:
         raise HTTPException(404, "LLM provider not found")
     models = [LLMProviderModelItem.model_validate(item) for item in raw_models]

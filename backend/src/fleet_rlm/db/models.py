@@ -28,6 +28,9 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from ..config import ProviderApiMode, ProviderDialect
+from ..opt_spec import OptimizationTarget
+
 _ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
 INLINE_DOCUMENT_MIN_CHARS = 16_384
@@ -47,11 +50,17 @@ SESSION_WRITE_LOCK: dict[str, Any] = {"key_share": True}
 type SessionFactory = async_sessionmaker[AsyncSession]
 type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
+type RunStatus = Literal["running", "completed", "failed", "cancelled"]
+type RunKind = Literal["root", "subagent", "llm_query"]
+type FileKind = Literal["input", "artifact"]
+type ProjectFileState = Literal["staging", "committed", "abandoned"]
+type ProjectFileSource = Literal["input", "artifact", "answer", "edit"]
 type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
 
 
 class Base(DeclarativeBase):
+    # A Literal column also needs mapped_column(Text). Without it SQLAlchemy creates an enum.
     type_annotation_map: ClassVar[dict] = {
         str: Text,
         float: Float,
@@ -115,9 +124,9 @@ class ProjectFile(Base):
     source_file_id: Mapped[UUID | None]
     source_run_id: Mapped[UUID | None]
     source_version: Mapped[str | None]
-    source_kind: Mapped[str]
+    source_kind: Mapped[ProjectFileSource] = mapped_column(Text)
     dependency_ids: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
-    state: Mapped[str]
+    state: Mapped[ProjectFileState] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     retry_at: Mapped[datetime]
     revision: Mapped[int | None] = mapped_column(BigInteger)
@@ -173,11 +182,11 @@ class Run(Base):
     parent_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
     root_run_id: Mapped[UUID]
     depth: Mapped[int] = mapped_column(SmallInteger)
-    kind: Mapped[str]
+    kind: Mapped[RunKind] = mapped_column(Text)
     prompt: Mapped[str]
     answer: Mapped[str | None]
     ui_parts: Mapped[list[JsonObject]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
-    status: Mapped[str] = mapped_column(Text, server_default=text("'running'"))
+    status: Mapped[RunStatus] = mapped_column(Text, server_default=text("'running'"))
     error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     finished_at: Mapped[datetime | None]
@@ -220,7 +229,7 @@ class File(Base):
     object_key: Mapped[str]
     sha256: Mapped[str] = mapped_column(CHAR(64))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
-    kind: Mapped[str]
+    kind: Mapped[FileKind] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     origin_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
 
@@ -252,7 +261,7 @@ class StagedFile(TypedDict):
     object_key: str
     sha256: str
     size_bytes: int
-    kind: Literal["input", "artifact"]
+    kind: FileKind
 
 
 class ObjectCleanup(Base):
@@ -306,6 +315,7 @@ Index(
 
 Index("idx_memories_search_tsv", Memory.search_tsv, postgresql_using="gin")
 Index("idx_memories_session_id", Memory.session_id)
+Index("idx_memories_project", Memory.project_id)
 
 
 class WorkspaceSettings(Base):
@@ -359,8 +369,8 @@ class LLMProvider(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     name: Mapped[str]
-    dialect: Mapped[str]
-    api_mode: Mapped[str] = mapped_column(Text, server_default=text("'auto'"))
+    dialect: Mapped[ProviderDialect] = mapped_column(Text)
+    api_mode: Mapped[ProviderApiMode] = mapped_column(Text, server_default=text("'auto'"))
     base_url: Mapped[str | None]
     api_key_ciphertext: Mapped[str | None]
     api_key_hint: Mapped[str | None]
@@ -382,7 +392,7 @@ class OptimizationDataset(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     name: Mapped[str]
-    target: Mapped[str]
+    target: Mapped[OptimizationTarget] = mapped_column(Text)
     object_key: Mapped[str]
     sha256: Mapped[str] = mapped_column(CHAR(64))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
@@ -409,14 +419,13 @@ class OptimizationJob(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    target: Mapped[str]
+    target: Mapped[OptimizationJobTarget] = mapped_column(Text)
     memory_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("memories.id", name="fk_optimization_jobs_memory_id", ondelete="CASCADE"),
-        index=True,
+        ForeignKey("memories.id", name="fk_optimization_jobs_memory_id", ondelete="CASCADE")
     )
-    status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
+    status: Mapped[OptimizationJobStatus] = mapped_column(Text, server_default=text("'queued'"))
     stage: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
-    dataset_source: Mapped[str]
+    dataset_source: Mapped[OptimizationDatasetSource] = mapped_column(Text)
     dataset_name: Mapped[str | None]
     dataset_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("optimization_datasets.id", ondelete="SET NULL")
@@ -454,6 +463,7 @@ class OptimizationJob(Base):
 
 ACTIVE_JOBS = OptimizationJob.status.in_(("queued", "running"))
 Index(_OPT_JOB_LOCK_INDEX, OptimizationJob.target, unique=True, postgresql_where=_ACTIVE_OPT_JOB)
+Index("idx_optimization_jobs_memory_id", OptimizationJob.memory_id)
 Index("idx_optimization_jobs_created", OptimizationJob.created_at.desc(), OptimizationJob.id.desc())
 Index(
     "idx_optimization_jobs_target_created",
@@ -477,7 +487,7 @@ class OptimizationPromotion(Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    target: Mapped[str]
+    target: Mapped[OptimizationTarget] = mapped_column(Text)
     job_id: Mapped[UUID] = mapped_column(ForeignKey("optimization_jobs.id", ondelete="RESTRICT"))
     artifact_object_key: Mapped[str]
     artifact_sha256: Mapped[str] = mapped_column(CHAR(64))

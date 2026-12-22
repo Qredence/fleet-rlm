@@ -64,6 +64,19 @@ def test_new_config_settings_defaults_and_validation() -> None:
     with pytest.raises(ValidationError):
         _base_settings(optimization_heartbeat_stale_seconds=5)
 
+    for field in ("database_url", "database_direct_url", "optimization_database_url"):
+        with pytest.raises(ValidationError, match="must start with postgresql://"):
+            _base_settings(**{field: "mysql://host/neondb"})
+    padded = _base_settings(
+        database_url=" postgresql://host/neondb ",
+        optimization_database_url=" postgresql://host/branch ",
+    )
+    assert padded.database_url == "postgresql+psycopg://host/neondb"
+    branch = padded.optimization_database_url
+    assert branch is not None
+    assert branch.get_secret_value() == "postgresql+psycopg://host/branch"
+    assert _base_settings(optimization_database_url="   ").optimization_database_url is None
+
 
 async def test_schema_revision_check():
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))

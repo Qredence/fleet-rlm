@@ -9,7 +9,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from stat import S_ISREG
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
@@ -577,10 +577,7 @@ async def delete_optimization_dataset(dataset_id: str, runtime: RuntimeDep) -> N
     except ValueError as error:
         raise HTTPException(404, "Dataset not found") from error
 
-    try:
-        deleted = await store.begin_optimization_dataset_deletion(runtime.sessionmaker, parsed_id)
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
+    deleted = await store.begin_optimization_dataset_deletion(runtime.sessionmaker, parsed_id)
     if deleted is None:
         raise HTTPException(404, "Dataset not found")
     await runtime.storage.delete_object(deleted.object_key)
@@ -687,8 +684,8 @@ async def _resolve_role_credentials(
         resolved[role] = opt_runner.ResolvedRoleCredential(
             reasoning_effort=selection.reasoning_effort,
             model=effective_model,
-            dialect=cast(llm_registry.ProviderDialect, provider.dialect),
-            api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
+            dialect=provider.dialect,
+            api_mode=provider.api_mode,
             api_key=decrypted_key,
             base_url=provider.base_url,
             provider_id=provider.id,
@@ -804,8 +801,6 @@ async def create_optimization_job(
         )
     except opt_runner.JobAdmissionError as error:
         raise HTTPException(404 if error.not_found else 422, str(error)) from error
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
     return _job_detail(runtime, job)
 
 
@@ -851,7 +846,6 @@ async def stream_optimization_job_events(
         yield ServerSentEvent(id=f"{job_id}:{seq}", event="done", data=initial_payload)
         return
 
-    ticks_since_ping = 0
     while not runtime.shutdown_event.is_set() and not await request.is_disconnected():
         with suppress(TimeoutError):
             await asyncio.wait_for(runtime.shutdown_event.wait(), timeout=0.5)
@@ -870,18 +864,12 @@ async def stream_optimization_job_events(
         )
         if sig != last_sig:
             last_sig = sig
-            ticks_since_ping = 0
             detail_payload = _job_detail(runtime, current).model_dump(mode="json")
             if current.status in {"completed", "failed", "cancelled"}:
                 yield ServerSentEvent(id=f"{job_id}:{seq}", event="done", data=detail_payload)
                 return
             yield ServerSentEvent(id=f"{job_id}:{seq}", event="update", data=detail_payload)
             seq += 1
-        else:
-            ticks_since_ping += 1
-            if ticks_since_ping >= 30:
-                ticks_since_ping = 0
-                yield ServerSentEvent(comment="ping")
 
 
 @router.post("/optimizations/jobs/{job_id}/cancel")
@@ -919,7 +907,7 @@ async def _resolve_promotion_pinning(
     normalized = llm_registry.normalize_decision_model(
         job.resolved_decision_model,
         dialect=provider.dialect,
-        api_mode=cast(llm_registry.ProviderApiMode, provider.api_mode),
+        api_mode=provider.api_mode,
     )
     if not normalized or llm_registry.is_floating_decision_model(normalized):
         raise HTTPException(
@@ -1008,8 +996,6 @@ async def promote_optimization_job(
             rlm_incumbent=rlm_incumbent,
             rlm_fallback=rlm_fallback,
         )
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
 
@@ -1028,9 +1014,6 @@ async def rollback_optimization_target(
     payload: RollbackTargetRequest,
     runtime: RuntimeDep,
 ) -> TargetStatusSummary:
-    try:
-        await store.rollback_optimization_target(runtime.sessionmaker, target, mode=payload.mode)
-    except store.OptimizationConflictError as error:
-        raise HTTPException(409, str(error)) from error
+    await store.rollback_optimization_target(runtime.sessionmaker, target, mode=payload.mode)
     overview = await optimization_overview(runtime)
     return next(item for item in overview.targets if item.target == target)

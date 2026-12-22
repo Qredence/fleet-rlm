@@ -129,9 +129,10 @@ def test_guard_database_url_rejects_configured_urls_unless_allowed(settings: Set
         )
 
     assert optimize.common.guard_database_url(_BRANCH_URL, settings) == _BRANCH_URL
-    assert optimize.common.guard_database_url(
-        settings.database_url, settings, allow_direct=True
-    ) == opt_datasets.normalize_pg_url(settings.database_url)
+    assert (
+        optimize.common.guard_database_url(settings.database_url, settings, allow_direct=True)
+        == settings.database_url
+    )
 
 
 def test_oolong_meter_allows_reservations_over_nine_dollars(monkeypatch, tmp_path):
@@ -3860,7 +3861,7 @@ def test_optimize_cli_progress_and_report_files_and_sigterm(
 
 
 def test_endpoint_key_normalizes_default_port_and_trailing_dot(settings: Settings) -> None:
-    base_key = opt_datasets.db_endpoint_key(opt_datasets.normalize_pg_url(settings.database_url))
+    base_key = opt_datasets.db_endpoint_key(settings.database_url)
     assert base_key == ("ep-prod-pooler.region.aws.neon.tech", 5432, "/fleet")
 
     # Explicit :5432, uppercase hostname, and trailing FQDN dot must all be rejected as primary DB.
@@ -3875,7 +3876,7 @@ def test_endpoint_key_normalizes_default_port_and_trailing_dot(settings: Setting
 
     # Distinct non-default port on the same host is a distinct endpoint.
     alt_port = "postgresql+psycopg://user:password@ep-prod-pooler.region.aws.neon.tech:5433/fleet"
-    assert opt_datasets.db_endpoint_key(opt_datasets.normalize_pg_url(alt_port))[1] == 5433
+    assert opt_datasets.db_endpoint_key(alt_port)[1] == 5433
     assert optimize.common.guard_database_url(alt_port, settings).startswith(
         "postgresql+psycopg://"
     )
