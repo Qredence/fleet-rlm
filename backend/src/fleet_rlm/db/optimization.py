@@ -13,9 +13,8 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-)
+from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from fleet_rlm.opt_spec import OPTIMIZATION_TARGETS, IncumbentIdentity, OptimizationTarget
 
@@ -594,7 +593,7 @@ async def load_overview_data(sessionmaker: SessionFactory) -> OverviewData:
             ]
             previous_by_target = await by_target(
                 select(promo)
-                .distinct(promo.target)
+                .ext(distinct_on(promo.target))
                 .where(
                     promo.active.is_(False),
                     or_(*earlier),
@@ -606,7 +605,7 @@ async def load_overview_data(sessionmaker: SessionFactory) -> OverviewData:
         job = OptimizationJob
         latest_query = (
             select(job)
-            .distinct(job.target)
+            .ext(distinct_on(job.target))
             .order_by(job.target, job.created_at.desc(), job.id.desc())
         )
         latest_by_target = await by_target(latest_query)

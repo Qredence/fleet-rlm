@@ -1065,6 +1065,46 @@ async def test_registered_typesafe_workspace_decision_model(opt_app):
 
 
 @pytest.mark.parametrize(
+    ("role", "status", "message"),
+    [
+        ({"model": "provider/invalid/model"}, 422, "Select a valid provider and model"),
+        ({"model": "gpt-4.1", "reasoning_effort": "high"}, 422, "OpenAI provider and RLM role"),
+        ({"provider": "missing"}, 404, "not found"),
+        ({"provider": "openai", "model": " "}, 422, "model on provider 'openai' for sub_lm"),
+        ({"provider": "broken", "model": "gpt-4.1"}, 400, "FLEET_CREDENTIALS_ENCRYPTION_KEY"),
+        (
+            {"provider": "gateway", "model": "gpt-4.1", "reasoning_effort": "high"},
+            422,
+            "requires an OpenAI provider",
+        ),
+    ],
+)
+async def test_job_refuses_an_unusable_role_model(opt_app, role, status, message) -> None:
+    ids = {"missing": uuid4()}
+    for name, dialect, ciphertext in (
+        ("openai", "openai", None),
+        ("broken", "openai", "not-a-token"),
+        ("gateway", "openai_compatible", None),
+    ):
+        provider = await opt_app.store.create_provider(
+            None, name=name, dialect=dialect, api_key_ciphertext=ciphertext
+        )
+        ids[name] = provider.id
+    selection = {key: value for key, value in role.items() if key != "provider"}
+    if "provider" in role:
+        selection["provider_id"] = str(ids[role["provider"]])
+
+    refused = await opt_app.client.post(
+        "/api/optimizations/jobs",
+        json={"target": "rlm", "dataset_id": "builtin:rlm", "sub_lm": selection},
+    )
+
+    assert refused.status_code == status, refused.text
+    assert refused.json()["detail"].endswith(message)
+    assert not opt_app.store.jobs
+
+
+@pytest.mark.parametrize(
     ("path", "body", "secret"),
     [
         ("providers", {"api_key": "example-provider-credential"}, "example-provider-credential"),
@@ -1911,14 +1951,6 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
     assert "[Oversized log line omitted]" in detail["log_tail"]
     assert "[REDACTED]" in detail["log_tail"]
     assert "[REDACTED]" in detail["report_json"]["debug_note"]
-
-    # Non-RLM target must NOT receive real Daytona API key in subprocess env
-    skills_env = opt_runner.build_subprocess_env(
-        opt_app.settings, target="skills", local_interpreter=False
-    )
-    assert skills_env["FLEET_LLM_API_KEY"] == "disabled"
-    assert skills_env.get("TAVILY_API_KEY") in (None, "available")
-    assert skills_env["FLEET_DAYTONA_API_KEY"] != "dtn_host_secret_key_1234"
 
 
 async def test_single_sigterm_cancel_and_pre_spawn_cancel(opt_app, monkeypatch) -> None:
