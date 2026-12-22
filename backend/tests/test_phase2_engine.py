@@ -58,18 +58,20 @@ from fleet_rlm.interpreter import (
 )
 from fleet_rlm.memory import DistillMemory, MemoryGate, consolidate_memory
 from fleet_rlm.rlm import (
-    _ACTION_FORMAT_GUIDANCE,
-    _ACTION_GUIDANCE,
-    _CORRECTIVE_XML_INSTRUCTIONS,
-    _SUBMISSION_GUIDANCE,
-    _TOOL_DOCS_HEADER,
     TurnTelemetry,
     WorkspaceAdapter,
-    apply_submission_guidance,
     bound_history,
     build_program,
     invoke_workspace,
     strip_dynamic_tool_docs,
+)
+from fleet_rlm.rlm.adapter import _CORRECTIVE_XML_INSTRUCTIONS
+from fleet_rlm.rlm.program import (
+    _ACTION_FORMAT_GUIDANCE,
+    _ACTION_GUIDANCE,
+    _SUBMISSION_GUIDANCE,
+    _TOOL_DOCS_HEADER,
+    apply_submission_guidance,
 )
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,

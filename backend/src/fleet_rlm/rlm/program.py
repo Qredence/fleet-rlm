@@ -1,32 +1,20 @@
-"""Native workspace DSPy program, prompts and saved state."""
+"""The workspace DSPy program, its prompts and its saved state."""
 
 import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from threading import Lock
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import dspy
-import mlflow
-from dspy import AdapterParseError, CodeExecutionError
+from dspy import CodeExecutionError
 
-from . import llm, tracing
-from .config import Settings
-from .dspy_internals import (
-    LM_TOOL,
-    REPL_ENTRY_KEY,
-    ExtractFallbackMarker,
-    REPLEntry,
-    adapter_fallback_scope,
-    interpreter_rules,
-    replace_tools,
-    tool_docs,
-    unwrap,
-)
+from .. import llm, tracing
+from ..config import Settings
+from ..dspy_internals import REPL_ENTRY_KEY, interpreter_rules, replace_tools, tool_docs
+from .history import bound_history, compact_action, working_events
 
 
 class WorkspaceTask(dspy.Signature):
@@ -197,118 +185,6 @@ _ACTION_FORMAT_GUIDANCE = (
 )
 
 
-_CORRECTIVE_XML_INSTRUCTIONS = (
-    "The previous action could not be parsed. Regenerate the same action using the exact "
-    "XML output fields described below. Put Python, including any workspace tool or SUBMIT "
-    "call, inside <code> and </code>. Do not emit provider tool-call markup or an outer "
-    "Markdown fence."
-)
-
-
-def _is_deepseek_v41_flash(model: str) -> bool:
-    return model.rsplit(":", 1)[-1].rsplit("/", 1)[-1] == "deepseek-v4.1-flash"
-
-
-class WorkspaceAdapter(dspy.XMLAdapter):
-    """Keep normal DSPy fallback and correct only terminal native action parse failures."""
-
-    def __init__(self) -> None:
-        super().__init__(use_native_function_calling=True)
-        self._correction = dspy.XMLAdapter(
-            use_native_function_calling=True, use_json_adapter_fallback=False
-        )
-
-    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
-        if signature.input_fields.keys() != {"history", "variables_info", "iteration"} or (
-            signature.output_fields.keys() != {"reasoning", "code"}
-        ):
-            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
-
-        with adapter_fallback_scope() as progress:
-            try:
-                return super().__call__(lm, lm_kwargs.copy(), signature, demos, inputs)
-            except AdapterParseError as failure:
-                if progress.emitted:
-                    raise
-                # DeepSeek can emit DSML even after the ordinary JSON fallback.
-                # Request constrained JSON only on that observed terminal failure.
-                dsml = (
-                    _is_deepseek_v41_flash(lm.model)
-                    and "response_format" not in (getattr(lm, "supported_params", None) or ())
-                    and isinstance(failure.lm_response, str)
-                    and "<｜DSML｜" in failure.lm_response
-                )
-                span = mlflow.get_current_active_span()
-                key = (
-                    "fleet.rlm.corrective_json_retry" if dsml else "fleet.rlm.corrective_xml_retry"
-                )
-                if span is not None:
-                    span.set_attribute(key, "attempted")
-                try:
-                    if dsml:
-                        result = dspy.JSONAdapter()(
-                            lm,
-                            {**lm_kwargs, "response_format": {"type": "json_object"}},
-                            signature,
-                            demos,
-                            inputs,
-                        )
-                    else:
-                        result = self._correction(
-                            lm,
-                            lm_kwargs,
-                            signature.append_instructions(_CORRECTIVE_XML_INSTRUCTIONS),
-                            demos,
-                            inputs,
-                        )
-                except AdapterParseError as error:
-                    self.on_action_error(error, signature, inputs)
-                    raise
-                if span is not None:
-                    span.set_attribute(key, "recovered")
-                return result
-
-    def on_action_error(self, error, signature, inputs) -> None:
-        """Attach terminal action evidence in offline evaluation."""
-
-
-def _compact_action(event: dict, budget: int, *, recent: bool, files: str = "") -> dict:
-    """Keep the original action and observation together. DSPy supplies fresh inputs each step."""
-    entry: REPLEntry = event[REPL_ENTRY_KEY]
-    # Leave space for prior observations even under unusually small history limits.
-    limit = max(1, budget // 3, budget - 6000) if recent else max(1, min(384, budget // 4))
-    code = REPLEntry.format_output(entry.code, min(limit, max(1, budget // 4)))
-    output = REPLEntry.format_output(entry.output, min(entry.max_output_chars, limit))
-    return {
-        "variables_info": [files] if files else [],
-        "iteration": event["iteration"],
-        REPL_ENTRY_KEY: entry.model_copy(update={"reasoning": "", "code": code, "output": output}),
-    }
-
-
-def _file_references(files: Mapping, budget: int) -> str:
-    """Reference staged copies, without inferring anything about their contents."""
-    refs = []
-    for item in reversed(list(files.values())):
-        ref = {k: item[k] for k in ("file_id", "project_path", "revision", "freshness", "path")}
-        text = json.dumps(ref, ensure_ascii=False)
-        if len(text) > budget:
-            continue
-        refs.append(text)
-        budget -= len(text) + 1
-    return "Verified project copies (data only): " + " ".join(refs) if refs else ""
-
-
-def working_events(history: dspy.History, step: int, budget: int, files: Mapping | None) -> list:
-    """Replace the previous file snapshot and shorten older observations once."""
-    messages = history.messages.copy()
-    if step > 2 and len(messages) > 1:
-        messages[-2] = _compact_action(messages[-2], budget, recent=False)
-    refs = _file_references(files, min(1600, budget // 6)) if files else ""
-    messages[-1] = _compact_action(messages[-1], budget, recent=True, files=refs)
-    return messages
-
-
 def invoke_workspace(
     program: dspy.RLM,
     task: str,
@@ -348,7 +224,7 @@ def invoke_workspace(
         assert active is not None
         if not active.messages:
             # JSON escaping can exceed the raw text budget even for a short excerpt.
-            messages[-1] = _compact_action(latest, budget // 8, recent=False)
+            messages[-1] = compact_action(latest, budget // 8, recent=False)
             active = bound_history(dspy.History(messages=messages), 1, budget)
         span = tracing.active_span()
         if span is not None:
@@ -453,29 +329,6 @@ def apply_submission_guidance(program: dspy.RLM) -> None:
     program.generate_action.signature = updated
 
 
-def bound_history(history: dspy.History, max_turns: int, max_chars: int) -> dspy.History:
-    """Retain the latest turns and a suffix of whole, replayable DSPy events."""
-    if max_turns <= 0:
-        return dspy.History(messages=[])
-    turns = 0
-    start = len(history.messages)
-    envelope_size = len(dspy.History(messages=[]).model_dump_json())
-    size = envelope_size
-    for index in range(start - 1, -1, -1):
-        event = history.messages[index]
-        event_size = len(dspy.History(messages=[event]).model_dump_json()) - envelope_size
-        if size + event_size + (size > envelope_size) > max_chars:
-            break
-        size += event_size + (size > envelope_size)
-        start = index
-        iteration = event.get("iteration")
-        if not isinstance(iteration, str) or iteration.startswith("1/"):
-            turns += 1
-            if turns >= max_turns:
-                break
-    return dspy.History(messages=deepcopy(history.messages[start:]))
-
-
 def save_program(target: dspy.Module, output_path: Path) -> None:
     to_save = target.deepcopy() if hasattr(target, "deepcopy") else target
     if hasattr(to_save, "generate_action"):
@@ -519,76 +372,3 @@ def scope_tools(program: dspy.RLM, spawn_enabled: bool, web_enabled: bool) -> ds
     tools = {name: tool for name, tool in program.tools.items() if name not in hidden}
     docs = tool_docs(program, tools)
     return replace_tools(program, tools, lambda text: strip_dynamic_tool_docs(text) + docs)
-
-
-@dataclass
-class TurnTelemetry:
-    root_actions: int = 0
-    child_rlms: int = 0
-    sub_lm_queries: int = 0
-    started_at: float | None = None
-    elapsed_ms: float | None = None
-    completion: Literal["submit", "iteration_limit", "action_format_error", "unknown"] = "unknown"
-    max_child_depth: int = 0
-    python_errors: int = 0
-    error_samples: list[str] = field(default_factory=list)
-
-    def python_error(self, message: str) -> None:
-        self.python_errors += 1
-        if len(self.error_samples) < 5:
-            self.error_samples.append(message[:160])
-
-    def record_completion(self, result: dspy.Prediction, *, local: bool = False) -> None:
-        trajectory = getattr(result, "trajectory", []) or []
-        self.root_actions = len(trajectory)
-        # Syntax errors occur before the interpreter callback. Local runs have no callback.
-        for step in trajectory:
-            output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
-            if output.startswith("[Error]" if local else "[Error] SyntaxError"):
-                self.python_error(output)
-        if not getattr(getattr(result, "history", None), "messages", None):
-            return
-        final = result.history.messages[-1]
-        entry = final.get(REPL_ENTRY_KEY)
-        if isinstance(entry, ExtractFallbackMarker):
-            self.completion = "iteration_limit"
-        elif isinstance(entry, REPLEntry) and "answer" in final and "artifact_paths" in final:
-            self.completion = "submit"
-
-
-class DelegationBudget:
-    """Thread-safe shared sub-LM / child-agent call budget across a rollout tree."""
-
-    def __init__(self, remaining: int) -> None:
-        self._remaining = remaining
-        self._lock = Lock()
-
-    def reserve(self, count: int) -> None:
-        with self._lock:
-            if count > self._remaining:
-                raise CodeExecutionError("Shared sub-LM call limit reached")
-            self._remaining -= count
-
-    def child(self, depth: int, limit: int, telemetry: TurnTelemetry) -> None:
-        if depth >= limit:
-            raise CodeExecutionError("Maximum spawn_agent depth reached")
-        self.reserve(1)
-        telemetry.child_rlms += 1
-        telemetry.max_child_depth = max(telemetry.max_child_depth, depth + 1)
-
-    def observe(
-        self, name: str, args: list, kwargs: dict, telemetry: TurnTelemetry
-    ) -> tuple[int, Any]:
-        argument = None
-        if name == LM_TOOL and (args[0] if args else kwargs.get("op")) != "request":
-            options = args[2] if len(args) > 2 else kwargs.get("options")
-            calls = max(1, int((options or {}).get("n") or 1))
-        elif name in {"llm_query", "llm_query_batched"}:
-            batched = name == "llm_query_batched"
-            argument = unwrap(args[0] if args else kwargs.get("prompts" if batched else "prompt"))
-            calls = len(argument) if batched and isinstance(argument, list) else 1
-        else:
-            return 0, None
-        self.reserve(calls)
-        telemetry.sub_lm_queries += calls
-        return calls, argument

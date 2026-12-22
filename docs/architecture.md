@@ -27,7 +27,7 @@ Project-owned Skills are validated SKILL.md documents installed from a thread ar
 The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one root per session, watches for disconnects and sends AI SDK frames followed by raw `[DONE]`.
 
 1. [TurnExecution](../backend/src/fleet_rlm/http/turn/execution.py) prepares workspace files and history, selects skills and retrieves memories. [Model selection](../backend/src/fleet_rlm/http/models.py) resolves the primary model and submodel through the [LM factory](../backend/src/fleet_rlm/llm/factory.py) or the local ChatGPT plan.
-2. The [agent](../backend/src/fleet_rlm/agent.py) runs the [native DSPy program](../backend/src/fleet_rlm/rlm.py) on a dedicated worker. Each delegated run gets a fresh interpreter. [Tool bindings](../backend/src/fleet_rlm/tools.py) enforce skill selection and track web progress. Only the root can read prior messages and saved results.
+2. The [agent](../backend/src/fleet_rlm/agent.py) runs the [native DSPy program](../backend/src/fleet_rlm/rlm/program.py) on a dedicated worker. Each delegated run gets a fresh interpreter. [Tool bindings](../backend/src/fleet_rlm/tools.py) enforce skill selection and track web progress. Only the root can read prior messages and saved results.
 3. The [stream mapper](../backend/src/fleet_rlm/ui_stream.py) maintains replayable snapshots. The turn stages artifacts and buffers terminal frames until Postgres confirms publication. A rejected publication discards the uncommitted answer. A successful turn schedules [memory consolidation](../backend/src/fleet_rlm/memory.py).
 
 During an invocation Fleet gives DSPy compact replay events. The live request already previews the original inputs, so replay carries the iteration, Python and observed output. Older code and output use marked head and tail excerpts. The latest replay includes a bounded list of verified project copies from this root. These paths identify staged versions. They do not prove a calculation or claim. The web progress hook still runs before each action. Python variables remain available in the same interpreter even when replay drops an event.
@@ -50,7 +50,7 @@ Fleet uses Sign in with ChatGPT’s open-source plan authorization for those mod
 
 ### Execution evidence and publication
 
-[The program builder](../backend/src/fleet_rlm/rlm.py) constructs one `dspy.RLM`
+[The program builder](../backend/src/fleet_rlm/rlm/program.py) constructs one `dspy.RLM`
 from `WorkspaceTask` for serving and evaluation. It restores optimized instructions,
 refreshes the interpreter rules and tool descriptions, and applies missing submission
 guidance once. The saved program contains the `generate_action` and `extract`

@@ -3621,8 +3621,8 @@ def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
     # Simulate GEPA mutating generate_action instructions and binding a predictor LM.
     sig = program.rlm.generate_action.signature
     assert sig is not None
-    assert workspace_rlm._TOOL_DOCS_HEADER in (sig.instructions or "")
-    assert workspace_rlm._SUBMISSION_GUIDANCE.strip() in (sig.instructions or "")
+    assert workspace_rlm.program._TOOL_DOCS_HEADER in (sig.instructions or "")
+    assert workspace_rlm.program._SUBMISSION_GUIDANCE.strip() in (sig.instructions or "")
     program.rlm.generate_action.signature = sig.with_instructions(
         f"{sig.instructions}\nAlways verify numeric totals before SUBMIT."
     )
@@ -3639,10 +3639,10 @@ def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
     assert "extract" in raw_state
     assert "rlm.generate_action" not in raw_state
     saved_instructions = raw_state["generate_action"]["signature"]["instructions"]
-    assert workspace_rlm._TOOL_DOCS_HEADER not in saved_instructions
+    assert workspace_rlm.program._TOOL_DOCS_HEADER not in saved_instructions
     assert "web_search" not in saved_instructions
     assert "Always verify numeric totals before SUBMIT." in saved_instructions
-    assert workspace_rlm._SUBMISSION_GUIDANCE.strip() in saved_instructions
+    assert workspace_rlm.program._SUBMISSION_GUIDANCE.strip() in saved_instructions
     assert raw_state["generate_action"]["lm"] is None
     assert raw_state["extract"]["lm"] is None
 
@@ -3671,7 +3671,7 @@ def test_saved_rlm_artifact_strips_tool_docs_and_round_trips_runtime(
     assert "spawn_agent(task: string)" in rebuilt_instr
     assert "web_search(query: string)" in rebuilt_instr
     assert "web_open(" not in rebuilt_instr
-    assert rebuilt_instr.count(workspace_rlm._SUBMISSION_GUIDANCE.strip()) == 1
+    assert rebuilt_instr.count(workspace_rlm.program._SUBMISSION_GUIDANCE.strip()) == 1
     assert all(predictor.lm is None for predictor in rebuilt.predictors())
 
 
