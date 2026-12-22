@@ -6,24 +6,21 @@ import os
 import re
 import threading
 import time
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast, get_args
 
 import mlflow
 import mlflow.dspy
 
+from .. import llm
 from ..config import Settings, psycopg_url, scrub_secrets
 from ..datasets import same_db_endpoint
 from ..llm import RoleModelConfig
-from ..opt_spec import (
-    OptimizationTarget,
-    RoleName,
-)
+from ..opt_spec import OptimizationTarget, RoleName, WorkerSpec
 from ..storage import write_private_file
 
 _LOG = logging.getLogger(__name__)
@@ -40,22 +37,6 @@ DEFAULT_HOLDOUT_REPEATS = 3
 _VALID_ROLE_NAMES = get_args(RoleName.__value__)
 
 
-def role_provenance(
-    model: str, spec: RoleModelConfig | None, extra_secrets: Sequence[str]
-) -> dict[str, Any]:
-    """Only public routing metadata belongs in a report."""
-    prefix = re.match(r"^([^:/]+)[:/]", model.strip())
-    dialect = spec.dialect if spec else None
-    return scrub_secrets(
-        {
-            "dialect": dialect or (prefix[1].lower() if prefix else None),
-            "model": model.strip(),
-            "provider_name": spec.provider_name if spec else None,
-        },
-        extra_secrets,
-    )
-
-
 def _warn_if_permissive(path: Path, label: str) -> None:
     if os.name != "posix":
         return
@@ -66,6 +47,16 @@ def _warn_if_permissive(path: Path, label: str) -> None:
         return
     if mode & 0o077:
         _LOG.warning("%s file %s has permissive mode %04o; expected 0600", label, path, mode)
+
+
+def _read_database_url_file(path: Path) -> str:
+    if not path.is_file():
+        raise FileNotFoundError(f"Database URL file not found: {path}")
+    _warn_if_permissive(path, "Database URL")
+    value = path.read_text(encoding="utf-8").strip()
+    if not value:
+        raise ValueError(f"Database URL file is empty: {path}")
+    return value
 
 
 def load_role_credentials(path: Path) -> dict[RoleName, RoleModelConfig]:
@@ -89,12 +80,6 @@ def load_role_credentials(path: Path) -> dict[RoleName, RoleModelConfig]:
             continue
         configs[cast(RoleName, role_key)] = RoleModelConfig.model_validate(entry)
     return configs
-
-
-_DATABASE_SAFETY_MESSAGE = (
-    "Refusing to run optimization against configured database_url/database_direct_url. "
-    "Pass an ephemeral Neon branch URL or --allow-direct to override."
-)
 
 
 class DatabaseSafetyError(ValueError):
@@ -141,6 +126,9 @@ class ProgressEmitter:
             self._extra_secrets.extend(
                 secret for secret in secrets if secret and secret not in self._extra_secrets
             )
+
+    def scrub[T](self, value: T) -> T:
+        return scrub_secrets(value, self._extra_secrets)
 
     def _update_timeline_locked(
         self,
@@ -196,9 +184,6 @@ class ProgressEmitter:
                 self._last_baseline_score = baseline_score
             if best_score is not None:
                 self._last_best_score = best_score
-            safe_message = (
-                scrub_secrets(message, self._extra_secrets) if message is not None else None
-            )
             stage_timeline = self._update_timeline_locked(stage, label, status, now_iso, now_mono)
             payload = {
                 "stage": stage,
@@ -208,7 +193,7 @@ class ProgressEmitter:
                 "total": total,
                 "baseline_score": self._last_baseline_score,
                 "best_score": self._last_best_score,
-                "message": safe_message,
+                "message": self.scrub(message),
                 "stage_timeline": stage_timeline,
                 "ts": now_iso,
             }
@@ -228,13 +213,54 @@ def guard_database_url(
         return None
     normalized = psycopg_url(database_url)
     if not allow_direct and same_db_endpoint(normalized, settings):
-        raise DatabaseSafetyError(_DATABASE_SAFETY_MESSAGE)
+        raise DatabaseSafetyError(
+            "Refusing to run optimization against configured database_url/database_direct_url. "
+            "Pass an ephemeral Neon branch URL or --allow-direct to override."
+        )
     return normalized
 
 
-def _active_mlflow_run_id() -> str | None:
-    run = mlflow.active_run()
-    return run.info.run_id if run else None
+@dataclass(frozen=True, slots=True)
+class WorkerRun:
+    """A validated job with the settings, credentials and progress log it runs with."""
+
+    spec: WorkerSpec
+    settings: Settings
+    progress: ProgressEmitter
+    database_url: str | None
+    role_models: Mapping[RoleName, RoleModelConfig]
+
+    @property
+    def output_path(self) -> Path:
+        return self.spec.output or DEFAULT_OUTPUTS[self.spec.target]
+
+    def route(self, role: RoleName, model: str) -> dict[str, Any]:
+        """Describe the model behind a role. Only public routing metadata may be reported."""
+        credential = self.role_models.get(role)
+        prefix = re.match(r"^([^:/]+)[:/]", model.strip())
+        return self.progress.scrub(
+            {
+                "dialect": (credential.dialect if credential else None)
+                or (prefix[1].lower() if prefix else None),
+                "model": model.strip(),
+                "provider_name": credential.provider_name if credential else None,
+            }
+        )
+
+
+def prepare_run(spec: WorkerSpec, settings: Settings, progress: ProgressEmitter) -> WorkerRun:
+    """Read the job's private files, and refuse the primary database before any work."""
+    database_url = (
+        _read_database_url_file(spec.database_url_file)
+        if spec.database_url_file
+        else spec.database_url
+    )
+    role_models = load_role_credentials(spec.credentials_file) if spec.credentials_file else {}
+    progress.add_secrets(llm.optimizer_secrets(settings, database_url, role_models))
+    database_url = guard_database_url(
+        database_url, settings, allow_direct=spec.allow_direct and spec.dataset is not None
+    )
+    return WorkerRun(spec, settings, progress, database_url, role_models)
 
 
 def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
@@ -245,9 +271,10 @@ def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
 @contextmanager
 def mlflow_tracking(
     settings: Settings, target: OptimizationTarget | Literal["skill_revision"]
-) -> Generator[bool]:
+) -> Generator[str | None]:
+    """Yield the ID of the MLflow run that covers this block, or None without tracking."""
     if not settings.mlflow_tracking_uri:
-        yield False
+        yield None
         return
     mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
     mlflow.set_experiment(settings.mlflow_experiment)
@@ -257,31 +284,50 @@ def mlflow_tracking(
         log_traces_from_compile=True,
     )
     try:
-        with mlflow.start_run(run_name=f"optimize-{target}"):
-            yield True
+        with mlflow.start_run(run_name=f"optimize-{target}") as active:
+            yield active.info.run_id
     finally:
         mlflow.dspy.autolog(disable=True)
 
 
-def _write_report_artifact(
-    report: Mapping[str, Any],
-    *,
-    log_dir: Path | None,
-    mlflow_active: bool,
-) -> None:
-    payload = json.dumps(report, indent=2, default=str) + "\n"
-    if log_dir is None and not mlflow_active:
-        return
-    with (
-        nullcontext(log_dir)
-        if log_dir is not None
-        else TemporaryDirectory(prefix="fleet-opt-report-") as directory
-    ):
-        report_path = Path(directory) / "report.json"
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(payload, encoding="utf-8")
-        if mlflow_active:
-            mlflow.log_artifact(str(report_path))
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """A finished target with what MLflow and the last progress event say about it."""
+
+    result: OptimizationResult
+    params: dict[str, Any]
+    metrics: Mapping[str, float | None]
+    message: str | None = None
+    label: str = "Optimization complete"
+
+
+def run_tracked(run: WorkerRun, work: Callable[[str | None], Outcome]) -> OptimizationResult:
+    """Do the work in one MLflow run, then record its report before announcing completion."""
+    log_dir = run.spec.log_dir
+    with mlflow_tracking(run.settings, run.spec.target) as run_id:
+        outcome = work(run_id)
+        result = outcome.result
+        report = json.dumps(result.report, indent=2, default=str) + "\n"
+        if log_dir is not None:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            (log_dir / "report.json").write_text(report, encoding="utf-8")
+        if run_id is not None:
+            mlflow.log_text(report, "report.json")
+            mlflow.log_params(outcome.params)
+            mlflow.log_metrics(
+                {name: value for name, value in outcome.metrics.items() if value is not None}
+            )
+            if result.saved:
+                mlflow.log_artifact(str(result.output_path))
+    run.progress.emit(
+        "completed",
+        outcome.label,
+        status="completed",
+        baseline_score=result.baseline_score,
+        best_score=result.optimized_score,
+        message=outcome.message,
+    )
+    return result
 
 
 def file_worker_settings() -> Settings:

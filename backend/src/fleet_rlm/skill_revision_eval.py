@@ -16,7 +16,6 @@ from .evals import load_strict_json
 from .opt_runner import SKILL_REVISION_BENCHMARK
 from .optimize.common import (
     ProgressEmitter,
-    _active_mlflow_run_id,
     file_worker_settings,
     load_role_credentials,
     mlflow_tracking,
@@ -224,12 +223,12 @@ def main() -> None:
     credentials = load_role_credentials(credentials_path)
     progress = ProgressEmitter(progress_path)
     try:
-        with mlflow_tracking(settings, "skill_revision") as tracked:
+        with mlflow_tracking(settings, "skill_revision") as run_id:
             report = asyncio.run(evaluate(settings, credentials, progress))
-            if tracked:
-                report["mlflow_run_id"] = _active_mlflow_run_id()
+            if run_id:
+                report["mlflow_run_id"] = run_id
             write_json_atomic(report_path, {"report": report})
-            if tracked:
+            if run_id:
                 mlflow.log_artifact(str(report_path))
     except asyncio.CancelledError:
         raise SystemExit(1) from None

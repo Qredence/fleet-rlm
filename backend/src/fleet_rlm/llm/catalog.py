@@ -71,7 +71,7 @@ _LooseText = Annotated[str | None, BeforeValidator(_text_or_none)]
 _LooseList = Annotated[list[Any], BeforeValidator(_list_or_empty)]
 
 
-class _ListedModel(BaseModel):
+class ListedModel(BaseModel):
     """What Fleet reads from one entry of a provider's /models response."""
 
     id: _LooseText = None
@@ -83,6 +83,7 @@ class _ListedModel(BaseModel):
     type: _LooseText = None
     outputs: _LooseList = Field([], validation_alias=AliasPath("architecture", "output_modalities"))
     methods: _LooseList = Field([], validation_alias="supportedGenerationMethods")
+    release_date: _LooseText = None
 
     def chat_model(self) -> ProviderModel | None:
         """Return the model, or None if its ID is unusable or it can't answer in text."""
@@ -100,8 +101,8 @@ class _ListedModel(BaseModel):
         return ProviderModel(id=model_id, label=label, owned_by=self.owned_by)
 
 
-def parse_models(payload: Any) -> list[ProviderModel]:
-    """Read the chat models from a provider's /models response, sorted by ID."""
+def listed_models(payload: Any) -> list[ListedModel]:
+    """Read every entry of a provider's /models response."""
     if not isinstance(payload, dict):
         raise ProviderProbeError("Provider /models response must be a JSON object")
     entries = payload.get("data")
@@ -109,8 +110,12 @@ def parse_models(payload: Any) -> list[ProviderModel]:
         entries = payload.get("models")
     if not isinstance(entries, list):
         raise ProviderProbeError("Provider /models response did not include a model list")
-    listed = [_ListedModel.model_validate(entry) for entry in entries if isinstance(entry, dict)]
-    models = {model.id: model for entry in listed if (model := entry.chat_model())}
+    return [ListedModel.model_validate(entry) for entry in entries if isinstance(entry, dict)]
+
+
+def parse_models(payload: Any) -> list[ProviderModel]:
+    """Read the chat models from a provider's /models response, sorted by ID."""
+    models = {model.id: model for entry in listed_models(payload) if (model := entry.chat_model())}
     return sorted(models.values(), key=lambda model: (model.id.casefold(), model.id))
 
 

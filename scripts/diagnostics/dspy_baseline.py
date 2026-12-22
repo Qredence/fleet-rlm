@@ -12,7 +12,7 @@ import mlflow
 import mlflow.dspy
 from fleet_rlm import llm, rlm
 from fleet_rlm.config import Settings
-from fleet_rlm.optimize.offline import _ephemeral_daytona_interpreter
+from fleet_rlm.optimize.offline import ephemeral_daytona_pool
 from mlflow import MlflowClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -120,15 +120,16 @@ def replay(
     output.mkdir(parents=True, exist_ok=True)
     programs = ("rlm", "flex") if program == "both" else (program,)
     for variant in programs:
-        interpreter_context = (
-            _ephemeral_daytona_interpreter(settings)
+        sandboxes = (
+            ephemeral_daytona_pool(settings, pool_size=1)
             if variant == "rlm"
             else nullcontext(None)
         )
         with (
-            interpreter_context as factory,
+            sandboxes as pool,
             dspy.context(
-                lm=root, **({"interpreter_factory": factory} if factory else {})
+                lm=root,
+                **({"interpreter_factory": pool.interpreter_factory} if pool else {}),
             ),
             mlflow.start_run(
                 run_name=f"fleet-baseline-{variant}{'-pilot' if pilot else ''}"
@@ -138,7 +139,7 @@ def replay(
                 {
                     "program": variant,
                     "revision": revision,
-                    "interpreter": "daytona" if factory else "flex-default",
+                    "interpreter": "daytona" if pool else "flex-default",
                     "model": settings.llm_model,
                     "repeats": repeats,
                     "pilot": pilot,

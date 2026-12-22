@@ -4,7 +4,8 @@ import argparse
 import signal
 import sys
 import threading
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -12,27 +13,19 @@ from typing import Any
 from pydantic import ValidationError
 
 from .. import llm
-from ..config import Settings, scrub_secrets
-from ..llm import RoleModelConfig
-from ..opt_spec import (
-    RlmIncumbent,
-    RoleName,
-    WorkerSpec,
-)
+from ..config import Settings
+from ..opt_spec import WorkerSpec
 from .common import (
-    _DATABASE_SAFETY_MESSAGE,
     DEFAULT_HOLDOUT_REPEATS,
     DEFAULT_MAX_METRIC_CALLS,
     DatabaseSafetyError,
+    OptimizationResult,
     ProgressEmitter,
-    _warn_if_permissive,
     file_worker_settings,
-    guard_database_url,
-    load_role_credentials,
+    prepare_run,
     write_json_atomic,
 )
-from .reanchor import optimize_memory, optimize_skills
-from .rlm_cases import RlmExperiment
+from .reanchor import optimize_reanchor
 from .rlm_search import optimize_rlm
 
 
@@ -153,16 +146,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _read_database_url_file(path: Path) -> str:
-    if not path.is_file():
-        raise FileNotFoundError(f"Database URL file not found: {path}")
-    _warn_if_permissive(path, "Database URL")
-    value = path.read_text(encoding="utf-8").strip()
-    if not value:
-        raise ValueError(f"Database URL file is empty: {path}")
-    return value
-
-
 def _parse_optimization_args(argv: Sequence[str] | None) -> WorkerSpec:
     parser = build_parser()
     values = sys.argv[1:] if argv is None else argv
@@ -189,118 +172,26 @@ def _parse_optimization_args(argv: Sequence[str] | None) -> WorkerSpec:
     return args
 
 
-def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
-    args = _parse_optimization_args(argv)
-    progress = ProgressEmitter(args.progress_file)
-    resolved_settings = settings or (
-        Settings.model_validate({})
-        if args.database_url or args.database_url_file
-        else file_worker_settings()
-    )
-    extra_secrets = llm.optimizer_secrets(resolved_settings)
+@contextmanager
+def _sigterm_cancels() -> Generator[None]:
+    """Turn the first SIGTERM into KeyboardInterrupt and ignore repeats, so cleanup finishes."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
 
-    prev_sigterm = None
-    sigterm_received = False
-    if threading.current_thread() is threading.main_thread():
-        prev_sigterm = signal.getsignal(signal.SIGTERM)
+    def cancel(_signum: int, _frame: Any) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt
 
-        def _handle_sigterm(_signum: int, _frame: Any) -> None:
-            nonlocal sigterm_received
-            if sigterm_received:
-                return
-            sigterm_received = True
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            raise KeyboardInterrupt
-
-        signal.signal(signal.SIGTERM, _handle_sigterm)
-
+    previous = signal.signal(signal.SIGTERM, cancel)
     try:
-        database_url = (
-            _read_database_url_file(args.database_url_file)
-            if args.database_url_file is not None
-            else args.database_url
-        )
-        role_models: dict[RoleName, RoleModelConfig] | None = (
-            load_role_credentials(args.credentials_file)
-            if args.credentials_file is not None
-            else None
-        )
-        extra_secrets = llm.optimizer_secrets(resolved_settings, database_url, role_models)
-        guard_database_url(
-            database_url,
-            resolved_settings,
-            allow_direct=args.allow_direct and args.dataset is not None,
-        )
-        options = args.model_dump(
-            include={"train_ratio", "num_threads", "allow_direct", "force", "log_dir", "seed"},
-            exclude_none=True,
-        )
-        options.update(
-            database_url=database_url,
-            output_path=args.output,
-            progress=progress,
-            role_models=role_models,
-        )
-        if args.target == "rlm":
-            incumbent = (
-                RlmIncumbent.model_validate_json(args.incumbent_file.read_bytes())
-                if args.incumbent_file is not None
-                else None
-            )
-            result = optimize_rlm(
-                resolved_settings,
-                dataset=args.dataset,
-                incumbent=incumbent,
-                **options,
-                **args.model_dump(
-                    include={
-                        "val_ratio",
-                        "auto",
-                        "max_metric_calls",
-                        "reflection_lm",
-                        "judge_lm",
-                        "holdout_repeats",
-                        "disable_cache",
-                        "limit",
-                        "local_interpreter",
-                    }
-                ),
-                experiment=RlmExperiment(
-                    mode=args.rlm_experiment,
-                    objective=args.gepa_objective,
-                    variant=args.gepa_variant,
-                    frontier=args.gepa_frontier,
-                    candidate=args.candidate,
-                    search_report=args.search_report,
-                    component_selector=args.gepa_component_selector,
-                ),
-            )
-        else:
-            assert args.dataset is not None
-            optimize_reanchor = optimize_skills if args.target == "skills" else optimize_memory
-            result = optimize_reanchor(resolved_settings, dataset=args.dataset, **options)
-    except DatabaseSafetyError:
-        safe_err = _DATABASE_SAFETY_MESSAGE
-        progress.emit("failed", "Database safety check failed", status="failed", message=safe_err)
-        print(f"Error: {safe_err}", file=sys.stderr)
-        return 2
-    except KeyboardInterrupt:
-        progress.emit("cancelled", "Optimization cancelled", status="cancelled")
-        print("Optimization cancelled", file=sys.stderr)
-        return 130
-    except Exception as error:
-        safe_err = scrub_secrets(str(error) or type(error).__name__, extra_secrets)
-        progress.emit("failed", "Optimization failed", status="failed", message=safe_err)
-        raise RuntimeError(safe_err) from None
+        yield
     finally:
-        if prev_sigterm is not None and threading.current_thread() is threading.main_thread():
-            signal.signal(signal.SIGTERM, prev_sigterm)
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
 
-    if args.report_file is not None:
-        payload = asdict(result)
-        payload["output_path"] = str(result.output_path)
-        write_json_atomic(args.report_file, payload)
 
+def _print_summary(result: OptimizationResult) -> None:
     status = f"saved to {result.output_path}" if result.saved else "discarded (gate rejected)"
     if result.report.get("evaluation_mode") in {"baseline", "compare"}:
         status = "evaluation only"
@@ -311,4 +202,35 @@ def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None)
     )
     if result.reminder:
         print(result.reminder)
+
+
+def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
+    spec = _parse_optimization_args(argv)
+    if settings is None:
+        named = spec.database_url or spec.database_url_file
+        settings = Settings.model_validate({}) if named else file_worker_settings()
+    progress = ProgressEmitter(spec.progress_file, extra_secrets=llm.optimizer_secrets(settings))
+    with _sigterm_cancels():
+        try:
+            run = prepare_run(spec, settings, progress)
+            result = optimize_rlm(run) if spec.target == "rlm" else optimize_reanchor(run)
+        except DatabaseSafetyError as error:
+            message = str(error)
+            progress.emit(
+                "failed", "Database safety check failed", status="failed", message=message
+            )
+            print(f"Error: {message}", file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            progress.emit("cancelled", "Optimization cancelled", status="cancelled")
+            print("Optimization cancelled", file=sys.stderr)
+            return 130
+        except Exception as error:
+            message = progress.scrub(str(error) or type(error).__name__)
+            progress.emit("failed", "Optimization failed", status="failed", message=message)
+            raise RuntimeError(message) from None
+
+    if spec.report_file is not None:
+        write_json_atomic(spec.report_file, asdict(result))
+    _print_summary(result)
     return 0

@@ -34,7 +34,7 @@ from fleet_rlm import memory as memories_api
 from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.config import ProviderApiMode, Settings, scrub_secrets
 from fleet_rlm.evals import judge
-from fleet_rlm.opt_spec import RlmIncumbent, snapshot
+from fleet_rlm.opt_spec import RlmIncumbent, WorkerSpec, snapshot
 
 _BRANCH_URL = (
     "postgresql+psycopg://user:password@ep-branch-123-pooler.region.aws.neon.tech/fleet"
@@ -78,6 +78,20 @@ def settings(tmp_path: Path) -> Settings:
 def _write_jsonl(path: Path, rows: list[dict]) -> Path:
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     return path
+
+
+def _worker_run(target: str, settings: Settings, **options) -> optimize.common.WorkerRun:
+    """Prepare a run from the same validated inputs as the command line."""
+    spec = WorkerSpec.model_validate({"target": target, "database_url": _BRANCH_URL} | options)
+    progress = optimize.common.ProgressEmitter(spec.progress_file)
+    return optimize.common.prepare_run(spec, settings, progress)
+
+
+def _optimize(target: str, settings: Settings, **options) -> optimize.common.OptimizationResult:
+    run = _worker_run(target, settings, **options)
+    if target == "rlm":
+        return optimize.rlm_search.optimize_rlm(run)
+    return optimize.reanchor.optimize_reanchor(run)
 
 
 def _revised_candidate(student, instruction):
@@ -385,14 +399,14 @@ def test_challenge_development_and_gold_are_reproducible(settings, tmp_path, mon
 
     monkeypatch.setattr(dspy, "Evaluate", BaselineOnly)
     monkeypatch.setattr(dspy, "GEPA", forbid_gepa)
-    outcome = optimize.rlm_search.optimize_rlm(
+    outcome = _optimize(
+        "rlm",
         settings,
-        database_url=_BRANCH_URL,
         dataset=directory / "cases.jsonl",
-        output_path=tmp_path / "candidate.json",
+        output=tmp_path / "candidate.json",
         local_interpreter=True,
         holdout_repeats=1,
-        experiment=optimize.rlm_cases.RlmExperiment(mode="baseline"),
+        rlm_experiment="baseline",
     )
     assert expected_cases == {
         (split, family) for split in ("train", "val") for family in ("long-context", "workspace")
@@ -464,15 +478,15 @@ def test_challenge_baseline_keeps_scored_results_after_parse_errors(
 
     monkeypatch.setattr(optimize.offline.OfflineWorkspaceProgram, "forward", forward)
     monkeypatch.setattr(dspy, "GEPA", forbid_gepa)
-    result = optimize.rlm_search.optimize_rlm(
+    result = _optimize(
+        "rlm",
         settings,
-        database_url=_BRANCH_URL,
         dataset=dataset,
-        output_path=tmp_path / "candidate.json",
+        output=tmp_path / "candidate.json",
         local_interpreter=True,
         holdout_repeats=1,
         num_threads=2,
-        experiment=optimize.rlm_cases.RlmExperiment(mode="baseline"),
+        rlm_experiment="baseline",
     )
     assert len(seen) == 12
     rows = result.report["baseline_cases"]
@@ -495,14 +509,14 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
         datasets, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
     )
     with dspy.context(interpreter_factory=LocalInterpreter):
-        result = optimize.rlm_search.optimize_rlm(
+        result = _optimize(
+            "rlm",
             settings,
-            database_url=_BRANCH_URL,
             dataset=dataset,
             local_interpreter=True,
             holdout_repeats=1,
             num_threads=1,
-            experiment=optimize.rlm_cases.RlmExperiment(mode="baseline"),
+            rlm_experiment="baseline",
         )
     (row,) = result.report["baseline_cases"]
     assert result.report["baseline_evidence"]["complete"]
@@ -517,14 +531,14 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
 
 
 def test_strict_checkpoint_resume_requires_known_objective(tmp_path):
-    experiment = optimize.rlm_cases.RlmExperiment()
-    optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, experiment)
+    spec = WorkerSpec(target="rlm", database_url=_BRANCH_URL)
+    optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, spec)
     (tmp_path / "gepa_state.bin").write_bytes(b"strict checkpoint")
-    optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, experiment)
+    optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, spec)
     marker = tmp_path / "gepa-objective.txt"
     marker.unlink()
     with pytest.raises(ValueError, match="objective.*fresh --log-dir"):
-        optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, experiment)
+        optimize.rlm_gepa.bind_gepa_log_dir(tmp_path, spec)
     assert not marker.exists()
 
 
@@ -554,7 +568,7 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
                     metric.outcome.telemetry.update(candidate_telemetry)
             return result
 
-    def compile_candidate(student, *, trainset, valset, **_kwargs):
+    def compile_candidate(student, _spec, *, trainset, valset, **_kwargs):
         compile_splits.append(({case.split for case in trainset}, {case.split for case in valset}))
         candidate = student.deepcopy()
         action = candidate.rlm.generate_action
@@ -567,26 +581,23 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     monkeypatch.setattr(optimize.rlm_search, "compile_rlm_candidate", compile_candidate)
     candidate = tmp_path / "search.json"
     search_logs = tmp_path / "search-logs"
+    search_options = {"rlm_experiment": "search", "max_metric_calls": 80}
     options = dict(
-        database_url=_BRANCH_URL,
         dataset=directory / "cases.jsonl",
         local_interpreter=True,
         holdout_repeats=1,
     )
     with pytest.raises(ValueError, match="max_metric_calls must be at least 6"):
-        optimize.rlm_search.optimize_rlm(
-            settings,
-            **options,
-            max_metric_calls=5,
-            experiment=optimize.rlm_cases.RlmExperiment(mode="search"),
-        )
+        _optimize("rlm", settings, **options, max_metric_calls=5, rlm_experiment="search")
     assert not evaluation_splits
-    search = optimize.rlm_search.optimize_rlm(
+    search = _optimize(
+        "rlm",
         settings,
         **options,
-        output_path=candidate,
+        output=candidate,
         log_dir=search_logs,
-        experiment=optimize.rlm_cases.RlmExperiment(mode="search", variant="guided"),
+        **search_options,
+        gepa_variant="guided",
     )
     assert search.saved and not search.report["eligible"]
     assert search.report["provenance"]["gepa_objective"] == "strict-v1"
@@ -599,21 +610,25 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     assert (search_logs / "gepa-objective.txt").read_text().strip() == "strict-v1"
     (search_logs / "gepa_state.bin").write_bytes(b"previous search")
     with pytest.raises(ValueError, match="GEPA component selector differs"):
-        optimize.rlm_search.optimize_rlm(
+        _optimize(
+            "rlm",
             settings,
             **options,
             log_dir=search_logs,
-            experiment=optimize.rlm_cases.RlmExperiment(mode="search", component_selector="action"),
+            **search_options,
+            gepa_component_selector="action",
         )
     assert evaluation_splits == [{"val"}, {"val"}]
 
     progress_path = tmp_path / "compare-progress.jsonl"
-    compared = optimize.rlm_search.optimize_rlm(
+    compared = _optimize(
+        "rlm",
         settings,
         **options,
-        output_path=tmp_path / "independent.json",
-        progress=optimize.common.ProgressEmitter(progress_path),
-        experiment=optimize.rlm_cases.RlmExperiment(mode="compare", candidate=candidate),
+        output=tmp_path / "independent.json",
+        progress_file=progress_path,
+        rlm_experiment="compare",
+        candidate=candidate,
     )
     assert evaluation_splits[2:] == [{"holdout"}, {"holdout"}]
     assert len(compile_splits) == 1
@@ -629,11 +644,9 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         == hashlib.sha256(candidate.read_bytes()).hexdigest()
     )
 
-    replay = optimize.rlm_cases.RlmExperiment(
-        mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
-    )
+    replay = {"candidate": candidate, "search_report": search_logs / "report.json"}
     with pytest.raises(ValueError, match="experimental only"):
-        optimize.rlm_search.optimize_rlm(settings, **options, experiment=replay)
+        _optimize("rlm", settings, **options, **replay)
 
     # A separate, lineage-disjoint dataset supports frozen qualification.
     options["dataset"] = _write_jsonl(
@@ -651,19 +664,16 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         ],
     )
     with pytest.raises(ValueError, match="fresh --log-dir"):
-        optimize.rlm_search.optimize_rlm(
-            settings,
-            **options,
-            log_dir=search_logs,
-            experiment=optimize.rlm_cases.RlmExperiment(mode="search"),
-        )
+        _optimize("rlm", settings, **options, log_dir=search_logs, **search_options)
     search_logs = tmp_path / "independent-logs"
-    optimize.rlm_search.optimize_rlm(
+    _optimize(
+        "rlm",
         settings,
         **options,
-        output_path=candidate,
+        output=candidate,
         log_dir=search_logs,
-        experiment=optimize.rlm_cases.RlmExperiment(mode="search", objective="graded"),
+        **search_options,
+        gepa_objective="graded",
     )
     checkpoint = search_logs / "gepa_state.bin"
     checkpoint.write_bytes(b"graded checkpoint")
@@ -671,7 +681,8 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     assert marker.read_text().strip() == "graded-v1"
     before = len(evaluation_splits), len(compile_splits)
     with pytest.raises(ValueError, match="objective.*fresh --log-dir"):
-        optimize.rlm_search.optimize_rlm(
+        _optimize(
+            "rlm",
             settings,
             dataset=tmp_path / "independent.jsonl",
             local_interpreter=True,
@@ -680,31 +691,28 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
     assert (len(evaluation_splits), len(compile_splits)) == before
     assert marker.read_text().strip() == "graded-v1"
     assert checkpoint.read_bytes() == b"graded checkpoint"
-    replay = optimize.rlm_cases.RlmExperiment(
-        mode="qualify", candidate=candidate, search_report=search_logs / "report.json"
-    )
-    search_report = replay.search_report
-    assert search_report is not None
+    replay = {"candidate": candidate, "search_report": search_logs / "report.json"}
+    search_report = replay["search_report"]
     saved_report = search_report.read_bytes()
     modified = json.loads(saved_report)
     assert modified["provenance"]["gepa_objective"] == "graded-v1"
     modified["provenance"]["gepa_objective"] = "strict-v1"
     search_report.write_text(json.dumps(modified))
     with pytest.raises(ValueError, match="mismatch"):
-        optimize.rlm_search.optimize_rlm(settings, **options, experiment=replay)
+        _optimize("rlm", settings, **options, **replay)
     for change in ({"instructions_changed": False}, {"paired_regressions": [{"case_id": "val"}]}):
         search_report.write_text(json.dumps(json.loads(saved_report) | change))
         with pytest.raises(ValueError, match="non-regressing"):
-            optimize.rlm_search.optimize_rlm(settings, **options, experiment=replay)
+            _optimize("rlm", settings, **options, **replay)
     search_report.write_bytes(saved_report)
     assert len(compile_splits) == 2
     for change in ({"seed": 4}, {"holdout_repeats": 2}):
         with pytest.raises(ValueError, match="mismatch"):
-            optimize.rlm_search.optimize_rlm(settings, **(options | change), experiment=replay)
+            _optimize("rlm", settings, **(options | change), **replay)
     original = candidate.read_bytes()
     candidate.write_bytes(original + b" ")
     with pytest.raises(ValueError, match="mismatch"):
-        optimize.rlm_search.optimize_rlm(settings, **options, experiment=replay)
+        _optimize("rlm", settings, **options, **replay)
     candidate.write_bytes(original)
     for changed in (
         {"disable_cache": False},
@@ -713,25 +721,21 @@ def test_challenge_search_and_independent_comparison_use_separate_splits(
         {"max_metric_calls": 1},
     ):
         with pytest.raises(ValueError, match="isolated"):
-            optimize.rlm_search.optimize_rlm(settings, **(options | changed), experiment=replay)
+            _optimize("rlm", settings, **(options | changed), **replay)
     snapshot = options["dataset"].read_bytes()
     options["dataset"].write_bytes(snapshot.replace(b"Return train", b"Reply train"))
     with pytest.raises(ValueError, match="mismatch"):
-        optimize.rlm_search.optimize_rlm(settings, **options, experiment=replay)
+        _optimize("rlm", settings, **options, **replay)
     options["dataset"].write_bytes(snapshot)
     assert len(evaluation_splits) == 6
     qualified = tmp_path / "qualified.json"
     for failure in ({"completion": "iteration_limit"}, {"python_errors": 1}):
         candidate_telemetry = failure
-        failed = optimize.rlm_search.optimize_rlm(
-            settings, **options, output_path=qualified, experiment=replay
-        )
+        failed = _optimize("rlm", settings, **options, output=qualified, **replay)
         assert not failed.saved and not failed.report["eligible"] and not qualified.exists()
         assert failed.report["gate_checks"][-1]["name"] == "frozen_reliability"
     candidate_telemetry = {}
-    result = optimize.rlm_search.optimize_rlm(
-        settings, **options, output_path=qualified, experiment=replay
-    )
+    result = _optimize("rlm", settings, **options, output=qualified, **replay)
     assert len(compile_splits) == 2
     assert evaluation_splits[-2:] == [{"holdout"}, {"holdout"}]
     assert result.report["eligible"] and result.saved
@@ -889,18 +893,18 @@ def test_native_gepa_action_component_selection(selector, nested, caplog):
     with dspy.context(lm=DummyLM([{"plan": "Submit", "code": "SUBMIT('41')"}] * budget)):
         compiled = optimize.rlm_gepa.compile_rlm_candidate(
             student,
+            WorkerSpec(
+                target="rlm",
+                database_url=_BRANCH_URL,
+                gepa_component_selector=selector,
+                num_threads=1,
+            ),
             trainset=[case],
             valset=[case],
-            metric=evals.rlm_metric,
+            judge_lm=None,
             reflection_lm=DummyLM(
                 [{"new_instruction": "Check the row count before submission."}] * budget
             ),
-            num_threads=1,
-            log_dir=None,
-            seed=0,
-            auto=None,
-            budget=budget,
-            experiment=optimize.rlm_cases.RlmExperiment(component_selector=selector),
             progress=progress,
         )
 
@@ -1000,16 +1004,17 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
     ):
         optimize.rlm_gepa.compile_rlm_candidate(
             student,
+            WorkerSpec(
+                target="rlm",
+                database_url=_BRANCH_URL,
+                gepa_variant=variant,
+                num_threads=1,
+                seed=7,
+            ),
             trainset=[case],
             valset=[case],
-            metric=evals.rlm_metric,
+            judge_lm=None,
             reflection_lm=lm,
-            num_threads=1,
-            log_dir=None,
-            seed=7,
-            auto=None,
-            budget=9,
-            experiment=optimize.rlm_cases.RlmExperiment(mode="search", variant=variant),
             progress=optimize.rlm_gepa.GepaProgress(None, None, 9),
         )
 
@@ -1236,6 +1241,7 @@ def test_optimize_rlm_holdout_gate_force_and_mlflow(
     autolog_calls: list[dict] = []
     logged_params: list[dict] = []
     logged_artifacts: list[str] = []
+    logged_texts: dict[str, str] = {}
     monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
     monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
@@ -1246,7 +1252,7 @@ def test_optimize_rlm_holdout_gate_force_and_mlflow(
     monkeypatch.setattr(
         mlflow,
         "start_run",
-        lambda **_kwargs: nullcontext(),
+        lambda **_kwargs: nullcontext(SimpleNamespace(info=SimpleNamespace(run_id="run-1"))),
     )
     monkeypatch.setattr(
         mlflow.dspy,
@@ -1264,16 +1270,21 @@ def test_optimize_rlm_holdout_gate_force_and_mlflow(
         "log_artifact",
         lambda path: logged_artifacts.append(path),
     )
+    monkeypatch.setattr(
+        mlflow,
+        "log_text",
+        lambda text, name: logged_texts.update({name: text}),
+    )
 
     # 1. Regression without --force does not save
     rejected_path = tmp_path / "rejected.json"
-    rejected = optimize.rlm_search.optimize_rlm(
+    rejected = _optimize(
+        "rlm",
         settings,
-        database_url=_BRANCH_URL,
         dataset=dataset,
-        output_path=rejected_path,
+        output=rejected_path,
         local_interpreter=True,
-        experiment=optimize.rlm_cases.RlmExperiment(component_selector="action"),
+        gepa_component_selector="action",
     )
     assert rejected.report["gepa_component_selector"] == "action"
     assert rejected.saved is False
@@ -1289,12 +1300,8 @@ def test_optimize_rlm_holdout_gate_force_and_mlflow(
     # 2. Improvement saves artifact and logs to MLflow when configured
     mlflow_settings = settings.model_copy(update={"mlflow_tracking_uri": "http://127.0.0.1:5001"})
     improved_path = tmp_path / "artifacts" / "rlm_program.json"
-    improved = optimize.rlm_search.optimize_rlm(
-        mlflow_settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=improved_path,
-        local_interpreter=True,
+    improved = _optimize(
+        "rlm", mlflow_settings, dataset=dataset, output=improved_path, local_interpreter=True
     )
     assert improved.saved is True
     assert (improved.train_size, improved.val_size, improved.holdout_size) == (6, 2, 2)
@@ -1318,28 +1325,24 @@ def test_optimize_rlm_holdout_gate_force_and_mlflow(
     assert logged_params[0]["holdout_size"] == 2
     assert logged_params[0]["local_interpreter"] is True
     assert logged_params[0]["force"] is False
-    assert str(improved_path) in logged_artifacts
-    assert any(Path(path).name == "report.json" for path in logged_artifacts)
+    assert logged_artifacts == [str(improved_path)]
+    assert improved.mlflow_run_id == "run-1"
+    assert json.loads(logged_texts["report.json"])["mlflow_run_id"] == "run-1"
 
     # 3. Regression with --force saves anyway
     forced_path = tmp_path / "forced.json"
-    forced = optimize.rlm_search.optimize_rlm(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=forced_path,
-        force=True,
-        local_interpreter=True,
+    forced = _optimize(
+        "rlm", settings, dataset=dataset, output=forced_path, force=True, local_interpreter=True
     )
     assert forced.saved is True
     assert forced_path.exists()
 
     # 4. Missing evidence saves nothing, even with --force
-    incomplete = optimize.rlm_search.optimize_rlm(
+    incomplete = _optimize(
+        "rlm",
         settings,
-        database_url=_BRANCH_URL,
         dataset=dataset,
-        output_path=tmp_path / "incomplete.json",
+        output=tmp_path / "incomplete.json",
         local_interpreter=True,
         force=True,
     )
@@ -1415,16 +1418,16 @@ def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
     monkeypatch.setattr(optimize.offline.OfflineWorkspaceProgram, "forward", forward)
 
     def run(output, incumbent=None):
-        return optimize.rlm_search.optimize_rlm(
+        return _optimize(
+            "rlm",
             configured,
-            database_url=_BRANCH_URL,
             dataset=dataset,
-            output_path=output,
+            output=output,
             judge_lm="judge",
             local_interpreter=True,
             holdout_repeats=2,
             num_threads=1,
-            incumbent=incumbent,
+            incumbent_file=incumbent,
         )
 
     first = run(tmp_path / "first.json")
@@ -1445,11 +1448,12 @@ def test_rlm_gepa_compiles_a_copy_of_configured_and_promoted_incumbents(
         promotion_id=uuid4(),
         artifact_sha256=first.report["candidate_sha256"],
     )
-    promoted = RlmIncumbent.model_validate_json(admitted.model_dump_json())
+    promoted = tmp_path / "incumbent.json"
+    promoted.write_text(admitted.model_dump_json())
     second = run(tmp_path / "second.json", incumbent=promoted)
     assert second.saved
     assert second.baseline_score == 80 and second.optimized_score == 100
-    assert second.report["rlm_incumbent"] == promoted.identity.model_dump(mode="json")
+    assert second.report["rlm_incumbent"] == admitted.identity.model_dump(mode="json")
     assert second.report["provenance"]["split_sha256"] == first.report["provenance"]["split_sha256"]
     assert "GEPA revision 1" in seeds[1] and "GEPA revision 2" not in seeds[1]
     assert "GEPA revision 2" not in evaluated[4].generate_action.signature.instructions
@@ -1498,11 +1502,11 @@ def test_optimize_rlm_zero_holdout_leakage_and_ratio_overrides(
         ("override", {"train_ratio": 0.7}, None),
         ("custom", {"train_ratio": 0.5, "val_ratio": 0.3}, (5, 3, 2)),
     ):
-        result = optimize.rlm_search.optimize_rlm(
+        result = _optimize(
+            "rlm",
             settings,
-            database_url=_BRANCH_URL,
             dataset=dataset,
-            output_path=tmp_path / f"{name}.json",
+            output=tmp_path / f"{name}.json",
             local_interpreter=True,
             **ratios,
         )
@@ -1636,13 +1640,7 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
 
     # 1. Success path: default pool creates 2 sandboxes, binds factory, and tears all down
     output_path = tmp_path / "ephemeral_ok.json"
-    result = optimize.rlm_search.optimize_rlm(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=output_path,
-        holdout_repeats=1,
-    )
+    result = _optimize("rlm", settings, dataset=dataset, output=output_path, holdout_repeats=1)
     assert result.saved is True
     assert len(observed_factories) == 3
     assert any(
@@ -1659,11 +1657,11 @@ def test_optimize_rlm_ephemeral_daytona_sandbox_and_cleanup_on_errors(
     for index, stage in enumerate(("evaluate", "compile"), start=1):
         fail_mode["where"] = stage
         with pytest.raises(RuntimeError, match=f"{stage} exploded"):
-            optimize.rlm_search.optimize_rlm(
+            _optimize(
+                "rlm",
                 settings,
-                database_url=_BRANCH_URL,
                 dataset=dataset,
-                output_path=tmp_path / f"ephemeral_{stage}_fail.json",
+                output=tmp_path / f"ephemeral_{stage}_fail.json",
                 holdout_repeats=1,
             )
         event = events[index]
@@ -1896,7 +1894,7 @@ def test_historical_rlm_runs_without_replayable_cases_fail_before_rollout(
     ]
     _fake_branch_db(monkeypatch, runs)
     with pytest.raises(ValueError, match="No replayable historical RLM runs") as raised:
-        optimize.rlm_search._experiment_examples(settings, None, _BRANCH_URL, False, 10)
+        optimize.rlm_search._experiment_examples(_worker_run("rlm", settings, limit=10))
     message = str(raised.value)
     assert "All 2 candidate runs were skipped" in message
     assert "workspace files whose original bytes are not recorded" in message
@@ -1920,10 +1918,31 @@ class _FakeSkillLM(BaseLM):
         return SimpleNamespace(provider_data={"typesafe": {"answers": answers}})
 
 
+class _FakeMemoryLM(BaseLM):
+    """Answer the memory gate with a scripted probability that a turn is worth saving."""
+
+    supports_decision_requests = True
+
+    def __init__(self, *, remember: float = 0.9, other: float = 0.1):
+        super().__init__(model="typesafe:jev-latest", cache=True)
+        self.remember, self.other = remember, other
+
+    def __call__(self, request, **kwargs):
+        task = request.messages[0].parts[0].value["inputs"]["task"]
+        answers = {
+            "worth_saving": {"noul": self.remember if "Remember" in task else self.other},
+            "action": {
+                "probabilities": {"insert": 0.85, "update": 0.10, "skip": 0.05},
+                "confidence": 0.85,
+            },
+            "scope": {"probabilities": {"global": 0.80, "session": 0.20}, "confidence": 0.80},
+        }
+        return SimpleNamespace(provider_data={"typesafe": {"answers": answers}})
+
+
 def test_optimize_skills_reanchor_and_cli_reminder(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    monkeypatch.setattr(optimize.reanchor, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     dataset = _write_jsonl(
         tmp_path / "skills.jsonl",
         [
@@ -1983,7 +2002,6 @@ def test_optimize_skills_reanchor_and_cli_reminder(
 def test_optimize_single_skill_real_reanchor(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(optimize.reanchor, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     single_skills_dir = tmp_path / "single-skills"
     skill_dir = single_skills_dir / "data-analysis"
     skill_dir.mkdir(parents=True)
@@ -2009,14 +2027,7 @@ def test_optimize_single_skill_real_reanchor(
     )
     monkeypatch.setattr(dspy, "LM", lambda _model: lm)
     output_path = tmp_path / "single_skill_selector.json"
-    result = optimize.reanchor.optimize_skills(
-        single_settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=output_path,
-        seed=0,
-        require_cache=False,
-    )
+    result = _optimize("skills", single_settings, dataset=dataset, output=output_path, seed=0)
     assert result.saved and result.optimized_score == 1.0
     calibration = skills.read_skill_calibration(output_path)
     assert 0.55 < calibration.thresholds["data-analysis"].threshold <= 0.66
@@ -2075,11 +2086,11 @@ def test_optimize_rlm_validates_zero_and_large_valset_budgets(
         ],
     )
     with pytest.raises(ValueError, match="max_metric_calls must be at least 2"):
-        optimize.rlm_search.optimize_rlm(
+        _optimize(
+            "rlm",
             settings,
-            database_url=_BRANCH_URL,
             dataset=dataset,
-            output_path=tmp_path / "zero.json",
+            output=tmp_path / "zero.json",
             local_interpreter=True,
             max_metric_calls=0,
         )
@@ -2102,11 +2113,11 @@ def test_optimize_rlm_validates_zero_and_large_valset_budgets(
     )
     expected = optimize.common.DEFAULT_MAX_METRIC_CALLS + 1
     with pytest.raises(ValueError, match=f"max_metric_calls must be at least {expected}"):
-        optimize.rlm_search.optimize_rlm(
+        _optimize(
+            "rlm",
             settings,
-            database_url=_BRANCH_URL,
             dataset=large_val_dataset,
-            output_path=tmp_path / "large.json",
+            output=tmp_path / "large.json",
             local_interpreter=True,
         )
 
@@ -2150,7 +2161,7 @@ def test_optimize_memory_reanchor_and_cli_reminder(
                 "train_score": 0.95,
                 "val_score_before": 0.5,
                 "val_score": 1.0,
-                "fitted": {"worth_saving": {"threshold": 0.82}},
+                "fitted": [{"field": "worth_saving", "parameter": "threshold", "value": 0.82}],
             }
 
         def compile(self, student, *, trainset, valset=None):
@@ -2162,7 +2173,7 @@ def test_optimize_memory_reanchor_and_cli_reminder(
             return compiled
 
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeReAnchor)
-    monkeypatch.setattr(dspy, "LM", MagicMock(return_value="dummy-jev"))
+    monkeypatch.setattr(dspy, "LM", MagicMock(return_value=_FakeMemoryLM()))
     output_path = tmp_path / "memory_gate.json"
     exit_code = optimize.cli.main(
         [
@@ -2195,7 +2206,6 @@ def test_optimize_memory_reanchor_and_cli_reminder(
 def test_optimize_production_skill_catalog_with_reanchor(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(optimize.reanchor, "_fetch_jev_metadata", lambda *args, **kwargs: {})
     prod_skills_dir = Path(__file__).resolve().parents[1] / "skills"
     registry = skills.SkillRegistry.load(prod_skills_dir)
     skill_names = tuple(skill.name for skill in registry.skills)
@@ -2232,14 +2242,7 @@ def test_optimize_production_skill_catalog_with_reanchor(
         lambda state, name: 0.65 if state["current_request"].split()[0] == name else 0.53,
     )
     monkeypatch.setattr(dspy, "LM", lambda _model: lm)
-    result = optimize.reanchor.optimize_skills(
-        prod_settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=out,
-        seed=0,
-        require_cache=False,
-    )
+    result = _optimize("skills", prod_settings, dataset=dataset, output=out, seed=0)
     state = skills.read_skill_calibration(out)
     assert result.saved
     assert set(state.thresholds) == set(skill_names)
@@ -2413,13 +2416,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
 
     # Missing TAVILY_API_KEY rejects dataset requiring web-research with actionable message.
     with pytest.raises(ValueError, match="TAVILY_API_KEY"):
-        optimize.reanchor.optimize_skills(
-            no_tavily_settings,
-            database_url=_BRANCH_URL,
-            dataset=dataset,
-            output_path=tmp_path / "unused.json",
-            require_cache=False,
-        )
+        _optimize("skills", no_tavily_settings, dataset=dataset, output=tmp_path / "unused.json")
 
     registry = skills.SkillRegistry.load(prod_skills_dir, fallback_to_bundled=True)
     loaded = optimize.datasets.load_skills_dataset(dataset, registry, settings=with_tavily_settings)
@@ -2440,7 +2437,7 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
     assert loaded[1].task == skills.format_selector_task("hello there", project=True)
     assert loaded[1].is_multi_turn is False
 
-    # The supervisor's installed-skill snapshot is included by optimize_skills.
+    # Calibration includes the supervisor's installed-skill snapshot.
     snapshot = tmp_path / "installed_skills.json"
     snapshot.write_text(
         json.dumps(
@@ -2472,13 +2469,15 @@ def test_skills_dataset_multiturn_secondary_and_unavailable_guard(
             seen_candidates.append({skill.name for skill in student.skills_by_field.values()})
             return student.deepcopy()
 
+    installed_settings = settings.model_copy(update={"installed_skills_file": snapshot})
+    lm = _FakeSkillLM(skills.SkillRegistry.discover(installed_settings), lambda state, name: 0.1)
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeReAnchor)
-    monkeypatch.setattr(dspy, "LM", MagicMock(return_value="dummy-jev"))
-    result = optimize.reanchor.optimize_skills(
-        settings.model_copy(update={"installed_skills_file": snapshot}),
-        database_url=_BRANCH_URL,
+    monkeypatch.setattr(dspy, "LM", lambda _model: lm)
+    result = _optimize(
+        "skills",
+        installed_settings,
         dataset=installed_dataset,
-        output_path=tmp_path / "installed_out.json",
+        output=tmp_path / "installed_out.json",
         force=True,
     )
     assert result.saved is True
@@ -2601,8 +2600,8 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
         report_payload: dict,
         out_name: str,
         force: bool = False,
-        lm_obj: object = "dummy-jev",
-        log_dir: Path | None = None,
+        threshold: float = 0.75,
+        other: float = 0.1,
     ) -> optimize.common.OptimizationResult:
         class FakeReAnchor:
             def __init__(self, _metric, **_kwargs):
@@ -2610,18 +2609,17 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
 
             def compile(self, student, *, trainset, valset=None):
                 compiled = student.deepcopy()
-                compiled.fields = {"worth_saving": {"threshold": 0.75}}
+                compiled.fields = {"worth_saving": {"threshold": threshold}}
                 return compiled
 
         monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeReAnchor)
-        monkeypatch.setattr(dspy, "LM", lambda _model: lm_obj)
-        return optimize.reanchor.optimize_memory(
+        monkeypatch.setattr(dspy, "LM", lambda _model: _FakeMemoryLM(other=other))
+        return _optimize(
+            "memory",
             settings,
-            database_url=_BRANCH_URL,
             dataset=dataset,
-            output_path=tmp_path / out_name,
+            output=tmp_path / out_name,
             force=force,
-            log_dir=log_dir,
         )
 
     # 1. All fitted rows skipped (ReAnchor list format) -> discarded even if score rose.
@@ -2658,58 +2656,31 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
         report_payload={
             "val_score_before": 0.6,
             "val_score": 0.85,
-            "fp_rate_before": 0.0,
-            "fp_rate_after": 0.2,
-            "fitted": [{"field": "worth_saving", "parameter": "threshold", "value": 0.75}],
+            "fitted": [{"field": "worth_saving", "parameter": "threshold", "value": 0.3}],
         },
         out_name="fp_reg.json",
+        threshold=0.3,
+        other=0.4,
     )
     assert fp_reg_res.saved is False
+    assert (fp_reg_res.report["fp_rate_before"], fp_reg_res.report["fp_rate_after"]) == (0.0, 1.0)
     assert not (tmp_path / "fp_reg.json").exists()
 
     forced_res = run_case(
         report_payload={
             "val_score_before": 0.6,
             "val_score": 0.85,
-            "fp_rate_before": 0.0,
-            "fp_rate_after": 0.2,
-            "fitted": [{"field": "worth_saving", "parameter": "threshold", "value": 0.75}],
+            "fitted": [{"field": "worth_saving", "parameter": "threshold", "value": 0.3}],
         },
         out_name="fp_forced.json",
+        threshold=0.3,
+        other=0.4,
         force=True,
     )
     assert forced_res.saved is True
     assert (tmp_path / "fp_forced.json").is_file()
 
-    # 4. BaseLM diagnostics capture auto_approve_fp_count (>=0.90) & Jev metadata safely.
-    class FakeMemoryDecisionLM(BaseLM):
-        supports_decision_requests = True
-
-        def __init__(self) -> None:
-            super().__init__(model="typesafe:jev-latest", cache=True)
-            self.history = [{"response": {"model": "jev-2026-10-22"}}]
-
-        def __call__(self, request, **kwargs):
-            task = request.messages[0].parts[0].value["inputs"]["task"]
-            is_greet = "Hello" in task
-            return SimpleNamespace(
-                provider_data={
-                    "typesafe": {
-                        "answers": {
-                            "worth_saving": {"noul": 0.94 if is_greet else 0.96},
-                            "action": {
-                                "probabilities": {"insert": 0.85, "update": 0.10, "skip": 0.05},
-                                "confidence": 0.85,
-                            },
-                            "scope": {
-                                "probabilities": {"global": 0.80, "session": 0.20},
-                                "confidence": 0.80,
-                            },
-                        }
-                    }
-                }
-            )
-
+    # 4. Diagnostics capture auto_approve_fp_count (>=0.90) & Jev metadata safely.
     monkeypatch.setenv("TYPESAFE_API_KEY", "fake-key")
     monkeypatch.setattr(
         httpx,
@@ -2719,7 +2690,8 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
             json=lambda: {"data": [{"id": "jev-latest", "release_date": "2026-10-22"}]},
         ),
     )
-    fake_mem_lm = FakeMemoryDecisionLM()
+    fake_mem_lm = _FakeMemoryLM(remember=0.96, other=0.94)
+    fake_mem_lm.history = [{"response_model": "jev-2026-10-22"}]
     log_dir = tmp_path / "mem-logs"
 
     class FakeCompiledReAnchor:
@@ -2737,12 +2709,8 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
 
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeCompiledReAnchor)
     monkeypatch.setattr(dspy, "LM", lambda _model: fake_mem_lm)
-    diag_res = optimize.reanchor.optimize_memory(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=tmp_path / "mem_ok.json",
-        log_dir=log_dir,
+    diag_res = _optimize(
+        "memory", settings, dataset=dataset, output=tmp_path / "mem_ok.json", log_dir=log_dir
     )
     assert diag_res.saved is True
     assert diag_res.report["fp_rate_before"] == 1.0
@@ -2758,7 +2726,7 @@ def test_reanchor_strict_save_gate_diagnostics_and_jev_metadata(
         raise RuntimeError("network offline")
 
     monkeypatch.setattr(httpx, "get", fail_http)
-    meta = optimize.reanchor._fetch_jev_metadata("typesafe:jev-latest", fake_mem_lm)
+    meta = optimize.reanchor._decision_model_metadata(fake_mem_lm, None)
     assert meta["configured_model"] == "typesafe:jev-latest"
     assert meta["resolved_model"] == "jev-2026-10-22"
 
@@ -3369,18 +3337,6 @@ def test_daytona_sandbox_pool_concurrency_staging_and_partial_startup_cleanup(
     assert created_ids == ["sb-pool-1"]
     assert deleted_ids == ["sb-pool-1"]
 
-    # 3. Compatibility wrapper _ephemeral_daytona_interpreter yields 1 factory and cleans up.
-    created_ids.clear()
-    deleted_ids.clear()
-    fail_on_second["enabled"] = False
-    with optimize.offline._ephemeral_daytona_interpreter(settings) as factory:
-        assert (
-            factory.execution_instructions
-            == interpreter.DaytonaCodeInterpreter.execution_instructions
-        )
-        assert created_ids == ["sb-pool-1"]
-    assert deleted_ids == ["sb-pool-1"]
-
 
 @pytest.mark.parametrize("body_fails", [False, True])
 def test_daytona_pool_cleanup_failure_never_hides_the_body_error(
@@ -3488,12 +3444,12 @@ def test_rlm_promotion_gate_multirepeat_blocking_regression_and_budget(
 
         monkeypatch.setattr(dspy, "GEPA", FakeGEPA)
         monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
-        return optimize.rlm_search.optimize_rlm(
+        return _optimize(
+            "rlm",
             settings,
-            database_url=_BRANCH_URL,
             dataset=dataset,
-            output_path=tmp_path / f"out_{len(gepa_inits)}.json",
-            auto=auto,  # type: ignore[arg-type]
+            output=tmp_path / f"out_{len(gepa_inits)}.json",
+            auto=auto,
             max_metric_calls=max_metric_calls,
             holdout_repeats=2,
             local_interpreter=True,
@@ -3718,11 +3674,11 @@ def test_optimize_rlm_holdout_repeats_preserve_per_repeat_outcomes(
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
     monkeypatch.setattr(llm, "settings_lm", lambda _s, name: dspy.LM(name, api_key="offline"))
 
-    result = optimize.rlm_search.optimize_rlm(
+    result = _optimize(
+        "rlm",
         settings,
-        database_url=_BRANCH_URL,
         dataset=dataset,
-        output_path=tmp_path / "rlm_repeats_out.json",
+        output=tmp_path / "rlm_repeats_out.json",
         holdout_repeats=2,
         local_interpreter=True,
     )
@@ -3775,7 +3731,7 @@ def test_optimize_cli_progress_and_report_files_and_sigterm(
             return student.deepcopy()
 
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeReAnchor)
-    monkeypatch.setattr(dspy, "LM", MagicMock(return_value="dummy-jev"))
+    monkeypatch.setattr(dspy, "LM", MagicMock(return_value=_FakeMemoryLM()))
 
     rc = optimize.cli.main(
         [
@@ -3813,7 +3769,7 @@ def test_optimize_cli_progress_and_report_files_and_sigterm(
     cancel_progress = tmp_path / "cancel_progress.jsonl"
     monkeypatch.setattr(
         optimize.cli,
-        "optimize_memory",
+        "optimize_reanchor",
         MagicMock(side_effect=KeyboardInterrupt),
     )
     cancel_rc = optimize.cli.main(
@@ -3899,12 +3855,12 @@ def test_cli_database_url_file_and_mutual_exclusion(
 
     seen_urls: list[str | None] = []
 
-    def fake_optimize_memory(_settings, *, database_url: str | None, **_kwargs):
-        if database_url is None:
-            assert _settings.database_url == _settings.database_direct_url
-            assert "disabled.invalid" in _settings.database_url
-            assert _settings.optimization_database_url is None
-        seen_urls.append(database_url)
+    def fake_optimize_reanchor(run: optimize.common.WorkerRun):
+        if run.database_url is None:
+            assert run.settings.database_url == run.settings.database_direct_url
+            assert "disabled.invalid" in run.settings.database_url
+            assert run.settings.optimization_database_url is None
+        seen_urls.append(run.database_url)
         return optimize.common.OptimizationResult(
             target="memory",
             output_path=tmp_path / "memory_gate.json",
@@ -3916,7 +3872,7 @@ def test_cli_database_url_file_and_mutual_exclusion(
             report={"eligible": True, "saved": True},
         )
 
-    monkeypatch.setattr(optimize.cli, "optimize_memory", fake_optimize_memory)
+    monkeypatch.setattr(optimize.cli, "optimize_reanchor", fake_optimize_reanchor)
 
     rc = optimize.cli.main(
         [
@@ -4403,13 +4359,7 @@ def test_reanchor_telemetry_eligible_gate_checks_param_diffs_case_deltas_and_for
 
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeQualifyingReAnchor)
     monkeypatch.setattr(dspy, "LM", lambda _model: fake_lm)
-    qual_res = optimize.reanchor.optimize_skills(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=tmp_path / "skills_ok.json",
-        require_cache=False,
-    )
+    qual_res = _optimize("skills", settings, dataset=dataset, output=tmp_path / "skills_ok.json")
     assert qual_res.saved and qual_res.report["eligible"]
     checks = {item["name"]: item for item in qual_res.report["gate_checks"]}
     assert set(checks) == {
@@ -4444,12 +4394,8 @@ def test_reanchor_telemetry_eligible_gate_checks_param_diffs_case_deltas_and_for
             return compiled
 
     monkeypatch.setattr(optimize.reanchor, "ReAnchor", FakeRegressingReAnchor)
-    forced = optimize.reanchor.optimize_skills(
-        settings,
-        database_url=_BRANCH_URL,
-        dataset=dataset,
-        output_path=tmp_path / "forced.json",
-        force=True,
+    forced = _optimize(
+        "skills", settings, dataset=dataset, output=tmp_path / "forced.json", force=True
     )
     assert forced.saved and not forced.report["eligible"]
     forced_checks = {item["name"]: item["passed"] for item in forced.report["gate_checks"]}
@@ -4526,16 +4472,15 @@ def test_gepa_telemetry_gate_checks_instruction_diffs_candidate_history_and_scru
     monkeypatch.setattr(dspy, "Evaluate", FakeEvaluate)
 
     progress_file = tmp_path / "gepa_progress.jsonl"
-    progress = optimize.common.ProgressEmitter(progress_file)
-    result = optimize.rlm_search.optimize_rlm(
+    result = _optimize(
+        "rlm",
         settings,
-        database_url=_BRANCH_URL,
         dataset=dataset,
-        output_path=tmp_path / "gepa_forced.json",
+        output=tmp_path / "gepa_forced.json",
         holdout_repeats=1,
         local_interpreter=True,
         force=True,
-        progress=progress,
+        progress_file=progress_file,
     )
 
     assert result.saved is True
@@ -4822,11 +4767,11 @@ def test_calibration_diagnostics_use_one_prediction_per_case():
                 action="insert",
                 scope="session",
             ),
-            dspy.Prediction(worth_saving=True, action="skip"),
+            dspy.Prediction(worth_saving=True, action="skip", scope="session"),
             dspy.Prediction(worth_saving=True, action="insert", scope="session"),
         ]
     )
-    summary, cases = optimize.reanchor._diagnose("memory", predictor, holdout)
+    summary, cases = optimize.reanchor._diagnose(predictor, holdout)
     assert predictor.call_count == len(holdout)
     assert summary == {
         "fp_rate": 1.0,

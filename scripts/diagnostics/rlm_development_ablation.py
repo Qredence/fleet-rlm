@@ -693,8 +693,11 @@ def main():
         temporary.write_text(json.dumps(report, indent=2, default=str) + "\n")
         temporary.replace(path)
 
-    with meter.serve() as base, optimize.common.mlflow_tracking(settings, "rlm"):
-        report["mlflow_run_id"] = optimize.common._active_mlflow_run_id()
+    with (
+        meter.serve() as base,
+        optimize.common.mlflow_tracking(settings, "rlm") as run_id,
+    ):
+        report["mlflow_run_id"] = run_id
         lune = dspy.LM(
             f"openai-chat:{LUNA}",
             api_base=base,

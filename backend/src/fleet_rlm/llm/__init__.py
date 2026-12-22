@@ -1,6 +1,12 @@
 """LLM providers: their dialects, stored keys, endpoint checks, model lists and DSPy LMs."""
 
-from .catalog import ProviderModel, ProviderProbeError, fetch_provider_models, parse_models
+from .catalog import (
+    ProviderModel,
+    ProviderProbeError,
+    fetch_provider_models,
+    listed_models,
+    parse_models,
+)
 from .credentials import (
     CredentialEncryptionError,
     decrypt_secret,

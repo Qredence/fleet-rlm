@@ -3,8 +3,9 @@
 import difflib
 import hashlib
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +24,9 @@ from gepa.strategies.component_selector import RoundRobinReflectionComponentSele
 from gepa.utils.stop_condition import MaxMetricCallsStopper
 
 from .. import rlm
-from ..dspy_internals import ScoreWithFeedback
+from ..evals import rlm_metric
+from ..opt_spec import WorkerSpec
 from .common import ProgressEmitter
-from .rlm_cases import RlmExperiment
 
 _MAX_CANDIDATE_HISTORY = 100
 
@@ -196,12 +197,12 @@ class GepaProgress:
         )
 
 
-def bind_gepa_log_dir(log_dir: Path, experiment: RlmExperiment) -> None:
+def bind_gepa_log_dir(log_dir: Path, spec: WorkerSpec) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     checkpoint = (log_dir / "gepa_state.bin").exists()
     for label, value in (
-        ("component selector", experiment.component_selector),
-        ("objective", experiment.objective_version),
+        ("component selector", spec.gepa_component_selector),
+        ("objective", spec.gepa_objective_version),
     ):
         marker = log_dir / f"gepa-{label.replace(' ', '-')}.txt"
         if checkpoint and not marker.exists():
@@ -216,39 +217,41 @@ def bind_gepa_log_dir(log_dir: Path, experiment: RlmExperiment) -> None:
                 raise ValueError(
                     f"GEPA {label} differs from --log-dir. Use a fresh --log-dir."
                 ) from None
-    if experiment.mode == "search" and checkpoint:
+    if spec.rlm_experiment == "search" and checkpoint:
         raise ValueError("Frozen search needs a fresh --log-dir without a GEPA checkpoint")
 
 
 def compile_rlm_candidate(
     student: dspy.Module,
+    spec: WorkerSpec,
     *,
     trainset: list[dspy.Example],
     valset: list[dspy.Example],
-    metric: Callable[..., ScoreWithFeedback],
+    judge_lm: dspy.BaseLM | None,
     reflection_lm: dspy.BaseLM,
-    num_threads: int | None,
-    log_dir: Path | None,
-    seed: int,
-    auto: str | None,
-    budget: int | None,
-    experiment: RlmExperiment,
     progress: GepaProgress,
 ) -> dspy.Module:
+    diagnostics = spec.gepa_variant != "standard"
     options: dict[str, Any] = {"callbacks": [progress]}
     kwargs: dict[str, Any] = {
-        "metric": metric,
+        "metric": partial(
+            rlm_metric,
+            judge_lm=judge_lm,
+            diagnostics=diagnostics,
+            objectives=spec.gepa_frontier == "hybrid",
+            graded=spec.gepa_objective == "graded",
+        ),
         "reflection_lm": reflection_lm,
-        "num_threads": num_threads,
-        "log_dir": str(log_dir) if log_dir else None,
-        "seed": seed,
+        "num_threads": spec.num_threads,
+        "log_dir": str(spec.log_dir) if spec.log_dir else None,
+        "seed": spec.seed,
         "track_stats": True,
         "gepa_kwargs": options,
-        "add_format_failure_as_feedback": experiment.variant != "standard",
+        "add_format_failure_as_feedback": diagnostics,
     }
     round_robin = RoundRobinReflectionComponentSelector()
     action_name = None
-    if experiment.component_selector == "action":
+    if spec.gepa_component_selector == "action":
         action_names = [
             name
             for name, _ in student.named_predictors()
@@ -276,16 +279,16 @@ def compile_rlm_candidate(
         return names
 
     kwargs["component_selector"] = select_components
-    if experiment.variant == "guided":
+    if spec.gepa_variant == "guided":
         kwargs["instruction_proposer"] = InstructionProposer(
             additional_instructions=REFLECTION_GUIDANCE
         )
-    if experiment.frontier == "hybrid":
+    if spec.gepa_frontier == "hybrid":
         options["frontier_type"] = "hybrid"
-    if auto is not None:
-        kwargs["auto"] = auto
+    budget = progress.budget
+    if budget is None:
+        kwargs["auto"] = spec.auto
     else:
-        assert budget is not None
         minibatch = min(3, len(trainset))
         headroom = 2 * minibatch + len(valset)
         # GEPA scores the seed on validation before checking the iteration stop condition.

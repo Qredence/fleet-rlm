@@ -121,6 +121,10 @@ class WorkerSpec(_Options, extra="forbid", hide_input_in_errors=True):
     gepa_objective: Literal["strict", "graded"] = "strict"
     gepa_frontier: Literal["instance", "hybrid"] = "instance"
 
+    @property
+    def gepa_objective_version(self) -> str:
+        return f"{self.gepa_objective}-v1"
+
     @model_validator(mode="after")
     def check_inputs(self) -> Self:
         rlm = self.target == "rlm"

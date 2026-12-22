@@ -529,15 +529,6 @@ def ephemeral_daytona_pool(
                 _LOG.warning("Daytona cleanup failed after optimization error", exc_info=error)
 
 
-@contextmanager
-def _ephemeral_daytona_interpreter(
-    settings: Settings,
-) -> Generator[Callable[..., interpreter.DaytonaCodeInterpreter]]:
-    """Run an ephemeral Daytona sandbox on a background event loop and always delete it."""
-    with ephemeral_daytona_pool(settings, pool_size=1) as pool:
-        yield pool.interpreter_factory
-
-
 class _CorrectiveActionXMLAdapter(rlm.WorkspaceAdapter):
     def on_action_error(self, error, signature, inputs) -> None:
         # DSPy matches terminal format failures to the declared predictor by
