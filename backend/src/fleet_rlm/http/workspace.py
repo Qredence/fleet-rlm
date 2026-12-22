@@ -6,13 +6,21 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal, Self
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi import File as Upload
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.exc import SQLAlchemyError
@@ -40,9 +48,11 @@ from ..workspace_files import (
 from . import memory_evaluations
 from .dependencies import (
     DbDep,
+    OptionalText,
     Runtime,
     RuntimeDep,
     _local_chatgpt,
+    _refuse_null,
     _safe_component,
     _session,
     _skill_registry,
@@ -66,6 +76,11 @@ router = APIRouter()
 _LOG = logging.getLogger(__name__)
 
 
+SessionTitle = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+
+
 class SessionCreate(BaseModel):
     project_id: UUID | None = None
     title: str = Field(default="New session", min_length=1)
@@ -81,9 +96,17 @@ class ReasoningOverride(BaseModel):
 class SessionEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = None
-    model_override: str | None = None
+    title: SessionTitle | None = None
+    model_override: OptionalText = None
     reasoning_override: ReasoningOverride | None = None
+
+    _not_null = field_validator("title", mode="before")(_refuse_null)
+
+    @model_validator(mode="after")
+    def _has_changes(self) -> Self:
+        if not self.model_fields_set:
+            raise PydanticCustomError("no_changes", "At least one field to update is required")
+        return self
 
 
 class SessionView(BaseModel):
@@ -258,57 +281,33 @@ async def get_chat_model(
     return model.model_copy(update={"effort": _applied_effort(model, session.reasoning_override)})
 
 
-async def _session_edit_changes(
-    payload: SessionEdit, request: Request, runtime: Runtime
-) -> dict[str, Any]:
-    if not payload.model_fields_set:
-        raise HTTPException(422, "At least one field to update is required")
-    changes: dict[str, Any] = {}
-    if "title" in payload.model_fields_set:
-        if payload.title is None:
-            raise HTTPException(422, "Session title cannot be null")
-        title = payload.title.strip()
-        if not 1 <= len(title) <= 200:
-            raise HTTPException(422, "Session title must be between 1 and 200 characters")
-        changes["title"] = title
-    if "model_override" in payload.model_fields_set:
-        override = payload.model_override.strip() if payload.model_override is not None else ""
-        if chatgpt_plan.is_plan_model(override):
-            service = _local_chatgpt(request, runtime)
-            if service is None:
-                raise HTTPException(403, "ChatGPT plan models are available on local Fleet only")
-            await asyncio.to_thread(service.validate_model, override)
-        changes["model_override"] = override or None
-    return changes
-
-
 @router.patch("/sessions/{session_id}")
 async def edit_session(
     session_id: UUID, payload: SessionEdit, db: DbDep, request: Request, runtime: RuntimeDep
 ) -> SessionView:
-    changes = await _session_edit_changes(payload, request, runtime)
+    changes = payload.model_dump(exclude_unset=True)
+    if payload.model_override and chatgpt_plan.is_plan_model(payload.model_override):
+        service = _local_chatgpt(request, runtime)
+        if service is None:
+            raise HTTPException(403, "ChatGPT plan models are available on local Fleet only")
+        await asyncio.to_thread(service.validate_model, payload.model_override)
     conditions = [store.Session.id == session_id, store.Session.deleting.is_(False)]
-    if "reasoning_override" in payload.model_fields_set:
-        reasoning = payload.reasoning_override
-        if reasoning is not None:
-            session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-            settings = await _effective_settings(runtime)
-            _, defaults = await _chat_defaults(request, runtime)
-            model = await _primary_chat_model(
-                runtime,
-                settings,
-                changes.get("model_override", session.model_override),
-                defaults.get("primary"),
-            )
-            if reasoning.model != model.id:
-                raise HTTPException(409, "The active model changed. Select thinking effort again.")
-            if reasoning.effort not in model.efforts:
-                raise HTTPException(422, "This model does not support the selected thinking effort")
-            conditions.append(
-                store.Session.model_override.is_not_distinct_from(session.model_override)
-            )
-        changes["reasoning_override"] = reasoning.model_dump() if reasoning is not None else None
-    elif "model_override" in changes:
+    if reasoning := payload.reasoning_override:
+        session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+        settings = await _effective_settings(runtime)
+        _, defaults = await _chat_defaults(request, runtime)
+        model = await _primary_chat_model(
+            runtime,
+            settings,
+            changes.get("model_override", session.model_override),
+            defaults.get("primary"),
+        )
+        if reasoning.model != model.id:
+            raise HTTPException(409, "The active model changed. Select thinking effort again.")
+        if reasoning.effort not in model.efforts:
+            raise HTTPException(422, "This model does not support the selected thinking effort")
+        conditions.append(store.Session.model_override.is_not_distinct_from(session.model_override))
+    elif "model_override" in changes and "reasoning_override" not in changes:
         changes["reasoning_override"] = case(
             (store.Session.model_override.is_distinct_from(changes["model_override"]), None),
             else_=store.Session.reasoning_override,

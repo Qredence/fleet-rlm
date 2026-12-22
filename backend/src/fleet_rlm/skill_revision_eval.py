@@ -22,7 +22,7 @@ from .optimize.common import (
     file_worker_settings,
     load_role_credentials,
 )
-from .skills import MAX_SKILL_BYTES, SkillRegistry, _parse_skill, select_skills
+from .skills import MAX_SKILL_BYTES, SkillRegistry, parse_skill, select_skills
 
 ARTIFACT_PATH = "artifacts/chart-check/SKILL.md"
 _ORIGINAL = b"""---
@@ -74,7 +74,7 @@ def revision_artifact(artifacts: dict[str, bytes]):
         raise ValueError(f"Missing artifact {ARTIFACT_PATH}")
     if b"\x00" in content:
         raise ValueError("Skill artifact contains a NUL character")
-    candidate = _parse_skill(content, Path(ARTIFACT_PATH), strict=True)
+    candidate = parse_skill(content, Path(ARTIFACT_PATH))
     if candidate.name != "chart-check":
         raise ValueError("Skill name must match the chart-check directory")
     return candidate, {
@@ -200,7 +200,7 @@ async def evaluate(settings: Settings, credentials: dict, progress: _ProgressEmi
             return report
         report["artifact"] = {"passed": True, **evidence}
 
-        original = _parse_skill(_ORIGINAL, Path(ARTIFACT_PATH), strict=True)
+        original = parse_skill(_ORIGINAL, Path(ARTIFACT_PATH))
         probes = {}
         for name, skill, values, expected, label in (
             ("correct_chart", candidate, (120, 80), _MATCH, "Checking the matching chart"),

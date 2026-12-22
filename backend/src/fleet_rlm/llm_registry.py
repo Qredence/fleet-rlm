@@ -12,13 +12,22 @@ import secrets
 import socket
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
 
 import dspy
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    AliasChoices,
+    AliasPath,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+)
 
 from .config import (
     ProviderApiMode,
@@ -502,80 +511,88 @@ def _build_models_request(
     return url, params, headers
 
 
-def _is_valid_model_id(value: Any) -> bool:
-    return (
-        isinstance(value, str)
-        and bool(value)
-        and not any(ch.isspace() or not ch.isprintable() for ch in value)
+class ProviderModel(BaseModel):
+    id: str
+    label: str | None = None
+    owned_by: str | None = None
+
+
+def _text_or_none(value: Any) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _list_or_empty(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+# Providers disagree on optional fields, so an unexpected type counts as missing.
+_LooseText = Annotated[str | None, BeforeValidator(_text_or_none)]
+_LooseList = Annotated[list[Any], BeforeValidator(_list_or_empty)]
+
+
+class _ListedModel(BaseModel):
+    """What Fleet reads from one entry of a provider's /models response."""
+
+    id: _LooseText = None
+    name: _LooseText = None
+    display_name: _LooseText = Field(
+        None, validation_alias=AliasChoices("display_name", "displayName")
     )
+    owned_by: _LooseText = None
+    type: _LooseText = None
+    outputs: _LooseList = Field([], validation_alias=AliasPath("architecture", "output_modalities"))
+    methods: _LooseList = Field([], validation_alias="supportedGenerationMethods")
+
+    def chat_model(self) -> ProviderModel | None:
+        """Return the model, or None if its ID is unusable or it can't answer in text."""
+        model_id = self.id or (self.name or "").removeprefix("models/")
+        if (
+            not model_id
+            or " " in model_id
+            or not model_id.isprintable()
+            or self.type not in {None, "model", "language", "chat", "text"}
+            or (self.outputs and "text" not in self.outputs)
+            or (self.methods and "generateContent" not in self.methods)
+        ):
+            return None
+        label = self.display_name or (self.id and self.name) or model_id
+        return ProviderModel(id=model_id, label=label, owned_by=self.owned_by)
 
 
-def _normalize_models_payload(dialect: ProviderDialect, payload: Any) -> list[dict[str, Any]]:
+def parse_models(payload: Any) -> list[ProviderModel]:
+    """Read the chat models from a provider's /models response, sorted by ID."""
     if not isinstance(payload, dict):
         raise ProviderProbeError("Provider /models response must be a JSON object")
-
-    raw_items: Any
-    if dialect == "gemini":
-        raw_items = payload.get("models")
-    else:
-        raw_items = payload.get("data")
-        if raw_items is None and isinstance(payload.get("models"), list):
-            raw_items = payload.get("models")
-
-    if not isinstance(raw_items, list):
+    entries = payload.get("data")
+    if entries is None:
+        entries = payload.get("models")
+    if not isinstance(entries, list):
         raise ProviderProbeError("Provider /models response did not include a model list")
+    listed = [_ListedModel.model_validate(entry) for entry in entries if isinstance(entry, dict)]
+    models = {model.id: model for entry in listed if (model := entry.chat_model())}
+    return sorted(models.values(), key=lambda model: (model.id.casefold(), model.id))
 
-    by_id: dict[str, dict[str, Any]] = {}
-    for entry in raw_items:
-        if not isinstance(entry, dict):
-            continue
-        if dialect == "gemini":
-            raw_name = entry.get("name")
-            if not isinstance(raw_name, str) or not raw_name.strip():
-                continue
-            model_id = raw_name.strip().removeprefix("models/")
-            if not _is_valid_model_id(model_id):
-                continue
-            methods = entry.get("supportedGenerationMethods")
-            if isinstance(methods, list) and methods and "generateContent" not in methods:
-                continue
-            label = entry.get("displayName")
-            item: dict[str, Any] = {
-                "id": model_id,
-                "label": label.strip() if isinstance(label, str) and label.strip() else model_id,
-            }
-            by_id[model_id] = item
-            continue
 
-        raw_id = entry.get("id") or entry.get("name")
-        if not _is_valid_model_id(raw_id):
-            continue
-        assert isinstance(raw_id, str)
-        model_type = entry.get("type")
-        if (
-            isinstance(model_type, str)
-            and model_type
-            and model_type not in {"model", "language", "chat", "text"}
-        ):
-            continue
-        architecture = entry.get("architecture")
-        output = architecture.get("output_modalities") if isinstance(architecture, dict) else None
-        if isinstance(output, list) and output and "text" not in output:
-            continue
-
-        display_name = entry.get("display_name") or entry.get("name")
-        label = (
-            display_name.strip()
-            if isinstance(display_name, str) and display_name.strip()
-            else raw_id
-        )
-        normalized: dict[str, Any] = {"id": raw_id, "label": label}
-        owned_by = entry.get("owned_by")
-        if isinstance(owned_by, str) and owned_by.strip():
-            normalized["owned_by"] = owned_by.strip()
-        by_id[raw_id] = normalized
-
-    return sorted(by_id.values(), key=lambda item: (item["id"].casefold(), item["id"]))
+async def _read_models(
+    url: str, params: dict[str, str], headers: dict[str, str], timeout: float
+) -> bytes:
+    async with (
+        httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client,
+        client.stream("GET", url, params=params, headers=headers) as response,
+    ):
+        if 300 <= response.status_code < 400:
+            raise ProviderProbeError(
+                f"Provider endpoint attempted an HTTP redirect ({response.status_code}), "
+                "which is disallowed"
+            )
+        if response.status_code >= 400:
+            raise ProviderProbeError(f"Provider /models returned HTTP {response.status_code}")
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > _MAX_MODELS_RESPONSE_BYTES:
+                raise ProviderProbeError("Provider /models response exceeded the 2 MiB size limit")
+    return bytes(body)
 
 
 async def fetch_provider_models(
@@ -585,57 +602,31 @@ async def fetch_provider_models(
     *,
     allow_private: bool = False,
     timeout: float = 8.0,
-) -> list[dict[str, Any]]:
+) -> list[ProviderModel]:
     """Probe a provider's /models endpoint safely (SSRF-checked, no redirects, 2 MiB cap)."""
-    spec = PROVIDER_DIALECTS.get(dialect)
-    if spec is None:
-        raise ValueError(f"Unsupported provider dialect: {dialect!r}")
-
+    spec = PROVIDER_DIALECTS[dialect]
     effective_base = (base_url or "").strip() or spec.default_base_url
     if not effective_base:
         raise EndpointValidationError(f"Dialect {dialect!r} requires an explicit base_url")
     validated_base = await asyncio.to_thread(
         validate_endpoint_url, effective_base, allow_private=allow_private
     )
-
-    cleaned_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
-    url, params, headers = _build_models_request(spec, validated_base, cleaned_key)
-
+    url, params, headers = _build_models_request(
+        spec, validated_base, (api_key or "").strip() or None
+    )
     try:
-        async with (
-            asyncio.timeout(timeout + 1.0),
-            httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client,
-            client.stream("GET", url, params=params, headers=headers) as response,
-        ):
-            if 300 <= response.status_code < 400:
-                raise ProviderProbeError(
-                    f"Provider endpoint attempted an HTTP redirect ({response.status_code}), "
-                    "which is disallowed"
-                )
-            if response.status_code >= 400:
-                raise ProviderProbeError(f"Provider /models returned HTTP {response.status_code}")
-            chunks = bytearray()
-            async for chunk in response.aiter_bytes():
-                chunks.extend(chunk)
-                if len(chunks) > _MAX_MODELS_RESPONSE_BYTES:
-                    raise ProviderProbeError(
-                        "Provider /models response exceeded the 2 MiB size limit"
-                    )
-    except ProviderProbeError:
-        raise
+        async with asyncio.timeout(timeout + 1.0):
+            body = await _read_models(url, params, headers, timeout)
     except TimeoutError as error:
         raise ProviderProbeError(f"Timed out probing provider after {timeout:.1f}s") from error
     except httpx.HTTPError as error:
         raise ProviderProbeError(
             f"Could not connect to provider endpoint ({type(error).__name__})"
         ) from error
-
     try:
-        payload = json.loads(chunks.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return parse_models(json.loads(body))
+    except ValueError as error:
         raise ProviderProbeError("Provider /models returned invalid JSON") from error
-
-    return _normalize_models_payload(dialect, payload)
 
 
 _OPENAI_COMPAT_DIALECTS = frozenset({"openai_compatible", "openai-compatible", "openai-chat"})

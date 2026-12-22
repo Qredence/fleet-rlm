@@ -241,7 +241,7 @@ def _verify_skill_md(payload: bytes, spec: Mapping[str, Any]) -> tuple[bool, str
     if len(payload) > max_bytes:
         return False, f"SKILL.md size {len(payload)} exceeds max_bytes={max_bytes}"
     try:
-        parsed = skills._parse_skill(payload, Path("SKILL.md"), strict=True)
+        parsed = skills.parse_skill(payload, Path("SKILL.md"))
     except Exception as error:
         return False, f"invalid SKILL.md ({error})"
     expected_name = spec.get("name")

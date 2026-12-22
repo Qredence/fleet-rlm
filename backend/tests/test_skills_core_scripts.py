@@ -17,7 +17,7 @@ import pytest
 from PIL import Image
 from scipy import stats
 
-from fleet_rlm.skills import _SKILL_PREVIEW_CHARS, _parse_skill
+from fleet_rlm.skills import _SKILL_PREVIEW_CHARS, parse_skill
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 SKILLS_DIR = BACKEND_DIR / "skills"
@@ -86,7 +86,7 @@ def _support_relpaths(skill_dir: Path) -> list[str]:
 def test_core_skill_frontmatter_and_body_budget(skill_name: str) -> None:
     skill_path = SKILLS_DIR / skill_name / "SKILL.md"
     assert skill_path.is_file()
-    parsed = _parse_skill(skill_path.read_bytes(), skill_path, strict=True)
+    parsed = parse_skill(skill_path.read_bytes(), skill_path, strict=True)
     assert parsed.name == skill_name
     assert 1 <= len(parsed.description) <= 300
     assert 1100 <= len(parsed.body) <= 1800
@@ -100,7 +100,7 @@ def test_all_core_skill_pairs_fit_preview_budget_with_skill_dir_headers() -> Non
     sections: dict[str, str] = {}
     for skill_name in CORE_SKILLS:
         skill_dir = SKILLS_DIR / skill_name
-        parsed = _parse_skill(
+        parsed = parse_skill(
             (skill_dir / "SKILL.md").read_bytes(), skill_dir / "SKILL.md", strict=True
         )
         support = _support_relpaths(skill_dir)

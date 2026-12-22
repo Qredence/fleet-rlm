@@ -4,7 +4,7 @@ import re
 from collections.abc import Sequence
 from importlib.metadata import version as installed_version
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -33,6 +33,15 @@ def psycopg_url(url: str) -> str:
         raise ValueError("Database URL must start with postgresql:// or postgresql+psycopg://")
     return f"postgresql+psycopg://{rest}"
 
+
+# Limits a workspace can change. Settings and the settings API check the same ranges.
+RlmMaxIters = Annotated[int, Field(ge=1, le=100)]
+RlmMaxLlmCalls = Annotated[int, Field(ge=1, le=500)]
+RlmMaxOutputChars = Annotated[int, Field(ge=500, le=200_000)]
+RlmMaxDepth = Annotated[int, Field(ge=1, le=7)]
+HistoryMaxTurns = Annotated[int, Field(ge=0, le=100)]
+HistoryMaxChars = Annotated[int, Field(ge=1_000, le=200_000)]
+ExecTimeoutSeconds = Annotated[int, Field(ge=5, le=600)]
 
 # Non-secret settings shared by worker environments and evaluation fingerprints.
 RLM_LIMITS = {
@@ -88,7 +97,7 @@ class Settings(BaseSettings):
     daytona_network_allow_domains: list[str] = Field(default_factory=list)
     daytona_optimize_spot: bool = False
     daytona_otel_enabled: bool = False
-    daytona_exec_timeout_seconds: int = Field(default=120, ge=5, le=600)
+    daytona_exec_timeout_seconds: ExecTimeoutSeconds = 120
 
     tavily_api_key: SecretStr | None = Field(
         default=None, validation_alias="TAVILY_API_KEY", repr=False
@@ -115,12 +124,12 @@ class Settings(BaseSettings):
     allow_private_llm_endpoints: bool = False
     allow_local_interpreter: bool = False
 
-    rlm_max_iters: int = Field(default=20, ge=1, le=100)
-    rlm_max_llm_calls: int = Field(default=50, ge=1, le=500)
-    rlm_max_output_chars: int = Field(default=10_000, ge=500, le=200_000)
-    rlm_max_depth: int = Field(default=4, ge=1, le=7)
-    history_max_turns: int = Field(default=8, ge=0, le=100)
-    history_max_chars: int = Field(default=16_000, ge=1_000, le=200_000)
+    rlm_max_iters: RlmMaxIters = 20
+    rlm_max_llm_calls: RlmMaxLlmCalls = 50
+    rlm_max_output_chars: RlmMaxOutputChars = 10_000
+    rlm_max_depth: RlmMaxDepth = 4
+    history_max_turns: HistoryMaxTurns = 8
+    history_max_chars: HistoryMaxChars = 16_000
 
     skills_dir: Path = Path("skills")
     # Set only for offline optimization workers: a snapshot of the installed skills in Postgres.

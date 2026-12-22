@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- The model picker lists a gateway's models when the gateway labels them `"type": "model"`, as Anthropic's API does, or returns them under `models`.
 - A workspace file named like a Python module, such as `json.py`, no longer breaks file browsing, Python execution, and every later turn in its session.
 
 ### Removed

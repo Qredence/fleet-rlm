@@ -3,24 +3,27 @@
 import asyncio
 from datetime import UTC, datetime
 from html import escape
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from .. import chatgpt_plan, llm_registry
 from .. import db as store
 from ..config import scrub_secrets
 from .dependencies import (
     _PROXY_HEADERS,
+    DisplayName,
+    OptionalText,
+    Runtime,
     RuntimeDep,
-    _clean_display_name,
     _local_chatgpt,
+    _refuse_null,
     require_provider_admin,
 )
-from .models import LLMProviderModelItem, cached_models
+from .models import cached_models
 
 router = APIRouter()
 callback_router = APIRouter()
@@ -126,7 +129,7 @@ class LLMProviderView(BaseModel):
     has_api_key: bool
     api_key_hint: str | None = None
     default_model: str | None = None
-    cached_models: list[LLMProviderModelItem] = Field(default_factory=list)
+    cached_models: list[llm_registry.ProviderModel] = Field(default_factory=list)
     last_tested_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
@@ -153,21 +156,31 @@ class _ProviderEndpoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     api_mode: llm_registry.ProviderApiMode | None = None
-    base_url: str | None = None
+    base_url: OptionalText = None
     api_key: SecretStr | None = Field(default=None, repr=False)
+
+    @property
+    def submitted_key(self) -> str | None:
+        return (self.api_key.get_secret_value().strip() or None) if self.api_key else None
 
 
 class LLMProviderCreate(_ProviderEndpoint):
-    name: str = Field(min_length=1, max_length=120)
+    name: DisplayName
     dialect: llm_registry.ProviderDialect
-    default_model: str | None = None
+    default_model: OptionalText = None
 
 
 class LLMProviderUpdate(_ProviderEndpoint):
-    name: str | None = None
+    name: DisplayName | None = None
     dialect: llm_registry.ProviderDialect | None = None
     clear_api_key: bool = False
-    default_model: str | None = None
+    default_model: OptionalText = None
+
+    _not_null = field_validator("name", "dialect", "api_mode", mode="before")(_refuse_null)
+
+    @property
+    def clears_key(self) -> bool:
+        return self.clear_api_key or ("api_key" in self.model_fields_set and self.api_key is None)
 
 
 class LLMProviderProbeRequest(_ProviderEndpoint):
@@ -177,14 +190,14 @@ class LLMProviderProbeRequest(_ProviderEndpoint):
 
 class LLMProviderProbeResponse(BaseModel):
     ok: bool
-    models: list[LLMProviderModelItem] = Field(default_factory=list)
+    models: list[llm_registry.ProviderModel] = Field(default_factory=list)
     count: int = 0
     error: str | None = None
 
 
 class LLMProviderModelsResponse(BaseModel):
     provider: LLMProviderView
-    models: list[LLMProviderModelItem]
+    models: list[llm_registry.ProviderModel]
     count: int
 
 
@@ -219,26 +232,33 @@ async def list_optimization_providers(runtime: RuntimeDep) -> LLMProviderListRes
     )
 
 
+async def _get_provider(runtime: Runtime, provider_id: UUID) -> store.LLMProvider:
+    provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
+    if provider is None:
+        raise HTTPException(404, "LLM provider not found")
+    return provider
+
+
 async def _validated_base(
-    runtime: RuntimeDep, dialect: llm_registry.ProviderDialect, value: str | None
-):
-    raw = (value or "").strip()
-    if not raw:
+    runtime: Runtime, dialect: llm_registry.ProviderDialect, base_url: str | None
+) -> str | None:
+    if base_url is None:
         if llm_registry.PROVIDER_DIALECTS[dialect].requires_base_url:
             raise HTTPException(422, f"Dialect '{dialect}' requires an explicit base_url")
         return None
     try:
         return await asyncio.to_thread(
             llm_registry.validate_endpoint_url,
-            raw,
+            base_url,
             allow_private=runtime.settings.allow_private_llm_endpoints,
         )
     except llm_registry.EndpointValidationError as error:
         raise HTTPException(422, str(error)) from error
 
 
-def _protected_key(runtime: RuntimeDep, raw_key: str):
-    if not raw_key:
+def _protected_key(runtime: Runtime, key: str | None) -> tuple[str | None, str | None]:
+    """Encrypt a key and return it with the hint that Settings shows."""
+    if key is None:
         return None, None
     if not llm_registry.encryption_configured(runtime.settings):
         raise HTTPException(
@@ -247,12 +267,10 @@ def _protected_key(runtime: RuntimeDep, raw_key: str):
             "keys (keyless local endpoints like Ollama/vLLM work without an API key).",
         )
     try:
-        ciphertext = llm_registry.encrypt_secret(raw_key, runtime.settings)
+        ciphertext = llm_registry.encrypt_secret(key, runtime.settings)
     except llm_registry.CredentialEncryptionError as error:
         raise HTTPException(400, str(error)) from error
-    hint = llm_registry.mask_secret_hint(raw_key)
-
-    return ciphertext, hint
+    return ciphertext, llm_registry.mask_secret_hint(key)
 
 
 @router.post(
@@ -264,25 +282,18 @@ async def create_optimization_provider(
     payload: LLMProviderCreate,
     runtime: RuntimeDep,
 ) -> LLMProviderView:
-    name = _clean_display_name(payload.name, field_label="Provider name", max_length=120)
     spec = llm_registry.PROVIDER_DIALECTS[payload.dialect]
-    api_mode: llm_registry.ProviderApiMode = (
-        payload.api_mode if payload.api_mode is not None else spec.default_api_mode
-    )
-
-    validated_base = await _validated_base(runtime, payload.dialect, payload.base_url)
-    raw_key = payload.api_key.get_secret_value().strip() if payload.api_key is not None else ""
-    ciphertext, hint = _protected_key(runtime, raw_key)
-    default_model = (payload.default_model or "").strip() or None
+    base_url = await _validated_base(runtime, payload.dialect, payload.base_url)
+    ciphertext, hint = _protected_key(runtime, payload.submitted_key)
     created = await store.create_llm_provider(
         runtime.sessionmaker,
-        name=name,
+        name=payload.name,
         dialect=payload.dialect,
-        api_mode=api_mode,
-        base_url=validated_base,
+        api_mode=payload.api_mode or spec.default_api_mode,
+        base_url=base_url,
         api_key_ciphertext=ciphertext,
         api_key_hint=hint,
-        default_model=default_model,
+        default_model=payload.default_model,
     )
     return _provider_view(created)
 
@@ -305,68 +316,27 @@ async def update_optimization_provider(
     payload: LLMProviderUpdate,
     runtime: RuntimeDep,
 ) -> LLMProviderView:
-    existing = await store.get_llm_provider(runtime.sessionmaker, provider_id)
-    if existing is None:
-        raise HTTPException(404, "LLM provider not found")
-
-    changes: dict[str, Any] = {}
+    existing = await _get_provider(runtime, provider_id)
+    changes = payload.model_dump(exclude_unset=True, exclude={"api_key", "clear_api_key"})
+    dialect = payload.dialect or existing.dialect
     endpoint_changed = False
-    if "name" in payload.model_fields_set:
-        if payload.name is None:
-            raise HTTPException(422, "Provider name cannot be null")
-        changes["name"] = _clean_display_name(
-            payload.name, field_label="Provider name", max_length=120
+    if changes.keys() & {"base_url", "dialect"}:
+        base_url = await _validated_base(
+            runtime, dialect, changes.get("base_url", existing.base_url)
         )
-
-    effective_dialect = payload.dialect or existing.dialect
-    if "dialect" in payload.model_fields_set:
-        if payload.dialect is None:
-            raise HTTPException(422, "Provider dialect cannot be null")
-        changes["dialect"] = payload.dialect
-
-    if "api_mode" in payload.model_fields_set:
-        if payload.api_mode is None:
-            raise HTTPException(422, "Provider api_mode cannot be null")
-        changes["api_mode"] = payload.api_mode
-
-    fields = payload.model_fields_set
-    if fields & {"base_url", "dialect"}:
-        candidate_base = await _validated_base(
-            runtime,
-            effective_dialect,
-            payload.base_url if "base_url" in fields else existing.base_url,
+        endpoint_changed = _provider_endpoint_changed(existing, dialect, base_url)
+        if "base_url" in changes:
+            changes["base_url"] = base_url
+    if payload.clears_key:
+        changes |= {"api_key_ciphertext": None, "api_key_hint": None}
+    elif payload.submitted_key:
+        changes["api_key_ciphertext"], changes["api_key_hint"] = _protected_key(
+            runtime, payload.submitted_key
         )
-        endpoint_changed = _provider_endpoint_changed(existing, effective_dialect, candidate_base)
-        if (
-            existing.api_key_ciphertext
-            and endpoint_changed
-            and not payload.clear_api_key
-            and (
-                "api_key" not in payload.model_fields_set
-                or (payload.api_key is not None and not payload.api_key.get_secret_value().strip())
-            )
-        ):
-            raise HTTPException(
-                422, "Replace or clear the saved API key when changing the endpoint"
-            )
-        if "base_url" in payload.model_fields_set:
-            changes["base_url"] = candidate_base
-
-    if payload.clear_api_key or ("api_key" in payload.model_fields_set and payload.api_key is None):
-        changes["api_key_ciphertext"] = None
-        changes["api_key_hint"] = None
-    elif "api_key" in payload.model_fields_set and payload.api_key is not None:
-        raw_key = payload.api_key.get_secret_value().strip()
-        if raw_key:
-            changes["api_key_ciphertext"], changes["api_key_hint"] = _protected_key(
-                runtime, raw_key
-            )
-
-    if "default_model" in payload.model_fields_set:
-        changes["default_model"] = (payload.default_model or "").strip() or None
-
+    elif endpoint_changed and existing.api_key_ciphertext:
+        raise HTTPException(422, "Replace or clear the saved API key when changing the endpoint")
     if endpoint_changed or "api_key_ciphertext" in changes:
-        changes.update(cached_models_json=[], last_tested_at=None)
+        changes |= {"cached_models_json": [], "last_tested_at": None}
     updated = await store.update_llm_provider(
         runtime.sessionmaker, provider_id, expected_updated_at=existing.updated_at, **changes
     )
@@ -394,56 +364,33 @@ async def probe_optimization_provider(
     payload: LLMProviderProbeRequest,
     runtime: RuntimeDep,
 ) -> LLMProviderProbeResponse:
-    stored: store.LLMProvider | None = None
-    if payload.provider_id is not None:
-        stored = await store.get_llm_provider(runtime.sessionmaker, payload.provider_id)
-        if stored is None:
-            raise HTTPException(404, "LLM provider not found")
-
-    dialect = payload.dialect or (stored.dialect if stored is not None else None)
+    stored = await _get_provider(runtime, payload.provider_id) if payload.provider_id else None
+    dialect = payload.dialect or (stored.dialect if stored else None)
     if dialect is None:
         raise HTTPException(422, "Provide dialect or an existing provider_id to probe")
-
-    base_url = (
-        ((payload.base_url or "").strip() or None)
-        if "base_url" in payload.model_fields_set
-        else (stored.base_url if stored is not None else None)
-    )
-    raw_key: str | None = None
-    if payload.api_key is not None and payload.api_key.get_secret_value().strip():
-        raw_key = payload.api_key.get_secret_value().strip()
-    elif stored is not None and stored.api_key_ciphertext:
+    base_url = payload.base_url
+    if stored and "base_url" not in payload.model_fields_set:
+        base_url = stored.base_url
+    key = payload.submitted_key
+    if key is None and stored and stored.api_key_ciphertext:
         if _provider_endpoint_changed(stored, dialect, base_url):
             raise HTTPException(
                 422, "Enter a key for the new endpoint or probe without a saved provider"
             )
         try:
-            raw_key = llm_registry.decrypt_secret(stored.api_key_ciphertext, runtime.settings)
+            key = llm_registry.decrypt_secret(stored.api_key_ciphertext, runtime.settings)
         except llm_registry.CredentialEncryptionError as error:
-            return LLMProviderProbeResponse(ok=False, models=[], count=0, error=str(error))
-
-    extra_secrets = [raw_key] if raw_key else []
+            return LLMProviderProbeResponse(ok=False, error=str(error))
     try:
-        raw_models = await llm_registry.fetch_provider_models(
+        models = await llm_registry.fetch_provider_models(
             dialect,
             base_url,
-            raw_key,
+            key,
             allow_private=runtime.settings.allow_private_llm_endpoints,
         )
-    except (
-        llm_registry.EndpointValidationError,
-        llm_registry.ProviderProbeError,
-        ValueError,
-    ) as error:
-        return LLMProviderProbeResponse(
-            ok=False,
-            models=[],
-            count=0,
-            error=scrub_secrets(str(error), extra_secrets),
-        )
-
-    models = [LLMProviderModelItem.model_validate(item) for item in raw_models]
-    return LLMProviderProbeResponse(ok=True, models=models, count=len(models), error=None)
+    except (llm_registry.ProviderProbeError, ValueError) as error:
+        return LLMProviderProbeResponse(ok=False, error=scrub_secrets(str(error), [key or ""]))
+    return LLMProviderProbeResponse(ok=True, models=models, count=len(models))
 
 
 @router.post(
@@ -454,41 +401,33 @@ async def refresh_optimization_provider_models(
     provider_id: UUID,
     runtime: RuntimeDep,
 ) -> LLMProviderModelsResponse:
-    provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
-    if provider is None:
-        raise HTTPException(404, "LLM provider not found")
-
-    provider_version = provider.updated_at
-    raw_key: str | None = None
+    provider = await _get_provider(runtime, provider_id)
+    version = provider.updated_at
+    key: str | None = None
     if provider.api_key_ciphertext:
         try:
-            raw_key = llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+            key = llm_registry.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
         except llm_registry.CredentialEncryptionError as error:
             raise HTTPException(400, str(error)) from error
-
-    extra_secrets = [raw_key] if raw_key else []
     try:
-        raw_models = await llm_registry.fetch_provider_models(
+        models = await llm_registry.fetch_provider_models(
             provider.dialect,
             provider.base_url,
-            raw_key,
+            key,
             allow_private=runtime.settings.allow_private_llm_endpoints,
         )
-    except llm_registry.EndpointValidationError as error:
-        raise HTTPException(422, scrub_secrets(str(error), extra_secrets)) from error
-    except llm_registry.ProviderProbeError as error:
-        raise HTTPException(502, scrub_secrets(str(error), extra_secrets)) from error
-
+    except (llm_registry.EndpointValidationError, llm_registry.ProviderProbeError) as error:
+        status = 422 if isinstance(error, llm_registry.EndpointValidationError) else 502
+        raise HTTPException(status, scrub_secrets(str(error), [key or ""])) from error
     updated = await store.update_llm_provider(
         runtime.sessionmaker,
         provider_id,
-        expected_updated_at=provider_version,
-        cached_models_json=raw_models,
+        expected_updated_at=version,
+        cached_models_json=[model.model_dump(exclude_none=True) for model in models],
         last_tested_at=datetime.now(UTC),
     )
     if updated is None:
         raise HTTPException(404, "LLM provider not found")
-    models = [LLMProviderModelItem.model_validate(item) for item in raw_models]
     return LLMProviderModelsResponse(
         provider=_provider_view(updated),
         models=models,

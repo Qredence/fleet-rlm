@@ -3316,6 +3316,15 @@ async def test_live_skill_selection_and_ab_results():
         ("---\nname: broken\ndescription: [\n---\nBody", "YAML"),
         ("---\nname: bad--name\ndescription: Desc\n---\nBody", "kebab-case"),
         ("---\nname: broken\ndescription: Desc\n---\n", "instructions"),
+        ("---\nname: broken\ndescription: 5\n---\nBody", "description must be a nonempty string"),
+        (
+            "---\nname: broken\ndescription: Desc\nallowed-tools: [1]\n---\nBody",
+            "allowed-tools must contain nonempty names",
+        ),
+        (
+            "---\nname: broken\ndescription: Desc\nmcp_servers: !!set {a, b}\n---\nBody",
+            "mcp_servers must contain nonempty names",
+        ),
         ("---\nname: broken\ndescription: " + "x" * 1025 + "\n---\nBody", "1024"),
         ("x" * 65537, "64 KiB"),
     ],

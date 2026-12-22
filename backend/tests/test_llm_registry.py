@@ -23,6 +23,7 @@ from fleet_rlm.llm_registry import (
     PROVIDER_DIALECTS,
     CredentialEncryptionError,
     EndpointValidationError,
+    ProviderModel,
     ProviderProbeError,
     build_dspy_lm,
     chat_reasoning_efforts,
@@ -31,6 +32,7 @@ from fleet_rlm.llm_registry import (
     encryption_configured,
     fetch_provider_models,
     mask_secret_hint,
+    parse_models,
     resolve_decision_lm,
     settings_lm,
     validate_database_url,
@@ -353,22 +355,49 @@ async def test_fetch_provider_models_all_auth_dialects(monkeypatch: pytest.Monke
     )
 
     ant_models = await fetch_provider_models("anthropic", None, "ant-key")
-    assert [m["id"] for m in ant_models] == ["claude-haiku-4-5", "claude-sonnet-4-5"]
+    assert [model.id for model in ant_models] == ["claude-haiku-4-5", "claude-sonnet-4-5"]
 
     gem_models = await fetch_provider_models("gemini", None, "gem-key")
-    assert gem_models == [{"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro"}]
+    assert gem_models == [ProviderModel(id="gemini-2.5-pro", label="Gemini 2.5 Pro")]
 
     ts_models = await fetch_provider_models("typesafe", None, "ts-key")
-    assert ts_models == [{"id": "jev-latest", "label": "jev-latest"}]
+    assert ts_models == [ProviderModel(id="jev-latest", label="jev-latest")]
 
     # TypeSafe with /v1 already on base_url must not double /v1/v1/models
     ts_models_v1 = await fetch_provider_models("typesafe", "https://api.typesafe.ai/v1", "ts-key")
-    assert ts_models_v1 == [{"id": "jev-latest", "label": "jev-latest"}]
+    assert ts_models_v1 == ts_models
 
     gw_models = await fetch_provider_models(
         "openai_compatible", "https://gw.example.test/v1", "gw-key"
     )
-    assert gw_models == [{"id": "gpt-4o-mini", "label": "gpt-4o-mini"}]
+    assert gw_models == [ProviderModel(id="gpt-4o-mini", label="gpt-4o-mini")]
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"id": "a", "name": "A"}, ProviderModel(id="a", label="A")),
+        ({"id": "a", "display_name": "A", "name": "b"}, ProviderModel(id="a", label="A")),
+        ({"id": "a", "owned_by": " acme "}, ProviderModel(id="a", label="a", owned_by="acme")),
+        ({"name": "models/a"}, ProviderModel(id="a", label="a")),
+        ({"id": "a", "type": 3, "architecture": "x"}, ProviderModel(id="a", label="a")),
+        ({"id": "two words"}, None),
+        ({"id": "a\u200b"}, None),
+        ({"id": "a", "type": "image"}, None),
+        ({}, None),
+        ("a", None),
+    ],
+)
+def test_parse_models_reads_what_providers_send(entry, expected) -> None:
+    found = [expected] if expected else []
+    assert parse_models({"data": [entry]}) == found
+    assert parse_models({"models": [entry]}) == found
+
+
+@pytest.mark.parametrize("payload", [[], None, {}, {"data": {}}, {"data": None}, {"models": "a"}])
+def test_parse_models_refuses_a_payload_without_a_list(payload) -> None:
+    with pytest.raises(ProviderProbeError):
+        parse_models(payload)
 
 
 async def test_fetch_provider_models_blocks_redirects_and_oversized_responses(
