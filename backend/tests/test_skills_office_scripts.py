@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills import SkillRegistry, render_active_skills
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
@@ -139,6 +139,20 @@ def test_office_skills_frontmatter_budget_and_deleted_document_extraction():
         for right in OFFICE_SKILLS[idx + 1 :]:
             pair_text = rendered_sections[left] + "\n\n" + rendered_sections[right]
             assert len(pair_text) <= 4000, f"Pair ({left}, {right}) exceeds 4000 preview chars"
+
+
+def test_pptx_skill_import_lines_work_as_written(monkeypatch):
+    skills = [s for s in SkillRegistry.load(SKILLS_DIR).skills if s.name in ("docx", "pptx")]
+    active_skills = render_active_skills(
+        skills, skill_dirs={skill.name: str(SKILLS_DIR / skill.name) for skill in skills}
+    )
+    pptx = next(skill for skill in skills if skill.name == "pptx")
+    snippet = pptx.body.split("```python\n")[1].split("```")[0]
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    namespace = {"active_skills": active_skills}
+    exec(snippet, namespace)
+    assert namespace["skill_dir"] == str(SKILLS_DIR / "pptx")
+    assert callable(namespace["render_pptx_slides"])
 
 
 def test_office_skills_have_no_banned_imports_or_terms_and_isolate_soffice():

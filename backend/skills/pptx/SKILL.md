@@ -3,9 +3,12 @@ name: pptx
 description: Create PowerPoint (.pptx) briefing decks or update supplied .pptx templates, titles, and embedded charts while preserving layouts, sibling slides, category order, and captions. Use when building or editing a .pptx file; not for standalone PNG/SVG charts.
 ---
 
-`skill_dir` = `Skill dir:` above; do not print its files unless a call errors.
+Start with these lines as written. Do not print the skill's files unless a call errors.
 
 ```python
+import sys
+
+skill_dir = active_skills.split("## pptx\nSkill dir: ")[1].split(" (")[0]
 sys.path.insert(0, f"{skill_dir}/scripts")
 from pptx_tools import inspect_pptx, render_pptx_slides, update_chart_series
 # inspect_pptx(path) -> {"slides":[{"slide_index","title","layout","shapes","charts","notes"}]}
