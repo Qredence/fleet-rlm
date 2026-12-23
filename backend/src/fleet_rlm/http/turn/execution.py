@@ -368,7 +368,6 @@ class TurnExecution:
                 ),
                 run_id=self.root_id,
                 emit=self.emitter(manifest, selection),
-                opened_files=self.project.opened if self.project else None,
                 session_tools=[
                     *session_tools(
                         self.runtime.sessionmaker,

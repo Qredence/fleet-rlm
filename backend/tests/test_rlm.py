@@ -4,14 +4,13 @@ import asyncio
 import json
 import os
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import dspy
 import pytest
 from dspy.clients.call_context import stream_emitted
 from dspy.lm15 import Message, Response, Usage
-from dspy.primitives.repl_types import REPLEntry
 from dspy.utils.dummies import DummyLM
 from dspy.utils.exceptions import AdapterParseError, LMUnexpectedError
 from pydantic import ValidationError
@@ -33,9 +32,7 @@ from fleet_rlm.resources import BACKEND_ROOT
 from fleet_rlm.rlm import (
     TurnTelemetry,
     WorkspaceAdapter,
-    bound_history,
     build_program,
-    invoke_workspace,
     strip_dynamic_tool_docs,
 )
 from fleet_rlm.rlm.adapter import _CORRECTIVE_XML_INSTRUCTIONS
@@ -61,21 +58,7 @@ from fleet_rlm.tools import (
 )
 
 
-def test_bounded_history_and_optimized_state(settings, tmp_path):
-    base = dspy.History(
-        messages=[
-            {"iteration": "1/20", "task": "old"},
-            {"iteration": "2/20", "answer": "old answer"},
-            {"iteration": "1/20", "task": "recent"},
-            {"iteration": "2/20", "answer": "recent answer"},
-        ]
-    )
-    recent = bound_history(base, 1, 1000)
-    assert recent.messages == base.messages[-2:]
-    bounded = bound_history(base, 8, len(recent.model_dump_json()) - 1)
-    assert bounded.messages == base.messages[-1:]
-    bounded.messages[-1]["answer"] = "changed"
-    assert base.messages[-1]["answer"] == "recent answer"
+def test_optimized_state_keeps_fleets_guidance(settings, tmp_path):
     program = build_program(settings, [])
     program.generate_action.signature = program.generate_action.signature.with_instructions(
         "Optimized workspace prompt"
@@ -89,59 +72,31 @@ def test_bounded_history_and_optimized_state(settings, tmp_path):
     assert restored.generate_action.signature.instructions == expected
 
 
-@pytest.mark.parametrize("adapter", [dspy.XMLAdapter(), dspy.JSONAdapter()])
-def test_action_replay_retains_calculation_after_error(settings, adapter):
-    conf = settings.model_copy(update={"history_max_chars": 1600, "history_max_turns": 0})
-    program = build_program(conf, [])
-    signature = program.generate_action.signature
-    assert (
-        "Use markdown code block" not in signature.output_fields["code"].json_schema_extra["desc"]
+async def test_each_step_sees_every_earlier_step_in_full(settings, tmp_path):
+    model = DummyLM(
+        [
+            {"plan": "First", "code": "print('a' * 9_000)"},
+            {"plan": "Second", "code": "print('b' * 9_000)"},
+            {"plan": "Fail", "code": "1 / 0"},
+            {"plan": "Submit", "code": "SUBMIT('Done', [])"},
+        ]
     )
-    opened = {
-        "id": dict(
-            file_id="id",
-            project_path="source.csv",
-            revision=3,
-            freshness="source",
-            path="/tmp/staged.csv",
-            secret="never render",
-        ),
-    }
-
-    def run(*, history_processor, **kwargs):
-        replay = history_processor(dspy.History(messages=[])).model_copy(deep=True)
-        for i, output in enumerate(["total: 35", "[Error] SyntaxError", "x" * 20000], 1):
-            replay.messages.append(
-                {
-                    "iteration": f"{i}/20",
-                    "variables_info": ["skills" * 1000],
-                    "repl_entry": REPLEntry(code="print(total)", output=output),
-                }
-            )
-            replay = history_processor(replay)
-            assert len(replay.model_dump_json()) <= conf.history_max_chars
-            rendered = str(replay.format(adapter, signature))
-            assert "total: 35" in rendered
-            assert rendered.count("/tmp/staged.csv") == 1
-            assert "never render" not in rendered
-            if i == 2:
-                assert "SyntaxError" in rendered
-        replay.messages.append(
-            {
-                "iteration": "4/20",
-                "repl_entry": REPLEntry(code="SUBMIT('35', [])", output=""),
-                "answer": "35",
-                "artifact_paths": [],
-            }
+    await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Compare", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="steps",
+            emit=AsyncMock(),
+            root_lm=model,
+            sub_lm=model,
         )
-        return dspy.Prediction(history=replay, answer="35")
-
-    mock = Mock(side_effect=run, history_processor=program.history_processor)
-    result = invoke_workspace(mock, "compute", settings=conf, opened_files=opened)
-    assert result.history.messages[-1]["answer"] == "35"
-    assert "total: 35" in result.history.model_dump_json()
-    with pytest.raises(TypeError, match="task-scoped history"):
-        invoke_workspace(mock, "compute", settings=conf, history=dspy.History(messages=[]))
+    )
+    prompt = json.dumps(model.get_convo(3)[0])
+    assert "a" * 9_000 in prompt and "b" * 9_000 in prompt and "ZeroDivisionError" in prompt
+    assert "Use markdown code block" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -828,7 +783,7 @@ async def test_turn_telemetry_detects_real_iteration_limit(settings, tmp_path):
 
     result = await run_workspace_task(
         Workspace(
-            settings.model_copy(update={"rlm_max_iters": 1, "history_max_chars": 0}),
+            settings.model_copy(update={"rlm_max_iters": 1}),
             inputs=WorkspaceInputs(task="Inspect evidence", files_manifest=[], memories=[]),
             interpreter_factory=make_interpreter_factory(
                 LocalSandbox(tmp_path), settings, asyncio.get_running_loop()

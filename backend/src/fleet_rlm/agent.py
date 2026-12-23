@@ -102,13 +102,11 @@ class Workspace:
     selection: SkillSelection | None = None
     skill_dirs: Mapping[str, str] = field(default_factory=dict)
     session_tools: Sequence[dspy.Tool] = ()
-    opened_files: Mapping | None = None
     optimized_state: dict[str, Any] | None = None
     callbacks: tools.ChildCallbacks | None = None
     activity: RunActivity | None = None
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
     adapter: dspy.Adapter = field(init=False)
-    web_progress: tools.WebProgress = field(init=False, default_factory=tools.WebProgress)
     delegation: DelegationBudget = field(init=False)
     tools_for_run: list[dspy.Tool] = field(init=False, default_factory=list)
     active_skills: str = field(init=False, default="")
@@ -243,9 +241,7 @@ class _Run:
             arguments = kwargs.get("arguments", {}) if name == CALL_TOOL else kwargs
             parameter = "query" if tool_name == "web_search" else "url"
             target = arguments.get(parameter, args[0] if args else None)
-            return await workspace.web_progress.invoke(
-                workspace.emit, self.id, tool_name, target, invoke
-            )
+            return await tools.observe_web_call(workspace.emit, self.id, tool_name, target, invoke)
         query_count, argument = workspace.delegation.observe(
             name, args, kwargs, workspace.telemetry
         )
@@ -339,7 +335,6 @@ class _Run:
                 sub_lm=workspace.sub_lm,
                 optimized_state=workspace.optimized_state,
             )
-            workspace.web_progress.attach(program, workspace.tools_for_run)
             program.generate_action.callbacks.append(self.action)
             with _observe_workspace(
                 workspace.activity, self.depth, workspace.sub_lm, workspace.selection
@@ -347,8 +342,6 @@ class _Run:
                 prediction = invoke_workspace(
                     program,
                     self.prompt,
-                    settings=workspace.settings,
-                    opened_files=None if self.depth else workspace.opened_files,
                     child_lm=workspace.sub_lm if self.depth else None,
                     files_manifest=[
                         item
