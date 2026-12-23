@@ -22,6 +22,7 @@ from .optimize.common import (
     write_json_atomic,
 )
 from .skills import MAX_SKILL_BYTES, SkillRegistry, parse_skill, select_skills
+from .tracing import record
 
 ARTIFACT_PATH = "artifacts/chart-check/SKILL.md"
 _ORIGINAL = b"""---
@@ -229,7 +230,7 @@ def main() -> None:
                 report["mlflow_run_id"] = run_id
             write_json_atomic(report_path, {"report": report})
             if run_id:
-                mlflow.log_artifact(str(report_path))
+                record(mlflow.log_artifact, str(report_path))
     except asyncio.CancelledError:
         raise SystemExit(1) from None
 

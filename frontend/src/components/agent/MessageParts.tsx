@@ -1,4 +1,4 @@
-import { Activity, Brain, FolderDown } from 'lucide-react'
+import { Activity, FolderDown } from 'lucide-react'
 import { createContext, useContext, useState, type ComponentProps } from 'react'
 import type { ExtraProps } from 'streamdown/core'
 import { Markdown } from '@/components/Markdown'
@@ -8,14 +8,13 @@ import {
   Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle,
 } from '@/components/ui/trace'
 import type { Memory } from '@/lib/api'
-import type { FleetPart, RecordedSpan, RunActivity, WorkspaceFileEntry } from '@/lib/messages'
+import type { FleetPart, RunActivity, WorkspaceFileEntry } from '@/lib/messages'
 import { runActivityTitle } from '@/lib/run-activity'
 import { isInlineDocument } from '@/lib/workspace-browser'
 import { FileTree } from './FileTree'
-import { RecordedTrace } from './ExecutionEvidence'
 import { PythonToolTrace } from './PythonToolTrace'
 import { SubagentTrace } from './SubagentTrace'
-import { RunActivityRow, TurnDetailsActivity, WebResearchActivity, type TraceLinkResolver } from './TurnActivity'
+import { RunActivityRow, TurnDetailsActivity, WebCallRow } from './TurnActivity'
 
 function ChatMarkdownLink({ node: _node, href, children, ...props }: ComponentProps<'a'> & ExtraProps) {
   const opensNewTab = /^(?:https?:|\/\/)/i.test(href ?? '')
@@ -47,6 +46,43 @@ function AnswerLink({ href, children, ...attributes }: ComponentProps<'a'> & Ext
 }
 
 type ActionPart = Extract<FleetPart, { type: 'data-web-call' | 'tool-subagent' | 'tool-python_exec' }>
+type ActivityPart = ActionPart | Extract<FleetPart, { type: 'data-run-activity' }>
+
+interface ActivityRow {
+  part: ActivityPart
+  /** The model step that wrote this Python. */
+  predict?: RunActivity
+  /** What this Python called while it ran. */
+  calls: ActivityPart[]
+}
+
+const isAction = (part: FleetPart): part is ActionPart =>
+  part.type === 'data-web-call' || part.type === 'tool-subagent' || part.type === 'tool-python_exec'
+
+/** A step is one row. Its model call comes just before its Python, and the calls it made come after. */
+function activityRows(parts: ActivityPart[]) {
+  const rows: ActivityRow[] = []
+  let step: ActivityRow | undefined
+  for (const part of parts) {
+    const kind = part.type === 'data-run-activity' ? part.data.kind : undefined
+    if (kind === 'predict' || kind === 'publish') step = undefined
+    if (step && part.type !== 'tool-python_exec' && kind !== 'omitted') {
+      step.calls.push(part)
+      continue
+    }
+    const row: ActivityRow = { part, calls: [] }
+    if (part.type === 'tool-python_exec') {
+      const previous = rows.at(-1)?.part
+      if (previous?.type === 'data-run-activity' && previous.data.kind === 'predict') {
+        row.predict = previous.data
+        rows.pop()
+      }
+      step = row
+    }
+    rows.push(row)
+  }
+  return rows
+}
 
 // Saved turns from before `requested` was recorded spend a request on these outcomes.
 const spendingOutcomes = ['results', 'no_results', 'opened', 'truncated']
@@ -107,7 +143,7 @@ function Usage({ rows, errors, elapsed }: { rows: RunActivity[]; errors: number;
   </div>
 }
 
-export function MessageParts({ downloadSource, parts, live = false, openInline, preview, download, refine, resolveTraceLink, loadRecordedTrace }: {
+export function MessageParts({ downloadSource, parts, live = false, openInline, preview, download, refine }: {
   downloadSource?: SourceDownload
   parts: FleetPart[]
   live?: boolean
@@ -115,36 +151,28 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
   preview: (path: string) => void
   download: (path: string) => void
   refine?: () => Promise<Memory | null>
-  resolveTraceLink?: TraceLinkResolver
-  loadRecordedTrace?: (signal: AbortSignal) => Promise<{ spans: RecordedSpan[] }>
 }) {
   const [activityOpen, setActivityOpen] = useState<boolean>()
-  const submissionMarkers = new Set(parts.flatMap((part) =>
+  const submitted = new Set(parts.flatMap((part) =>
     part.type === 'data-python-submission' ? [part.data.tool_call_id] : [],
-  ))
-  const submissions = new Map(parts.flatMap((part) =>
-    part.type === 'tool-python_exec' && part.state === 'output-available'
-      && part.preliminary !== true && submissionMarkers.has(part.toolCallId)
-      ? [[part.toolCallId, part.output] as const] : [],
   ))
   const latestTree = parts.findLast((part) => part.type === 'data-file-tree')
   const publishedArtifacts = latestTree?.data.files.filter(file => file.kind === 'artifact') ?? []
   const answerFiles = { files: latestTree?.data.files ?? [], preview }
   const submittedPaths = new Set<string>()
   let hasArtifactList = false
-  for (const output of submissions.values()) {
-    if (typeof output !== 'object' || !Array.isArray(output.artifact_paths)) continue
+  for (const part of parts) {
+    if (part.type !== 'tool-python_exec' || part.state !== 'output-available' || part.preliminary || !submitted.has(part.toolCallId)) continue
+    if (typeof part.output !== 'object' || !Array.isArray(part.output.artifact_paths)) continue
     hasArtifactList = true
-    for (const path of output.artifact_paths) {
+    for (const path of part.output.artifact_paths) {
       if (typeof path === 'string') submittedPaths.add(path.replace(/^\/workspace\//, ''))
     }
   }
   const details = parts.find((part) => part.type === 'data-turn-details')
-  const isAction = (part: FleetPart): part is ActionPart => part.type === 'data-web-call' || part.type === 'tool-subagent'
-    || (part.type === 'tool-python_exec' && !submissions.has(part.toolCallId))
   const actions = parts.filter(isAction)
+  const steps = actions.filter((part) => part.type === 'tool-python_exec')
   const runtime = new Map(parts.flatMap(part => part.type === 'data-run-activity' ? [[part.data.id, part] as const] : []))
-  const recordedTrace = !live && details?.data.trace_url ? loadRecordedTrace : undefined
   const childrenByParent = new Map<string, RunActivity[]>()
   for (const { data } of runtime.values()) {
     if (data.parent_id && runtime.has(data.parent_id)) {
@@ -153,26 +181,15 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
       childrenByParent.set(data.parent_id, children)
     }
   }
-  function adjacent(index: number, direction: -1 | 1) {
-    let next = index + direction
-    while (parts[next]?.type === 'data-run-activity') next += direction
-    return next
-  }
-  const activity = parts.map((part, index) => ({ part, index })).filter(({ part, index }) => {
-    if (part.type === 'data-run-activity') {
-      return runtime.get(part.data.id) === part && (!part.data.parent_id || !runtime.has(part.data.parent_id))
-    }
-    if (part.type !== 'reasoning') return isAction(part)
-    const next = parts[adjacent(index, 1)]
-    return next?.type !== 'tool-python_exec' || submissions.has(next.toolCallId)
-  })
-  const recordedSubmissions = [...runtime.values()].filter(({ data }) => data.evidence?.python?.submission).length
+  const rows = activityRows(parts.filter((part): part is ActivityPart => part.type === 'data-run-activity'
+    ? runtime.get(part.data.id) === part && (!part.data.parent_id || !runtime.has(part.data.parent_id))
+    : isAction(part)))
   const webCalls = actions.filter((part) => part.type === 'data-web-call')
   // `used` is the turn-wide allowance shared with child agents, so count this scope's own requests.
   const providerRequests = webCalls.filter(({ data }) => data.requested ?? spendingOutcomes.includes(data.outcome)).length
   const models = [...runtime.values()].filter(({ data }) => data.kind === 'model')
   const counts = [
-    [actions.filter((part) => part.type === 'tool-python_exec').length + Math.min(recordedSubmissions, submissions.size), 'Python action'],
+    [steps.length, 'step'],
     [providerRequests, 'web request'],
     [webCalls.filter(({ data }) => data.outcome === 'reused').length, 'web reuse'],
     [webCalls.filter(({ data }) => data.outcome === 'suppressed').length, 'suppressed web open'],
@@ -206,6 +223,31 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
       : current?.type === 'tool-subagent' ? 'Delegating'
         : current?.type === 'data-run-activity' ? runActivityTitle(current.data) : 'Working'
 
+  function renderRow({ part, predict, calls }: ActivityRow) {
+    switch (part.type) {
+      case 'data-web-call':
+        return <WebCallRow key={part.id} call={part.data} live={live} />
+      case 'data-run-activity':
+        return <RunActivityRow key={part.data.id} row={part.data} childrenByParent={childrenByParent} preview={preview} />
+      case 'tool-subagent':
+        return (
+          <SubagentTrace key={part.toolCallId} part={part} live={live}>
+            {part.state === 'output-available' && (
+              <MessageParts parts={part.output.parts} live={live && part.preliminary === true} preview={preview} download={download} />
+            )}
+          </SubagentTrace>
+        )
+      case 'tool-python_exec':
+        return (
+          <PythonToolTrace key={part.toolCallId} part={part} number={steps.indexOf(part) + 1} live={live}
+            calls={calls.length > 0 && <Trace>{calls.map((call) => renderRow({ part: call, calls: [] }))}</Trace>}
+            model={predict && <Trace>{childrenByParent.get(predict.id)?.map((row) => (
+              <RunActivityRow key={row.id} row={row} childrenByParent={childrenByParent} preview={preview} />
+            ))}</Trace>} />
+        )
+    }
+  }
+
   function renderPart(part: FleetPart, index: number) {
     switch (part.type) {
       case 'data-skills':
@@ -221,41 +263,6 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
               </Badge>
             ))}
           </div>
-        )
-      case 'data-web-call':
-        return <WebResearchActivity key={part.id} calls={[part.data]} live={live} />
-      case 'data-run-activity':
-        return <RunActivityRow key={part.id ?? part.data.id} row={part.data} childrenByParent={childrenByParent} preview={preview} />
-      case 'reasoning': {
-        const streaming = live && part.state === 'streaming'
-        return (
-          <TraceCollapsible key={`${index}:${streaming}`} defaultOpen={streaming}>
-            <TraceCollapsibleTrigger>
-              <TraceLine status={streaming ? 'running' : undefined}>
-                <TraceIcon><Brain /></TraceIcon>
-                <TraceTitle>{streaming ? 'Reasoning' : 'Reasoning notes'}</TraceTitle>
-              </TraceLine>
-            </TraceCollapsibleTrigger>
-            <TraceCollapsibleContent>
-              <Markdown link={ChatMarkdownLink} streaming={streaming}>{part.text}</Markdown>
-            </TraceCollapsibleContent>
-          </TraceCollapsible>
-        )
-      }
-      case 'tool-python_exec': {
-        const previousIndex = adjacent(index, -1)
-        const previous = parts[previousIndex]
-        return <PythonToolTrace key={part.toolCallId} part={part} live={live}>
-          {previous?.type === 'reasoning' && renderPart(previous, previousIndex)}
-        </PythonToolTrace>
-      }
-      case 'tool-subagent':
-        return (
-          <SubagentTrace key={part.toolCallId} part={part} live={live}>
-            {part.state === 'output-available' && (
-              <MessageParts parts={part.output.parts} live={live && part.preliminary === true} preview={preview} download={download} />
-            )}
-          </SubagentTrace>
         )
       case 'data-file-tree': {
         if (part !== latestTree || (live && !hasArtifactList)) return null
@@ -294,7 +301,7 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {parts.map((part, index) => part.type === 'data-skills' && renderPart(part, index))}
-      {(activity.length > 0 || recordedTrace) && (
+      {rows.length > 0 && (
         <Trace>
           <TraceCollapsible open={activityOpen ?? live} onOpenChange={setActivityOpen}>
             <TraceCollapsibleTrigger>
@@ -308,8 +315,7 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
             <TraceCollapsibleContent>
               <Trace>
                 {!live && runtime.size > 0 && <Usage rows={[...runtime.values()].map(part => part.data)} errors={recovered + runtimeRecoveries} elapsed={details?.data.elapsed_ms} />}
-                {activity.map(({ part, index }) => renderPart(part, index))}
-                {recordedTrace && <RecordedTrace load={recordedTrace} />}
+                {rows.map(renderRow)}
               </Trace>
             </TraceCollapsibleContent>
           </TraceCollapsible>
@@ -317,11 +323,7 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
       )}
       {parts.map((part, index) => (part.type === 'text' || part.type === 'data-file-tree') && renderPart(part, index))}
       {answered && !live && downloadSource && <TurnSources rows={[...runtime.values()].map(part => part.data)} download={downloadSource} answer={parts.flatMap(part => part.type === 'text' ? [part.text] : []).join(' ')} />}
-      {(details || submissions.size > 0) && (
-        <Trace>
-          <TurnDetailsActivity details={details?.data} submissions={[...submissions.values()]} refine={live ? undefined : refine} resolveTraceLink={resolveTraceLink} />
-        </Trace>
-      )}
+      {details && <Trace><TurnDetailsActivity details={details.data} refine={live ? undefined : refine} /></Trace>}
     </div>
   )
 }

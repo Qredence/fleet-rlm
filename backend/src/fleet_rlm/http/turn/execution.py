@@ -137,7 +137,7 @@ class TurnExecution:
         self.trace = trace
         self.root_id = str(turn.run_id)
         self.telemetry = rlm.TurnTelemetry()
-        self.activity = RunActivity(prompt=turn.prompt, secrets=evidence_secrets(runtime.settings))
+        self.activity = RunActivity(secrets=evidence_secrets(runtime.settings))
         self.stream = ui_stream.UiStream(self.root_id, queue.put)
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
         # How far the turn got. Only a turn that fails or stops reads these back.
@@ -221,7 +221,7 @@ class TurnExecution:
         self.stage = "sandbox.acquire"
         existing_sandbox_id = session.daytona_sandbox_id
         with (
-            self.activity.step("sandbox") as (row_id, info),
+            self.activity.step("sandbox") as (_, info),
             workspace_span("daytona.sandbox.acquire") as span,
         ):
             sandbox = await chat_sandbox(
@@ -231,7 +231,6 @@ class TurnExecution:
             self.sandbox_id = self.turn.sandbox_for_cleanup = sandbox.id
             reused = sandbox.id == existing_sandbox_id
             info["reused"] = reused
-            self.activity.evidence(row_id, outputs={"Reused sandbox": reused})
             if span is not None:
                 record(
                     span.set_attributes,
@@ -297,10 +296,6 @@ class TurnExecution:
             )
             info.update(memories=len(task_memories), procedures=len(procedures))
             record_memory_evidence(self.activity, row_id, memories, procedures, task_memories)
-        self.activity.workspace_inputs = {
-            "Workspace files": [file.path for file in prepared.files],
-            "Selected skills": skill_names,
-        }
         return _Routed(selected_inputs, selection, memories, procedures, task_memories)
 
     def emitter(self, manifest: list[dict], selection: SkillSelection) -> tools.EventSink:
@@ -347,7 +342,6 @@ class TurnExecution:
             session.model_override,
             session.reasoning_override,
         )
-        tool_skills: dict[str, str] = {}
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,
@@ -389,16 +383,13 @@ class TurnExecution:
                 ],
                 selection=selection,
                 skill_dirs=skill_dirs,
-                host_tools=load_host_tools(
-                    self.runtime.skills, selection, settings, owners=tool_skills
-                ),
+                host_tools=load_host_tools(self.runtime.skills, selection, settings),
                 root_lm=root_lm,
                 sub_lm=self.turn.sub_lm,
                 optimized_state=prepared.active.rlm_state,
                 callbacks=tools.ChildCallbacks(self.start_child, self.finish_child),
                 telemetry=self.telemetry,
                 activity=self.activity,
-                tool_skills=tool_skills,
             )
         )
 
