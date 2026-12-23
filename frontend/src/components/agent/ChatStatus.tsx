@@ -28,7 +28,7 @@ export function ChatError({ chat, modelError, skillsError, projectError, retryDi
 
 function showsActivity(message?: FleetMessage) {
   return message?.role === 'assistant' && message.parts.some((part) => part.type.startsWith('tool-')
-    || part.type === 'reasoning' || part.type === 'data-web-call' || part.type === 'data-run-activity'
+    || part.type === 'data-web-call' || part.type === 'data-run-activity'
     || (part.type === 'text' && part.text.trim()))
 }
 

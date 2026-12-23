@@ -5,13 +5,12 @@ const runtimeOperations = {
   worker: { running: 'Starting Python worker', label: 'Python worker startup' },
   skill_route: { running: 'Checking for a skill', label: 'Skill routing' },
   skill_context: { running: 'Supplying skill instructions', label: 'Skill instructions' },
-  skill_tool: { running: 'Running skill tool', label: 'Skill tool' },
   memory: { running: 'Checking Fleet memory', label: 'Fleet memory lookup' },
   project_catalog: { running: 'Listing project files', label: 'Project catalog' },
   project_search: { running: 'Searching project context', label: 'Project search' },
   project_excerpt: { running: 'Reading conversation', label: 'Project conversation' },
   project_file: { running: 'Opening project file', label: 'Project file' },
-  predict: { running: 'Running DSPy Predict', label: 'DSPy Predict' },
+  predict: { running: 'Thinking', label: 'Model step' },
   model: { running: 'Calling model', label: 'Model call' },
   output_parse: { running: 'Parsing structured output', label: 'Structured output parse' },
   publish: { running: 'Publishing artifacts', label: 'Artifact publication' },
@@ -36,6 +35,10 @@ export function runActivityTitle(row: RunActivity): string {
   if (row.status === 'recovered') return row.error === 'xml_output' ? 'Recovered from XML parse error' : 'Recovered from structured output error'
 
   return completedTitle(row, model)
+}
+
+function tokenLabel({ input_tokens: input, output_tokens: output }: RunActivity) {
+  return input != null && output != null && `${input.toLocaleString()} tokens in, ${output.toLocaleString()} out`
 }
 
 function memoryTitle(row: RunActivity) {
@@ -73,9 +76,8 @@ function completedTitle(row: RunActivity, model: string) {
     case 'worker': return 'Python worker ready'
     case 'skill_route': return skillRouteTitle(row)
     case 'skill_context': return `Supplied skill instructions · ${skills}`
-    case 'skill_tool': return `Ran ${row.tool} · ${skills}`
     case 'memory': return memoryTitle(row)
-    case 'model': return `${row.cached ? 'Cache hit for' : 'Called'} ${model}${row.model ? ` · ${row.model}` : ''}`
+    case 'model': return [`${row.cached ? 'Cache hit for' : 'Called'} ${model}`, row.model, tokenLabel(row)].filter(Boolean).join(' · ')
     case 'publish': return row.artifacts ? `Published ${countLabel(row.artifacts, 'artifact')}` : 'No new artifacts to publish'
     case 'omitted': return `${countLabel(row.omitted ?? 0, 'additional activity row')} omitted`
     default: return runtimeOperations[row.kind].label

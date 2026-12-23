@@ -11,8 +11,6 @@ from uuid import UUID, uuid4
 
 import dspy
 
-from .activity import RunActivity
-
 ChildStatus = Literal["completed", "failed", "cancelled"]
 
 
@@ -28,11 +26,6 @@ class ChildRun:
 @dataclass(frozen=True, slots=True)
 class RunStartedEvent:
     kind: Literal["workspace", "llm_query"]
-
-
-@dataclass(frozen=True, slots=True)
-class ReasoningEvent:
-    text: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +98,6 @@ class RunResultEvent:
 
 type RunEvent = (
     RunStartedEvent
-    | ReasoningEvent
     | PythonExecStartedEvent
     | PythonExecProgressEvent
     | PythonExecCompletedEvent
@@ -252,27 +244,6 @@ class WebProgress:
             return trim_history(history)
 
         program.history_processor = refresh
-
-
-def observe_skill_tool(
-    activity: RunActivity | None,
-    depth: int,
-    tool_skills: Mapping[str, str] | None,
-    name: str | None,
-    invoke: Callable,
-) -> Callable:
-    if activity is None or depth != 0 or not tool_skills or not isinstance(name, str):
-        return invoke
-    owner = tool_skills.get(name)
-    if owner is None:
-        return invoke
-    tool = name
-
-    async def observed():
-        with activity.step("skill_tool", skills=[owner], tool=tool):
-            return await invoke()
-
-    return observed
 
 
 def delegation_tool(delegate: Callable[[str], Awaitable[dict]]) -> dspy.Tool:

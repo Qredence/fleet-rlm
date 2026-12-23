@@ -3,25 +3,18 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import dspy
 import mlflow
 import pytest
 from dspy.adapters.xml_adapter import XMLAdapter
-from dspy.lm15 import Message, Request, Response, StreamAssemblyError, TextPart, ThinkingPart, Usage
-from dspy.utils.dummies import DummyLM
+from dspy.lm15 import Message, Request, Response, StreamAssemblyError, Usage
 from dspy.utils.exceptions import AdapterParseError, LMStreamAssemblyError
 from mlflow.entities import SpanStatusCode
 from pydantic import SecretStr
-from support.sandbox import LocalSandbox
 
 from fleet_rlm import tracing
-from fleet_rlm.activity import RunActivity
-from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
-from fleet_rlm.interpreter import (
-    make_interpreter_factory,
-)
+from fleet_rlm.activity import RunActivity, public_transcript
 
 
 async def test_activity_reports_recovered_xml_and_usage_without_mlflow():
@@ -63,53 +56,8 @@ async def test_activity_reports_recovered_xml_and_usage_without_mlflow():
     assert failure["parent_id"] == model["parent_id"] == predict["id"]
     assert (failure["status"], failure["error"]) == ("recovered", "xml_output")
     assert (model["input_tokens"], model["output_tokens"]) == (11, 3)
-    assert predict["evidence"]["signature"] == {
-        "inputs": [{"name": "question", "type": "str"}],
-        "outputs": [{"name": "answer", "type": "str"}],
-    }
-    assert [event for event in predict["evidence"]["events"] if ".parse " in event] == [
-        "RecoveringXMLAdapter.parse failed",
-        "RecoveringXMLAdapter.parse completed",
-    ]
-    assert "RecoveringXMLAdapter.format completed" in predict["evidence"]["events"]
-    assert model["evidence"]["outputs"]["answer"] == "ok"
     assert (worker["status"], worker["error"]) == ("interrupted", "timeout")
     assert "private" not in json.dumps(rows)
-
-
-async def test_activity_redacts_model_and_call_credentials_before_a_parse_failure(monkeypatch):
-    model_key = "fixture-internal-model-passphrase"
-    call_key = "fixture-internal-call-passphrase"
-
-    class Engine:
-        def complete(self, request):
-            return Response(
-                id=None,
-                model=request.model,
-                finish_reason="stop",
-                message=Message.assistant(
-                    f"<answer>Gateway echoed {model_key} and {call_key}</answer>"
-                ),
-                usage=Usage(),
-            )
-
-    lm = dspy.LM("openai/gpt-4.1", api_key=model_key, cache=False)
-    monkeypatch.setattr("dspy.clients.execution._engine", lambda *_: (Engine(), "openai"))
-    activity = RunActivity()
-    with (
-        tracing.without_tracing(),
-        dspy.context(adapter=XMLAdapter()),
-        activity.models("primary"),
-        pytest.raises(AdapterParseError),
-    ):
-        dspy.Predict("question -> result")(
-            question="Check the response", lm=lm, config={"api_key": call_key}
-        )
-
-    rows = activity.close(timed_out=False)
-    model_output = next(row["evidence"]["outputs"] for row in rows if row["kind"] == "model")
-    assert model_output["answer"] == "Gateway echoed [REDACTED] and [REDACTED]"
-    assert model_key not in json.dumps(rows) and call_key not in json.dumps(rows)
 
 
 async def test_activity_retains_lifecycle_milestones_after_diagnostic_limit():
@@ -279,54 +227,41 @@ async def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
     )
 
 
-async def test_activity_records_an_action(settings, tmp_path):
-    """The Activity panel shows an action's signature, inputs, note, code and submission."""
-    task = "Check every row of the report. " * 100
-    activity = RunActivity(prompt=task)
-    code = "SUBMIT('42 rows', ['artifacts/rows.csv'])"
-    with tracing.without_tracing():
-        await run_workspace_task(
-            Workspace(
-                settings,
-                inputs=WorkspaceInputs(task=task, files_manifest=[], memories=[]),
-                interpreter_factory=make_interpreter_factory(
-                    LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
-                ),
-                run_id="recorded",
-                emit=AsyncMock(),
-                activity=activity,
-                root_lm=DummyLM([{"plan": "Count and submit.", "code": code}]),
-                sub_lm=DummyLM([]),
-            )
-        )
-    evidence = next(row for row in activity.rows() if row["kind"] == "predict")["evidence"]
-    assert evidence["signature"]["outputs"][-1] == {"name": "code", "type": "str"}
-    assert any(field["name"] == "variables_info" for field in evidence["signature"]["inputs"])
-    # The model sees a preview of a long task, so the panel does too.
-    shown = evidence["inputs"]["task"]
-    assert shown.startswith(task[:500]) and shown.endswith(task[-500:]) and len(shown) < len(task)
-    assert evidence["note"] == {"source": "Declared action note", "text": "Count and submit."}
-    assert evidence["python"]["code"] == code
-    assert evidence["python"]["submission"] is True
-    assert evidence["python"]["result"]["artifact_paths"] == ["artifacts/rows.csv"]
+async def test_evidence_is_redacted_and_added_to_its_row():
+    activity = RunActivity(secrets=("host-token-marker",))
+    row = activity.start("publish")
+    activity.evidence(row, outputs={"Note": "Saved with host-token-marker"})
+    activity.evidence(row, artifacts=["artifacts/rows.csv"])
+    activity.finish(row, artifacts=1)
+    assert activity.rows()[0]["evidence"] == {
+        "outputs": {"Note": "Saved with [REDACTED]"},
+        "artifacts": ["artifacts/rows.csv"],
+    }
 
 
-def test_activity_projects_declared_output_without_native_thinking():
-    from fleet_rlm.activity import redact_evidence, response_values
+def test_older_turns_are_read_without_thinking_text_or_copies():
+    def row(kind: str, **data):
+        return {"type": "data-run-activity", "data": {"id": kind, "kind": kind, **data}}
 
-    response = Response(
-        id=None,
-        model="fixture/model",
-        finish_reason="stop",
-        message=Message.assistant(
-            [
-                ThinkingPart(text="opaque-marker"),
-                TextPart(
-                    text="<think>private-marker</think><code>print('host-token-marker')</code>"
-                ),
-            ]
-        ),
-        usage=Usage(),
-    )
-    projected = redact_evidence(response_values(response), ("host-token-marker",))
-    assert projected == {"Finish reason": "stop", "code": "print('[REDACTED]')"}
+    published = row("publish", evidence={"artifacts": ["artifacts/rows.csv"]})
+    thinking = {"type": "reasoning", "text": "private"}
+    answer = {"type": "text", "text": "Done"}
+    message = {
+        "role": "assistant",
+        "parts": [
+            thinking,
+            row("predict", evidence={"python": {"code": "copied()"}}),
+            row("model", model="m", evidence={"outputs": {"code": "copied()"}}),
+            {"type": "data-web-call", "data": {"tool": "web_search"}},
+            row("skill_tool", tool="web_search"),
+            published,
+            {"type": "tool-subagent", "output": {"id": "child", "parts": [thinking, answer]}},
+        ],
+    }
+    assert public_transcript([message])[0]["parts"] == [
+        row("predict"),
+        row("model", model="m"),
+        {"type": "data-web-call", "data": {"tool": "web_search"}},
+        published,
+        {"type": "tool-subagent", "output": {"id": "child", "parts": [answer]}},
+    ]

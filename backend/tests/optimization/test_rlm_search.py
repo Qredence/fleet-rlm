@@ -3,7 +3,6 @@
 import asyncio
 import itertools
 import json
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -186,7 +185,7 @@ def test_optimize_rlm_holdout_gate_force_and_mlflow(
     monkeypatch.setattr(
         mlflow,
         "start_run",
-        lambda **_kwargs: nullcontext(SimpleNamespace(info=SimpleNamespace(run_id="run-1"))),
+        lambda **_kwargs: SimpleNamespace(info=SimpleNamespace(run_id="run-1")),
     )
     monkeypatch.setattr(
         mlflow.dspy,

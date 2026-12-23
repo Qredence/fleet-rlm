@@ -99,12 +99,6 @@ def test_unwrap_reads_what_sandbox_code_sends():
         assert dspy_internals.unwrap(plain) is plain
 
 
-def test_variable_preview_appears_in_the_prompt_text():
-    variable = dspy_internals.REPLVariable.from_value("task", "Count the rows")
-    assert variable.format().startswith("Variable: `task`")
-    assert variable.preview in variable.format()
-
-
 def test_backend_selection_reports_the_route():
     base = "https://models.example/v1"
     lm = dspy.LM("openai/gpt-test", api_key="offline", api_base=base)

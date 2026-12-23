@@ -47,13 +47,6 @@ def test_ui_frames_and_lossless_nested_snapshots():
     root = ui_stream.UiPartAccumulator("root")
     assert root.start() == {"type": "start", "messageId": "root"}
     assert root.data("skills", {"skills": [{"name": "csv", "score": 0.8}]})["type"] == "data-skills"
-    reason = list(root.reasoning("Check the input"))
-    assert [frame["type"] for frame in reason] == [
-        "reasoning-start",
-        "reasoning-delta",
-        "reasoning-end",
-    ]
-    assert len({frame["id"] for frame in reason}) == 1
     code = "print('x')"
     assert list(root.python("py", code)) == [
         {
@@ -90,7 +83,6 @@ def test_ui_frames_and_lossless_nested_snapshots():
             "id": "root:skills",
             "data": {"skills": [{"name": "csv", "score": 0.8}]},
         },
-        {"type": "reasoning", "id": reason[0]["id"], "text": "Check the input", "state": "done"},
         {
             "type": "tool-python_exec",
             "toolCallId": "py",
@@ -116,5 +108,5 @@ def test_ui_frames_and_lossless_nested_snapshots():
     ]
     snapshot = root.snapshot()
     assert json.loads(json.dumps(snapshot)) == expected
-    snapshot[3]["output"]["parts"][0]["output"]["parts"].clear()
+    snapshot[2]["output"]["parts"][0]["output"]["parts"].clear()
     assert root.snapshot() == expected

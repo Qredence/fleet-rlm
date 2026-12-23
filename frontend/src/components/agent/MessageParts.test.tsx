@@ -2,12 +2,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import type { FleetPart, RunActivity } from '@/lib/messages'
 import { runActivityTitle } from '@/lib/run-activity'
-import { EvidenceSections } from './ExecutionEvidence'
 import { InlineMessagePreview } from './InlineMessagePreview'
 import { MessageParts } from './MessageParts'
 
 const parts: FleetPart[] = [
-  { type: 'reasoning', text: 'Check precision', state: 'done' },
   { type: 'tool-python_exec', toolCallId: 'failed', state: 'output-error', input: 'calculate()', errorText: 'ValueError: integer conversion limit' },
   { type: 'tool-python_exec', toolCallId: 'retry', state: 'output-available', input: 'retry()', output: { answer: 'ordinary tool data' } },
   { type: 'tool-python_exec', toolCallId: 'submit', state: 'output-available', input: 'SUBMIT()', output: { answer: 'The digit is 5.' } },
@@ -63,8 +61,7 @@ it('counts a reused truncated extract separately from web requests', () => {
 
 it('summarizes a recovered Python error while showing the submitted answer once', () => {
   const html = render(parts)
-  expect(html).toContain('Activity · 2 Python actions · 1 recovered error')
-  expect(html).toContain('Turn details')
+  expect(html).toContain('Activity · 3 steps · 1 recovered error')
   expect(html.match(/The digit is 5\./g)).toHaveLength(1)
 })
 
@@ -79,9 +76,7 @@ it.each([
   } }])).toContain(`Turn details · ${label}`)
 })
 
-it('preserves unmarked Python results as actions and distinguishes a running call', () => {
-  expect(render(parts.filter((part) => part.type !== 'data-python-submission')))
-    .toContain('Activity · 3 Python actions · 1 recovered error')
+it('distinguishes a running step from an interrupted one', () => {
   expect(render([{ type: 'tool-python_exec', toolCallId: 'running', state: 'input-available', input: 'compute()' }], true))
     .toContain('Activity · Running Python')
   const progress: FleetPart = {
@@ -92,8 +87,7 @@ it('preserves unmarked Python results as actions and distinguishes a running cal
   const live = render([progress, marker], true)
   expect(live).toContain('Activity · Running Python')
   expect(live).toContain('Working on the result')
-  expect(live).not.toContain('Turn details')
-  expect(render([progress, marker])).toContain('Activity · 1 Python action')
+  expect(render([progress, marker])).toContain('Activity · 1 step')
 })
 
 it('shows the submitted artifact once across repeated workspace snapshots', () => {
@@ -141,9 +135,9 @@ it('opens a saved inline document link from the latest Workspace inventory', () 
   expect(html).toMatch(/<button[^>]*>Original ledger<\/button>/)
 })
 
-it.each(['text', 'reasoning'] as const)('renders %s without loading Markdown images', (type) => {
+it('renders text without loading Markdown images', () => {
   const html = render([{
-    type, state: 'streaming', text: [
+    type: 'text', state: 'streaming', text: [
       '![Chart description](https://images.example/chart.png)',
       '![Second chart][chart]',
       '![](/api/picture.png)',
@@ -182,30 +176,8 @@ it('counts nested model calls once and retains a recovered XML error in the turn
   expect(render(timeline)).toContain('Activity · 1 model call · 1 recovered error')
   expect(render([...timeline, { type: 'data-run-activity', data: { ...model, id: '4', status: 'failed' } }]))
     .toContain('Activity · 1 model call · 1 failed model call · 1 recovered error')
-  expect(render(timeline, true)).toContain('DSPy Predict')
+  expect(render(timeline, true)).toContain('Model step')
   expect(runActivityTitle(parse)).toBe('Recovered from XML parse error')
-})
-
-it('exposes signature, declared note, Python result, and span events as expandable sections', () => {
-  const html = renderToStaticMarkup(<EvidenceSections predict evidence={{
-    signature: { inputs: { iteration: 'int' } },
-    note: { source: 'Declared action note', text: 'Check both schedules' },
-    python: { action: 1, code: 'compute()', result: 'Verified' },
-    events: ['XMLAdapter.parse completed'],
-  }} />)
-  expect(html.match(/aria-expanded="false"/g)).toHaveLength(5)
-  for (const title of ['Signature', 'Declared action note', 'Python action 1', 'Python result', 'Span events']) {
-    expect(html).toContain(title)
-  }
-  expect(renderToStaticMarkup(<EvidenceSections predict evidence={{}} />)).toContain('Signature values were not recorded')
-})
-
-it('counts a submission as a Python action when it has linked execution evidence', () => {
-  const prediction: FleetPart = { type: 'data-run-activity', data: {
-    id: '1', parent_id: null, kind: 'predict', status: 'completed', elapsed_ms: 1000,
-    evidence: { python: { action: 3, submission: true } },
-  } }
-  expect(render([...parts, prediction])).toContain('Activity · 3 Python actions · 1 recovered error')
 })
 
 it('attributes only completed opens and supplied knowledge once on replay', () => {

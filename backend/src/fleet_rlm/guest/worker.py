@@ -135,10 +135,14 @@ def run(request):
         terminal["submission"] = submission.args[0]
     except BaseException as error:
         budget = max(256, min(limit, cell.frame_limit // 16))
+        frames = error.__traceback__
         terminal["error"] = {
             "name": type(error).__name__[:128],
             "message": str(error)[:budget],
-            "traceback": traceback.format_exc()[-budget:],
+            # The first frame is this function.
+            "traceback": "".join(
+                traceback.format_exception(type(error), error, frames and frames.tb_next)
+            )[-budget:],
         }
     finally:
         cell.active = False
