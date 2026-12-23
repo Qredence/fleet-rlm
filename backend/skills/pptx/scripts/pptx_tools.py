@@ -1,23 +1,26 @@
 """PowerPoint (.pptx) inspection, chart-editing, and slide-rendering helpers.
 
 Uses only packages and binaries shipped in the Fleet Daytona sandbox:
-`python-pptx`, `Pillow`, LibreOffice (`soffice`), and Poppler (`pdftoppm`).
+`python-pptx`, LibreOffice (`soffice`), and Poppler (`pdftoppm`, `pdftotext`).
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import json
+import math
 import os
+import re
 import subprocess
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
-
 _C_NS = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+_EMU = 914400  # per inch
 
 
 def _extract_category_levels(plot: Any) -> list[list[tuple[int, str]]]:
@@ -299,17 +302,95 @@ def build_soffice_pdf_cmd(source: Path, out_dir: Path, profile_dir: Path) -> lis
     ]
 
 
-def verify_nonblank_png(png_path: str | Path, *, min_side: int = 100) -> dict[str, Any]:
-    """Open a rendered slide PNG with Pillow and verify dimensions and non-uniform pixels."""
-    path = Path(png_path)
-    with Image.open(path) as img:
-        img.verify()
-    with Image.open(path) as img:
-        width, height = img.size
-        nonblank = min(width, height) >= min_side and any(
-            low != high for low, high in img.convert("RGB").getextrema()
-        )
-    return {"path": str(path), "width": width, "height": height, "nonblank": nonblank}
+def _run(cmd: list[str], timeout: int) -> str:
+    fonts = Path(__file__).with_name("fonts.conf")
+    env = {"SAL_USE_VCLPLUGIN": "svp", **os.environ, "FONTCONFIG_FILE": str(fonts)}
+    return subprocess.run(
+        cmd, capture_output=True, text=True, env=env, check=True, timeout=timeout
+    ).stdout
+
+
+def _shape_box(shape: Any) -> list[float] | None:
+    """Return the left, top, right, and bottom of a shape in inches, allowing for its rotation."""
+    if None in (shape.left, shape.top, shape.width, shape.height):
+        return None
+    turn = math.radians(shape.rotation)
+    sin, cos = abs(math.sin(turn)), abs(math.cos(turn))
+    half_w = (shape.width * cos + shape.height * sin) / 2
+    half_h = (shape.width * sin + shape.height * cos) / 2
+    x, y = shape.left + shape.width / 2, shape.top + shape.height / 2
+    return [side / _EMU for side in (x - half_w, y - half_h, x + half_w, y + half_h)]
+
+
+def _covers(a: Sequence[float], b: Sequence[float]) -> bool:
+    """Tell words on top of each other from tightly set lines and letter-spaced words."""
+    wide = min(a[2], b[2]) - max(a[0], b[0])
+    high = min(a[3], b[3]) - max(a[1], b[1])
+    return wide > 0.5 * min(a[2] - a[0], b[2] - b[0]) and high > 0.3 * min(a[3] - a[1], b[3] - b[1])
+
+
+def find_layout_problems(
+    pptx_path: str | Path, work_dir: Path, *, untouched: Collection[int] = (), timeout: int = 60
+) -> list[str]:
+    """Describe every slide where text or a shape leaves the slide, or text covers other text.
+
+    A page cuts off whatever leaves it, so words are measured on a temporary copy that has the same
+    shapes on a larger canvas.
+    """
+    from pptx import Presentation
+
+    deck = Presentation(str(pptx_path))
+    width, height = deck.slide_width, deck.slide_height
+    shapes = [
+        [(f"shape {s.name!r}", box) for s in slide.shapes if (box := _shape_box(s))]
+        for slide in deck.slides
+    ]
+
+    margin = min(10 * _EMU, (56 * _EMU - max(width, height)) // 2)  # 56 in is the largest slide
+    deck.slide_width, deck.slide_height = width + 2 * margin, height + 2 * margin
+    layouts = [part for m in deck.slide_masters for part in (m, *m.slide_layouts)]
+    for part in (*deck.slides, *layouts):
+        for off in part._element.xpath(
+            ".//a:off[count(ancestor::p:grpSp) = count(../parent::p:grpSpPr)]"  # not inside a group
+        ):
+            off.x, off.y = off.x + margin, off.y + margin
+    for slide in deck.slides:
+        slide._element.set("showMasterSp", "0")  # the template's own artwork and notes
+        slide._element.set("show", "1")  # a hidden slide would get no page
+    canvas = work_dir / "canvas.pptx"
+    deck.save(str(canvas))
+    _run(build_soffice_pdf_cmd(canvas, work_dir, work_dir / "profile"), timeout)
+    pdf = str(canvas.with_suffix(".pdf"))
+    pages = _run(["pdftotext", "-raw", "-bbox", "-nodiag", pdf, "-"], timeout).split("<page ")[1:]
+
+    problems = []
+    for number, (boxes, page) in enumerate(zip(shapes, pages, strict=True), start=1):
+        if number in untouched:
+            continue
+        words = [
+            (f"text {html.unescape(word)!r}", [float(v) / 72 - margin / _EMU for v in box])
+            for *box, word in re.findall(
+                r'<word xMin="(.+?)" yMin="(.+?)" xMax="(.+?)" yMax="(.+?)">(.*?)</word>', page
+            )
+        ]
+        worst: dict[str, tuple[float, str]] = {}
+        for name, (left, top, right, bottom) in (*boxes, *words):
+            for edge, past in (
+                ("left", -left),
+                ("top", -top),
+                ("right", right - width / _EMU),
+                ("bottom", bottom - height / _EMU),
+            ):
+                if past > max(0.05, worst.get(edge, (0.0, ""))[0]):
+                    worst[edge] = past, name
+        found = [f"{name} is {past:.1f} in past the {e} edge" for e, (past, name) in worst.items()]
+        pairs = [(a, b) for (a, box), (b, other) in combinations(words, 2) if _covers(box, other)]
+        if pairs:
+            a, b = max(pairs, key=lambda pair: min(map(len, pair)))
+            found.append(f"{a} overlaps {b} ({len(pairs)} overlaps)")
+        if found:
+            problems.append(f"slide {number}: {'; '.join(found)}")
+    return problems
 
 
 def render_pptx_slides(
@@ -317,47 +398,41 @@ def render_pptx_slides(
     out_dir: str | Path,
     dpi: int = 150,
     *,
+    untouched: Collection[int] = (),
     timeout: int = 60,
 ) -> dict[str, Any]:
-    """Convert a `.pptx` to PDF via isolated LibreOffice, render slide PNGs, and verify pixels."""
+    """Check the layout of a `.pptx`, then render it to a PDF and one PNG per slide.
+
+    `untouched` holds the 1-based numbers of supplied slides to leave out of the check because
+    they were not changed.
+    """
     source = Path(pptx_path)
     if not source.is_file():
         raise FileNotFoundError(f"PPTX not found: {source}")
 
     destination = Path(out_dir)
     destination.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env.setdefault("SAL_USE_VCLPLUGIN", "svp")
-
     pdf_path = destination / f"{source.stem}.pdf"
-    if pdf_path.is_file() or pdf_path.is_symlink():
-        pdf_path.unlink()
+    for stale in (pdf_path, *destination.glob("slide-*.png")):
+        stale.unlink(missing_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="pptx-lo-profile-") as profile:
-        cmd = build_soffice_pdf_cmd(source, destination, Path(profile))
-        subprocess.run(cmd, capture_output=True, text=True, env=env, check=True, timeout=timeout)
+    with tempfile.TemporaryDirectory(prefix="pptx-render-") as work:
+        problems = find_layout_problems(source, Path(work), untouched=untouched, timeout=timeout)
+        if problems:
+            raise ValueError(
+                "Reword the text or split the slide, then render again. In a supplied deck, "
+                "untouched=[...] skips slides that were already like this.\n" + "\n".join(problems)
+            )
+        _run(build_soffice_pdf_cmd(source, destination, Path(work) / "profile"), timeout)
 
     if not pdf_path.is_file():
         raise RuntimeError(f"LibreOffice did not produce expected PDF: {pdf_path}")
-
-    for stale_png in destination.glob("slide-*.png"):
-        if stale_png.is_file() or stale_png.is_symlink():
-            stale_png.unlink()
-
-    prefix = destination / "slide"
-    subprocess.run(
-        ["pdftoppm", "-png", "-r", str(dpi), str(pdf_path), str(prefix)],
-        capture_output=True,
-        check=True,
-        timeout=timeout,
-    )
-    png_files = sorted(destination.glob("slide-*.png"))
-    slides = [verify_nonblank_png(png) for png in png_files]
+    _run(["pdftoppm", "-png", "-r", str(dpi), str(pdf_path), str(destination / "slide")], timeout)
+    slides = [str(png) for png in sorted(destination.glob("slide-*.png"))]
     return {
         "source": str(source),
         "pdf_path": str(pdf_path),
         "slide_count": len(slides),
-        "all_nonblank": bool(slides) and all(s["nonblank"] for s in slides),
         "slides": slides,
     }
 
@@ -380,10 +455,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="JSON object mapping series name to value list or {category: value} dict",
     )
 
-    p_render = subparsers.add_parser("render", help="Render PPTX to PDF and verified PNG slides.")
+    p_render = subparsers.add_parser("render", help="Check the layout, then render PDF and PNGs.")
     p_render.add_argument("pptx_path")
     p_render.add_argument("out_dir")
     p_render.add_argument("--dpi", type=int, default=150)
+    p_render.add_argument(
+        "--untouched", type=int, nargs="*", default=[], help="1-based slides not to check"
+    )
 
     args = parser.parse_args(argv)
     if args.command == "inspect":
@@ -400,7 +478,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             chart_index=args.chart_index,
         )
     else:
-        payload = render_pptx_slides(args.pptx_path, args.out_dir, dpi=args.dpi)
+        payload = render_pptx_slides(
+            args.pptx_path, args.out_dir, dpi=args.dpi, untouched=args.untouched
+        )
 
     print(json.dumps(payload, indent=2))
     return 0
