@@ -1,4 +1,4 @@
-import { Brain, ChevronDown, Gauge, Monitor, Moon, Package, Plus, Search, Settings, Sun } from 'lucide-react'
+import { Brain, ChevronDown, Gauge, Monitor, Moon, Package, Settings, SquarePen, Sun } from 'lucide-react'
 import { lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
@@ -7,10 +7,9 @@ import { ProjectsSection } from '@/components/SidebarProjects'
 import { SidebarSection } from '@/components/SidebarSection'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
-  SidebarHeader, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton,
+  SidebarHeader, SidebarMenuButton, SidebarMenuSkeleton,
   SidebarSeparator, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar'
 import type { ThemePreference } from '@/hooks/use-theme'
@@ -59,7 +58,6 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const { state, isMobile, setOpenMobile } = useSidebar()
   const { pathname, key: locationKey } = useLocation()
-  const [query, setQuery] = useState('')
   const [sessionsOpen, setSessionsOpen] = useState(true)
   const [visibleLimit, setVisibleLimit] = useState(sessionBatchSize)
   const [action, setAction] = useState<{ kind: 'rename' | 'delete'; session: Session } | null>(null)
@@ -70,18 +68,17 @@ export function AppSidebar({
   const nextSessionFocus = useRef<string | null>(null)
   const [projectAction, setProjectAction] = useState<ProjectAction | null>(null)
   const projectTrigger = useRef<HTMLElement | null>(null)
-  const search = query.trim().toLowerCase()
   // A project's threads live on its page. Only chats outside projects are listed as Sessions.
-  const filtered = sessions.filter(({ title, project_id }) => !project_id && title.toLowerCase().includes(search))
-  const visibleIds = new Set(filtered
+  const standalone = sessions.filter(({ project_id }) => !project_id)
+  const visibleIds = new Set(standalone
     .filter(({ id }) => pathname === `/sessions/${id}` || running === id)
     .map(({ id }) => id))
-  for (const { id } of filtered) {
+  for (const { id } of standalone) {
     if (visibleIds.size >= visibleLimit) break
     visibleIds.add(id)
   }
-  const visibleSessions = filtered.filter(({ id }) => visibleIds.has(id))
-  const nextSession = filtered.find(({ id }) => !visibleIds.has(id))
+  const visibleSessions = standalone.filter(({ id }) => visibleIds.has(id))
+  const nextSession = standalone.find(({ id }) => !visibleIds.has(id))
   const activeTheme = themeChoices.find(({ value }) => value === theme) ?? themeChoices[0]
   const collapsed = !isMobile && state === 'collapsed'
 
@@ -134,23 +131,9 @@ export function AppSidebar({
                       <>
                         <FluidRow index={0} register={register}>
                           <SidebarMenuButton ref={newButton} type="button" disabled={changing} onClick={onCreate}>
-                            <Plus aria-hidden="true" /><span>New</span>
+                            <SquarePen aria-hidden="true" /><span>New</span>
                           </SidebarMenuButton>
                         </FluidRow>
-                        <SidebarMenuItem className="my-1">
-                          <InputGroup>
-                            <InputGroupInput
-                              type="search" aria-label="Filter threads" placeholder="Search threads…"
-                              value={query} onChange={(event) => {
-                                const next = event.currentTarget.value
-                                setQuery(next)
-                                setVisibleLimit(sessionBatchSize)
-                                if (next.trim()) setSessionsOpen(true)
-                              }}
-                            />
-                            <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
-                          </InputGroup>
-                        </SidebarMenuItem>
                         {navigation.map(({ to, label, icon: Icon }, index) => (
                           <FluidRow key={to} index={index + 1} register={register}>
                             <SidebarMenuButton render={<NavLink to={to} />} isActive={pathname === to || pathname.startsWith(to + '/')}>
@@ -169,7 +152,7 @@ export function AppSidebar({
           <SidebarContent>
             <SidebarSeparator className="mx-3" />
             <ProjectsSection
-              projects={projects} sessions={sessions} search={search} onCreateIn={onCreateInProject}
+              projects={projects} sessions={sessions} onCreateIn={onCreateInProject}
               loading={projectsLoading} error={projectsError}
               rows={{ pathname, running, changing }}
               onProjectAction={(next, trigger) => {
@@ -212,10 +195,8 @@ export function AppSidebar({
                       <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
                     </div>
                   )}
-                  {!loading && !filtered.length && !error && (
-                    <p className="px-2 py-3 text-xs text-muted-foreground">
-                      {search ? 'No matching threads.' : 'No threads yet.'}
-                    </p>
+                  {!loading && !standalone.length && !error && (
+                    <p className="px-2 py-3 text-xs text-muted-foreground">No threads yet.</p>
                   )}
                 </nav>
               </SidebarGroupContent>

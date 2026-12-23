@@ -33,6 +33,7 @@ All notable changes to this project are documented in this file.
 
 ### Removed
 
+- The search box in the sidebar.
 - The fixed solver for one microgrid battery scheduling prompt. Requests like it now run like any other task.
 - `fleet-rlm import-installed-skills`. To keep skills that releases before 0.16.0 stored on disk, import them with 0.16.0 before you upgrade.
 - Datasets stored on a Daytona Volume, with the `DAYTONA_API_SERVICE_KEY` and `FLEET_DAYTONA_DATASET_VOLUME` settings. 0.15.0 was the last release that could save one there. To keep it, copy its file out of the Volume and upload it again before you migrate. Migration `0022` deletes the entries of datasets that are still on a Volume.
