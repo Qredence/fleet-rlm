@@ -15,7 +15,7 @@ All notable changes to this project are documented in this file.
 - `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
 - Settings shows newly saved provider keys as `sk-...9a4f`, without the longer prefix such as `sk-proj-`. A key of eight characters or fewer shows none of its characters.
 - Opening and closing a folder in the file tree is now animated, unless reduced motion is on.
-- Rendering a deck fails with a list of slides when content leaves the page or text overlaps.
+- Rendering a deck fails with a list of slides when content leaves the page, text overlaps, or a placeholder is empty.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Copying a conversation's files into a new sandbox takes fewer Daytona calls, so its first turn starts sooner.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.

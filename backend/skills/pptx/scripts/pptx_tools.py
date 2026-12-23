@@ -160,9 +160,8 @@ def inspect_pptx(path: str | Path) -> dict[str, Any]:
                 "has_text_frame": shape.has_text_frame,
                 "has_chart": shape.has_chart,
                 "has_table": shape.has_table,
+                "text": shape.text if shape.has_text_frame else "",
             }
-            if shape.has_text_frame:
-                entry["text"] = shape.text
             if shape.has_chart:
                 chart = shape.chart
                 categories = [c.label for c in chart.plots[0].categories] if chart.plots else []
@@ -332,7 +331,7 @@ def _covers(a: Sequence[float], b: Sequence[float]) -> bool:
 def find_layout_problems(
     pptx_path: str | Path, work_dir: Path, *, untouched: Collection[int] = (), timeout: int = 60
 ) -> list[str]:
-    """Describe every slide where text or a shape leaves the slide, or text covers other text.
+    """Describe every slide with an empty placeholder, content past an edge, or overlapping text.
 
     A page cuts off whatever leaves it, so words are measured on a temporary copy that has the same
     shapes on a larger canvas.
@@ -343,6 +342,14 @@ def find_layout_problems(
     width, height = deck.slide_width, deck.slide_height
     shapes = [
         [(f"shape {s.name!r}", box) for s in slide.shapes if (box := _shape_box(s))]
+        for slide in deck.slides
+    ]
+    empty = [
+        [
+            box.placeholder_format.idx
+            for box in slide.placeholders
+            if box.has_text_frame and not box.text_frame.text.strip()
+        ]
         for slide in deck.slides
     ]
 
@@ -364,7 +371,7 @@ def find_layout_problems(
     pages = _run(["pdftotext", "-raw", "-bbox", "-nodiag", pdf, "-"], timeout).split("<page ")[1:]
 
     problems = []
-    for number, (boxes, page) in enumerate(zip(shapes, pages, strict=True), start=1):
+    for number, (boxes, blanks, page) in enumerate(zip(shapes, empty, pages, strict=True), start=1):
         if number in untouched:
             continue
         words = [
@@ -384,6 +391,8 @@ def find_layout_problems(
                 if past > max(0.05, worst.get(edge, (0.0, ""))[0]):
                     worst[edge] = past, name
         found = [f"{name} is {past:.1f} in past the {e} edge" for e, (past, name) in worst.items()]
+        if blanks:
+            found.append(f"placeholders {blanks} are empty")
         pairs = [(a, b) for (a, box), (b, other) in combinations(words, 2) if _covers(box, other)]
         if pairs:
             a, b = max(pairs, key=lambda pair: min(map(len, pair)))
@@ -420,7 +429,8 @@ def render_pptx_slides(
         problems = find_layout_problems(source, Path(work), untouched=untouched, timeout=timeout)
         if problems:
             raise ValueError(
-                "Reword the text or split the slide, then render again. In a supplied deck, "
+                "Reword the text or split the slide, and fill or delete the slide's own "
+                "placeholders that are empty, then render again. In a supplied deck, "
                 "untouched=[...] skips slides that were already like this.\n" + "\n".join(problems)
             )
         _run(build_soffice_pdf_cmd(source, destination, Path(work) / "profile"), timeout)

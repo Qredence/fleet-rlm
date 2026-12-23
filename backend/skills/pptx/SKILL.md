@@ -21,14 +21,14 @@ Cell 1: `inspect_pptx(path)`. Cell 2: edit only the target (`run.text` and `upda
 
 ## Build a deck
 
-1. Outline one message per slide: a full-sentence title, evidence, source, gaps. Prefer tables and charts to bullets.
-2. Open `Presentation(f"{skill_dir}/references/briefing.pptx")`, or the user's deck after printing its layouts and their `idx`. If drawn on `Blank`, rebuild in the template and say so.
-3. `add_slide(deck.slide_layouts.get_by_name(name))`, fill only `placeholders[idx]`: no text boxes, fonts, sizes, or colors. Save often. Template `idx`: always 0 title, 9 source file or page, and:
-   - `Title`, `Section`, `Bullets`: 1 text. `Two columns`: 1, 3 headings; 2, 4 text. Never type `•`.
+1. Outline one message per slide: full-sentence title, evidence, source, gaps. Prefer tables and charts to bullets.
+2. Open `Presentation(f"{skill_dir}/references/briefing.pptx")`, or the user's deck: print its layouts' `idx`. If drawn on `Blank`, rebuild in the template and say so.
+3. `add_slide(deck.slide_layouts.get_by_name(name))`, fill only the slide's `placeholders[idx]`: no text boxes, fonts, sizes, colors. Save often. Template `idx`: 0 title, 9 source file or page, and:
+   - `Title`, `Section`: 1 text. `Bullets`: 1, a line per bullet. `Two columns`: 1, 3 headings; 2, 4 bullets. Never type `•`.
    - `Key numbers`: 1, 3, 5 figures; 2, 4, 6 labels.
    - `Table`: 1 `.insert_table(rows, cols).table`. `Chart`: 1 `.insert_chart(type, data).chart`; label values, no title or gridlines, bars from 0.
 4. Reword or split what does not fit, never slice it. Delete empty placeholders.
 
 ## Verify
 
-Save in `/workspace/artifacts/`. Check titles and values with `inspect_pptx(dst)`. `render_pptx_slides(dst, tmp_dir)` raises if content leaves a slide or overlaps: fix it, never catch it. `untouched=[1, 2]` skips unedited slides. Then `SUBMIT(answer, [dst])`.
+Save in `/workspace/artifacts/`. Check all text with `inspect_pptx(dst)`. `render_pptx_slides(dst, tmp_dir)` raises if content leaves a slide or overlaps: fix it, never catch it. `untouched=[1, 2]` skips unedited slides. Then `SUBMIT(answer, [dst])`.

@@ -886,20 +886,26 @@ def test_pptx_tools_render_checks_the_layout(tmp_path):
     add("Table", rows=9, cols=2, cell=sentence * 3)  # the rows only grow once they are rendered
     covered, _ = add("Bullets")
     covered.shapes.add_textbox(Inches(1), Inches(1.7), Inches(9), Inches(1)).text = sentence
+    # The text went to the layout, so the slide's own placeholder stays empty.
+    blank = deck.slides.add_slide(deck.slide_layouts.get_by_name("Bullets"))
+    blank.placeholders[0].text = blank.placeholders[9].text = sentence
+    blank.slide_layout.placeholders.get(1).text = sentence
     src = tmp_path / "briefing.pptx"
     deck.save(str(src))
 
     with pytest.raises(ValueError, match="split the slide") as failure:
         pptx_tools.render_pptx_slides(src, tmp_path / "rendered")
     problems = str(failure.value).splitlines()[1:]
-    assert [line.partition(":")[0] for line in problems] == [f"slide {n}" for n in (8, 9, 10, 11)]
+    assert [line.partition(":")[0] for line in problems] == [f"slide {n}" for n in range(8, 13)]
     for line, flaw in zip(
-        problems, ("past the bottom", "past the right", "past the bottom", "overlaps"), strict=True
+        problems,
+        ("past the bottom", "past the right", "past the bottom", "overlaps", "are empty"),
+        strict=True,
     ):
         assert flaw in line
 
-    rendered = pptx_tools.render_pptx_slides(src, tmp_path / "rendered", untouched=[8, 9, 10, 11])
-    assert rendered["slide_count"] == len(rendered["slides"]) == 11
+    rendered = pptx_tools.render_pptx_slides(src, tmp_path / "rendered", untouched=range(8, 13))
+    assert rendered["slide_count"] == len(rendered["slides"]) == 12
 
 
 def test_docx_preserves_non_text_xml_and_deduplicates_paragraphs(tmp_path):
