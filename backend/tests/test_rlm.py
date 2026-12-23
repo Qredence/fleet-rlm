@@ -54,7 +54,6 @@ from fleet_rlm.tools import (
     ChildCallbacks,
     PythonExecFailedEvent,
     PythonExecStartedEvent,
-    ReasoningEvent,
     RunResultEvent,
     RunStartedEvent,
     SubagentCompletedEvent,
@@ -506,7 +505,6 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
         "llm_query",
     )
     assert events[0] == ("root", RunStartedEvent("workspace"))
-    assert all(not isinstance(event, ReasoningEvent) for _, event in events)
     assert any(
         run_id == child.id and isinstance(event, PythonExecStartedEvent) for run_id, event in events
     )

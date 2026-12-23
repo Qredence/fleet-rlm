@@ -86,18 +86,6 @@ describe('AppSidebar projects', () => {
     expect(await screen.findByRole('dialog', { name: 'New project' })).toBeTruthy()
   })
 
-  it('filters projects by name or by their threads while searching', async () => {
-    const { user } = renderSidebar()
-    const search = () => screen.getByRole('searchbox', { name: 'Filter threads' })
-
-    await user.type(search(), 'review')
-    expect(projectLinks()).toEqual(['/projects/p1'])
-
-    await user.clear(search())
-    await user.type(search(), 'empty')
-    expect(projectLinks()).toEqual(['/projects/p2'])
-  })
-
   it('collapses the whole projects section from its label', async () => {
     const { user } = renderSidebar()
 

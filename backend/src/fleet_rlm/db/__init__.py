@@ -101,7 +101,6 @@ from .sessions import (
     get_session_prior_turns,
     get_session_ui_message_page,
     get_turn_for_refinement,
-    get_turn_trace_context,
     insert_session,
     list_deleting_sessions,
     list_saved_results,

@@ -76,9 +76,7 @@ function Answer({ message, turn, live, pending, context }: {
       <MessageParts
         parts={message.parts} live={live}
         preview={openFile} download={download}
-        resolveTraceLink={api.resolveTraceLink}
         downloadSource={projectId ? (id, path) => api.downloadProjectFile(projectId, { id, path }) : undefined}
-        loadRecordedTrace={signal => api.getRunTrace(session.id, message.id, signal)}
         refine={() => api.refineTurn(session.id, message.id)}
       />
     </>

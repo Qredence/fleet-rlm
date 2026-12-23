@@ -1,4 +1,4 @@
-import type { FleetMessage, RecordedSpan, WorkspaceFileEntry } from './messages'
+import type { FleetMessage, WorkspaceFileEntry } from './messages'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 type ReasoningOverride = { model: string; effort: ReasoningEffort }
@@ -607,24 +607,6 @@ export function createApi(token?: string) {
   return {
     health: (signal?: AbortSignal) => json<{ status: 'ok' }>('/healthz', { signal }, false),
     readiness: (signal?: AbortSignal) => json<{ status: 'ok' }>('/readyz', { signal }, false),
-    resolveTraceLink: (id: string, signal: AbortSignal) =>
-      json<{ url: string | null }>(`/api/traces/${encodeURIComponent(id)}/link`, { signal }),
-    async getRunTrace(id: string, runId: string, signal: AbortSignal) {
-      const url = `${sessionPath(id)}/runs/${encodeURIComponent(runId)}/trace`
-      const spans: RecordedSpan[] = []
-      let offset = 0
-      for (let page = 0; page < 10; page++) {
-        const result = await json<{ spans: RecordedSpan[]; next_offset?: number }>(offset ? `${url}?offset=${offset}` : url, { signal })
-        const more = result.next_offset
-        if (!more || more <= offset || page === 9) {
-          spans.push(...result.spans)
-          break
-        }
-        spans.push(...result.spans.filter((span) => span.id !== 'omitted'))
-        offset = more
-      }
-      return { spans }
-    },
     listSessions: (signal?: AbortSignal) => allPages<Session>(sessionsPath, 500, signal),
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     previewChatModel: (model: string | null, signal?: AbortSignal) =>

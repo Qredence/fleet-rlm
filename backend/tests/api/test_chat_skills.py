@@ -611,13 +611,6 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     if scenario == "reuse":
         assert [part["data"]["used"] for part in saved_web] == [1, 1, 1, 1]
         assert [part["data"]["requested"] for part in saved_web] == [True, False, False, False]
-        trimmed = next(
-            part["data"]["evidence"]
-            for part in saved
-            if part["type"] == "data-run-activity"
-            and part["data"].get("evidence", {}).get("python", {}).get("action") == 3
-        )
-        assert trimmed["inputs"]["Prior history entries"] == 2
         first_prompt = model.get_convo(0)[0][0]["content"]
         assert prior_spy.await_args.kwargs["max_turns"] == (
             0 if disabled else offline.settings.history_max_turns

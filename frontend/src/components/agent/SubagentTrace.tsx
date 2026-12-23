@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { GitBranch, MessageSquare } from 'lucide-react'
+import { CodeBlock, CodeBlockContent, CodeBlockHeader, CodeBlockTitle } from '@/components/ui/code-block'
 import {
   TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceIcon, TraceLine, TraceTitle,
 } from '@/components/ui/trace'
@@ -29,7 +30,12 @@ export function SubagentTrace({ part, live, children }: { part: SubagentPart; li
       <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
         <div className="flex min-w-0 flex-col gap-3">
-          {part.input?.task && <p className="whitespace-pre-wrap text-sm">{part.input.task}</p>}
+          {part.input?.task && (
+            <CodeBlock size="sm">
+              <CodeBlockHeader><CodeBlockTitle>Task</CodeBlockTitle></CodeBlockHeader>
+              <CodeBlockContent className="max-h-80" wrap>{part.input.task}</CodeBlockContent>
+            </CodeBlock>
+          )}
           {children}
           {failed && <StackTrace error={part.errorText} />}
         </div>

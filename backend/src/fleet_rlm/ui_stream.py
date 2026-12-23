@@ -55,23 +55,12 @@ class UiPartAccumulator:
             self._parts.append(part)
         return deepcopy(part)
 
-    def _text(self, kind: Literal["reasoning", "text"], text: str) -> Iterator[dict]:
-        part_id = self.new_id()
-        part = {"type": kind, "text": "", "state": "streaming"}
-        if kind == "reasoning":
-            part["id"] = part_id
-        self._parts.append(part)
-        yield {"type": f"{kind}-start", "id": part_id}
-        part["text"] = text
-        yield {"type": f"{kind}-delta", "id": part_id, "delta": text}
-        part["state"] = "done"
-        yield {"type": f"{kind}-end", "id": part_id}
-
-    def reasoning(self, text: str) -> Iterator[dict]:
-        return self._text("reasoning", text)
-
     def finish(self, answer: str) -> Iterator[dict]:
-        yield from self._text("text", answer)
+        part_id = self.new_id()
+        self._parts.append({"type": "text", "text": answer, "state": "done"})
+        yield {"type": "text-start", "id": part_id}
+        yield {"type": "text-delta", "id": part_id, "delta": answer}
+        yield {"type": "text-end", "id": part_id}
         yield {"type": "finish", "finishReason": "stop"}
 
     def _tool(self, call_id: str, name: str, state: str) -> dict:
@@ -247,8 +236,6 @@ class UiStream:
         match event:
             case tools.RunStartedEvent():
                 yield parts.start()
-            case tools.ReasoningEvent(text):
-                yield from parts.reasoning(text)
             case tools.SubagentStartedEvent(child):
                 yield parts.subagent(
                     self._children[child.id].call_id, {"task": child.prompt, "kind": child.kind}
