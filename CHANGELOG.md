@@ -4,12 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Decks the agent builds start from a designed template with title, section, bullets, two columns, table, chart and key numbers slides.
+- Set `FLEET_DAYTONA_NETWORK_ALLOW_DOMAINS='["github.com"]'` to let new sandboxes clone public GitHub repositories.
+
 ### Changed
 
 - A turn's activity shows one row per step, with its code, output, tool calls and model call inside. The row is named after the comment that opens the step's code, or numbered if there is none. Saved threads change too, and load about half as much data.
 - `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
 - Settings shows newly saved provider keys as `sk-...9a4f`, without the longer prefix such as `sk-proj-`. A key of eight characters or fewer shows none of its characters.
 - Opening and closing a folder in the file tree is now animated, unless reduced motion is on.
+- Rendering a deck fails with a list of slides when content leaves the page or text overlaps.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Copying a conversation's files into a new sandbox takes fewer Daytona calls, so its first turn starts sooner.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
