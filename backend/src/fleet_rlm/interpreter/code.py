@@ -208,7 +208,8 @@ class DaytonaCodeInterpreter:
 
     execution_instructions = (
         "Execute Python in /workspace. Inputs are under /workspace/files. "
-        "Place generated files under /workspace/artifacts. For high-precision arithmetic, "
+        "Place generated files under /workspace/artifacts and clone repositories under /tmp. "
+        "For high-precision arithmetic, "
         "prefer gmpy2 (MPFR) or mpmath when available. Prefer preinstalled packages: the "
         "network is usually blocked. To install a package, run "
         "'uv pip install --system <package>'; never use pip or python -m pip. "
