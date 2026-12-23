@@ -442,35 +442,19 @@ async def get_session_ui_message_page(
     return messages, next_before
 
 
-def _session_root(session_id: UUID, run_id: UUID, *columns):
-    return (
-        select(*columns)
+async def get_turn_for_refinement(
+    db: SessionFactory, session_id: UUID, run_id: UUID
+) -> tuple[Run, Memory | None] | None:
+    query = (
+        select(Run, Memory)
         .join(Session, Session.id == Run.session_id)
+        .outerjoin(Memory, Memory.source_run_id == Run.id)
         .where(
             Run.id == run_id,
             Run.session_id == session_id,
             Run.parent_run_id.is_(None),
             Session.deleting.is_(False),
         )
-    )
-
-
-async def get_turn_for_refinement(
-    db: SessionFactory, session_id: UUID, run_id: UUID
-) -> tuple[Run, Memory | None] | None:
-    query = _session_root(session_id, run_id, Run, Memory).outerjoin(
-        Memory, Memory.source_run_id == Run.id
-    )
-    async with db() as connection:
-        row = (await connection.execute(query)).one_or_none()
-        return (row[0], row[1]) if row is not None else None
-
-
-async def get_turn_trace_context(
-    db: SessionFactory, session_id: UUID, run_id: UUID
-) -> tuple[str, list[JsonObject]] | None:
-    query = _session_root(session_id, run_id, Run.prompt, Run.ui_parts).where(
-        Run.status != "running"
     )
     async with db() as connection:
         row = (await connection.execute(query)).one_or_none()

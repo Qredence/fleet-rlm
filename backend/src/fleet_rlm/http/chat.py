@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from contextvars import Context
@@ -11,15 +10,12 @@ from typing import Annotated
 from uuid import UUID
 
 import mlflow
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from mlflow.entities import Trace
-from mlflow.exceptions import MlflowException
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from .. import db as store
-from ..activity import evidence_secrets, historical_evidence
 from ..config import Settings
 from ..db import projects as project_store
 from ..runtime import Runtime
@@ -30,7 +26,7 @@ from ..skills import (
 from ..tracing import record, root_trace
 from .access import STREAM_HEADER
 from .dependencies import RuntimeDep, skill_registry
-from .turn import Turn, TurnExecution, TurnPermit, finish_root, trace_link
+from .turn import Turn, TurnExecution, TurnPermit, finish_root
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -283,59 +279,6 @@ async def _run_turn(
                     response_preview="failed during turn.finalize",
                 )
             raise
-
-
-async def _stored_trace(runtime: Runtime, trace_id: str) -> Trace | None:
-    """Read a trace of this workspace's experiment. None when MLflow can't provide it."""
-    uri = runtime.settings.mlflow_tracking_uri
-    if not uri or not runtime.mlflow_experiment_id:
-        return None
-    try:
-        async with asyncio.timeout(3):
-            trace = await asyncio.to_thread(
-                mlflow.MlflowClient(tracking_uri=uri).get_trace, trace_id, display=False
-            )
-    except (MlflowException, OSError, TimeoutError):
-        return None
-    experiment = trace.info.trace_location.mlflow_experiment if trace is not None else None
-    if experiment is None or experiment.experiment_id != runtime.mlflow_experiment_id:
-        return None
-    return trace
-
-
-@router.get("/traces/{trace_id}/link")
-async def resolve_trace_link(trace_id: str, runtime: RuntimeDep) -> dict[str, str | None]:
-    link = trace_link(runtime, trace_id)
-    if not link or not re.fullmatch(r"tr-[a-f0-9]{32}", trace_id):
-        return {"url": None}
-    return {"url": link if await _stored_trace(runtime, trace_id) is not None else None}
-
-
-@router.get("/sessions/{session_id}/runs/{run_id}/trace")
-async def run_trace_evidence(
-    session_id: UUID, run_id: UUID, runtime: RuntimeDep, offset: Annotated[int, Query(ge=0)] = 0
-) -> dict:
-    context = await store.get_turn_trace_context(runtime.sessionmaker, session_id, run_id)
-    if context is None:
-        raise HTTPException(404, "Run not found")
-    prompt, parts = context
-    trace_url = next(
-        (p.get("data", {}).get("trace_url") for p in parts if p.get("type") == "data-turn-details"),
-        None,
-    )
-    match = re.search(r"[?&]traceId=(tr-[a-f0-9]{32})\Z", trace_url or "")
-    trace = await _stored_trace(runtime, match[1]) if match else None
-    if (
-        trace is None
-        or trace.info.tags.get("fleet.run_id") != str(run_id)
-        or trace.info.tags.get("fleet.trace.kind") != "turn"
-        or trace.info.trace_metadata.get("mlflow.trace.session") != str(session_id)
-    ):
-        return {"spans": []}
-    spans = historical_evidence(trace, prompt, evidence_secrets(runtime.settings), offset)
-    if len(spans) > 1 and spans[-1]["id"] == "omitted":
-        return {"spans": spans, "next_offset": offset + len(spans) - 1}
-    return {"spans": spans}
 
 
 @router.post(

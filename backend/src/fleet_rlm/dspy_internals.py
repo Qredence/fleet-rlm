@@ -11,12 +11,7 @@ import dspy
 from dspy.clients.backend_selection import select_backend
 from dspy.clients.call_context import adapter_fallback_scope
 from dspy.clients.model_metadata import model_info
-from dspy.primitives.repl_types import (
-    REPL_ENTRY_KEY,
-    ExtractFallbackMarker,
-    REPLEntry,
-    REPLVariable,
-)
+from dspy.primitives.repl_types import REPL_ENTRY_KEY, ExtractFallbackMarker, REPLEntry
 from dspy.primitives.sandbox_guest import CALL_TOOL, INTERPRETER_TOOL, LM_TOOL, TAG, WIRE
 from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 from dspy.utils.usage_tracker import UsageTracker
@@ -28,7 +23,6 @@ __all__ = [
     "REPL_ENTRY_KEY",
     "ExtractFallbackMarker",
     "REPLEntry",
-    "REPLVariable",
     "ScoreWithFeedback",
     "UsageTracker",
     "adapter_fallback_scope",

@@ -9,7 +9,10 @@ import statistics
 from pathlib import Path
 
 import httpx
+from fleet_rlm.config import Settings
 from long_context_control import exact_score
+from mlflow import MlflowClient
+from oolong_product import SERVING, trace_evidence
 
 
 def read_lines(path):
@@ -18,7 +21,7 @@ def read_lines(path):
     return []
 
 
-def fleet_result(client, case, run, ledger):
+def fleet_result(client, tracker, case, run, ledger):
     base = f"sessions/{run['session']}"
     messages = client.get(base + "/messages?limit=25").raise_for_status().json()
     users = [m for m in messages if m["role"] == "user"]
@@ -60,12 +63,9 @@ def fleet_result(client, case, run, ledger):
             score = exact_score(case, json.loads(candidate[1] if candidate else text))
         except (ValueError, TypeError, KeyError, AttributeError):
             status = "invalid_answer"
-    trace = (
-        client.get(base + "/runs/" + turn["id"] + "/trace")
-        .raise_for_status()
-        .json()["spans"]
-    )
-    names = collections.Counter(s["name"] for s in trace)
+    serving = {}
+    if url := details.get("trace_url"):
+        serving = trace_evidence(tracker, url, run["session"], turn["id"])["serving"]
     return dict(
         run,
         arm="fleet",
@@ -75,7 +75,7 @@ def fleet_result(client, case, run, ledger):
         status=status,
         elapsed_ms=details.get("elapsed_ms"),
         details=details,
-        trace_spans=dict(names),
+        serving=serving,
         row_coverage="unknown",
         requests=terminal["requests"],
         meter=meter,
@@ -133,13 +133,14 @@ def report(directory, url):
     results = read_lines(directory / "direct.jsonl") + read_lines(
         directory / "fixed.jsonl"
     )
+    tracker = MlflowClient(tracking_uri=Settings().mlflow_tracking_uri)
     token = os.environ.get("FLEET_API_BEARER_TOKEN")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     with httpx.Client(
         base_url=url.rstrip("/") + "/api/", headers=headers, timeout=30
     ) as client:
         for run in runs:
-            result = fleet_result(client, cases[run["id"]], run, ledger)
+            result = fleet_result(client, tracker, cases[run["id"]], run, ledger)
             if result is not None:
                 results.append(result)
     indexed = {(r["id"], r["repeat"], r["arm"]): r for r in results}
@@ -179,7 +180,6 @@ def report(directory, url):
         for (size, family, arm), rows in sorted(groups.items())
     ]
     verdict = None
-    serving_names = {"fleet.turn", "fleet.workspace.hydrate", "fleet.rlm.run"}
     incomplete_evidence = [
         r["turn"]
         for r in results
@@ -188,7 +188,7 @@ def report(directory, url):
             r["status"] == "invalid_evidence"
             or (
                 r["status"] in {"scored", "invalid_answer"}
-                and not serving_names.issubset(r["trace_spans"])
+                and not all(r["serving"].get(name) for name in SERVING)
             )
         )
     ]

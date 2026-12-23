@@ -259,8 +259,10 @@ IDs and exact answers, separate from public OOLONG.
   blank line, then the manifest question.
 - Use a fresh session for every case and repeat. Save
   `OUTPUT/ui-sessions.json` as an array of `{id, repeat, session}` objects
-  covering both repeats; a missing repeat leaves the verdict unset. Then run
-  `scripts/long_context_report.py OUTPUT`.
+  covering both repeats; a missing repeat leaves the verdict unset. Then, from
+  `backend/`, run `uv run --env-file .env --with tiktoken python
+  ../scripts/long_context_report.py OUTPUT`. It reads each turn's trace from
+  MLflow.
 
 ## Results of record
 

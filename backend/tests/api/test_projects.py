@@ -886,7 +886,6 @@ async def test_session_tools_run_on_the_caller_loop():
         session_tools=[dspy.Tool(open_project_file)],
         activity=None,
         interpreter_factory=None,
-        tool_skills={},
         tools_for_run=[],
         delegation=Mock(observe=Mock(return_value=(0, None))),
         telemetry=None,

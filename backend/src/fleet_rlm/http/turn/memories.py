@@ -167,8 +167,6 @@ def record_memory_evidence(
     procedures: list[store.Memory],
     supplied: list[store.Memory],
 ) -> None:
-    for item in (*records, *procedures, *supplied):
-        activity.protect_text(item.content)
     activity.evidence(
         row_id,
         outputs={

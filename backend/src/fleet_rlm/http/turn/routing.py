@@ -34,7 +34,6 @@ def record_skill_route(
     selected = [skill.name for skill in selection.active_skills]
     activity.evidence(
         row_id,
-        inputs={"Pinned skills": list(selection.pins)},
         outputs={
             "Decision model": selection.decision_model,
             "Model-selected skills": {

@@ -123,7 +123,12 @@ async def test_interpreter_outputs_artifacts_and_cancelled_replies(settings, tmp
         assert await execute("SUBMIT(result)\nraise AssertionError") == FinalOutput({"answer": 7})
         with pytest.raises(CodeExecutionError) as error:
             await execute("raise ValueError('bad data')")
-        assert json.loads(str(error.value))["name"] == "ValueError"
+        assert json.loads(str(error.value)) == {
+            "name": "ValueError",
+            "message": "bad data",
+            "traceback": "Traceback (most recent call last):\n"
+            '  File "<workspace>", line 1, in <module>\nValueError: bad data\n',
+        }
 
         waiting = asyncio.Event()
         cancelled = asyncio.Event()

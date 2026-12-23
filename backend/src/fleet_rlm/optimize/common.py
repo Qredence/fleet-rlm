@@ -15,6 +15,10 @@ from typing import Any, Literal, cast, get_args
 
 import mlflow
 import mlflow.dspy
+from mlflow.environment_variables import (
+    MLFLOW_HTTP_REQUEST_MAX_RETRIES,
+    MLFLOW_HTTP_REQUEST_TIMEOUT,
+)
 
 from .. import llm
 from ..config import Settings, psycopg_url, scrub_secrets
@@ -22,6 +26,7 @@ from ..datasets import same_db_endpoint
 from ..llm import RoleModelConfig
 from ..opt_spec import OptimizationTarget, RoleName, WorkerSpec
 from ..storage import write_private_file
+from ..tracing import record, telemetry_operation
 
 _LOG = logging.getLogger(__name__)
 
@@ -272,22 +277,26 @@ def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
 def mlflow_tracking(
     settings: Settings, target: OptimizationTarget | Literal["skill_revision"]
 ) -> Generator[str | None]:
-    """Yield the ID of the MLflow run that covers this block, or None without tracking."""
-    if not settings.mlflow_tracking_uri:
+    """Yield the ID of the MLflow run that covers this block, or None when MLflow can't keep one."""
+    active = None
+    if settings.mlflow_tracking_uri:
+        with telemetry_operation("start run"):
+            MLFLOW_HTTP_REQUEST_TIMEOUT.set(10)
+            MLFLOW_HTTP_REQUEST_MAX_RETRIES.set(1)
+            mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+            mlflow.set_experiment(settings.mlflow_experiment)
+            active = mlflow.start_run(run_name=f"optimize-{target}")
+            mlflow.dspy.autolog(log_compiles=True, log_evals=True, log_traces_from_compile=True)
+    if active is None:
         yield None
         return
-    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
-    mlflow.set_experiment(settings.mlflow_experiment)
-    mlflow.dspy.autolog(
-        log_compiles=True,
-        log_evals=True,
-        log_traces_from_compile=True,
-    )
+    status = "FAILED"
     try:
-        with mlflow.start_run(run_name=f"optimize-{target}") as active:
-            yield active.info.run_id
+        yield active.info.run_id
+        status = "FINISHED"
     finally:
-        mlflow.dspy.autolog(disable=True)
+        record(mlflow.dspy.autolog, disable=True)
+        record(mlflow.end_run, status)
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,13 +321,14 @@ def run_tracked(run: WorkerRun, work: Callable[[str | None], Outcome]) -> Optimi
             log_dir.mkdir(parents=True, exist_ok=True)
             (log_dir / "report.json").write_text(report, encoding="utf-8")
         if run_id is not None:
-            mlflow.log_text(report, "report.json")
-            mlflow.log_params(outcome.params)
-            mlflow.log_metrics(
-                {name: value for name, value in outcome.metrics.items() if value is not None}
-            )
-            if result.saved:
-                mlflow.log_artifact(str(result.output_path))
+            with telemetry_operation("report"):
+                mlflow.log_text(report, "report.json")
+                mlflow.log_params(outcome.params)
+                mlflow.log_metrics(
+                    {name: value for name, value in outcome.metrics.items() if value is not None}
+                )
+                if result.saved:
+                    mlflow.log_artifact(str(result.output_path))
     run.progress.emit(
         "completed",
         outcome.label,

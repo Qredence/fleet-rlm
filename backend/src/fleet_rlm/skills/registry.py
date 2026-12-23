@@ -96,7 +96,6 @@ def skill_read_tools(registry: SkillRegistry, settings: Settings, activity) -> l
     available = {s.name: s for s in registry.available_skills(settings)}
     if not available:
         return []
-    protected: set[str] = set()
 
     def list_skills(offset: int = 0) -> list[dict]:
         """List permitted skill instructions, 20 per page. Use read_skill for the body."""
@@ -112,9 +111,6 @@ def skill_read_tools(registry: SkillRegistry, settings: Settings, activity) -> l
         skill = available.get(name)
         if skill is None or not 0 <= offset <= len(skill.body):
             raise ValueError("Use a permitted skill name and valid offset")
-        if name not in protected:
-            activity.protect_text(skill.body)
-            protected.add(name)
         end = offset + 8000
         with activity.step("skill_context", skills=[name], tool="read_skill") as (row, _):
             activity.evidence(row, outputs={"Skill revision": skill.revision})

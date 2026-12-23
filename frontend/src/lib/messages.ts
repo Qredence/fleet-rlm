@@ -38,7 +38,7 @@ export interface TurnDetails {
 export interface RunActivity {
   id: string
   parent_id: string | null
-  kind: 'sandbox' | 'worker' | 'skill_route' | 'skill_context' | 'skill_tool' | 'memory'
+  kind: 'sandbox' | 'worker' | 'skill_route' | 'skill_context' | 'memory'
     | 'project_search' | 'project_catalog' | 'project_excerpt' | 'project_file' | 'predict' | 'model' | 'output_parse' | 'publish' | 'omitted'
   status: 'running' | 'completed' | 'failed' | 'interrupted' | 'skipped' | 'recovered'
   elapsed_ms: number | null
@@ -53,7 +53,6 @@ export interface RunActivity {
   pinned_skills?: string[]
   routing_unavailable?: boolean
   skills?: string[]
-  tool?: string
   memories?: number
   procedures?: number
   path?: string
@@ -68,29 +67,7 @@ export interface RunActivity {
   output_tokens?: number
   cached?: boolean
   error?: 'structured_output' | 'xml_output' | 'operation_failed' | 'timeout'
-  evidence?: ExecutionEvidence
-}
-
-export interface ExecutionEvidence {
-  signature?: unknown
-  inputs?: unknown
-  outputs?: unknown
-  workspace?: unknown
-  python?: { code?: string; action?: number; status?: string; result?: unknown; error?: string; submission?: boolean }
-  note?: { source: string; text: string }
-  events?: string[]
-  artifacts?: string[]
-  excerpt?: string
-  truncated?: boolean
-}
-
-export interface RecordedSpan {
-  id: string
-  parent_id: string | null
-  name: string
-  status: string
-  elapsed_ms: number | null
-  evidence: ExecutionEvidence
+  evidence?: { outputs?: unknown; artifacts?: string[]; truncated?: boolean }
 }
 
 type FleetData = {

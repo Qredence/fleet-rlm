@@ -39,11 +39,7 @@ class SkillSelection:
 
 
 def load_host_tools(
-    bundled: SkillRegistry,
-    selection: SkillSelection,
-    settings: Settings,
-    *,
-    owners: dict[str, str] | None = None,
+    bundled: SkillRegistry, selection: SkillSelection, settings: Settings
 ) -> dict[str, Callable]:
     """Load selected tools from shipped code. Installed skill directories are data only."""
     tools = {}
@@ -56,8 +52,6 @@ def load_host_tools(
         for name, tool in module.bind_tools(settings).items():
             if name in skill.allowed_tools:
                 tools[name] = tool
-                if owners is not None:
-                    owners[name] = skill.name
     return tools
 
 
