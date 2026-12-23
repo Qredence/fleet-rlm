@@ -20,6 +20,9 @@ All notable changes to this project are documented in this file.
 - A provider that answers with an empty model list is reported as an error and keeps the models already saved.
 - In the optimizer's credentials file, write the gateway dialect as `openai_compatible`. The spelling `openai-compatible` no longer works.
 
+- **Refine this turn** is now **Save as procedure**. It takes about 12 seconds with DeepSeek V4.1 Flash. Before, it nearly always stopped at its 30-second limit with that model.
+- You approve procedures for every session yourself, web-research ones included. The benchmark some of them had to pass first is gone, with its `POST /api/memories/{memory_id}/evaluate` endpoint. Run migration `0023_drop_memory_evaluations` before starting this version. It deletes that benchmark's past reports.
+
 ### Fixed
 
 - Models whose real name starts with their provider, such as `openai/gpt-oss-120b` on a gateway, `openrouter/auto` and `groq/compound`, no longer lose that part of the name.

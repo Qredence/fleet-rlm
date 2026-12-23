@@ -22,7 +22,6 @@ from .common import (
     ResolvedRoleCredential,
     coerce_target,
     env_path_for_target,
-    memory_workflow,
     mlflow_run_url,
     optimization_experiment,
     resolve_eval_datasets_dir,
@@ -31,7 +30,6 @@ from .common import (
 from .neon import NEON_API_BASE, create_ephemeral_neon_branch, delete_ephemeral_neon_branch
 from .supervisor import (
     CANCEL_SIGKILL_GRACE_SECONDS,
-    MEMORY_EVALUATION_POOL_SIZE,
     OPT_LOG_MAX_BYTES,
     append_log_tail,
     read_latest_progress,

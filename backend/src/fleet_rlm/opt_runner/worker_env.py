@@ -113,9 +113,7 @@ def build_subprocess_env(
     env["FLEET_MLFLOW_EXPERIMENT"] = optimization_experiment(effective)
 
     # Daytona credentials ONLY for non-local dspy.RLM runs
-    needs_daytona = target in {"procedure_memory", "skill_revision"} or (
-        target == "rlm" and not local_interpreter
-    )
+    needs_daytona = target == "skill_revision" or (target == "rlm" and not local_interpreter)
     limits = RLM_LIMITS | ARTIFACT_LIMITS if needs_daytona else RLM_LIMITS
     for key, value in effective.model_dump(include=limits).items():
         env[f"FLEET_{key.upper()}"] = str(value)

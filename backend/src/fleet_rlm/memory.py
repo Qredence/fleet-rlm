@@ -210,13 +210,15 @@ class UngroundedMemoryError(ValueError):
 async def refine_turn(
     task: str, selected_skills: list[str], observations: dict[str, int | str], *, lm: dspy.BaseLM
 ) -> ProcedureDraft | None:
-    prediction = await dspy.Predict(RefineTurn).acall(
-        task=task[:2000],
-        selected_skills=selected_skills,
-        observations=observations,
-        lm=lm,
-        config={"cache": False},
-    )
+    # Thinking models often miss the default format, and the second call takes too long.
+    with dspy.context(adapter=dspy.JSONAdapter()):
+        prediction = await dspy.Predict(RefineTurn).acall(
+            task=task[:2000],
+            selected_skills=selected_skills,
+            observations=observations,
+            lm=lm,
+            config={"cache": False},
+        )
     memory: ProcedureDraft | None = prediction.memory
     if memory is None:
         return None

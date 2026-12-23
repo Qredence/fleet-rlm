@@ -4,17 +4,15 @@ Fleet evaluates the root Workspace RLM, Skill Selector, and MemoryGate. The
 offline optimizer loads JSONL records from [eval_datasets](../backend/eval_datasets/)
 as `dspy.Example` instances with explicit inputs. The splitter honors explicit
 splits and keeps related fixture lineages together. Skill Selector and
-MemoryGate use DSPy ReAnchor to fit decision thresholds. Skill revision and
-procedure-memory runs have their own contracts and produce no serving RLM
-artifacts.
+MemoryGate use DSPy ReAnchor to fit decision thresholds. Skill revision runs
+have their own contract and produce no serving RLM artifacts.
 
 File-backed RLM, Skill Selector and MemoryGate jobs need no database argument;
 the host still uses Postgres for admission, progress and promotions. Historical
-RLM runs and procedure-memory fixtures require an isolated database branch,
-passed with `--database-url-file`. The API applies its own budget limits before
-launch. Frozen replay requires a candidate and the original runtime digest.
-Changes to the worker specification or skill routing invalidate earlier search
-evidence.
+RLM runs require an isolated database branch, passed with `--database-url-file`.
+The API applies its own budget limits before launch. Frozen replay requires a
+candidate and the original runtime digest. Changes to the worker specification or
+skill routing invalidate earlier search evidence.
 
 Recorded web cases use the [bundled web tool](../backend/skills/web-research/scripts/host_tools.py)
 with fixture responses. A truncated page permits one cached reopen; further
@@ -104,7 +102,7 @@ example, prediction, score = result.results[0]
 
 ## How RLM candidates qualify
 
-Direct optimizer and procedure-memory evaluations use DSPy 3.5.1 with `timeout=0` to disable speculative
+Direct optimizer evaluations use DSPy 3.5.1 with `timeout=0` to disable speculative
 resubmission. Intentional repeats remain separate, and each arm checks its own
 evidence for completeness. Provider retries and GEPA's internal evaluation are independent.
 

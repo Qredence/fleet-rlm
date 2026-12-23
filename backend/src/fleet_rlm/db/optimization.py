@@ -26,8 +26,6 @@ from .models import (
     OPT_PROMOTION_LOCK_INDEX,
     JsonObject,
     LLMProvider,
-    Memory,
-    MemoryEvaluationConflictError,
     OptimizationConflictError,
     OptimizationDataset,
     OptimizationDatasetSource,
@@ -124,16 +122,6 @@ async def finish_optimization_dataset_deletion(db: SessionFactory, dataset_id: U
         )
 
 
-async def _lock_pending_evaluation_memory(
-    connection: AsyncSession, memory_id: UUID, expected_content: str | None
-) -> None:
-    memory = await connection.get(Memory, memory_id, with_for_update=True)
-    if memory is None:
-        raise LookupError("Memory not found")
-    if memory.approved or memory.content != expected_content:
-        raise MemoryEvaluationConflictError("Memory changed while evaluation was starting")
-
-
 async def _lock_active_promotion(
     connection: AsyncSession, target: OptimizationTarget
 ) -> OptimizationPromotion | None:
@@ -190,8 +178,6 @@ async def create_optimization_job(
     config_json: JsonObject,
     mlflow_experiment: str | None,
     decision_provider_id: UUID | None = None,
-    memory_id: UUID | None = None,
-    expected_memory_content: str | None = None,
     rlm_incumbent: IncumbentIdentity | None = None,
 ) -> OptimizationJob:
     with on_conflict(
@@ -211,13 +197,8 @@ async def create_optimization_job(
                 if dataset.summary_json.get("deletion_pending"):
                     raise OptimizationConflictError("Dataset deletion is pending")
             await _lock_decision_provider(connection, decision_provider_id)
-            if memory_id is not None:
-                await _lock_pending_evaluation_memory(
-                    connection, memory_id, expected_memory_content
-                )
             job = OptimizationJob(
                 target=target,
-                memory_id=memory_id,
                 status="queued",
                 stage="queued",
                 dataset_source=dataset_source,
@@ -342,7 +323,7 @@ async def list_optimization_jobs(
     limit: int = 50,
 ) -> list[OptimizationJob]:
     async with db() as connection:
-        query = select(OptimizationJob).where(OptimizationJob.memory_id.is_(None))
+        query = select(OptimizationJob)
         if target is not None:
             query = query.where(OptimizationJob.target == target)
         if status is not None:

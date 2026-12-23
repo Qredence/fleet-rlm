@@ -133,6 +133,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         assert "PRIVATE_" not in decision_input and "x" * 2000 not in decision_input
 
     user_input = model.get_convo(-1)[0][-1]["content"]
+    assert "Respond with a JSON object" in user_input
     assert '"web_open.truncated": 2' in user_input
     assert '"web_open.repeated_displayed_targets": 1' in user_input
     assert '"python.root_errors": 1' in user_input
