@@ -3,27 +3,29 @@ name: pptx
 description: Create PowerPoint (.pptx) briefing decks or update supplied .pptx templates, titles, and embedded charts while preserving layouts, sibling slides, category order, and captions. Use when building or editing a .pptx file; not for standalone PNG/SVG charts.
 ---
 
-Import helpers directly (`skill_dir` = `Skill dir:` above); **do not print `scripts/` or `references/` unless a call errors**. Inspect in cell 1, then edit/create, verify, and `SUBMIT` in cell 2.
+`skill_dir` = `Skill dir:` above; do not print its files unless a call errors.
 
 ```python
 sys.path.insert(0, f"{skill_dir}/scripts")
 from pptx_tools import inspect_pptx, render_pptx_slides, update_chart_series
-# inspect_pptx(path) -> {"slide_count","slides":[{"slide_index","title","layout","shapes","charts","notes"}]}
-# update_chart_series(src, dst, slide_index, {series: [vals]|{cat: val}}, chart_index=0) -> {"destination","slide_count","categories","series"}
-# render_pptx_slides(pptx_path, out_dir, dpi=150) -> {"pdf_path","slide_count","all_nonblank","slides"}
+# inspect_pptx(path) -> {"slides":[{"slide_index","title","layout","shapes","charts","notes"}]}
+# update_chart_series(src, dst, slide_index, {series: [vals]|{cat: val}}, chart_index=0)
 ```
 
-## Inspect and edit existing decks
+## Edit a deck
 
-1. Call `inspect_pptx(path)` to map 0-based slide indices, titles, shapes, embedded chart categories/series, and appendix slides.
-2. Edit only the target slide/shape with `python-pptx`, preserving sibling slides, captions, notes, and layouts (`run.text` keeps run styling).
-3. For embedded charts, call `update_chart_series(...)` (rebuilds `CategoryChartData` preserving category order, captions, and sibling slides, and verifies on reopen). Save under `/workspace/artifacts/`.
+Cell 1: `inspect_pptx(path)`. Cell 2: edit only the target (`run.text` and `update_chart_series` keep styling and order), then verify.
 
-## Create new briefing decks
+## Build a deck
 
-1. Build slides in requested order with a takeaway title, supporting figure, source citation, and unresolved gaps inside slide bounds under `/workspace/artifacts/`.
+1. Outline one message per slide: a full-sentence title, its evidence, source, and gaps. Prefer tables, charts, and figures to bullets.
+2. Open `Presentation(f"{skill_dir}/references/briefing.pptx")`, or the user's deck. If theirs is drawn on `Blank`, rebuild it in the template and say so.
+3. `add_slide(deck.slide_layouts.get_by_name(name))`, fill only `placeholders[idx]`: no text boxes, fonts, sizes, or colors. Save every few slides. Always 0 title and 9 source file or page, then:
+   - `Title`, `Section`, `Bullets`: 1 text. `Two columns`: 1, 3 headings; 2, 4 text.
+   - `Key numbers`: 1, 3, 5 figures; 2, 4, 6 labels.
+   - `Table`: 1 `.insert_table(rows, cols).table`. `Chart`: 1 `.insert_chart(type, data).chart`; label values, no title or gridlines, bars from 0.
+4. Reword or split what does not fit, never slice it. Delete empty placeholders.
 
-## Verify before submitting
+## Verify
 
-1. Reopen with `inspect_pptx(dst)` to confirm slide count, order, titles, chart values/categories, captions, and sibling slides.
-2. Run `render_pptx_slides(dst, tmp_dir)` (isolated LibreOffice -> PDF -> PNG nonblank check) and verify `pypdf` per-slide text, then `SUBMIT(answer, [artifact_path])`.
+Save in `/workspace/artifacts/`. `render_pptx_slides(dst, tmp_dir)` raises if content leaves a slide or overlaps: fix the slides it lists, never catch it. `untouched=[1, 2]` skips supplied slides you left alone. Then `SUBMIT(answer, [dst])`.
