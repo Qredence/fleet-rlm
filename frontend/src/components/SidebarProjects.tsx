@@ -41,16 +41,6 @@ function FolderGlyph({ open }: { open: boolean }) {
   )
 }
 
-/** While searching, a project shows when its name or any of its threads' titles match. */
-function projectEntries(projects: Project[], sessions: Session[], search: string): Entry[] {
-  return projects.flatMap((project) => {
-    const threads = sessions.filter((session) => session.project_id === project.id)
-    const matches = !search || project.name.toLowerCase().includes(search)
-      || threads.some((session) => session.title.toLowerCase().includes(search))
-    return matches ? [{ project, threads }] : []
-  })
-}
-
 /**
  * A project is one row that opens its page, like a folder you step into. Its threads live on that page,
  * so the sidebar stays a short list of places. The row stays selected inside any of its threads.
@@ -102,18 +92,17 @@ function ProjectRow({ entry, index, register, rows, onProjectAction, onCreateIn 
   )
 }
 
-export function ProjectsSection({ projects, loading, error, sessions, search, rows, onProjectAction, onCreateIn }: {
+export function ProjectsSection({ projects, loading, error, sessions, rows, onProjectAction, onCreateIn }: {
   projects: Project[]
   loading?: boolean
   error?: string
   sessions: Session[]
-  search: string
   rows: ProjectRows
   onProjectAction: (action: ProjectAction, trigger: HTMLElement | null) => void
   onCreateIn: (project: Project) => void
 }) {
   const [open, setOpen] = useState(true)
-  const entries = projectEntries(projects, sessions, search)
+  const entries = projects.map((project) => ({ project, threads: sessions.filter((session) => session.project_id === project.id) }))
 
   return (
     <SidebarSection
@@ -141,7 +130,7 @@ export function ProjectsSection({ projects, loading, error, sessions, search, ro
         {loading && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">Loading projects…</p>}
         {error && <p role="alert" className="px-2 py-3 text-xs text-muted-foreground">{error}</p>}
         {!loading && !error && !entries.length && (
-          <p className="px-2 py-3 text-xs text-muted-foreground">{search ? 'No matching projects.' : 'No projects yet.'}</p>
+          <p className="px-2 py-3 text-xs text-muted-foreground">No projects yet.</p>
         )}
       </nav>
     </SidebarSection>
