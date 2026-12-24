@@ -24,7 +24,7 @@ Installed Skills are validated SKILL.md documents from a thread artifact, kept i
 
 ## Chat and workspace
 
-The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one root per session, watches for disconnects and sends AI SDK frames followed by raw `[DONE]`.
+The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one root per session and sends AI SDK frames followed by raw `[DONE]`. When the browser leaves, FastAPI stops the stream and the turn is cancelled.
 
 1. [TurnExecution](../backend/src/fleet_rlm/http/turn/execution.py) prepares workspace files and history, selects skills and retrieves memories. [Model selection](../backend/src/fleet_rlm/http/models.py) resolves the primary model and submodel through the [LM factory](../backend/src/fleet_rlm/llm/factory.py).
 2. The [agent](../backend/src/fleet_rlm/agent.py) runs the [native DSPy program](../backend/src/fleet_rlm/rlm/program.py) on a dedicated worker. Each delegated run gets a fresh interpreter. [Tool bindings](../backend/src/fleet_rlm/tools.py) enforce skill selection and report web calls. Only the root can read prior messages and saved results.

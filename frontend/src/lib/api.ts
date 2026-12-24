@@ -443,7 +443,7 @@ export function createApi(token?: string) {
     listSessions: (signal?: AbortSignal) => allPages<Session>(sessionsPath, 500, signal),
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     previewChatModel: (model: string | null, signal?: AbortSignal) =>
-      json<ChatModel>(model ? `/api/chat-model?model=${encodeURIComponent(model)}` : '/api/chat-model', { signal }),
+      json<ChatModel>(`${settingsPath}/chat-model${model ? `?model=${encodeURIComponent(model)}` : ''}`, { signal }),
     getChatModel: (id: string, signal?: AbortSignal) =>
       json<ChatModel>(`${sessionPath(id)}/chat-model`, { signal }),
     createSession: (title?: string, projectId?: string) =>
@@ -537,7 +537,7 @@ export function createApi(token?: string) {
     },
     async refineTurn(sessionId: string, runId: string) {
       const result = await json<{ memory: Memory | null }>(
-        `${sessionPath(sessionId)}/runs/${encodeURIComponent(runId)}/refine`, { method: 'POST' },
+        '/api/memories', writeJson('POST', { session_id: sessionId, run_id: runId }),
       )
       return result.memory
     },
@@ -550,8 +550,8 @@ export function createApi(token?: string) {
         { signal },
       ),
     installSkill: (id: string, path: string, sha256: string) =>
-      json<Skill>(`${sessionPath(id)}/skills`, writeJson('POST', { path, sha256 })),
-    listModels: (signal?: AbortSignal) => json<ModelCatalog>('/api/models', { signal }),
+      json<Skill>('/api/skills', writeJson('POST', { session_id: id, path, sha256 })),
+    listModels: (signal?: AbortSignal) => json<ModelCatalog>(`${settingsPath}/models`, { signal }),
     getSettings: (signal?: AbortSignal) => json<WorkspaceSettingsView>(settingsPath, { signal }),
     updateSettings: (changes: Partial<WorkspaceSettingsFields>) =>
       json<WorkspaceSettingsView>(settingsPath, writeJson('PATCH', changes)),

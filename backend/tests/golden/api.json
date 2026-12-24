@@ -1,40 +1,4 @@
 {
-  "GET /api/chat-model": {
-    "authenticated": true,
-    "parameters": {
-      "query model?": "string | null"
-    },
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "id": "string",
-          "label": "string",
-          "efforts?": [
-            "string"
-          ],
-          "effort?": {
-            "any": [
-              {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
-              },
-              "null"
-            ]
-          }
-        }
-      },
-      "422": null
-    }
-  },
   "GET /api/memories": {
     "authenticated": true,
     "parameters": {
@@ -124,6 +88,66 @@
       "422": null
     }
   },
+  "POST /api/memories": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "session_id": "string:uuid",
+        "run_id": "string:uuid"
+      }
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "memory": {
+            "any": [
+              {
+                "id": "string:uuid",
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "fact",
+                    "procedure"
+                  ]
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "session",
+                    "project",
+                    "global"
+                  ]
+                },
+                "suggested_scope": {
+                  "any": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "session",
+                        "project",
+                        "global"
+                      ]
+                    },
+                    "null"
+                  ]
+                },
+                "origin_session_id": "string:uuid | null",
+                "origin_run_id": "string:uuid | null",
+                "project_id": "string:uuid | null",
+                "skill_name": "string | null",
+                "content": "string",
+                "approved": "boolean",
+                "created_at": "string:date-time"
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
   "DELETE /api/memories/{memory_id}": {
     "authenticated": true,
     "parameters": {
@@ -201,32 +225,6 @@
         }
       },
       "422": null
-    }
-  },
-  "GET /api/models": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "workspace_default": "string",
-          "catalog_status": {
-            "type": "string",
-            "enum": [
-              "ready",
-              "unavailable",
-              "unconfigured"
-            ]
-          },
-          "models?": [
-            {
-              "id": "string",
-              "label": "string"
-            }
-          ]
-        }
-      }
     }
   },
   "GET /api/optimize": {
@@ -941,8 +939,18 @@
       "200": {
         "application/json": [
           {
-            "type": "object",
-            "additionalProperties": true
+            "kind": {
+              "type": "string",
+              "enum": [
+                "file",
+                "exchange",
+                "memory"
+              ]
+            },
+            "id": "string:uuid",
+            "title": "string",
+            "snippet": "string",
+            "link": "string | null"
           }
         ]
       },
@@ -1925,89 +1933,22 @@
       "200": {
         "application/json": [
           {
-            "type": "object",
-            "additionalProperties": true
-          }
-        ]
-      },
-      "422": null
-    }
-  },
-  "POST /api/sessions/{session_id}/runs/{run_id}/refine": {
-    "authenticated": true,
-    "parameters": {
-      "path session_id": "string:uuid",
-      "path run_id": "string:uuid"
-    },
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "memory": {
-            "any": [
+            "id": "string",
+            "role": {
+              "type": "string",
+              "enum": [
+                "user",
+                "assistant"
+              ]
+            },
+            "parts": [
               {
-                "id": "string:uuid",
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "fact",
-                    "procedure"
-                  ]
-                },
-                "scope": {
-                  "type": "string",
-                  "enum": [
-                    "session",
-                    "project",
-                    "global"
-                  ]
-                },
-                "suggested_scope": {
-                  "any": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "session",
-                        "project",
-                        "global"
-                      ]
-                    },
-                    "null"
-                  ]
-                },
-                "origin_session_id": "string:uuid | null",
-                "origin_run_id": "string:uuid | null",
-                "project_id": "string:uuid | null",
-                "skill_name": "string | null",
-                "content": "string",
-                "approved": "boolean",
-                "created_at": "string:date-time"
-              },
-              "null"
+                "additionalProperties": true,
+                "type": "object"
+              }
             ]
           }
-        }
-      },
-      "422": null
-    }
-  },
-  "POST /api/sessions/{session_id}/skills": {
-    "authenticated": true,
-    "parameters": {
-      "path session_id": "string:uuid"
-    },
-    "body": {
-      "application/json": {
-        "path": "string",
-        "sha256": "string"
-      }
-    },
-    "responses": {
-      "201": {
-        "application/json": {
-          "name": "string",
-          "description": "string"
-        }
+        ]
       },
       "422": null
     }
@@ -2447,6 +2388,68 @@
       "422": null
     }
   },
+  "GET /api/settings/chat-model": {
+    "authenticated": true,
+    "parameters": {
+      "query model?": "string | null"
+    },
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string",
+          "label": "string",
+          "efforts?": [
+            "string"
+          ],
+          "effort?": {
+            "any": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "null"
+            ]
+          }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/settings/models": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "workspace_default": "string",
+          "catalog_status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "unavailable",
+              "unconfigured"
+            ]
+          },
+          "models?": [
+            {
+              "id": "string",
+              "label": "string"
+            }
+          ]
+        }
+      }
+    }
+  },
   "GET /api/skills": {
     "authenticated": true,
     "parameters": {
@@ -2461,6 +2464,26 @@
             "description": "string"
           }
         ]
+      },
+      "422": null
+    }
+  },
+  "POST /api/skills": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "session_id": "string:uuid",
+        "path": "string",
+        "sha256": "string"
+      }
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "name": "string",
+          "description": "string"
+        }
       },
       "422": null
     }

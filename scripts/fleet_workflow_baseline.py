@@ -403,8 +403,12 @@ async def evaluate(
                         installed = (
                             await call(
                                 "POST",
-                                f"/api/sessions/{source}/skills",
-                                json={"path": path, "sha256": digest},
+                                "/api/skills",
+                                json={
+                                    "session_id": str(source),
+                                    "path": path,
+                                    "sha256": digest,
+                                },
                             )
                         ).json()
                         detail = (await call("GET", f"/api/skills/{name}")).json()

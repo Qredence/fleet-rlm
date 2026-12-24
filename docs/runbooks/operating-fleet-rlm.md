@@ -39,7 +39,7 @@ Preserve the public host and scheme in the reverse proxy. Set Uvicorn’s `--for
 
 Model selection, RLM and history budgets, and the Python cell timeout are editable in **Settings**. Use environment variables for the Daytona image, region and lifecycle, storage, model gateway, MLflow, and worker concurrency. To run Daytona v2 outside `make dev-backend`, unset `DAYTONA_V2_API_URL`.
 
-Chat accepts request bodies up to 1 MiB by default. For large inline prompts, set `FLEET_CHAT_MAX_BODY_BYTES=3145728` in `backend/.env` and restart with `make dev-backend`. This raises the chat request limit to 3 MiB, measured in bytes of JSON. Open large messages from chat to page through their text in Workspace.
+Chat accepts request bodies up to 3 MiB, measured in bytes of JSON. Open large messages from chat to page through their text in Workspace.
 
 Fleet automatically saves large inline documents in the session's object storage and lists them in Workspace. On the next turn, Fleet also saves qualifying documents from older completed turns in an existing session. Daytona restores the files even if the original turn is outside recent model history or the sandbox has been replaced. The agent can also find and read earlier completed answers from the same session. Those answers are staged in temporary Daytona files on demand.
 

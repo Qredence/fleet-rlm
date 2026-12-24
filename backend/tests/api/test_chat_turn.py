@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import dspy
+import fastapi.routing
 import mlflow
 import pytest
 from dspy.lm15 import BillingError
 from sqlalchemy.exc import DataError, OperationalError
+from starlette.requests import ClientDisconnect
 from support.api import PAYLOAD
 
 from fleet_rlm import (
@@ -170,10 +172,10 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     run_turn = chat_routes._run_turn
     sse_queue = None
 
-    async def capture_queue(request, runtime, turn, queue, background):
+    async def capture_queue(runtime, turn, queue, background):
         nonlocal sse_queue
         sse_queue = queue
-        return await run_turn(request, runtime, turn, queue, background)
+        return await run_turn(runtime, turn, queue, background)
 
     monkeypatch.setattr(chat_routes, "_run_turn", capture_queue)
 
@@ -594,7 +596,10 @@ async def test_disconnect_aborts_context_and_cancels_run(
     offline,
     asgi_version,
     trace_uri,
+    monkeypatch,
 ):
+    # From ASGI 2.4 a server reports a closed tab when Fleet next sends, at the latest with a ping.
+    monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
     uri = trace_uri
     # Initialize the SQLite tracking store before timing worker startup.
     tracking = mlflow.MlflowClient(tracking_uri=uri)
@@ -647,6 +652,8 @@ async def test_disconnect_aborts_context_and_cancels_run(
     sent = []
 
     async def send(message):
+        if disconnected.is_set() and asgi_version == "2.4":
+            raise OSError("Client disconnected")
         sent.append(message)
 
     scope = {
@@ -672,7 +679,11 @@ async def test_disconnect_aborts_context_and_cancels_run(
         assert version_response.status_code == 409
     finally:
         disconnected.set()
-        await asyncio.wait_for(request, timeout=2)
+        [error] = await asyncio.gather(asyncio.wait_for(request, timeout=2), return_exceptions=True)
+    if asgi_version == "2.4":
+        assert error.subgroup(ClientDisconnect)
+    else:
+        assert error is None
 
     worker.delete.assert_awaited_once()
     sandbox.process.kill_all.assert_awaited_once_with(

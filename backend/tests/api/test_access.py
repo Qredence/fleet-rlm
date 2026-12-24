@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from fleet_rlm import api, db
 from fleet_rlm.config import Settings
-from fleet_rlm.http import chat as chat_routes
 
 _MIB = 1024 * 1024
 
@@ -111,18 +110,10 @@ async def test_health_and_readiness(offline):
     assert offline.store.checkouts == 0
 
 
-async def test_body_size_limits(offline, monkeypatch):
-    monkeypatch.delenv("FLEET_CHAT_MAX_BODY_BYTES", raising=False)
-    assert chat_routes._chat_body_limit() is None
-    monkeypatch.setenv("FLEET_CHAT_MAX_BODY_BYTES", str(3 * _MIB))
-    assert chat_routes._chat_body_limit() == 3 * _MIB
-    monkeypatch.setenv("FLEET_CHAT_MAX_BODY_BYTES", "0")
-    with pytest.raises(ValueError, match="positive integer"):
-        chat_routes._chat_body_limit()
-
+async def test_body_size_limits(offline):
     prefix = b'{"messages":[],"padding":"'
     suffix = b'"}'
-    body = prefix + b"x" * (_MIB - len(prefix) - len(suffix)) + suffix
+    body = prefix + b"x" * (3 * _MIB - len(prefix) - len(suffix)) + suffix
     json_headers = {"Content-Type": "application/json"}
     response = await offline.client.post(f"{offline.base}/chat", content=body, headers=json_headers)
     assert response.status_code == 422

@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Sequence
+from contextlib import suppress
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -171,6 +172,22 @@ class Settings(BaseSettings):
         raw = value.get_secret_value().strip()
         return SecretStr(raw) if raw else None
 
+    def secrets(self) -> tuple[str, ...]:
+        """Every credential to remove from what Fleet shows, logs or traces."""
+        values = [value.get_secret_value() for _, value in self if isinstance(value, SecretStr)]
+        for url in filter(None, (self.database_url, self.database_direct_url)):
+            values.append(url)
+            with suppress(ValueError):
+                parts = urlsplit(url)
+                passwords = [parts.password or ""]
+                for pair in parts.query.split("&"):
+                    key, _, value = pair.partition("=")
+                    if unquote_plus(key) == "password":
+                        passwords.append(value)
+                for password in passwords:
+                    values += (password, unquote(password), unquote_plus(password))
+        return tuple(filter(None, values))
+
 
 _SECRET_SCAN_RE = re.compile(
     r"(?:"
@@ -203,31 +220,6 @@ _LOG_SECRET_RE = re.compile(
 def contains_secret(text: str) -> bool:
     """Return True if *text* matches any raw credential or secret pattern."""
     return bool(_SECRET_SCAN_RE.search(text))
-
-
-def database_url_secrets(settings: Settings) -> list[str]:
-    """Collect PostgreSQL DSNs and password values for exact-match redaction."""
-    secrets = []
-    for url in filter(None, (settings.database_url, settings.database_direct_url)):
-        secrets.append(url)
-        try:
-            parts = urlsplit(url)
-            if password := parts.password:
-                secrets.extend((password, unquote(password)))
-            for pair in parts.query.split("&"):
-                key, _, value = pair.partition("=")
-                if value and unquote_plus(key) == "password":
-                    secrets.extend((value, unquote_plus(value)))
-        except ValueError:
-            continue
-    return secrets
-
-
-def settings_secrets(settings: Settings) -> list[str]:
-    """Collect typed host credentials and database URL fragments."""
-    values = database_url_secrets(settings)
-    values.extend(value.get_secret_value() for _, value in settings if isinstance(value, SecretStr))
-    return values
 
 
 def scrub_secrets[T](value: T, extra_secrets: Sequence[str] = ()) -> T:

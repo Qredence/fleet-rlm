@@ -11,17 +11,19 @@ from ..runtime import Runtime
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
     CatalogModel,
+    ChatModel,
     WorkspaceSettingsFields,
     WorkspaceSettingsPatch,
     cached_models,
     effective_settings,
     merge_settings,
+    primary_chat_model,
     sanitize_overrides,
     settings_fields,
     validate_decision_model,
 )
 
-router = APIRouter()
+router = APIRouter(prefix="/settings", tags=["settings"])
 
 
 class WorkspaceSettingsStatus(BaseModel):
@@ -116,13 +118,22 @@ async def list_models(runtime: RuntimeDep, response: Response) -> ModelCatalog:
     )
 
 
-@router.get("/settings")
+@router.get("/chat-model")
+async def preview_chat_model(
+    response: Response, runtime: RuntimeDep, model: str | None = None
+) -> ChatModel:
+    """Resolve supported effort choices before creating a thread."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return await primary_chat_model(runtime, await effective_settings(runtime), model)
+
+
+@router.get("")
 async def get_settings(runtime: RuntimeDep) -> WorkspaceSettingsView:
     overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
     return await _workspace_settings_view(runtime, overrides)
 
 
-@router.patch("/settings")
+@router.patch("")
 async def patch_settings(
     payload: WorkspaceSettingsPatch, runtime: RuntimeDep
 ) -> WorkspaceSettingsView:
@@ -139,7 +150,7 @@ async def patch_settings(
     return await _workspace_settings_view(runtime, overrides)
 
 
-@router.delete("/settings")
+@router.delete("")
 async def reset_settings(runtime: RuntimeDep) -> WorkspaceSettingsView:
     overrides = await store.reset_workspace_settings_overrides(runtime.sessionmaker)
     return await _workspace_settings_view(runtime, overrides)

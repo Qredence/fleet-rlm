@@ -515,7 +515,6 @@ async def test_a_turn_stages_skills_and_passes_their_folders(
         skills=skills.SkillRegistry((demo,)),
     )
     execution = turn_module.TurnExecution(
-        request=Mock(),
         runtime=fake_runtime,
         turn=fake_turn,
         queue=asyncio.Queue(),

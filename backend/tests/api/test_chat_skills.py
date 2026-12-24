@@ -59,8 +59,9 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     path = f"/api/sessions/{session_id}/chat"
     assert (await offline.client.post(path, json=payload)).status_code == 422
 
-    endpoint = f"{offline.base}/skills"
-    install = {"path": artifact_path, "sha256": digest}
+    endpoint = "/api/skills"
+    thread = str(offline.store.session_id)
+    install = {"session_id": thread, "path": artifact_path, "sha256": digest}
     for _ in range(2):
         installed = await offline.client.post(endpoint, json=install)
         assert installed.status_code == 201
@@ -122,9 +123,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     digest = hashlib.sha256(different).hexdigest()
     artifact.object.sha256 = digest
     offline.storage.objects[artifact.object_key] = different
-    assert (
-        await offline.client.post(endpoint, json={"path": artifact_path, "sha256": digest})
-    ).status_code == 409
+    assert (await offline.client.post(endpoint, json=install)).status_code == 409
     assert offline.store.skills["receipt-check"] == content
 
 
@@ -147,7 +146,8 @@ async def test_install_skill_rejects_invalid_or_changed_artifacts(
     if changed:
         offline.storage.objects[record.object_key] += b"Changed"
     response = await offline.client.post(
-        f"{offline.base}/skills", json={"path": path, "sha256": digest}
+        "/api/skills",
+        json={"session_id": str(offline.store.session_id), "path": path, "sha256": digest},
     )
     assert response.status_code == status
     assert [item["name"] for item in (await offline.client.get("/api/skills")).json()] == ["table"]

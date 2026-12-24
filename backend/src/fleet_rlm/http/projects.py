@@ -4,13 +4,14 @@ import asyncio
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Response, UploadFile
 from fastapi import File as Upload
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import projects as catalog
 from ..db.models import Project, Skill
@@ -23,7 +24,7 @@ from .publication import (
     version_of,
 )
 
-router = APIRouter(prefix="/projects")
+router = APIRouter(prefix="/projects", tags=["projects"])
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=2**63 - 1)]
 Revision = Annotated[int, Field(ge=0, le=2**63 - 1)]
@@ -60,6 +61,14 @@ class Page(BaseModel):
     files: list[Version]
 
 
+class SearchHit(BaseModel):
+    kind: Literal["file", "exchange", "memory"]
+    id: UUID
+    title: str
+    snippet: str
+    link: str | None
+
+
 @router.post("", status_code=201)
 async def create_project(payload: ProjectCreate, db: DbDep) -> ProjectView:
     async with db.begin():
@@ -82,12 +91,16 @@ async def list_projects(
     return [ProjectView.model_validate(project) for project in projects]
 
 
-@router.get("/{project_id}")
-async def get_project(project_id: UUID, db: DbDep) -> ProjectView:
+async def _require_project(db: AsyncSession, project_id: UUID) -> Project:
     project = await db.get(Project, project_id)
     if project is None:
         raise HTTPException(404, "Project not found")
-    return ProjectView.model_validate(project)
+    return project
+
+
+@router.get("/{project_id}")
+async def get_project(project_id: UUID, db: DbDep) -> ProjectView:
+    return ProjectView.model_validate(await _require_project(db, project_id))
 
 
 @router.patch("/{project_id}")
@@ -193,9 +206,10 @@ async def search(
     db: DbDep,
     q: Annotated[str, Query(max_length=200)] = "",
     offset: Offset = 0,
-) -> list[dict]:
-    project = await get_project(project_id, db)
-    return await catalog.search_context(db, project_id, project.revision, None, q, offset)
+) -> list[SearchHit]:
+    project = await _require_project(db, project_id)
+    hits = await catalog.search_context(db, project_id, project.revision, None, q, offset)
+    return [SearchHit.model_validate(hit) for hit in hits]
 
 
 @router.get("/{project_id}/skills")

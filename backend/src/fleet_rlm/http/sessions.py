@@ -1,7 +1,7 @@
 """Sessions, their chat model and their transcripts."""
 
 from datetime import datetime
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -15,8 +15,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic_core import PydanticCustomError
-from sqlalchemy import case, func, select, update
-from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy import Select, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db as store
@@ -33,7 +32,7 @@ from .models import (
     primary_chat_model,
 )
 
-router = APIRouter()
+router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
 SessionTitle = Annotated[
@@ -85,27 +84,30 @@ class SessionView(BaseModel):
     last_run_status: Literal["running", "completed", "failed", "cancelled"] | None = None
 
 
-async def _session_views(db: AsyncSession, sessions: list[store.Session]) -> list[SessionView]:
-    if not sessions:
-        return []
-    latest = (
-        select(store.Run.session_id, store.Run.status)
-        .where(
-            store.Run.session_id.in_([session.id for session in sessions]),
-        )
-        .order_by(store.Run.session_id, store.Run.id.desc())
-        .ext(distinct_on(store.Run.session_id))
-    )
-    statuses = {row.session_id: row.status for row in await db.execute(latest)}
+_LAST_RUN_STATUS = (
+    select(store.Run.status)
+    .where(store.Run.session_id == store.Session.id)
+    .order_by(store.Run.id.desc())
+    .limit(1)
+    .scalar_subquery()
+)
+
+
+async def _session_views(db: AsyncSession, query: Select[store.Session]) -> list[SessionView]:
     return [
-        SessionView.model_validate(session).model_copy(
-            update={"last_run_status": statuses.get(session.id)}
-        )
-        for session in sessions
+        SessionView.model_validate(session).model_copy(update={"last_run_status": status})
+        for session, status in await db.execute(query.add_columns(_LAST_RUN_STATUS))
     ]
 
 
-@router.post("/sessions", status_code=201)
+async def _session_view(db: AsyncSession, session_id: UUID) -> SessionView:
+    views = await _session_views(db, select(store.Session).where(store.Session.id == session_id))
+    if not views:
+        raise store.SessionNotFoundError(session_id)
+    return views[0]
+
+
+@router.post("", status_code=201)
 async def create_session(db: DbDep, payload: SessionCreate | None = None) -> SessionView:
     payload = payload or SessionCreate()
     async with db.begin():
@@ -113,7 +115,7 @@ async def create_session(db: DbDep, payload: SessionCreate | None = None) -> Ses
     return SessionView.model_validate(session)
 
 
-@router.get("/sessions")
+@router.get("")
 async def list_sessions(
     db: DbDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -128,40 +130,25 @@ async def list_sessions(
         query = query.where(store.Session.project_id == project_id)
     elif standalone:
         query = query.where(store.Session.project_id.is_(None))
-    sessions = await db.scalars(
-        query.order_by(store.Session.updated_at.desc(), store.Session.id.desc())
-        .offset(offset)
-        .limit(limit)
-    )
-    return await _session_views(db, list(sessions))
+    query = query.order_by(store.Session.updated_at.desc(), store.Session.id.desc())
+    return await _session_views(db, query.offset(offset).limit(limit))
 
 
-@router.get("/sessions/{session_id}")
+@router.get("/{session_id}")
 async def get_session(session_id: UUID, db: DbDep) -> SessionView:
-    session = await db.get(store.Session, session_id)
-    if session is None:
-        raise store.SessionNotFoundError(session_id)
-    return (await _session_views(db, [session]))[0]
+    return await _session_view(db, session_id)
 
 
-@router.get("/chat-model")
-async def preview_chat_model(
-    response: Response, runtime: RuntimeDep, model: str | None = None
-) -> ChatModel:
-    """Resolve supported effort choices before creating a thread."""
-    settings = await effective_settings(runtime)
-    response.headers["Cache-Control"] = "private, no-store"
-    return await primary_chat_model(runtime, settings, model)
-
-
-@router.get("/sessions/{session_id}/chat-model")
+@router.get("/{session_id}/chat-model")
 async def get_chat_model(session_id: UUID, response: Response, runtime: RuntimeDep) -> ChatModel:
     session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-    model = await preview_chat_model(response, runtime, session.model_override)
+    settings = await effective_settings(runtime)
+    model = await primary_chat_model(runtime, settings, session.model_override)
+    response.headers["Cache-Control"] = "private, no-store"
     return model.model_copy(update={"effort": applied_effort(model, session.reasoning_override)})
 
 
-@router.patch("/sessions/{session_id}")
+@router.patch("/{session_id}")
 async def edit_session(
     session_id: UUID, payload: SessionEdit, db: DbDep, runtime: RuntimeDep
 ) -> SessionView:
@@ -196,10 +183,10 @@ async def edit_session(
             if len(conditions) > 2 and await db.get(store.Session, session_id) is not None:
                 raise HTTPException(409, "The active model changed. Select thinking effort again.")
             raise store.SessionNotFoundError(session_id)
-    return (await _session_views(db, [session]))[0]
+    return await _session_view(db, session_id)
 
 
-@router.delete("/sessions/{session_id}", status_code=204)
+@router.delete("/{session_id}", status_code=204)
 async def delete_session(session_id: UUID, runtime: RuntimeDep) -> None:
     async with runtime.sessionmaker() as db, db.begin():
         session = await db.get(store.Session, session_id, with_for_update=store.SESSION_WRITE_LOCK)
@@ -216,7 +203,15 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep) -> None:
         raise HTTPException(503, "Workspace deletion can be retried") from error
 
 
-@router.get("/sessions/{session_id}/messages")
+class UIMessage(BaseModel):
+    """A message in the AI SDK's shape. The web app owns the types of its parts."""
+
+    id: str
+    role: Literal["user", "assistant"]
+    parts: list[dict[str, Any]]
+
+
+@router.get("/{session_id}/messages")
 async def session_messages(
     session_id: UUID,
     request: Request,
@@ -224,7 +219,7 @@ async def session_messages(
     runtime: RuntimeDep,
     limit: Annotated[int | None, Query(ge=1, le=50)] = None,
     before: UUID | None = None,
-) -> list[dict]:
+) -> list[UIMessage]:
     await store.get_session_or_raise(runtime.sessionmaker, session_id)
     page_size = 25 if before is not None and limit is None else limit
     messages, next_before = await store.get_session_ui_message_page(
@@ -234,4 +229,4 @@ async def session_messages(
         path = request.url_for("session_messages", session_id=session_id).path
         params = urlencode({"limit": page_size, "before": str(next_before)})
         response.headers["Link"] = f'<{path}?{params}>; rel="prev"'
-    return public_transcript(messages)
+    return [UIMessage.model_validate(message) for message in public_transcript(messages)]

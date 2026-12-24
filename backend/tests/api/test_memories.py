@@ -68,15 +68,18 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     save_memory = AsyncMock(side_effect=save)
     monkeypatch.setattr(db, "save_turn_memory", save_memory)
-    path = f"{offline.base}/runs/{run_id}/refine"
+    source = {"session_id": str(session_id), "run_id": str(run_id)}
 
-    assert (await offline.client.post(path, headers={"Authorization": ""})).status_code == 401
-    assert (await offline.client.post(path)).status_code == 404
+    async def save_procedure(**options):
+        return await offline.client.post("/api/memories", json=source, **options)
+
+    assert (await save_procedure(headers={"Authorization": ""})).status_code == 401
+    assert (await save_procedure()).status_code == 404
     lookup.assert_awaited_once_with(offline.store, session_id, run_id)
     lookup.return_value = run, None
-    assert (await offline.client.post(path)).status_code == 409
+    assert (await save_procedure()).status_code == 409
     run.status = "completed"
-    assert (await offline.client.post(path)).status_code == 409
+    assert (await save_procedure()).status_code == 409
     assert model.history == []
 
     opened = {"tool": "web_open", "outcome": "truncated", "target": "PRIVATE_TARGET"}
@@ -96,7 +99,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
             },
         },
     ]
-    assert (await offline.client.post(path)).json() == {"memory": None}
+    assert (await save_procedure()).json() == {"memory": None}
     assert not caplog.records
     for reasons in (
         "empty_memory_content",
@@ -105,18 +108,18 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         "empty_memory_content, unknown_evidence_ref, unselected_skill",
     ):
         caplog.clear()
-        response = await offline.client.post(path)
+        response = await save_procedure()
         assert response.status_code == 200
         assert response.json() == {"memory": None}
         assert caplog.messages == [f"Refinement rejected for {run_id} ({reasons})"]
 
     with monkeypatch.context() as patch:
         patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=TimeoutError()))
-        assert (await offline.client.post(path)).status_code == 504
-    assert (await offline.client.post(path)).status_code == 502
+        assert (await save_procedure()).status_code == 504
+    assert (await save_procedure()).status_code == 502
     save_memory.assert_not_awaited()
     assert scope_model.history == []
-    result = await offline.client.post(path)
+    result = await save_procedure()
     assert result.status_code == 200
     memory = result.json()["memory"]
     assert memory["content"] == content
@@ -127,7 +130,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     assert memory["origin_run_id"] == str(run_id)
     asked = len(scope_model.history)
     assert asked > 0
-    assert (await offline.client.post(path)).json() == result.json()
+    assert (await save_procedure()).json() == result.json()
     save_memory.assert_awaited_once()
     assert len(scope_model.history) == asked
     if decision_available:
@@ -154,7 +157,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     assert approved.json() == {**memory, "approved": True}
     promoted = await offline.client.patch(memory_path, json={"approved": True, "scope": "global"})
     assert promoted.json() == {**memory, "approved": True, "scope": "global"}
-    assert (await offline.client.post(path)).json() == {"memory": promoted.json()}
+    assert (await save_procedure()).json() == {"memory": promoted.json()}
     revoked = await offline.client.patch(memory_path, json={"approved": False})
     assert revoked.json() == {**memory, "scope": "global"}
 

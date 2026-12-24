@@ -5,7 +5,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from contextvars import Context
-from os import getenv
+from itertools import count
 from typing import Annotated
 from uuid import UUID
 
@@ -27,7 +27,7 @@ from ..tracing import record, root_trace
 from .dependencies import RuntimeDep, skill_registry
 from .turn import Turn, TurnExecution, TurnPermit, finish_turn
 
-router = APIRouter()
+router = APIRouter(prefix="/sessions", tags=["chat"])
 _LOG = logging.getLogger(__name__)
 
 
@@ -59,19 +59,6 @@ class ChatPayload(BaseModel):
 
 
 _CHAT_ADMISSION_SECONDS = 15
-
-
-def _chat_body_limit() -> int | None:
-    raw = getenv("FLEET_CHAT_MAX_BODY_BYTES")
-    if raw is None:
-        return None  # Inherit the app's request limit.
-    try:
-        limit = int(raw)
-    except ValueError:
-        limit = 0
-    if limit <= 0:
-        raise ValueError("FLEET_CHAT_MAX_BODY_BYTES must be a positive integer")
-    return limit
 
 
 async def _wait_for_disconnect(request: Request) -> None:
@@ -246,7 +233,6 @@ async def _close_turn(sessionmaker: store.SessionFactory, turn: Turn) -> None:
 
 
 async def _run_turn(
-    request: Request,
     runtime: Runtime,
     turn: Turn,
     queue: asyncio.Queue[dict],
@@ -264,9 +250,7 @@ async def _run_turn(
         if trace is not None:
             _LOG.info("Turn %s MLflow trace %s", turn.run_id, trace.trace_id)
         try:
-            return await TurnExecution(
-                request, runtime, turn, queue, background, trace=trace
-            ).execute()
+            return await TurnExecution(runtime, turn, queue, background, trace=trace).execute()
         except Exception:
             if trace is not None:
                 record(
@@ -278,41 +262,32 @@ async def _run_turn(
 
 
 @router.post(
-    "/sessions/{session_id}/chat",
+    "/{session_id}/chat",
     response_class=EventSourceResponse,
-    max_body_size=_chat_body_limit(),
+    max_body_size=3 * 1024 * 1024,
     responses={
         409: {"description": "Session already has a running turn"},
         503: {"description": "Turn admission timed out"},
     },
 )
 async def chat(
-    request: Request,
     runtime: RuntimeDep,
     turn: Annotated[Turn, Depends(_prepare_turn)],
     background: BackgroundTasks,
 ) -> AsyncIterator[ServerSentEvent]:
+    """Stream the turn. FastAPI stops this generator when the browser leaves."""
     queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
     # The worker owns its trace through finalization, independently of the HTTP span.
     turn.worker = asyncio.create_task(
-        _run_turn(request, runtime, turn, queue, background), context=Context()
+        _run_turn(runtime, turn, queue, background), context=Context()
     )
-    seq = 0
-    while not await request.is_disconnected():
-        if turn.worker.done() and queue.empty():
-            if not turn.worker.cancelled():
-                for frame in turn.worker.result():
-                    if await request.is_disconnected():
-                        return
-                    yield ServerSentEvent(id=f"{turn.run_id}:{seq}", data=frame)
-                    seq += 1
-                yield ServerSentEvent(raw_data="[DONE]")
-            return
-        try:
-            frame = await asyncio.wait_for(queue.get(), timeout=0.1)
-        except TimeoutError:
-            continue
-        if await request.is_disconnected():
-            return
-        yield ServerSentEvent(id=f"{turn.run_id}:{seq}", data=frame)
-        seq += 1
+    turn.worker.add_done_callback(lambda _: queue.shutdown())
+    ids = (f"{turn.run_id}:{number}" for number in count())
+    with suppress(asyncio.QueueShutDown):
+        while True:
+            frame = await queue.get()
+            yield ServerSentEvent(id=next(ids), data=frame)
+    if not turn.worker.cancelled():
+        for frame in turn.worker.result():
+            yield ServerSentEvent(id=next(ids), data=frame)
+        yield ServerSentEvent(raw_data="[DONE]")

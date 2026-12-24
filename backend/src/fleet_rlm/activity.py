@@ -12,21 +12,8 @@ from typing import Literal, TypedDict, Unpack
 
 import dspy
 from dspy.utils import BaseCallback
-from pydantic import SecretStr
 
-from .config import Settings, database_url_secrets
 from .tracing import ModelCallUsage, model_call_usage, payload
-
-
-def evidence_secrets(settings: Settings) -> tuple[str, ...]:
-    return (
-        *database_url_secrets(settings),
-        *(
-            value.get_secret_value()
-            for key in Settings.model_fields
-            if isinstance(value := getattr(settings, key), SecretStr) and value.get_secret_value()
-        ),
-    )
 
 
 def public_transcript(messages: list[dict]) -> list[dict]:
