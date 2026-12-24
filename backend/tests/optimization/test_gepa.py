@@ -218,7 +218,7 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
     from dspy.utils.dummies import DummyLM
 
     marker = "wrong action envelope"
-    lm = DummyLM([{"unexpected": marker}] * 3)
+    lm = DummyLM([{"unexpected": marker}] * 2)
     student = optimize.offline.OfflineWorkspaceProgram(settings, sub_lm=lm)
     case = dspy.Example(task="Count the rows.").with_inputs("task")
     action = "rlm.generate_action"
@@ -259,7 +259,7 @@ def test_native_gepa_terminal_action_format_feedback(settings, monkeypatch, vari
     monkeypatch.setattr(dspy, "GEPA", InspectNativeAdapter)
     with dspy.context(
         lm=lm,
-        adapter=optimize.offline._CorrectiveActionXMLAdapter(),
+        adapter=optimize.offline._OfflineActionAdapter(),
         interpreter_factory=LocalInterpreter,
     ):
         optimize.rlm_gepa.compile_rlm_candidate(

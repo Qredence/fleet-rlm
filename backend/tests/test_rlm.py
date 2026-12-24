@@ -35,7 +35,6 @@ from fleet_rlm.rlm import (
     build_program,
     strip_dynamic_tool_docs,
 )
-from fleet_rlm.rlm.adapter import _CORRECTIVE_XML_INSTRUCTIONS
 from fleet_rlm.rlm.program import (
     _ACTION_FORMAT_GUIDANCE,
     _ACTION_GUIDANCE,
@@ -99,116 +98,115 @@ async def test_each_step_sees_every_earlier_step_in_full(settings, tmp_path):
     assert "Use markdown code block" not in prompt
 
 
+CODE = "import os\nprint(os.listdir('files'))"
+
+
+def dsml(body: str, name: str = "code") -> str:
+    """DeepSeek's tool-call markup, as the provider returned it."""
+    call = f'<｜DSML｜ invoke name="{name}">\n{body}</｜DSML｜ invoke>'
+    return f"<｜DSML｜ calls>\n{call}\n</｜DSML｜ calls>"
+
+
+def parameter(name: str, value: str = CODE) -> str:
+    return f'<｜DSML｜ parameter name="{name}" string="true">{value}</｜DSML｜ parameter>\n'
+
+
+FENCED = f"```python\n{CODE}\n```"
+
+
 @pytest.mark.parametrize(
-    ("scenario", "call_count"),
+    "reply",
     [
-        ("deepseek_native", 2),
-        ("deepseek_dsml", 3),
-        ("deepseek_native_route_dsml", 3),
-        ("deepseek_openrouter_dsml", 3),
-        ("deepseek_openai_slash_dsml", 3),
-        ("corrected", 3),
-        ("still_malformed", 3),
-        ("ordinary_fallback", 2),
-        ("non_action", 2),
-        ("provider_error", 1),
-        ("visible_output", 1),
+        f"<code>\n{CODE}\n</code>",
+        dsml(parameter("code")),
+        dsml(parameter("content")),
+        dsml(parameter("input", f"\n{CODE}\n")),
+        dsml(f"{CODE}\n</｜DSML｜ parameter>\n"),
+        "Let me list the files first.\n\n" + dsml(parameter("code")),
+        f"<code>\n{CODE}\n</code>\n</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
+        f"<code>\n{CODE}\n</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
+        FENCED,
     ],
 )
-def test_workspace_corrective_xml_retry(scenario, call_count, monkeypatch):
-    deepseek = scenario.startswith("deepseek_")
-    dsml_json_retry = scenario in {
-        "deepseek_dsml",
-        "deepseek_native_route_dsml",
-        "deepseek_openrouter_dsml",
-    }
-    correction = 3
-    dsml = (
-        '<｜DSML｜function_calls><｜DSML｜invoke name="SUBMIT">'
-        "</｜DSML｜invoke></｜DSML｜function_calls>"
-    )
-    fenced = "```python\nSUBMIT('malformed output')\n```"
-    code = "SUBMIT('valid action')"
+def test_adapter_reads_code_in_the_wrong_wrapper(reply):
+    parsed = WorkspaceAdapter().parse(dspy.Signature("task -> code"), reply)
+    assert parsed["code"].strip() == CODE
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The files hold 42 rows.",
+        # An invented tool result, and a shell command.
+        dsml(f"<code>\n{CODE}\n</code>\n</｜DSML｜ parameter>\n", name="repl_output"),
+        dsml(parameter("command", "cat files/sales.csv")),
+        # Two values or two calls: which one to run is a guess.
+        dsml(parameter("code") + parameter("code", "print(2)")),
+        dsml(parameter("code")) + "\n" + dsml(parameter("code", "print(2)")),
+        # Prose around a block can claim a result that no code produced.
+        f"All 48 records are valid.\n\n{FENCED}",
+        f"{FENCED}\n\nThe total is 42.",
+        f"{FENCED}\n\nLet's run it.\n\n{FENCED}",
+        "```text\nThe total is 42.\n```",
+    ],
+)
+def test_adapter_rejects_what_is_not_one_piece_of_code(reply):
+    with pytest.raises(AdapterParseError):
+        WorkspaceAdapter().parse(dspy.Signature("task -> code"), reply)
+
+
+def test_adapter_leaves_markup_inside_code_alone():
+    code = f"sample = {dsml(parameter('code', 'print(1)'))!r}\nprint(sample)"
+    parsed = WorkspaceAdapter().parse(dspy.Signature("task -> code"), f"<code>\n{code}\n</code>")
+    assert parsed["code"].strip() == code
+
+
+@pytest.mark.parametrize(
+    ("replies", "outcome"),
+    [
+        ([dsml(parameter("code"))], CODE),
+        ([FENCED], CODE),
+        (["I'll look first.", json.dumps({"code": CODE})], CODE),
+        # DSPy's JSON fallback gets the same wrappers back, so it reads them too.
+        (["I'll look first.", dsml(parameter("code"))], CODE),
+        (["I'll look first.", FENCED], CODE),
+        (["I'll look first.", "I'll look first."], AdapterParseError),
+        ([RuntimeError("provider failed")], LMUnexpectedError),
+        (["visible"], AdapterParseError),
+    ],
+)
+def test_action_model_calls(replies, outcome, monkeypatch):
     requests = []
 
     class Engine:
         def complete(self, request):
             requests.append(request)
-            if scenario == "provider_error":
-                raise RuntimeError("provider failed")
-            if scenario == "visible_output":
-                stream_emitted()
-            if dsml_json_retry:
-                body = dsml if len(requests) < 3 else json.dumps({"plan": "Finish.", "code": code})
-            elif scenario == "deepseek_openai_slash_dsml":
-                body = dsml if len(requests) < 3 else f"<code>{code}</code>"
-            elif scenario == "deepseek_native" and len(requests) == 2:
-                body = json.dumps({"plan": "Finish the task.", "code": code})
-            elif len(requests) == 1 or (scenario == "still_malformed" and len(requests) == 3):
-                body = dsml
-            elif scenario == "ordinary_fallback":
-                body = json.dumps({"plan": "Finish the task.", "code": code})
-            elif len(requests) == correction and scenario.endswith("corrected"):
-                body = f"<plan>Finish the task.</plan><code>{code}</code>"
-            else:
-                body = fenced
+            reply = replies[len(requests) - 1]
+            if isinstance(reply, Exception):
+                raise reply
+            if reply == "visible":
+                stream_emitted()  # Text the user has seen cannot be replaced by a retry.
             return Response(
                 id=None,
                 model=request.model,
-                message=Message.assistant(body),
+                message=Message.assistant(reply),
                 finish_reason="stop",
                 usage=Usage(),
             )
 
-    model = {
-        "deepseek_native_route_dsml": "deepseek:deepseek-v4.1-flash",
-        "deepseek_openrouter_dsml": "openrouter:deepseek/deepseek-v4.1-flash",
-        "deepseek_openai_slash_dsml": "openai/deepseek/deepseek-v4.1-flash",
-    }.get(scenario, "openai-chat:deepseek/deepseek-v4.1-flash" if deepseek else "fixture/model")
-    if deepseek:
-        lm = dspy.LM(model, api_key="test", cache=False)
-        monkeypatch.setattr("dspy.clients.execution._engine", lambda *_: (Engine(), "openai"))
-    else:
-        lm = dspy.LM(model, engine=Engine(), cache=False)
-    if scenario == "non_action":
-        predict = dspy.Predict("task -> answer")
-        inputs = {"task": "Return JSON only."}
-    else:
-        predict = dspy.RLM("task -> answer").generate_action
-        inputs = {
-            "history": dspy.History(messages=[]),
-            "variables_info": "task: str",
-            "iteration": "1",
-        }
+    lm = dspy.LM(
+        "openai/deepseek/deepseek-v4.1-flash", model_type="chat", api_key="test", cache=False
+    )
+    monkeypatch.setattr("dspy.clients.execution._engine", lambda *_: (Engine(), "openai"))
+    inputs = {"history": dspy.History(messages=[]), "variables_info": "", "iteration": "1/20"}
     with dspy.context(lm=lm, adapter=WorkspaceAdapter()):
-        if (
-            scenario.endswith("corrected")
-            or dsml_json_retry
-            or scenario in {"ordinary_fallback", "deepseek_native", "deepseek_openai_slash_dsml"}
-        ):
-            assert predict(**inputs).code == code
-        elif scenario == "provider_error":
-            with pytest.raises(LMUnexpectedError, match="provider failed"):
-                predict(**inputs)
+        action = dspy.RLM("task -> answer").generate_action
+        if isinstance(outcome, str):
+            assert action(**inputs).code.strip() == outcome
         else:
-            with pytest.raises(AdapterParseError):
-                predict(**inputs)
-
-    assert len(requests) == call_count
-    for index, request in enumerate(requests):
-        assert (_CORRECTIVE_XML_INSTRUCTIONS in repr(request)) == (
-            index + 1 == correction and not dsml_json_retry
-        )
-        if dsml_json_retry and index == 2:
-            assert request.config.response_format == {"type": "json_object"}
-        if scenario == "deepseek_openai_slash_dsml" and index == 1:
-            assert request.config.response_format == {"type": "json_object"}
-        if scenario == "deepseek_openai_slash_dsml" and index == 2:
-            assert request.config.response_format != {"type": "json_object"}
-        if deepseek and index == 0:
-            assert request.config.response_format != {"type": "json_object"}
-        assert dsml not in repr(request)
-        assert fenced not in repr(request)
+            with pytest.raises(outcome):
+                action(**inputs)
+    assert len(requests) == len(replies)
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

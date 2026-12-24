@@ -296,7 +296,7 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
     from dspy.utils.dummies import DummyLM
 
     dataset = BACKEND_ROOT / "eval_datasets" / "challenge-v1/cases.jsonl"
-    lm = DummyLM([{"unexpected": "wrong action envelope"}] * 3)
+    lm = DummyLM([{"unexpected": "wrong action envelope"}] * 2)
     monkeypatch.setattr(llm, "settings_lm", lambda *_args: lm)
     monkeypatch.setattr(
         datasets, "split_train_val_holdout", lambda examples, **kw: (examples[:1], [], [])
@@ -316,7 +316,7 @@ def test_challenge_verifies_terminal_action_failures_only_in_experiments(setting
     assert row["passed"] is False and row["score"] == 0
     assert row["telemetry"]["completion"] == "action_format_error"
     assert "Expected valid strict JSON" in row["feedback"]
-    assert len(lm.history) == 3
+    assert len(lm.history) == 2
     case = optimize.datasets.load_rlm_dataset(dataset)[0]
     (qualification,) = optimize.rlm_cases.repeat_holdout_examples([case], repeats=1)
     assert "verify_action_failure" not in qualification.inputs()

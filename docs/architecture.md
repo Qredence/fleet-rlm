@@ -61,7 +61,11 @@ interpreter. Provider requests, delegations and GEPA metric calls have
 separate limits. Evaluation scopes tools per example and preserves predictor
 identity. Serving owns session history, cancellation and publication.
 
-The workspace uses DSPy’s XML adapter for every model. Fleet allows one corrective request for a terminal action parse failure before any visible output streams. DeepSeek V4.1 Flash can return DSML markup even after the native JSON fallback. Only that failure requests constrained JSON. Python execution stays in Daytona. Explicit adapters take precedence. Offline evaluation retains
+The workspace uses DSPy’s XML adapter for every model, with DSPy’s own JSON fallback as the only
+retry. Some replies hold the right Python in the wrong wrapper, so Fleet’s adapter also reads
+DeepSeek’s tool-call markup (`<｜DSML｜ invoke name="code">`) and a reply that is one Python block, in both the
+first reply and the fallback. It rejects other tool names, shell commands and prose around a block.
+Python execution stays in Daytona. Explicit adapters take precedence. Offline evaluation retains
 the failed predictor identity for GEPA. Keep the interpreter bridge because
 [DSPy 3.5.1](https://github.com/stanfordnlp/dspy/blob/3.5.1/dspy/predict/rlm.py)
 still executes synchronous interpreter calls in the async loop. Calling
