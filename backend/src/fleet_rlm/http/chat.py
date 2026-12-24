@@ -26,7 +26,7 @@ from ..skills import (
 from ..tracing import record, root_trace
 from .access import STREAM_HEADER
 from .dependencies import RuntimeDep, skill_registry
-from .turn import Turn, TurnExecution, TurnPermit, finish_root
+from .turn import Turn, TurnExecution, TurnPermit, finish_turn
 
 router = APIRouter()
 _LOG = logging.getLogger(__name__)
@@ -221,7 +221,7 @@ async def _acquire_root(
     reaped = False
     while True:
         try:
-            return await store.acquire_root_run(sessionmaker, session_id, prompt, admit)
+            return await store.start_run(sessionmaker, session_id, prompt, admit)
         except store.UploadConflictError as error:
             raise HTTPException(409, "Session already has an upload in progress") from error
         except store.TurnConflictError as error:
@@ -246,7 +246,7 @@ async def _close_turn(sessionmaker: store.SessionFactory, turn: Turn) -> None:
                 await turn.worker
     finally:
         if not turn.finalized:
-            await finish_root(sessionmaker, turn, "cancelled")
+            await finish_turn(sessionmaker, turn, "cancelled")
 
 
 async def _run_turn(

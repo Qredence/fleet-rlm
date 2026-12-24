@@ -33,9 +33,11 @@ from fleet_rlm.skills import (
     select_skills,
 )
 from fleet_rlm.tools import (
-    ChildCallbacks,
     PythonExecCompletedEvent,
     PythonExecProgressEvent,
+    SubagentCompletedEvent,
+    SubagentFailedEvent,
+    SubagentStartedEvent,
 )
 from fleet_rlm.workspace_files import (
     list_new_artifacts,
@@ -697,11 +699,10 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
         print(f"worker recovery MLflow trace {span.trace_id}, sandbox {vm.id}")
 
         child_running = asyncio.Event()
-        callbacks = ChildCallbacks(AsyncMock(), AsyncMock())
-        callbacks.on_child_start.return_value = uuid4()
+        events = []
 
-        async def emit(_run_id, _event):
-            pass
+        async def emit(_run_id, event):
+            events.append(type(event))
 
         async def wait_in_child():
             child_running.set()
@@ -728,7 +729,6 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
                         interpreter_factory=factory,
                         run_id=str(uuid4()),
                         emit=emit,
-                        callbacks=callbacks,
                         root_lm=root_lm,
                         sub_lm=sub_lm,
                         selection=SimpleNamespace(
@@ -747,7 +747,8 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
                     await executing
                 elapsed = asyncio.get_running_loop().time() - stopping
                 span.set_attribute("fleet.acceptance.stop_seconds", elapsed)
-            assert callbacks.on_child_finish.await_args.args[1] == "cancelled"
+            assert SubagentStartedEvent in events
+            assert not {SubagentCompletedEvent, SubagentFailedEvent} & set(events)
         mlflow.flush_trace_async_logging()
         trace = mlflow.get_trace(span.trace_id)
         cancelled_cells = [

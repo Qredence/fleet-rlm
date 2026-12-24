@@ -118,7 +118,6 @@ async def require_idle(db: AsyncSession, session: store.Session) -> None:
     if await db.scalar(
         select(store.Run.id).where(
             store.Run.session_id == session.id,
-            store.Run.parent_run_id.is_(None),
             store.Run.status == "running",
         )
     ):

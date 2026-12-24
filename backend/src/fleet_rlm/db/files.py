@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
-from .core import completed_turns, lock_session, require_active_root
+from .core import completed_turns, lock_session, require_running
 from .models import (
     INLINE_DOCUMENT_MIN_CHARS,
     INLINE_DOCUMENT_PREFIX,
@@ -62,7 +62,7 @@ async def publish_root_inputs(
 ) -> list[File]:
     async with db.begin() as connection:
         await lock_session(connection, session_id)
-        await require_active_root(connection, session_id, run_id)
+        await require_running(connection, session_id, run_id)
         return await publish_files(connection, session_id, files, origin_run_id=run_id)
 
 
@@ -191,7 +191,7 @@ async def register_object_write(
         if run_id is None and session.upload_key != key:
             raise SessionNotFoundError(session_id)
         if run_id is not None:
-            await require_active_root(connection, session_id, run_id)
+            await require_running(connection, session_id, run_id)
         connection.add(
             ObjectCleanup(session_id=session_id, object_key=key, upload_id=upload_id, run_id=run_id)
         )

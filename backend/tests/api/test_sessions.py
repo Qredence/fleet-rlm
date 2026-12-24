@@ -120,7 +120,7 @@ async def test_patch_session_edits_title_and_model_override(offline):
     assert cleared_empty.json()["model_override"] is None
 
 
-async def test_transcript_pages_exclude_running_roots_and_keep_turns_together(offline, monkeypatch):
+async def test_transcript_pages_exclude_running_turns_and_keep_turns_together(offline, monkeypatch):
     # Exercise the projected query and exclusive cursor against an in-memory run table.
     engine = create_engine("sqlite://")
     session_id = offline.store.session_id.hex
@@ -128,14 +128,14 @@ async def test_transcript_pages_exclude_running_roots_and_keep_turns_together(of
     assistant = json.dumps([{"type": "text", "text": "Saved reply"}])
     with engine.begin() as connection:
         connection.exec_driver_sql(
-            "CREATE TABLE runs (id CHAR(32), session_id CHAR(32), parent_run_id CHAR(32),"
+            "CREATE TABLE runs (id CHAR(32), session_id CHAR(32),"
             " status TEXT, prompt TEXT, ui_parts JSON)"
         )
 
-        def insert_run(number, status, prompt, *, owner=session_id, parent=None, parts="[]"):
+        def insert_run(number, status, prompt, *, owner=session_id, parts="[]"):
             connection.exec_driver_sql(
-                "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)",
-                (UUID(int=number).hex, owner, parent, status, prompt, parts),
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?)",
+                (UUID(int=number).hex, owner, status, prompt, parts),
             )
 
         insert_run(1, "completed", "Oldest", parts=assistant)
@@ -143,7 +143,6 @@ async def test_transcript_pages_exclude_running_roots_and_keep_turns_together(of
         insert_run(3, "cancelled", "Cancelled")
         insert_run(4, "completed", "Latest", parts=assistant)
         insert_run(5, "completed", "Other session", owner=other_session)
-        insert_run(6, "completed", "Child turn", parent=UUID(int=4).hex)
 
         @asynccontextmanager
         async def sessionmaker():
@@ -307,14 +306,6 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     )
 
 
-def test_session_select_defers_legacy_history_json():
-    from sqlalchemy import select
-
-    from fleet_rlm.db import Session
-
-    assert "history_json" not in str(select(Session).compile())
-
-
 async def test_two_standalone_sessions(postgres, workspace_api):
     client, runtime = workspace_api
     storage = runtime.storage
@@ -327,7 +318,7 @@ async def test_two_standalone_sessions(postgres, workspace_api):
         )
         assert response.status_code == 201
         prompt = "private " * 3000
-        root = await db.acquire_root_run(postgres, a.id, prompt)
+        root = await db.start_run(postgres, a.id, prompt)
         await turn_workspace.retain_inline_documents(
             runtime, SimpleNamespace(session_id=a.id, run_id=root.id, prompt=prompt)
         )

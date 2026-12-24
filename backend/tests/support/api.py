@@ -33,7 +33,6 @@ class OfflineStore:
         self.session = db.Session(
             id=self.session_id,
             title="Test session",
-            history_json={"messages": []},
             daytona_sandbox_id="test-sandbox",
             deleting=False,
             model_override=None,
@@ -199,8 +198,6 @@ class OfflineStore:
         if isinstance(record, db.Session):
             if record.deleting is None:
                 record.deleting = False
-            if record.history_json is None:
-                record.history_json = {"messages": []}
             if record.updated_at is None:
                 record.updated_at = now
             self.sessions[record.id] = record
@@ -263,7 +260,7 @@ class OfflineStore:
             session.pending_sandbox_name = f"fleet-{run_id.hex}"
             return session.pending_sandbox_name, False
 
-    async def acquire_root(self, _sessionmaker, session_id, _prompt, admit=None):
+    async def start_run(self, _sessionmaker, session_id, _prompt, admit=None):
         async with self():
             if session_id not in self.sessions:
                 raise db.SessionNotFoundError(session_id)
@@ -291,7 +288,6 @@ class OfflineStore:
                     ):
                         session.sandbox_needs_cleanup = True
                     if status == "completed":
-                        assert "history_json" not in details
                         paths = [path for owner, path in self.files if owner == session_id]
                         for path in db.replaced_file_paths(
                             paths, (file["path"] for file in details["files"])

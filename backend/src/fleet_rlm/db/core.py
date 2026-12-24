@@ -91,21 +91,15 @@ async def lock_session(connection: AsyncSession, session_id: UUID) -> Session:
     return session
 
 
-async def require_active_root(connection: AsyncSession, session_id: UUID, run_id: UUID) -> None:
+async def require_running(connection: AsyncSession, session_id: UUID, run_id: UUID) -> None:
     owner = await connection.get(Run, run_id)
-    if (
-        owner is None
-        or owner.session_id != session_id
-        or owner.parent_run_id is not None
-        or owner.status != "running"
-    ):
+    if owner is None or owner.session_id != session_id or owner.status != "running":
         raise TurnConflictError("Workspace allocation no longer belongs to an active turn")
 
 
 def completed_turns(session_id: UUID):
     return (
         Run.session_id == session_id,
-        Run.parent_run_id.is_(None),
         Run.status == "completed",
         Run.answer.is_not(None),
     )

@@ -422,7 +422,7 @@ async def test_queued_client_disconnect_never_admits_root(
     semaphore = QueueProbe(0)
     api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
     admit = AsyncMock()
-    monkeypatch.setattr(db, "acquire_root_run", admit)
+    monkeypatch.setattr(db, "start_run", admit)
     sent = []
     request_sent = False
 
@@ -473,7 +473,7 @@ async def test_chat_admission_timeout_leaves_root_uncreated(offline, monkeypatch
     api.app.state.runtime = replace(api.app.state.runtime, turn_semaphore=semaphore)
     monkeypatch.setattr(chat_routes, "_CHAT_ADMISSION_SECONDS", 0.02)
     admit = AsyncMock()
-    monkeypatch.setattr(db, "acquire_root_run", admit)
+    monkeypatch.setattr(db, "start_run", admit)
 
     response = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
     assert response.status_code == 503

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
-from dataclasses import KW_ONLY, dataclass, field, replace
+from dataclasses import KW_ONLY, dataclass, field
 from itertools import count
 from threading import Lock
 from time import monotonic
@@ -105,7 +105,6 @@ class Workspace:
     session_tools: Sequence[dspy.Tool] = ()
     optimized_state: dict[str, Any] | None = None
     program: dspy.RLM | None = None  # Run this program instead of building chat's.
-    callbacks: tools.ChildCallbacks | None = None
     activity: RunActivity | None = None
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
     adapter: dspy.Adapter = field(init=False)
@@ -161,55 +160,24 @@ class _Run:
             },
         )
 
-    async def lifecycle[T](self, callback: Callable[..., Awaitable[T]], *args) -> T:
-        try:
-            return await callback(*args)
-        except Exception as error:
-            raise CodeInterpreterError("Child lifecycle callback failed") from error
-
     async def child(
         self,
-        child_prompt: str,
+        prompt: str,
         kind: Literal["subagent", "llm_query"],
-        work: Callable[[str], Awaitable[tuple[Any, str]]],
+        work: Callable[[str], Awaitable[Any]],
     ) -> Any:
         workspace = self.workspace
-        run_info = tools.ChildRun(str(uuid4()), self.id, self.depth + 1, kind, child_prompt)
-        if workspace.callbacks is not None:
-            persisted_id = await self.lifecycle(workspace.callbacks.on_child_start, run_info)
-            if persisted_id is not None:
-                run_info = replace(run_info, id=str(persisted_id))
-
-        status: tools.ChildStatus = "failed"
-        answer = None
-        error_text = None
+        child = tools.ChildRun(str(uuid4()), self.id, kind, prompt)
+        await workspace.emit(self.id, tools.SubagentStartedEvent(child))
+        activity = workspace.activity
         try:
-            await workspace.emit(self.id, tools.SubagentStartedEvent(run_info))
-            with (
-                workspace.activity.without_models()
-                if workspace.activity is not None
-                else nullcontext()
-            ):
-                value, answer = await work(run_info.id)
-            status = "completed"
-        except asyncio.CancelledError:
-            status = "cancelled"
-            raise
+            with activity.without_models() if activity is not None else nullcontext():
+                value = await work(child.id)
         except Exception as error:
-            error_text = f"{kind} failed ({type(error).__name__})"
+            message = f"{kind} failed ({type(error).__name__})"
+            await workspace.emit(self.id, tools.SubagentFailedEvent(child.id, message))
             raise
-        finally:
-            if workspace.callbacks is not None:
-                await self.lifecycle(
-                    workspace.callbacks.on_child_finish,
-                    run_info,
-                    status,
-                    answer,
-                    error_text,
-                )
-            if error_text is not None:
-                await workspace.emit(self.id, tools.SubagentFailedEvent(run_info.id, error_text))
-        await workspace.emit(self.id, tools.SubagentCompletedEvent(run_info.id))
+        await workspace.emit(self.id, tools.SubagentCompletedEvent(child.id))
         return value
 
     async def delegate(self, task: str) -> dict:
@@ -217,9 +185,10 @@ class _Run:
             self.depth, self.workspace.settings.rlm_max_depth, self.workspace.telemetry
         )
 
-        async def work(child_id: str) -> tuple[dict, str]:
-            result = await _Run(self.workspace, task, child_id, self.depth + 1, self.id).run()
-            return child_output(result), result.answer
+        async def work(child_id: str) -> dict:
+            return child_output(
+                await _Run(self.workspace, task, child_id, self.depth + 1, self.id).run()
+            )
 
         return await self.child(task, "subagent", work)
 
@@ -252,7 +221,7 @@ class _Run:
         batched = name == "llm_query_batched"
         query = argument if isinstance(argument, str) else json.dumps(argument)
 
-        async def work(child_id: str) -> tuple[Any, str]:
+        async def work(child_id: str) -> Any:
             await workspace.emit(child_id, tools.RunStartedEvent("llm_query"))
             with self.trace_run(
                 "fleet.rlm.llm_query", "CHAIN", child_id, self.id, self.depth + 1
@@ -272,7 +241,7 @@ class _Run:
                 ]
             answer = value if isinstance(value, str) else json.dumps(value)
             await workspace.emit(child_id, tools.RunResultEvent(answer))
-            return value, answer
+            return value
 
         return await self.child(query[: workspace.settings.rlm_max_output_chars], "llm_query", work)
 

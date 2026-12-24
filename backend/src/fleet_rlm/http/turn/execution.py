@@ -4,7 +4,6 @@ import asyncio
 import logging
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
-from uuid import UUID
 
 import dspy
 import mlflow
@@ -38,7 +37,7 @@ from .memories import (
 )
 from .project_files import ProjectFiles
 from .routing import record_skill_route, route_turn_skills
-from .state import Turn, finish_root, trace_link, turn_failure_message
+from .state import Turn, finish_turn, trace_link, turn_failure_message
 from .workspace import (
     chat_sandbox,
     file_manifest,
@@ -163,39 +162,11 @@ class TurnExecution:
             "trace_url": trace_link(self.runtime, self.trace_id),
         }
 
-    async def start_child(self, child: tools.ChildRun) -> UUID:
-        call_id = self.stream.reserve_call(child.parent_id)
-        row = await store.create_child_run(
-            self.runtime.sessionmaker, UUID(child.parent_id), kind=child.kind, prompt=child.prompt
-        )
-        self.stream.add_child(str(row.id), child.parent_id, call_id)
-        return row.id
-
-    async def finish_child(
-        self,
-        child: tools.ChildRun,
-        child_status: tools.ChildStatus,
-        answer: str | None,
-        error: str | None,
-    ) -> None:
-        committed = await store.finish_run(
-            self.runtime.sessionmaker,
-            UUID(child.id),
-            status=child_status,
-            answer=answer,
-            ui_parts=self.stream.snapshot(child.id),
-            error=error,
-        )
-        if not committed:
-            raise store.TurnConflictError("Child run is no longer active")
-        if child_status == "cancelled":
-            self.stream.discard_child(child.id)
-
     async def prepare(self) -> _Prepared:
         await self.queue.put(self.stream.start())
         sessionmaker, turn = self.runtime.sessionmaker, self.turn
         effective = await effective_settings(self.runtime, turn.settings_snapshot)
-        # Read history after acquiring the root so it includes the previous completed turn.
+        # Read history after starting the run so it includes the previous completed turn.
         async with sessionmaker() as db:
             session = await require_session(db, turn.session_id)
             versions = await store.active_versions(db, "agent", "skills")
@@ -295,7 +266,7 @@ class TurnExecution:
 
     def emitter(self, manifest: list[dict], selection: SkillSelection) -> tools.EventSink:
         async def emit(run_id: str, event: tools.RunEvent) -> None:
-            # The root result waits for artifact commit. A Python preview forwards a
+            # The turn's result waits for artifact commit. A Python preview forwards a
             # single frame without suspending before the queue put.
             if (run_id == self.root_id and isinstance(event, tools.RunResultEvent)) or (
                 isinstance(event, tools.PythonExecProgressEvent) and self.queue.full()
@@ -378,7 +349,6 @@ class TurnExecution:
                 root_lm=root_lm,
                 sub_lm=self.turn.sub_lm,
                 optimized_state=prepared.versions.get("agent"),
-                callbacks=tools.ChildCallbacks(self.start_child, self.finish_child),
                 telemetry=self.telemetry,
                 activity=self.activity,
             )
@@ -446,17 +416,14 @@ class TurnExecution:
     ) -> bool:
         if self.project is not None:
             result["project_inputs"] = self.project.inputs()
-        return await finish_root(
+        return await finish_turn(
             self.runtime.sessionmaker, self.turn, status, ui_parts=parts, error=error, **result
         )
 
     async def commit(self, outcome: _Outcome) -> bool:
         parts = self.stream.snapshot(self.root_id)
         if outcome.answer is None:
-            children = self.stream.pending_child_snapshots()
-            return await self.write(
-                outcome.status, parts, outcome.message, child_snapshots=children
-            )
+            return await self.write(outcome.status, parts, outcome.message)
         return await self.write(
             outcome.status,
             parts,
@@ -473,7 +440,6 @@ class TurnExecution:
         self.turn.sandbox_for_cleanup = self.sandbox_id
         status = "cancelled" if outcome.status == "cancelled" else "failed"
         details = self.stream.turn_details(self.details(status))
-        children = self.stream.pending_child_snapshots()
         if outcome.answer is None:
             parts = self.stream.snapshot(self.root_id)
         else:
@@ -483,11 +449,9 @@ class TurnExecution:
         if isinstance(error, DataError) or (
             isinstance(error, StatementError) and not isinstance(error, DBAPIError)
         ):
-            parts, children = [details], {}
+            parts = [details]
         try:
-            owned = await self.write(
-                status, parts, "Could not persist turn", child_snapshots=children
-            )
+            owned = await self.write(status, parts, "Could not persist turn")
         except Exception as retry_error:
             _LOG.warning(
                 "Could not confirm turn %s after finalization retry (%s)",

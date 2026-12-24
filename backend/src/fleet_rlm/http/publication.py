@@ -199,7 +199,6 @@ def completed_results(project_id: UUID, session_id: UUID, *columns):
             Session.id == session_id,
             Session.deleting.is_(False),
             Run.status == "completed",
-            Run.kind == "root",
         )
     )
 
