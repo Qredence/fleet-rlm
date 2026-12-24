@@ -56,7 +56,7 @@ Keep approved procedure reuse as a separate follow-up within project scope. Do n
 
 ### B1 and B2 · Offline checkpoint · 18 December 2026
 
-**12 simulated turns checked. No measured Skill benefit yet.** The [offline rehearsal](../../scripts/offline_transfer.py) used real FastAPI admission, policy, catalog, file opens, publication, chat streaming and PostgreSQL 18 persistence on schema 0019. Inference, VM execution and object storage used local doubles. Memory consolidation was disabled. The simulation computes from verified bytes with pandas. The [independent checks](../../scripts/project_reuse_cases.py) use the CSV reader and check each row, totals, source identities and route. Both arms deliberately return the same results.
+**12 simulated turns checked. No measured Skill benefit yet.** The offline rehearsal (`scripts/offline_transfer.py`, in Git history at `ed82d5763`) used real FastAPI admission, policy, catalog, file opens, publication, chat streaming and PostgreSQL 18 persistence on schema 0019. Inference, VM execution and object storage used local doubles. Memory consolidation was disabled. The simulation computes from verified bytes with pandas. The [independent checks](../../scripts/project_reuse_cases.py) use the CSV reader and check each row, totals, source identities and route. Both arms deliberately return the same results.
 
 | Development project | Saved gross (rev 2) | Initial gross (rev 1) | Updated gross (rev 3) | Net on rev 3 | Net minus saved |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -69,7 +69,7 @@ Keep approved procedure reuse as a separate follow-up within project scope. Do n
 
 ### Reproduce the offline workflow
 
-Start with free ports, installed locked dependencies and the cached pgvector image. From the repository root use a disposable database. The dedicated launcher replaces the normal backend command to avoid loading hosted credentials. It restricts outbound Python socket connections to loopback and seeds four project copies before accepting browser requests. Use only the printed fixture prompts. Storage is in memory, so recreate the database on restart.
+Check out `ed82d5763`, the last commit with this launcher. Start with free ports, installed locked dependencies and the cached pgvector image. From the repository root use a disposable database. The dedicated launcher replaces the normal backend command to avoid loading hosted credentials. It restricts outbound Python socket connections to loopback and seeds four project copies before accepting browser requests. Use only the printed fixture prompts. Storage is in memory, so recreate the database on restart.
 
 ```bash
 (
