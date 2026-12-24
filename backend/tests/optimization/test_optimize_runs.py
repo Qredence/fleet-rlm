@@ -20,8 +20,8 @@ from sqlalchemy.exc import IntegrityError
 from support.optimizer import FakeMemoryLM, FakeSkillLM
 from support.sandbox import LocalSandbox
 
+from fleet_rlm import datasets, interpreter, llm, optimize_runs, skills, workspace_files
 from fleet_rlm import db as store
-from fleet_rlm import interpreter, llm, optimize_runs, skills, workspace_files
 from fleet_rlm.memory import MemoryGate
 from fleet_rlm.optimize import programs, worker
 from fleet_rlm.optimize_runs import Job, Request
@@ -157,9 +157,11 @@ def test_agent_rows_name_what_is_wrong(settings):
     registry = skills.SkillRegistry.load(settings.skills_dir)
     row = _agent_rows()[0]
     with pytest.raises(ValueError, match="Row:2: the ID 'case-0' is used twice"):
-        programs.agent_cases(enumerate([row, row], 1), registry)
+        programs.agent_cases([row, row], registry)
     with pytest.raises(ValueError, match="Row:1: unknown skill_names"):
-        programs.agent_cases(enumerate([row | {"skill_names": ["missing"]}], 1), registry)
+        programs.agent_cases([row | {"skill_names": ["missing"]}], registry)
+    with pytest.raises(ValueError, match="Row:1: unknown fixture_id 'missing'"):
+        programs.agent_cases([row | {"fixture_id": "missing"}], registry)
 
 
 def test_reanchor_tunes_the_memory_gate(settings, monkeypatch):
@@ -262,7 +264,7 @@ def test_datasets_are_checked_before_a_run_starts():
     counts = {name: len(optimize_runs.builtin_rows(name)) for name in ("agent", "skills", "memory")}
     assert counts == {"agent": 34, "skills": 156, "memory": 100}
     with pytest.raises(ValueError, match="worth_saving"):
-        optimize_runs.read_rows("memory", b'{"task": "No label"}\n')
+        datasets.read_dataset(b'{"task": "No label"}\n', "memory")
 
 
 # The process around it

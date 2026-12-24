@@ -595,12 +595,13 @@ def evaluate_routing(output):
 
     import dspy
     from fleet_rlm.config import Settings
+    from fleet_rlm.resources import bundled
     from fleet_rlm.skills import SkillRegistry, select_skills
 
     settings = Settings()
     registry = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
     tasks = []
-    path = settings.eval_datasets_dir / "skills.jsonl"
+    path = bundled("eval_datasets") / "skills.jsonl"
     for line in path.read_text().splitlines():
         row = json.loads(line)
         if row.get("split") != "holdout":

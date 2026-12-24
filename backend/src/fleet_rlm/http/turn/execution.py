@@ -377,8 +377,7 @@ class TurnExecution:
                 host_tools=load_host_tools(self.runtime.skills, selection, settings),
                 root_lm=root_lm,
                 sub_lm=self.turn.sub_lm,
-                optimized_state=prepared.versions.get("agent")
-                or self.runtime.optimized_program_state,
+                optimized_state=prepared.versions.get("agent"),
                 callbacks=tools.ChildCallbacks(self.start_child, self.finish_child),
                 telemetry=self.telemetry,
                 activity=self.activity,

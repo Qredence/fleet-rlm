@@ -190,7 +190,7 @@ async def upload(
     db: DbDep,
 ) -> DatasetView:
     try:
-        rows = await asyncio.to_thread(optimize_runs.read_rows, program, await file.read())
+        rows = await asyncio.to_thread(datasets.read_dataset, await file.read(), program)
     except datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
     saved = store.Dataset(program=program, name=name, rows=rows)

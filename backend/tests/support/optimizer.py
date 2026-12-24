@@ -1,86 +1,11 @@
-"""Run the optimizer in this process on small datasets."""
+"""Decision models that answer from a script."""
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 
-import dspy
 from dspy.clients.base_lm import BaseLM
-from dspy.evaluate.evaluate import EvaluationResult
-from dspy.teleprompt.gepa.gepa_utils import ScoreWithFeedback
 
-from fleet_rlm import evals, optimize, skills
-from fleet_rlm.config import Settings
-from fleet_rlm.opt_spec import WorkerSpec
-
-BRANCH_URL = (
-    "postgresql+psycopg://user:password@ep-branch-123-pooler.region.aws.neon.tech/fleet"
-    "?sslmode=require"
-)
-
-
-def write_jsonl(path: Path, rows: list[dict]) -> Path:
-    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
-    return path
-
-
-def worker_run(target: str, settings: Settings, **options) -> optimize.common.WorkerRun:
-    """Prepare a run from the same validated inputs as the command line."""
-    spec = WorkerSpec.model_validate({"target": target, "database_url": BRANCH_URL} | options)
-    progress = optimize.common.ProgressEmitter(spec.progress_file)
-    return optimize.common.prepare_run(spec, settings, progress)
-
-
-def run_optimizer(target: str, settings: Settings, **options) -> optimize.common.OptimizationResult:
-    run = worker_run(target, settings, **options)
-    if target == "rlm":
-        return optimize.rlm_search.optimize_rlm(run)
-    return optimize.reanchor.optimize_reanchor(run)
-
-
-def revised_candidate(student, instruction):
-    compiled = student.deepcopy()
-    signature = compiled.generate_action.signature
-    assert signature is not None
-    compiled.generate_action.signature = signature.with_instructions(
-        f"{signature.instructions or ''}\n{instruction}"
-    )
-    return compiled
-
-
-def exact_holdout(case_id, lineage, task, answer, *, blocking=False):
-    return {
-        "id": case_id,
-        "lineage": lineage,
-        "split": "holdout",
-        "task": task,
-        "answer": answer,
-        "blocking": blocking,
-        "verifier": {"type": "exact", "expected": answer},
-    }
-
-
-def holdout_at_score(devset, score: float) -> EvaluationResult:
-    outcome = evals.RlmCaseOutcome(score / 100, 1.0, True, "Checked", False, {})
-    return EvaluationResult(
-        score,
-        [
-            (
-                ex,
-                dspy.Prediction(answer=ex.answer),
-                ScoreWithFeedback(score=outcome.score, feedback=outcome.feedback, outcome=outcome),
-            )
-            for ex in devset
-        ],
-    )
-
-
-def tuned(student: dspy.Module) -> dspy.Module:
-    """Stand in for GEPA: the same program with one more instruction."""
-    candidate = student.deepcopy()
-    action = candidate.rlm.generate_action
-    action.signature = action.signature.append_instructions("Check row counts before submitting.")
-    return candidate
+from fleet_rlm import skills
 
 
 class FakeSkillLM(BaseLM):

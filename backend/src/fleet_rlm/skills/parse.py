@@ -1,7 +1,6 @@
 """Read a Skill from its SKILL.md."""
 
 import hashlib
-import json
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -33,16 +32,6 @@ def parse_installed_skill(content: bytes) -> SkillDefinition:
         skill,
         path=Path("installed") / skill.name / "SKILL.md",
     )
-
-
-def read_installed_snapshot(path: Path | None) -> list[bytes]:
-    """Read the JSON list of SKILL.md documents written by the optimization supervisor."""
-    if path is None:
-        return []
-    documents = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(documents, list) or not all(isinstance(item, str) for item in documents):
-        raise ValueError(f"{path}: expected a JSON list of SKILL.md documents")
-    return [item.encode() for item in documents]
 
 
 def load_skill(path: Path, *, bundled: bool = False) -> SkillDefinition:

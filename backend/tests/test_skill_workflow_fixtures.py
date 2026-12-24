@@ -5,22 +5,11 @@ from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
 from unittest.mock import Mock
-from xml.etree import ElementTree
 
 import dspy
 import pytest
 
-from fleet_rlm import skill_revision_eval
-from fleet_rlm.config import Settings
-from fleet_rlm.datasets import parse_verifier
-from fleet_rlm.evals import has_verified_ground_truth, rlm_metric
-from fleet_rlm.skill_revision_eval import (
-    ARTIFACT_PATH,
-    behavior_verdict,
-    chart_fixture,
-    revision_artifact,
-    score_probe,
-)
+from fleet_rlm.evals import rlm_metric
 from fleet_rlm.skills import SkillRegistry
 
 _verify_chart = run_path(
@@ -43,6 +32,16 @@ def test_svg_verifier_checks_bar_geometry_not_only_labels(eu: int, us: int, vali
     assert _verify_chart("artifacts/revenue.svg", svg) is valid
 
 
+def _chart(eu: int, us: int) -> bytes:
+    """A bar chart where one SVG unit is one EUR."""
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 200">
+      <path d="M 40 20 V 160 H 200" stroke="black" fill="none"/>
+      <rect x="65" y="{160 - eu}" width="35" height="{eu}"/>
+      <rect x="135" y="{160 - us}" width="35" height="{us}"/>
+      <text x="72" y="178">EU</text><text x="144" y="178">US</text>
+    </svg>""".encode()
+
+
 @pytest.mark.parametrize(
     ("eu", "us", "label", "viewbox", "us_width", "passed"),
     [
@@ -57,7 +56,7 @@ def test_canonical_metric_checks_chart_geometry_and_axis_labels(
     eu, us, label, viewbox, us_width, passed
 ):
     svg = (
-        chart_fixture(eu, us)
+        _chart(eu, us)
         .replace(b">EU</text>", b">" + label + b"</text>")
         .replace(b'viewBox="0 0 220 200"', b'viewBox="0 0 ' + viewbox + b'"')
         .replace(b'width="35" height="80"', b'width="' + us_width + b'" height="80"')
@@ -78,105 +77,6 @@ def test_canonical_metric_checks_chart_geometry_and_axis_labels(
     score = rlm_metric(dspy.Example(verifier=verifier), dspy.Prediction(artifacts={path: svg}))
     assert score.outcome.passed is passed
     assert score.score == float(passed)
-
-
-@pytest.mark.parametrize(
-    ("spec", "verified"),
-    [(True, False), ({"typo": 1}, False), ({"json_equals": {}}, True)],
-)
-def test_artifact_qualification_requires_content_evidence(spec, verified):
-    verifier = {"type": "artifact", "artifacts": {"artifacts/result.json": spec}}
-    assert has_verified_ground_truth(parse_verifier(verifier)) is verified
-
-
-@pytest.mark.parametrize(
-    ("payload", "message"),
-    [
-        (None, "Missing artifact"),
-        (b"no frontmatter", "expected YAML frontmatter"),
-        (b"---\nname: chart-check\ndescription: Check a chart\n---\n", "include instructions"),
-        (
-            b"---\nname: other\ndescription: Check a chart\n---\nCompare values.",
-            "match its directory|match the chart-check",
-        ),
-        (b"x" * (64 * 1024 + 1), "at most 64 KiB"),
-    ],
-)
-def test_skill_revision_requires_a_valid_candidate(payload, message):
-    artifacts = {} if payload is None else {ARTIFACT_PATH: payload}
-    with pytest.raises(ValueError, match=message):
-        revision_artifact(artifacts)
-
-
-def test_skill_revision_scores_plotted_values_and_the_label_only_control():
-    content = (
-        b"---\nname: chart-check\ndescription: Check a chart\n---\n"
-        b"Compare plotted values with the CSV.\n"
-    )
-    skill, evidence = revision_artifact({ARTIFACT_PATH: content})
-    assert skill.body == "Compare plotted values with the CSV."
-    assert evidence["sha256"] == hashlib.sha256(content).hexdigest()
-
-    correct = ElementTree.fromstring(chart_fixture(120, 80))
-    swapped = ElementTree.fromstring(chart_fixture(80, 120))
-    assert [n.get("height") for n in swapped.findall("{*}rect")] == ["80", "120"]
-    for chart in (correct, swapped):
-        for bar in chart.findall("{*}rect"):
-            chart.remove(bar)
-    assert ElementTree.tostring(correct) == ElementTree.tostring(swapped)
-    match = {"status": "match", "discrepancies": {}}
-    mismatch = {
-        "status": "mismatch",
-        "discrepancies": {
-            "EU": {"expected": 120, "plotted": 80},
-            "US": {"expected": 80, "plotted": 120},
-        },
-    }
-    passing_control = score_probe(json.dumps(match), match, submitted=True)
-    passing_swap = score_probe(json.dumps(mismatch), mismatch, submitted=True)
-    probes = {
-        "correct_chart": passing_control,
-        "swapped_chart": passing_swap,
-        "label_only_control": passing_control,
-    }
-    assert behavior_verdict(probes) == "Passed"
-    probes["label_only_control"] = score_probe(json.dumps(mismatch), match, submitted=True)
-    assert behavior_verdict(probes) == "Inconclusive"
-    incomplete = {**mismatch, "discrepancies": {"EU": {"expected": 120, "plotted": 80}}}
-    probes["swapped_chart"] = score_probe(json.dumps(incomplete), mismatch, submitted=True)
-    assert behavior_verdict(probes) == "Failed"
-    assert not score_probe(json.dumps(match), match, submitted=False)["passed"]
-    for unsafe in ('{"value": NaN}', '{"value": 1e309}', '{"value": "\\u0000"}'):
-        rejected = score_probe(unsafe, match, submitted=True)
-        assert rejected["observed"] is None and rejected["answer"] == unsafe
-
-
-@pytest.mark.parametrize("automatic_available", [True, False])
-async def test_skill_revision_distinguishes_unavailable_routing_from_no_selection(
-    monkeypatch, tmp_path, automatic_available
-):
-    settings = Settings.model_construct(skills_dir=tmp_path)
-    credentials = {role: SimpleNamespace(provider_name="Fixture") for role in ("root_lm", "sub_lm")}
-    model = dspy.LM("openai/gpt-4o-mini")
-    progress = Mock()
-    daytona = Mock()
-    selection = SimpleNamespace(active_skills=(), automatic_available=automatic_available)
-    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
-    monkeypatch.setattr(skill_revision_eval.llm, "role_lm", lambda _: model)
-    monkeypatch.setattr(skill_revision_eval, "select_skills", Mock(return_value=selection))
-    monkeypatch.setattr(skill_revision_eval.interpreter, "make_daytona_client", daytona)
-
-    if automatic_available:
-        report = await skill_revision_eval.evaluate(settings, credentials, progress)
-        assert report["verdict"] == "Failed"
-        assert report["routing"] == {"passed": False, "selected": []}
-        assert report["artifact"] is None and all(
-            probe is None for probe in report["probes"].values()
-        )
-    else:
-        with pytest.raises(RuntimeError, match="Check the workspace decision model"):
-            await skill_revision_eval.evaluate(settings, credentials, progress)
-    daytona.assert_not_called()
 
 
 def test_parcel_demo_requires_explicit_installation_in_the_evaluation_registry(tmp_path):

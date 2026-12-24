@@ -2,31 +2,24 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import dspy
-import httpx
 import mlflow
 import pytest
-from dspy.utils.dummies import DummyLM
-from support.api import AUTH, PAYLOAD, OfflineStorage, OfflineStore
+from support.api import PAYLOAD
 
 from fleet_rlm import (
     agent,
     api,
     db,
     interpreter,
-    llm,
-    workspace_files,
 )
 from fleet_rlm import memory as memories_api
-from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm import tools as tool_api
-from fleet_rlm.config import Settings
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
 from fleet_rlm.http.turn import execution as turns
@@ -534,107 +527,6 @@ async def test_chat_capacity_is_free_while_memory_is_still_running(offline, monk
     assert runtime.memory_semaphore._value == min(
         4, runtime.settings.max_concurrent_turns_per_worker
     )
-
-
-async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_path):
-    skill = tmp_path / "table"
-    skill.mkdir()
-    (skill / "SKILL.md").write_text(
-        "---\nname: table\ndescription: Analyze tabular data\n---\nInspect the data first.\n"
-    )
-    model = DummyLM([{"plan": "Analyze", "code": "SUBMIT('Cached', [])"}])
-    base_settings = Settings(
-        _env_file=None,
-        database_url="postgresql://localhost/unused",
-        database_direct_url="postgresql://localhost/unused",
-        daytona_api_key="offline",
-        daytona_image="offline",
-        llm_model="openai/gpt-4o-mini",
-        sub_llm_model="openai/gpt-4o-mini",
-        llm_api_key="offline",
-        mlflow_tracking_uri=None,
-        api_bearer_token="offline-token",
-        skills_dir=tmp_path,
-    )
-    program = workspace_rlm.build_program(base_settings, [], sub_lm=model)
-    artifact_path = tmp_path / "rlm_program.json"
-    program.save(artifact_path)
-
-    store = OfflineStore()
-    engine = SimpleNamespace(dispose=AsyncMock())
-    sandbox = SimpleNamespace(id="test-sandbox", state="started", labels=None, fs=SimpleNamespace())
-    daytona = SimpleNamespace(
-        v2=SimpleNamespace(get=AsyncMock(return_value=sandbox), delete=AsyncMock())
-    )
-
-    @asynccontextmanager
-    async def daytona_client(_settings):
-        yield daytona
-
-    monkeypatch.setattr(api, "make_daytona_client", daytona_client)
-    monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
-    monkeypatch.setattr(interpreter.sandbox, "prepare_sandbox", AsyncMock())
-    monkeypatch.setattr(turn_workspace, "reset_managed_workspace", AsyncMock())
-    monkeypatch.setattr(
-        turn_workspace, "reconcile_managed_workspace", AsyncMock(return_value=set())
-    )
-    monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
-    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args: model)
-    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
-    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
-    monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))
-    monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
-    monkeypatch.setattr(db, "active_versions", AsyncMock(return_value={}))
-    monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
-    monkeypatch.setattr(db, "acquire_root_run", store.acquire_root)
-    monkeypatch.setattr(db, "finish_run", AsyncMock(side_effect=store.finish))
-    monkeypatch.setattr(db, "list_session_files", AsyncMock(return_value=[]))
-    monkeypatch.setattr(db, "get_session_prior_turns", AsyncMock(return_value=[]))
-    monkeypatch.setattr(db, "search_memories", AsyncMock(return_value=[]))
-    monkeypatch.setattr(db, "recall_procedures", AsyncMock(return_value=[]))
-    monkeypatch.setattr(db, "get_workspace_settings_overrides", store.get_workspace_overrides)
-    monkeypatch.setattr(turn_workspace, "list_new_artifacts", AsyncMock(return_value=[]))
-    monkeypatch.setattr(memories_api, "consolidate_memory", AsyncMock())
-
-    # Missing configured optimized_program_path fails fast during lifespan startup.
-    missing_settings = base_settings.model_copy(
-        update={"optimized_program_path": tmp_path / "missing.json"}
-    )
-    monkeypatch.setattr(api, "Settings", lambda: missing_settings)
-    with pytest.raises(FileNotFoundError):
-        async with api.lifespan(api.app):
-            pass
-
-    # Valid path is loaded once at startup and reused even after removing the file on disk.
-    valid_settings = base_settings.model_copy(update={"optimized_program_path": artifact_path})
-    monkeypatch.setattr(api, "Settings", lambda: valid_settings)
-    seen_states: list[object] = []
-
-    async def capture_state(workspace):
-        optimized_state = workspace.optimized_state
-        run_id = workspace.run_id
-        emit = workspace.emit
-        seen_states.append(optimized_state)
-        await emit(run_id, tool_api.RunStartedEvent("workspace"))
-        await emit(run_id, tool_api.RunResultEvent("Cached"))
-        return dspy.Prediction(answer="Cached", history=dspy.History(messages=[]))
-
-    monkeypatch.setattr(agent, "run_workspace_task", capture_state)
-
-    async with api.lifespan(api.app):
-        cached = api.app.state.runtime.optimized_program_state
-        assert isinstance(cached, dict)
-        artifact_path.unlink()
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=api.app),
-            base_url="https://test",
-            headers=AUTH,
-        ) as client:
-            resp = await client.post(f"/api/sessions/{store.session_id}/chat", json=PAYLOAD)
-            assert resp.status_code == 200
-            assert "Cached" in resp.text
-        assert seen_states == [cached]
 
 
 async def test_workspace_hydration_overlaps_four_independent_files(monkeypatch):

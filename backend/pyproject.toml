@@ -129,7 +129,7 @@ modules = [
     "fleet_rlm.http.projects",
     "fleet_rlm.http.settings",
     "fleet_rlm.http.providers",
-    "fleet_rlm.http.optimizations",
+    "fleet_rlm.http.optimize",
 ]
 
 [[tool.importlinter.contracts]]
@@ -140,16 +140,16 @@ exhaustive = true
 layers = [
     "cli",
     "onboarding",
-    "api | maintenance | skill_revision_eval",
+    "api | maintenance",
     "http | optimize",
     "optimize_runs",
-    "ui_stream | opt_runner | session_cleanup | evals",
+    "ui_stream | session_cleanup | evals",
     "datasets | runtime",
     "agent | workspace_files",
     "tools | memory | rlm | skills | interpreter | db | storage",
     "activity",
     "tracing",
-    "llm | opt_spec",
+    "llm",
     "config | dspy_internals | resources",
 ]
 

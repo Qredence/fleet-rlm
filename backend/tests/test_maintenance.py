@@ -2,7 +2,6 @@
 
 import asyncio
 import hashlib
-import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -13,9 +12,7 @@ from sqlalchemy import delete, update
 from fleet_rlm import db as store
 from fleet_rlm import maintenance
 from fleet_rlm.interpreter import DaytonaError
-from fleet_rlm.opt_runner import supervisor
 from fleet_rlm.runtime import Services
-from fleet_rlm.skills import SkillRegistry
 
 
 def _markdown(name: str, body: str = "Follow the checklist.") -> bytes:
@@ -41,25 +38,6 @@ async def test_installed_skill_rows_are_written_once_per_name(db):
         (row,) = [row for row in await store.list_installed_skills(db) if row.name == name]
         assert row.markdown.encode() == content
         assert row.sha256 == hashlib.sha256(content).hexdigest()
-    finally:
-        await _forget_skills(db, name)
-
-
-async def test_optimizer_snapshot_carries_the_same_revisions(db, isolated_settings, tmp_path):
-    name = f"snapshot-{uuid4().hex[:8]}"
-    content = _markdown(name)
-    await store.install_skill(db, name, content)
-    try:
-        bundled = SkillRegistry.load(tmp_path / "unused", fallback_to_bundled=True)
-        runtime = SimpleNamespace(sessionmaker=db, skills=bundled)
-        path, revisions = await supervisor._installed_skills_snapshot(runtime, tmp_path)
-        assert revisions[name] == hashlib.sha256(content).hexdigest()
-        assert content.decode() in json.loads(path.read_text())
-        settings = isolated_settings.model_copy(
-            update={"skills_dir": tmp_path / "worker-dir", "installed_skills_file": path}
-        )
-        worker = SkillRegistry.discover(settings).pin_names()[name]
-        assert worker.revision == revisions[name]
     finally:
         await _forget_skills(db, name)
 

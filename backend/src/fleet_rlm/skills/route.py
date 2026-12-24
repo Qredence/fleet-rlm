@@ -7,7 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
 from math import ceil
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from time import monotonic
 from types import MappingProxyType
 from typing import Literal
@@ -199,23 +199,13 @@ class SkillCalibration(BaseModel):
     decision_model: str = Field(min_length=1)
     thresholds: dict[str, SkillThreshold]
 
-    def validate_decision_model(self, model: str | None) -> None:
-        if not model or model != model.strip() or is_floating_decision_model(model):
-            raise ValueError("Skill calibration requires an exact decision model snapshot")
-        if self.decision_model != model:
-            raise ValueError("Skill calibration model does not match the evaluated model")
-
-
-def read_skill_calibration(path: Path) -> SkillCalibration:
-    return SkillCalibration.model_validate_json(path.read_bytes())
-
 
 def _calibration_for_model(state: object, model: str | None) -> dict[str, SkillThreshold]:
     """The tuned thresholds, which belong to the exact model they were tuned with."""
     with suppress(ValueError):
         calibration = SkillCalibration.model_validate(state)
-        calibration.validate_decision_model(model)
-        return calibration.thresholds
+        if calibration.decision_model == model and not is_floating_decision_model(model):
+            return calibration.thresholds
     return {}
 
 

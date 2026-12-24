@@ -29,10 +29,10 @@ from fleet_rlm.memory import consolidate_memory
 from fleet_rlm.resources import BACKEND_ROOT
 from fleet_rlm.skills import (
     DEFAULT_SELECTION_THRESHOLD,
-    SkillCalibration,
     SkillRegistry,
     build_skill_selector,
     format_selector_task,
+    route,
     select_skills,
     skill_read_tools,
 )
@@ -104,22 +104,19 @@ async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_
     assert skill_read_tools(registry.only([]), settings, activity) == []
 
 
-def test_skill_calibration_rejects_floating_and_padded_decision_model_aliases():
-    calibration = SkillCalibration(version=2, decision_model="typesafe:jev-1.14.0", thresholds={})
-    calibration.validate_decision_model("typesafe:jev-1.14.0")
-    for rejected in (
-        "jev-latest",
-        "jev-preview",
-        "typesafe/jev-latest",
-        "typesafe/jev-preview",
-        "typesafe:jev-latest",
-        "  typesafe:jev-latest  ",
-        "  typesafe:jev-1.14.0  ",
-        "",
-        None,
-    ):
-        with pytest.raises(ValueError, match="exact decision model snapshot"):
-            calibration.validate_decision_model(rejected)
+def test_tuned_thresholds_apply_only_with_the_exact_model_they_were_tuned_with():
+    exact = "typesafe:jev-1.14.0"
+    thresholds = {"table": {"criteria_sha256": "a" * 64, "threshold": 0.7}}
+
+    def applied(tuned_with, model):
+        state = {"version": 2, "decision_model": tuned_with, "thresholds": thresholds}
+        return route._calibration_for_model(state, model)
+
+    assert applied(exact, exact).keys() == {"table"}
+    for model in ("typesafe:jev-1.15.0", f"  {exact}  ", "jev-latest", "", None):
+        assert applied(exact, model) == {}
+    for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
+        assert applied(floating, floating) == {}
 
 
 def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_path, monkeypatch):

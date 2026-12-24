@@ -18,11 +18,11 @@ Use `uv` in `backend/` and `pnpm` in `frontend/`. Start services with `make dev-
 
 Consult the [architecture guide](docs/architecture.md) for ownership and execution paths.
 
-- Chat streams AI SDK frames ending in raw `[DONE]`. Optimization streams named events. Preserve disconnect handling. Release database connections before yielding and commit final results before signaling success.
+- Chat streams AI SDK frames ending in raw `[DONE]`. Preserve disconnect handling. Release database connections before yielding and commit final results before signaling success.
 - Postgres owns durable state, root locks, and job admission. Keep transactions short. Give concurrent tasks separate sessions. Use pooled runtime connections and direct migration connections.
 - Enforce authorization and sandbox isolation. Keep model, database, and storage credentials on the host.
 - Use standalone DSPy Predict gates for Noul, Choice, and Score. Reserve `history`, `repl_entry`, `variables_info`, and `iteration` for DSPy.
-- Use an isolated Neon branch for historical RLM [evaluations](docs/evaluation.md). File-backed RLM, Skill Selector, and MemoryGate workers need no database. Bind [ReAnchor artifacts](docs/runbooks/operating-fleet-rlm.md#run-offline-optimization) to the exact model used for calibration.
+- Optimizer workers get no database or storage access. A tuned gate applies only with the exact decision model it was tuned with. See the [evaluation guide](docs/evaluation.md).
 - Reuse [local UI primitives and semantic tokens](frontend/README.md#design-policy-in-lint).
 
 ## Verify the outcome

@@ -29,18 +29,12 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from ..config import ProviderApiMode, ProviderDialect
-from ..opt_spec import OptimizationTarget
 
 ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
 INLINE_DOCUMENT_MIN_CHARS = 16_384
 _RUNNING_ROOT = text("parent_run_id IS NULL AND status = 'running'")
-OPT_JOB_LOCK_INDEX = "uq_optimization_jobs_one_active_per_target"
-_ACTIVE_OPT_JOB = text("status IN ('queued', 'running')")
-OPT_PROMOTION_LOCK_INDEX = "uq_optimization_promotions_one_active_per_target"
-_ACTIVE_OPT_PROMOTION = text("active = true")
 LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
-_OPT_DATASET_NAME_CONSTRAINT = "uq_optimization_datasets_name"
 OPTIMIZATION_LOCK_INDEX = "optimization_runs_one_running"
 UPLOAD_LEASE = timedelta(minutes=5)
 
@@ -354,11 +348,6 @@ class InstalledSkill(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
-type OptimizationJobTarget = Literal["rlm", "skills", "memory", "skill_revision"]
-type OptimizationDatasetSource = Literal["builtin", "custom", "db"]
-type OptimizationJobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
-
-
 class LLMProvider(Base):
     __tablename__ = "llm_providers"
     __table_args__ = (
@@ -387,142 +376,6 @@ class LLMProvider(Base):
     last_tested_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
-
-
-class OptimizationDataset(Base):
-    __tablename__ = "optimization_datasets"
-    __table_args__ = (
-        CheckConstraint(
-            "target IN ('rlm', 'skills', 'memory')", name="ck_optimization_datasets_target"
-        ),
-        UniqueConstraint("name", name=_OPT_DATASET_NAME_CONSTRAINT),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    name: Mapped[str]
-    target: Mapped[OptimizationTarget] = mapped_column(Text)
-    object_key: Mapped[str]
-    sha256: Mapped[str] = mapped_column(CHAR(64))
-    size_bytes: Mapped[int] = mapped_column(BigInteger)
-    row_count: Mapped[int]
-    summary_json: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-
-
-class OptimizationJob(Base):
-    __tablename__ = "optimization_jobs"
-    __table_args__ = (
-        CheckConstraint(
-            "target IN ('rlm', 'skills', 'memory', 'skill_revision')",
-            name="ck_optimization_jobs_target",
-        ),
-        CheckConstraint(
-            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
-            name="ck_optimization_jobs_status",
-        ),
-        CheckConstraint(
-            "dataset_source IN ('builtin', 'custom', 'db')",
-            name="ck_optimization_jobs_dataset_source",
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    target: Mapped[OptimizationJobTarget] = mapped_column(Text)
-    status: Mapped[OptimizationJobStatus] = mapped_column(Text, server_default=text("'queued'"))
-    stage: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
-    dataset_source: Mapped[OptimizationDatasetSource] = mapped_column(Text)
-    dataset_name: Mapped[str | None]
-    dataset_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("optimization_datasets.id", ondelete="SET NULL")
-    )
-    decision_provider_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey(
-            "llm_providers.id",
-            name="fk_optimization_jobs_decision_provider_id",
-            ondelete="SET NULL",
-        )
-    )
-    config_json: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    progress_json: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    report_json: Mapped[JsonObject | None] = mapped_column(JSONB)
-    log_tail: Mapped[str] = mapped_column(Text, server_default=text("''"))
-    saved: Mapped[bool | None]
-    baseline_score: Mapped[float | None]
-    optimized_score: Mapped[float | None]
-    train_size: Mapped[int | None]
-    val_size: Mapped[int | None]
-    holdout_size: Mapped[int | None]
-    artifact_object_key: Mapped[str | None]
-    artifact_sha256: Mapped[str | None] = mapped_column(CHAR(64))
-    artifact_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
-    resolved_decision_model: Mapped[str | None]
-    mlflow_run_id: Mapped[str | None]
-    mlflow_experiment: Mapped[str | None]
-    cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
-    error: Mapped[str | None]
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-    started_at: Mapped[datetime | None]
-    heartbeat_at: Mapped[datetime | None]
-    finished_at: Mapped[datetime | None]
-
-
-ACTIVE_JOBS = OptimizationJob.status.in_(("queued", "running"))
-Index(OPT_JOB_LOCK_INDEX, OptimizationJob.target, unique=True, postgresql_where=_ACTIVE_OPT_JOB)
-Index("idx_optimization_jobs_created", OptimizationJob.created_at.desc(), OptimizationJob.id.desc())
-Index(
-    "idx_optimization_jobs_target_created",
-    OptimizationJob.target,
-    OptimizationJob.created_at.desc(),
-    OptimizationJob.id.desc(),
-)
-Index(
-    "idx_optimization_jobs_decision_provider_id",
-    OptimizationJob.decision_provider_id,
-    postgresql_where=OptimizationJob.decision_provider_id.is_not(None),
-)
-
-
-class OptimizationPromotion(Base):
-    __tablename__ = "optimization_promotions"
-    __table_args__ = (
-        CheckConstraint(
-            "target IN ('rlm', 'skills', 'memory')", name="ck_optimization_promotions_target"
-        ),
-    )
-
-    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    target: Mapped[OptimizationTarget] = mapped_column(Text)
-    job_id: Mapped[UUID] = mapped_column(ForeignKey("optimization_jobs.id", ondelete="RESTRICT"))
-    artifact_object_key: Mapped[str]
-    artifact_sha256: Mapped[str] = mapped_column(CHAR(64))
-    artifact_size_bytes: Mapped[int] = mapped_column(BigInteger)
-    resolved_decision_model: Mapped[str | None]
-    decision_provider_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey(
-            "llm_providers.id",
-            name="fk_optimization_promotions_decision_provider_id",
-            ondelete="SET NULL",
-        )
-    )
-    active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
-    promoted_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    rolled_back_at: Mapped[datetime | None]
-
-
-Index(
-    OPT_PROMOTION_LOCK_INDEX,
-    OptimizationPromotion.target,
-    unique=True,
-    postgresql_where=_ACTIVE_OPT_PROMOTION,
-)
-Index(
-    "idx_optimization_promotions_target_promoted",
-    OptimizationPromotion.target,
-    OptimizationPromotion.promoted_at.desc(),
-    OptimizationPromotion.id.desc(),
-)
 
 
 class Dataset(Base):
@@ -601,20 +454,12 @@ class InstalledSkillConflictError(RuntimeError):
     pass
 
 
-class OptimizationConflictError(RuntimeError):
-    pass
-
-
-class OptimizationJobBusyError(OptimizationConflictError):
-    pass
+class ProviderConflictError(RuntimeError):
+    """A provider's name is taken, or something still uses the provider."""
 
 
 class OptimizationBusyError(RuntimeError):
     """Another optimization is running."""
-
-
-class StaleRlmIncumbentError(OptimizationConflictError):
-    pass
 
 
 def upload_is_active(session: Session) -> bool:

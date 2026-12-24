@@ -16,7 +16,7 @@ from fleet_rlm.config import Settings
 from fleet_rlm.db import (
     Base,
     Memory,
-    OptimizationConflictError,
+    ProviderConflictError,
     Run,
     Session,
     SessionFactory,
@@ -134,7 +134,7 @@ async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> 
         model = f"provider/{provider.id.hex.upper()}/gpt-4.1"
         session = await create_session(db, model_override=model)
         try:
-            with pytest.raises(OptimizationConflictError, match="session model override"):
+            with pytest.raises(ProviderConflictError, match="session model override"):
                 await delete_llm_provider(db, provider.id)
             assert (await get_session_or_raise(db, session.id)).model_override == model
             async with db.begin() as connection:
@@ -142,7 +142,7 @@ async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> 
                     update(Session).where(Session.id == session.id).values(model_override=None)
                 )
             assert await delete_llm_provider(db, provider.id) is not None
-            with pytest.raises(OptimizationConflictError, match="no longer exists"):
+            with pytest.raises(ProviderConflictError, match="no longer exists"):
                 await create_session(db, model_override=model)
         finally:
             async with db.begin() as connection:

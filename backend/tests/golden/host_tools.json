@@ -163,38 +163,5 @@
         }
       }
     }
-  ],
-  "offline": [
-    {
-      "name": "spawn_agent",
-      "desc": [
-        "Delegate one distinct subtask to an isolated RLM.\n",
-        "\n",
-        "Reuse its returned answer and artifact paths in later steps.\n"
-      ],
-      "args": {
-        "task": {
-          "type": "string"
-        }
-      }
-    },
-    {
-      "name": "web_search",
-      "desc": "Find public sources. Returns titles, URLs and excerpts for discovery.",
-      "args": {
-        "query": {
-          "type": "string"
-        }
-      }
-    },
-    {
-      "name": "web_open",
-      "desc": "Read a public page. Returns source URL and Markdown or an extraction error.",
-      "args": {
-        "url": {
-          "type": "string"
-        }
-      }
-    }
   ]
 }

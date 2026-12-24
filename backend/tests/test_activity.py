@@ -90,10 +90,8 @@ async def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
     db_passwords = (
         "synthetic-pool%40password",
         "synthetic-pool@password",
-        "synthetic-direct%24password",
-        "synthetic-direct$password",
-        "synthetic-opt+password",
-        "synthetic-opt password",
+        "synthetic-direct+password",
+        "synthetic-direct password",
     )
     credentials = " / ".join(db_passwords)
 
@@ -136,10 +134,7 @@ async def test_mlflow_capture_redacts_before_export_and_counts_leaf_usage(
         update={
             "llm_api_key": SecretStr(fixture_key),
             "database_url": f"postgresql://u:{db_passwords[0]}@host/fleet",
-            "database_direct_url": f"postgresql://u:{db_passwords[2]}@host/fleet",
-            "optimization_database_url": SecretStr(
-                f"postgresql://u@opt-host/fleet?password={db_passwords[4]}"
-            ),
+            "database_direct_url": f"postgresql://u@host/fleet?password={db_passwords[2]}",
         }
     )
     lm = dspy.LM("openai/gpt-4o-mini", engine=Engine())

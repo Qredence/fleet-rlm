@@ -2,10 +2,6 @@
 
 import asyncio
 from dataclasses import dataclass, field
-from pathlib import Path
-from tempfile import gettempdir
-from typing import Any
-from uuid import UUID
 
 import dspy
 
@@ -33,19 +29,10 @@ class Runtime(Services):
     sub_lm: dspy.BaseLM
     decision_lm: dspy.BaseLM
     turn_semaphore: asyncio.Semaphore
-    optimized_program_state: dict[str, Any] | None
     mlflow_experiment_id: str | None = None
     mlflow_optimization_experiment_id: str | None = None
     tracking_pending: bool = False
-    artifact_cache_dir: Path = field(
-        default_factory=lambda: Path(gettempdir()) / "fleet-rlm-artifacts"
-    )
-    rlm_state_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
     optimizations: set[asyncio.Task[None]] = field(default_factory=set)
-    optimization_tasks: dict[UUID, asyncio.Task[None]] = field(default_factory=dict)
-    optimization_procs: dict[UUID, Any] = field(default_factory=dict)
-    optimization_cancel_events: dict[UUID, asyncio.Event] = field(default_factory=dict)
-    shutdown_event: asyncio.Event = field(default_factory=asyncio.Event)
     memory_semaphore: asyncio.Semaphore = field(init=False)
 
     def __post_init__(self) -> None:
