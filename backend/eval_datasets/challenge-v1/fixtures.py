@@ -32,21 +32,8 @@ def _csv(rows):
     return buffer.getvalue().encode()
 
 
-def _context(split, variant, random, *, fresh=False):
-    offices = ("Harbor", "Mesa", "Vale") if fresh else _REGIONS[split]
-    outcomes = (
-        (
-            (
-                "the request is granted",
-                "the authorization is now in force",
-                "the filing may advance",
-            ),
-            ("the filing was refused", "no authorization was issued", "leave to act was denied"),
-            ("a decision is still pending", "the matter remains open", "a later panel must decide"),
-        )
-        if fresh
-        else _OUTCOMES
-    )
+def _context(split, variant, random):
+    offices = _REGIONS[split]
     records = []
     counts = dict.fromkeys(offices, 0)
     witness = None
@@ -54,23 +41,14 @@ def _context(split, variant, random, *, fresh=False):
         office = random.choice(offices)
         old, final = random.randrange(3), random.randrange(3)
         ticket = f"{random.getrandbits(44):011x}"
-        old_text = random.choice(outcomes[old])
-        final_text = random.choice(outcomes[final])
+        old_text = random.choice(_OUTCOMES[old])
+        final_text = random.choice(_OUTCOMES[final])
         alternatives = (
             f"Preliminary notes said {old_text}. On appeal {final_text} for this filing.",
             f"The final docket says {final_text}, superseding an earlier minute ({old_text}).",
             f"The hearing clerk recalled that {old_text}. "
             f"The signed order instead states {final_text}.",
         )
-        if fresh:
-            alternatives = (
-                f"The disposition on the signed register is that {final_text}; "
-                f"for the record, the withdrawn recommendation had said {old_text}.",
-                f"Staff initially advised that {old_text}, a recommendation the board replaced. "
-                f"The controlling decision provides that {final_text}.",
-                f"The binding ruling ({final_text}) replaced the draft, "
-                f"which had stated {old_text}.",
-            )
         record = random.choice(alternatives)
         records.append(f"{number + 1:05d} {office} | {ticket} | {record}")
         if final == variant:
@@ -200,18 +178,6 @@ def get_case_fixtures(fixture_id):
     split, family, index = fixture_id.split(":")
     files, _, _ = _case(_SPLITS.index(split), family, int(index))
     return {"files": files, "web": None}
-
-
-def development_case(case_id):
-    split, family, variant = case_id.split(":")
-    index = int(variant)
-    if not 0 <= index < 3 or family not in {"long-context", "workspace"}:
-        raise ValueError(f"Unknown development case {case_id}")
-    if split == "fresh" and family == "long-context":
-        return _context(1, index, Random(818_461 + index), fresh=True)
-    if split in {"train", "val"}:
-        return _case(_SPLITS.index(split), family, index)
-    raise ValueError(f"Unknown development case {case_id}")
 
 
 def rows():
