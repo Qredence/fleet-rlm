@@ -36,6 +36,7 @@ All notable changes to this project are documented in this file.
 ### Fixed
 
 - `dspy.Predict` and other DSPy modules work in every Python step of a turn. Before, they worked only in the step that first imported DSPy, and later ones failed with "Tool call belongs to a finished execution".
+- A turn no longer fails, or spends extra model calls, when DeepSeek V4.1 Flash returns correct Python inside its own tool-call markup or in a plain Python block. Fleet reads the code from that reply. The two retries that asked the model again are gone.
 - An optimization job finishes when its MLflow server is down. Before, it retried for over 100 seconds and then failed.
 - A Python error in a thread no longer starts with a line of Fleet's own code.
 - A long sub-agent request scrolls in its own box, and a long word in a result wraps, so neither stretches the thread.

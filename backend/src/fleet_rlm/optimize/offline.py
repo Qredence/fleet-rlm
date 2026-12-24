@@ -528,17 +528,25 @@ def ephemeral_daytona_pool(
                 _LOG.warning("Daytona cleanup failed after optimization error", exc_info=error)
 
 
-class _CorrectiveActionXMLAdapter(rlm.WorkspaceAdapter):
-    def on_action_error(self, error, signature, inputs) -> None:
-        # DSPy matches terminal format failures to the declared predictor by
-        # signature identity. The runtime and retry each derive a per-call signature.
-        state = _ROLLOUT_STATE.get()
-        if state is not None and state.depth == 0 and error.lm_response.strip():
-            state.telemetry.completion = "action_format_error"
-            state.telemetry.root_actions = max(0, int(inputs["iteration"].split("/")[0]) - 1)
-        declared_signature = state.rlm.generate_action.signature if state is not None else signature
-        # AdapterParseError's annotation describes an instance, but DSPy stores a class.
-        error.signature = cast(dspy.Signature, declared_signature)
+class _OfflineActionAdapter(rlm.WorkspaceAdapter):
+    def __call__(self, lm, lm_kwargs, signature, demos, inputs):
+        try:
+            return super().__call__(lm, lm_kwargs, signature, demos, inputs)
+        except AdapterParseError as error:
+            if "iteration" not in inputs:  # The extract predictor.
+                raise
+            # DSPy matches terminal format failures to the declared predictor by
+            # signature identity. The runtime derives a per-call signature.
+            state = _ROLLOUT_STATE.get()
+            if state is not None and state.depth == 0 and error.lm_response.strip():
+                state.telemetry.completion = "action_format_error"
+                state.telemetry.root_actions = max(0, int(inputs["iteration"].split("/")[0]) - 1)
+            declared_signature = (
+                state.rlm.generate_action.signature if state is not None else signature
+            )
+            # AdapterParseError's annotation describes an instance, but DSPy stores a class.
+            error.signature = cast(dspy.Signature, declared_signature)
+            raise
 
 
 @contextmanager
@@ -550,7 +558,7 @@ def rlm_execution_context(
     num_threads: int | None = None,
 ) -> Generator[_DaytonaSandboxPool | None]:
     with ExitStack() as stack:
-        options: dict[str, Any] = {"adapter": _CorrectiveActionXMLAdapter()}
+        options: dict[str, Any] = {"adapter": _OfflineActionAdapter()}
         pool = None
         if not local_interpreter:
             pool = stack.enter_context(
