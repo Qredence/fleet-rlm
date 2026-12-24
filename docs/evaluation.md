@@ -50,32 +50,10 @@ map leaves coverage unproved. Inspect MLflow spans for repeated or overwritten
 work, since a unique final mapping cannot prove exactly-once processing. Keep
 these diagnostics separate from official scores.
 
-Reproduce the two exploratory splits from pinned validation shards into a new
-private destination:
-
-```bash
-PYTHONPATH=scripts uv run --project backend python -c \
-  'from pathlib import Path; from oolong_cases import freeze_classification; freeze_classification(Path(".fleet-evidence/semantic-splits"))'
-```
-
-Each file holds two training, one validation and two reserved windows of 24
-distinct texts, with IDs separated from gold labels. For the expanded study,
-use `freeze_development` and a fresh destination: ten training and ten
-validation cases per file, plus nine reserved qualification cases, excluding
-earlier sampled windows. Freeze both file hashes, then run
-`--baseline-only --holdout-repeats 2 --num-threads 1 --seed 7` uncached.
-Require a unique prediction, trace, assessment and reconciled usage for every
-case and repeat. Never revise official OOLONG references.
-
 Only `--search-only` accepts `--gepa-objective graded` (default `strict`). A
 complete map with exact IDs and a matching count earns the fraction of correct
 labels; malformed maps and inconsistent totals earn zero. Validation,
 qualification and promotion keep exact checks. Use a fresh directory per search.
-
-[record_exposure](../scripts/diagnostics/classification_control.py) takes a
-trace's `data.spans` and an ID-to-text dictionary and counts literal source text
-in user inputs and submodel prompts. Truncation and paraphrase distort literal
-matching, so never use exposure alone as a correctness gate.
 
 The RLM report shows correctness, efficiency (actions, elapsed time, model
 usage) and reliability (completion mode, Python errors) separately. The
@@ -201,70 +179,10 @@ Historical replay never restores file bytes, so the loader keeps only runs with
 an empty recorded tree and no project files, discovery calls, selected Skills
 or supplied memories. Skips are reported under `provenance.skipped_cases`.
 
-## Diagnostic runners
-
-Run from `backend/` with `FLEET_EVAL_INCUMBENT` and a fresh private
-`FLEET_EVAL_OUTPUT`. The ablation and audit reuse their output directory to
-recover unmeasured slots. The classification control rejects an existing
-directory and cannot resume, so rerun it from scratch in a fresh directory.
-
-- [Luna development ablation](../scripts/diagnostics/rlm_development_ablation.py):
-  48 native outcomes and the paired gate. Pass `--resume` after interruption.
-- [External OOLONG audit](../scripts/diagnostics/oolong_workspace_audit.py):
-  eight pinned OOLONG-synth rows, two repeats, unlabeled context staged in
-  Daytona. Add `--compare-direct` with a copy of `frozen.json` for the inline
-  direct arm.
-- [Classification control](../scripts/diagnostics/classification_control.py)
-  with `--reviewed`: row coverage, row accuracy, aggregate consistency and exact
-  passes.
-
-```sh
-uv run --locked --env-file .env python ../scripts/diagnostics/oolong_workspace_audit.py \
-  --incumbent "$FLEET_EVAL_INCUMBENT" --output "$FLEET_EVAL_OUTPUT"
-```
-
-## Product OOLONG benchmark
-
-Measure product performance through the running app with GPT-6 Luna as the
-workspace default:
-
-```sh
-uv run --locked --env-file .env python ../scripts/fleet_workflow_baseline.py \
-  --oolong --url http://127.0.0.1:8000 --output-dir "$FLEET_EVAL_OUTPUT"
-```
-
-The default runs two paired repeats of eight pinned public cases. Use
-`--repeats 1 --oolong-case 13000023 --oolong-case 13000034` for a smoke run. The
-direct comparator uses `OPENAI_API_KEY` with identical inline context.
-
-## Beyond Luna’s context window
-
-The extension uses generated appeals and policy joins with frozen hashes, stable
-IDs and exact answers, separate from public OOLONG.
-
-- `scripts/long_context_cases.py OUTPUT --pilot` builds development cases;
-  `scripts/long_context_probe.py PROBE.json` brackets the input limit; freeze the
-  measured suite with `--effective-limit TOKENS` after an accepted request and an
-  explicit context-length rejection.
-- Run `scripts/long_context_control.py OUTPUT --arm direct` and `--arm fixed`
-  with `uv run --no-project --with tiktoken --with httpx` and `backend/.env`
-  loaded.
-- From `backend/`, run `uv run --env-file .env --with tiktoken python
-  ../scripts/long_context_fleet.py OUTPUT` and point the frontend proxy at its
-  worker (port 8004). In each fresh session upload the sources, verify hashes,
-  select Luna at medium and submit
-  `Benchmark case: CASE_ID. Use the supplied workspace files as the source.`, a
-  blank line, then the manifest question.
-- Use a fresh session for every case and repeat. Save
-  `OUTPUT/ui-sessions.json` as an array of `{id, repeat, session}` objects
-  covering both repeats; a missing repeat leaves the verdict unset. Then, from
-  `backend/`, run `uv run --env-file .env --with tiktoken python
-  ../scripts/long_context_report.py OUTPUT`. It reads each turn's trace from
-  MLflow.
-
 ## Results of record
 
-Dated evidence before December 18, 2026 is in Git history (`docs/evaluation-baseline.md`).
+These studies are finished. Git history holds their scripts (last at `ed82d5763`) and the
+dated evidence before December 18, 2026 (`docs/evaluation-baseline.md`).
 
 **Product OOLONG, 7 December 2026.** Eight public cases, two repeats, GPT-6 Luna,
 frontend path. Fleet: 10/16 exact, 69.84% mean official score, 26.3 s median.
@@ -290,11 +208,6 @@ input limit.
 
 ## Open work
 
-- Improve semantic aggregation: adjudicate discrepancies, version diagnostic
-  labels and require replicated validation gains before changing instructions.
-- Expand independent validation: re-freeze the expanded splits, throttle
-  concurrent calls and recover 40 usable outcomes with actionable failures in
-  both splits.
 - Frozen-candidate qualification: compare strict and graded search, and require
   a changed candidate with replicated validation gains and no paired loss before
   [bound replay](#replay-a-frozen-search).
