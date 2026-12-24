@@ -142,6 +142,7 @@ layers = [
     "onboarding",
     "api | maintenance | skill_revision_eval",
     "http | optimize",
+    "optimize_runs",
     "ui_stream | opt_runner | session_cleanup | evals",
     "datasets | runtime",
     "agent | workspace_files",

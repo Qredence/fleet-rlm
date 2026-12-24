@@ -14,7 +14,7 @@ from .common import (
     resolve_skills_dir,
 )
 
-_SUBPROCESS_ENV_PASSTHROUGH: tuple[str, ...] = (
+SUBPROCESS_ENV_PASSTHROUGH: tuple[str, ...] = (
     "PATH",
     "HOME",
     "USER",
@@ -71,7 +71,7 @@ def build_subprocess_env(
     database_required: bool = False,
 ) -> dict[str, str]:
     """Build an explicit allowlisted environment for the optimizer subprocess."""
-    env = {key: os.environ[key] for key in _SUBPROCESS_ENV_PASSTHROUGH if key in os.environ}
+    env = {key: os.environ[key] for key in SUBPROCESS_ENV_PASSTHROUGH if key in os.environ}
 
     src_dir = str(BACKEND_ROOT / "src")
     existing_pythonpath = env.get("PYTHONPATH", "")

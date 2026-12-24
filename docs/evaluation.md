@@ -19,6 +19,24 @@ with fixture responses. A truncated page permits one cached reopen; further
 opens are suppressed and consume no request. A fresh request for a complete,
 previously read page counts toward the repeated-open penalty.
 
+## Score or improve a program
+
+From `backend/`, with a configured `.env`:
+
+```bash
+uv run fleet-rlm optimize agent --evaluate   # score the version in use
+uv run fleet-rlm optimize memory             # tune it, then compare on held-out cases
+```
+
+The programs are `agent`, `skills` and `memory`. `--dataset FILE.jsonl` replaces
+Fleet's own cases, `--model` picks another model, and `--budget` sets how long
+the agent's search runs. Training cases teach, validation cases pick the winner,
+and held-out cases give the printed score. Ctrl+C stops the run and deletes its
+sandboxes. Chats do not use the new version yet.
+
+An agent case gets the tools a chat turn has, whatever its `enable_spawn_agent`
+says. Web tools appear when one of its skills allows them.
+
 ## What Fleet measures
 
 [The metrics](../backend/src/fleet_rlm/evals/metrics.py) score a DSPy prediction

@@ -1,6 +1,6 @@
 """Dataset loaders for RLM, skill and memory optimization."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -212,11 +212,21 @@ def load_skills_dataset(
     *,
     settings: Settings | None = None,
 ) -> list[dspy.Example]:
-    """Load labeled skill-selector rows from JSONL, preserving runtime multi-turn formatting."""
+    return skill_examples(read_jsonl(path), registry, settings, source=str(path))
+
+
+def skill_examples(
+    rows: Iterable[tuple[int, dict[str, Any]]],
+    registry: skills.SkillRegistry,
+    settings: Settings | None,
+    *,
+    source: str = "Row",
+) -> list[dspy.Example]:
+    """Read labeled skill-selector rows, preserving runtime multi-turn formatting."""
     skill_names = registry.label_names(settings)
     examples: list[dspy.Example] = []
-    for index, raw in read_jsonl(path):
-        location = f"{path}:{index}"
+    for index, raw in rows:
+        location = f"{source}:{index}"
         row = checked(SkillRow.model_validate, raw, location=location)
         labels = row.labels(skill_names, location=location)
         prior_turns = [turn.model_dump(exclude_none=True) for turn in row.prior_turns]
@@ -252,9 +262,15 @@ def load_skills_dataset(
 
 
 def load_memory_dataset(path: Path) -> list[dspy.Example]:
+    return memory_examples(read_jsonl(path), source=str(path))
+
+
+def memory_examples(
+    rows: Iterable[tuple[int, dict[str, Any]]], *, source: str = "Row"
+) -> list[dspy.Example]:
     examples = []
-    for index, raw in read_jsonl(path):
-        row = checked(MemoryRow.model_validate, raw, location=f"{path}:{index}")
+    for index, raw in rows:
+        row = checked(MemoryRow.model_validate, raw, location=f"{source}:{index}")
         memories = [
             {
                 "id": memory.id or f"mem-{number}",

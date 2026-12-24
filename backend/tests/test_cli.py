@@ -327,3 +327,62 @@ def test_commands_without_configuration_point_to_init(workdir: Path) -> None:
     assert result.exit_code == 1
     assert "FLEET_DATABASE_URL" in result.output
     assert "fleet-rlm init" in result.output
+
+
+@pytest.mark.parametrize(
+    ("kind", "scores", "headline"),
+    [
+        ("optimize", {"before": 50.0, "after": 100.0}, "Held-out score: 50.0 -> 100.0 (2 cases)"),
+        ("optimize", {"before": 50.0}, "Held-out score: 50.0. DSPy found no better version."),
+        ("evaluate", {"before": 50.0}, "Held-out score: 50.0 (2 cases)"),
+    ],
+)
+def test_optimize_shows_the_score_and_the_cases_that_matter(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, kind, scores, headline
+) -> None:
+    _configure()
+    after = {"after": 100.0} if "after" in scores else {}
+    cases = [
+        {"task": "wrong", "before": 0.0, "feedback": "Expected insert. Chose skip."} | after,
+        {"task": "right", "before": 100.0, "feedback": "Fine"} | after,
+    ]
+
+    async def run(settings, request, model, log):
+        assert (request.program, request.kind, request.dataset) == (
+            "memory",
+            kind,
+            "Built-in cases",
+        )
+        assert len(request.rows) == 100 and model == "typesafe:jev-1.14.0"
+        log("Improving: 3 cases")
+        return SimpleNamespace(status="completed", kind=kind, scores=scores, cases=cases)
+
+    monkeypatch.setattr(cli, "_optimize", run)
+    flags = ["--evaluate"] if kind == "evaluate" else []
+    result = runner.invoke(
+        cli.app, ["optimize", "memory", "--model", "typesafe:jev-1.14.0", *flags]
+    )
+    assert result.exit_code == 0, result.output
+    assert headline in result.output and "Improving: 3 cases" in result.output
+    assert "'wrong': Expected insert" in result.output and "right" not in result.output
+
+
+def test_optimize_says_why_it_stopped(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure()
+    (workdir / "bad.jsonl").write_text('{"task": "No label"}\n')
+    result = runner.invoke(cli.app, ["optimize", "memory", "--dataset", "bad.jsonl"])
+    assert result.exit_code == 1 and "worth_saving" in result.output
+
+    async def run(*_args):
+        return SimpleNamespace(status="failed", error="The model refused the key")
+
+    monkeypatch.setattr(cli, "_optimize", run)
+    result = runner.invoke(cli.app, ["optimize", "memory"])
+    assert result.exit_code == 1 and "The model refused the key" in result.output
+
+    async def cancelled(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_optimize", cancelled)
+    result = runner.invoke(cli.app, ["optimize", "memory"])
+    assert result.exit_code == 1 and "Cancelled" in result.output

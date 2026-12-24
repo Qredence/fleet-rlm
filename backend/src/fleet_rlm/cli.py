@@ -15,7 +15,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from importlib.metadata import version as installed_version
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import typer
 from dotenv import load_dotenv
@@ -26,6 +26,10 @@ from . import onboarding
 from .config import Settings, image_name
 from .onboarding import ENV_FILE, toolkit, write_env
 from .resources import bundled
+
+if TYPE_CHECKING:
+    from .db import OptimizationRun
+    from .optimize_runs import Request
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
 IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
@@ -335,3 +339,96 @@ def cleanup_project_files(limit: Annotated[int, typer.Option(min=1, max=500)] = 
     from .maintenance import cleanup_projects
 
     _report(*asyncio.run(cleanup_projects(_settings(toolkit()), limit)))
+
+
+@app.command()
+def optimize(
+    program: Annotated[
+        Literal["agent", "skills", "memory"],
+        typer.Argument(help="The agent, the skill selector or the memory gate"),
+    ],
+    evaluate: Annotated[
+        bool, typer.Option("--evaluate", help="Score the version in use and stop there")
+    ] = False,
+    budget: Annotated[
+        Literal["light", "medium", "heavy"], typer.Option(help="How long the agent's search runs")
+    ] = "light",
+    dataset: Annotated[
+        Path | None,
+        typer.Option(exists=True, dir_okay=False, help="A JSONL file instead of Fleet's own cases"),
+    ] = None,
+    model: Annotated[str | None, typer.Option(help="Use this model instead of yours")] = None,
+) -> None:
+    """Score or improve a program with DSPy."""
+    from .datasets import DatasetValidationError
+    from .db import OptimizationBusyError
+    from .optimize_runs import BUILTIN, Request, read_rows
+
+    tk = toolkit()
+    load_dotenv(ENV_FILE, override=False)  # DSPy reads TYPESAFE_API_KEY from the environment.
+    settings = _settings(tk)
+    run = None  # The toolkit ends its block quietly on Ctrl+C.
+    try:
+        request = Request(
+            program=program,
+            kind="evaluate" if evaluate else "optimize",
+            budget=budget,
+            dataset=dataset.name if dataset else BUILTIN,
+            rows=read_rows(program, dataset.read_bytes() if dataset else None),
+        )
+        with tk, tk.progress("Starting…", tag="optimize") as progress:
+            run = asyncio.run(_optimize(settings, request, model, progress.log))
+    except (DatasetValidationError, OptimizationBusyError, ValueError) as error:
+        raise _fail(tk, str(error)) from None
+    if run is None or run.status != "completed":
+        raise _fail(tk, run.error if run and run.error else "Cancelled")
+    _show_optimization(run)
+
+
+async def _optimize(
+    settings: Settings, request: "Request", model: str | None, log: Callable[[str], None]
+) -> "OptimizationRun":
+    from sqlalchemy.orm import undefer
+
+    from . import db as store
+    from . import optimize_runs
+    from .http.models import merge_settings
+
+    def show(progress: dict[str, Any]) -> None:
+        total = f" of {progress['total']}" if progress["total"] else ""
+        log(f"{progress['stage']}: {progress['cases']}{total} cases")
+
+    engine, db = store.create_db(settings)
+    try:
+        await store.check_schema_revision(engine)
+        overrides = await store.get_workspace_settings_overrides(db)
+        if model:
+            role = "llm_model" if request.program == "agent" else "decision_model"
+            overrides |= {role: model}
+        effective = merge_settings(settings, overrides)
+        run_id, job = await optimize_runs.start(db, effective, request)
+        await optimize_runs.supervise(db, effective, run_id, job, show)
+        async with db() as session:
+            return await session.get_one(
+                store.OptimizationRun,
+                run_id,
+                options=[undefer(store.OptimizationRun.cases)],
+            )
+    finally:
+        await engine.dispose()
+
+
+def _show_optimization(run: "OptimizationRun") -> None:
+    before, after = run.scores["before"], run.scores.get("after")
+    if after is not None:
+        typer.echo(f"Held-out score: {before} -> {after} ({len(run.cases)} cases)")
+    elif run.kind == "optimize":
+        typer.echo(f"Held-out score: {before}. DSPy found no better version.")
+    else:
+        typer.echo(f"Held-out score: {before} ({len(run.cases)} cases)")
+    for case in run.cases:
+        score = case["before"]
+        if after is None and score < 100:
+            typer.echo(f"  {score}  {case['task'][:60]!r}: {case['feedback']}")
+        elif case.get("after", score) != score:
+            typer.echo(f"  {score} -> {case['after']}  {case['task'][:60]!r}: {case['feedback']}")

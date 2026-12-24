@@ -27,6 +27,7 @@ from .models import (
     INLINE_DOCUMENT_PREFIX,
     SESSION_WRITE_LOCK,
     Base,
+    Dataset,
     File,
     InstalledSkill,
     InstalledSkillConflictError,
@@ -36,6 +37,7 @@ from .models import (
     MemoryKind,
     MemoryScope,
     ObjectCleanup,
+    OptimizationBusyError,
     OptimizationConflictError,
     OptimizationDataset,
     OptimizationDatasetSource,
@@ -43,7 +45,10 @@ from .models import (
     OptimizationJobBusyError,
     OptimizationJobStatus,
     OptimizationJobTarget,
+    OptimizationKind,
     OptimizationPromotion,
+    OptimizationRun,
+    ProgramName,
     Run,
     Session,
     SessionFactory,
@@ -77,6 +82,13 @@ from .optimization import (
     request_optimization_job_cancel,
     rollback_optimization_target,
     update_optimization_job_progress,
+)
+from .optimization_runs import (
+    active_version,
+    fail_silent_optimizations,
+    finish_optimization,
+    save_optimization_progress,
+    start_optimization,
 )
 from .providers import (
     create_llm_provider,
