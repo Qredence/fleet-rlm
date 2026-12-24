@@ -932,9 +932,7 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
         project_revision=1,
     )
     background = BackgroundTasks()
-    execution = turn.TurnExecution(
-        SimpleNamespace(), t.runtime, current_turn, asyncio.Queue(), background, trace=None
-    )
+    execution = turn.TurnExecution(t.runtime, current_turn, asyncio.Queue(), background, trace=None)
     opened = SimpleNamespace(
         inputs=lambda: [{"id": source["id"], "path": source["path"], "revision": 1}]
     )

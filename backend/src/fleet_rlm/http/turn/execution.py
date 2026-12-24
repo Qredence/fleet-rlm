@@ -7,13 +7,13 @@ from dataclasses import dataclass, replace
 
 import dspy
 import mlflow
-from fastapi import BackgroundTasks, Request
+from fastapi import BackgroundTasks
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
 from ... import agent, memory, rlm, tools, ui_stream, workspace_files
 from ... import db as store
-from ...activity import RunActivity, evidence_secrets
+from ...activity import RunActivity
 from ...config import Settings
 from ...interpreter import (
     WORKSPACE,
@@ -118,7 +118,6 @@ class _Outcome:
 class TurnExecution:
     def __init__(
         self,
-        request: Request,
         runtime: Runtime,
         turn: Turn,
         queue: asyncio.Queue[dict],
@@ -126,7 +125,6 @@ class TurnExecution:
         *,
         trace: LiveSpan | None,
     ):
-        self.request = request
         self.runtime = runtime
         self.turn = turn
         self.queue = queue
@@ -134,7 +132,7 @@ class TurnExecution:
         self.trace = trace
         self.root_id = str(turn.run_id)
         self.telemetry = rlm.TurnTelemetry()
-        self.activity = RunActivity(secrets=evidence_secrets(runtime.settings))
+        self.activity = RunActivity(secrets=runtime.settings.secrets())
         self.stream = ui_stream.UiStream(self.root_id, queue.put)
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
         # How far the turn got. Only a turn that fails or stops reads these back.
@@ -366,8 +364,6 @@ class TurnExecution:
                 prepared.settings,
                 {file.path: (file.sha256, file.size_bytes) for file in prepared.files},
             )
-            if await self.request.is_disconnected():
-                raise asyncio.CancelledError
             # New files and their completed row wait for the commit.
             await self.activity_stream.stop()
             self.activity.evidence(row_id, artifacts=[item.path for item in artifacts])

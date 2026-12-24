@@ -17,7 +17,7 @@ from ..db.projects import lock_active_project
 from .dependencies import DbDep, RuntimeDep
 from .models import effective_settings, request_decision_lm, workspace_sub_lm
 
-router = APIRouter()
+router = APIRouter(prefix="/memories", tags=["memories"])
 _LOG = logging.getLogger(__name__)
 
 
@@ -49,11 +49,16 @@ class MemoryEdit(BaseModel):
     scope: store.MemoryScope | None = None
 
 
+class TurnSource(BaseModel):
+    session_id: UUID
+    run_id: UUID
+
+
 class RefineTurnView(BaseModel):
     memory: MemoryView | None
 
 
-@router.get("/memories")
+@router.get("")
 async def list_memories(
     db: DbDep,
     session_id: UUID | None = None,
@@ -119,7 +124,7 @@ async def _share_procedure(
     memory.session_id = memory.origin_session_id if scope == "session" else None
 
 
-@router.patch("/memories/{memory_id}")
+@router.patch("/{memory_id}")
 async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> MemoryView:
     content = memories_api.memory_fact(payload.content) if payload.content is not None else None
     if content == "":
@@ -142,7 +147,7 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
     return view
 
 
-@router.delete("/memories/{memory_id}", status_code=204)
+@router.delete("/{memory_id}", status_code=204)
 async def delete_memory(memory_id: UUID, db: DbDep) -> None:
     async with db.begin():
         memory = await db.get(store.Memory, memory_id)
@@ -151,10 +156,11 @@ async def delete_memory(memory_id: UUID, db: DbDep) -> None:
         await db.delete(memory)
 
 
-@router.post("/sessions/{session_id}/runs/{run_id}/refine")
-async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> RefineTurnView:
+@router.post("")
+async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
+    """Learn a procedure from a completed turn."""
     async with runtime.sessionmaker() as db:
-        source = await store.get_turn_for_refinement(db, session_id, run_id)
+        source = await store.get_turn_for_refinement(db, turn.session_id, turn.run_id)
     if source is None:
         raise HTTPException(404, "Turn not found")
     run, existing = source
@@ -194,8 +200,8 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
     async with runtime.sessionmaker.begin() as db:
         memory = await store.save_turn_memory(
             db,
-            session_id,
-            run_id,
+            turn.session_id,
+            turn.run_id,
             content=draft.content,
             skill_name=draft.skill_name,
             suggested_scope=suggested_scope,

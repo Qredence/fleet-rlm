@@ -25,10 +25,10 @@ async def test_models_reads_the_configured_gateway(offline, model_server):
     checkouts = []
     model_server.before_reply = lambda: checkouts.append(offline.store.checkouts)
     assert (
-        await offline.client.get("/api/models", headers={"Authorization": ""})
+        await offline.client.get("/api/settings/models", headers={"Authorization": ""})
     ).status_code == 401
     assert not model_server.requests
-    response = await offline.client.get("/api/models")
+    response = await offline.client.get("/api/settings/models")
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "private, no-store"
     assert response.json() == {
@@ -48,7 +48,7 @@ async def test_models_reads_the_configured_gateway(offline, model_server):
 async def test_models_falls_back_to_default(offline, model_server, configured):
     offline.settings.llm_base_url = model_server.url if configured else None
     model_server.status = 500
-    response = await offline.client.get("/api/models")
+    response = await offline.client.get("/api/settings/models")
     assert response.status_code == 200
     assert response.json() == {
         "workspace_default": offline.settings.llm_model,

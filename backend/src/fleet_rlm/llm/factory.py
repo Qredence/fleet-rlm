@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import dspy
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from ..config import ProviderApiMode, Settings, settings_secrets
+from ..config import ProviderApiMode, Settings
 from .dialects import format_model_and_type
 
 
@@ -50,7 +50,7 @@ class RoleModelConfig(BaseModel):
 
 def optimizer_secrets[K: str](settings: Settings, roles: Mapping[K, RoleModelConfig]) -> list[str]:
     """Collect the secrets to remove from what an optimizer reports."""
-    secrets = settings_secrets(settings)
+    secrets = [*settings.secrets()]
     for spec in roles.values():
         if spec.api_key:
             secrets.append(spec.api_key)

@@ -34,7 +34,7 @@ from .dependencies import (
 from .models import effective_settings
 from .stored_files import copy_committed_file, read_workspace_file, store_file, workspace_file
 
-router = APIRouter()
+router = APIRouter(prefix="/sessions/{session_id}", tags=["files"])
 
 
 class FileView(BaseModel):
@@ -96,7 +96,7 @@ async def _save_upload(
 
 
 @router.post(
-    "/sessions/{session_id}/files",
+    "/files",
     status_code=201,
     max_body_size=100 * 1024 * 1024,
     form_limits={"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024},
@@ -123,7 +123,7 @@ def _validate_editable_path(file_path: str) -> None:
 
 
 @router.put(
-    "/sessions/{session_id}/files/{file_path:path}",
+    "/files/{file_path:path}",
     max_body_size=MAX_EDIT_BYTES + 128 * 1024,
     form_limits={"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024},
 )
@@ -146,7 +146,7 @@ async def save_edited_file(
     )
 
 
-@router.get("/sessions/{session_id}/files")
+@router.get("/files")
 async def session_files(session_id: UUID, db: DbDep) -> list[FileView]:
     await require_session(db, session_id)
     files = await store.list_session_files(db, session_id)
@@ -178,7 +178,7 @@ async def _browse_sandbox(runtime: Runtime, session_id: UUID) -> tuple[AsyncSand
     return sandbox, effective.daytona_exec_timeout_seconds
 
 
-@router.get("/sessions/{session_id}/workspace")
+@router.get("/workspace")
 async def browse_workspace(session_id: UUID, runtime: RuntimeDep) -> list[WorkspaceEntry]:
     sandbox, timeout = await _browse_sandbox(runtime, session_id)
     async with runtime.sessionmaker() as db:
@@ -204,7 +204,7 @@ async def browse_workspace(session_id: UUID, runtime: RuntimeDep) -> list[Worksp
     return sorted(entries.values(), key=lambda value: value.path)
 
 
-@router.get("/sessions/{session_id}/workspace/{file_path:path}")
+@router.get("/workspace/{file_path:path}")
 async def download_workspace_entry(
     session_id: UUID, file_path: str, runtime: RuntimeDep
 ) -> Response:
@@ -246,7 +246,7 @@ def _workspace_response(file_path: str, content: bytes) -> Response:
     )
 
 
-@router.get("/sessions/{session_id}/files/{file_path:path}")
+@router.get("/files/{file_path:path}")
 async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -> Response:
     record = await workspace_file(runtime, session_id, file_path)
     with NamedTemporaryFile(prefix="fleet-download-", delete=False) as temporary:

@@ -12,7 +12,7 @@ from ..storage import StorageIntegrityError
 from .dependencies import RuntimeDep, skill_registry
 from .stored_files import read_workspace_file, workspace_file
 
-router = APIRouter()
+router = APIRouter(prefix="/skills", tags=["skills"])
 
 
 class SkillView(BaseModel):
@@ -27,11 +27,12 @@ class SkillDetail(SkillView):
 
 
 class SkillInstall(BaseModel):
+    session_id: UUID
     path: str = Field(min_length=1, max_length=4096)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-@router.get("/skills")
+@router.get("")
 async def list_skills(runtime: RuntimeDep, project_id: UUID | None = None) -> list[SkillView]:
     registry = await skill_registry(runtime, project_id)
     return [
@@ -39,7 +40,7 @@ async def list_skills(runtime: RuntimeDep, project_id: UUID | None = None) -> li
     ]
 
 
-@router.get("/skills/{name}")
+@router.get("/{name}")
 async def get_skill(name: str, runtime: RuntimeDep, project_id: UUID | None = None) -> SkillDetail:
     registry = await skill_registry(runtime, project_id)
     skill = registry.pin_names().get(name)
@@ -48,11 +49,11 @@ async def get_skill(name: str, runtime: RuntimeDep, project_id: UUID | None = No
     raise HTTPException(404, "Skill not found")
 
 
-@router.post("/sessions/{session_id}/skills", status_code=201)
-async def install_skill(session_id: UUID, payload: SkillInstall, runtime: RuntimeDep) -> SkillView:
+@router.post("", status_code=201)
+async def install_skill(payload: SkillInstall, runtime: RuntimeDep) -> SkillView:
     if not payload.path.startswith("artifacts/") or not payload.path.endswith("/SKILL.md"):
         raise HTTPException(400, "Only generated SKILL.md artifacts can be installed")
-    file = await workspace_file(runtime, session_id, payload.path)
+    file = await workspace_file(runtime, payload.session_id, payload.path)
     if file.kind != "artifact":
         raise HTTPException(400, "Only generated SKILL.md artifacts can be installed")
     if file.size_bytes > MAX_SKILL_BYTES:
@@ -73,7 +74,7 @@ async def install_skill(session_id: UUID, payload: SkillInstall, runtime: Runtim
         raise HTTPException(409, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    member = await store.get_session_or_raise(runtime.sessionmaker, payload.session_id)
     try:
         async with runtime.sessionmaker.begin() as db:
             if member.project_id:

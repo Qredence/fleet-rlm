@@ -25,9 +25,9 @@ from mlflow.environment_variables import (
 )
 from mlflow.tracing.constant import SpanAttributeKey
 from mlflow.tracing.provider import detach_span_from_context
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel
 
-from .config import Settings, database_url_secrets, scrub_secrets
+from .config import Settings, scrub_secrets
 from .dspy_internals import UsageTracker
 
 
@@ -165,13 +165,7 @@ _CONTEXT: ContextVar[tuple[bool, tuple[str, ...]]] = ContextVar(
 @contextmanager
 def capture(settings: Settings) -> Generator[None]:
     """Scope capture to one Fleet trace and propagate it to child workers."""
-    secrets = database_url_secrets(settings)
-    secrets.extend(
-        value.get_secret_value()
-        for key in Settings.model_fields
-        if isinstance(value := getattr(settings, key), SecretStr) and value.get_secret_value()
-    )
-    token = _CONTEXT.set((not settings.mlflow_full_trace_capture, tuple(secrets)))
+    token = _CONTEXT.set((not settings.mlflow_full_trace_capture, settings.secrets()))
     try:
         if settings.mlflow_full_trace_capture:
             yield

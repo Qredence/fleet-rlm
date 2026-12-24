@@ -102,6 +102,11 @@ class OfflineStore:
     async def execute(self, query):
         assert self.checkouts > 0
         self.statements.append(query)
+        if (
+            getattr(query, "is_select", False)
+            and query.column_descriptions[0]["type"] is db.Session
+        ):
+            return [(session, None) for session in await self.scalars(query)]
         return []
 
     async def rollback(self):
@@ -119,6 +124,8 @@ class OfflineStore:
                 key=lambda item: (item.updated_at, item.id),
                 reverse=True,
             )
+            if "id_1" in params:
+                rows = [item for item in rows if item.id == params["id_1"]]
             return rows[:limit] if limit is not None else rows
         if entity is db.File:
             session_id = params.get("session_id_1", self.session_id)

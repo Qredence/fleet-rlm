@@ -31,7 +31,6 @@ from .models import (
 def create_db(settings: Settings) -> tuple[AsyncEngine, SessionFactory]:
     engine = create_async_engine(
         settings.database_url,
-        connect_args={"prepare_threshold": None},
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_pre_ping=True,
