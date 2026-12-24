@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Decks the agent builds start from a designed template with title, section, bullets, two columns, table, chart and key numbers slides.
+- Set `FLEET_DAYTONA_NETWORK_ALLOW_DOMAINS='["github.com"]'` to let new sandboxes clone public GitHub repositories.
+
 ### Changed
 
 - Within a turn, the agent sees all its earlier steps. Before, it saw a short excerpt of them and often read the same data again. A long turn sends more input tokens per model call, so use a model with a context window of 128,000 tokens or more. **History max chars** now limits only the earlier turns of the conversation.
@@ -13,6 +18,7 @@ All notable changes to this project are documented in this file.
 - `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
 - Settings shows newly saved provider keys as `sk-...9a4f`, without the longer prefix such as `sk-proj-`. A key of eight characters or fewer shows none of its characters.
 - Opening and closing a folder in the file tree is now animated, unless reduced motion is on.
+- Rendering a deck fails with a list of slides when content leaves the page, text overlaps, or a placeholder is empty.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Copying a conversation's files into a new sandbox takes fewer Daytona calls, so its first turn starts sooner.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
