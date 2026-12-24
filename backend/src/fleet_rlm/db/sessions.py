@@ -19,7 +19,6 @@ from .core import completed_turns, lock_session, on_conflict, require_running
 from .files import publish_files
 from .models import (
     RUNNING_INDEX,
-    Deliverable,
     JsonObject,
     Project,
     Run,
@@ -29,11 +28,9 @@ from .models import (
     StagedFile,
     TerminalStatus,
     TurnConflictError,
-    UploadConflictError,
     WorkspaceSettings,
-    upload_is_active,
 )
-from .projects import lock_active_project, lock_member, policy_snapshot
+from .projects import lock_active_project, lock_member, policy_snapshot, share_results
 from .providers import lock_model_providers
 
 
@@ -126,10 +123,6 @@ async def start_run(
     with on_conflict(RUNNING_INDEX, busy):
         async with db.begin() as connection:
             session = await lock_member(connection, session_id)
-            if upload_is_active(session):
-                raise UploadConflictError(f"Session {session_id} already has an upload in progress")
-            if session.upload_key is not None:
-                session.upload_key = session.upload_started_at = None
             if session.title == "New session" and not await connection.scalar(
                 select(Run.id).where(Run.session_id == session_id).limit(1)
             ):
@@ -178,15 +171,27 @@ async def finish_run(
     ui_parts: list[JsonObject] | None = None,
     error: str | None = None,
     files: list[StagedFile] | None = None,
-    declared_paths: tuple[str, ...] = (),
+    results: dict[str, str] | None = None,
     retire_sandbox_id: str | None = None,
     project_inputs: list[JsonObject] | None = None,
 ) -> bool:
-    """Commit how the turn ended, with its files. Return false on a late retry."""
+    """Commit how the turn ended, with its files. Return false on a late retry.
+
+    `results` maps the files to share to their path in the thread's project.
+    """
     if status not in ("completed", "failed", "cancelled"):
         raise ValueError("finish_run requires a terminal status")
 
     async with db.begin() as connection:
+        project = None
+        if results:  # Every writer locks the project before the session.
+            project = await connection.scalar(
+                select(Project)
+                .join(Session)
+                .join(Run)
+                .where(Run.id == run_id)
+                .with_for_update(of=Project)
+            )
         session = await connection.scalar(
             select(Session)
             .join(Run, Run.session_id == Session.id)
@@ -213,23 +218,9 @@ async def finish_run(
         if retire_sandbox_id is not None and session.daytona_sandbox_id == retire_sandbox_id:
             session.sandbox_needs_cleanup = True
         if files:
-            published = await publish_files(connection, session.id, files, origin_run_id=run_id)
-            if status == "completed":
-                paths = {path.removeprefix("/workspace/") for path in declared_paths}
-                connection.add_all(
-                    Deliverable(
-                        run_id=run_id,
-                        file_id=file.id,
-                        path=file.path,
-                        object_key=file.object_key,
-                        sha256=file.sha256,
-                        size_bytes=file.size_bytes,
-                    )
-                    for file in published
-                    if file.kind == "artifact"
-                    and file.path.startswith("artifacts/")
-                    and file.path in paths
-                )
+            published = await publish_files(connection, session.id, files, run_id=run_id)
+            if project is not None and results:
+                await share_results(connection, project, published, results)
     return True
 
 

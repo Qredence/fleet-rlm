@@ -206,9 +206,8 @@ async def _admit_root(
     if selected:
         if session.project_id is None:
             raise HTTPException(422, "Only project sessions can select project files")
-        await project_store.require_versions(
-            runtime.sessionmaker, session.project_id, list(selected)
-        )
+        async with runtime.sessionmaker() as db:
+            await project_store.require_versions(db, session.project_id, list(selected))
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
     return await _acquire_root(runtime, session.id, prompt, admit)
@@ -222,8 +221,6 @@ async def _acquire_root(
     while True:
         try:
             return await store.start_run(sessionmaker, session_id, prompt, admit)
-        except store.UploadConflictError as error:
-            raise HTTPException(409, "Session already has an upload in progress") from error
         except store.TurnConflictError as error:
             # Try once more after ending a turn whose worker is gone.
             if reaped or not await store.reap_stale_runs(

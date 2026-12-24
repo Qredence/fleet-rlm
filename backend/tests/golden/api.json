@@ -687,10 +687,8 @@
             {
               "id": "string:uuid",
               "project_id": "string:uuid",
-              "request_id": "string:uuid",
-              "state": "string",
               "path": "string",
-              "revision": "integer | null",
+              "revision": "integer",
               "sha256": "string",
               "size_bytes": "integer",
               "source_kind": "string",
@@ -734,7 +732,6 @@
     },
     "body": {
       "application/json": {
-        "request_id": "string:uuid",
         "path": "string",
         "expected_file_id": "string:uuid | null",
         "source": {
@@ -747,7 +744,6 @@
                 "const": "file"
               },
               "file_id": "string:uuid",
-              "version": "string",
               "other fields": "rejected"
             },
             {
@@ -770,10 +766,8 @@
         "application/json": {
           "id": "string:uuid",
           "project_id": "string:uuid",
-          "request_id": "string:uuid",
-          "state": "string",
           "path": "string",
-          "revision": "integer | null",
+          "revision": "integer",
           "sha256": "string",
           "size_bytes": "integer",
           "source_kind": "string",
@@ -833,8 +827,7 @@
         "file": {
           "type": "string",
           "contentMediaType": "application/octet-stream"
-        },
-        "request_id": "string:uuid"
+        }
       }
     },
     "responses": {
@@ -842,10 +835,8 @@
         "application/json": {
           "id": "string:uuid",
           "project_id": "string:uuid",
-          "request_id": "string:uuid",
-          "state": "string",
           "path": "string",
-          "revision": "integer | null",
+          "revision": "integer",
           "sha256": "string",
           "size_bytes": "integer",
           "source_kind": "string",
@@ -982,82 +973,6 @@
     "body": {},
     "responses": {
       "204": {},
-      "422": null
-    }
-  },
-  "GET /api/projects/{project_id}/threads/{session_id}/results": {
-    "authenticated": true,
-    "parameters": {
-      "path project_id": "string:uuid",
-      "path session_id": "string:uuid",
-      "query limit?": {
-        "type": "integer",
-        "default": 100
-      }
-    },
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": [
-          {
-            "id": "string:uuid",
-            "path": "string",
-            "run_id": "string:uuid",
-            "published_id": "string:uuid | null"
-          }
-        ]
-      },
-      "422": null
-    }
-  },
-  "POST /api/projects/{project_id}/threads/{session_id}/results/{item_id}/retry": {
-    "authenticated": true,
-    "parameters": {
-      "path project_id": "string:uuid",
-      "path session_id": "string:uuid",
-      "path item_id": "string:uuid"
-    },
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "id": "string:uuid",
-          "project_id": "string:uuid",
-          "request_id": "string:uuid",
-          "state": "string",
-          "path": "string",
-          "revision": "integer | null",
-          "sha256": "string",
-          "size_bytes": "integer",
-          "source_kind": "string",
-          "source_session_id": "string:uuid | null",
-          "source_file_id": "string:uuid | null",
-          "source_run_id": "string:uuid | null",
-          "dependency_ids": {
-            "any": [
-              [
-                "string:uuid"
-              ],
-              "null"
-            ]
-          },
-          "created_at": "string:date-time",
-          "freshness?": {
-            "any": [
-              {
-                "type": "string",
-                "enum": [
-                  "source",
-                  "current",
-                  "stale",
-                  "unknown"
-                ]
-              },
-              "null"
-            ]
-          }
-        }
-      },
       "422": null
     }
   },
@@ -1913,7 +1828,6 @@
             "id": "string:uuid",
             "session_id": "string:uuid",
             "path": "string",
-            "version": "string",
             "sha256": "string",
             "size_bytes": "integer",
             "kind": "string",
@@ -1944,7 +1858,6 @@
           "id": "string:uuid",
           "session_id": "string:uuid",
           "path": "string",
-          "version": "string",
           "sha256": "string",
           "size_bytes": "integer",
           "kind": "string",
@@ -1990,7 +1903,6 @@
           "id": "string:uuid",
           "session_id": "string:uuid",
           "path": "string",
-          "version": "string",
           "sha256": "string",
           "size_bytes": "integer",
           "kind": "string",

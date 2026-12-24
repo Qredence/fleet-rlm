@@ -334,14 +334,6 @@ def resume_session_deletes(
 
 
 @app.command()
-def cleanup_project_files(limit: Annotated[int, typer.Option(min=1, max=500)] = 20) -> None:
-    """Expire stalled saves and remove abandoned project objects."""
-    from .maintenance import cleanup_projects
-
-    _report(*asyncio.run(cleanup_projects(_settings(toolkit()), limit)))
-
-
-@app.command()
 def optimize(
     program: Annotated[
         Literal["agent", "skills", "memory"],

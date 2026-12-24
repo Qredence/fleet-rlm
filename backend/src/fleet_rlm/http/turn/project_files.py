@@ -78,9 +78,7 @@ class ProjectFiles:
                 )
             try:
                 if versions is None:
-                    versions = await project_store.pinned_versions(
-                        self.runtime.sessionmaker, self.project_id, self.pin, (file_id,)
-                    )
+                    versions = await self._versions((file_id,))
                 row, head, freshness = versions[file_id]
             except project_store.ProjectError as error:
                 raise ValueError("Use a file_id from list_project_files") from error
@@ -111,7 +109,7 @@ class ProjectFiles:
                 path=row.path,
                 file_id=str(row.id),
                 project_id=str(self.project_id),
-                revision=row.revision or 0,
+                revision=row.revision,
                 historical=not head,
                 selected=selected,
             ) as (row_id, info):
@@ -145,13 +143,15 @@ class ProjectFiles:
             self.opened[file_id] = entry
             return entry
 
+    async def _versions(self, ids: tuple[UUID, ...]) -> dict:
+        async with self.runtime.sessionmaker() as db:
+            return await project_store.pinned_versions(db, self.project_id, self.pin, ids)
+
     async def stage_selected(self) -> list[dict]:
         ids = self.turn.selected_project_files
         if not ids:
             return []
-        versions = await project_store.pinned_versions(
-            self.runtime.sessionmaker, self.project_id, self.pin, ids
-        )
+        versions = await self._versions(ids)
         return [await self.open(file_id, selected=True, versions=versions) for file_id in ids]
 
     def inputs(self) -> list[dict]:
@@ -181,11 +181,13 @@ class ProjectFiles:
         ids = [UUID(item["id"]) for item in page.get("items", []) if item.get("kind") == "exchange"]
         if "exchange_id" in page:
             ids.append(UUID(page["exchange_id"]))
-        if ids and not await project_store.visible_exchanges(
-            self.runtime.sessionmaker, self.project_id, self.turn.session_id, ids
-        ):
-            self._pages.pop(key)
-            return None
+        if ids:
+            async with self.runtime.sessionmaker() as db:
+                if not await project_store.visible_exchanges(
+                    db, self.project_id, self.turn.session_id, ids
+                ):
+                    self._pages.pop(key)
+                    return None
         return page
 
     def _remember(self, key: tuple, page: dict) -> dict:
@@ -207,9 +209,10 @@ class ProjectFiles:
         ]
 
     async def _catalog(self, query: str, cursor: str) -> dict:
-        rows, verdicts = await project_store.pinned_heads(
-            self.runtime.sessionmaker, self.project_id, self.pin, query, cursor, PROJECT_PAGE_SIZE
-        )
+        async with self.runtime.sessionmaker() as db:
+            rows, verdicts = await project_store.pinned_heads(
+                db, self.project_id, self.pin, query, cursor, PROJECT_PAGE_SIZE
+            )
         return {
             "revision": self.pin,
             "items": [
@@ -230,14 +233,10 @@ class ProjectFiles:
         if cursor and (not cursor.isdecimal() or len(cursor) > 9):
             raise ValueError("Pass next_cursor from search_project_context or omit cursor")
         offset = int(cursor or "0")
-        items = await project_store.search_context(
-            self.runtime.sessionmaker,
-            self.project_id,
-            self.pin,
-            self.turn.session_id,
-            query,
-            offset,
-        )
+        async with self.runtime.sessionmaker() as db:
+            items = await project_store.search_context(
+                db, self.project_id, self.pin, self.turn.session_id, query, offset
+            )
         return dict(
             items=items, revision=self.pin, next_cursor=str(offset + 20) if len(items) == 20 else ""
         )
@@ -319,16 +318,11 @@ class ProjectFiles:
                 page = await self._cached(key)
                 info["reused"] = page is not None
                 if page is None:
-                    page = self._remember(
-                        key,
-                        await project_store.exchange_excerpt(
-                            self.runtime.sessionmaker,
-                            self.project_id,
-                            self.turn.session_id,
-                            parsed,
-                            offset,
-                        ),
-                    )
+                    async with self.runtime.sessionmaker() as db:
+                        excerpt = await project_store.exchange_excerpt(
+                            db, self.project_id, self.turn.session_id, parsed, offset
+                        )
+                    page = self._remember(key, excerpt)
                 info.update(exchange_id=page["exchange_id"], thread_id=page["thread_id"])
                 return page
 

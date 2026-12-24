@@ -436,7 +436,6 @@ class Pilot:
     ):
         record = await self.upload(session_id, filename, content)
         save = {
-            "request_id": str(uuid4()),
             "path": f"sources/{filename}",
             "expected_file_id": previous,
             "source": {
@@ -444,7 +443,6 @@ class Pilot:
                 "session_id": session_id,
                 "sha256": record["sha256"],
                 "file_id": record["id"],
-                "version": record["version"],
             },
         }
         saved = (

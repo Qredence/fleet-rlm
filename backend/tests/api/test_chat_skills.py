@@ -120,7 +120,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
 
     different = content.replace(b"RC-29", b"RC-30")
     digest = hashlib.sha256(different).hexdigest()
-    artifact.sha256 = digest
+    artifact.object.sha256 = digest
     offline.storage.objects[artifact.object_key] = different
     assert (
         await offline.client.post(endpoint, json={"path": artifact_path, "sha256": digest})
@@ -365,7 +365,7 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     ]
     assert final_files[1]["sha256"] == hashlib.sha256(new_files["artifacts/report.txt"]).hexdigest()
     assert final_files[1]["size_bytes"] == len(new_files["artifacts/report.txt"])
-    assert [item["path"] for item in offline.finish.await_args.kwargs["files"]] == list(new_files)
+    assert [item.path for item in offline.finish.await_args.kwargs["files"]] == list(new_files)
     assert (
         offline.store.files[(offline.store.session_id, "artifacts/report.txt")].sha256
         == final_files[1]["sha256"]

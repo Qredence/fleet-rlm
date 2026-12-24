@@ -23,7 +23,7 @@ from ...interpreter import (
     reusable_session_sandbox,
 )
 from ...runtime import Runtime
-from ...storage import ObjectStorage, StorageError
+from ...storage import StorageError
 from ...tracing import record
 from ...tracing import span as workspace_span
 from ...workspace_files import (
@@ -37,6 +37,7 @@ from ...workspace_files import (
     verify_staged_files,
 )
 from ..dependencies import valid_file_path
+from ..stored_files import store_bytes, store_file
 from .state import Turn
 
 
@@ -83,24 +84,21 @@ async def chat_sandbox(
     return sandbox
 
 
-def file_manifest(file: store.File) -> dict:
+def file_manifest(file: store.File | store.StagedFile) -> dict:
     return {
         "path": file.path,
         "kind": file.kind,
-        "sha256": file.sha256,
-        "size_bytes": file.size_bytes,
+        "sha256": file.object.sha256,
+        "size_bytes": file.object.size_bytes,
     }
 
 
 def published_manifest(files: list[store.File], artifacts: list[store.StagedFile]) -> list[dict]:
     """List the session's files as they stand once these artifacts are committed."""
     updated = {file.path: file_manifest(file) for file in files}
-    for path in store.replaced_file_paths(updated, (artifact["path"] for artifact in artifacts)):
+    for path in store.replaced_file_paths(updated, (artifact.path for artifact in artifacts)):
         del updated[path]
-    for artifact in artifacts:
-        updated[artifact["path"]] = {
-            field: value for field, value in artifact.items() if field != "object_key"
-        }
+    updated.update((artifact.path, file_manifest(artifact)) for artifact in artifacts)
     return sorted(updated.values(), key=lambda file: file["path"])
 
 
@@ -147,45 +145,25 @@ async def hydrate_workspace(
     return len(files)
 
 
-async def _put_run_file(runtime: Runtime, turn: Turn, key: str, local: Path) -> tuple[str, int]:
-    async def register(upload_id: str) -> None:
-        await store.register_object_write(
-            runtime.sessionmaker, turn.session_id, key, upload_id, run_id=turn.run_id
-        )
-
-    return await runtime.storage.put(key, local, register=register)
-
-
 async def retain_inline_documents(runtime: Runtime, turn: Turn) -> None:
-    run_ids = await store.list_unpublished_inline_documents(runtime.sessionmaker, turn.session_id)
+    async with runtime.sessionmaker() as db:
+        run_ids = await store.list_unpublished_inline_documents(db, turn.session_id)
     if len(turn.prompt) > store.INLINE_DOCUMENT_MIN_CHARS:
         run_ids.append(turn.run_id)
     if not run_ids:
         return
-    files: list[store.StagedFile] = []
-    with TemporaryDirectory(prefix="fleet-inline-") as temporary:
-        local = Path(temporary) / "prompt.txt"
-        for run_id in run_ids:
-            prompt = (
-                turn.prompt
-                if run_id == turn.run_id
-                else await store.get_session_prior_prompt(
-                    runtime.sessionmaker, turn.session_id, run_id
-                )
-            )
-            local.write_text(prompt, encoding="utf-8", newline="")
-            key = ObjectStorage.new_key(turn.session_id)
-            digest, size = await _put_run_file(runtime, turn, key, local)
-            files.append(
-                store.StagedFile(
-                    path=store.inline_document_path(run_id),
-                    kind="input",
-                    object_key=key,
-                    sha256=digest,
-                    size_bytes=size,
-                )
-            )
-    await store.publish_root_inputs(runtime.sessionmaker, turn.session_id, turn.run_id, files)
+    files = []
+    for run_id in run_ids:
+        prompt = (
+            turn.prompt
+            if run_id == turn.run_id
+            else await store.get_session_prior_prompt(runtime.sessionmaker, turn.session_id, run_id)
+        )
+        path = store.inline_document_path(run_id)
+        stored = await store_bytes(runtime, prompt.encode(), None)
+        files.append(store.StagedFile(path, "input", stored))
+    async with runtime.sessionmaker.begin() as db:
+        await store.publish_turn_inputs(db, turn.session_id, turn.run_id, files)
 
 
 def session_tools(
@@ -262,19 +240,12 @@ async def stage_turn_artifacts(
             )
             if local.stat().st_size != expected_size:
                 raise ArtifactSizeMismatch
-            key = ObjectStorage.new_key(turn.session_id)
-            digest, size = await _put_run_file(runtime, turn, key, local)
-            if (digest, size) != (expected_digest, expected_size):
-                raise StorageError("Artifact changed during publication")
-            artifacts.append(
-                {
-                    "path": path,
-                    "kind": "artifact",
-                    "object_key": key,
-                    "sha256": digest,
-                    "size_bytes": size,
-                }
+            stored = await store_file(
+                runtime, local, searchable_as=path if turn.project_id else None
             )
+            if stored.sha256 != expected_digest:
+                raise StorageError("Artifact changed during publication")
+            artifacts.append(store.StagedFile(path, "artifact", stored))
         if publication is not None:
             record(publication.set_attribute, "fleet.file_count", len(artifacts))
     return artifacts

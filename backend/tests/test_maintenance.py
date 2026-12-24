@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import delete, update
@@ -35,18 +35,6 @@ async def test_installed_skill_rows_are_written_once_per_name(db):
         assert (await call(db, store.list_installed_skills)).count(content) == 1
     finally:
         await _forget_skills(db, name)
-
-
-class _FakeStorage:
-    def __init__(self):
-        self.deleted: list[UUID] = []
-        self.reclaimed: list[str] = []
-
-    async def reclaim(self, key, _upload_id):
-        self.reclaimed.append(key)
-
-    async def delete_session(self, session_id):
-        self.deleted.append(session_id)
 
 
 async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_settings, monkeypatch):
@@ -81,17 +69,15 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_sett
             raise DaytonaError("Daytona did not confirm deletion")
         deleted_vms.append(sandbox_id)
 
-    storage = _FakeStorage()
     daytona = SimpleNamespace(v2=SimpleNamespace(delete=delete_vm))
-    runtime = Services(isolated_settings, db, daytona, storage)  # type: ignore[arg-type]
+    runtime = Services(isolated_settings, db, daytona, SimpleNamespace())  # type: ignore[arg-type]
     try:
         first = await maintenance.resume_session_deletes(runtime, limit=2)
         assert first.completed == [str(healthy.id)]
         assert first.failed == [{"session_id": str(flaky.id), "error": "DaytonaError"}]
         assert first.deferred >= 1
         assert deleted_vms == [f"sb-{healthy.id}"]
-        # An unconfirmed VM deletion keeps the row and its committed files.
-        assert storage.deleted == [healthy.id]
+        # An unconfirmed VM deletion keeps the row and its files.
         async with db() as connection:
             assert await connection.get(store.Session, healthy.id) is None
             assert (await connection.get(store.Session, flaky.id)).deleting is True
@@ -102,7 +88,6 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_sett
         assert second.completed == [str(flaky.id), str(queued.id)]
         assert second.failed == []
         # The completed session is not visited again, and the neighbor is never touched.
-        assert storage.deleted == [healthy.id, flaky.id, queued.id]
         assert deleted_vms == [f"sb-{session_id}" for session_id in marked]
         async with db() as connection:
             assert (await connection.get(store.Session, neighbor.id)).deleting is False

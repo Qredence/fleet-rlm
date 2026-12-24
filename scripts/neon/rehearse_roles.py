@@ -242,7 +242,7 @@ def verify_runtime(conn, existing_id):
     require(
         {
             "alembic_version",
-            "deliverables",
+            "objects",
             "project_files",
             "skills",
             "projects",

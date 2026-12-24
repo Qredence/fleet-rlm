@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { saveToProject, type useProjectFiles } from '@/hooks/use-projects'
+import type { useProjectFiles } from '@/hooks/use-projects'
 import type { WorkspaceFiles } from '@/hooks/use-workspace-files'
 import { errorMessage, type FleetApi, type ProjectFile, type Session, type WorkspaceFile } from '@/lib/api'
 import { fileDraft, isRegistered, type SaveDraft } from '@/lib/save-draft'
@@ -41,10 +41,8 @@ export function useProjectSharing({ api, session, projectId, files, projectFiles
       if (!isRegistered(entry.record)) continue
       const { name, source } = fileDraft(api, session, entry.record)
       try {
-        const saved = await saveToProject(api, projectId, {
-          request_id: crypto.randomUUID(), path: `sources/${name}`, expected_file_id: null, source,
-        })
-        if (saved.revision != null) onPublished?.(projectId, saved.revision)
+        const saved = await api.saveProjectFile(projectId, { path: `sources/${name}`, expected_file_id: null, source })
+        onPublished?.(projectId, saved.revision)
         files.markSaved(entry.id, saved.path)
       } catch (failure) {
         if (!needsReview) reviewUpload(entry)
@@ -64,7 +62,7 @@ export function useProjectSharing({ api, session, projectId, files, projectFiles
 
   function onSaved(file: ProjectFile) {
     setError('')
-    if (projectId && file.revision != null) onPublished?.(projectId, file.revision)
+    if (projectId) onPublished?.(projectId, file.revision)
     if (draftUpload !== null) files.markSaved(draftUpload, file.path)
     projectFiles.refresh()
   }

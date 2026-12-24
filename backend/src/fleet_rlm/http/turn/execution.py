@@ -16,19 +16,20 @@ from ... import db as store
 from ...activity import RunActivity, evidence_secrets
 from ...config import Settings
 from ...interpreter import (
+    WORKSPACE,
     AsyncSandbox,
     discard_sandbox,
     make_interpreter_factory,
     sandbox_cleanup_failed,
 )
 from ...runtime import Runtime
-from ...session_cleanup import try_object_cleanup
+from ...session_cleanup import sweep_objects
 from ...skills import SkillSelection, load_host_tools, skill_read_tools
 from ...tracing import preview, record
 from ...tracing import span as workspace_span
 from ..dependencies import require_session
 from ..models import chat_model, effective_settings, workspace_sub_lm
-from ..publication import share_completed
+from ..publication import result_path
 from .memories import (
     consolidate_turn,
     memory_context,
@@ -84,8 +85,8 @@ class _Answer:
 
     text: str
     artifacts: list[store.StagedFile]
-    # The new files the model declared as results. Only a project records them.
-    declared_paths: tuple[str, ...]
+    # Where the files that the model declared as results go in the thread's project.
+    results: dict[str, str]
     memories: list[dict]
     frames: list[dict]
     # The transcript without the answer, kept for a commit that fails.
@@ -203,7 +204,8 @@ class TurnExecution:
                     {"daytona.sandbox_id": sandbox.id, "daytona.sandbox.reused": reused},
                 )
         self.stage = "workspace.hydrate"
-        files = await store.list_session_files(self.runtime.sessionmaker, self.turn.session_id)
+        async with self.runtime.sessionmaker() as db:
+            files = await store.list_session_files(db, self.turn.session_id)
         with workspace_span(
             "fleet.workspace.hydrate", attributes={"fleet.file_count": len(files)}
         ) as span:
@@ -368,7 +370,7 @@ class TurnExecution:
                 raise asyncio.CancelledError
             # New files and their completed row wait for the commit.
             await self.activity_stream.stop()
-            self.activity.evidence(row_id, artifacts=[item["path"] for item in artifacts])
+            self.activity.evidence(row_id, artifacts=[item.path for item in artifacts])
             info["artifacts"] = len(artifacts)
         return artifacts
 
@@ -385,15 +387,27 @@ class TurnExecution:
             frames.append(self.stream.file_tree(self.root_id, manifest))
         frames.append(self.stream.turn_details(self.details("completed")))
         frames.extend(self.stream.finish(result.answer))
-        declared = getattr(result, "artifact_paths", None) if self.project and artifacts else None
         return _Answer(
             result.answer,
             artifacts,
-            tuple(declared or ()),
+            self.results(result, artifacts),
             memory_context(routed.memories),
             frames,
             draft,
         )
+
+    def results(self, result: dspy.Prediction, artifacts: list[store.StagedFile]) -> dict[str, str]:
+        if self.project is None:
+            return {}
+        declared = {
+            path.removeprefix(f"{WORKSPACE}/")
+            for path in getattr(result, "artifact_paths", None) or ()
+        }
+        return {
+            file.path: result_path(self.turn.session_id, file.path)
+            for file in artifacts
+            if file.path in declared and file.path.startswith("artifacts/")
+        }
 
     def failure(self, error: Exception) -> _Outcome:
         timed_out = isinstance(error, TimeoutError)
@@ -430,7 +444,7 @@ class TurnExecution:
             None,
             answer=outcome.answer.text,
             files=outcome.answer.artifacts,
-            declared_paths=outcome.answer.declared_paths,
+            results=outcome.answer.results,
         )
 
     async def commit_failure(
@@ -498,7 +512,6 @@ class TurnExecution:
         with workspace_span("fleet.workspace.cleanup"):
             if owned and self.turn.sandbox_for_cleanup is not None:
                 await discard_sandbox(self.runtime.daytona, self.turn.sandbox_for_cleanup)
-            await try_object_cleanup(self.runtime, self.turn.session_id)
         self.record_outcome(outcome)
         return outcome, frames
 
@@ -521,14 +534,10 @@ class TurnExecution:
         record(mlflow.update_current_trace, tags=tags, response_preview=response_preview)
 
     def follow_up(self, answer: _Answer) -> None:
-        turn = self.turn
-        if turn.project_id is not None and answer.declared_paths:
-            self.background.add_task(
-                share_completed, self.runtime, turn.project_id, turn.session_id, turn.run_id
-            )
         self.background.add_task(
-            consolidate_turn, self.runtime, turn, answer.text, answer.memories, self.trace_id
+            consolidate_turn, self.runtime, self.turn, answer.text, answer.memories, self.trace_id
         )
+        self.background.add_task(sweep_objects, self.runtime)
 
     async def execute(self) -> list[dict]:
         outcome = _Outcome("failed", self.stage)

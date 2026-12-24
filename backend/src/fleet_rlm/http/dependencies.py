@@ -112,8 +112,6 @@ async def require_idle(db: AsyncSession, session: store.Session) -> None:
         )
     ):
         raise HTTPException(409, "Session already has a running turn")
-    if store.upload_is_active(session):
-        raise HTTPException(409, "Session already has an upload in progress")
 
 
 class TemporaryFileResponse(FileResponse):

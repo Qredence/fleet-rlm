@@ -27,7 +27,6 @@ export interface WorkspaceFile extends WorkspaceFileEntry {
   sha256: string
   id: string
   session_id: string
-  version: string
   /** The run that produced an artifact. */
   origin_run_id?: string | null
   created_at: string
@@ -52,20 +51,11 @@ export interface ProjectPolicy {
 export type ProjectFolder = 'sources' | 'results' | 'notes'
 export type Freshness = 'source' | 'current' | 'stale' | 'unknown'
 
-export interface ThreadResult {
-  id: string
-  run_id: string
-  path: string
-  published_id: string | null
-}
-
 export interface ProjectFile {
   id: string
   project_id: string
-  request_id: string
-  state: 'staging' | 'committed' | 'abandoned'
   path: string
-  revision: number | null
+  revision: number
   sha256: string
   size_bytes: number
   source_kind: 'input' | 'artifact' | 'answer' | 'edit'
@@ -83,11 +73,10 @@ export interface ProjectFilePage {
 }
 
 export type ProjectSaveSource =
-  | { kind: 'file'; session_id: string; file_id: string; sha256: string; version: string }
+  | { kind: 'file'; session_id: string; file_id: string; sha256: string }
   | { kind: 'answer'; session_id: string; run_id: string; sha256: string }
 
 export interface ProjectSave {
-  request_id: string
   path: string
   expected_file_id: string | null
   source: ProjectSaveSource
@@ -486,28 +475,12 @@ export function createApi(token?: string) {
       }
       return page
     },
-    threadResults: (id: string, session: string, signal?: AbortSignal) =>
-      json<ThreadResult[]>(`${projectPath(id)}/threads/${encodeURIComponent(session)}/results`, { signal }),
-    async retryResult(id: string, session: string, item: string, signal?: AbortSignal) {
-      const response = await request(
-        `${projectPath(id)}/threads/${encodeURIComponent(session)}/results/${encodeURIComponent(item)}/retry`,
-        { method: 'POST', signal },
-      )
-      return { file: await response.json() as ProjectFile, pending: response.status === 202 }
-    },
-    async saveProjectFile(id: string, save: ProjectSave) {
-      const response = await request(`${projectPath(id)}/files`, writeJson('POST', save))
-      return { file: await response.json() as ProjectFile, pending: response.status === 202 }
-    },
-    async saveProjectFileVersion(id: string, fileId: string, content: Blob, filename: string, requestId: string) {
+    saveProjectFile: (id: string, save: ProjectSave) =>
+      json<ProjectFile>(`${projectPath(id)}/files`, writeJson('POST', save)),
+    saveProjectFileVersion(id: string, fileId: string, content: Blob, filename: string) {
       const body = new FormData()
       body.append('file', content, filename)
-      body.append('request_id', requestId)
-      const response = await request(`${projectPath(id)}/files/${encodeURIComponent(fileId)}/versions`, {
-        method: 'POST',
-        body,
-      })
-      return { file: await response.json() as ProjectFile, pending: response.status === 202 }
+      return json<ProjectFile>(`${projectPath(id)}/files/${encodeURIComponent(fileId)}/versions`, { method: 'POST', body })
     },
     getProjectFile: (projectId: string, fileId: string, signal?: AbortSignal) =>
       request(`${projectPath(projectId)}/files/${encodeURIComponent(fileId)}`, { signal }),

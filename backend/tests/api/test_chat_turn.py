@@ -42,9 +42,6 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     )
     monkeypatch.setattr(db, "get_saved_result", AsyncMock(return_value="Previous saved total"))
 
-    async def publish(_db, session_id, _run_id, files):
-        return [offline.store.upsert_file_values(session_id, **file) for file in files]
-
     def run_result(value):
         return SimpleNamespace(exit_code=0, stdout=value)
 
@@ -52,7 +49,6 @@ async def test_chat_recovers_inline_documents_with_empty_recent_history(offline,
     files = offline.sandbox.fs
     files.write_many = AsyncMock(return_value=SimpleNamespace(errors=()))
     files.remove = AsyncMock()
-    monkeypatch.setattr(db, "publish_root_inputs", publish)
 
     async def run_workspace_task(workspace):
         path = db.inline_document_path(original_id)
@@ -307,7 +303,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     assert root_parts[-3]["output"] == progress[-1]["output"]
     assert root_parts[1] == frames[-6]
     assert "output" not in root_parts[2]
-    assert [item["path"] for item in root_finish.kwargs["files"]] == ["artifacts/report.txt"]
+    assert [item.path for item in root_finish.kwargs["files"]] == ["artifacts/report.txt"]
     assert offline.store.files[(offline.store.session_id, "artifacts/report.txt")].size_bytes == 6
     offline.finish.assert_awaited_once()
     assert offline.finish.await_args.kwargs["status"] == "completed"
@@ -437,7 +433,7 @@ async def test_artifact_activity_follows_the_commit_outcome(
     monkeypatch.setattr(agent, "run_workspace_task", run)
 
     async def fail_commit(*args, **kwargs):
-        assert kwargs["files"][0]["path"] == "artifacts/report.txt"
+        assert kwargs["files"][0].path == "artifacts/report.txt"
         if commit_before_error:
             assert await offline.store.finish(*args, **kwargs)
             offline.finish.side_effect = None

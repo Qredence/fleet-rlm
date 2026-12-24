@@ -1,9 +1,7 @@
 """Upload, edit, browse and download a session's files."""
 
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Annotated
@@ -13,15 +11,12 @@ from uuid import UUID
 from fastapi import APIRouter, Form, HTTPException, Response, UploadFile
 from fastapi import File as Upload
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db as store
 from ..db.projects import MAX_EDIT_BYTES, lock_member
 from ..interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
 from ..runtime import Runtime
-from ..session_cleanup import try_object_cleanup
-from ..storage import ObjectStorage
 from ..workspace_files import (
     WorkspaceBrowseLimit,
     list_workspace_files,
@@ -37,7 +32,7 @@ from .dependencies import (
     valid_file_path,
 )
 from .models import effective_settings
-from .stored_files import copy_committed_file, read_workspace_file, workspace_file
+from .stored_files import copy_committed_file, read_workspace_file, store_file, workspace_file
 
 router = APIRouter()
 
@@ -48,7 +43,6 @@ class FileView(BaseModel):
     id: UUID
     session_id: UUID
     path: str
-    version: str
     sha256: str
     size_bytes: int
     kind: str
@@ -65,44 +59,40 @@ async def _spool_upload(upload: UploadFile, path: Path, limit: int | None = None
             destination.write(chunk)
 
 
-@asynccontextmanager
-async def _stored_upload(
+async def _lock_idle_session(
+    db: AsyncSession, session_id: UUID, path: str, expected_sha256: str | None
+) -> store.Session:
+    session = await lock_member(db, session_id)
+    await require_idle(db, session)
+    if expected_sha256 is not None:
+        await store.require_file_version(db, session_id, path, expected_sha256)
+    return session
+
+
+async def _save_upload(
     runtime: Runtime,
     session_id: UUID,
+    path: str,
     upload: UploadFile,
     *,
-    replaces: tuple[str, str] | None = None,
+    kind: store.FileKind = "input",
+    expected_sha256: str | None = None,
     limit: int | None = None,
-) -> AsyncGenerator[store.StoredObject]:
-    """Store an upload while holding the session's upload lease, and yield it for recording.
-
-    ``replaces`` is the path and SHA-256 that the editor opened. An error or a cancellation
-    releases the lease. Objects that no file uses are deleted in every case.
-    """
-    key = ObjectStorage.new_key(session_id)
-    async with runtime.sessionmaker() as db, db.begin():
-        session = await lock_member(db, session_id)
-        await require_idle(db, session)
-        if replaces is not None:
-            await store.require_file_version(db, session_id, *replaces)
-        session.upload_key = key
-        session.upload_started_at = datetime.now(UTC)
-
-    async def register(upload_id: str) -> None:
-        await store.register_object_write(runtime.sessionmaker, session_id, key, upload_id)
-
-    try:
-        with TemporaryDirectory(prefix="fleet-upload-") as temporary:
-            path = Path(temporary) / "upload"
-            await _spool_upload(upload, path, limit)
-            sha256, size = await runtime.storage.put(key, path, register=register)
-        yield {"object_key": key, "sha256": sha256, "size_bytes": size}
-    except (Exception, asyncio.CancelledError):
-        with suppress(SQLAlchemyError):
-            await store.release_upload(runtime.sessionmaker, session_id, key)
-        raise
-    finally:
-        await try_object_cleanup(runtime, session_id)
+) -> FileView:
+    """Store an upload as a thread's file. An editor passes the SHA-256 it opened."""
+    async with runtime.sessionmaker.begin() as db:
+        session = await _lock_idle_session(db, session_id, path, expected_sha256)
+    with TemporaryDirectory(prefix="fleet-upload-") as temporary:
+        local = Path(temporary) / "upload"
+        await _spool_upload(upload, local, limit)
+        stored = await store_file(
+            runtime, local, searchable_as=path if session.project_id else None
+        )
+    # A turn, an edit or a deletion can start during the upload. The first one wins.
+    async with runtime.sessionmaker.begin() as db:
+        await _lock_idle_session(db, session_id, path, expected_sha256)
+        [file] = await store.publish_files(db, session_id, [store.StagedFile(path, kind, stored)])
+    return FileView.model_validate(file)
 
 
 @router.post(
@@ -120,16 +110,7 @@ async def upload_file(
     path = f"files/{name}"
     if path.startswith(store.INLINE_DOCUMENT_PREFIX):
         raise HTTPException(400, "This filename prefix is reserved for saved inline documents")
-    async with _stored_upload(runtime, session_id, file) as stored:
-        record = await store.upsert_file_record(
-            runtime.sessionmaker,
-            session_id,
-            expected_upload=stored["object_key"],
-            path=path,
-            kind="input",
-            **stored,
-        )
-    return FileView.model_validate(record)
+    return await _save_upload(runtime, session_id, path, file)
 
 
 def _validate_editable_path(file_path: str) -> None:
@@ -154,26 +135,21 @@ async def save_edited_file(
     runtime: RuntimeDep,
 ) -> FileView:
     _validate_editable_path(file_path)
-    async with _stored_upload(
-        runtime, session_id, file, replaces=(file_path, expected_sha256), limit=MAX_EDIT_BYTES
-    ) as stored:
-        record = await store.replace_file_record(
-            runtime.sessionmaker,
-            session_id,
-            expected_sha256=expected_sha256,
-            path=file_path,
-            kind="artifact" if file_path.startswith("artifacts/") else "input",
-            **stored,
-        )
-    return FileView.model_validate(record)
+    return await _save_upload(
+        runtime,
+        session_id,
+        file_path,
+        file,
+        kind="artifact" if file_path.startswith("artifacts/") else "input",
+        expected_sha256=expected_sha256,
+        limit=MAX_EDIT_BYTES,
+    )
 
 
 @router.get("/sessions/{session_id}/files")
 async def session_files(session_id: UUID, db: DbDep) -> list[FileView]:
     await require_session(db, session_id)
-    files = await db.scalars(
-        select(store.File).where(store.File.session_id == session_id).order_by(store.File.path)
-    )
+    files = await store.list_session_files(db, session_id)
     return [FileView.model_validate(file) for file in files]
 
 
@@ -205,7 +181,8 @@ async def _browse_sandbox(runtime: Runtime, session_id: UUID) -> tuple[AsyncSand
 @router.get("/sessions/{session_id}/workspace")
 async def browse_workspace(session_id: UUID, runtime: RuntimeDep) -> list[WorkspaceEntry]:
     sandbox, timeout = await _browse_sandbox(runtime, session_id)
-    records = await store.list_session_files(runtime.sessionmaker, session_id)
+    async with runtime.sessionmaker() as db:
+        records = await store.list_session_files(db, session_id)
     entries = {
         record.path: WorkspaceEntry(
             path=record.path, size_bytes=record.size_bytes, revision=record.sha256

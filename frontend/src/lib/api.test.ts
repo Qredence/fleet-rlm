@@ -15,40 +15,18 @@ describe('listSessions', () => {
   })
 })
 
-describe('thread result endpoints', () => {
+describe('project file endpoints', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  it('fetches thread results with URL encoding and AbortSignal', async () => {
-    const rows = [{ id: 'r1', run_id: 'a1', path: 'artifacts/book.xlsx', published_id: null }]
-    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(rows))
+  it('sends an edited file as a new version and returns it', async () => {
+    const file = { id: 'v4', path: 'results/book.csv', revision: 4 }
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(file, { status: 201 }))
     vi.stubGlobal('fetch', fetch)
-    const { signal } = new AbortController()
-    await expect(createApi('tok').threadResults('p/1', 's 1', signal)).resolves.toEqual(rows)
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(
-      '/api/projects/p%2F1/threads/s%201/results',
-      { headers: { Authorization: 'Bearer tok' }, signal },
-    )
-  })
+    await expect(createApi('tok').saveProjectFileVersion('p/1', 'v/3', new Blob(['a,b']), 'book.csv')).resolves.toEqual(file)
 
-  it('retries a result and maps HTTP 200 and 202 to pending state', async () => {
-    const file = { id: 'v4', path: 'results/book.xlsx', revision: 4 }
-    const fetch = vi.fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(Response.json(file, { status: 200 }))
-      .mockResolvedValueOnce(Response.json({ ...file, state: 'staging', revision: null }, { status: 202 }))
-    vi.stubGlobal('fetch', fetch)
-    const { signal } = new AbortController()
-    const api = createApi('tok')
-
-    await expect(api.retryResult('p/1', 's 1', 'item/1', signal)).resolves.toEqual({ file, pending: false })
-    await expect(api.retryResult('p/1', 's 1', 'item/1', signal)).resolves.toEqual({
-      file: { ...file, state: 'staging', revision: null },
-      pending: true,
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/projects/p%2F1/files/v%2F3/versions', {
+      method: 'POST', headers: { Authorization: 'Bearer tok' }, body: expect.any(FormData),
     })
-    expect(fetch).toHaveBeenNthCalledWith(
-      1,
-      '/api/projects/p%2F1/threads/s%201/results/item%2F1/retry',
-      { method: 'POST', headers: { Authorization: 'Bearer tok' }, signal },
-    )
   })
 })
 

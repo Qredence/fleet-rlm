@@ -11,11 +11,10 @@ from typing import Any
 
 from . import db as store
 from .config import Settings
-from .db.projects import claim_cleanup, finish_cleanup, retry_cleanup
 from .interpreter import DaytonaError, SandboxStartupError, make_daytona_client
 from .runtime import Services
 from .session_cleanup import release_deleting_session
-from .storage import ObjectStorage, StorageError
+from .storage import ObjectStorage
 
 
 @dataclass
@@ -42,34 +41,12 @@ async def resume_session_deletes(runtime: Services, limit: int) -> DeleteReport:
             await release_deleting_session(
                 runtime, session.id, session.daytona_sandbox_id, session.pending_sandbox_name
             )
-        except (DaytonaError, SandboxStartupError, StorageError) as error:
+        except (DaytonaError, SandboxStartupError) as error:
             report.failed.append({"session_id": str(session.id), "error": type(error).__name__})
             continue
         # A concurrent API retry may have removed the row first; the session is gone either way.
         report.completed.append(str(session.id))
     return report
-
-
-async def cleanup_projects(settings: Settings, limit: int) -> tuple[bool, dict[str, Any]]:
-    engine, factory = store.create_db(settings)
-    try:
-        await store.check_schema_revision(engine)
-        with closing(ObjectStorage(settings)) as storage:
-            keys = await claim_cleanup(factory, limit)
-            deleted, failed = [], []
-            for key in keys:
-                try:
-                    await storage.delete_object(key)
-                except StorageError:
-                    failed.append(key)
-                else:
-                    deleted.append(key)
-            # A crash before this point leaves each claim leased, so a later run retries it.
-            await finish_cleanup(factory, deleted)
-            await retry_cleanup(factory, failed)
-            return not failed, {"checked": len(keys), "failed": len(failed)}
-    finally:
-        await engine.dispose()
 
 
 async def delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str, Any]]:

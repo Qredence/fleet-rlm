@@ -1,120 +1,69 @@
-"""File manifests, inline documents and object cleanup records."""
+"""A thread's files, and the stored objects that files point at."""
 
 from collections.abc import Iterable
+from datetime import timedelta
 from pathlib import PurePosixPath
-from typing import Any, Unpack
 from uuid import UUID
 
-from sqlalchemy import (
-    Text,
-    cast,
-    delete,
-    func,
-    literal,
-    select,
-    update,
-)
+from sqlalchemy import Text, cast, delete, exists, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-)
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from .core import completed_turns, lock_session, require_running
 from .models import (
     INLINE_DOCUMENT_MIN_CHARS,
     INLINE_DOCUMENT_PREFIX,
-    Deliverable,
     File,
-    ObjectCleanup,
+    ProjectFile,
     Run,
-    Session,
-    SessionFactory,
-    SessionNotFoundError,
     StagedFile,
+    StoredObject,
 )
-from .projects import ProjectError, lock_member
+from .projects import ProjectError
+
+# An upload records its object first and its file last. This is longer than any upload takes.
+_UPLOAD_TIME = timedelta(hours=1)
 
 
 def inline_document_path(run_id: UUID) -> str:
     return f"{INLINE_DOCUMENT_PREFIX}{run_id}.txt"
 
 
-async def list_unpublished_inline_documents(db: SessionFactory, session_id: UUID) -> list[UUID]:
+async def list_unpublished_inline_documents(db: AsyncSession, session_id: UUID) -> list[UUID]:
     registered = select(File.id).where(
         File.session_id == session_id,
         File.path == literal(INLINE_DOCUMENT_PREFIX) + cast(Run.id, Text) + literal(".txt"),
     )
-    async with db() as connection:
-        rows = await connection.scalars(
-            select(Run.id)
-            .where(
-                *completed_turns(session_id),
-                func.length(Run.prompt) > INLINE_DOCUMENT_MIN_CHARS,
-                ~registered.exists(),
-            )
-            .order_by(Run.id)
+    rows = await db.scalars(
+        select(Run.id)
+        .where(
+            *completed_turns(session_id),
+            func.length(Run.prompt) > INLINE_DOCUMENT_MIN_CHARS,
+            ~registered.exists(),
         )
-        return list(rows)
+        .order_by(Run.id)
+    )
+    return list(rows)
 
 
-async def publish_root_inputs(
-    db: SessionFactory, session_id: UUID, run_id: UUID, files: list[StagedFile]
-) -> list[File]:
-    async with db.begin() as connection:
-        await lock_session(connection, session_id)
-        await require_running(connection, session_id, run_id)
-        return await publish_files(connection, session_id, files, origin_run_id=run_id)
+async def list_session_files(db: AsyncSession, session_id: UUID) -> list[File]:
+    return list(
+        await db.scalars(select(File).where(File.session_id == session_id).order_by(File.path))
+    )
 
 
-async def upsert_file_record(
-    db: SessionFactory,
-    session_id: UUID,
-    *,
-    expected_upload: str | None = None,
-    **file: Unpack[StagedFile],
-) -> File:
-    async with db.begin() as connection:
-        if expected_upload is not None:
-            session = await lock_member(connection, session_id)
-            if session.upload_key != expected_upload:
-                raise SessionNotFoundError(session_id)
-            session.upload_key = session.upload_started_at = None
-        return (await publish_files(connection, session_id, [file]))[0]
-
-
-async def require_file_version(
-    connection: AsyncSession, session_id: UUID, path: str, sha256: str
-) -> None:
+async def require_file_version(db: AsyncSession, session_id: UUID, path: str, sha256: str) -> None:
     """Refuse an edit of a missing or newer file. The caller holds the session's row lock."""
-    current = await connection.scalar(
-        select(File.sha256).where(File.session_id == session_id, File.path == path)
+    current = await db.scalar(
+        select(StoredObject.sha256)
+        .join(File)
+        .where(File.session_id == session_id, File.path == path)
     )
     if current is None:
         raise ProjectError("File not found", 404)
     if current != sha256:
         raise ProjectError("File changed since it was opened")
-
-
-async def replace_file_record(
-    db: SessionFactory, session_id: UUID, *, expected_sha256: str, **file: Unpack[StagedFile]
-) -> File:
-    async with db.begin() as connection:
-        session = await lock_member(connection, session_id)
-        if session.upload_key != file["object_key"]:
-            raise ProjectError("Upload lease expired")
-        await require_file_version(connection, session_id, file["path"], expected_sha256)
-        session.upload_key = session.upload_started_at = None
-        return (await publish_files(connection, session_id, [file]))[0]
-
-
-def _file_upsert(session_id: UUID, *, path: str, **values: Any):
-    return (
-        insert(File)
-        .values(session_id=session_id, path=path, **values)
-        .on_conflict_do_update(constraint="uq_files_session_path", set_=values)
-        .returning(File)
-        .execution_options(populate_existing=True)
-    )
 
 
 def replaced_file_paths(existing: Iterable[str], new: Iterable[str]) -> list[str]:
@@ -132,116 +81,50 @@ def replaced_file_paths(existing: Iterable[str], new: Iterable[str]) -> list[str
 
 
 async def publish_files(
-    connection: AsyncSession,
-    session_id: UUID,
-    files: list[StagedFile],
-    *,
-    origin_run_id: UUID | None = None,
+    db: AsyncSession, session_id: UUID, files: list[StagedFile], *, run_id: UUID | None = None
 ) -> list[File]:
-    existing = dict(
-        (
-            await connection.execute(
-                select(File.path, File.object_key).where(File.session_id == session_id)
-            )
-        ).all()
-    )
-    if any(file.keys() != StagedFile.__annotations__.keys() for file in files):
-        raise ValueError("Invalid staged file fields")
-    incoming = {file["path"]: file["object_key"] for file in files}
-    shadowed = replaced_file_paths(existing, incoming)
-    obsolete = {existing[path] for path in shadowed} | {
-        existing[path]
-        for path, key in incoming.items()
-        if path in existing and existing[path] != key
-    }
-    if obsolete:
-        await connection.execute(
-            insert(ObjectCleanup)
-            .values([{"session_id": session_id, "object_key": key} for key in obsolete])
-            .on_conflict_do_nothing(index_elements=[ObjectCleanup.object_key])
+    """Point the thread's paths at these objects. The caller holds the session's row lock."""
+    paths = await db.scalars(select(File.path).where(File.session_id == session_id))
+    if shadowed := replaced_file_paths(paths, [file.path for file in files]):
+        await db.execute(delete(File).where(File.session_id == session_id, File.path.in_(shadowed)))
+    published = []
+    for file in files:
+        values = {"object_key": file.object.key, "kind": file.kind, "origin_run_id": run_id}
+        rows = await db.scalars(
+            insert(File)
+            .values(session_id=session_id, path=file.path, **values)
+            .on_conflict_do_update(constraint="uq_files_session_path", set_=values)
+            .returning(File)
+            .options(selectinload(File.object))
+            .execution_options(populate_existing=True)
         )
-    if shadowed:
-        await connection.execute(
-            delete(File).where(File.session_id == session_id, File.path.in_(shadowed))
-        )
-    published = [
-        (
-            await connection.scalars(_file_upsert(session_id, origin_run_id=origin_run_id, **file))
-        ).one()
-        for file in files
-    ]
-    await connection.execute(
-        delete(ObjectCleanup).where(
-            ObjectCleanup.session_id == session_id, ObjectCleanup.object_key.in_(incoming.values())
-        )
-    )
+        published.append(rows.one())
     return published
 
 
-async def register_object_write(
-    db: SessionFactory,
-    session_id: UUID,
-    key: str,
-    upload_id: str,
-    *,
-    run_id: UUID | None = None,
+async def publish_turn_inputs(
+    db: AsyncSession, session_id: UUID, run_id: UUID, files: list[StagedFile]
 ) -> None:
-    async with db.begin() as connection:
-        session = await lock_session(connection, session_id)
-        if run_id is None and session.upload_key != key:
-            raise SessionNotFoundError(session_id)
-        if run_id is not None:
-            await require_running(connection, session_id, run_id)
-        connection.add(
-            ObjectCleanup(session_id=session_id, object_key=key, upload_id=upload_id, run_id=run_id)
-        )
+    await lock_session(db, session_id)
+    await require_running(db, session_id, run_id)
+    await publish_files(db, session_id, files, run_id=run_id)
 
 
-async def list_discarded_objects(db: SessionFactory, session_id: UUID) -> list[ObjectCleanup]:
-    active_root = select(Run.id).where(Run.id == ObjectCleanup.run_id, Run.status == "running")
-    referenced = select(File.id).where(
-        File.session_id == ObjectCleanup.session_id, File.object_key == ObjectCleanup.object_key
+async def delete_unused_objects(db: AsyncSession, limit: int) -> list[str]:
+    """Delete the records of up to `limit` objects that no file points at. Return their keys."""
+    unused = [
+        ~exists().where(model.object_key == StoredObject.key) for model in (File, ProjectFile)
+    ]
+    keys = await db.scalars(
+        select(StoredObject.key)
+        .where(StoredObject.created_at < func.now() - _UPLOAD_TIME, *unused)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
     )
-    async with db() as connection:
-        rows = await connection.scalars(
-            select(ObjectCleanup)
-            .join(Session, Session.id == ObjectCleanup.session_id)
-            .where(
-                ObjectCleanup.session_id == session_id,
-                ~referenced.exists(),
-                ~select(Deliverable.id)
-                .where(
-                    Deliverable.object_key == ObjectCleanup.object_key,
-                    Deliverable.published_id.is_(None),
-                )
-                .exists(),
-                (
-                    ObjectCleanup.run_id.is_(None)
-                    & Session.upload_key.is_distinct_from(ObjectCleanup.object_key)
-                )
-                | (ObjectCleanup.run_id.is_not(None) & ~active_root.exists()),
-            )
-        )
-        return list(rows)
-
-
-async def forget_discarded_objects(db: SessionFactory, keys: list[str]) -> None:
-    async with db.begin() as connection:
-        await connection.execute(delete(ObjectCleanup).where(ObjectCleanup.object_key.in_(keys)))
-
-
-async def release_upload(db: SessionFactory, session_id: UUID, key: str) -> None:
-    async with db.begin() as connection:
-        await connection.execute(
-            update(Session)
-            .where(Session.id == session_id, Session.upload_key == key)
-            .values(upload_key=None, upload_started_at=None)
-        )
-
-
-async def list_session_files(db: SessionFactory, session_id: UUID) -> list[File]:
-    async with db() as connection:
-        result = await connection.scalars(
-            select(File).where(File.session_id == session_id).order_by(File.path)
-        )
-        return list(result)
+    # A file can start using an object just before its lock. This second look sees that file.
+    deleted = await db.scalars(
+        delete(StoredObject)
+        .where(StoredObject.key.in_(keys.all()), *unused)
+        .returning(StoredObject.key)
+    )
+    return list(deleted)

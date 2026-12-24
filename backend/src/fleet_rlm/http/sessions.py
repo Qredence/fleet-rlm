@@ -24,7 +24,6 @@ from ..activity import public_transcript
 from ..db.projects import lock_member
 from ..interpreter import DaytonaError, SandboxStartupError
 from ..session_cleanup import release_deleting_session
-from ..storage import StorageError
 from .dependencies import DbDep, OptionalText, RuntimeDep, refuse_null, require_idle
 from .models import (
     ChatModel,
@@ -209,12 +208,11 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep) -> None:
         if not session.deleting:
             await require_idle(db, session)
             session.deleting = True
-            session.upload_key = session.upload_started_at = None
         sandbox_id = session.daytona_sandbox_id
         pending_name = session.pending_sandbox_name
     try:
         await release_deleting_session(runtime, session_id, sandbox_id, pending_name)
-    except (DaytonaError, SandboxStartupError, StorageError) as error:
+    except (DaytonaError, SandboxStartupError) as error:
         raise HTTPException(503, "Workspace deletion can be retried") from error
 
 

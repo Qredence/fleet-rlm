@@ -1,8 +1,7 @@
 """Postgres tables, type aliases and repository errors."""
 
-import hashlib
-from datetime import UTC, datetime, timedelta
-from typing import Any, ClassVar, Literal, TypedDict
+from datetime import datetime
+from typing import Any, ClassVar, Literal, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import (
@@ -26,7 +25,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship
 
 from ..config import ProviderApiMode, ProviderDialect
 
@@ -35,7 +34,6 @@ INLINE_DOCUMENT_PREFIX = "files/inline-message-"
 INLINE_DOCUMENT_MIN_CHARS = 16_384
 LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 OPTIMIZATION_LOCK_INDEX = "optimization_runs_one_running"
-UPLOAD_LEASE = timedelta(minutes=5)
 
 
 # Mutations lock the Session before its Run. New rows that point at the Session can still commit.
@@ -46,7 +44,6 @@ type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
 type RunStatus = Literal["running", "completed", "failed", "cancelled"]
 type FileKind = Literal["input", "artifact"]
-type ProjectFileState = Literal["staging", "committed", "abandoned"]
 type ProjectFileSource = Literal["input", "artifact", "answer", "edit"]
 type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
@@ -83,51 +80,68 @@ class Project(Base):
     policy_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
 
 
-class ProjectFile(Base):
+class StoredObject(Base):
+    """One object in storage. It is written once and deleted when nothing points at it."""
+
+    __tablename__ = "objects"
+    __table_args__ = (
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="ck_objects_sha256"),
+        CheckConstraint("size_bytes >= 0", name="ck_objects_size_bytes"),
+    )
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    sha256: Mapped[str] = mapped_column(CHAR(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    # The start of a text file that a project may share, for project search.
     search_text: Mapped[str | None] = mapped_column(deferred=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class _HasObject:
+    """A file that points at a stored object."""
+
+    object_key: Mapped[str] = mapped_column(ForeignKey("objects.key"), index=True)
+
+    @declared_attr
+    def object(cls) -> Mapped[StoredObject]:
+        return relationship(lazy="joined", innerjoin=True)
+
+    @property
+    def sha256(self) -> str:
+        return self.object.sha256
+
+    @property
+    def size_bytes(self) -> int:
+        return self.object.size_bytes
+
+
+class ProjectFile(_HasObject, Base):
+    """One version of a project's file. Versions are never changed or deleted."""
+
     __tablename__ = "project_files"
     __table_args__ = (
-        UniqueConstraint("project_id", "request_id"),
         UniqueConstraint("project_id", "revision"),
-        CheckConstraint("size_bytes >= 0"),
-        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'"),
+        CheckConstraint("revision > 0", name="ck_project_files_revision"),
         CheckConstraint(
-            "(state = 'committed' AND revision IS NOT NULL AND revision > 0) "
-            "OR (state IN ('staging','abandoned') AND revision IS NULL)"
+            "source_kind IN ('input', 'artifact', 'answer', 'edit')",
+            name="ck_project_files_source_kind",
         ),
     )
 
-    id: Mapped[UUID] = mapped_column(primary_key=True)
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id", ondelete="RESTRICT"))
     path: Mapped[str]
-    request_id: Mapped[UUID]
-    request_digest: Mapped[str] = mapped_column(CHAR(64))
-    expected_file_id: Mapped[UUID | None]
-    object_key: Mapped[str] = mapped_column(unique=True)
-    sha256: Mapped[str] = mapped_column(CHAR(64))
-    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    revision: Mapped[int] = mapped_column(BigInteger)
+    source_kind: Mapped[ProjectFileSource] = mapped_column(Text)
+    # Where it came from. These stay after the thread is deleted.
     source_session_id: Mapped[UUID | None]
     source_file_id: Mapped[UUID | None]
     source_run_id: Mapped[UUID | None]
-    source_version: Mapped[str | None]
-    source_kind: Mapped[ProjectFileSource] = mapped_column(Text)
     dependency_ids: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
-    state: Mapped[ProjectFileState] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-    retry_at: Mapped[datetime]
-    revision: Mapped[int | None] = mapped_column(BigInteger)
 
 
-Index(
-    "idx_project_heads",
-    ProjectFile.project_id,
-    ProjectFile.path,
-    ProjectFile.revision.desc(),
-    postgresql_where=ProjectFile.state == "committed",
-)
-Index(
-    "idx_project_recovery", ProjectFile.retry_at, postgresql_where=ProjectFile.state != "committed"
-)
+Index("idx_project_heads", ProjectFile.project_id, ProjectFile.path, ProjectFile.revision.desc())
 
 
 class Session(Base):
@@ -142,8 +156,6 @@ class Session(Base):
     pending_sandbox_name: Mapped[str | None]
     sandbox_needs_cleanup: Mapped[bool] = mapped_column(server_default=text("false"))
     deleting: Mapped[bool] = mapped_column(server_default=text("false"))
-    upload_key: Mapped[str | None]
-    upload_started_at: Mapped[datetime | None]
     model_override: Mapped[str | None]
     reasoning_override: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
@@ -183,7 +195,7 @@ Index(RUNNING_INDEX, Run.session_id, unique=True, postgresql_where=Run.status ==
 Index("idx_runs_session", Run.session_id, Run.id.desc())
 
 
-class File(Base):
+class File(_HasObject, Base):
     __tablename__ = "files"
     __table_args__ = (
         UniqueConstraint("session_id", "path", name="uq_files_session_path"),
@@ -193,62 +205,17 @@ class File(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     session_id: Mapped[UUID] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
     path: Mapped[str]
-    object_key: Mapped[str]
-    sha256: Mapped[str] = mapped_column(CHAR(64))
-    size_bytes: Mapped[int] = mapped_column(BigInteger)
     kind: Mapped[FileKind] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     origin_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
 
-    @property
-    def version(self) -> str:
-        return hashlib.sha256(self.object_key.encode()).hexdigest()
 
+class StagedFile(NamedTuple):
+    """A stored object that is about to become a thread's file."""
 
-class Deliverable(Base):
-    """Immutable thread file snapshot. The run owns membership and input lineage."""
-
-    __tablename__ = "deliverables"
-    __table_args__ = (UniqueConstraint("run_id", "path"),)
-
-    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
-    file_id: Mapped[UUID]
-    path: Mapped[str]
-    object_key: Mapped[str] = mapped_column(unique=True)
-    sha256: Mapped[str] = mapped_column(CHAR(64))
-    size_bytes: Mapped[int] = mapped_column(BigInteger, CheckConstraint("size_bytes >= 0"))
-    published_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("project_files.id", ondelete="SET NULL")
-    )
-
-    @property
-    def version(self) -> str:
-        return hashlib.sha256(self.object_key.encode()).hexdigest()
-
-
-class StoredObject(TypedDict):
-    object_key: str
-    sha256: str
-    size_bytes: int
-
-
-class StagedFile(StoredObject):
     path: str
     kind: FileKind
-
-
-class ObjectCleanup(Base):
-    """An uncommitted multipart write or an object retired by a manifest change."""
-
-    __tablename__ = "workspace_object_cleanup"
-
-    object_key: Mapped[str] = mapped_column(Text, primary_key=True)
-    session_id: Mapped[UUID] = mapped_column(
-        ForeignKey("sessions.id", ondelete="CASCADE"), index=True
-    )
-    upload_id: Mapped[str | None]
-    run_id: Mapped[UUID | None] = mapped_column()
+    object: StoredObject
 
 
 class Memory(Base):
@@ -423,10 +390,6 @@ class TurnConflictError(RuntimeError):
     pass
 
 
-class UploadConflictError(TurnConflictError):
-    pass
-
-
 class SkillConflictError(RuntimeError):
     pass
 
@@ -437,8 +400,3 @@ class ProviderConflictError(RuntimeError):
 
 class OptimizationBusyError(RuntimeError):
     """Another optimization is running."""
-
-
-def upload_is_active(session: Session) -> bool:
-    started = session.upload_started_at
-    return started is not None and datetime.now(UTC) - started < UPLOAD_LEASE

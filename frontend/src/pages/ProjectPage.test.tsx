@@ -13,7 +13,7 @@ Element.prototype.getAnimations ??= () => []
 
 const project: Project = { id: 'p1', name: 'Quarterly', revision: 1, archived_at: null, created_at: '2026-12-01T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 }
 const file: ProjectFile = {
-  id: 'v1', project_id: 'p1', request_id: 'r1', state: 'committed', path: 'sources/data.csv', revision: 1,
+  id: 'v1', project_id: 'p1', path: 'sources/data.csv', revision: 1,
   sha256: 'a'.repeat(64), size_bytes: 12, source_kind: 'input', source_session_id: 's0', source_file_id: 'f0',
   source_run_id: null, dependency_ids: null, created_at: '2026-12-01T00:00:00Z', freshness: 'source',
 }

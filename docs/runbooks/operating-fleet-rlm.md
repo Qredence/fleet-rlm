@@ -144,43 +144,41 @@ Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill*
 
 ## Test project publication
 
-Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` through `0022_drop_volume_and_flex`, then confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
+Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` and confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
 
 1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions`. Omit it for a standalone session. Filter sessions by either `project_id` or `standalone=true`. Membership is permanent.
-2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID, SHA-256 and opaque `version`. A replacement can keep the same ID and digest while changing the version.
-3. Send this body to `POST /api/projects/{id}/files` with real values. Use a fresh UUID for each new intent. Supply the current head ID to replace a path. Explicit null creates only.
+2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID and SHA-256. A replacement keeps the ID.
+3. Send this body to `POST /api/projects/{id}/files` with real values. Supply the current head ID to replace a path. Explicit null creates only.
 
 ```json
 {
-  "request_id": "<uuid>",
   "path": "sources/rows.csv",
   "expected_file_id": null,
   "source": {
     "kind": "file",
     "session_id": "<uuid>",
     "file_id": "<uuid>",
-    "sha256": "<hex>",
-    "version": "<opaque version>"
+    "sha256": "<hex>"
   }
 }
 ```
 
-Use one filename under `sources/`, `results/` or `notes/`. The save limit is 256 MiB per object. For a reviewed answer use `notes/<name>` and a source containing `kind: "answer"`, `session_id`, `run_id` and the SHA-256 of the completed root answer encoded as UTF-8. Inline messages are ineligible.
+Use one filename under `sources/`, `results/` or `notes/`. For a reviewed answer use `notes/<name>` and a source containing `kind: "answer"`, `session_id`, `run_id` and the SHA-256 of the completed root answer encoded as UTF-8. Inline messages are ineligible.
 
 4. List heads with `GET /api/projects/{id}/files`. Keep the returned `revision` on subsequent pages with `offset` and `limit` (default 20, maximum 100). Supply an exact `path` for newest-first history. Read verified bytes with `GET /api/projects/{id}/files/{file_id}`. Delete the source session and compare the download again. An unknown dependency list gives no freshness guarantee.
 5. Open a second thread without selecting files. Ask for the total and the currency from the first thread. Check Activity for a verified project file and follow the citation. Replace the source, confirm the prior result becomes stale and recompute. In Context approve a procedure. Delete its source thread and verify shared knowledge and files remain available while the exchange disappears. Search a separate project for the same terms to check isolation.
 6. Reload the answer. Follow Sources to the exact file revision, sibling exchange and supplied memory. Compare Activity with the stored transcript. Count model rows once per ID and separate roles. Count Python submissions once. For long traces follow `next_offset` with `?offset=N` on the same run trace endpoint. Exclude the omitted placeholder from span totals. A reused file still counts as a tool call. See the [Cedar comparison](../PRD/PROJECT-CONTEXT-EVALUATION.md).
-7. On a project turn that declares a newly staged artifact, confirm `GET /api/projects/{id}/threads/{session_id}/results` lists the deliverable and auto-publishes it under `results/`. If publication is interrupted, call `POST /api/projects/{id}/threads/{session_id}/results/{item_id}/retry` to publish from the retained snapshot without invoking the model. Retrying a deliverable whose path head was replaced by a direct edit returns `409`.
+7. On a project turn that declares a new artifact, confirm `GET /api/projects/{id}/files` lists it under `results/` with the turn's `source_run_id`. Edit that result, run the turn again and confirm the edit is kept while the new artifact stays in the thread.
 8. Direct edits accept multipart uploads up to 20 MiB (plus 128 KiB request overhead for multipart framing; files over 20 MiB return `413`):
-   - `PUT /api/sessions/{id}/files/{path}` takes `file` and `expected_sha256` (64 lowercase hex characters), preserves `kind`, clears `origin_run_id`, and rejects running turns, active upload leases, stale digests (`409`), missing paths (`404`), `SKILL.md` artifacts, and inline messages (`422`).
-   - `POST /api/projects/{id}/files/{file_id}/versions` takes `file` and `request_id`, appends a new immutable revision of the head at that path with `source_kind="edit"`, `source_session_id=None`, and `source_file_id` set to the prior `ProjectFile.id`. Edits under `sources/` record `dependency_ids=[]` (`freshness="source"`); edits under `notes/` or `results/` record `dependency_ids=None` (`freshness="unknown"`).
-9. To rename or archive, send `expected_revision` and `name` or `archive: true` to `PATCH /api/projects/{id}`. Active roots, uploads and staging receipts block archive. Archived versions remain readable.
+   - `PUT /api/sessions/{id}/files/{path}` takes `file` and `expected_sha256` (64 lowercase hex characters), preserves `kind`, clears `origin_run_id`, and rejects running turns, stale digests (`409`), missing paths (`404`), `SKILL.md` artifacts, and inline messages (`422`).
+   - `POST /api/projects/{id}/files/{file_id}/versions` takes `file`, appends a new immutable revision of the head at that path with `source_kind="edit"`, `source_session_id=None`, and `source_file_id` set to the prior `ProjectFile.id`. Edits under `sources/` record `dependency_ids=[]` (`freshness="source"`); edits under `notes/` or `results/` record `dependency_ids=None` (`freshness="unknown"`).
+9. To rename or archive, send `expected_revision` and `name` or `archive: true` to `PATCH /api/projects/{id}`. A running turn blocks archive. Archived versions remain readable.
 
 ### Recover a save
 
-After a disconnect or 503, repeat the same body and request ID. A new commit returns 201, a committed replay 200 and a pending transfer 202 with `Retry-After`. A 410 means the save was abandoned and can never commit, so send the same body with a new request ID. A 412 means another save moved the path's head: refresh it, review the conflict, then choose a new request ID. Any other 409 names its cause, such as a changed source or an archived project. The session draft remains available unless deleted.
+A save returns 201. After a disconnect or 503, repeat the same body. If the first attempt was committed, the same version comes back. A 412 means another save moved the path's head, so refresh it, review the conflict and send the new head ID. A 409 names its cause, such as a changed source or an archived project. The session draft remains available unless deleted.
 
-Run `uv run fleet-rlm cleanup-project-files --limit 20` periodically from the host. Transfers have a four-minute deadline and reservations expire after five minutes. Each pass claims up to the limit before deleting abandoned objects outside SQL. Retained receipts become eligible again after one hour to catch failed deletes and late copies. A receipt is retired only after its final delete succeeds, so a pass that stops early is retried after a ten-minute lease. Investigate nonzero exits. Keep cleanup running during rollback.
+Fleet deletes unused stored files itself. A failed pass logs `Unused objects will be deleted later` and leaves the records for the next one.
 
 For rollback, restart all workers on a build compatible with the installed schema revision. Retain the tables and bucket. Never downgrade across saved project data. Before wider use, verify hosted copy, readback and cleanup, and set a retention budget.
 
@@ -197,19 +195,19 @@ The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour c
 ## Open operational checks
 
 - Verify production rollout and warm latency: repeat the [release gates](../daytona-v2-migration.md#release-gates) on a pinned hosted build with separate admission and stream timings, resolve the decision-model check, investigate replacement latency, and record the authorized production smoke and rollback assessment.
-- Pending live acceptance on the staged build: optimizer ownership loss against the staging database. Record the deployed revision, case IDs, repeats and outcomes. Session contention, publication retry and VM replacement [passed on 22 December](../PRD/PROGRESS.md#hosted-release-checks--22-december-2026).
+- Pending live acceptance on the staged build: optimizer ownership loss against the staging database. Record the deployed revision, case IDs, repeats and outcomes. Session contention and VM replacement [passed on 22 December](../PRD/PROGRESS.md#hosted-release-checks--22-december-2026).
 - Binary-derived tool output: a NUL character once made PostgreSQL reject the `runs.ui_parts` update, leaving the run `running` and its VM needing manual cleanup. Verify finalization, terminal run state, automatic VM cleanup and page attribution with binary-derived output.
 - Reduce implementation size further: review duplication between optimizer result records, MLflow reporting and worker publication while keeping independent validation at the API, worker and storage boundaries.
 
 ## Resume interrupted session deletion
 
-`DELETE /api/sessions/{id}` marks the session deleting before it removes the Daytona sandbox and the session's objects. If a provider fails, the session stays marked and the request returns 503. To finish marked sessions without waiting for a client retry, run from `backend/`:
+`DELETE /api/sessions/{id}` marks the session deleting before it removes the Daytona sandbox and the session's row. If Daytona fails, the session stays marked and the request returns 503. To finish marked sessions without waiting for a client retry, run from `backend/`:
 
 ```sh
 uv run fleet-rlm resume-session-deletes --limit 20
 ```
 
-Each pass attempts at most `--limit` marked sessions, oldest first, in the same order as the API: sandbox, discarded uploads, session objects, then the row. It holds no transaction during provider calls. The JSON report lists `completed` and `failed` sessions and the number `deferred` to a later pass, and the command exits with status 1 when any session failed. A failed session keeps its row and files and is retried on the next pass. Overlapping passes and API retries are safe because each step is idempotent and only touches that session's resources.
+Each pass attempts at most `--limit` marked sessions, oldest first, in the same order as the API: sandbox, then the row. It holds no transaction during Daytona calls. Stored files that nothing else uses are deleted afterwards, once they are an hour old. The JSON report lists `completed` and `failed` sessions and the number `deferred` to a later pass, and the command exits with status 1 when any session failed. A failed session keeps its row and files and is retried on the next pass. Overlapping passes and API retries are safe because each step is idempotent and only touches that session's resources.
 
 ## Review project cases offline
 

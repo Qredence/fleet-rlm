@@ -9,7 +9,9 @@ from uuid import UUID, uuid4
 from fleet_rlm import (
     db,
 )
-from fleet_rlm.storage import ObjectStorage, StorageIntegrityError, StorageObjectMissing
+from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
+
+from .db import stored_object
 
 AUTH = {"Authorization": "Bearer offline-token"}
 
@@ -43,7 +45,6 @@ class OfflineStore:
         self.active_by_session: dict[UUID, UUID] = {}
         self.checkouts = 0
         self.files: dict[tuple[UUID, str], db.File] = {}
-        self.cleanup: dict[str, db.ObjectCleanup] = {}
         self.memories: dict[UUID, db.Memory] = {}
         self.ui_messages_by_session: dict[UUID, list[dict]] = {}
         self.statements = []
@@ -95,8 +96,6 @@ class OfflineStore:
                 self.files.pop(key, None)
             for mid in [mid for mid, mem in self.memories.items() if mem.session_id == record.id]:
                 self.memories.pop(mid, None)
-            for key in [key for key, item in self.cleanup.items() if item.session_id == record.id]:
-                self.cleanup.pop(key)
         elif isinstance(record, db.Memory):
             self.memories.pop(record.id, None)
 
@@ -184,6 +183,8 @@ class OfflineStore:
 
     def add(self, record):
         now = datetime.now(UTC)
+        if isinstance(record, db.StoredObject):
+            return  # Only its file is ever looked up.
         if record.id is None:
             record.id = uuid4()
         if record.created_at is None:
@@ -194,16 +195,6 @@ class OfflineStore:
             if record.updated_at is None:
                 record.updated_at = now
             self.sessions[record.id] = record
-        elif isinstance(record, db.File):
-            if record.session_id is None:
-                record.session_id = self.session_id
-            if record.sha256 is None:
-                record.sha256 = "0" * 64
-            if record.size_bytes is None:
-                record.size_bytes = 0
-            if record.kind is None:
-                record.kind = "artifact"
-            self.files[(record.session_id, record.path)] = record
         elif isinstance(record, db.Memory):
             if record.approved is None:
                 record.approved = False
@@ -257,9 +248,7 @@ class OfflineStore:
         async with self():
             if session_id not in self.sessions:
                 raise db.SessionNotFoundError(session_id)
-            if session_id in self.active_by_session or db.upload_is_active(
-                self.sessions[session_id]
-            ):
+            if session_id in self.active_by_session:
                 raise db.TurnConflictError
             if admit is not None:
                 admit(None)
@@ -281,85 +270,34 @@ class OfflineStore:
                     ):
                         session.sandbox_needs_cleanup = True
                     if status == "completed":
-                        paths = [path for owner, path in self.files if owner == session_id]
-                        for path in db.replaced_file_paths(
-                            paths, (file["path"] for file in details["files"])
-                        ):
-                            self.discard_file(self.files.pop((session_id, path)))
-                        for artifact in details["files"]:
-                            self.upsert_file_values(session_id, **artifact)
+                        await self.publish_files(self, session_id, details["files"])
                     break
             return True
 
-    async def upsert_file(self, _sessionmaker, session_id, *, expected_upload=None, **values):
-        async with self():
-            session = self.sessions.get(session_id)
-            if session is None or session.deleting or session.upload_key != expected_upload:
-                raise db.SessionNotFoundError(session_id)
-            session.upload_key = session.upload_started_at = None
-            return self.upsert_file_values(session_id, **values)
+    async def publish_files(self, _db, session_id, files, *, run_id=None):
+        paths = [path for owner, path in self.files if owner == session_id]
+        for path in db.replaced_file_paths(paths, (file.path for file in files)):
+            del self.files[(session_id, path)]
+        return [self.publish_file(session_id, file) for file in files]
 
-    def upsert_file_values(self, session_id, *, path, **values):
-        existing = self.files.get((session_id, path))
-        if existing is None:
-            existing = db.File(
-                id=uuid4(),
-                session_id=session_id,
-                path=path,
-                created_at=datetime.now(UTC),
-            )
-            self.files[(session_id, path)] = existing
-        elif existing.object_key != values.get("object_key"):
-            self.discard_file(existing)
-        for name, value in values.items():
-            setattr(existing, name, value)
-        self.cleanup.pop(existing.object_key, None)
-        return existing
-
-    def discard_file(self, file):
-        self.cleanup[file.object_key] = db.ObjectCleanup(
-            session_id=file.session_id, object_key=file.object_key
+    def publish_file(self, session_id, file):
+        record = self.files.setdefault(
+            (session_id, file.path),
+            db.File(
+                id=uuid4(), session_id=session_id, path=file.path, created_at=datetime.now(UTC)
+            ),
         )
+        record.kind, record.object, record.object_key = file.kind, file.object, file.object.key
+        return record
 
-    async def register_object(self, _sessionmaker, session_id, key, upload_id, *, run_id=None):
-        session = self.sessions.get(session_id)
-        if session is None or session.deleting or (run_id is None and session.upload_key != key):
-            raise db.SessionNotFoundError(session_id)
-        if run_id is not None and self.active_by_session.get(session_id) != run_id:
-            raise db.TurnConflictError
-        self.cleanup[key] = db.ObjectCleanup(
-            session_id=session_id, object_key=key, upload_id=upload_id, run_id=run_id
+    async def publish_turn_inputs(self, _db, session_id, _run_id, files):
+        await self.publish_files(self, session_id, files)
+
+    async def list_files(self, _db, session_id):
+        return sorted(
+            (item for (sid, _), item in self.files.items() if sid == session_id),
+            key=lambda item: item.path,
         )
-
-    async def discarded_objects(self, _sessionmaker, session_id):
-        session = self.sessions.get(session_id)
-        active = self.active_by_session.get(session_id)
-        return [
-            item
-            for item in self.cleanup.values()
-            if item.session_id == session_id
-            and session
-            and (
-                item.run_id != active
-                if item.run_id is not None
-                else item.object_key != session.upload_key
-            )
-        ]
-
-    async def forget_objects(self, _sessionmaker, keys):
-        for key in keys:
-            self.cleanup.pop(key, None)
-
-    async def release_upload(self, _sessionmaker, session_id, key):
-        if (session := self.sessions.get(session_id)) and session.upload_key == key:
-            session.upload_key = session.upload_started_at = None
-
-    async def list_files(self, _sessionmaker, session_id):
-        async with self():
-            return sorted(
-                (item for (sid, _), item in self.files.items() if sid == session_id),
-                key=lambda item: item.path,
-            )
 
     async def ui_messages(self, _sessionmaker, session_id, *, limit, before):
         async with self():
@@ -385,9 +323,6 @@ class OfflineStore:
 
 
 class OfflineStorage:
-    prefix = staticmethod(ObjectStorage.prefix)
-    new_key = ObjectStorage.new_key
-
     def __init__(self, _settings):
         self.objects = {}
         self.checkouts = lambda: 0
@@ -396,40 +331,27 @@ class OfflineStorage:
         pass
 
     def seed(self, store, path, content, *, kind="artifact"):
-        key = self.new_key(store.session_id)
-        self.objects[key] = content
-        return store.upsert_file_values(
-            store.session_id,
-            path=path,
-            kind=kind,
-            object_key=key,
-            sha256=hashlib.sha256(content).hexdigest(),
-            size_bytes=len(content),
-        )
+        stored = stored_object(content)
+        self.objects[stored.key] = content
+        return store.publish_file(store.session_id, db.StagedFile(path, kind, stored))
 
-    async def put(self, key, path, *, register):
+    async def put(self, key, path, *, sha256, size):
         assert self.checkouts() == 0
-        await register("fixture-upload")
-        body = path.read_bytes()
-        self.objects[key] = body
-        return hashlib.sha256(body).hexdigest(), len(body)
+        self.objects[key] = path.read_bytes()
+        self._check(key, sha256, size)
 
     async def download(self, key, path, *, sha256, size):
         assert self.checkouts() == 0
         if key not in self.objects:
             raise StorageObjectMissing("Fixture object missing")
+        self._check(key, sha256, size)
+        path.write_bytes(self.objects[key])
+
+    def _check(self, key, sha256, size):
         body = self.objects[key]
         if len(body) != size or hashlib.sha256(body).hexdigest() != sha256:
             raise StorageIntegrityError("Fixture object changed")
-        path.write_bytes(body)
 
-    async def reclaim(self, key, _upload_id):
-        assert self.checkouts() == 0
-        self.objects.pop(key, None)
-
-    async def delete_session(self, session_id):
-        assert self.checkouts() == 0
-        prefix = self.prefix(session_id)
-        for key in list(self.objects):
-            if key.startswith(prefix):
-                del self.objects[key]
+    async def delete(self, keys):
+        for key in keys:
+            self.objects.pop(key, None)

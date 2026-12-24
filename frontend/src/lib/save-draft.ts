@@ -12,9 +12,9 @@ export interface SaveDraft {
   download?: () => Promise<void>
 }
 
-/** Plain workspace entries have no version, so only registered files can be saved to a project. */
+/** Plain workspace entries have no ID, so only registered files can be saved to a project. */
 export function isRegistered(file: unknown): file is WorkspaceFile {
-  return typeof file === 'object' && file !== null && 'version' in file && 'id' in file
+  return typeof file === 'object' && file !== null && 'id' in file
 }
 
 /** `turn` is the answer that produced an artifact, counted from 1, or 0 when unknown. */
@@ -25,7 +25,7 @@ export function fileDraft(api: FleetApi, session: Session, file: WorkspaceFile, 
     label: file.path, sizeBytes: file.size_bytes, name,
     origin: artifact ? (turn > 0 ? `Artifact from turn ${turn}` : 'Artifact from this thread') : 'Uploaded to this thread',
     folder: artifact ? 'results' : 'sources',
-    source: { kind: 'file', session_id: session.id, file_id: file.id, sha256: file.sha256, version: file.version },
+    source: { kind: 'file', session_id: session.id, file_id: file.id, sha256: file.sha256 },
     download: () => api.downloadFile(session.id, file.path),
   }
 }
