@@ -230,9 +230,9 @@ it.each(['openrouter', 'groq', 'deepseek'] as const)('uses registry modes for %s
     const saved = { dialect, api_mode: 'chat' } as const
     const edit = providerFormMode(preset, saved)
     expect([create.display, edit.display]).toEqual(['auto', 'chat'])
-    await api.createOptimizationProvider({ name: 'new', dialect, api_mode: create.update })
-    await api.updateOptimizationProvider('id', { name: 'renamed', api_mode: edit.update })
-    await api.createOptimizationProvider({
+    await api.createProvider({ name: 'new', dialect, api_mode: create.update })
+    await api.updateProvider('id', { name: 'renamed', api_mode: edit.update })
+    await api.createProvider({
       name: 'explicit', dialect, api_mode: providerFormMode(preset, null, 'chat').update,
     })
     const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))

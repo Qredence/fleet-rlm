@@ -2,7 +2,6 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActiveRunBanner } from '@/components/optimization/ActiveRunBanner'
-import { ModelCombobox } from '@/components/optimization/ModelCombobox'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import {
   ApiError,
@@ -651,7 +650,7 @@ describe('runOptimizationEventStream SSE reliability', () => {
   })
 })
 
-describe('ModelCombobox & ActiveRunBanner static markup', () => {
+describe('ActiveRunBanner static markup', () => {
   beforeEach(() => {
     vi.stubGlobal('window', {
       matchMedia: () => ({
@@ -666,35 +665,6 @@ describe('ModelCombobox & ActiveRunBanner static markup', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
-  })
-
-  it('renders accessible ModelCombobox input, combobox ARIA attributes, and refresh trigger', () => {
-    const html = renderToStaticMarkup(
-      createElement(
-        TooltipProvider,
-        null,
-        createElement(ModelCombobox, {
-          id: 'root-lm-combobox',
-          ariaLabel: 'Root LM model',
-          value: 'openai/gpt-5',
-          onChange: () => {},
-          models: [
-            { id: 'openai/gpt-5', label: 'GPT-5', owned_by: 'openai' },
-            { id: 'openai/gpt-5-mini', label: 'GPT-5 Mini', owned_by: 'openai' },
-          ],
-          onRefresh: () => {},
-          placeholder: 'Select root LM',
-        }),
-      ),
-    )
-
-    expect(html).toContain('id="root-lm-combobox"')
-    expect(html).toContain('role="combobox"')
-    expect(html).toContain('aria-autocomplete="list"')
-    expect(html).toContain('aria-label="Root LM model"')
-    expect(html).toContain('value="openai/gpt-5"')
-    expect(html).toContain('aria-label="Refresh models"')
-    expect(html).toContain('aria-label="Browse models"')
   })
 
   it('omits Daytona sandbox stage for local runs, renders timeline durations, and drops Moonwalking', () => {

@@ -774,23 +774,23 @@ export function createApi(token?: string) {
         headers: { Accept: 'text/event-stream' },
         signal,
       }),
-    listOptimizationProviders: (signal?: AbortSignal) =>
-      json<LLMProviderListResponse>(`${optimizationsPath}/providers`, { signal }),
-    createOptimizationProvider: (payload: LLMProviderCreateRequest) =>
-      json<LLMProviderView>(`${optimizationsPath}/providers`, writeJson('POST', payload)),
-    updateOptimizationProvider: (id: string, payload: LLMProviderUpdateRequest) =>
+    listProviders: (signal?: AbortSignal) =>
+      json<LLMProviderListResponse>('/api/providers', { signal }),
+    createProvider: (payload: LLMProviderCreateRequest) =>
+      json<LLMProviderView>('/api/providers', writeJson('POST', payload)),
+    updateProvider: (id: string, payload: LLMProviderUpdateRequest) =>
       json<LLMProviderView>(
-        `${optimizationsPath}/providers/${encodeURIComponent(id)}`,
+        `/api/providers/${encodeURIComponent(id)}`,
         writeJson('PATCH', payload),
       ),
-    async deleteOptimizationProvider(id: string) {
-      await request(`${optimizationsPath}/providers/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    async deleteProvider(id: string) {
+      await request(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },
-    probeOptimizationProvider: (payload: LLMProviderProbeRequest) =>
-      json<LLMProviderProbeResponse>(`${optimizationsPath}/providers/probe`, writeJson('POST', payload)),
-    refreshOptimizationProviderModels: (id: string) =>
+    probeProvider: (payload: LLMProviderProbeRequest) =>
+      json<LLMProviderProbeResponse>('/api/providers/probe', writeJson('POST', payload)),
+    refreshProviderModels: (id: string) =>
       json<LLMProviderRefreshModelsResponse>(
-        `${optimizationsPath}/providers/${encodeURIComponent(id)}/models`,
+        `/api/providers/${encodeURIComponent(id)}/models`,
         { method: 'POST' },
       ),
   }

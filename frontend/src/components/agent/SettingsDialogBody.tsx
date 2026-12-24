@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ModelSelector } from '@/components/agent/ModelSelector'
-import { ProvidersSection } from '@/components/optimization/ProvidersSection'
+import { ProvidersSection } from '@/components/agent/ProvidersSection'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -159,13 +159,13 @@ export function SettingsDialogBody({
   const tokenId = useId()
   const tokenHintId = `${tokenId}-description`
   const [tab, setTab] = useState<SettingsTab>('general')
-  const [result, setResult] = useState<Awaited<ReturnType<FleetApi['listOptimizationProviders']>> | null>(null)
+  const [result, setResult] = useState<Awaited<ReturnType<FleetApi['listProviders']>> | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [version, refresh] = useState(0)
   useEffect(() => {
     if (tab !== 'models' && tab !== 'providers') return
     const request = new AbortController()
-    void api.listOptimizationProviders(request.signal).then(data => {
+    void api.listProviders(request.signal).then(data => {
       if (!request.signal.aborted) { setResult(data); setFailure(null) }
     }).catch(reason => { if (!request.signal.aborted) setFailure(errorMessage(reason)) })
     return () => request.abort()
@@ -544,7 +544,6 @@ export function SettingsDialogBody({
           <TabsContent value="providers">
             <ProvidersSection
               dialects={result?.dialects ?? []}
-              layout="rows"
               api={api} providers={result?.providers ?? null}
               encryptionConfigured={result?.encryption_configured ?? false}
               allowPrivateEndpoints={result?.allow_private_endpoints ?? false}

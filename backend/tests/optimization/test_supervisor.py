@@ -57,7 +57,7 @@ async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_
 
     # Create a custom LLM provider for reflection_lm
     prov_resp = await client.post(
-        "/api/optimizations/providers",
+        "/api/providers",
         json={
             "name": "Reflection OpenAI",
             "dialect": "openai_compatible",

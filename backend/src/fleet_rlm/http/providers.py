@@ -15,7 +15,7 @@ from .access import require_provider_admin
 from .dependencies import DisplayName, OptionalText, RuntimeDep, refuse_null
 from .models import cached_models
 
-router = APIRouter()
+router = APIRouter(prefix="/providers", tags=["providers"])
 
 
 class LLMProviderView(BaseModel):
@@ -116,8 +116,8 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
     )
 
 
-@router.get("/optimizations/providers")
-async def list_optimization_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
+@router.get("")
+async def list_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
     providers = await store.list_llm_providers(runtime.sessionmaker)
     return LLMProviderListResponse(
         providers=[_provider_view(provider) for provider in providers],
@@ -172,11 +172,11 @@ def _protected_key(runtime: Runtime, key: str | None) -> tuple[str | None, str |
 
 
 @router.post(
-    "/optimizations/providers",
+    "",
     status_code=201,
     dependencies=[Depends(require_provider_admin)],
 )
-async def create_optimization_provider(
+async def create_provider(
     payload: LLMProviderCreate,
     runtime: RuntimeDep,
 ) -> LLMProviderView:
@@ -206,10 +206,10 @@ def _provider_endpoint_changed(
 
 
 @router.patch(
-    "/optimizations/providers/{provider_id}",
+    "/{provider_id}",
     dependencies=[Depends(require_provider_admin)],
 )
-async def update_optimization_provider(
+async def update_provider(
     provider_id: UUID,
     payload: LLMProviderUpdate,
     runtime: RuntimeDep,
@@ -244,11 +244,11 @@ async def update_optimization_provider(
 
 
 @router.delete(
-    "/optimizations/providers/{provider_id}",
+    "/{provider_id}",
     status_code=204,
     dependencies=[Depends(require_provider_admin)],
 )
-async def delete_optimization_provider(provider_id: UUID, runtime: RuntimeDep) -> None:
+async def delete_provider(provider_id: UUID, runtime: RuntimeDep) -> None:
     deleted = await store.delete_llm_provider(runtime.sessionmaker, provider_id)
     if deleted is None:
         raise HTTPException(404, "LLM provider not found")
@@ -267,10 +267,10 @@ async def _list_models(
 
 
 @router.post(
-    "/optimizations/providers/probe",
+    "/probe",
     dependencies=[Depends(require_provider_admin)],
 )
-async def probe_optimization_provider(
+async def probe_provider(
     payload: LLMProviderProbeRequest,
     runtime: RuntimeDep,
 ) -> LLMProviderProbeResponse:
@@ -299,10 +299,10 @@ async def probe_optimization_provider(
 
 
 @router.post(
-    "/optimizations/providers/{provider_id}/models",
+    "/{provider_id}/models",
     dependencies=[Depends(require_provider_admin)],
 )
-async def refresh_optimization_provider_models(
+async def refresh_provider_models(
     provider_id: UUID,
     runtime: RuntimeDep,
 ) -> LLMProviderModelsResponse:

@@ -377,7 +377,7 @@ async def test_skill_revision_is_report_only_and_runs_without_a_branch(
     route = "/api/optimizations/jobs"
     client = opt_app.client
     provider = await client.post(
-        "/api/optimizations/providers",
+        "/api/providers",
         json={"name": "Eval provider", "dialect": "openai", "api_key": "test-provider-key"},
     )
     assert provider.status_code == 201

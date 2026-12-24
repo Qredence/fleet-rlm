@@ -1,6 +1,6 @@
 import { AlertTriangle, ChevronDown, Eye, EyeOff, KeyRound, Play } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
-import { ModelCombobox } from '@/components/optimization/ModelCombobox'
+import { ModelCombobox } from '@/components/agent/ModelCombobox'
 import { FLEET_CHALLENGE_DATASET } from '@/components/optimization/metrics-catalog'
 import { isFloatingDecisionModel } from '@/components/optimization/optimization-report'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -258,7 +258,6 @@ interface LaunchOptimizationFormBodyProps {
   defaults: LaunchDefaults
   onClose: () => void
   onStarted: (job: OptimizationJobDetail) => void
-  onManageProviders?: () => void
   onProviderRefreshed?: (provider: LLMProviderView) => void
 }
 
@@ -270,7 +269,6 @@ export function LaunchOptimizationFormBody({
   defaults,
   onClose,
   onStarted,
-  onManageProviders,
   onProviderRefreshed,
 }: LaunchOptimizationFormBodyProps) {
   const formId = useId()
@@ -388,7 +386,7 @@ export function LaunchOptimizationFormBody({
       return next
     })
     try {
-      const result = await api.refreshOptimizationProviderModels(providerId)
+      const result = await api.refreshProviderModels(providerId)
       setLocalProviders((prev) =>
         prev.map((item) => (item.id === result.provider.id ? result.provider : item)),
       )
@@ -723,20 +721,9 @@ export function LaunchOptimizationFormBody({
                   Model selection
                 </span>
               </div>
-              {onManageProviders && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    onClose()
-                    onManageProviders()
-                  }}
-                  data-testid="manage-providers-link"
-                >
-                  Manage providers…
-                </Button>
-              )}
+              <span className={`${typeClass('caption')} text-muted-foreground`}>
+                Add providers in Settings
+              </span>
             </div>
 
             {target === 'rlm' ? (
@@ -1020,7 +1007,6 @@ export function LaunchOptimizationDialog({
   providers = [],
   defaults,
   onStarted,
-  onManageProviders,
   onProviderRefreshed,
 }: {
   open: boolean
@@ -1031,7 +1017,6 @@ export function LaunchOptimizationDialog({
   providers?: LLMProviderView[]
   defaults: LaunchDefaults
   onStarted: (job: OptimizationJobDetail) => void
-  onManageProviders?: () => void
   onProviderRefreshed?: (provider: LLMProviderView) => void
 }) {
   const [openSession, setOpenSession] = useState(0)
@@ -1057,7 +1042,6 @@ export function LaunchOptimizationDialog({
             defaults={defaults}
             onClose={() => onOpenChange(false)}
             onStarted={onStarted}
-            onManageProviders={onManageProviders}
             onProviderRefreshed={onProviderRefreshed}
           />
         )}
