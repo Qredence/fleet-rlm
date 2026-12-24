@@ -1,116 +1,21 @@
-"""Provider registry routes and local ChatGPT account management."""
+"""Provider registry routes."""
 
 import asyncio
 from datetime import UTC, datetime
-from html import escape
-from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
-from .. import chatgpt_plan, llm
 from .. import db as store
+from .. import llm
 from ..config import ProviderApiMode, ProviderDialect, scrub_secrets
 from ..runtime import Runtime
-from .access import PROXY_HEADERS, local_chatgpt, require_provider_admin
+from .access import require_provider_admin
 from .dependencies import DisplayName, OptionalText, RuntimeDep, refuse_null
 from .models import cached_models
 
 router = APIRouter()
-callback_router = APIRouter()
-
-
-def _chatgpt_admin(request: Request, runtime: RuntimeDep) -> chatgpt_plan.ChatGPTPlan:
-    service = local_chatgpt(request, runtime)
-    if service is None:
-        raise HTTPException(403, "ChatGPT plan usage requires an enabled local Fleet installation")
-    require_provider_admin(request, runtime)
-    return service
-
-
-ChatGPTAdmin = Annotated[chatgpt_plan.ChatGPTPlan, Depends(_chatgpt_admin)]
-
-
-class ChatGPTConnection(BaseModel):
-    profile_id: UUID | None = None
-
-
-class ChatGPTDefaults(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    primary: str | None = None
-    sub: str | None = None
-
-
-@router.get("/chatgpt")
-def chatgpt_status(request: Request, runtime: RuntimeDep, response: Response) -> dict:
-    response.headers["Cache-Control"] = "no-store"
-    service = local_chatgpt(request, runtime)
-    return {"enabled": True, **service.status()} if service else {"enabled": False}
-
-
-@router.post("/chatgpt/authorize")
-def start_chatgpt(
-    payload: ChatGPTConnection, service: ChatGPTAdmin, response: Response
-) -> dict[str, str]:
-    response.headers["Cache-Control"] = "no-store"
-    return {"url": service.start(str(payload.profile_id) if payload.profile_id else None)}
-
-
-@callback_router.get(
-    chatgpt_plan.CALLBACK_PATH, response_class=HTMLResponse, include_in_schema=False
-)
-def chatgpt_callback(
-    request: Request,
-    runtime: RuntimeDep,
-    state: str = "",
-    code: str | None = None,
-    client_id: str | None = None,
-    error: str | None = None,
-) -> HTMLResponse:
-    # The top-level OAuth redirect is cross-site. The single-use state authorizes this callback.
-    if (
-        runtime.chatgpt is None
-        or request.client is None
-        or request.client.host != "127.0.0.1"
-        or request.url.netloc != "127.0.0.1:8000"
-        or any(name in request.headers for name in PROXY_HEADERS)
-    ):
-        raise HTTPException(404)
-    success, message = runtime.chatgpt.callback(state, code, client_id, error)
-    title = "ChatGPT connected" if success else "ChatGPT sign-in could not complete"
-    detail = f"<p>{escape(message)}</p>" if message else ""
-    return HTMLResponse(
-        f"<!doctype html><title>{title}</title><h1>{title}</h1>{detail}"
-        "<p>Return to Fleet Settings.</p>",
-        headers={
-            "Cache-Control": "no-store",
-            "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
-        },
-    )
-
-
-@router.post("/chatgpt/profiles/{profile_id}/select", status_code=204)
-def select_chatgpt(profile_id: UUID, service: ChatGPTAdmin) -> None:
-    service.select(str(profile_id))
-
-
-@router.post("/chatgpt/profiles/{profile_id}/models", status_code=204)
-def refresh_chatgpt_models(profile_id: UUID, service: ChatGPTAdmin) -> None:
-    service.refresh_models(str(profile_id))
-
-
-@router.post("/chatgpt/profiles/{profile_id}/sign-out")
-def sign_out_chatgpt(profile_id: UUID, service: ChatGPTAdmin) -> dict[str, bool]:
-    return {"revocation_confirmed": service.sign_out(str(profile_id))}
-
-
-@router.patch("/chatgpt/defaults", status_code=204)
-def set_chatgpt_defaults(payload: ChatGPTDefaults, service: ChatGPTAdmin) -> None:
-    service.set_defaults(payload.model_dump(exclude_unset=True))
 
 
 class LLMProviderView(BaseModel):

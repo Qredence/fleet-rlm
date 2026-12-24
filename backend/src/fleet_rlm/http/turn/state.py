@@ -7,7 +7,6 @@ from uuid import UUID
 import dspy
 from dspy.lm15 import BillingError
 
-from ... import chatgpt_plan
 from ... import db as store
 from ...interpreter import SandboxStartupError
 from ...runtime import Runtime
@@ -81,11 +80,6 @@ def trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
 
 
 def turn_failure_message(error: Exception, primary_model: str | None) -> str:
-    cause: BaseException | None = error
-    while cause is not None:
-        if isinstance(cause, chatgpt_plan.PlanError):
-            return str(cause)
-        cause = cause.__cause__
     if isinstance(error.__cause__ or error, (BillingError, dspy.LMBillingError)):
         if primary_model is None:
             return "Model billing failed. Check the workspace model settings."

@@ -28,7 +28,7 @@ from ...skills import SkillSelection, load_host_tools, skill_read_tools
 from ...tracing import preview, record
 from ...tracing import span as workspace_span
 from ..dependencies import require_session
-from ..models import effective_settings, interactive_models
+from ..models import chat_model, effective_settings, workspace_sub_lm
 from ..publication import share_completed
 from .memories import (
     consolidate_turn,
@@ -335,13 +335,10 @@ class TurnExecution:
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"
-        (root_lm, self.primary_model), self.turn.sub_lm = await interactive_models(
-            self.request,
-            self.runtime,
-            settings,
-            session.model_override,
-            session.reasoning_override,
+        root_lm, self.primary_model = await chat_model(
+            self.runtime, settings, session.model_override, session.reasoning_override
         )
+        self.turn.sub_lm = await workspace_sub_lm(self.runtime, settings)
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,

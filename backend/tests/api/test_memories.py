@@ -362,16 +362,11 @@ async def test_memories_bounds_ranked_search_without_affecting_browse(offline, m
         assert query.await_args.kwargs["limit"] == limit
 
 
-@pytest.mark.parametrize("selection", ["environment", "registered", "plan"])
+@pytest.mark.parametrize("selection", ["environment", "registered"])
 async def test_distillation_uses_turn_submodel(offline, monkeypatch, selection):
     runtime = api.app.state.runtime
     selected = DummyLM([])
-    if selection == "plan":
-        monkeypatch.setattr(
-            http_models, "chat_defaults", AsyncMock(return_value=(object(), {"sub": "local"}))
-        )
-        monkeypatch.setattr(http_models.chatgpt_plan, "build_lm", lambda *_: (selected, "local"))
-    elif selection == "registered":
+    if selection == "registered":
         offline.store.workspace_overrides["sub_llm_model"] = f"provider/{uuid4()}/model"
         monkeypatch.setattr(
             http_models, "_registered_chat_model", AsyncMock(return_value=(selected, "registered"))

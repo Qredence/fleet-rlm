@@ -1,6 +1,5 @@
 """Sessions, their chat model and their transcripts."""
 
-import asyncio
 from datetime import datetime
 from typing import Annotated, Literal, Self
 from urllib.parse import urlencode
@@ -20,20 +19,17 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import chatgpt_plan
 from .. import db as store
 from ..activity import public_transcript
 from ..db.projects import lock_member
 from ..interpreter import DaytonaError, SandboxStartupError
 from ..session_cleanup import release_deleting_session
 from ..storage import StorageError
-from .access import local_chatgpt
 from .dependencies import DbDep, OptionalText, RuntimeDep, refuse_null, require_idle
 from .models import (
     ChatModel,
     ReasoningEffort,
     applied_effort,
-    chat_defaults,
     effective_settings,
     primary_chat_model,
 )
@@ -152,44 +148,32 @@ async def get_session(session_id: UUID, db: DbDep) -> SessionView:
 
 @router.get("/chat-model")
 async def preview_chat_model(
-    request: Request, response: Response, runtime: RuntimeDep, model: str | None = None
+    response: Response, runtime: RuntimeDep, model: str | None = None
 ) -> ChatModel:
     """Resolve supported effort choices before creating a thread."""
     settings = await effective_settings(runtime)
-    _, defaults = await chat_defaults(request, runtime)
     response.headers["Cache-Control"] = "private, no-store"
-    return await primary_chat_model(runtime, settings, model, defaults.get("primary"))
+    return await primary_chat_model(runtime, settings, model)
 
 
 @router.get("/sessions/{session_id}/chat-model")
-async def get_chat_model(
-    session_id: UUID, request: Request, response: Response, runtime: RuntimeDep
-) -> ChatModel:
+async def get_chat_model(session_id: UUID, response: Response, runtime: RuntimeDep) -> ChatModel:
     session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-    model = await preview_chat_model(request, response, runtime, session.model_override)
+    model = await preview_chat_model(response, runtime, session.model_override)
     return model.model_copy(update={"effort": applied_effort(model, session.reasoning_override)})
 
 
 @router.patch("/sessions/{session_id}")
 async def edit_session(
-    session_id: UUID, payload: SessionEdit, db: DbDep, request: Request, runtime: RuntimeDep
+    session_id: UUID, payload: SessionEdit, db: DbDep, runtime: RuntimeDep
 ) -> SessionView:
     changes = payload.model_dump(exclude_unset=True)
-    if payload.model_override and chatgpt_plan.is_plan_model(payload.model_override):
-        service = local_chatgpt(request, runtime)
-        if service is None:
-            raise HTTPException(403, "ChatGPT plan models are available on local Fleet only")
-        await asyncio.to_thread(service.validate_model, payload.model_override)
     conditions = [store.Session.id == session_id, store.Session.deleting.is_(False)]
     if reasoning := payload.reasoning_override:
         session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
         settings = await effective_settings(runtime)
-        _, defaults = await chat_defaults(request, runtime)
         model = await primary_chat_model(
-            runtime,
-            settings,
-            changes.get("model_override", session.model_override),
-            defaults.get("primary"),
+            runtime, settings, changes.get("model_override", session.model_override)
         )
         if reasoning.model != model.id:
             raise HTTPException(409, "The active model changed. Select thinking effort again.")
