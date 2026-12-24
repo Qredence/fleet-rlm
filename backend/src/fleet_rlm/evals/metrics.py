@@ -1,22 +1,16 @@
 """Turn one evaluated case into the score and feedback DSPy uses."""
 
 import ast
-import json
 import re
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any
 
 import dspy
 
-from ..datasets import LabelCountVerifier, parse_verifier
+from ..datasets import parse_verifier
 from ..dspy_internals import ScoreWithFeedback
-from .verifiers import (
-    DuplicateKeyError,
-    evaluate_verifier,
-    load_strict_json,
-    normalize_artifact_key,
-)
+from .verifiers import evaluate_verifier
 
 _ITERATION_LIMIT_MULTIPLIER = 0.75
 _PYTHON_ERROR_PENALTY = 0.05
@@ -32,124 +26,17 @@ class RlmCaseOutcome:
     correctness: float
     passed: bool
     feedback: str
-    blocking: bool
     telemetry: dict[str, Any]
 
 
-def telemetry_dict(pred: Any) -> dict[str, Any]:
-    raw = getattr(pred, "telemetry", None)
-    telemetry: dict[str, Any] = {}
-    if isinstance(raw, Mapping):
-        telemetry = dict(raw)
-    elif hasattr(raw, "__dataclass_fields__"):
-        telemetry = asdict(raw)
-    elif raw is not None:
-        telemetry = {
-            key: getattr(raw, key)
-            for key in (
-                "root_actions",
-                "child_rlms",
-                "sub_lm_queries",
-                "python_errors",
-                "web_calls",
-                "repeated_web_opens",
-                "web_exhausted",
-                "completion",
-                "error_samples",
-                "elapsed_ms",
-            )
-            if hasattr(raw, key)
-        }
-    if isinstance(pred, dspy.Prediction) and (usage := pred.get_lm_usage()):
-        telemetry["lm_usage"] = usage
-    return telemetry
-
-
-def label_count_evidence(
-    expected: Mapping[str, str],
-    payload: bytes | str | None,
-    answer: str,
-    *,
-    label: str,
-    count_key: str,
-) -> dict[str, Any]:
-    """Reconcile the observed artifact with source IDs independently of the final answer."""
-    duplicate = False
-    try:
-        labels = load_strict_json(payload) if payload else None
-    except (ValueError, RecursionError) as error:
-        duplicate = isinstance(error, DuplicateKeyError)
-        labels = None
-    try:
-        result = load_strict_json(answer)
-    except (ValueError, RecursionError):
-        result = None
-    submitted = (
-        result[count_key] if isinstance(result, dict) and set(result) == {count_key} else None
-    )
-    schema = type(submitted) is int
-    valid = isinstance(labels, dict) and all(
-        isinstance(v, str) and v.strip() for v in labels.values()
-    )
-    missing = extra = wrong = counted = accuracy = None
-    if isinstance(labels, dict):
-        missing = len(expected.keys() - labels.keys())
-        extra = len(labels.keys() - expected.keys())
-        wrong = sum(labels[k] != expected[k] for k in expected.keys() & labels.keys())
-        accuracy = (len(expected) - missing - wrong) / len(expected)
-        if valid and missing == extra == 0:
-            counted = sum(v == label for v in labels.values())
-    coverage = counted is not None
-    matches = submitted == counted if coverage and schema else None
-    return {
-        "passed": coverage and wrong == 0 and matches is True,
-        "rows": len(expected),
-        "coverage": coverage,
-        "invalid_artifact": not valid,
-        "duplicate_keys": duplicate,
-        "missing": missing,
-        "extra": extra,
-        "wrong_labels": wrong,
-        "row_accuracy": accuracy,
-        "schema_valid": schema,
-        "count_matches_artifact": matches,
-        "verified_count": counted if wrong == 0 else None,
-        "submitted_count": submitted if schema else None,
-    }
-
-
 def _evaluate_rlm_case(
-    gold: dspy.Example,
-    pred: Any,
-    *,
-    judge_lm: dspy.BaseLM | None = None,
-    graded: bool = False,
+    gold: dspy.Example, pred: Any, *, judge_lm: dspy.BaseLM | None = None
 ) -> RlmCaseOutcome:
-    verifier = parse_verifier(getattr(gold, "verifier", None))
-    blocking = bool(getattr(gold, "blocking", False))
-    telemetry = telemetry_dict(pred)
-    if isinstance(verifier, LabelCountVerifier):
-        path = normalize_artifact_key(verifier.path)
-        artifacts = getattr(pred, "artifacts", {}) or {}
-        evidence = label_count_evidence(
-            verifier.labels,
-            artifacts.get(path),
-            str(getattr(pred, "answer", "")),
-            label=verifier.label,
-            count_key=verifier.count_key,
-        )
-        telemetry["classification"] = evidence
-        passed = evidence["passed"]
-        correctness = (
-            evidence["row_accuracy"]
-            if graded and evidence["count_matches_artifact"]
-            else float(passed)
-        )
-        correctness_feedback = f"Label reconciliation: {json.dumps(evidence)}"
-    else:
-        correctness, passed, correctness_feedback = evaluate_verifier(
-            gold, pred, verifier, judge_lm=judge_lm
-        )
+    raw = getattr(pred, "telemetry", None)
+    telemetry = asdict(raw) if is_dataclass(raw) and not isinstance(raw, type) else dict(raw or {})
+    correctness, passed, correctness_feedback = evaluate_verifier(
+        gold, pred, parse_verifier(getattr(gold, "verifier", None)), judge_lm=judge_lm
+    )
 
     if correctness <= 0.0:
         return RlmCaseOutcome(
@@ -157,7 +44,6 @@ def _evaluate_rlm_case(
             correctness=0.0,
             passed=False,
             feedback=correctness_feedback,
-            blocking=blocking,
             telemetry=telemetry,
         )
 
@@ -209,7 +95,6 @@ def _evaluate_rlm_case(
         correctness=round(correctness, 6),
         passed=passed,
         feedback=" ".join(notes),
-        blocking=blocking,
         telemetry=telemetry,
     )
 
@@ -223,32 +108,20 @@ def rlm_metric(
     program_trace: Any = None,
     *,
     judge_lm: dspy.BaseLM | None = None,
-    diagnostics: bool = True,
-    objectives: bool = False,
-    graded: bool = False,
 ) -> ScoreWithFeedback:
     """Verifier-first hybrid GEPA metric combining correctness with execution discipline."""
     cached = getattr(pred, "_fleet_rlm_outcome", None)
-    if cached is not None and cached[0] is gold and cached[1] is judge_lm and cached[3] == graded:
+    if cached is not None and cached[0] is gold and cached[1] is judge_lm:
         outcome = cached[2]
     else:
-        outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm, graded=graded)
+        outcome = _evaluate_rlm_case(gold, pred, judge_lm=judge_lm)
         if isinstance(pred, dspy.Prediction):
             # Native GEPA reuses this prediction when requesting component feedback.
-            pred._fleet_rlm_outcome = (gold, judge_lm, outcome, graded)
-    feedback = (
-        _predictor_feedback(pred_name, pred_trace, outcome) if diagnostics else outcome.feedback
-    )
-    scores = {
-        "correctness": outcome.correctness,
-        "verified_efficiency": outcome.correctness
-        / (1 + (outcome.telemetry.get("root_actions") or 0) / 10),
-    }
+            pred._fleet_rlm_outcome = (gold, judge_lm, outcome)
     return ScoreWithFeedback(
         score=outcome.score,
-        feedback=feedback,
+        feedback=_predictor_feedback(pred_name, pred_trace, outcome),
         outcome=outcome,
-        objective_scores=scores if objectives else None,
     )
 
 
@@ -297,13 +170,6 @@ def _predictor_feedback(pred_name: str | None, pred_trace: Any, outcome: RlmCase
 
 def decision_value(value: Any) -> Any:
     return getattr(value, "value", value)
-
-
-def decision_probability(value: Any) -> float | None:
-    prob = getattr(value, "probability", None)
-    if isinstance(prob, (int, float)) and not isinstance(prob, bool):
-        return float(prob)
-    return None
 
 
 def skill_sets(gold: dspy.Example, pred: Any) -> tuple[set[str], set[str], set[str]]:

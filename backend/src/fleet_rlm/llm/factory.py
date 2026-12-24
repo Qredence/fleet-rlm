@@ -11,12 +11,12 @@ from urllib.parse import urlsplit
 import dspy
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from ..config import ProviderApiMode, Settings, optimizer_settings_secrets
+from ..config import ProviderApiMode, Settings, settings_secrets
 from .dialects import format_model_and_type
 
 
 class RoleModelConfig(BaseModel):
-    """Host-only credentials shared by the worker and job supervisor."""
+    """A registered provider's model and credentials."""
 
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True, str_strip_whitespace=True)
 
@@ -48,14 +48,10 @@ class RoleModelConfig(BaseModel):
         return value or None
 
 
-def optimizer_secrets[K: str](
-    settings: Settings,
-    database_url: str | None = None,
-    roles: Mapping[K, RoleModelConfig] | None = None,
-) -> list[str]:
-    """Collect provider secrets for redaction in both supervisor and worker outputs."""
-    secrets = optimizer_settings_secrets(settings, database_url)
-    for spec in (roles or {}).values():
+def optimizer_secrets[K: str](settings: Settings, roles: Mapping[K, RoleModelConfig]) -> list[str]:
+    """Collect the secrets to remove from what an optimizer reports."""
+    secrets = settings_secrets(settings)
+    for spec in roles.values():
         if spec.api_key:
             secrets.append(spec.api_key)
         if spec.base_url:
@@ -86,21 +82,6 @@ def optimizer_secrets[K: str](
 # Providers without a key send this placeholder, because DSPy refuses an empty key and would
 # otherwise read one from the host environment.
 KEYLESS_API_KEY = "fleet-keyless"
-
-
-def normalize_decision_model(
-    model: str | None,
-    *,
-    dialect: str | None = None,
-    api_mode: ProviderApiMode = "auto",
-) -> str | None:
-    cleaned = (model or "").strip()
-    if dialect is None and cleaned.lower().startswith(("typesafe:", "typesafe/")):
-        dialect, cleaned = "typesafe", cleaned[9:].strip()
-    try:
-        return format_model_and_type(dialect, api_mode, cleaned)[0]
-    except ValueError:
-        return None
 
 
 def is_floating_decision_model(model: str | None) -> bool:

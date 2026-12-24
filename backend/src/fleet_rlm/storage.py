@@ -5,7 +5,6 @@ import hashlib
 from collections.abc import Awaitable, Callable
 from contextlib import closing, suppress
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
@@ -26,21 +25,6 @@ class StorageObjectMissing(StorageError):
 
 class StorageIntegrityError(StorageError):
     """The returned bytes differ from the committed file record."""
-
-
-def private_temp_path(target: Path) -> Path:
-    with NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as handle:
-        return Path(handle.name)
-
-
-def write_private_file(target: Path, data: bytes) -> Path:
-    """Publish a complete file with owner-only permissions."""
-    temporary = private_temp_path(target)
-    try:
-        temporary.write_bytes(data)
-        return temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 async def _transfer[T](
@@ -108,14 +92,6 @@ class ObjectStorage:
     @classmethod
     def new_key(cls, session_id: UUID) -> str:
         return f"{cls.prefix(session_id)}{uuid4().hex}"
-
-    @staticmethod
-    def optimization_artifact_key(job_id: UUID, target: str) -> str:
-        return f"optimizations/artifacts/{job_id}/{target}.json"
-
-    @staticmethod
-    def optimization_dataset_key(dataset_id: UUID) -> str:
-        return f"optimizations/datasets/{dataset_id}.jsonl"
 
     async def put_object(self, key: str, path: Path) -> tuple[str, int]:
         """Upload and SHA-256 verify a non-session object, aborting any failed multipart upload."""

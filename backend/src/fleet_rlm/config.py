@@ -121,7 +121,6 @@ class Settings(BaseSettings):
     decision_model: str = "typesafe:jev-latest"
     credentials_encryption_key: SecretStr | None = Field(default=None, repr=False)
     allow_private_llm_endpoints: bool = False
-    allow_local_interpreter: bool = False
 
     rlm_max_iters: RlmMaxIters = 20
     rlm_max_llm_calls: RlmMaxLlmCalls = 50
@@ -131,20 +130,6 @@ class Settings(BaseSettings):
     history_max_chars: HistoryMaxChars = 16_000
 
     skills_dir: Path = Path("skills")
-    # Set only for offline optimization workers: a snapshot of the installed skills in Postgres.
-    installed_skills_file: Path | None = None
-    optimized_program_path: Path | None = None
-    skill_selector_path: Path | None = None
-    memory_gate_path: Path | None = None
-
-    optimization_database_url: SecretStr | None = Field(default=None, repr=False)
-    neon_api_key: SecretStr | None = Field(default=None, repr=False)
-    neon_project_id: str | None = None
-    neon_parent_branch_id: str | None = None
-    optimization_stale_timeout_seconds: int = Field(default=3600, ge=60, le=86_400)
-    optimization_heartbeat_stale_seconds: int = Field(default=300, ge=30, le=86_400)
-    eval_datasets_dir: Path = Path("eval_datasets")
-    artifact_cache_dir: Path | None = None
 
     mlflow_tracking_uri: str | None = None
     mlflow_experiment: str = "fleet-rlm"
@@ -178,12 +163,6 @@ class Settings(BaseSettings):
     @classmethod
     def use_psycopg(cls, value: str) -> str:
         return psycopg_url(value)
-
-    @field_validator("optimization_database_url")
-    @classmethod
-    def use_psycopg_optional(cls, value: SecretStr | None) -> SecretStr | None:
-        raw = value.get_secret_value() if value is not None else ""
-        return SecretStr(psycopg_url(raw)) if raw.strip() else None
 
     @field_validator("credentials_encryption_key")
     @classmethod
@@ -227,18 +206,10 @@ def contains_secret(text: str) -> bool:
     return bool(_SECRET_SCAN_RE.search(text))
 
 
-def database_url_secrets(settings: Settings, *urls: str | None) -> list[str]:
+def database_url_secrets(settings: Settings) -> list[str]:
     """Collect PostgreSQL DSNs and password values for exact-match redaction."""
     secrets = []
-    optimization_url = settings.optimization_database_url
-    for url in (
-        settings.database_url,
-        settings.database_direct_url,
-        optimization_url.get_secret_value() if optimization_url is not None else None,
-        *urls,
-    ):
-        if not url:
-            continue
+    for url in filter(None, (settings.database_url, settings.database_direct_url)):
         secrets.append(url)
         try:
             parts = urlsplit(url)
@@ -253,9 +224,9 @@ def database_url_secrets(settings: Settings, *urls: str | None) -> list[str]:
     return secrets
 
 
-def optimizer_settings_secrets(settings: Settings, *urls: str | None) -> list[str]:
-    """Collect typed host credentials and database URL fragments for optimizer sinks."""
-    values = database_url_secrets(settings, *urls)
+def settings_secrets(settings: Settings) -> list[str]:
+    """Collect typed host credentials and database URL fragments."""
+    values = database_url_secrets(settings)
     values.extend(value.get_secret_value() for _, value in settings if isinstance(value, SecretStr))
     return values
 

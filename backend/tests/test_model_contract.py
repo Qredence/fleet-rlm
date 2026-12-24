@@ -23,10 +23,7 @@ from fleet_rlm.evals import judge
 from fleet_rlm.http.turn.project_files import ProjectFiles
 from fleet_rlm.http.turn.workspace import session_tools
 from fleet_rlm.interpreter import make_interpreter_factory
-from fleet_rlm.optimize import offline, rlm_cases
 from fleet_rlm.optimize.cases import AgentCases
-from fleet_rlm.optimize.datasets import load_rlm_dataset
-from fleet_rlm.resources import BACKEND_ROOT
 
 RUN_ID = "11111111-1111-1111-1111-111111111111"
 
@@ -129,7 +126,7 @@ def test_program_state(settings, golden):
     """A fresh program, a state the optimizer saves, and the program that state loads into."""
     lm = DummyLM([])
     fresh = rlm.build_program(settings, [tools.delegation_tool(_unused)], sub_lm=lm)
-    saved = rlm.canonical_rlm_state(settings, lm, None)
+    saved = rlm.build_program(settings, [], sub_lm=lm).dump_state()
     action = saved["generate_action"]["signature"]
     action["instructions"] = "Prefer primary sources.\n" + action["instructions"]
     loaded = rlm.build_program(
@@ -184,24 +181,6 @@ def test_skill_routing(registry, settings, golden):
     golden("skill_routing", {"task": task, "digests": digests})
 
 
-# Workbooks built for rlm.jsonl record their creation time, so only challenge-v1 hashes its files.
-@pytest.mark.parametrize(("name", "freeze"), [("rlm", False), ("challenge-v1/cases", True)])
-def test_dataset_provenance(name, freeze, registry, settings, monkeypatch, golden):
-    """Frozen searches compare these digests with the ones in their report."""
-    monkeypatch.setattr(
-        rlm_cases, "_bundled_support_digests", lambda: {name: name for name in registry.pin_names()}
-    )
-    path = BACKEND_ROOT / "eval_datasets" / f"{name}.jsonl"
-    examples = load_rlm_dataset(path, settings=settings, registry=registry)
-    specs, _ = rlm_cases.build_case_specs(examples, freeze_fixtures=freeze)
-    splits = {
-        split: [example for example in examples if example.split == split]
-        for split in ("train", "val", "holdout")
-    }
-    provenance = rlm_cases.dataset_provenance(examples, splits, specs)
-    golden(f"provenance_{Path(name).parts[0]}", provenance)
-
-
 async def test_host_tools(web_settings, registry, selection, golden):
     host = skills.load_host_tools(registry, selection, web_settings)
     groups = {
@@ -209,7 +188,6 @@ async def test_host_tools(web_settings, registry, selection, golden):
         "skills": skills.skill_read_tools(registry, web_settings, RunActivity()),
         "web": tools.bind(tuple(host), host),
         "session": _session_and_project_tools(),
-        "offline": offline._build_offline_tools(include_web_tools=True),
     }
     golden(
         "host_tools",

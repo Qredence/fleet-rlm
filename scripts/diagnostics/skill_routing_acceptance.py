@@ -19,8 +19,7 @@ from time import monotonic
 import dspy
 from fleet_rlm import skills
 from fleet_rlm.config import Settings
-from fleet_rlm.datasets import SkillRow, checked, read_jsonl
-from fleet_rlm.optimize.datasets import load_skills_dataset
+from fleet_rlm.optimize.programs import skill_examples
 
 ROOT = Path(__file__).resolve().parents[2]
 DATASET = ROOT / "backend/eval_datasets/skill_routing_implicit.jsonl"
@@ -127,17 +126,13 @@ def evaluate(args, scratch: Path):
     if not model.startswith("typesafe:jev-") or model.endswith(("latest", "preview")):
         raise ValueError("Set FLEET_DECISION_MODEL to an exact Jev version")
     catalog = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-    project_rows = [
-        checked(
-            SkillRow.model_validate, row, location=f"{args.dataset}:{index}"
-        ).project
-        for index, row in read_jsonl(args.dataset)
-    ]
-    project = bool(project_rows) and all(project_rows)
+    lines = args.dataset.read_text().splitlines()
+    labeled = [json.loads(line) for line in lines if line.strip()]
+    project = all(row.get("project") for row in labeled)
     registry = catalog if project else catalog.with_installed([INSTALLED.read_bytes()])
     if state is not None:
         check_calibration(state, registry, settings)
-    dataset = load_skills_dataset(args.dataset, registry, settings=settings)
+    dataset = skill_examples(labeled, registry, settings)
     rows = [ex for ex in dataset if ex.split == "holdout"]
     if not rows:
         raise ValueError("No holdout examples")

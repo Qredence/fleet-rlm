@@ -360,9 +360,9 @@ def optimize(
     model: Annotated[str | None, typer.Option(help="Use this model instead of yours")] = None,
 ) -> None:
     """Score or improve a program with DSPy."""
-    from .datasets import DatasetValidationError
+    from .datasets import read_dataset
     from .db import OptimizationBusyError
-    from .optimize_runs import BUILTIN, Request, builtin_rows, read_rows
+    from .optimize_runs import BUILTIN, Request, builtin_rows
 
     tk = toolkit()
     load_dotenv(ENV_FILE, override=False)  # DSPy reads TYPESAFE_API_KEY from the environment.
@@ -375,11 +375,11 @@ def optimize(
             budget=budget,
             model=model,
             dataset=dataset.name if dataset else BUILTIN,
-            rows=read_rows(program, dataset.read_bytes()) if dataset else builtin_rows(program),
+            rows=read_dataset(dataset.read_bytes(), program) if dataset else builtin_rows(program),
         )
         with tk, tk.progress("Starting…", tag="optimize") as progress:
             run = asyncio.run(_optimize(settings, request, progress.log))
-    except (DatasetValidationError, OptimizationBusyError, ValueError) as error:
+    except (OptimizationBusyError, ValueError) as error:
         raise _fail(tk, str(error)) from None
     if run is None or run.status != "completed":
         raise _fail(tk, run.error if run and run.error else "Cancelled")

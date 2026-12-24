@@ -1,10 +1,8 @@
 """The workspace DSPy program, its prompts and its saved state."""
 
-import json
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from copy import deepcopy
-from pathlib import Path
 from typing import Any, cast
 
 import dspy
@@ -86,10 +84,6 @@ class WorkspaceTask(dspy.Signature):
     )
 
 
-# Every invocation path, dataset and replayed example supplies exactly these inputs.
-INPUT_NAMES = tuple(WorkspaceTask.input_fields)
-
-
 def build_program(
     settings: Settings,
     tools: Sequence[Callable | dspy.Tool],
@@ -110,9 +104,6 @@ def build_program(
     )
     if optimized_state is not None:
         program.load_state(deepcopy(optimized_state))
-    elif settings.optimized_program_path is not None:
-        program.load(settings.optimized_program_path)
-    if optimized_state is not None or settings.optimized_program_path is not None:
         # Keep optimized prompt state, with request-local serving model and endpoint selection.
         program.set_lm(None)
         action_signature = program.generate_action.signature
@@ -276,41 +267,6 @@ def apply_submission_guidance(program: dspy.RLM) -> None:
     program.generate_action.signature = updated
 
 
-def save_program(target: dspy.Module, output_path: Path) -> None:
-    to_save = target.deepcopy() if hasattr(target, "deepcopy") else target
-    if hasattr(to_save, "generate_action"):
-        action_sig = getattr(to_save.generate_action, "signature", None)
-        if action_sig is not None:
-            cleaned = strip_dynamic_tool_docs(action_sig.instructions or "")
-            to_save.generate_action.signature = action_sig.with_instructions(cleaned)
-    to_save.set_lm(None)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    to_save.save(output_path)
-
-
-def read_rlm_state(path: Path, settings: Settings, sub_lm: dspy.BaseLM) -> dict[str, Any]:
-    if path.suffix != ".json":
-        raise ValueError(f"Optimized program path must end with .json, received: {path}")
-    state = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(state, dict):
-        raise ValueError(f"Optimized program state in {path} must be a JSON object")
-    build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
-    return state
-
-
-def canonical_rlm_state(
-    settings: Settings, sub_lm: dspy.BaseLM, state: dict[str, Any] | None
-) -> dict[str, Any]:
-    with dspy.context(interpreter_factory=None):
-        program = build_program(
-            settings.model_copy(update={"optimized_program_path": None}),
-            [],
-            sub_lm=sub_lm,
-            optimized_state=state,
-        )
-    return program.dump_state()
-
-
 def bind_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> dspy.RLM:
     """Copy a program for one run. The copy keeps its prompts and gets that run's tools."""
     named = {str(tool.name): tool for tool in tools}
@@ -318,13 +274,3 @@ def bind_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> dspy.RLM:
     copy = program.deepcopy()
     copy.sub_lm = program.sub_lm  # As in chat, every query counts on the model itself.
     return replace_tools(copy, named, lambda text: strip_dynamic_tool_docs(text) + docs)
-
-
-def scope_tools(program: dspy.RLM, spawn_enabled: bool, web_enabled: bool) -> dspy.RLM:
-    """Scope tools to this case while sharing GEPA's declared predictors."""
-    hidden = set() if spawn_enabled else {"spawn_agent"}
-    if not web_enabled:
-        hidden |= {"web_search", "web_open"}
-    tools = {name: tool for name, tool in program.tools.items() if name not in hidden}
-    docs = tool_docs(program, tools)
-    return replace_tools(program, tools, lambda text: strip_dynamic_tool_docs(text) + docs)

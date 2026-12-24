@@ -35,7 +35,6 @@ from fleet_rlm.llm import (
     mask_secret_hint,
     resolve_decision_lm,
     settings_lm,
-    validate_database_url,
     validate_endpoint_url,
 )
 
@@ -215,8 +214,6 @@ def test_ssrf_always_blocks_metadata_link_local_and_multicast(
         validate_endpoint_url("https://evil.example.test/v1", allow_private=False)
     with pytest.raises(EndpointValidationError):
         validate_endpoint_url("https://evil.example.test/v1", allow_private=True)
-    with pytest.raises(EndpointValidationError):
-        validate_database_url("postgresql://user:pass@evil.example.test/neondb", allow_private=True)
 
 
 @pytest.mark.parametrize(
@@ -251,14 +248,6 @@ def test_ssrf_private_and_loopback_respects_allow_private(
     assert (
         validate_endpoint_url("https://local-llm.internal:11434/v1/", allow_private=True)
         == "https://local-llm.internal:11434/v1"
-    )
-    with pytest.raises(EndpointValidationError):
-        validate_database_url("postgresql://u:p@local-db.internal/neondb", allow_private=False)
-    assert (
-        validate_database_url(
-            "postgresql://u:p@local-db.internal/neondb?sslmode=disable", allow_private=True
-        )
-        == "postgresql+psycopg://u:p@local-db.internal/neondb?sslmode=disable"
     )
 
 
@@ -300,14 +289,9 @@ def test_bad_urls_are_refused_without_quoting_them(
     monkeypatch: pytest.MonkeyPatch, rest: str
 ) -> None:
     _mock_dns(monkeypatch, ["93.184.216.34"])
-    for check, url in (
-        (validate_endpoint_url, rest and f"https:{rest}"),
-        (validate_database_url, rest and f"postgresql:{rest}"),
-        (validate_endpoint_url, "https://h/a b"),
-        (validate_database_url, "postgresql://h/a\nb"),
-    ):
+    for url in (rest and f"https:{rest}", "https://h/a b", "https://h/a\nb"):
         with pytest.raises(EndpointValidationError) as error:
-            check(url)
+            validate_endpoint_url(url)
         assert "hunter2" not in str(error.value)
 
 
@@ -646,20 +630,11 @@ def test_decision_lm_preserves_injection_and_matching_context():
         assert resolve_decision_lm(settings).model == settings.decision_model
 
 
-def test_normalize_and_floating_decision_models() -> None:
+def test_floating_decision_models() -> None:
     from uuid import uuid4
 
-    from fleet_rlm.llm import is_floating_decision_model, normalize_decision_model
+    from fleet_rlm.llm import is_floating_decision_model
 
-    assert normalize_decision_model(None) is None
-    assert normalize_decision_model("   ") is None
-    assert normalize_decision_model("typesafe:", dialect="typesafe") is None
-    assert normalize_decision_model(" typesafe/jev-1.14.0 ") == "typesafe:jev-1.14.0"
-    for saved in ("jev-1.14.0", "typesafe:jev-1.14.0", "typesafe/jev-1.14.0"):
-        assert normalize_decision_model(saved, dialect="typesafe") == "typesafe:jev-1.14.0"
-    for saved in ("gateway-model", "openai-chat:gateway-model"):
-        gateway = normalize_decision_model(saved, dialect="openai_compatible")
-        assert gateway == "openai-chat:gateway-model"
     for model in (
         "typesafe:jev-latest",
         "  typesafe:jev-latest  ",

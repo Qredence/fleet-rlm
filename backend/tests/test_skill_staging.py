@@ -6,7 +6,8 @@ import re
 import shutil
 import stat
 import sys
-from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextlib import contextmanager
+from dataclasses import replace
 from itertools import combinations
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -16,12 +17,10 @@ from uuid import uuid4
 import dspy
 import pytest
 
-from fleet_rlm import agent, datasets, skill_revision_eval, skills, workspace_files
+from fleet_rlm import agent, skills, workspace_files
 from fleet_rlm.config import Settings
 from fleet_rlm.http.turn import execution as turn_module
 from fleet_rlm.interpreter import SandboxStartupError
-from fleet_rlm.optimize import offline as offline_module
-from fleet_rlm.optimize import rlm_cases
 
 
 def _test_settings(skills_dir: Path) -> Settings:
@@ -182,11 +181,6 @@ def test_skill_support_files_filters_exclusions_and_ignores_installed(
     ]
     assert support["scripts/recalc.py"] == b"print('recalc')\n"
     assert support["references/recipes.md"] == b"# Recipes\n"
-
-    digest_a = skills.skill_support_digest(support)
-    digest_reordered = skills.skill_support_digest(dict(reversed(list(support.items()))))
-    assert digest_a == digest_reordered
-    assert digest_a != skills.skill_support_digest({**support, "scripts/recalc.py": b"changed"})
 
     installed = skills.parse_installed_skill(_make_skill_md("demo-skill", "Installed body."))
     assert skills.skill_support_files(installed) == {}
@@ -434,7 +428,7 @@ async def test_stage_bundled_skill_files_fast_path_fallback_and_cache(
         _unlock_tree(opt_root)
 
 
-def test_workspace_case_provenance_and_offline_wiring(
+def test_active_skills_name_their_staged_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bundled_root = tmp_path / "bundled"
@@ -445,189 +439,24 @@ def test_workspace_case_provenance_and_offline_wiring(
         body="Use recalc.",
         scripts={"recalc.py": b"v = 1\n"},
     )
-    settings = _test_settings(bundled_root)
-    selection = skills.SkillSelection(
-        active_skills=(demo,),
-        scores=MappingProxyType({"demo-skill": 1.0}),
-        allowed_tools=(),
-        pins=("demo-skill",),
-    )
-    lm = dspy.LM("openai/gpt-4o-mini", api_key="test")
-    workspace = agent.Workspace(
-        settings,
-        inputs=agent.WorkspaceInputs(task="Run demo", files_manifest=[], memories=[]),
-        root_lm=lm,
-        sub_lm=lm,
-        run_id="run-1",
-        emit=AsyncMock(),
-        interpreter_factory=lambda **_kwargs: SimpleNamespace(abort=AsyncMock()),
-        selection=selection,
-        skill_dirs={"demo-skill": "/opt/skills/demo-skill"},
-    )
-    expected_demo_section = (
+    folders = {"demo-skill": "/opt/skills/demo-skill"}
+    line = (
         "Skill dir: /opt/skills/demo-skill (scripts/recalc.py; "
-        "run scripts directly, do not dump source/refs unless stuck)\nUse recalc."
+        "run scripts directly, do not dump source/refs unless stuck)\n"
     )
-    assert expected_demo_section in workspace.active_skills
+    rendered = skills.render_active_skills([demo], skill_dirs=folders)
+    assert rendered == f"## demo-skill\n{line}Use recalc."
 
-    example = dspy.Example(
-        case_id="case-1",
-        task="Run demo",
-        files_manifest=[],
-        memories=[],
-        active_skills=skills.render_active_skills([demo]),
-        prior_turns=[],
-        project_instructions="",
-        skill_names=["demo-skill"],
-    ).with_inputs("task", "files_manifest", "memories", "active_skills", "prior_turns")
-    assert datasets.CaseSpec(case_id="empty").skill_names == ()
-    specs, _ = rlm_cases.build_case_specs([example])
-    assert specs["case-1"].skill_names == ("demo-skill",)
-
-    prov_before = rlm_cases.dataset_provenance([example], {"train": [example]}, specs)
-    assert "case-1" in prov_before["skill_support_sha256"]
-
-    (bundled_root / "demo-skill" / "scripts" / "recalc.py").write_bytes(b"v = 2\n")
-    prov_after = rlm_cases.dataset_provenance([example], {"train": [example]}, specs)
-    assert (
-        prov_after["skill_support_sha256"]["case-1"]
-        != prov_before["skill_support_sha256"]["case-1"]
-    )
-    assert prov_after["dataset_sha256"] != prov_before["dataset_sha256"]
-
-    # OfflineWorkspaceProgram stages bundled skill files and re-renders active_skills.
-    seen_active_skills: list[str] = []
-
-    async def fake_stage_files(_sandbox, _files, *, timeout):
-        return []
-
-    async def fake_stage_skills(_sandbox, active, *, timeout):
-        assert [s.name for s in active] == ["demo-skill"]
-        return {"demo-skill": "/opt/skills/demo-skill"}
-
-    async def fake_collect(_sandbox, _paths, *, settings):
-        return {}
-
-    slot = SimpleNamespace(sandbox=object(), factory=lambda **_kwargs: None)
-    pool = SimpleNamespace(checkout=lambda: nullcontext(slot), run_coro=asyncio.run)
-    monkeypatch.setattr(workspace_files, "stage_workspace_bytes", fake_stage_files)
-    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", fake_stage_skills)
-    monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", fake_collect)
-
-    program = offline_module.OfflineWorkspaceProgram(
-        settings,
-        sub_lm=lm,
-        pool=pool,
-        case_specs=specs,
-    )
-
-    def fake_rlm_forward(**kwargs):
-        seen_active_skills.append(str(kwargs["active_skills"]))
-        return dspy.Prediction(answer="ok", artifact_paths=[], trajectory=[])
-
-    monkeypatch.setattr(program.rlm, "forward", fake_rlm_forward)
-    pred = program(task="Run demo", active_skills=example.active_skills, case_id="case-1")
-    assert pred.answer == "ok"
-    assert len(seen_active_skills) == 1
-    assert expected_demo_section in seen_active_skills[0]
-
-    # Partially unresolved skill_names must still stage resolved skills without dropping text.
-    mixed_spec = datasets.CaseSpec(
-        case_id="case-mixed",
-        skill_names=("demo-skill", "missing-skill"),
-    )
-    mixed_program = offline_module.OfflineWorkspaceProgram(
-        settings,
-        sub_lm=lm,
-        pool=pool,
-        case_specs={"case-mixed": mixed_spec},
-    )
-    mixed_active = "## demo-skill\nUse recalc.\n\n## missing-skill\nCustom body."
-    staged_names: list[list[str]] = []
-
-    async def record_stage_skills(_sandbox, active, *, timeout):
-        staged_names.append([s.name for s in active])
-        return {"demo-skill": "/opt/skills/demo-skill"}
-
-    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", record_stage_skills)
-    preserved = mixed_program._stage_case_skills(slot, mixed_spec, mixed_active)
-    assert staged_names == [["demo-skill"]]
-    assert preserved == mixed_active
-
-    # settings.skills_dir override without support files must not be replaced by bundled copy.
-    override_dir = tmp_path / "override-skills"
-    _create_bundled_demo_skill(override_dir, "demo-skill", body="Override body.")
-    override_spec = datasets.CaseSpec(case_id="case-override", skill_names=("demo-skill",))
-    override_program = offline_module.OfflineWorkspaceProgram(
-        _test_settings(override_dir),
-        sub_lm=lm,
-        pool=pool,
-        case_specs={"case-override": override_spec},
-    )
-    override_active = "## demo-skill\nOverride body."
-    staged_names.clear()
-
-    async def empty_stage_skills(_sandbox, active, *, timeout):
-        staged_names.append([s.name for s in active])
-        return {}
-
-    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", empty_stage_skills)
-    monkeypatch.setattr(override_program.rlm, "forward", fake_rlm_forward)
-    assert override_program._stage_case_skills(slot, override_spec, override_active) == (
-        override_active
-    )
-    assert staged_names == [["demo-skill"]]
-
-    # Explicit active_skills body differing from registry is preserved while Skill dir is injected.
-    candidate_active = skills.render._ActiveSkills("## demo-skill\nCandidate instruction body.")
-    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", record_stage_skills)
-    seen_active_skills.clear()
-    pred = program(task="Run demo", active_skills=candidate_active, case_id="case-1")
-    assert pred.answer == "ok"
-    assert len(seen_active_skills) == 1
-    assert "Candidate instruction body." in seen_active_skills[0]
-    assert "Use recalc." not in seen_active_skills[0]
-    assert "Skill dir: /opt/skills/demo-skill" in seen_active_skills[0]
-
-    # Oversized _ActiveSkills retains section-aware rlm_preview() after directory injection.
-    long_active = skills.render._ActiveSkills(
-        "## demo-skill\n## Workflow\n" + ("x" * 2500) + "\n\n## second-skill\n" + ("y" * 2500)
-    )
-    injected = skills.inject_skill_dirs(
-        long_active, [demo], {"demo-skill": "/opt/skills/demo-skill"}
-    )
-    assert isinstance(injected, skills.render._ActiveSkills)
-    preview = injected.rlm_preview()
-    assert "Skill dir: /opt/skills/demo-skill" in preview
-    assert "## Workflow\nOmitted." not in preview
+    # A long skill's own headings stay part of it in the preview.
+    detailed = replace(demo, body="## Details\n" + "x" * 2500)
+    second = replace(demo, name="second-skill", body="y" * 2500)
+    preview = skills.render_active_skills([detailed, second], skill_dirs=folders).rlm_preview()
+    assert line in preview
+    assert "## Details\nOmitted." not in preview
     assert "## second-skill\nOmitted. Read active_skills[" in preview
-    assert "Skill dir: /opt/skills/demo-skill" in injected
-
-    # Rendered _ActiveSkills keeps top-level spans across inject_skill_dirs with ## headings.
-    detailed_demo = skills.SkillDefinition(
-        name=demo.name,
-        description=demo.description,
-        body="## Details\n" + ("x" * 2500),
-        path=demo.path,
-    )
-    second_skill = skills.SkillDefinition(
-        name="second-skill",
-        description="Second.",
-        body="y" * 2500,
-        path=demo.path,
-    )
-    rendered_active = skills.render_active_skills([detailed_demo, second_skill])
-    rendered_injected = skills.inject_skill_dirs(
-        rendered_active, [detailed_demo, second_skill], {"demo-skill": "/opt/skills/demo-skill"}
-    )
-    assert isinstance(rendered_injected, skills.render._ActiveSkills)
-    rendered_preview = rendered_injected.rlm_preview()
-    assert "Skill dir: /opt/skills/demo-skill" in rendered_preview
-    assert "## Details\nOmitted." not in rendered_preview
-    assert "## second-skill\nOmitted. Read active_skills[" in rendered_preview
 
 
-async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
+async def test_a_turn_stages_skills_and_passes_their_folders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bundled_root = tmp_path / "bundled"
@@ -647,7 +476,6 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         automatic_available=True,
     )
 
-    # 1. TurnExecution.invoke stages skills inside fleet.skills.stage span and passes skill_dirs.
     spans: list[str] = []
 
     @contextmanager
@@ -685,7 +513,6 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         sessionmaker=Mock(),
         settings=settings,
         skills=skills.SkillRegistry((demo,)),
-        optimized_program_state=None,
     )
     execution = turn_module.TurnExecution(
         request=Mock(),
@@ -712,37 +539,6 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         selection.active_skills,
         timeout=settings.daytona_exec_timeout_seconds,
     )
-    assert captured_workspaces[0].skill_dirs == {"skill-creator": "/opt/skills/skill-creator"}
-    assert (
-        "Skill dir: /opt/skills/skill-creator (scripts/check.py; "
-        "run scripts directly, do not dump source/refs unless stuck)\n"
-    ) in captured_workspaces[0].active_skills
-
-    # 2. skill_revision_eval.evaluate stages skills inside turn() and passes skill_dirs.
-    captured_workspaces.clear()
-    stage_mock.reset_mock()
-
-    @asynccontextmanager
-    async def fake_daytona(_settings):
-        yield object()
-
-    @asynccontextmanager
-    async def fake_sandbox(_client, _settings):
-        yield SimpleNamespace(id="sbx-rev")
-
-    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", Mock())
-    monkeypatch.setattr(skill_revision_eval.llm, "role_lm", lambda _: lm)
-    monkeypatch.setattr(skill_revision_eval, "select_skills", Mock(return_value=selection))
-    monkeypatch.setattr(skill_revision_eval.interpreter, "make_daytona_client", fake_daytona)
-    monkeypatch.setattr(skill_revision_eval.interpreter, "ephemeral_sandbox", fake_sandbox)
-    monkeypatch.setattr(
-        skill_revision_eval.interpreter, "make_interpreter_factory", lambda *_a, **_kw: Mock()
-    )
-    monkeypatch.setattr(workspace_files, "stage_workspace_bytes", AsyncMock(return_value=[]))
-    credentials = {role: SimpleNamespace(provider_name="Test") for role in ("root_lm", "sub_lm")}
-    report = await skill_revision_eval.evaluate(settings, credentials, Mock())
-    assert report["routing"]["passed"] is True
-    assert stage_mock.await_count == 1
     assert captured_workspaces[0].skill_dirs == {"skill-creator": "/opt/skills/skill-creator"}
     assert (
         "Skill dir: /opt/skills/skill-creator (scripts/check.py; "

@@ -17,15 +17,3 @@ def bundled(name: str, checkout: str | None = None) -> Path:
 def guest_script(name: str) -> str:
     """The code of a script in guest/. These run inside a sandbox and are never imported here."""
     return (PACKAGE_ROOT / "guest" / f"{name}.py").read_text(encoding="utf-8")
-
-
-def source_files(*names: str) -> dict[str, bytes]:
-    """Read the code of each module or package, so splitting a module keeps it fingerprinted."""
-    files: dict[str, bytes] = {}
-    for name in names:
-        module = PACKAGE_ROOT / f"{name}.py"
-        paths = [module] if module.is_file() else sorted((PACKAGE_ROOT / name).rglob("*.py"))
-        if not paths:
-            raise FileNotFoundError(f"fleet_rlm.{name} has no source files")
-        files |= {path.relative_to(PACKAGE_ROOT).as_posix(): path.read_bytes() for path in paths}
-    return files

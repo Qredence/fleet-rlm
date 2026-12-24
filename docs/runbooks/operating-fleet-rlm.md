@@ -100,20 +100,18 @@ cap. Increasing publication limits alone does not increase the verifier cap.
 
 ## Enable MLflow tracing
 
-For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. API optimization jobs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
+For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
 
 ## Run offline optimization
 
-Use an isolated Neon branch for historical RLM runs. File datasets need no database URL. If supplied, database arguments still undergo primary endpoint checks.
-
 ```bash
 cd backend
-uv run python -m fleet_rlm.optimize --target rlm --database-url "$NEON_BRANCH_URL"
-uv run python -m fleet_rlm.optimize --target skills --dataset skills.jsonl
-uv run python -m fleet_rlm.optimize --target memory --dataset memory.jsonl
+uv run fleet-rlm optimize agent --evaluate
+uv run fleet-rlm optimize skills --dataset skills.jsonl
+uv run fleet-rlm optimize memory
 ```
 
-To tune what chats use, open **Optimization**, choose a program, run **Optimize**, then choose **Use this version** on the run. A **Skill selector** or **Memory gate** version applies only while Settings names the exact decision model it was tuned with, so set an exact release such as `typesafe:jev-1.14.0` first. **Back to default** undoes the choice. Chats ignore `FLEET_SKILL_SELECTOR_PATH` and `FLEET_MEMORY_GATE_PATH`. See the [evaluation guide](../evaluation.md).
+To tune what chats use, open **Optimization**, choose a program, run **Optimize**, then choose **Use this version** on the run. A **Skill selector** or **Memory gate** version applies only while Settings names the exact decision model it was tuned with, so set an exact release such as `typesafe:jev-1.14.0` first. **Back to default** undoes the choice. See the [evaluation guide](../evaluation.md).
 
 To calibrate skill selection, upload a labeled JSONL file under **Optimization → Skill selector** and choose **Optimize**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../backend/eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../backend/eval_datasets/skill_routing_implicit.jsonl). Open the run to see the expected and chosen skills of each case.
 
@@ -142,7 +140,7 @@ A run migrates and tests a disposable branch, then deletes it in teardown. A one
 
 ## Share installed skills across workers
 
-Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores the exact `SKILL.md` text and its SHA-256 in the `installed_skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name, or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Offline optimization workers receive a snapshot of the installed skills, and completed jobs record each skill's revision under `installed_skill_revisions`.
+Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores the exact `SKILL.md` text and its SHA-256 in the `installed_skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name, or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Optimizer runs read the installed skills when they start.
 
 ## Test project publication
 

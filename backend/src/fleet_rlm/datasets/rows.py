@@ -2,13 +2,10 @@
 
 import base64
 import json
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
-from pathlib import Path
+from collections.abc import Callable
 from typing import Annotated, Any, Literal, NamedTuple, Self
 
 from pydantic import (
-    AfterValidator,
     AliasChoices,
     BaseModel,
     BeforeValidator,
@@ -20,20 +17,13 @@ from pydantic import (
 )
 
 from ..config import contains_secret
-from ..opt_spec import OptimizationTarget
+from ..db import ProgramName
 from ..skills import SkillLabelNames, leading_skill_pins
-from .verifiers import AnyText, Flag, NonBlank, known_verifier, nonblank
+from .splits import split_cases
+from .verifiers import AnyText, Flag, NonBlank, nonblank, parse_verifier
 
 type SplitKind = Literal["train", "val", "holdout"]
 
-CHALLENGE_DATASET_ID = "builtin:rlm:challenge-v1"
-CHALLENGE_DATASET_NAME = "Fleet Challenge v1"
-BUILTIN_DATASETS: dict[str, tuple[OptimizationTarget, str]] = {
-    "builtin:skills": ("skills", "skills.jsonl"),
-    "builtin:memory": ("memory", "memory.jsonl"),
-    "builtin:rlm": ("rlm", "rlm.jsonl"),
-    CHALLENGE_DATASET_ID: ("rlm", "challenge-v1/cases.jsonl"),
-}
 MAX_DATASET_BYTES = 10 * 1024 * 1024
 MAX_DATASET_ROWS = 2000
 
@@ -192,29 +182,21 @@ class SkillRow(DatasetRow):
 
 
 class RlmRow(DatasetRow):
-    """A case for the workspace agent. Only the first group of fields can reject an upload."""
+    """A case for the workspace agent."""
 
     task: _Text
     answer: Annotated[str | None, PlainValidator(_string_or_null)] = None
-    verifier: Annotated[dict, AfterValidator(known_verifier)] | None = None
+    verifier: dict | None = None
     skill_names: _List[_SkillName] = []
     prior_turns: _List[PriorTurn] = []
     project_instructions: Annotated[str, PlainValidator(_project_instructions)] = ""
     input_files: InlineFiles = {}
     web_fixtures: dict | None = None
     max_expected_actions: Annotated[int, Field(strict=True, ge=1)] | None = None
+    memories: Any = None
 
     id: _OptionalText = None
-    benchmark: Any = None
-    family: Any = None
-    blocking: Flag = False
     fixture_id: _OptionalText = None
-    active_skills: Any = None
-    files_manifest: Any = None
-    memories: Any = None
-    artifact_paths: Any = None
-    enable_web_tools: Flag | None = None
-    enable_spawn_agent: Flag | None = None
 
     @model_validator(mode="after")
     def _check_answer(self) -> Self:
@@ -223,153 +205,51 @@ class RlmRow(DatasetRow):
         return self
 
 
-def _jsonl_rows(
-    text: str, *, source: Path | None = None, limit: int | None = None
-) -> Iterator[tuple[int, dict[str, Any]]]:
-    count = 0
-    for line_no, raw in enumerate(text.splitlines(), 1):
-        if not raw.strip():
-            continue
-        if limit is not None and count >= limit:
-            raise DatasetValidationError(f"Dataset cannot exceed {limit} rows")
-        location = f"{source}:{line_no}" if source is not None else f"Line {line_no}"
-        try:
-            row = json.loads(raw)
-        except json.JSONDecodeError as error:
-            raise DatasetValidationError(f"{location}: invalid JSON ({error.msg})") from error
-        if not isinstance(row, dict):
-            raise DatasetValidationError(f"{location}: each JSONL line must be a JSON object")
-        count += 1
-        yield line_no, row
+def _json_object(line: str, location: str) -> dict[str, Any]:
+    try:
+        value = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise DatasetValidationError(f"{location}: invalid JSON ({error.msg})") from error
+    if not isinstance(value, dict):
+        raise DatasetValidationError(f"{location}: each JSONL line must be a JSON object")
+    return value
 
 
-def read_jsonl(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
-    if not path.is_file():
-        raise FileNotFoundError(f"Dataset file not found: {path}")
-    return _jsonl_rows(path.read_text(encoding="utf-8"), source=path)
+_ROWS: dict[ProgramName, type[DatasetRow]] = {
+    "agent": RlmRow,
+    "skills": SkillRow,
+    "memory": MemoryRow,
+}
 
 
-def _read_row(
-    target: OptimizationTarget,
-    raw: dict[str, Any],
-    skill_names: SkillLabelNames | None,
-    *,
-    location: str,
-) -> tuple[DatasetRow, bool]:
-    """Return the row, and whether the summary counts it as positive or blocking."""
-    if target == "memory":
-        memory = checked(MemoryRow.model_validate, raw, location=location)
-        return memory, memory.worth_saving
-    if target == "skills":
-        skill = checked(SkillRow.model_validate, raw, location=location)
-        labels = skill.labels(skill_names, location=location)
-        return skill, bool(labels.primary or labels.pinned)
-    case = checked(RlmRow.model_validate, raw, location=location)
-    available = {canonical for canonical, reason in (skill_names or {}).values() if not reason}
-    unknown = [name for name in case.skill_names if name not in available]
-    if available and unknown:
-        raise DatasetValidationError(f"{location}: unknown skill {unknown[0]!r} in 'skill_names'")
-    return case, case.blocking
-
-
-@dataclass
-class _Tally:
-    """Counts the rows, splits and lineages of one dataset."""
-
-    target: OptimizationTarget
-    splits: dict[str, int] = field(
-        default_factory=lambda: dict.fromkeys(("train", "val", "holdout", "unspecified"), 0)
-    )
-    lineages: dict[str, str | None] = field(default_factory=dict)
-    used: set[str] = field(default_factory=set)
-    rows: int = 0
-    groups: int = 0
-    flagged: int = 0
-
-    def add(self, row: DatasetRow, *, flagged: bool, location: str) -> None:
-        self.rows += 1
-        self.flagged += flagged
-        self.splits[row.split or "unspecified"] += 1
-        # Skills and memory have one held-out set, so their val rows count as holdout.
-        split = "holdout" if row.split == "val" and self.target != "rlm" else row.split
-        if split:
-            self.used.add(split)
-        if row.lineage is None:
-            self.groups += 1
-            return
-        self.groups += row.lineage not in self.lineages
-        earlier = self.lineages.get(row.lineage)
-        if split and earlier and split != earlier:
-            raise DatasetValidationError(
-                f"{location}: lineage {row.lineage!r} leaks across multiple dataset splits"
-            )
-        self.lineages[row.lineage] = split or earlier
-
-    def check_splits(self, *, enforce_min_rows: bool) -> None:
-        """A run needs a row, and a lineage of its own, for each of its splits."""
-        needed = ("train", "val", "holdout") if self.target == "rlm" else ("train", "holdout")
-        if enforce_min_rows and self.rows < len(needed):
-            raise DatasetValidationError(
-                f"{self.target.upper()} datasets require at least {len(needed)} rows "
-                f"(found {self.rows})"
-            )
-        if self.used and self.splits["unspecified"]:
-            raise DatasetValidationError("Either all rows or no rows may specify 'split'")
-        if enforce_min_rows and self.used and not self.used.issuperset(needed):
-            raise DatasetValidationError(
-                f"Explicit splits need at least one row each for {', '.join(needed)}"
-            )
-        if enforce_min_rows and not self.used and self.groups < len(needed):
-            raise DatasetValidationError(
-                f"At least {len(needed)} distinct lineages/groups are required "
-                f"for '{self.target}' splits"
-            )
-
-    def summary(self) -> dict[str, Any]:
-        summary = {
-            "row_count": self.rows,
-            "splits": self.splits,
-            "lineage_count": len(self.lineages),
-        }
-        if self.target == "rlm":
-            return {**summary, "blocking_count": self.flagged}
-        return {
-            **summary,
-            "positive_count": self.flagged,
-            "negative_count": self.rows - self.flagged,
-        }
-
-
-def validate_and_summarize_jsonl(
-    raw_bytes: bytes,
-    target: OptimizationTarget,
-    skill_names: SkillLabelNames | None = None,
-    *,
-    strict_secrets: bool = True,
-    enforce_min_rows: bool = True,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Validate an optimization JSONL payload and return its raw rows plus summary metadata."""
-    if len(raw_bytes) > MAX_DATASET_BYTES:
+def read_dataset(raw: bytes, program: ProgramName) -> list[dict[str, Any]]:
+    """Check an upload and return its rows. A row's own names, such as skills, wait for a run."""
+    if len(raw) > MAX_DATASET_BYTES:
         raise DatasetValidationError("Dataset exceeds 10 MiB limit")
     try:
-        text_body = raw_bytes.decode("utf-8")
+        text = raw.decode()
     except UnicodeDecodeError as error:
         raise DatasetValidationError("Dataset must be UTF-8 encoded JSONL") from error
-    if strict_secrets and contains_secret(text_body):
+    if contains_secret(text):
         raise DatasetValidationError(
             "Dataset appears to contain raw credentials or API keys; "
             "remove secrets before uploading"
         )
-
-    rows = []
-    tally = _Tally(target)
-    for line_no, raw in _jsonl_rows(text_body, limit=MAX_DATASET_ROWS):
-        location = f"Line {line_no}"
-        row, flagged = _read_row(target, raw, skill_names, location=location)
-        tally.add(row, flagged=flagged, location=location)
-        rows.append(raw)
-
-    if not rows:
-        raise DatasetValidationError("Dataset contains zero JSONL rows")
-    tally.check_splits(enforce_min_rows=enforce_min_rows)
-    return rows, tally.summary()
+    lines = [(n, line) for n, line in enumerate(text.splitlines(), 1) if line.strip()]
+    if len(lines) > MAX_DATASET_ROWS:
+        raise DatasetValidationError(f"Dataset cannot exceed {MAX_DATASET_ROWS} rows")
+    values, rows = [], []
+    for number, line in lines:
+        location = f"Line {number}"
+        values.append(_json_object(line, location))
+        row = checked(_ROWS[program].model_validate, values[-1], location=location)
+        if isinstance(row, SkillRow):
+            row.labels(None, location=location)
+        elif isinstance(row, RlmRow):
+            checked(parse_verifier, row.verifier, location=f"{location}: verifier")
+        rows.append(row)
+    try:
+        split_cases(program, rows)
+    except ValueError as error:
+        raise DatasetValidationError(str(error)) from error
+    return values

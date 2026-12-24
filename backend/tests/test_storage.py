@@ -1,4 +1,4 @@
-"""Tests for storage.py multipart uploads and dataset validation."""
+"""Tests for storage.py multipart uploads and secret removal."""
 
 from __future__ import annotations
 
@@ -15,11 +15,6 @@ from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 
 from fleet_rlm.config import Settings, scrub_secrets
-from fleet_rlm.datasets import (
-    DatasetValidationError,
-    same_db_endpoint,
-    validate_and_summarize_jsonl,
-)
 from fleet_rlm.storage import (
     ObjectStorage,
     StorageError,
@@ -70,9 +65,9 @@ async def test_storage_put_object_aborts_failed_multipart_and_cleans_corrupt_obj
 
     # 1. upload_part failure must abort the multipart upload
     with pytest.raises(StorageError):
-        await storage.put_object("optimizations/datasets/test.jsonl", source)
+        await storage.put_object("files/test.jsonl", source)
     sdk.abort_multipart_upload.assert_called_once_with(
-        Bucket=storage.bucket, Key="optimizations/datasets/test.jsonl", UploadId="up-1"
+        Bucket=storage.bucket, Key="files/test.jsonl", UploadId="up-1"
     )
     sdk.delete_object.assert_not_called()
 
@@ -86,9 +81,9 @@ async def test_storage_put_object_aborts_failed_multipart_and_cleans_corrupt_obj
         "CompleteMultipartUpload",
     )
     with pytest.raises(StorageError):
-        await storage.put_object("optimizations/datasets/test2.jsonl", source)
+        await storage.put_object("files/test2.jsonl", source)
     sdk.abort_multipart_upload.assert_called_once_with(
-        Bucket=storage.bucket, Key="optimizations/datasets/test2.jsonl", UploadId="up-2"
+        Bucket=storage.bucket, Key="files/test2.jsonl", UploadId="up-2"
     )
 
     # 3. Integrity verification failure after completion deletes the corrupt object
@@ -101,10 +96,8 @@ async def test_storage_put_object_aborts_failed_multipart_and_cleans_corrupt_obj
         "ContentLength": len(content),
     }
     with pytest.raises(StorageIntegrityError):
-        await storage.put_object("optimizations/datasets/test3.jsonl", source)
-    sdk.delete_object.assert_called_once_with(
-        Bucket=storage.bucket, Key="optimizations/datasets/test3.jsonl"
-    )
+        await storage.put_object("files/test3.jsonl", source)
+    sdk.delete_object.assert_called_once_with(Bucket=storage.bucket, Key="files/test3.jsonl")
 
     # 4. Happy path succeeds cleanly
     sdk.delete_object.reset_mock()
@@ -112,43 +105,13 @@ async def test_storage_put_object_aborts_failed_multipart_and_cleans_corrupt_obj
         "Body": StreamingBody(BytesIO(content), len(content)),
         "ContentLength": len(content),
     }
-    assert await storage.put_object("optimizations/datasets/ok.jsonl", source) == (
+    assert await storage.put_object("files/ok.jsonl", source) == (
         digest,
         len(content),
     )
 
 
-def test_opt_datasets_validation_secret_scan_scrub_and_endpoint_normalization() -> None:
-    # Endpoint normalization (default port 5432 + trailing '.')
-    assert same_db_endpoint(
-        "postgresql://u:p@ep-abc.neon.tech./neondb",
-        "postgresql+psycopg://other:pw@EP-ABC.NEON.TECH:5432/neondb/",
-    )
-    assert not same_db_endpoint(
-        "postgresql://u:p@ep-abc.neon.tech:5433/neondb",
-        "postgresql://u:p@ep-abc.neon.tech/neondb",
-    )
-    settings = _make_settings(database_url="postgresql://u:p@primary-host.neon.tech/neondb")
-    assert same_db_endpoint("postgresql://u:p@PRIMARY-HOST.NEON.TECH.:5432/neondb", settings)
-
-    # Expanded secret scanning and recursive scrubbing
-    secret_samples = [
-        "napi_1234567890abcdef",
-        "AKIAIOSFODNN7EXAMPLE",
-        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
-        "https://alice:supersecret@proxy.example.com/path",
-        "xai-abcdef1234567890",
-        "gsk_1234567890abcdefghij",
-        "https://api.example.com/v1?api_key=my_secret_token_99",
-    ]
-    for sample in secret_samples:
-        bad_jsonl = (
-            f'{{"task": "{sample.replace(chr(10), " ")}", "worth_saving": false}}\n'
-            '{"task": "second row", "worth_saving": true}\n'
-        ).encode()
-        with pytest.raises(DatasetValidationError, match="credentials or API keys"):
-            validate_and_summarize_jsonl(bad_jsonl, "memory")
-
+def test_secrets_are_removed_at_every_depth() -> None:
     nested = {
         "error": "failed with napi_1234567890abcdef and custom-token-xyz",
         "items": [
@@ -163,60 +126,6 @@ def test_opt_datasets_validation_secret_scan_scrub_and_endpoint_normalization() 
     assert "abc123" not in scrubbed["items"][0]["url"]
     assert scrubbed["items"][0]["ok"] is True
     assert scrubbed["items"][1] == ("[REDACTED]", 42)
-
-    # Minimum row counts: 2 for skills/memory, 3 for rlm
-    with pytest.raises(DatasetValidationError, match="at least 2"):
-        validate_and_summarize_jsonl(b'{"task": "only one", "worth_saving": false}\n', "memory")
-    with pytest.raises(DatasetValidationError, match="at least 3"):
-        validate_and_summarize_jsonl(
-            b'{"task": "t1", "answer": "a1"}\n{"task": "t2", "answer": "a2"}\n',
-            "rlm",
-        )
-
-    # RLM schema rejects expected_answer without answer or valid verifier, and checks skill_names
-    with pytest.raises(DatasetValidationError, match="answer"):
-        validate_and_summarize_jsonl(
-            b'{"task": "t1", "expected_answer": "42"}\n'
-            b'{"task": "t2", "answer": "ok"}\n'
-            b'{"task": "t3", "answer": "ok"}\n',
-            "rlm",
-        )
-    with pytest.raises(DatasetValidationError, match="unknown skill"):
-        validate_and_summarize_jsonl(
-            b'{"task": "t1", "answer": "a", "skill_names": ["missing-skill"]}\n'
-            b'{"task": "t2", "answer": "b"}\n'
-            b'{"task": "t3", "answer": "c"}\n',
-            "rlm",
-            skill_names={"data-analysis": ("data-analysis", None)},
-        )
-
-    # Memory validates existing_memories structure
-    with pytest.raises(DatasetValidationError, match="existing_memories"):
-        validate_and_summarize_jsonl(
-            b'{"task": "t1", "worth_saving": true, "existing_memories": [{"scope": "bad"}]}\n'
-            b'{"task": "t2", "worth_saving": false}\n',
-            "memory",
-        )
-
-    # Split/lineage leakage check
-    with pytest.raises(DatasetValidationError, match="leaks across multiple dataset splits"):
-        validate_and_summarize_jsonl(
-            b'{"task": "t1", "worth_saving": true, "split": "train", "lineage": "grp1"}\n'
-            b'{"task": "t2", "worth_saving": false, "split": "holdout", "lineage": "grp1"}\n',
-            "memory",
-        )
-
-    # Built-in eval datasets all pass canonical validation
-    eval_dir = Path(__file__).resolve().parents[1] / "eval_datasets"
-    for target, filename in (
-        ("skills", "skills.jsonl"),
-        ("memory", "memory.jsonl"),
-        ("rlm", "rlm.jsonl"),
-    ):
-        raw = (eval_dir / filename).read_bytes()
-        rows, summary = validate_and_summarize_jsonl(raw, target, strict_secrets=False)  # type: ignore[arg-type]
-        assert len(rows) == summary["row_count"]
-        assert len(rows) >= (3 if target == "rlm" else 2)
 
 
 async def test_storage_checks_persisted_bytes_with_botocore_streaming_body(monkeypatch, tmp_path):

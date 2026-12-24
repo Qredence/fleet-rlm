@@ -1,45 +1,13 @@
 """Verifiers, scores and case metrics."""
 
-import json
 from types import SimpleNamespace
 
 import dspy
 import pytest
 
-from fleet_rlm import datasets, evals, optimize
+from fleet_rlm import datasets, evals
 from fleet_rlm.evals import judge
-
-
-@pytest.mark.parametrize("wrong", [0, 1, 2, 4])
-def test_graded_search_preserves_exact_gate(wrong):
-    labels = {str(i): "open" if i % 2 else "closed" for i in range(24)}
-    gold = dspy.Example(
-        verifier=dict(
-            type="label_count",
-            labels=labels,
-            label="open",
-            count_key="total",
-            path="artifacts/labels.json",
-        )
-    )
-    observed = labels.copy()
-    for i in range(wrong):
-        observed[str(i)] = labels[str(i ^ 1)]
-    pred = dspy.Prediction(
-        answer=json.dumps({"total": list(observed.values()).count("open")}),
-        artifacts={"artifacts/labels.json": json.dumps(observed)},
-    )
-    graded = evals.rlm_metric(gold, pred, graded=True, objectives=True)
-    assert graded.score == pytest.approx((24 - wrong) / 24)
-    assert graded.objective_scores["correctness"] == graded.score
-    assert graded.outcome.passed == (wrong == 0)
-    assert evals.rlm_metric(gold, pred).score == float(wrong == 0)
-    penalized = dspy.Prediction(
-        answer=pred.answer, artifacts=pred.artifacts, telemetry={"python_errors": 1}
-    )
-    assert evals.rlm_metric(gold, penalized, graded=True).score == pytest.approx(
-        graded.score - 0.05
-    )
+from fleet_rlm.optimize.recorded_web import CaseTelemetry
 
 
 @pytest.mark.parametrize(
@@ -139,7 +107,6 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
     ex_exact = dspy.Example(
         answer="MISSING: report.csv",
         verifier={"type": "exact", "expected": "MISSING: report.csv"},
-        blocking=True,
     )
     assert (
         evals.rlm_metric(ex_exact, dspy.Prediction(answer="  MISSING: report.csv  ")).score == 1.0
@@ -401,7 +368,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         ex_budget,
         dspy.Prediction(
             answer="41",
-            telemetry=optimize.offline._RolloutTelemetry(completion="submit", root_actions=1),
+            telemetry=CaseTelemetry(completion="submit", root_actions=1),
         ),
     )
     assert wrong_clean.score == 0.0
@@ -411,7 +378,7 @@ def test_rlm_metric_all_verifiers_and_execution_discipline() -> None:
         ex_budget,
         dspy.Prediction(
             answer="42",
-            telemetry=optimize.offline._RolloutTelemetry(
+            telemetry=CaseTelemetry(
                 completion="iteration_limit",
                 root_actions=6,
                 python_errors=2,

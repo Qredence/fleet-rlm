@@ -14,13 +14,11 @@ import dspy
 
 from .. import skills
 from ..datasets import (
-    AnswerVerifier,
     ArtifactCheck,
     ArtifactVerifier,
     ExactVerifier,
     FactChecklistVerifier,
     JsonVerifier,
-    LabelCountVerifier,
     RubricVerifier,
     SkillCheck,
     SvgBars,
@@ -287,15 +285,11 @@ def _verify_json_answer(
     return 0.0, False, f"JSON verification failed: {summary}."
 
 
-class DuplicateKeyError(ValueError):
-    """An object contains repeated keys."""
-
-
 def load_strict_json(raw: str | bytes) -> Any:
     def unique_object(pairs):
         values = dict(pairs)
         if len(values) != len(pairs):
-            raise DuplicateKeyError("duplicate object keys")
+            raise ValueError("duplicate object keys")
         return values
 
     def reject_constant(value):
@@ -331,7 +325,6 @@ def _checklist_constraints(verifier: FactChecklistVerifier, actual_raw: str) -> 
 
 
 def _verify_fact_checklist(
-    gold: dspy.Example,
     verifier: FactChecklistVerifier,
     actual_raw: str,
     attachment_paths: Sequence[str],
@@ -358,12 +351,6 @@ def _verify_fact_checklist(
         return 0.0, False, "Fact checklist failed: " + "; ".join(failures) + "."
     if not missing_patterns:
         return 1.0, True, "Fact checklist passed."
-    if bool(getattr(gold, "blocking", False)):
-        return (
-            0.0,
-            False,
-            f"Blocking fact checklist failed: missing {missing_patterns[:4]}.",
-        )
     matched = len(required) - len(missing_patterns)
     return (
         matched / len(required),
@@ -467,7 +454,7 @@ def _verify_artifacts(
 def evaluate_verifier(
     gold: dspy.Example,
     pred: Any,
-    verifier: AnswerVerifier | None,
+    verifier: Verifier | None,
     *,
     judge_lm: dspy.BaseLM | None = None,
     attachment_paths: Sequence[str] = (),
@@ -494,52 +481,8 @@ def evaluate_verifier(
         case JsonVerifier():
             return _verify_json_answer(verifier, expected_raw, actual_raw)
         case FactChecklistVerifier():
-            return _verify_fact_checklist(gold, verifier, actual_raw, attachment_paths)
+            return _verify_fact_checklist(verifier, actual_raw, attachment_paths)
         case RubricVerifier():
             return verify_rubric(gold, verifier, expected_raw, actual_raw, judge_lm)
         case ArtifactVerifier():
             return _verify_artifacts(gold, pred, verifier, judge_lm)
-
-
-def _checks_content(check: ArtifactCheck, *, answer_verified: bool) -> bool:
-    return bool(
-        check.json_equals is not None
-        or check.text_contains
-        or check.svg_bars
-        or check.svg_labels
-        or (check.skill_md and check.skill_md.required_tokens)
-        or (check.png_nonblank and answer_verified)
-    )
-
-
-def has_verified_ground_truth(verifier: Verifier | None, answer: str = "") -> bool:
-    """Whether a case states what a correct result contains."""
-    match verifier:
-        case None:
-            return False
-        case LabelCountVerifier():
-            return True
-        case ArtifactVerifier(artifacts=artifacts, answer_verifier=nested):
-            answer_verified = has_verified_ground_truth(nested, answer)
-            return (
-                bool(artifacts)
-                and all(
-                    _checks_content(check, answer_verified=answer_verified)
-                    for check in artifacts.values()
-                )
-                and (nested is None or answer_verified)
-            )
-        case FactChecklistVerifier():
-            return bool(verifier.required_patterns)
-        case RubricVerifier():
-            return bool(verifier.required_facts or verifier.required_urls)
-        case ExactVerifier(expected=expected):
-            return bool(str(answer if expected is None else expected).strip())
-        case JsonVerifier(expected=None):
-            try:
-                load_strict_json(answer)
-            except (ValueError, RecursionError):
-                return False
-            return True
-        case JsonVerifier():
-            return True

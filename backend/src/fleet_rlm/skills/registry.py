@@ -9,7 +9,7 @@ import dspy
 
 from ..config import Settings
 from .definition import SkillDefinition, bundled_skills_dir
-from .parse import load_skill, parse_installed_skill, read_installed_snapshot
+from .parse import load_skill, parse_installed_skill
 
 _LOG = logging.getLogger(__name__)
 
@@ -41,12 +41,6 @@ class SkillRegistry:
         if len({skill.name for skill in skills}) != len(skills):
             raise ValueError(f"Duplicate Skill names in {skills_dir}")
         return cls(tuple(sorted(skills, key=lambda skill: skill.name)))
-
-    @classmethod
-    def discover(cls, settings: Settings) -> "SkillRegistry":
-        """Bundled skills plus the installed-skill snapshot handed to an offline worker."""
-        registry = cls.load(settings.skills_dir, fallback_to_bundled=True)
-        return registry.with_installed(read_installed_snapshot(settings.installed_skills_file))
 
     def pin_names(self) -> dict[str, SkillDefinition]:
         return {skill.name: skill for skill in self.skills}

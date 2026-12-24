@@ -25,8 +25,6 @@ from sqlalchemy.orm import undefer
 from . import datasets, llm
 from . import db as store
 from .config import ARTIFACT_LIMITS, RLM_LIMITS, Settings, scrub_secrets
-from .opt_runner.worker_env import SUBPROCESS_ENV_PASSTHROUGH
-from .opt_spec import OptimizationTarget
 from .resources import BACKEND_ROOT, bundled
 
 _LOG = logging.getLogger(__name__)
@@ -35,11 +33,6 @@ type Budget = Literal["light", "medium", "heavy"]
 type ModelRole = Literal["llm_model", "sub_llm_model", "decision_model"]
 
 BUILTIN = "Built-in cases"
-_TARGETS: dict[store.ProgramName, OptimizationTarget] = {
-    "agent": "rlm",
-    "skills": "skills",
-    "memory": "memory",
-}
 _ROLES: dict[store.ProgramName, tuple[ModelRole, ...]] = {
     "agent": ("llm_model", "sub_llm_model"),
     "skills": ("decision_model",),
@@ -61,6 +54,37 @@ _WORKER_SETTINGS = {
     "daytona_otel_enabled",
     "mlflow_tracking_uri",
 }
+_WORKER_ENVIRONMENT = (
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TERM",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "HTTPX_CA_BUNDLE",
+    "NO_PROXY",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+    "UV_CACHE_DIR",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "DSPY_CACHEDIR",
+)
 _LINE_BYTES = 32 * 1024 * 1024
 _HEARTBEAT_SECONDS = 2.0
 _STOP_SECONDS = 60.0
@@ -88,18 +112,17 @@ class Job(Request):
     installed_skills: list[str] = Field(default=[], repr=False)
 
 
-def read_rows(program: store.ProgramName, raw: bytes) -> list[dict[str, Any]]:
-    """Check a JSONL dataset."""
-    rows, _ = datasets.validate_and_summarize_jsonl(raw, _TARGETS[program])
-    return rows
-
-
 @cache
 def builtin_rows(program: store.ProgramName) -> list[dict[str, Any]]:
     """The cases that ship with Fleet."""
-    return read_rows(
-        program, (bundled("eval_datasets") / f"{_TARGETS[program]}.jsonl").read_bytes()
+    return datasets.read_dataset(
+        (bundled("eval_datasets") / f"{program}.jsonl").read_bytes(), program
     )
+
+
+def experiment(settings: Settings) -> str:
+    """The MLflow experiment that keeps optimizer runs apart from chats."""
+    return f"{settings.mlflow_experiment}-optimization"
 
 
 def model_role(program: store.ProgramName) -> ModelRole:
@@ -170,7 +193,7 @@ def _worker_settings(settings: Settings, program: store.ProgramName) -> dict[str
     agent = program == "agent"
     disabled = "disabled"
     return settings.model_dump(mode="json", include=_WORKER_SETTINGS) | {
-        "mlflow_experiment": f"{settings.mlflow_experiment}-optimization",
+        "mlflow_experiment": experiment(settings),
         "skills_dir": str(settings.skills_dir.resolve()),
         "llm_api_key": settings.llm_api_key.get_secret_value() if agent else disabled,
         "daytona_api_key": settings.daytona_api_key.get_secret_value() if agent else disabled,
@@ -180,7 +203,7 @@ def _worker_settings(settings: Settings, program: store.ProgramName) -> dict[str
 
 
 def _worker_env(job: Job) -> dict[str, str]:
-    env = {key: os.environ[key] for key in SUBPROCESS_ENV_PASSTHROUGH if key in os.environ}
+    env = {key: os.environ[key] for key in _WORKER_ENVIRONMENT if key in os.environ}
     # DSPy reads this key itself when the decision model is not a registered provider's.
     if job.program != "agent" and "decision_model" not in job.providers:
         if key := os.environ.get("TYPESAFE_API_KEY"):
@@ -231,7 +254,7 @@ async def supervise(
     watch: Callable[[dict[str, Any]], object] = lambda _: None,
 ) -> None:
     """Run the worker to its end. Cancelling the run, or this task, stops the worker."""
-    secrets = llm.optimizer_secrets(settings, None, job.providers)
+    secrets = llm.optimizer_secrets(settings, job.providers)
     report = _Report(watch)
     status: store.TerminalStatus = "cancelled"
     outcome: dict[str, Any] = {}

@@ -1,12 +1,10 @@
-"""Refuse provider and database addresses that reach private or metadata hosts."""
+"""Refuse provider addresses that reach private or metadata hosts."""
 
 from __future__ import annotations
 
 import ipaddress
 import socket
 from urllib.parse import SplitResult, urlsplit, urlunsplit
-
-from ..config import psycopg_url
 
 _METADATA_HOSTNAMES: frozenset[str] = frozenset(
     {
@@ -23,7 +21,7 @@ type _IP = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
 class EndpointValidationError(ValueError):
-    """Raised when a provider or database endpoint URL fails SSRF or syntax validation."""
+    """Raised when a provider endpoint URL fails SSRF or syntax validation."""
 
 
 def _check_ip_allowed(ip: _IP, *, allow_private: bool) -> None:
@@ -85,32 +83,32 @@ def _resolve_and_check_host(hostname: str, port: int, *, allow_private: bool) ->
         _check_ip_allowed(ip, allow_private=allow_private)
 
 
-def _clean_url(url: str, kind: str) -> str:
+def _clean_url(url: str) -> str:
     cleaned = url.strip()
     if not cleaned:
-        raise EndpointValidationError(f"{kind} URL must not be empty")
+        raise EndpointValidationError("Endpoint URL must not be empty")
     if any(ord(ch) < 32 or ch.isspace() for ch in cleaned):
-        raise EndpointValidationError(f"{kind} URL contains whitespace or control characters")
+        raise EndpointValidationError("Endpoint URL contains whitespace or control characters")
     return cleaned
 
 
-def _split_url(url: str, kind: str) -> tuple[SplitResult, str, int | None]:
+def _split_url(url: str) -> tuple[SplitResult, str, int | None]:
     """Split a URL into its parts, host and port. The error can't quote it: it may hold a key."""
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError as error:
-        raise EndpointValidationError(f"{kind} URL is malformed") from error
+        raise EndpointValidationError("Endpoint URL is malformed") from error
     if not parts.hostname:
-        raise EndpointValidationError(f"{kind} URL must include a hostname")
+        raise EndpointValidationError("Endpoint URL must include a hostname")
     if port == 0:
-        raise EndpointValidationError(f"{kind} URL port is out of range")
+        raise EndpointValidationError("Endpoint URL port is out of range")
     return parts, parts.hostname, port
 
 
 def validate_endpoint_url(url: str, *, allow_private: bool = False) -> str:
     """Validate an HTTP(S) provider endpoint URL against DNS-resolved SSRF rules."""
-    parts, host, port = _split_url(_clean_url(url, "Endpoint"), "Endpoint")
+    parts, host, port = _split_url(_clean_url(url))
     if parts.scheme != "https" and not (
         parts.scheme == "http" and host in {"localhost", "127.0.0.1", "::1"}
     ):
@@ -124,14 +122,3 @@ def validate_endpoint_url(url: str, *, allow_private: bool = False) -> str:
     default_port = 443 if parts.scheme == "https" else 80
     _resolve_and_check_host(host, port or default_port, allow_private=allow_private)
     return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
-
-
-def validate_database_url(url: str, *, allow_private: bool = False) -> str:
-    """Validate and normalize a PostgreSQL URL against DNS-resolved SSRF rules."""
-    try:
-        normalized = psycopg_url(_clean_url(url, "Database"))
-    except ValueError as error:
-        raise EndpointValidationError(str(error)) from error
-    _, host, port = _split_url(normalized, "Database")
-    _resolve_and_check_host(host, port or 5432, allow_private=allow_private)
-    return normalized

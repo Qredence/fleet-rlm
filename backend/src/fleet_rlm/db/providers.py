@@ -21,13 +21,10 @@ from sqlalchemy.ext.asyncio import (
 from ..config import ProviderApiMode, ProviderDialect
 from .core import on_conflict
 from .models import (
-    ACTIVE_JOBS,
     LLM_PROVIDER_NAME_CONSTRAINT,
     JsonObject,
     LLMProvider,
-    OptimizationConflictError,
-    OptimizationJob,
-    OptimizationPromotion,
+    ProviderConflictError,
     Session,
     SessionFactory,
     WorkspaceSettings,
@@ -57,8 +54,8 @@ def model_provider_id(value: object) -> UUID | None:
         if name.strip():
             return UUID(provider_id)
     except ValueError:
-        raise OptimizationConflictError("Select a valid provider and model") from None
-    raise OptimizationConflictError("Select a valid provider and model")
+        raise ProviderConflictError("Select a valid provider and model") from None
+    raise ProviderConflictError("Select a valid provider and model")
 
 
 async def lock_model_providers(connection: AsyncSession, models: Iterable[object]) -> None:
@@ -68,7 +65,7 @@ async def lock_model_providers(connection: AsyncSession, models: Iterable[object
     for provider_id in sorted(provider_ids):
         provider = await connection.get(LLMProvider, provider_id, with_for_update=True)
         if provider is None:
-            raise OptimizationConflictError("The selected provider no longer exists")
+            raise ProviderConflictError("The selected provider no longer exists")
 
 
 async def update_workspace_settings_overrides(
@@ -102,24 +99,6 @@ async def reset_workspace_settings_overrides(db: SessionFactory) -> dict[str, An
     async with db.begin() as connection:
         await connection.execute(statement)
     return {}
-
-
-def _config_references_provider(config: Any, provider_id_str: str) -> bool:
-    if isinstance(config, dict):
-        for key, value in config.items():
-            if key == "provider_id" and value == provider_id_str:
-                return True
-            if key.endswith("_provider_id") and value == provider_id_str:
-                return True
-            if key == "provider_ids" and isinstance(value, list) and provider_id_str in value:
-                return True
-            if isinstance(value, (dict, list)) and _config_references_provider(
-                value, provider_id_str
-            ):
-                return True
-    elif isinstance(config, list):
-        return any(_config_references_provider(item, provider_id_str) for item in config)
-    return False
 
 
 async def list_llm_providers(db: SessionFactory) -> list[LLMProvider]:
@@ -163,7 +142,7 @@ async def create_llm_provider(
     provider = LLMProvider(name=name, dialect=dialect, api_mode=api_mode, **fields)
     with on_conflict(
         LLM_PROVIDER_NAME_CONSTRAINT,
-        OptimizationConflictError(f"An LLM provider named '{name}' already exists"),
+        ProviderConflictError(f"An LLM provider named '{name}' already exists"),
     ):
         async with db.begin() as connection:
             connection.add(provider)
@@ -183,7 +162,7 @@ async def update_llm_provider(
         return await get_llm_provider(db, provider_id)
     with on_conflict(
         LLM_PROVIDER_NAME_CONSTRAINT,
-        OptimizationConflictError(f"An LLM provider named '{values.get('name')}' already exists"),
+        ProviderConflictError(f"An LLM provider named '{values.get('name')}' already exists"),
     ):
         async with db.begin() as connection:
             stmt = update(LLMProvider).where(LLMProvider.id == provider_id)
@@ -193,18 +172,18 @@ async def update_llm_provider(
                 stmt.values(updated_at=func.now(), **values).returning(LLMProvider)
             )
             if row is None and await connection.get(LLMProvider, provider_id) is not None:
-                raise OptimizationConflictError("Provider changed during the request; retry")
+                raise ProviderConflictError("Provider changed during the request; retry")
             return row
 
 
 def _guard_workspace_provider_removal(overrides: dict[str, Any], provider_id: UUID) -> None:
     roles = []
     for field, role in _WORKSPACE_MODEL_ROLES.items():
-        with suppress(OptimizationConflictError):
+        with suppress(ProviderConflictError):
             if model_provider_id(overrides.get(field)) == provider_id:
                 roles.append(role)
     if roles:
-        raise OptimizationConflictError(
+        raise ProviderConflictError(
             f"Provider is assigned to workspace defaults: {', '.join(roles)}. "
             "Choose a replacement in Models before deleting it."
         )
@@ -218,18 +197,6 @@ async def delete_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvi
         workspace = await connection.get(WorkspaceSettings, 1)
         overrides = workspace.overrides_json if workspace else {}
         _guard_workspace_provider_removal(overrides or {}, provider_id)
-        active_promo = await connection.scalar(
-            select(OptimizationPromotion.id)
-            .where(
-                OptimizationPromotion.decision_provider_id == provider_id,
-                OptimizationPromotion.active.is_(True),
-            )
-            .limit(1)
-        )
-        if active_promo is not None:
-            raise OptimizationConflictError(
-                "LLM provider is currently referenced by an active optimization promotion"
-            )
         # Match UUID spellings already accepted by the model resolver.
         session_provider = func.split_part(Session.model_override, "/", 2)
         normalized_provider = func.lower(
@@ -243,18 +210,9 @@ async def delete_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvi
             .limit(1)
         )
         if session_ref is not None:
-            raise OptimizationConflictError(
+            raise ProviderConflictError(
                 "Provider is assigned to a session model override. "
                 "Choose a replacement in the session before deleting it."
             )
-        active_jobs = (await connection.scalars(select(OptimizationJob).where(ACTIVE_JOBS))).all()
-        provider_id_str = str(provider_id)
-        for job in active_jobs:
-            if job.decision_provider_id == provider_id or _config_references_provider(
-                job.config_json, provider_id_str
-            ):
-                raise OptimizationConflictError(
-                    "LLM provider is currently in use by an active optimization job"
-                )
         await connection.delete(provider)
         return provider

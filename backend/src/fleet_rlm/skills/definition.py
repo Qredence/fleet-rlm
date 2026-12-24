@@ -1,11 +1,9 @@
 """What a Skill is, and the files and host tools it ships with."""
 
-import hashlib
 import importlib.util
 import json
 import os
 import stat
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -91,12 +89,6 @@ def skill_support_files(skill: SkillDefinition) -> dict[str, bytes]:
     for folder in ("references", "scripts"):
         _collect_support_tree(directory, folder, collected)
     return dict(sorted(collected.items()))
-
-
-def skill_support_digest(files: Mapping[str, bytes]) -> str:
-    """Deterministic SHA-256 over sorted (relpath, sha256(content)) pairs."""
-    pairs = [[relpath, hashlib.sha256(files[relpath]).hexdigest()] for relpath in sorted(files)]
-    return hashlib.sha256(json_text(pairs).encode("utf-8")).hexdigest()
 
 
 def host_tools_path(skill: SkillDefinition) -> Path | None:

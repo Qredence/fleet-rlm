@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from support.sandbox import LocalSandbox
 from support.skills import write_skill
 
-from fleet_rlm import llm, workspace_files
+from fleet_rlm import llm
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
 from fleet_rlm.interpreter import (
@@ -57,14 +57,12 @@ from fleet_rlm.tools import (
 )
 
 
-def test_optimized_state_keeps_fleets_guidance(settings, tmp_path):
+def test_optimized_state_keeps_fleets_guidance(settings):
     program = build_program(settings, [])
     program.generate_action.signature = program.generate_action.signature.with_instructions(
         "Optimized workspace prompt"
     )
-    path = tmp_path / "optimized.json"
-    program.save(path)
-    restored = build_program(settings.model_copy(update={"optimized_program_path": path}), [])
+    restored = build_program(settings, [], optimized_state=program.dump_state())
     expected = "Optimized workspace prompt\n\n" + "\n".join(
         (_SUBMISSION_GUIDANCE, _ACTION_GUIDANCE, _ACTION_FORMAT_GUIDANCE)
     )
@@ -250,90 +248,61 @@ def test_benchmark_reads_only_the_rlm_subtree(monkeypatch, wrapped):
     assert workspace_trace_usage(trace, rlm) == (usage, 1)
 
 
-async def test_serving_offline_recursion_parity(settings, tmp_path, monkeypatch):
-    from contextlib import nullcontext
-
-    from fleet_rlm import optimize
-
+async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settings, tmp_path):
     loop = asyncio.get_running_loop()
     sandbox = LocalSandbox(tmp_path)
-    factory = make_interpreter_factory(sandbox, settings, loop, turn_deadline=loop.time() + 60)
-    slot = SimpleNamespace(sandbox=sandbox, factory=factory)
-    pool = SimpleNamespace(checkout=lambda: nullcontext(slot), run_coro=asyncio.run)
-    monkeypatch.setattr(workspace_files, "stage_workspace_bytes", AsyncMock(return_value=[]))
-    monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", AsyncMock(return_value={}))
-
-    def models():
-        root = DummyLM(
-            [
-                {"plan": "Check recovery", "code": "raise ValueError('fixture')"},
-                {
-                    "plan": "Delegate",
-                    "code": (
-                        "assert prior_turns[0]['user']=='a'\n"
-                        "assert project_instructions=='Answer in euros.'\n"
-                        "r=spawn_agent('sum')\n"
-                        "SUBMIT(r['answer'], r['artifact_paths'])"
-                    ),
-                },
-            ]
-        )
-        sub = DummyLM(
-            [
-                {
-                    "plan": "Sum",
-                    "code": (
-                        "assert prior_turns == [] and project_instructions == ''\n"
-                        "SUBMIT(str(2+5), ['artifacts/sum.txt'])"
-                    ),
-                }
-            ]
-        )
-        return root, sub
-
-    root, sub = models()
-    tel = TurnTelemetry()
-    # Children get neither the conversation nor the project's instructions.
-    inputs = dict(
-        task="Sum",
-        files_manifest=[],
-        memories=[],
-        prior_turns=[{"user": "a", "assistant": "b"}],
-        project_instructions="Answer in euros.",
+    root = DummyLM(
+        [
+            {"plan": "Check recovery", "code": "raise ValueError('fixture')"},
+            {
+                "plan": "Delegate",
+                "code": (
+                    "assert prior_turns[0]['user']=='a'\n"
+                    "assert project_instructions=='Answer in euros.'\n"
+                    "r=spawn_agent('sum')\n"
+                    "SUBMIT(r['answer'], r['artifact_paths'])"
+                ),
+            },
+        ]
     )
-    live = await run_workspace_task(
+    sub = DummyLM(
+        [
+            {
+                "plan": "Sum",
+                "code": (
+                    "assert prior_turns == [] and project_instructions == ''\n"
+                    "SUBMIT(str(2+5), ['artifacts/sum.txt'])"
+                ),
+            }
+        ]
+    )
+    telemetry = TurnTelemetry()
+    result = await run_workspace_task(
         Workspace(
             settings,
-            inputs=WorkspaceInputs(**inputs),
+            inputs=WorkspaceInputs(
+                task="Sum",
+                files_manifest=[],
+                memories=[],
+                prior_turns=[{"user": "a", "assistant": "b"}],
+                project_instructions="Answer in euros.",
+            ),
             run_id="root",
-            interpreter_factory=factory,
+            interpreter_factory=make_interpreter_factory(
+                sandbox, settings, loop, turn_deadline=loop.time() + 60
+            ),
             emit=AsyncMock(),
             root_lm=root,
             sub_lm=sub,
-            telemetry=tel,
+            telemetry=telemetry,
         )
     )
-    root2, sub2 = models()
-    program = optimize.offline.OfflineWorkspaceProgram(settings, sub_lm=sub2, pool=pool)
-    with dspy.context(lm=root2, adapter=WorkspaceAdapter()):
-        offline = await asyncio.to_thread(program, **inputs)
-    assert live.answer == offline.answer == "7"
-    assert live.artifact_paths == offline.artifact_paths == ["artifacts/sum.txt"]
-    assert len(live.history.messages) == len(offline.history.messages) == 2
-    assert tel.max_child_depth == tel.child_rlms == tel.python_errors == 1
-    assert tel.root_actions == 2
-    for lm in (root, root2):
-        assert "spawn_agent" in json.dumps(lm.get_convo(0))
-    for key in (
-        "root_actions",
-        "child_rlms",
-        "sub_lm_queries",
-        "completion",
-        "max_child_depth",
-        "python_errors",
-    ):
-        assert getattr(tel, key) == getattr(offline.telemetry, key)
-    assert len(sandbox.contexts) == 4 and set(sandbox.contexts) == set(sandbox.deleted)
+    assert (result.answer, result.artifact_paths) == ("7", ["artifacts/sum.txt"])
+    assert len(result.history.messages) == 2
+    assert telemetry.max_child_depth == telemetry.child_rlms == telemetry.python_errors == 1
+    assert (telemetry.root_actions, telemetry.completion) == (2, "submit")
+    assert "spawn_agent" in json.dumps(root.get_convo(0))
+    assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
 
 
 async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
@@ -477,7 +446,7 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
 
 
 @pytest.mark.parametrize("max_iters", [1, 3])
-async def test_preloaded_optimized_state_skips_disk_reads_and_clears_predictor_lms(
+async def test_a_turn_runs_an_optimized_state_without_changing_it(
     settings, tmp_path, max_iters, caplog
 ):
     base_program = build_program(settings, [])
@@ -486,15 +455,9 @@ async def test_preloaded_optimized_state_skips_disk_reads_and_clears_predictor_l
             "Preloaded optimized workspace prompt"
         )
     )
-    path = tmp_path / "optimized.json"
-    base_program.save(path)
-    state = json.loads(path.read_text(encoding="utf-8"))
+    state = base_program.dump_state()
     state_snapshot = json.dumps(state, sort_keys=True)
-    # Remove file on disk to prove build_program & run_workspace_task never read from disk.
-    path.unlink()
-    configured = settings.model_copy(
-        update={"optimized_program_path": path, "rlm_max_iters": max_iters}
-    )
+    configured = settings.model_copy(update={"rlm_max_iters": max_iters})
 
     restored = build_program(configured, [], optimized_state=state)
     assert restored.generate_action.signature.instructions.startswith(
@@ -798,7 +761,7 @@ async def test_turn_telemetry_detects_real_iteration_limit(settings, tmp_path):
     assert telemetry.root_actions == 1 and telemetry.elapsed_ms is not None
 
 
-def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings, tmp_path):
+def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings):
     def spawn_agent(task: str) -> dict:
         """Delegate a workspace subtask."""
         return {"answer": task, "artifact_paths": []}
@@ -857,9 +820,7 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings,
     stale_program = build_program(settings, [stale_tool, web_search])
     stale_program.generate_action.lm = dspy.LM("openai/compiled-model", api_key="fixture")
     stale_base = strip_dynamic_tool_docs(stale_program.generate_action.signature.instructions)
-    stale_path = tmp_path / "stale_optimized.json"
-    stale_program.save(stale_path)
-    stale_state = json.loads(stale_path.read_text(encoding="utf-8"))
+    stale_state = stale_program.dump_state()
 
     refreshed = build_program(settings, [spawn_agent], optimized_state=stale_state)
     refreshed_instructions = refreshed.generate_action.signature.instructions
@@ -888,12 +849,9 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings,
     assert "spawn_agent(task: string)" in mid_instructions
     assert mid_instructions.index(trailing_gepa) < mid_instructions.index(_TOOL_DOCS_HEADER)
 
-    # Disk-loaded artifact with tools=[] strips stale tool docs completely.
-    disk_stripped = build_program(
-        settings.model_copy(update={"optimized_program_path": stale_path}), []
-    )
-    assert disk_stripped.generate_action.signature.instructions == stale_base
-    assert _TOOL_DOCS_HEADER not in disk_stripped.generate_action.signature.instructions
+    # With no tools, stale tool docs go completely.
+    stripped = build_program(settings, [], optimized_state=stale_state)
+    assert stripped.generate_action.signature.instructions == stale_base
 
 
 async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):

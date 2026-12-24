@@ -1,7 +1,4 @@
-"""The checks a dataset row can declare for its answer and files.
-
-Unknown keys are ignored. Examples keep the raw mapping, because dataset fingerprints cover it.
-"""
+"""The checks a dataset row can declare for its answer and files. Unknown keys are ignored."""
 
 from collections.abc import Mapping
 from typing import Annotated, Any, Literal
@@ -12,7 +9,6 @@ from pydantic import (
     Field,
     PlainValidator,
     TypeAdapter,
-    ValidationError,
 )
 
 from ..skills import MAX_SKILL_BYTES
@@ -112,21 +108,12 @@ class ArtifactVerifier(_Verifier):
         dict[str, Annotated[ArtifactCheck, BeforeValidator(_file_check)]],
         BeforeValidator(lambda value: value or {}),
     ] = {}
-    answer_verifier: Annotated["AnswerVerifier | None", Field(discriminator="type")] = None
+    answer_verifier: Annotated["Verifier | None", Field(discriminator="type")] = None
 
 
-class LabelCountVerifier(_Verifier):
-    type: Literal["label_count"]
-    labels: dict[NonBlank, NonBlank] = Field(min_length=1)
-    path: NonBlank
-    label: NonBlank
-    count_key: NonBlank
-
-
-AnswerVerifier = (
+type Verifier = (
     ExactVerifier | JsonVerifier | FactChecklistVerifier | RubricVerifier | ArtifactVerifier
 )
-Verifier = AnswerVerifier | LabelCountVerifier
 _VERIFIER: TypeAdapter[Verifier | None] = TypeAdapter(
     Annotated[Verifier | None, Field(discriminator="type")]
 )
@@ -135,14 +122,3 @@ _VERIFIER: TypeAdapter[Verifier | None] = TypeAdapter(
 def parse_verifier(raw: object) -> Verifier | None:
     """Read a case's checks. A case without any is compared with its reference answer."""
     return _VERIFIER.validate_python(raw)
-
-
-def known_verifier(raw: dict) -> dict:
-    """Require a known type, and a complete label count. Loading a run checks the rest."""
-    try:
-        parse_verifier(raw)
-    except ValidationError as error:
-        where = error.errors()[0]["loc"]
-        if not where or where[0] == "label_count":
-            raise
-    return raw

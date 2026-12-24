@@ -23,12 +23,10 @@ import fleet_rlm
 from fleet_rlm import cli
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
-from fleet_rlm.datasets import resolve_case_fixtures
 from fleet_rlm.db import alembic_config_path
 from fleet_rlm.evals import rlm_metric
-from fleet_rlm.opt_runner import resolve_eval_datasets_dir
-from fleet_rlm.optimize.datasets import load_memory_dataset, load_rlm_dataset, load_skills_dataset
-from fleet_rlm.optimize.rlm_search import build_case_specs
+from fleet_rlm.optimize import programs
+from fleet_rlm.optimize_runs import builtin_rows
 from fleet_rlm.resources import guest_script
 from fleet_rlm.skills import SkillRegistry
 
@@ -43,18 +41,11 @@ expected_skills = {
 assert expected_skills <= {skill.name for skill in registry.skills}
 pin_names = registry.pin_names()
 assert "spreadsheet-audit" not in pin_names
-datasets = resolve_eval_datasets_dir(settings)
-assert load_skills_dataset(datasets / "skills.jsonl", registry)
-assert load_memory_dataset(datasets / "memory.jsonl")
-challenge = load_rlm_dataset(datasets / "challenge-v1" / "cases.jsonl", settings=settings)
-assert {example.split for example in challenge} == {"train", "val", "holdout"}
-challenge_specs, _ = build_case_specs(challenge, freeze_fixtures=True)
-assert len(challenge_specs) == 18 and all(spec.input_files for spec in challenge_specs.values())
-examples = load_rlm_dataset(datasets / "rlm.jsonl", settings=settings, registry=registry)
-specs, _ = build_case_specs(examples)
-fixture = next(spec for spec in specs.values() if spec.fixture_id)
-files, web = resolve_case_fixtures(fixture)
-assert files or web
+keyed = Settings.model_construct(tavily_api_key="offline")
+assert programs.skill_examples(builtin_rows("skills"), registry, keyed)
+assert programs.memory_examples(builtin_rows("memory"))
+_, cases = programs.agent_cases(builtin_rows("agent"), registry)
+assert any(case.files for case in cases.values()) and any(case.web for case in cases.values())
 with BytesIO() as buffer:
     image = Image.new("RGB", (100, 100))
     image.putpixel((0, 0), (255, 255, 255))
