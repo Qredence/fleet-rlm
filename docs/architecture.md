@@ -2,7 +2,7 @@
 
 ## HTTP application
 
-The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers, starts the runtime, and serves health probes. The [HTTP package](../backend/src/fleet_rlm/http/) owns request access and has one router per resource: sessions, files, memories, Skills, projects, settings, providers, optimization and chat. The workspace bearer check runs before request bodies are read. Provider administration uses the separate administrator bearer.
+The [application entry point](../backend/src/fleet_rlm/api.py) assembles routers, starts the runtime, and serves health probes and the built web app from one address. API routes win over the app's files, and unknown paths return 404. The [HTTP package](../backend/src/fleet_rlm/http/) owns request access and has one router per resource: sessions, files, memories, Skills, projects, settings, providers, optimization and chat. The workspace bearer check runs before request bodies are read. Provider administration uses the separate administrator bearer.
 
 The [runtime](../backend/src/fleet_rlm/runtime.py) holds the clients and shared state built at startup. [HTTP access](../backend/src/fleet_rlm/http/access.py) checks bearers and direct local requests. [HTTP dependencies](../backend/src/fleet_rlm/http/dependencies.py) give routes the runtime, a database session and shared validation. [Model resolution](../backend/src/fleet_rlm/http/models.py) belongs to the request layer. Routers remain independent. [Session cleanup](../backend/src/fleet_rlm/session_cleanup.py) serves the API and the operator commands.
 
@@ -108,6 +108,6 @@ Backend tests follow the code. [`tests/`](../backend/tests/) has files named aft
 
 The [import contracts](../backend/pyproject.toml) fix the order of the backend modules, and every new top-level module needs a place in it. Only the interpreter package may import Daytona, only the API module and the HTTP package may import FastAPI, and only the storage adapter may import the S3 SDK. Ruff limits each function in `backend/src/` to complexity 10.
 
-[CircleCI](../.circleci/continue-config.yml) runs both package checks for pull requests and main. The [release pipeline](../.circleci/deploy.yml) checks the built wheel and public PyPI download. See [Daytona v2 staging and rollout](daytona-v2-migration.md) for sandbox release checks and the [evaluation guide](evaluation.md#results-of-record) for model results.
+[CircleCI](../.circleci/continue-config.yml) runs both package checks for pull requests and main, then installs the package with its web app. The [release pipeline](../.circleci/deploy.yml) checks the built wheel and public PyPI download. A package without the web app fails both. See [Daytona v2 staging and rollout](daytona-v2-migration.md) for sandbox release checks and the [evaluation guide](evaluation.md#results-of-record) for model results.
 
 The [Neon role rehearsal](runbooks/operating-fleet-rlm.md#rehearse-neon-roles) covers runtime and migration permissions and the contention probe. [Open operational checks](runbooks/operating-fleet-rlm.md#open-operational-checks) lists outstanding deployment work.

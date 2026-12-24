@@ -277,8 +277,10 @@ def _serve(tk: RichToolkit, host: str, port: int, reload: bool) -> None:
     # are read from the process environment. Variables already set take precedence.
     load_dotenv(ENV_FILE, override=False)
     configured, expected = _settings(tk).daytona_image, image_name()
-    tk.print_title(f"Fleet RLM API · v{_version()}", tag="fleet-rlm")
+    tk.print_title(f"Fleet RLM · v{_version()}", tag="fleet-rlm")
     tk.print(f"Serving at [link=http://{host}:{port}]http://{host}:{port}[/]")
+    if not bundled("web").is_dir():
+        tk.print("This is the API only. Run [bold]pnpm build[/] in frontend/ to add the web app.")
     tk.print(f"[dim]API docs at http://{host}:{port}/docs · stop with Ctrl+C[/]")
     # `fleet-rlm sandbox` names images by release; other names and img_ IDs are operator-managed.
     if (
@@ -311,7 +313,7 @@ def serve(
     port: int = 8000,
     reload: Annotated[bool, typer.Option(help="Restart on code changes")] = False,
 ) -> None:
-    """Start the API, offering an update when PyPI has a newer release."""
+    """Start Fleet, offering an update when PyPI has a newer release."""
     tk = toolkit()
     with tk:
         _serve(tk, host, port, reload)

@@ -12,11 +12,13 @@ cd "$smoke_dir"
 FLEET_NO_UPDATE_CHECK=1 "$smoke_dir/bin/fleet-rlm" --version
 "$smoke_python" -I - <<'PY'
 import os
+import re
 from importlib.metadata import version
 from io import BytesIO
 from pathlib import Path
 
 import dspy
+from fastapi.testclient import TestClient
 from PIL import Image
 
 import fleet_rlm
@@ -57,6 +59,12 @@ with BytesIO() as buffer:
     assert rlm_metric(example, prediction).score == 1.0
 assert "/healthz" in app.openapi()["paths"]
 package = Path(fleet_rlm.__file__).parent
+web = TestClient(app)  # Not entered, so no service starts.
+page = web.get("/")
+assert page.status_code == 200 and '<div id="root">' in page.text
+scripts = re.findall(r'src="(/assets/[^"]+)"', page.text)
+assert scripts and all(web.get(script).status_code == 200 for script in scripts)
+assert web.get("/missing").status_code == 404
 assert alembic_config_path() == package / "alembic.ini"
 assert (package / "py.typed").is_file()
 assert guest_script("worker")

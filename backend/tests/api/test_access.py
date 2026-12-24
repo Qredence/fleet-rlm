@@ -4,6 +4,8 @@ import hashlib
 from unittest.mock import Mock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from fleet_rlm import api, db
@@ -13,30 +15,14 @@ from fleet_rlm.http import chat as chat_routes
 _MIB = 1024 * 1024
 
 
-async def test_auth_and_cors(offline):
-    for origin, expected in (("https://client.example", 200), ("https://other.example", 400)):
-        preflight = await offline.client.options(
-            "/api/projects/00000000-0000-0000-0000-000000000001/policy",
-            headers={
-                "Origin": origin,
-                "Access-Control-Request-Method": "PUT",
-                "Access-Control-Request-Headers": "authorization,content-type",
-            },
-        )
-        assert preflight.status_code == expected
+async def test_auth(offline):
     for authorization in ("", "Bearer", "Basic offline-token", "Bearer wrong"):
         response = await offline.client.get("/api/skills", headers={"Authorization": authorization})
         assert response.status_code == 401
         assert response.headers["WWW-Authenticate"] == "Bearer"
-    response = await offline.client.get("/api/skills", headers={"Origin": "https://client.example"})
+    response = await offline.client.get("/api/skills")
     assert response.status_code == 200
     assert response.json() == [{"name": "table", "description": "Analyze tabular data"}]
-    assert response.headers["access-control-allow-origin"] == "https://client.example"
-    assert set(response.headers["access-control-expose-headers"].lower().split(", ")) == {
-        "x-vercel-ai-ui-message-stream",
-        "link",
-        "retry-after",
-    }
 
     for path in (offline.base, "/api/skills/table"):
         assert (
@@ -52,16 +38,15 @@ async def test_auth_and_cors(offline):
 
     offline.settings.api_bearer_token = None
     assert (await offline.client.get("/api/skills")).status_code == 401
-    local = "http://127.0.0.1:8000/api/skills"
-    assert (
-        await offline.client.get(local, headers={"Origin": "http://localhost:5173"})
-    ).status_code == 200
-    assert (
-        await offline.client.get(local, headers={"Origin": "https://client.example"})
-    ).status_code == 401
-    assert (
-        await offline.client.get(local, headers={"Forwarded": "proto=https"})
-    ).status_code == 401
+    local = "http://localhost:5173/api/skills"
+    for headers, status in (
+        ({"Origin": "http://localhost:5173"}, 200),
+        ({"Origin": "http://localhost:8000"}, 401),
+        ({"Origin": "https://client.example"}, 401),
+        ({"Host": "client.example", "Origin": "http://client.example"}, 401),
+        ({"Forwarded": "proto=https"}, 401),
+    ):
+        assert (await offline.client.get(local, headers=headers)).status_code == status
 
     schema = api.app.openapi()
     assert schema["components"]["securitySchemes"]["FleetBearer"]["scheme"] == "bearer"
@@ -92,14 +77,30 @@ async def test_unauthorized_upload_is_rejected_before_reading_body(offline):
         headers={
             "Authorization": "",
             "Content-Type": "multipart/form-data; boundary=upload",
-            "Origin": "https://client.example",
         },
         content=upload_body(),
     )
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"
-    assert response.headers["access-control-allow-origin"] == "https://client.example"
     offline.storage.put.assert_not_awaited()
+
+
+def test_web_app_shares_the_api_address(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("Fleet")
+    (tmp_path / "assets/app.js").write_text("start()")
+    (tmp_path / "health").write_text("not this file")
+    app = FastAPI()
+    app.get("/health")(lambda: "api")
+    api.serve_web(app, tmp_path)
+    client = TestClient(app)
+    page = client.get("/")
+    assert (page.text, page.headers["cache-control"]) == ("Fleet", "no-cache")
+    assert client.get("/assets/app.js").text == "start()"
+    assert client.get("/health").json() == "api"
+    for path in ("/api/unknown", "/assets/old.js", "/assets", "/../secret"):
+        assert client.get(path, headers={"Accept": "text/html"}).status_code == 404
+    assert client.post("/api/unknown").status_code == 404
 
 
 async def test_health_and_readiness(offline):

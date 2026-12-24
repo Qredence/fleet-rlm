@@ -60,26 +60,32 @@ uv run fleet-rlm sandbox   # build the Daytona sandbox image
 uv run fleet-rlm migrate   # apply database migrations
 cd ../frontend
 pnpm install --frozen-lockfile
+pnpm build                 # the web app, which the backend serves
 ```
 
-**2. Start Fleet** from the repository root, in two terminals
+**2. Start Fleet** from `backend/`
 
 ```bash
-make dev-backend
+uv run fleet-rlm serve
 ```
 
-```bash
-make dev-frontend
-```
-
-Open [localhost:5173](http://localhost:5173), upload a spreadsheet, and ask Fleet to check for missing data, chart a trend, and export the cleaned rows.
+Open [localhost:8000](http://localhost:8000), upload a spreadsheet, and ask Fleet to check for missing data, chart a trend, and export the cleaned rows.
 
 <details>
-<summary><strong>Run only the API from PyPI</strong></summary>
+<summary><strong>Install from PyPI</strong></summary>
 
 <br>
 
-The `fleet-rlm` package contains the API without the web workspace. Install it with `uv tool install fleet-rlm`, then follow [Run the API from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-the-api-from-pypi).
+Releases after 0.16.0 include the web app, so they need neither Node.js nor a clone. Install with `uv tool install fleet-rlm`, then follow [Run Fleet from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-fleet-from-pypi). Version 0.16.0 and earlier contain only the API.
+
+</details>
+
+<details>
+<summary><strong>Develop Fleet</strong></summary>
+
+<br>
+
+Run `make dev-backend` and `make dev-frontend` in two terminals from the repository root, then open [localhost:5173](http://localhost:5173). Both reload as you edit.
 
 </details>
 
@@ -94,6 +100,9 @@ Coming from 0.14.0? [Back up your workspace](./CHANGELOG.md#upgrade-from-0140) f
 uv sync --locked
 uv run fleet-rlm sandbox   # build the sandbox image for this version
 uv run fleet-rlm migrate   # apply database migrations
+cd ../frontend
+pnpm install --frozen-lockfile
+pnpm build                 # rebuild the web app
 ```
 
 - **Installed skills:** releases before 0.16.0 stored them on disk, and this version doesn't read those files. Import them with 0.16.0 before you upgrade, or install them again.

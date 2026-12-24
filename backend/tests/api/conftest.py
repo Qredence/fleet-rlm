@@ -76,7 +76,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
         llm_api_key="offline",
         mlflow_tracking_uri=tracking_endpoint.uri if tracking_endpoint else None,
         api_bearer_token="offline-token",
-        cors_origins=["https://client.example"],
         skills_dir=tmp_path,
     )
     monkeypatch.setattr(db, "list_llm_providers", AsyncMock(return_value=[]))

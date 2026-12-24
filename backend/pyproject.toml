@@ -184,14 +184,19 @@ type = "protected"
 protected_modules = ["boto3", "botocore"]
 allowed_importers = ["fleet_rlm.storage"]
 
+# `pnpm build` writes the web app to web/, which Git ignores.
+[tool.hatch.build]
+artifacts = ["/web"]
+
 [tool.hatch.build.targets.wheel]
 dev-mode-dirs = ["src"]
-only-include = ["src/fleet_rlm", "skills", "eval_datasets"]
+only-include = ["src/fleet_rlm", "skills", "eval_datasets", "web"]
 exclude = ["skills/.*", "**/__pycache__"]
 
 [tool.hatch.build.targets.wheel.sources]
 "src" = ""
 "skills" = "fleet_rlm/bundled_skills"
+"web" = "fleet_rlm/web"
 "eval_datasets" = "fleet_rlm/eval_datasets"
 
 [tool.hatch.build.targets.wheel.force-include]

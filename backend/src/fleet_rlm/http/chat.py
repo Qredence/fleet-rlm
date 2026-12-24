@@ -24,7 +24,6 @@ from ..skills import (
     explicit_skill_pins,
 )
 from ..tracing import record, root_trace
-from .access import STREAM_HEADER
 from .dependencies import RuntimeDep, skill_registry
 from .turn import Turn, TurnExecution, TurnPermit, finish_turn
 
@@ -159,7 +158,7 @@ async def _prepare_turn(
             project_policy=run.project_policy,
             selected_project_files=selected,
         )
-        response.headers[STREAM_HEADER] = "v1"
+        response.headers["x-vercel-ai-ui-message-stream"] = "v1"
         try:
             yield turn
         finally:

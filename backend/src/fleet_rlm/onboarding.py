@@ -386,7 +386,7 @@ def finish(tk: RichToolkit, actions: Mapping[str, Callable[[], None]]) -> None:
         options=choices(
             ("Build the Daytona sandbox image (several minutes, billed)", "sandbox"),
             ("Apply database migrations", "migrate"),
-            ("Start the API", "serve"),
+            ("Start Fleet", "serve"),
             ("Nothing for now", "none"),
         ),
         multiple=True,

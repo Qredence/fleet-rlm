@@ -1,10 +1,9 @@
-"""Who may call the API: CORS, bearer tokens and direct local access."""
+"""Who may call the API: bearer tokens and direct local access."""
 
 import secrets
 from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -12,49 +11,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from ..config import Settings
 from .dependencies import RuntimeDep, get_runtime
 
-STREAM_HEADER = "x-vercel-ai-ui-message-stream"
-
-
-class SettingsCORS:
-    """Configure native CORS on the first HTTP request after lifespan startup."""
-
-    def __init__(self, app: ASGIApp):
-        self.app = app
-        self.cors: CORSMiddleware | None = None
-        self.origins: tuple[str, ...] | None = None
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        runtime = getattr(scope["app"].state, "runtime", None)
-        if runtime is None:
-            await self.app(scope, receive, send)
-            return
-        origins = tuple(runtime.settings.cors_origins)
-        if self.cors is None or self.origins != origins:
-            self.cors = CORSMiddleware(
-                self.app,
-                allow_origins=origins,
-                allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-                allow_headers=["Authorization", "Content-Type"],
-                expose_headers=[STREAM_HEADER, "Link", "Retry-After"],
-            )
-            self.origins = origins
-        await self.cors(scope, receive, send)
-
-
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-
-
-_LOCAL_ORIGINS = {
-    f"http://{host}:{port}" for host in ("localhost", "127.0.0.1", "[::1]") for port in (5173, 8000)
-}
-
-
 _PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto")
-
-
 _BEARER = HTTPBearer(
     scheme_name="FleetBearer",
     description="Fleet workspace or provider administrator bearer.",
@@ -77,7 +35,7 @@ def _direct_loopback(request: Request) -> bool:
     try:
         url = request.url
         return url.hostname in _LOCAL_HOSTS and (
-            origin is None or origin in _LOCAL_ORIGINS or origin == f"{url.scheme}://{url.netloc}"
+            origin is None or origin == f"{url.scheme}://{url.netloc}"
         )
     except ValueError:
         return False
