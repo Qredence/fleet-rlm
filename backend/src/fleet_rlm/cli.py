@@ -345,7 +345,8 @@ def optimize(
         bool, typer.Option("--evaluate", help="Score the version in use and stop there")
     ] = False,
     budget: Annotated[
-        Literal["light", "medium", "heavy"], typer.Option(help="How long the agent's search runs")
+        Literal["quick", "light", "medium", "heavy"],
+        typer.Option(help="How long the agent's search runs"),
     ] = "light",
     dataset: Annotated[
         Path | None,

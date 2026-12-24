@@ -79,13 +79,19 @@ def _agent(job: Job, settings: Settings, on_case: Callable[[], object], run: Run
     examples, cases = agent_cases(job.rows, _registry(job, settings))
     train, validation, held_out = datasets.split_cases(job.program, examples)
     metric = _counted(wraps(rlm_metric)(partial(rlm_metric, judge_lm=lm)), on_case)
+    # DSPy's shortest budget, light, scores more than 700 answers however few the cases are.
+    budget: dict[str, Any] = (
+        {"max_metric_calls": 100 + 5 * len(validation)}
+        if job.budget == "quick"
+        else {"auto": job.budget}
+    )
     return Work(
         program=AgentCases(settings, sub_lm, cases, run, job.state),
         lm=lm,
         metric=metric,
         optimizer=dspy.GEPA(
             metric=metric,
-            auto=job.budget,
+            **budget,
             reflection_lm=lm,
             num_threads=THREADS,
             # Most cases never reach the fallback prompt. "all" skips a prompt that did not run,

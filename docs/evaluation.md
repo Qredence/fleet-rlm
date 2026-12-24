@@ -14,7 +14,8 @@ uv run fleet-rlm optimize memory             # tune it, then compare on held-out
 ```
 
 The programs are `agent`, `skills` and `memory`. `--dataset FILE.jsonl` replaces Fleet's own
-cases, `--model` picks another model, and `--budget` sets how long the agent's search runs.
+cases, `--model` picks another model, and `--budget` sets how long the agent's search runs:
+`quick` scores about 150 answers with 10 validation cases, and `light`, the default, about 790.
 Ctrl+C stops the run and deletes its sandboxes. Open a run on the page to see which cases got
 better or worse and what changed. Chats use a new version once you choose **Use this version**.
 

@@ -387,6 +387,7 @@
         "budget?": {
           "type": "string",
           "enum": [
+            "quick",
             "light",
             "medium",
             "heavy"

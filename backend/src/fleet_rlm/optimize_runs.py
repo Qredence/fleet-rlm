@@ -29,7 +29,7 @@ from .resources import BACKEND_ROOT, bundled
 
 _LOG = logging.getLogger(__name__)
 
-type Budget = Literal["light", "medium", "heavy"]
+type Budget = Literal["quick", "light", "medium", "heavy"]
 type ModelRole = Literal["llm_model", "sub_llm_model", "decision_model"]
 
 BUILTIN = "Built-in cases"

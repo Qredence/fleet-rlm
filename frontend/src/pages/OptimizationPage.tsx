@@ -203,6 +203,7 @@ function ProgramPanel({ api, program, overview, openRun, refresh }: {
             <span className="text-xs text-muted-foreground">Budget for Optimize</span>
             <ToggleGroup aria-label="Budget" variant="outline" size="sm" value={[budget]}
               onValueChange={([value]) => { if (value) setBudget(value) }}>
+              <ToggleGroupItem value="quick">Quick</ToggleGroupItem>
               <ToggleGroupItem value="light">Light</ToggleGroupItem>
               <ToggleGroupItem value="medium">Medium</ToggleGroupItem>
               <ToggleGroupItem value="heavy">Heavy</ToggleGroupItem>
