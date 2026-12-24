@@ -52,8 +52,9 @@ these diagnostics separate from official scores.
 
 Only `--search-only` accepts `--gepa-objective graded` (default `strict`). A
 complete map with exact IDs and a matching count earns the fraction of correct
-labels; malformed maps and inconsistent totals earn zero. Validation,
-qualification and promotion keep exact checks. Use a fresh directory per search.
+labels; malformed maps and inconsistent totals earn zero. GEPA's own validation
+scores use the chosen objective. Arm evaluations, qualification and promotion
+keep exact checks. Use a fresh directory per search.
 
 The RLM report shows correctness, efficiency (actions, elapsed time, model
 usage) and reliability (completion mode, Python errors) separately. The

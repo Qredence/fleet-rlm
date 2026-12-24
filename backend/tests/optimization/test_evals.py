@@ -43,6 +43,39 @@ def test_graded_search_preserves_exact_gate(wrong):
 
 
 @pytest.mark.parametrize(
+    ("payload", "answer", "field", "value"),
+    [
+        (None, "1", "missing", None),
+        (b'{"a":"open","a":"open"}', "1", "duplicate_keys", True),
+        (b'{"a":"open"}', "1", "missing", 1),
+        (b'{"a":"open","b":"closed","c":"open"}', "2", "extra", 1),
+        (b'{"a":"open","b":false}', "1", "invalid_artifact", True),
+        (b'{"a":"closed","b":"open"}', "1", "wrong_labels", 2),
+        (b'{"a":"open","b":"closed"}', "0", "count_matches_artifact", False),
+        (b'{"a":"open","b":"closed"}', "true", "schema_valid", False),
+        (b'{"a":"open","b":"closed"}', "1", "passed", True),
+    ],
+)
+def test_label_count_reports_why_a_map_or_count_fails(payload, answer, field, value):
+    gold = dspy.Example(
+        verifier=dict(
+            type="label_count",
+            labels={"a": "open", "b": "closed"},
+            label="open",
+            count_key="open_count",
+            path="artifacts/labels.json",
+        )
+    )
+    pred = dspy.Prediction(
+        answer=f'{{"open_count":{answer}}}', artifacts={"artifacts/labels.json": payload}
+    )
+    result = evals.rlm_metric(gold, pred)
+    assert result.outcome.telemetry["classification"][field] == value
+    assert result.outcome.passed == (field == "passed")
+    assert evals.rlm_metric(gold, pred, graded=True).score == result.score
+
+
+@pytest.mark.parametrize(
     "answer",
     [
         '{"source":"unverified#p3","count":1}',
