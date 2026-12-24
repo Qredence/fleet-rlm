@@ -43,14 +43,6 @@ Chat accepts request bodies up to 1 MiB by default. For large inline prompts, se
 
 Fleet automatically saves large inline documents in the session's object storage and lists them in Workspace. On the next turn, Fleet also saves qualifying documents from older completed turns in an existing session. Daytona restores the files even if the original turn is outside recent model history or the sandbox has been replaced. The agent can also find and read earlier completed answers from the same session. Those answers are staged in temporary Daytona files on demand.
 
-## Use a ChatGPT plan locally
-
-On a single-user installation, set `FLEET_CHATGPT_PLAN_ENABLED=true` and restart the backend on `127.0.0.1:8000`. In the local frontend, use **Settings → Providers → Continue with ChatGPT**, approve access, and return to Settings after the callback. Use the provider administrator token if the installation has bearer authentication.
-
-Choose an available model in the composer or set primary and sub-model defaults under **Settings → Models → Local ChatGPT Plan Models**. Plan access applies to interactive chat and delegated workspace actions. Optimization jobs and decision models use their configured providers. [Eligible plans and usage limits](https://developers.openai.com/siwc/token-sharing-open-source)
-
-Use **Manage usage** to check plan allowance and **Sign out** to clear local tokens. Disconnect Fleet from ChatGPT settings if revocation cannot be confirmed. Disable the feature on shared deployments and restart the backend after changing the flag.
-
 ## Build and roll out the sandbox image
 
 Use the Daytona CLI for the target project. Set `FLEET_DAYTONA_REGION` to the deployment region and archive a committed revision from the repository root.

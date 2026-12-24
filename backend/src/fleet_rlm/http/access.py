@@ -9,9 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .. import chatgpt_plan
 from ..config import Settings
-from ..runtime import Runtime
 from .dependencies import RuntimeDep, get_runtime
 
 STREAM_HEADER = "x-vercel-ai-ui-message-stream"
@@ -54,7 +52,7 @@ _LOCAL_ORIGINS = {
 }
 
 
-PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto")
+_PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto")
 
 
 _BEARER = HTTPBearer(
@@ -71,7 +69,7 @@ def _direct_loopback(request: Request) -> bool:
     if (
         request.client is None
         or request.client.host not in _LOCAL_HOSTS
-        or any(name in request.headers for name in PROXY_HEADERS)
+        or any(name in request.headers for name in _PROXY_HEADERS)
         or request.headers.get("sec-fetch-site") == "cross-site"
     ):
         return False
@@ -150,9 +148,3 @@ def require_provider_admin(request: Request, runtime: RuntimeDep) -> None:
     if access == "local" and not runtime.settings.provider_admin_token:
         return
     raise HTTPException(403, "Provider administration requires the administrator token")
-
-
-def local_chatgpt(request: Request, runtime: Runtime) -> chatgpt_plan.ChatGPTPlan | None:
-    origin = request.headers.get("origin")
-    local = _direct_loopback(request) and (origin is None or origin in _LOCAL_ORIGINS)
-    return runtime.chatgpt if local else None

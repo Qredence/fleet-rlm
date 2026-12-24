@@ -5,15 +5,14 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from .. import chatgpt_plan, llm
 from .. import db as store
+from .. import llm
 from ..config import Settings
 from ..runtime import Runtime
 from ..skills import read_skill_calibration
-from .access import local_chatgpt
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
     CatalogModel,
@@ -288,19 +287,10 @@ async def _workspace_settings_view(
 
 
 @router.get("/models")
-async def list_models(runtime: RuntimeDep, response: Response, request: Request) -> ModelCatalog:
+async def list_models(runtime: RuntimeDep, response: Response) -> ModelCatalog:
     effective = await effective_settings(runtime)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
-    local_default = None
-    if service := local_chatgpt(request, runtime):
-        try:
-            plan = await asyncio.to_thread(service.status)
-            models.extend(CatalogModel.model_validate(model) for model in plan["models"])
-            local_default = plan["defaults"].get("primary")
-        except (ValueError, chatgpt_plan.PlanError):
-            with suppress(chatgpt_plan.PlanError):
-                local_default = (await asyncio.to_thread(service.defaults)).get("primary")
     for provider in await store.list_llm_providers(runtime.sessionmaker):
         names = [model.id for model in cached_models(provider)]
         if provider.default_model:
@@ -322,7 +312,7 @@ async def list_models(runtime: RuntimeDep, response: Response, request: Request)
         except llm.ProviderProbeError:
             status = "unavailable"
     return ModelCatalog(
-        workspace_default=local_default or effective.llm_model,
+        workspace_default=effective.llm_model,
         catalog_status="ready" if models else status,
         models=models,
     )
@@ -339,15 +329,6 @@ async def patch_settings(
     payload: WorkspaceSettingsPatch, runtime: RuntimeDep
 ) -> WorkspaceSettingsView:
     changes = payload.model_dump(exclude_unset=True)
-    if any(
-        chatgpt_plan.is_plan_model(changes.get(role))
-        for role in (
-            "llm_model",
-            "sub_llm_model",
-            "decision_model",
-        )
-    ):
-        raise HTTPException(422, "Set ChatGPT plan models in local ChatGPT plan settings")
     if payload.decision_model is not None:
         try:
             await validate_decision_model(runtime, payload.decision_model)

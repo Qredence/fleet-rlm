@@ -18,7 +18,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from sqlalchemy.exc import IntegrityError
 
-from .. import chatgpt_plan, datasets, llm, opt_runner
+from .. import datasets, llm, opt_runner
 from .. import db as store
 from ..config import Settings
 from ..opt_spec import (
@@ -594,8 +594,6 @@ def _optimization_role_selection(
     """Read a `provider/<id>/<model>` name, or the workspace default, as a provider choice."""
     selection = selection or LMRoleSelection()
     reference = selection.model or fallback_model
-    if chatgpt_plan.is_plan_model(reference):
-        raise HTTPException(422, "ChatGPT plan models are available for interactive chat only")
     if selection.provider_id is not None or not reference.startswith("provider/"):
         return selection
     try:

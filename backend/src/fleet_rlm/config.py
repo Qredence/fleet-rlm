@@ -84,7 +84,6 @@ class Settings(BaseSettings):
     shared_deployment: bool = False
     provider_admin_token: SecretStr | None = None
     api_bearer_token: SecretStr | None = None
-    chatgpt_plan_enabled: bool = False
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
     max_concurrent_turns_per_worker: int = Field(default=16, ge=1, le=256)
     stale_run_timeout_seconds: int = Field(default=900, ge=30, le=86_400)
@@ -163,8 +162,6 @@ class Settings(BaseSettings):
                     "Shared deployments require distinct FLEET_API_BEARER_TOKEN and "
                     "FLEET_PROVIDER_ADMIN_TOKEN values"
                 )
-            if self.chatgpt_plan_enabled:
-                raise ValueError("ChatGPT plan usage requires a local deployment")
         return self
 
     @model_validator(mode="after")

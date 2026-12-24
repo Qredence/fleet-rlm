@@ -7,11 +7,11 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import dspy
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 from pydantic import BaseModel, StringConstraints
 
-from .. import chatgpt_plan, llm
 from .. import db as store
+from .. import llm
 from ..config import (
     ExecTimeoutSeconds,
     HistoryMaxChars,
@@ -25,7 +25,6 @@ from ..config import (
 )
 from ..dspy_internals import select_backend
 from ..runtime import Runtime
-from .access import local_chatgpt
 
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
@@ -184,11 +183,6 @@ async def workspace_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM
     return _request_sub_lm(runtime, effective)
 
 
-async def chat_defaults(request: Request, runtime: Runtime):
-    plan = local_chatgpt(request, runtime)
-    return plan, await asyncio.to_thread(plan.defaults) if plan else {}
-
-
 def _chat_model_label(name: str) -> str:
     label = "GPT-" + name[4:] if name.startswith("gpt-") else name
     return re.sub(r"-(luna|sol|astra|terra)$", lambda match: " " + match[1].title(), label)
@@ -207,30 +201,26 @@ def _catalog_route(lm: dspy.LM, name: str) -> tuple[str, str | None]:
 
 
 async def primary_chat_model(
-    runtime: Runtime, effective: Settings, override: str | None, local_primary: str | None = None
+    runtime: Runtime, effective: Settings, override: str | None
 ) -> ChatModel:
-    selected = override or local_primary or effective.llm_model
+    selected = override or effective.llm_model
     efforts: tuple[str, ...] = ()
-    if chatgpt_plan.is_plan_model(selected):
-        name = selected.split("/", 2)[-1]
-        catalog = "openai"
+    if selected.startswith("provider/"):
+        try:
+            provider, name = await _registered_model(runtime, selected)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        efforts = next((m.efforts for m in cached_models(provider) if m.id == name), ())
+        lm = llm.build_dspy_lm(
+            provider.dialect,
+            provider.api_mode,
+            name,
+            base_url=provider.base_url,
+        )
     else:
-        if selected.startswith("provider/"):
-            try:
-                provider, name = await _registered_model(runtime, selected)
-            except ValueError as error:
-                raise HTTPException(409, str(error)) from error
-            efforts = next((m.efforts for m in cached_models(provider) if m.id == name), ())
-            lm = llm.build_dspy_lm(
-                provider.dialect,
-                provider.api_mode,
-                name,
-                base_url=provider.base_url,
-            )
-        else:
-            name = re.split(r"[/:]", selected, maxsplit=1)[-1]
-            lm = llm.settings_lm(effective, selected)
-        name, catalog = _catalog_route(lm, name)
+        name = re.split(r"[/:]", selected, maxsplit=1)[-1]
+        lm = llm.settings_lm(effective, selected)
+    name, catalog = _catalog_route(lm, name)
     if catalog and not efforts:
         efforts = await asyncio.to_thread(llm.catalog_efforts, catalog, name)
     return ChatModel(id=selected, label=_chat_model_label(name), efforts=efforts)
@@ -244,34 +234,6 @@ def applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffort
     ):
         return cast(ReasoningEffort, preference["effort"])
     return None
-
-
-async def interactive_models(
-    request: Request,
-    runtime: Runtime,
-    effective: Settings,
-    override: str | None,
-    reasoning_override: dict | None = None,
-):
-    plan, defaults = await chat_defaults(request, runtime)
-    root_selection = override or defaults.get("primary")
-    if root_selection and chatgpt_plan.is_plan_model(root_selection):
-        if plan is None:
-            raise chatgpt_plan.PlanError(
-                "This model requires local ChatGPT plan access. Choose another model."
-            )
-        effort = None
-        if reasoning_override:
-            model = await primary_chat_model(runtime, effective, root_selection)
-            effort = applied_effort(model, reasoning_override)
-        root = chatgpt_plan.build_lm(plan, root_selection, effort)
-    else:
-        root = await chat_model(runtime, effective, root_selection, reasoning_override)
-    if plan and (sub_reference := defaults.get("sub")):
-        sub_lm, _ = chatgpt_plan.build_lm(plan, sub_reference)
-    else:
-        sub_lm = await workspace_sub_lm(runtime, effective)
-    return root, sub_lm
 
 
 def _is_jev_model(model: str) -> bool:

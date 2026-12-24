@@ -14,8 +14,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import chatgpt_plan, llm, opt_runner, rlm
 from . import db as store
+from . import llm, opt_runner, rlm
 from .config import Settings
 from .db.projects import ProjectError
 from .http import (
@@ -47,10 +47,7 @@ _LOG = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = Settings()
-    access_log = logging.getLogger("uvicorn.access")
-    callback_filter = chatgpt_plan.CallbackLogFilter()
     engine, sessionmaker = store.create_db(settings)
-    access_log.addFilter(callback_filter)
     try:
         await store.check_schema_revision(engine)
         await store.reap_stale_runs(sessionmaker, settings.stale_run_timeout_seconds)
@@ -70,13 +67,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         cache_dir = opt_runner.ensure_private_cache_dir(
             settings.artifact_cache_dir or (Path(gettempdir()) / "fleet-rlm-artifacts")
         )
-        chatgpt = None
-        if settings.chatgpt_plan_enabled:
-            local_config = Path.home() / ".config/fleet-rlm"
-            chatgpt = chatgpt_plan.ChatGPTPlan(
-                local_config / "chatgpt/credentials.json",
-                local_config / "chatgpt-models/defaults.json",
-            )
         with closing(ObjectStorage(settings)) as storage:
             async with AsyncExitStack() as clients:
                 daytona = await clients.enter_async_context(make_daytona_client(settings))
@@ -93,7 +83,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                     optimized_program_state=optimized_program_state,
                     tracking_pending=bool(settings.mlflow_tracking_uri),
                     artifact_cache_dir=cache_dir,
-                    chatgpt=chatgpt,
                 )
                 if runtime.tracking_pending:
                     await clients.enter_async_context(
@@ -103,7 +92,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 app.state.runtime = runtime
                 yield
     finally:
-        access_log.removeFilter(callback_filter)
         app.state.runtime = None
         await engine.dispose()
 
@@ -124,14 +112,14 @@ async def _project_error(_request: Request, error: ProjectError) -> JSONResponse
     return JSONResponse({"detail": str(error)}, status_code=error.status)
 
 
-def _answer(status: int, detail: str = "", *, log: str = "", headers: dict[str, str] | None = None):
+def _answer(status: int, detail: str = "", *, log: str = ""):
     """Answer an error with this detail, or with its own message when there is none."""
 
     async def handler(_request: Request, error: Exception) -> JSONResponse:
         if log:  # Type names only. A message can hold an address or a path.
             names = [type(item).__name__ for item in (error, error.__cause__) if item]
             _LOG.warning("%s (%s)", log, " from ".join(names))
-        return JSONResponse({"detail": detail or str(error)}, status_code=status, headers=headers)
+        return JSONResponse({"detail": detail or str(error)}, status_code=status)
 
     return handler
 
@@ -144,7 +132,6 @@ app = FastAPI(
         RequestValidationError: _invalid_request,
         ProjectError: _project_error,
         store.OptimizationConflictError: _answer(409),
-        chatgpt_plan.PlanError: _answer(409, headers={"Cache-Control": "no-store"}),
         store.SessionNotFoundError: _answer(404, "Session not found"),
         StorageObjectMissing: _answer(404, "File not found"),
         StorageError: _answer(503, "Workspace storage unavailable"),
@@ -187,4 +174,3 @@ for router in (
 ):
     api_router.include_router(router)
 app.include_router(api_router)
-app.include_router(providers.callback_router)

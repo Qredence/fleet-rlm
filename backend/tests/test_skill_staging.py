@@ -667,9 +667,8 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
     monkeypatch.setattr(turn_module, "workspace_span", record_span)
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", stage_mock)
     monkeypatch.setattr(turn_module, "make_interpreter_factory", lambda *_a, **_kw: Mock())
-    monkeypatch.setattr(
-        turn_module, "interactive_models", AsyncMock(return_value=((lm, "test"), lm))
-    )
+    monkeypatch.setattr(turn_module, "chat_model", AsyncMock(return_value=(lm, "test")))
+    monkeypatch.setattr(turn_module, "workspace_sub_lm", AsyncMock(return_value=lm))
     monkeypatch.setattr(turn_module, "session_tools", lambda *_a, **_kw: [])
     monkeypatch.setattr(turn_module, "skill_read_tools", lambda *_a, **_kw: [])
     monkeypatch.setattr(turn_module, "load_host_tools", lambda *_a, **_kw: {})
