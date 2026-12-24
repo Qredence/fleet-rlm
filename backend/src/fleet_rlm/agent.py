@@ -27,6 +27,7 @@ from .rlm import (
     DelegationBudget,
     TurnTelemetry,
     WorkspaceAdapter,
+    bind_program,
     build_program,
     child_output,
     invoke_workspace,
@@ -103,6 +104,7 @@ class Workspace:
     skill_dirs: Mapping[str, str] = field(default_factory=dict)
     session_tools: Sequence[dspy.Tool] = ()
     optimized_state: dict[str, Any] | None = None
+    program: dspy.RLM | None = None  # Run this program instead of building chat's.
     callbacks: tools.ChildCallbacks | None = None
     activity: RunActivity | None = None
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
@@ -325,15 +327,20 @@ class _Run:
             ),
         ):
             _trace_rlm_request(span, workspace.run_id if self.depth == 0 else None, self.prompt)
-            program = build_program(
-                workspace.settings,
-                [
-                    *workspace.tools_for_run,
-                    tools.delegation_tool(self.delegate),
-                    *(workspace.session_tools if self.depth == 0 else ()),
-                ],
-                sub_lm=workspace.sub_lm,
-                optimized_state=workspace.optimized_state,
+            run_tools = [
+                *workspace.tools_for_run,
+                tools.delegation_tool(self.delegate),
+                *(workspace.session_tools if self.depth == 0 else ()),
+            ]
+            program = (
+                bind_program(workspace.program, run_tools)
+                if workspace.program is not None
+                else build_program(
+                    workspace.settings,
+                    run_tools,
+                    sub_lm=workspace.sub_lm,
+                    optimized_state=workspace.optimized_state,
+                )
             )
             program.generate_action.callbacks.append(self.action)
             with _observe_workspace(

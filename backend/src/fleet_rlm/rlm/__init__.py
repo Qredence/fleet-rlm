@@ -4,6 +4,7 @@ from .adapter import WorkspaceAdapter
 from .program import (
     INPUT_NAMES,
     WorkspaceTask,
+    bind_program,
     build_program,
     canonical_rlm_state,
     child_output,

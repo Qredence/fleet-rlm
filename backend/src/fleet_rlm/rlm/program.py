@@ -92,7 +92,7 @@ INPUT_NAMES = tuple(WorkspaceTask.input_fields)
 
 def build_program(
     settings: Settings,
-    tools: list[Callable | dspy.Tool],
+    tools: Sequence[Callable | dspy.Tool],
     *,
     sub_lm: dspy.BaseLM | None = None,
     optimized_state: dict[str, Any] | None = None,
@@ -106,7 +106,7 @@ def build_program(
         max_llm_calls=settings.rlm_max_llm_calls,
         max_output_chars=settings.rlm_max_output_chars,
         sub_lm=cast(dspy.LM, resolved_sub_lm),
-        tools=tools,
+        tools=list(tools),
     )
     if optimized_state is not None:
         program.load_state(deepcopy(optimized_state))
@@ -309,6 +309,15 @@ def canonical_rlm_state(
             optimized_state=state,
         )
     return program.dump_state()
+
+
+def bind_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> dspy.RLM:
+    """Copy a program for one run. The copy keeps its prompts and gets that run's tools."""
+    named = {str(tool.name): tool for tool in tools}
+    docs = tool_docs(program, named)
+    return replace_tools(
+        program.deepcopy(), named, lambda text: strip_dynamic_tool_docs(text) + docs
+    )
 
 
 def scope_tools(program: dspy.RLM, spawn_enabled: bool, web_enabled: bool) -> dspy.RLM:
