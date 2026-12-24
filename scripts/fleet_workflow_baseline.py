@@ -777,9 +777,6 @@ def main():
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--repeats", type=int, choices=range(1, 6))
     suites = parser.add_mutually_exclusive_group()
-    suites.add_argument("--oolong", action="store_true")
-    parser.add_argument("--oolong-effort", choices=("none", "medium"), default="none")
-    parser.add_argument("--oolong-case", type=int, action="append", default=[])
     suites.add_argument("--large", action="store_true")
     suites.add_argument(
         "--daytona-migration",
@@ -816,24 +813,6 @@ def main():
         "--resume", type=Path, help="Keep scored results and retry missing executions."
     )
     args = parser.parse_args()
-    if args.oolong:
-        from oolong_product import run
-
-        if args.resume:
-            parser.error("--resume is unavailable for OOLONG")
-        if not asyncio.run(
-            run(
-                args.url,
-                args.output_dir,
-                args.repeats or 2,
-                args.oolong_case,
-                args.oolong_effort,
-            )
-        ):
-            raise SystemExit(1)
-        return
-    if args.oolong_case:
-        parser.error("--oolong-case requires --oolong")
     args.repeats = args.repeats or 5
     if args.case and not (args.bundled_skills or args.catalog_skills):
         parser.error("--case requires --bundled-skills or --catalog-skills")
