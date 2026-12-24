@@ -243,15 +243,15 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
     offline.store.active_by_session.pop(sid)
     assert offline.store.checkouts == 0
 
-    # An upload lease fences a concurrent delete and turn, then releases on completion.
+    # A turn that starts during an upload wins, and the thread keeps its files.
     putting = asyncio.Event()
     proceed = asyncio.Event()
     put = offline.storage.put
 
-    async def hold_put(key, local, *, register):
+    async def hold_put(key, local, **expected):
         putting.set()
         await proceed.wait()
-        return await put(key, local, register=register)
+        await put(key, local, **expected)
 
     monkeypatch.setattr(offline.storage, "put", hold_put)
     uploading = asyncio.create_task(
@@ -259,16 +259,16 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
     )
     try:
         await asyncio.wait_for(putting.wait(), 2)
-        blocked = await offline.client.delete(base)
-        assert blocked.status_code == 409
-        assert (await offline.client.post(base + "/chat", json=PAYLOAD)).status_code == 409
+        offline.store.active_by_session[sid] = uuid4()
         assert offline.store.checkouts == 0
     finally:
         proceed.set()
-    assert (await uploading).status_code == 201
-    deleted = await offline.client.delete(base)
-    assert deleted.status_code == 204
-    assert not any(key.startswith(offline.storage.prefix(sid)) for key in offline.storage.objects)
+    assert (await uploading).status_code == 409
+    assert (await offline.client.delete(base)).status_code == 409
+    offline.store.active_by_session.pop(sid)
+    listed = (await offline.client.get(base + "/files")).json()
+    assert [file["path"] for file in listed] == ["files/sales.csv"]
+    assert (await offline.client.delete(base)).status_code == 204
 
 
 async def test_lazy_stale_run_reaping_on_turn_conflict(offline, monkeypatch):

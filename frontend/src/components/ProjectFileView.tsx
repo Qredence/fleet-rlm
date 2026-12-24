@@ -6,7 +6,6 @@ import { PanelError, PanelLoading } from '@/components/PanelStatus'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { saveEditedProjectFile } from '@/hooks/use-projects'
 import { errorMessage, type FleetApi, type ProjectFile } from '@/lib/api'
 import { fileName } from '@/lib/context-place'
 import { formatFileSize } from '@/lib/file-tree'
@@ -151,7 +150,7 @@ export function ProjectFileView({
         draft={draft}
         onDraftChange={onDraftChange}
         onSaveEdit={onSaved ? async (blob) => {
-          const saved = await saveEditedProjectFile(api, projectId, file.id, blob, fileName(file.path))
+          const saved = await api.saveProjectFileVersion(projectId, file.id, blob, fileName(file.path))
           onSaved(file, saved)
         } : undefined}
         actions={(

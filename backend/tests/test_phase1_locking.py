@@ -1,7 +1,8 @@
 """Integration checks for run admission and Neon Postgres 18 persistence."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+import hashlib
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DataError, IntegrityError
-from support.db import call
+from support.db import call, stage
 
 from fleet_rlm.config import Settings
 from fleet_rlm.db import (
@@ -35,13 +36,12 @@ from fleet_rlm.db import (
     get_turn_for_refinement,
     get_workspace_settings_overrides,
     list_approved_session_memories,
-    list_discarded_objects,
     list_memories,
     list_session_files,
+    publish_files,
     reap_stale_runs,
     rebind_session_sandbox,
     recall_procedures,
-    register_object_write,
     reserve_session_sandbox,
     reset_workspace_settings_overrides,
     save_or_update_memory,
@@ -49,7 +49,6 @@ from fleet_rlm.db import (
     search_memories,
     start_run,
     update_workspace_settings_overrides,
-    upsert_file_record,
 )
 
 
@@ -168,16 +167,6 @@ async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> N
 async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
     session = await create_session(db, title="Phase 1 locking test")
     try:
-        async with db.begin() as connection:
-            uploading = await connection.get_one(Session, session.id)
-            uploading.upload_key = "sessions/abandoned-upload"
-            uploading.upload_started_at = datetime.now(UTC)
-        with pytest.raises(TurnConflictError, match="upload in progress"):
-            await start_run(db, session.id, "During upload")
-        async with db.begin() as connection:
-            uploading = await connection.get_one(Session, session.id)
-            uploading.upload_started_at = datetime.now(UTC) - timedelta(minutes=10)
-
         contenders = await asyncio.gather(
             start_run(db, session.id, "First contender"),
             start_run(db, session.id, "Second contender"),
@@ -194,7 +183,6 @@ async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
         )
 
         root = winners[0]
-        assert (await get_session_or_raise(db, session.id)).upload_key is None
         assert root.id.version == 7
         assert (await get_session_or_raise(db, session.id)).title == "Phase 1 locking test"
         assert root.status == "running"
@@ -403,91 +391,34 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
             )
 
 
-async def test_upsert_file_record_and_list_session_files(db: SessionFactory) -> None:
+async def test_a_threads_paths_point_at_their_latest_objects(db: SessionFactory) -> None:
     session = await create_session(db, title="File records test")
+
+    async def publish(path: str, content: bytes, kind="artifact"):
+        [file] = await call(
+            db, publish_files, session.id, [await stage(db, path, content, kind=kind)]
+        )
+        return file
+
+    async def listed():
+        files = await call(db, list_session_files, session.id)
+        return [(file.path, file.size_bytes) for file in files]
+
     try:
-        input_file = await upsert_file_record(
-            db,
-            session.id,
-            path="/workspace/inputs/data.csv",
-            sha256="1" * 64,
-            size_bytes=128,
-            kind="input",
-            object_key="inputs/v1",
-        )
-        artifact_v1 = await upsert_file_record(
-            db,
-            session.id,
-            path="/workspace/artifacts/report.md",
-            sha256="2" * 64,
-            size_bytes=256,
-            kind="artifact",
-            object_key="artifacts/v1",
-        )
+        source = await publish("files/data.csv", b"1,2", "input")
+        first = await publish("artifacts/report.md", b"draft")
+        assert await listed() == [("artifacts/report.md", 5), ("files/data.csv", 3)]
+        second = await publish("artifacts/report.md", b"final report")
+        assert second.id == first.id and second.object_key != first.object_key
+        assert second.sha256 == hashlib.sha256(b"final report").hexdigest()
+        assert await listed() == [("artifacts/report.md", 12), ("files/data.csv", 3)]
 
-        initial = await list_session_files(db, session.id)
-        assert [f.path for f in initial] == [
-            "/workspace/artifacts/report.md",
-            "/workspace/inputs/data.csv",
-        ]
-        assert initial[0].sha256 == "2" * 64
-        assert initial[0].size_bytes == 256
-        assert initial[1].id == input_file.id
-
-        artifact_v2 = await upsert_file_record(
-            db,
-            session.id,
-            path="/workspace/artifacts/report.md",
-            sha256="3" * 64,
-            size_bytes=512,
-            kind="artifact",
-            object_key="artifacts/v2",
-        )
-        assert artifact_v2.id == artifact_v1.id
-        assert artifact_v2.sha256 == "3" * 64
-        assert artifact_v2.size_bytes == 512
-
-        updated = await list_session_files(db, session.id)
-        assert len(updated) == 2
-        assert updated[0].path == "/workspace/artifacts/report.md"
-        assert updated[0].sha256 == "3" * 64
-        assert updated[0].size_bytes == 512
-        assert updated[0].object_key == "artifacts/v2"
-        garbage = await list_discarded_objects(db, session.id)
-        assert [entry.object_key for entry in garbage] == ["artifacts/v1"]
-
-        for path in (
-            "/workspace/artifacts/report.md/appendix.md",
-            "/workspace/artifacts/report.md",
-        ):
+        # A file that becomes a folder replaces the old file, and the other way round.
+        for path in ("artifacts/report.md/appendix.md", "artifacts/report.md"):
             run = await start_run(db, session.id, "Replace the artifact path")
-            key = f"artifacts/{run.id}"
-            await register_object_write(db, session.id, key, "multipart-fixture", run_id=run.id)
-            assert key not in {
-                row.object_key for row in await list_discarded_objects(db, session.id)
-            }
-            finished = await finish_run(
-                db,
-                run.id,
-                status="completed",
-                files=[
-                    {
-                        "path": path,
-                        "kind": "artifact",
-                        "sha256": "4" * 64,
-                        "size_bytes": 32,
-                        "object_key": key,
-                    },
-                ],
-            )
-            assert finished
-            assert key not in {
-                row.object_key for row in await list_discarded_objects(db, session.id)
-            }
-            assert [f.path for f in await list_session_files(db, session.id)] == [
-                path,
-                input_file.path,
-            ]
+            files = [await stage(db, path, b"new")]
+            assert await finish_run(db, run.id, status="completed", files=files)
+            assert await listed() == [(path, 3), (source.path, 3)]
     finally:
         async with db.begin() as connection:
             await connection.execute(delete(Session).where(Session.id == session.id))

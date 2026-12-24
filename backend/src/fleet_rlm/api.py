@@ -35,6 +35,7 @@ from .interpreter import (
     make_daytona_client,
 )
 from .runtime import Runtime
+from .session_cleanup import sweep_objects
 from .skills import SkillRegistry
 from .storage import ObjectStorage, StorageError, StorageObjectMissing
 from .tracing import tracking_client
@@ -75,6 +76,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                     )
                 clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
                 app.state.runtime = runtime
+                await sweep_objects(runtime)
                 yield
     finally:
         app.state.runtime = None

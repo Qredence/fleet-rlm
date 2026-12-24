@@ -1,66 +1,21 @@
 """Sessions, their transcripts and their deletion."""
 
-import hashlib
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import SecretStr
 from sqlalchemy import create_engine, delete
-from support.db import call
+from support.db import call, stage
 
 from fleet_rlm import api, db
 from fleet_rlm.http.turn import workspace as turn_workspace
 from fleet_rlm.interpreter import DaytonaError, NotFoundError
-from fleet_rlm.storage import ObjectStorage
 
 _read_all_messages = db.get_session_ui_message_page
-
-
-async def test_session_cleanup_filters_each_provider_page(offline, monkeypatch):
-    session = uuid4()
-    owned = ObjectStorage.new_key(session)
-    foreign = ObjectStorage.new_key(uuid4())
-    uploads = Mock()
-    uploads.paginate.return_value = [
-        {"Uploads": [{"Key": foreign, "UploadId": "sibling"}]},
-        {"Uploads": [{"Key": owned, "UploadId": token} for token in ("first", "second")]},
-    ]
-    objects = Mock()
-    objects.paginate.return_value = [
-        {"Contents": [{"Key": foreign}]},
-        {"Contents": [{"Key": owned}, {"Key": foreign}]},
-    ]
-    sdk = Mock()
-    sdk.get_paginator.side_effect = {
-        "list_multipart_uploads": uploads,
-        "list_objects_v2": objects,
-    }.__getitem__
-    sdk.delete_objects.return_value = {}
-    monkeypatch.setattr("fleet_rlm.storage.boto3.client", Mock(return_value=sdk))
-    settings = offline.settings.model_copy(
-        update={
-            "s3_endpoint_url": "https://storage.example.test",
-            "s3_access_key_id": SecretStr("offline"),
-            "s3_secret_access_key": SecretStr("offline"),
-        }
-    )
-    storage = ObjectStorage(settings)
-    await storage.delete_session(session)
-    for paginator in (uploads, objects):
-        paginator.paginate.assert_called_once_with(
-            Bucket=storage.bucket, Prefix=storage.prefix(session)
-        )
-    assert [call.kwargs for call in sdk.abort_multipart_upload.call_args_list] == [
-        {"Bucket": storage.bucket, "Key": owned, "UploadId": token} for token in ("first", "second")
-    ]
-    sdk.delete_objects.assert_called_once_with(
-        Bucket=storage.bucket, Delete={"Objects": [{"Key": owned}], "Quiet": True}
-    )
 
 
 async def test_patch_session_edits_title_and_model_override(offline):
@@ -232,26 +187,8 @@ async def test_sessions_crud_messages_files_and_limit(offline):
 
     # Files endpoint: 404 for unknown session, sorted FileView list for existing session.
     assert (await offline.client.get(f"/api/sessions/{uuid4()}/files")).status_code == 404
-    offline.store.add(
-        db.File(
-            session_id=offline.store.session_id,
-            path="files/z.csv",
-            object_key="z",
-            sha256="1" * 64,
-            size_bytes=10,
-            kind="input",
-        )
-    )
-    offline.store.add(
-        db.File(
-            session_id=offline.store.session_id,
-            path="artifacts/a.txt",
-            object_key="a",
-            sha256="2" * 64,
-            size_bytes=20,
-            kind="artifact",
-        )
-    )
+    offline.storage.seed(offline.store, "files/z.csv", b"z", kind="input")
+    offline.storage.seed(offline.store, "artifacts/a.txt", b"a")
     files_resp = await offline.client.get(f"{offline.base}/files")
     assert files_resp.status_code == 200
     assert [item["path"] for item in files_resp.json()] == ["artifacts/a.txt", "files/z.csv"]
@@ -302,14 +239,10 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     retried = await offline.client.delete(session_path)
     assert retried.status_code == 204
     assert default_uuid not in offline.store.sessions
-    assert all(
-        not key.startswith(offline.storage.prefix(default_uuid)) for key in offline.storage.objects
-    )
 
 
 async def test_two_standalone_sessions(postgres, workspace_api):
     client, runtime = workspace_api
-    storage = runtime.storage
     a, b = await db.create_session(postgres), await db.create_session(postgres)
     marker = f"fleetcurrency{uuid4().hex}"
     fact = await call(
@@ -325,31 +258,21 @@ async def test_two_standalone_sessions(postgres, workspace_api):
         await turn_workspace.retain_inline_documents(
             runtime, SimpleNamespace(session_id=a.id, run_id=root.id, prompt=prompt)
         )
-        key = storage.new_key(a.id)
-        storage.objects[key] = b"30"
         assert await db.finish_run(
             postgres,
             root.id,
             status="completed",
             answer="30",
-            files=[
-                dict(
-                    object_key=key,
-                    path="artifacts/total.txt",
-                    sha256=hashlib.sha256(b"30").hexdigest(),
-                    kind="artifact",
-                    size_bytes=2,
-                )
-            ],
+            files=[await stage(postgres, "artifacts/total.txt", b"30")],
         )
-        assert {item.path for item in await db.list_session_files(postgres, a.id)} == {
+        assert {item.path for item in await call(postgres, db.list_session_files, a.id)} == {
             "files/rows.csv",
             "artifacts/total.txt",
             db.inline_document_path(root.id),
         }
         assert await db.get_saved_result(postgres, a.id, root.id) == "30"
         assert await db.get_session_prior_prompt(postgres, a.id, root.id) == prompt
-        assert not await db.list_session_files(postgres, b.id)
+        assert not await call(postgres, db.list_session_files, b.id)
         assert not await db.list_saved_results(postgres, b.id)
         assert not await db.get_session_prior_turns(postgres, b.id, max_turns=8, max_chars=16000)
         for read in [db.get_session_prior_prompt, db.get_saved_result]:

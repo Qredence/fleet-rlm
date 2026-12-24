@@ -7,19 +7,17 @@ from tempfile import NamedTemporaryFile
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, HTTPException, Query, Response, UploadFile
 from fastapi import File as Upload
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
 from ..db import projects as catalog
-from ..db.models import Deliverable, Project, ProjectFile, Skill
+from ..db.models import Project, Skill
 from .dependencies import DbDep, DisplayName, RuntimeDep, TemporaryFileResponse, skill_registry
 from .publication import (
     Version,
     checked_path,
-    completed_results,
-    retry_result,
     save_edit,
     save_to_project,
     version_of,
@@ -151,13 +149,11 @@ async def files(
 
 
 @router.post("/{project_id}/files", status_code=201)
-async def save_file(
-    project_id: UUID, payload: catalog.Save, response: Response, runtime: RuntimeDep
-) -> Version:
+async def save_file(project_id: UUID, payload: catalog.Save, runtime: RuntimeDep) -> Version:
     payload.path = checked_path(payload.path)
     if isinstance(payload.source, catalog.AnswerSource) and not payload.path.startswith("notes/"):
         raise HTTPException(422, "Save reviewed answers under notes/")
-    return await save_to_project(project_id, payload, response, runtime)
+    return await save_to_project(project_id, payload, runtime)
 
 
 @router.post(
@@ -170,25 +166,15 @@ async def save_file_version(
     project_id: UUID,
     file_id: UUID,
     file: Annotated[UploadFile, Upload()],
-    request_id: Annotated[UUID, Form()],
-    response: Response,
     runtime: RuntimeDep,
 ) -> Version:
-    return await save_edit(project_id, file_id, request_id, file, response, runtime)
+    return await save_edit(project_id, file_id, file, runtime)
 
 
 @router.get("/{project_id}/files/{file_id}")
 async def download(project_id: UUID, file_id: UUID, runtime: RuntimeDep) -> Response:
     async with runtime.sessionmaker() as db:
-        row = await db.scalar(
-            select(ProjectFile).where(
-                ProjectFile.id == file_id,
-                ProjectFile.project_id == project_id,
-                ProjectFile.state == "committed",
-            )
-        )
-    if row is None:
-        raise HTTPException(404, "File not found")
+        row = await catalog.get_file(db, project_id, file_id)
     with NamedTemporaryFile(prefix="fleet-project-", delete=False) as temporary:
         path = Path(temporary.name)
     try:
@@ -204,15 +190,12 @@ async def download(project_id: UUID, file_id: UUID, runtime: RuntimeDep) -> Resp
 @router.get("/{project_id}/search")
 async def search(
     project_id: UUID,
-    runtime: RuntimeDep,
+    db: DbDep,
     q: Annotated[str, Query(max_length=200)] = "",
     offset: Offset = 0,
 ) -> list[dict]:
-    async with runtime.sessionmaker() as db:
-        project = await get_project(project_id, db)
-    return await catalog.search_context(
-        runtime.sessionmaker, project_id, project.revision, None, q, offset
-    )
+    project = await get_project(project_id, db)
+    return await catalog.search_context(db, project_id, project.revision, None, q, offset)
 
 
 @router.get("/{project_id}/skills")
@@ -236,41 +219,3 @@ async def remove_skill(project_id: UUID, name: str, db: DbDep) -> None:
         if not skill:
             raise HTTPException(404, "Project Skill not found")
         await db.delete(skill)
-
-
-class ThreadResultView(BaseModel):
-    id: UUID
-    path: str
-    run_id: UUID
-    published_id: UUID | None
-
-
-@router.get("/{project_id}/threads/{session_id}/results")
-async def thread_results(
-    project_id: UUID, session_id: UUID, db: DbDep, limit: Limit = 100
-) -> list[ThreadResultView]:
-    columns = (Deliverable.id, Deliverable.path, Deliverable.run_id, Deliverable.published_id)
-    pending = await db.execute(
-        completed_results(project_id, session_id, *columns)
-        .where(Deliverable.published_id.is_(None))
-        .order_by(Deliverable.id.desc())
-        .limit(100)
-    )
-    published = await db.execute(
-        completed_results(project_id, session_id, *columns)
-        .where(Deliverable.published_id.is_not(None))
-        .order_by(Deliverable.id.desc())
-        .limit(limit)
-    )
-    rows = sorted([*pending, *published], key=lambda row: row.id, reverse=True)
-    return [
-        ThreadResultView(id=row.id, path=row.path, run_id=row.run_id, published_id=row.published_id)
-        for row in rows
-    ]
-
-
-@router.post("/{project_id}/threads/{session_id}/results/{item_id}/retry")
-async def retry_share(
-    project_id: UUID, session_id: UUID, item_id: UUID, response: Response, runtime: RuntimeDep
-) -> Version:
-    return await retry_result(project_id, session_id, item_id, runtime, response=response)

@@ -74,7 +74,7 @@ function stepsTo(place: ContextPlace, file?: ProjectFile, threadPath?: string): 
 function latestOf(file?: ProjectFile, heads?: ProjectFile[]) {
   const head = file && heads?.find(({ path }) => path === file.path)
   if (!head || head.id === file.id) return { shown: head ?? file }
-  return { shown: file, newer: (head.revision ?? 0) > (file.revision ?? 0) ? head : undefined }
+  return { shown: file, newer: head.revision > file.revision ? head : undefined }
 }
 
 function runGuarded(guard: ((action: () => void) => void) | undefined, action: () => void) {

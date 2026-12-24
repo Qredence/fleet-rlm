@@ -90,7 +90,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
         "size_bytes": 6,
         "sha256": hashlib.sha256(b"report").hexdigest(),
     }
-    upsert_artifact = AsyncMock(side_effect=store.upsert_file)
     list_files = AsyncMock(side_effect=store.list_files)
     bind_sandbox = AsyncMock(side_effect=store.bind_sandbox)
     ui_messages = AsyncMock(side_effect=store.ui_messages)
@@ -138,9 +137,9 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
     monkeypatch.setattr(db, "rebind_session_sandbox", bind_sandbox)
     monkeypatch.setattr(db, "reserve_session_sandbox", store.reserve_sandbox)
-    monkeypatch.setattr(db, "register_object_write", store.register_object)
-    monkeypatch.setattr(db, "list_discarded_objects", store.discarded_objects)
-    monkeypatch.setattr(db, "forget_discarded_objects", store.forget_objects)
+    monkeypatch.setattr(db, "publish_files", store.publish_files)
+    monkeypatch.setattr(db, "publish_turn_inputs", store.publish_turn_inputs)
+    monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "start_run", store.start_run)
     monkeypatch.setattr(db, "finish_run", finish)
     monkeypatch.setattr(db, "list_session_files", list_files)
@@ -149,8 +148,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "list_unpublished_inline_documents", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "search_memories", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "recall_procedures", AsyncMock(return_value=[]))
-    monkeypatch.setattr(db, "upsert_file_record", upsert_artifact)
-    monkeypatch.setattr(db, "release_upload", store.release_upload)
     monkeypatch.setattr(db, "list_installed_skills", store.list_installed_skills)
     monkeypatch.setattr(db, "install_skill", store.install_skill)
     pull = AsyncMock(side_effect=pull_artifact)
@@ -167,7 +164,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
         storage.checkouts = lambda: store.checkouts
         storage.put = AsyncMock(wraps=storage.put)
         storage.download = AsyncMock(wraps=storage.download)
-        storage.reclaim = AsyncMock(wraps=storage.reclaim)
         reap.assert_awaited_once_with(store, settings.stale_run_timeout_seconds)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=api.app),

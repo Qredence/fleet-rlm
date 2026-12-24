@@ -11,7 +11,7 @@ import {
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
-import { isSaveConflict, saveToProject } from '@/hooks/use-projects'
+import { isSaveConflict } from '@/hooks/use-projects'
 import { formatFileSize } from '@/lib/file-tree'
 import type { SaveDraft } from '@/lib/save-draft'
 import {
@@ -129,7 +129,6 @@ export function SaveToProjectDialog({ api, projectId, draft, heads, onClose, onS
   const [opened, setOpened] = useState<SaveDraft | null>(null)
   const [folder, setFolder] = useState<ProjectFolder>('sources')
   const [name, setName] = useState('')
-  const [requestId, setRequestId] = useState('')
   const [base, setBase] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -145,7 +144,6 @@ export function SaveToProjectDialog({ api, projectId, draft, heads, onClose, onS
     if (draft) {
       setFolder(draft.folder)
       setName(draft.name)
-      setRequestId(crypto.randomUUID())
       setError('')
       setConflict(null)
       const head = heads.find(({ path }) => path === `${draft.folder}/${draft.name}`)
@@ -158,8 +156,6 @@ export function SaveToProjectDialog({ api, projectId, draft, heads, onClose, onS
   function retarget(nextFolder: ProjectFolder, nextName: string) {
     setFolder(nextFolder)
     setName(nextName)
-    // A different target is a different save and needs its own receipt.
-    setRequestId(crypto.randomUUID())
     setBase(heads.find((file) => file.path === `${nextFolder}/${nextName.trim()}`)?.id ?? null)
     setConflict(null)
     setError('')
@@ -170,9 +166,7 @@ export function SaveToProjectDialog({ api, projectId, draft, heads, onClose, onS
     setBusy(true)
     setError('')
     try {
-      const file = await saveToProject(api, projectId, {
-        request_id: requestId, path, expected_file_id: base, source: draft.source,
-      })
+      const file = await api.saveProjectFile(projectId, { path, expected_file_id: base, source: draft.source })
       onSaved(file)
       onClose()
     } catch (failure) {
@@ -181,7 +175,6 @@ export function SaveToProjectDialog({ api, projectId, draft, heads, onClose, onS
         const latest = (await onRefresh().catch(() => heads)).find((file) => file.path === path) ?? null
         setConflict(latest)
         if (!latest) setBase(null)
-        setRequestId(crypto.randomUUID())
       }
       setRejections((count) => count + 1)
     } finally {

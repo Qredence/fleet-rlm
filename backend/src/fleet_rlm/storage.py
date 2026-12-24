@@ -1,12 +1,11 @@
-"""Host-only storage for committed workspace files."""
+"""Host-only storage for workspace files."""
 
 import asyncio
 import hashlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from contextlib import closing, suppress
 from pathlib import Path
 from typing import BinaryIO
-from uuid import UUID, uuid4
 
 import boto3
 from botocore.config import Config
@@ -27,22 +26,17 @@ class StorageIntegrityError(StorageError):
     """The returned bytes differ from the committed file record."""
 
 
-async def _transfer[T](
-    operation: Callable[[], T], *, on_cancel: Callable[[T], Awaitable[None]] | None = None
-) -> T:
+async def _transfer(operation: Callable[[], None]) -> None:
     task = asyncio.create_task(asyncio.to_thread(operation))
     try:
-        return await asyncio.shield(task)
+        await asyncio.shield(task)
     except asyncio.CancelledError:
-        # The SDK uses blocking I/O. Keep the caller's spool and write fence alive
-        # until the request settles, even when the HTTP client has disconnected.
+        # The SDK uses blocking I/O. Keep the caller's temporary file alive until
+        # the request settles, even when the HTTP client has disconnected.
         settlement = asyncio.gather(task, return_exceptions=True)
         while not settlement.done():
             with suppress(asyncio.CancelledError):
                 await asyncio.shield(settlement)
-        result = settlement.result()[0]
-        if on_cancel is not None and not isinstance(result, BaseException):
-            await on_cancel(result)
         raise
     except ClientError as error:
         if error.response["Error"]["Code"] in {"404", "NoSuchKey", "NotFound"}:
@@ -85,93 +79,15 @@ class ObjectStorage:
         """Raise unless the configured bucket is reachable with these credentials."""
         self._client.head_bucket(Bucket=self.bucket)
 
-    @staticmethod
-    def prefix(session_id: UUID) -> str:
-        return f"sessions/{session_id}/"
-
-    @classmethod
-    def new_key(cls, session_id: UUID) -> str:
-        return f"{cls.prefix(session_id)}{uuid4().hex}"
-
-    async def put_object(self, key: str, path: Path) -> tuple[str, int]:
-        """Upload and SHA-256 verify a non-session object, aborting any failed multipart upload."""
-        return await self._upload(key, path, None)
-
-    async def put(
-        self, key: str, path: Path, *, register: Callable[[str], Awaitable[None]]
-    ) -> tuple[str, int]:
-        return await self._upload(key, path, register)
-
-    async def _upload(
-        self, key: str, path: Path, register: Callable[[str], Awaitable[None]] | None
-    ) -> tuple[str, int]:
-        completed = False
-
-        def begin_upload() -> tuple[str, str, int]:
-            with path.open("rb") as body:
-                digest = hashlib.file_digest(body, "sha256").hexdigest()
-                size = body.tell()
-            upload = self._client.create_multipart_upload(
-                Bucket=self.bucket, Key=key, Metadata={"sha256": digest}
-            )
-            return upload["UploadId"], digest, size
-
-        async def cleanup(operation: Callable[[], None]) -> None:
-            # _transfer waits for the SDK even on cancellation. Preserve the original failure.
-            with suppress(Exception, asyncio.CancelledError):
-                await _transfer(operation)
-
-        async def abort_initialization(result: tuple[str, str, int]) -> None:
-            await cleanup(lambda: self._abort_upload(key, result[0]))
-
-        upload_id, digest, size = await _transfer(begin_upload, on_cancel=abort_initialization)
+    async def put(self, key: str, path: Path, *, sha256: str, size: int) -> None:
+        """Upload a file, then read it back to check that storage holds the same bytes."""
 
         def write() -> None:
-            nonlocal completed
             with path.open("rb") as body:
-                part = self._client.upload_part(
-                    Bucket=self.bucket,
-                    Key=key,
-                    UploadId=upload_id,
-                    PartNumber=1,
-                    Body=body,
-                    ContentLength=size,
-                )
-            self._client.complete_multipart_upload(
-                Bucket=self.bucket,
-                Key=key,
-                UploadId=upload_id,
-                MultipartUpload={"Parts": [{"ETag": part["ETag"], "PartNumber": 1}]},
-            )
-            completed = True
-            self._read_verified(key, sha256=digest, size=size)
+                self._client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentLength=size)
+            self._read_verified(key, sha256=sha256, size=size)
 
-        try:
-            if register is not None:
-                # A session lease needs the abortable upload ID before writing any data.
-                await register(upload_id)
-            await _transfer(write)
-        except (Exception, asyncio.CancelledError):
-            if not completed:
-                await cleanup(lambda: self._abort_upload(key, upload_id))
-            elif register is None:
-                # Session objects are reclaimed by the durable cleanup queue.
-                await cleanup(lambda: self._client.delete_object(Bucket=self.bucket, Key=key))
-            raise
-        return digest, size
-
-    async def copy_verified(self, source: str, key: str, *, sha256: str, size: int) -> bytes:
-        def copy() -> bytes:
-            self._client.copy_object(
-                Bucket=self.bucket, Key=key, CopySource={"Bucket": self.bucket, "Key": source}
-            )
-            return self._read_verified(key, sha256=sha256, size=size)
-
-        return await _transfer(copy)
-
-    async def delete_object(self, key: str) -> None:
-        """Delete a single object from the workspace bucket."""
-        await _transfer(lambda: self._client.delete_object(Bucket=self.bucket, Key=key))
+        await _transfer(write)
 
     async def download(self, key: str, path: Path, *, sha256: str, size: int) -> None:
         def read() -> None:
@@ -182,8 +98,7 @@ class ObjectStorage:
 
     def _read_verified(
         self, key: str, *, sha256: str, size: int, output: BinaryIO | None = None
-    ) -> bytes:
-        preview = bytearray()
+    ) -> None:
         item = self._client.get_object(Bucket=self.bucket, Key=key)
         with closing(item["Body"]) as body:
             if item["ContentLength"] != size:
@@ -195,51 +110,16 @@ class ObjectStorage:
                 length += len(chunk)
                 if output is not None:
                     output.write(chunk)
-                elif len(preview) < 65536:
-                    preview.extend(chunk[: 65536 - len(preview)])
             if length != size or digest.hexdigest() != sha256:
                 raise StorageIntegrityError("Workspace object hash does not match its record")
 
-        return bytes(preview)
-
-    def _abort_upload(self, key: str, upload_id: str) -> None:
-        try:
-            self._client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
-        except ClientError as error:
-            if error.response["Error"]["Code"] not in {"NoSuchUpload", "404", "NotFound"}:
-                raise
-
-    async def reclaim(self, key: str, upload_id: str | None) -> None:
+    async def delete(self, keys: list[str]) -> None:
         def delete() -> None:
-            if upload_id is not None:
-                self._abort_upload(key, upload_id)
-            self._client.delete_object(Bucket=self.bucket, Key=key)
-
-        await _transfer(delete)
-
-    async def delete_session(self, session_id: UUID) -> None:
-        def delete() -> None:
-            prefix = self.prefix(session_id)
-            scope = {"Bucket": self.bucket, "Prefix": prefix}
-            uploads = self._client.get_paginator("list_multipart_uploads")
-            for page in uploads.paginate(**scope):
-                for upload in page.get("Uploads", ()):
-                    # The provider can return uploads belonging to sibling sessions.
-                    if upload["Key"].startswith(prefix):
-                        self._abort_upload(upload["Key"], upload["UploadId"])
-            objects = self._client.get_paginator("list_objects_v2")
-            for page in objects.paginate(**scope):
-                keys = [
-                    {"Key": item["Key"]}
-                    for item in page.get("Contents", ())
-                    if item["Key"].startswith(prefix)
-                ]
-                if not keys:
-                    continue
-                result = self._client.delete_objects(
-                    Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True}
-                )
-                if result.get("Errors"):
-                    raise StorageError("Some workspace objects could not be deleted")
+            result = self._client.delete_objects(
+                Bucket=self.bucket,
+                Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True},
+            )
+            if result.get("Errors"):
+                raise StorageError("Some workspace objects could not be deleted")
 
         await _transfer(delete)

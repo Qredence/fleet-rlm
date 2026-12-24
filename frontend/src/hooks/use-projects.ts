@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, errorMessage, type FleetApi, type Project, type ProjectFile, type ProjectFilePage, type ProjectPolicy, type ProjectSave } from '@/lib/api'
-
-const saveRetryMs = 2000
-const saveAttempts = 30
+import { ApiError, errorMessage, type FleetApi, type Project, type ProjectFilePage, type ProjectPolicy } from '@/lib/api'
 
 export function useProjects(api: FleetApi, activeId?: string | null) {
   const [projects, setProjects] = useState<Project[] | null>(null)
@@ -106,58 +103,6 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
     editPolicy: (project: Project, policy: ProjectPolicy) =>
       reloadOnConflict(() => api.editProjectPolicy(project.id, project.policy_version, policy)),
   }
-}
-
-function wait(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-/**
- * Replays one save receipt until it commits. A 410 means the server abandoned that receipt,
- * so it can never commit and a fresh request ID is the only safe second attempt.
- */
-export async function saveToProject(api: FleetApi, projectId: string, save: ProjectSave): Promise<ProjectFile> {
-  let attempt = save
-  for (let tries = 0; tries < saveAttempts; tries++) {
-    try {
-      const { file, pending } = await api.saveProjectFile(projectId, attempt)
-      if (!pending) return file
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 410) {
-        attempt = { ...attempt, request_id: crypto.randomUUID() }
-        continue
-      }
-      const retryable = failure instanceof TypeError || (failure instanceof ApiError && failure.status === 503)
-      if (!retryable) throw failure
-    }
-    await wait(saveRetryMs)
-  }
-  throw new Error('The save is still in progress. Retry to check its status.')
-}
-
-export async function saveEditedProjectFile(
-  api: FleetApi,
-  projectId: string,
-  fileId: string,
-  content: Blob,
-  filename: string,
-): Promise<ProjectFile> {
-  let requestId = crypto.randomUUID()
-  for (let tries = 0; tries < saveAttempts; tries++) {
-    try {
-      const { file, pending } = await api.saveProjectFileVersion(projectId, fileId, content, filename, requestId)
-      if (!pending) return file
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 410) {
-        requestId = crypto.randomUUID()
-        continue
-      }
-      const retryable = failure instanceof TypeError || (failure instanceof ApiError && failure.status === 503)
-      if (!retryable) throw failure
-    }
-    await wait(saveRetryMs)
-  }
-  throw new Error('The save is still in progress. Retry to check its status.')
 }
 
 /** Only 412 means another session moved the target. Other 409s carry their own reason. */

@@ -48,10 +48,6 @@ function matchedProject(activeProject: Project | undefined, sessionProjectId?: s
   return activeProject?.id === sessionProjectId ? activeProject : undefined
 }
 
-function isProjectArchived(project?: Project) {
-  return Boolean(project?.archived_at)
-}
-
 interface SessionWorkspaceProps {
   api: FleetApi
   token: string
@@ -100,7 +96,6 @@ export function SessionWorkspace({
 }: SessionWorkspaceProps) {
   const project = matchedProject(activeProject, session.project_id)
   const projectId = project?.id
-  const archived = isProjectArchived(project)
   const linkedRun = new URLSearchParams(useLocation().search).get('run')
   const composer = useRef<HTMLTextAreaElement>(null)
   const launched = useRef(!launch)
@@ -240,11 +235,7 @@ export function SessionWorkspace({
                 },
               }}
             />
-            <ProjectResults
-              key={session.id} visible={visible} active={active} api={api} projectId={projectId} sessionId={session.id}
-              latestRunId={latestRunId} afterTurn={completedTurns > 0} archived={archived}
-              refresh={projectFiles.refresh} onPublished={onPublished} composerRef={composer}
-            />
+            <ProjectResults active={active} turns={completedTurns} page={projectFiles.page} runId={latestRunId} />
             <ComposerArea
               api={api} session={session} inProject={Boolean(projectId)} chat={chat} model={model} draft={draft} files={files}
               sharing={sharing} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
