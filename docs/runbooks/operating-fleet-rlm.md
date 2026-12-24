@@ -112,7 +112,7 @@ For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_
 
 ## Run offline optimization
 
-Use an isolated Neon branch for historical RLM runs and procedure-memory evaluations. File datasets need no database URL. If supplied, database arguments still undergo primary endpoint checks.
+Use an isolated Neon branch for historical RLM runs. File datasets need no database URL. If supplied, database arguments still undergo primary endpoint checks.
 
 ```bash
 cd backend

@@ -653,17 +653,15 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
     assert any("falling back to defaults" in rec.message for rec in caplog.records)
 
 
-async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app, monkeypatch):
-    root_key = "evaluation-root-key-sentinel"
-    sub_key = "evaluation-sub-key-sentinel"
-    branch_key = "evaluation-branch-password-sentinel"
+async def test_auto_neon_job_redacts_model_and_branch_keys(opt_app, monkeypatch):
+    root_key = "root-key-sentinel"
+    sub_key = "sub-key-sentinel"
+    branch_key = "branch-password-sentinel"
     diagnostic = f"Worker diagnostic: {root_key} {sub_key} {branch_key}"
-    job = db.OptimizationJob(
-        id=uuid4(), target="procedure_memory", status="queued", cancel_requested=False
-    )
+    job = db.OptimizationJob(id=uuid4(), target="rlm", status="queued", cancel_requested=False)
     opt_app.store.jobs[job.id] = job
     provision = AsyncMock(
-        return_value=("br-evaluation", f"postgresql://role:{branch_key}@branch.invalid/db")
+        return_value=("br-history", f"postgresql://role:{branch_key}@branch.invalid/db")
     )
     monkeypatch.setattr(opt_runner.supervisor, "create_ephemeral_neon_branch", provision)
     delete_branch = AsyncMock()
@@ -681,9 +679,11 @@ async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app
             return self.returncode
 
     async def spawn(*cmd, **_kwargs):
-        progress, report = map(Path, cmd[-2:])
-        progress.write_text(json.dumps({"stage": "evaluating", "detail": diagnostic}) + "\n")
-        report.write_text(json.dumps({"report": {"detail": diagnostic}}))
+        worker = optimize.cli._parse_optimization_args(cmd[3:])
+        assert branch_key in worker.database_url_file.read_text()
+        progress = json.dumps({"stage": "baseline_eval", "detail": diagnostic})
+        worker.progress_file.write_text(progress + "\n")
+        worker.report_file.write_text(json.dumps({"report": {"detail": diagnostic}}))
         return FinishedProc()
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
@@ -692,8 +692,11 @@ async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app
         runtime,
         job.id,
         spec=opt_runner.JobRunSpec(
-            target="procedure_memory",
-            evaluation={"root": {"api_key": root_key}, "sub": {"api_key": sub_key}},
+            target="rlm",
+            role_credentials={
+                role: opt_runner.ResolvedRoleCredential(model="openai/fixture", api_key=key)
+                for role, key in {"root_lm": root_key, "sub_lm": sub_key}.items()
+            },
         ),
         branch_mode="auto_neon",
         effective=opt_app.settings,
@@ -707,33 +710,33 @@ async def test_auto_neon_memory_evaluation_redacts_model_and_branch_keys(opt_app
     for field in (stored.log_tail, stored.progress_json["detail"], stored.report_json["detail"]):
         assert "Worker diagnostic" in field
         assert all(key not in field for key in (root_key, sub_key, branch_key))
-    delete_branch.assert_awaited_once_with(runtime.settings, "br-evaluation")
+    delete_branch.assert_awaited_once_with(runtime.settings, "br-history")
 
 
-async def test_memory_evaluation_timeout_allows_pool_cleanup(opt_app, monkeypatch):
+async def test_skill_revision_timeout_allows_sandbox_cleanup(opt_app, monkeypatch):
     job = db.OptimizationJob(
-        id=uuid4(), target="procedure_memory", status="queued", cancel_requested=False
+        id=uuid4(), target="skill_revision", status="queued", cancel_requested=False
     )
     opt_app.store.jobs[job.id] = job
     proc = SimpleNamespace(stdout=None, wait=asyncio.Event().wait)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
-    monkeypatch.setattr(opt_runner.supervisor, "_MEMORY_EVALUATION_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(opt_runner.supervisor, "_SKILL_REVISION_TIMEOUT_SECONDS", 0)
     reap = AsyncMock()
     monkeypatch.setattr(opt_runner.supervisor, "_terminate_and_reap_proc", reap)
 
     await opt_runner.supervise_optimization_job(
         api.app.state.runtime,
         job.id,
-        spec=opt_runner.JobRunSpec(target="procedure_memory"),
-        branch_mode="configured_branch",
+        spec=opt_runner.JobRunSpec(target="skill_revision"),
+        branch_mode=None,
         effective=opt_app.settings,
         builtin_dataset_path=None,
         custom_dataset=None,
-        db_url=opt_app.settings.database_direct_url,
+        db_url=None,
     )
 
     reap.assert_awaited_once()
     assert reap.call_args.args == (proc,)
-    assert reap.call_args.kwargs["grace_seconds"] > 30 * opt_runner.MEMORY_EVALUATION_POOL_SIZE
+    assert reap.call_args.kwargs["grace_seconds"] == opt_runner.CANCEL_SIGKILL_GRACE_SECONDS
     assert opt_app.store.jobs[job.id].status == "failed"
     assert opt_app.store.jobs[job.id].error == "Evaluation timed out"

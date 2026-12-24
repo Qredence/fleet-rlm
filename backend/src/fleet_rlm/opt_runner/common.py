@@ -15,7 +15,6 @@ from ..config import Settings
 from ..opt_spec import OPTIMIZATION_TARGETS, JobOptions, OptimizationTarget, RoleName
 from ..resources import BACKEND_ROOT, PACKAGE_ROOT
 from ..runtime import Runtime
-from ..skills import bundled_skills_dir
 from ..tracing import experiment_link
 
 type OptimizationBranchMode = Literal[
@@ -47,12 +46,6 @@ class JobRunSpec(JobOptions, frozen=True):
     search_report: Mapping[str, Any] | None = Field(default=None, repr=False)
     role_credentials: Mapping[RoleName, ResolvedRoleCredential] = Field(default_factory=dict)
     decision_provider_id: UUID | None = None
-    memory_id: UUID | None = None
-    evaluation: Mapping[str, Any] = Field(default_factory=dict, repr=False)
-
-
-def memory_workflow() -> Path:
-    return bundled_skills_dir() / "workflows" / "evaluate-memory"
 
 
 def resolve_eval_datasets_dir(settings: Settings) -> Path:

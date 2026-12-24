@@ -351,9 +351,7 @@ class InstalledSkill(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
-type OptimizationJobTarget = Literal[
-    "rlm", "skills", "memory", "procedure_memory", "skill_revision"
-]
+type OptimizationJobTarget = Literal["rlm", "skills", "memory", "skill_revision"]
 type OptimizationDatasetSource = Literal["builtin", "custom", "db"]
 type OptimizationJobStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 
@@ -412,7 +410,7 @@ class OptimizationJob(Base):
     __tablename__ = "optimization_jobs"
     __table_args__ = (
         CheckConstraint(
-            "target IN ('rlm', 'skills', 'memory', 'procedure_memory', 'skill_revision')",
+            "target IN ('rlm', 'skills', 'memory', 'skill_revision')",
             name="ck_optimization_jobs_target",
         ),
         CheckConstraint(
@@ -427,9 +425,6 @@ class OptimizationJob(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     target: Mapped[OptimizationJobTarget] = mapped_column(Text)
-    memory_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("memories.id", name="fk_optimization_jobs_memory_id", ondelete="CASCADE")
-    )
     status: Mapped[OptimizationJobStatus] = mapped_column(Text, server_default=text("'queued'"))
     stage: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
     dataset_source: Mapped[OptimizationDatasetSource] = mapped_column(Text)
@@ -470,7 +465,6 @@ class OptimizationJob(Base):
 
 ACTIVE_JOBS = OptimizationJob.status.in_(("queued", "running"))
 Index(OPT_JOB_LOCK_INDEX, OptimizationJob.target, unique=True, postgresql_where=_ACTIVE_OPT_JOB)
-Index("idx_optimization_jobs_memory_id", OptimizationJob.memory_id)
 Index("idx_optimization_jobs_created", OptimizationJob.created_at.desc(), OptimizationJob.id.desc())
 Index(
     "idx_optimization_jobs_target_created",
@@ -553,10 +547,6 @@ class OptimizationJobBusyError(OptimizationConflictError):
 
 
 class StaleRlmIncumbentError(OptimizationConflictError):
-    pass
-
-
-class MemoryEvaluationConflictError(RuntimeError):
     pass
 
 

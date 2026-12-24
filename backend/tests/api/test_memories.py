@@ -25,6 +25,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     monkeypatch.setattr(db, "get_turn_for_refinement", lookup)
     content = "When an extract is truncated, search for a narrower source before opening it."
     draft = {"content": content, "evidence_ref": "web_open.truncated", "skill_name": "table"}
+    malformed = {"memory": {"content": content}}
     model = DummyLM(
         [
             {"memory": None},
@@ -32,6 +33,9 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
             {"memory": {**draft, "evidence_ref": "nonexistent"}},
             {"memory": {**draft, "skill_name": "unselected"}},
             {"memory": {"content": " ", "evidence_ref": "nonexistent", "skill_name": "unselected"}},
+            malformed,
+            malformed,
+            malformed,
             {"memory": draft},
         ]
     )
@@ -104,13 +108,10 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         assert response.json() == {"memory": None}
         assert caplog.messages == [f"Refinement rejected for {run_id} ({reasons})"]
 
-    for failure, status in (
-        (ValueError("Model output could not be parsed"), 502),
-        (TimeoutError(), 504),
-    ):
-        with monkeypatch.context() as patch:
-            patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=failure))
-            assert (await offline.client.post(path)).status_code == status
+    with monkeypatch.context() as patch:
+        patch.setattr(memories_api, "refine_turn", AsyncMock(side_effect=TimeoutError()))
+        assert (await offline.client.post(path)).status_code == 504
+    assert (await offline.client.post(path)).status_code == 502
     save_memory.assert_not_awaited()
     assert scope_model.history == []
     result = await offline.client.post(path)
@@ -133,6 +134,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
         assert "PRIVATE_" not in decision_input and "x" * 2000 not in decision_input
 
     user_input = model.get_convo(-1)[0][-1]["content"]
+    assert "Respond with a JSON object" in user_input
     assert '"web_open.truncated": 2' in user_input
     assert '"web_open.repeated_displayed_targets": 1' in user_input
     assert '"python.root_errors": 1' in user_input

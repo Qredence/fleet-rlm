@@ -30,7 +30,6 @@ from .cache import materialize_dataset_bytes, verify_cached_file
 from .common import (
     JobRunSpec,
     OptimizationBranchMode,
-    memory_workflow,
     optimization_experiment,
 )
 from .neon import create_ephemeral_neon_branch, delete_ephemeral_neon_branch
@@ -40,10 +39,7 @@ _LOG = logging.getLogger(__name__)
 
 OPT_LOG_MAX_BYTES = 32 * 1024
 CANCEL_SIGKILL_GRACE_SECONDS = 60.0
-MEMORY_EVALUATION_POOL_SIZE = 2
-_MEMORY_EVALUATION_TIMEOUT_SECONDS = 30 * 60
-# The worker deletes its sandboxes sequentially, with up to 30 seconds per deletion.
-_MEMORY_EVALUATION_CLEANUP_GRACE_SECONDS = 30.0 * MEMORY_EVALUATION_POOL_SIZE + 15.0
+_SKILL_REVISION_TIMEOUT_SECONDS = 30 * 60
 _MONITOR_POLL_INTERVAL_SECONDS = 0.5
 
 
@@ -152,15 +148,9 @@ class _WorkerMonitor:
         self.job_id = job_id
         self.cancel = runtime.optimization_cancel_events.setdefault(job_id, asyncio.Event())
         self.secrets = llm.optimizer_secrets(runtime.settings, db_url, spec.role_credentials)
-        for role in ("root", "sub"):
-            model = spec.evaluation.get(role)
-            if isinstance(model, dict) and model.get("api_key"):
-                self.secrets.append(model["api_key"])
         self.deadline = None
-        self.grace_seconds = CANCEL_SIGKILL_GRACE_SECONDS
-        if spec.target in {"procedure_memory", "skill_revision"}:
-            self.deadline = asyncio.get_running_loop().time() + _MEMORY_EVALUATION_TIMEOUT_SECONDS
-            self.grace_seconds = _MEMORY_EVALUATION_CLEANUP_GRACE_SECONDS
+        if spec.target == "skill_revision":
+            self.deadline = asyncio.get_running_loop().time() + _SKILL_REVISION_TIMEOUT_SECONDS
         self.log_tail = ""
         self.progress_offset = 0
         self.ownership_lost = False
@@ -221,7 +211,7 @@ class _WorkerMonitor:
                 if should_stop:
                     self.terminate_at = now
                     proc.terminate()
-            elif now - self.terminate_at >= self.grace_seconds:
+            elif now - self.terminate_at >= CANCEL_SIGKILL_GRACE_SECONDS:
                 proc.kill()
 
     async def drain(self, proc):
@@ -297,19 +287,6 @@ def _worker_command(
     db_url_file = write("database.url", db_url) if db_url is not None else None
     report_path = work_dir / "report.json"
     progress_path = work_dir / "progress.jsonl"
-    if spec.target == "procedure_memory":
-        if db_url_file is None:
-            raise ValueError("Procedure memory requires an isolated database")
-        credentials = write("credentials.json", json.dumps(dict(spec.evaluation)))
-        return [
-            sys.executable,
-            str(memory_workflow() / "evaluate.py"),
-            str(credentials),
-            str(db_url_file),
-            str(progress_path),
-            str(report_path),
-        ]
-
     credentials_file = None
     if spec.role_credentials or spec.target == "skill_revision":
         roles = {
@@ -571,7 +548,8 @@ async def supervise_optimization_job(
                 await _stop_monitor_task(monitor_task)
                 await _terminate_and_reap_proc(
                     proc,
-                    grace_seconds=monitor.grace_seconds if monitor.deadline is not None else 5.0,
+                    # A timed-out skill revision still has its sandbox to delete.
+                    grace_seconds=CANCEL_SIGKILL_GRACE_SECONDS if monitor.deadline else 5.0,
                     terminate_sent=monitor.terminate_sent,
                 )
                 await _stop_monitor_task(drain_task)

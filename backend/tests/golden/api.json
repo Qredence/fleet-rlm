@@ -198,8 +198,6 @@
             "content": "string",
             "approved": "boolean",
             "created_at": "string:date-time",
-            "evaluation_available?": "boolean | null",
-            "evaluation_job_id?": "string:uuid | null",
             "origin_session_id?": "string:uuid | null",
             "origin_run_id?": "string:uuid | null",
             "project_id?": "string:uuid | null"
@@ -229,7 +227,6 @@
       "application/json": {
         "content?": "string | null",
         "approved?": "boolean | null",
-        "use_proposal_from?": "string:uuid | null",
         "procedure_scope?": {
           "any": [
             {
@@ -281,27 +278,9 @@
           "content": "string",
           "approved": "boolean",
           "created_at": "string:date-time",
-          "evaluation_available?": "boolean | null",
-          "evaluation_job_id?": "string:uuid | null",
           "origin_session_id?": "string:uuid | null",
           "origin_run_id?": "string:uuid | null",
           "project_id?": "string:uuid | null"
-        }
-      },
-      "422": null
-    }
-  },
-  "POST /api/memories/{memory_id}/evaluate": {
-    "authenticated": true,
-    "parameters": {
-      "path memory_id": "string:uuid"
-    },
-    "body": {},
-    "responses": {
-      "202": {
-        "application/json": {
-          "type": "object",
-          "additionalProperties": "string:uuid"
         }
       },
       "422": null
@@ -567,7 +546,6 @@
                 "rlm",
                 "skills",
                 "memory",
-                "procedure_memory",
                 "skill_revision"
               ]
             },
@@ -873,7 +851,6 @@
               "rlm",
               "skills",
               "memory",
-              "procedure_memory",
               "skill_revision"
             ]
           },
@@ -964,7 +941,6 @@
               "rlm",
               "skills",
               "memory",
-              "procedure_memory",
               "skill_revision"
             ]
           },
@@ -1054,7 +1030,6 @@
               "rlm",
               "skills",
               "memory",
-              "procedure_memory",
               "skill_revision"
             ]
           },
@@ -1324,7 +1299,6 @@
                         "rlm",
                         "skills",
                         "memory",
-                        "procedure_memory",
                         "skill_revision"
                       ]
                     },
@@ -1393,7 +1367,6 @@
                         "rlm",
                         "skills",
                         "memory",
-                        "procedure_memory",
                         "skill_revision"
                       ]
                     },
@@ -1462,7 +1435,6 @@
                         "rlm",
                         "skills",
                         "memory",
-                        "procedure_memory",
                         "skill_revision"
                       ]
                     },
@@ -2150,7 +2122,6 @@
                     "rlm",
                     "skills",
                     "memory",
-                    "procedure_memory",
                     "skill_revision"
                   ]
                 },
@@ -2219,7 +2190,6 @@
                     "rlm",
                     "skills",
                     "memory",
-                    "procedure_memory",
                     "skill_revision"
                   ]
                 },
@@ -2288,7 +2258,6 @@
                     "rlm",
                     "skills",
                     "memory",
-                    "procedure_memory",
                     "skill_revision"
                   ]
                 },
@@ -3445,8 +3414,6 @@
                 "content": "string",
                 "approved": "boolean",
                 "created_at": "string:date-time",
-                "evaluation_available?": "boolean | null",
-                "evaluation_job_id?": "string:uuid | null",
                 "origin_session_id?": "string:uuid | null",
                 "origin_run_id?": "string:uuid | null",
                 "project_id?": "string:uuid | null"

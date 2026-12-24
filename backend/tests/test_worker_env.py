@@ -49,7 +49,6 @@ def test_worker_inherits_only_allowlisted_variables(monkeypatch: pytest.MonkeyPa
         ("rlm", False, "daytona-secret", "workspace-secret"),
         ("rlm", True, "disabled", "workspace-secret"),
         ("skill_revision", False, "daytona-secret", "disabled"),
-        ("procedure_memory", False, "daytona-secret", "disabled"),
         ("skills", False, "disabled", "disabled"),
         ("memory", False, "disabled", "disabled"),
     ],

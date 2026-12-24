@@ -153,13 +153,13 @@ export function TurnDetailsActivity({ details, refine }: {
         {canRefine && <div className="mt-2">
           {memory === undefined ? (
             <Button variant="outline" size="sm" disabled={refining} onClick={() => void requestRefinement()}>
-              {refining ? 'Refining…' : 'Refine this turn'}
+              {refining ? 'Saving…' : 'Save as procedure'}
             </Button>
           ) : memory ? (
             <Link className="text-sm underline" to={`/memories?session_id=${memory.session_id}&memory_id=${memory.id}`}>
-              Review memory
+              Review procedure
             </Link>
-          ) : <span role="status" className="text-sm">No grounded memory could be saved from this turn.</span>}
+          ) : <span role="status" className="text-sm">Fleet found no procedure to save in this turn.</span>}
         </div>}
         {error && <p role="alert" className="mt-1 text-sm text-destructive">{error}</p>}
       </TraceCollapsibleContent>

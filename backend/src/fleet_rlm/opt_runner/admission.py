@@ -288,19 +288,14 @@ async def admit_optimization_job(
         dataset = _JobDataset("builtin", SKILL_REVISION_BENCHMARK)
         mode = url = None
     else:
-        dataset = (
-            _JobDataset("builtin", str(spec.evaluation["benchmark"]))
-            if spec.target == "procedure_memory"
-            else await _resolve_job_dataset(runtime, spec.target, dataset_id)
-        )
+        dataset = await _resolve_job_dataset(runtime, spec.target, dataset_id)
         custom_url = custom_database_url.get_secret_value().strip() if custom_database_url else ""
-        requires_database = dataset.source == "db" or spec.target == "procedure_memory"
         try:
             mode, url = await _resolve_job_branch(
                 runtime.settings,
                 branch_mode,
                 custom_url,
-                requires_database,
+                dataset.source == "db",
                 allow_direct_opt_in=allow_direct_opt_in,
             )
         except llm.EndpointValidationError as error:
@@ -319,8 +314,6 @@ async def admit_optimization_job(
     )
     if incumbent is not None:
         config_snapshot["rlm_incumbent"] = incumbent.identity.model_dump(mode="json")
-    if spec.memory_id is not None:
-        config_snapshot["evaluation_fingerprint"] = spec.evaluation["fingerprint"]
 
     async def create_row() -> store.OptimizationJob:
         return await store.create_optimization_job(
@@ -330,8 +323,6 @@ async def admit_optimization_job(
             dataset_name=dataset.name,
             dataset_id=dataset.record.id if dataset.record is not None else None,
             decision_provider_id=spec.decision_provider_id,
-            memory_id=spec.memory_id,
-            expected_memory_content=spec.evaluation.get("content"),
             config_json=config_snapshot,
             mlflow_experiment=optimization_experiment(runtime.settings),
             rlm_incumbent=incumbent.identity if incumbent is not None else None,
@@ -349,8 +340,6 @@ async def admit_optimization_job(
             job = await create_row()
     except LookupError as error:
         raise JobAdmissionError(str(error), not_found=True) from error
-    except store.MemoryEvaluationConflictError as error:
-        raise JobAdmissionError(str(error)) from error
 
     runtime.optimization_cancel_events[job.id] = asyncio.Event()
     runtime.optimization_tasks[job.id] = asyncio.create_task(
