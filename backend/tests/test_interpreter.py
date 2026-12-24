@@ -123,7 +123,12 @@ async def test_interpreter_outputs_artifacts_and_cancelled_replies(settings, tmp
         assert await execute("SUBMIT(result)\nraise AssertionError") == FinalOutput({"answer": 7})
         with pytest.raises(CodeExecutionError) as error:
             await execute("raise ValueError('bad data')")
-        assert json.loads(str(error.value))["name"] == "ValueError"
+        assert json.loads(str(error.value)) == {
+            "name": "ValueError",
+            "message": "bad data",
+            "traceback": "Traceback (most recent call last):\n"
+            '  File "<workspace>", line 1, in <module>\nValueError: bad data\n',
+        }
 
         waiting = asyncio.Event()
         cancelled = asyncio.Event()
@@ -526,6 +531,30 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
         assert "sk-live-99999" not in messages[2]
     finally:
         await asyncio.to_thread(interpreter.shutdown)
+
+
+async def test_dspy_predictors_work_in_every_cell(settings, tmp_path):
+    """DSPy keeps the host functions of the cell that first imported it."""
+    ask = "dspy.Predict('question -> answer')(question='Ready?').answer"
+    result = await run_workspace_task(
+        Workspace(
+            settings,
+            inputs=WorkspaceInputs(task="Ask twice", files_manifest=[], memories=[]),
+            interpreter_factory=make_interpreter_factory(
+                LocalSandbox(tmp_path), settings, asyncio.get_running_loop()
+            ),
+            run_id="predictors",
+            emit=AsyncMock(),
+            root_lm=DummyLM(
+                [
+                    {"plan": "Ask", "code": f"import dspy\nprint({ask})"},
+                    {"plan": "Ask again", "code": f"SUBMIT({ask}, [])"},
+                ]
+            ),
+            sub_lm=DummyLM([{"answer": "first"}, {"answer": "second"}]),
+        )
+    )
+    assert result.answer == "second"
 
 
 async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatch, settings):

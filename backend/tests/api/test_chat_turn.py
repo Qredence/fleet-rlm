@@ -192,7 +192,6 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
         assert offline.store.checkouts == 0
         assert task == "Analyze @table" and selection.active_skills[0].name == "table"
         await emit(run_id, tool_api.RunStartedEvent("workspace"))
-        await emit(run_id, tool_api.ReasoningEvent("Inspect the data"))
         await emit(run_id, tool_api.PythonExecStartedEvent(1, "```python\nprint(x)\n```"))
         assert sse_queue.full()
         await emit(run_id, tool_api.PythonExecProgressEvent(1, "skipped preview\n"))
@@ -244,9 +243,6 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
         "start",
         "data-skills",
         "data-file-tree",
-        "reasoning-start",
-        "reasoning-delta",
-        "reasoning-end",
         "tool-input-start",
         "tool-input-delta",
         "tool-output-available",
@@ -270,19 +266,18 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     }
     assert frames[2]["id"] == frames[-6]["id"] == f"{root_id}:file-tree"
     assert frames[-6]["data"]["files"][0]["path"] == "artifacts/report.txt"
-    assert [frame["id"] for frame in frames[3:6]] == [f"{root_id}:1"] * 3
-    assert frames[6]["toolCallId"] == frames[9]["toolCallId"] == f"{root_id}:2"
-    assert frames[6]["inputEncoding"] == "text"
-    assert frames[7]["inputTextDelta"] == "print(x)"
-    assert frames[8] == {
+    assert frames[3]["toolCallId"] == frames[6]["toolCallId"] == f"{root_id}:1"
+    assert frames[3]["inputEncoding"] == "text"
+    assert frames[4]["inputTextDelta"] == "print(x)"
+    assert frames[5] == {
         "type": "tool-output-available",
-        "toolCallId": f"{root_id}:2",
+        "toolCallId": f"{root_id}:1",
         "output": "working\n",
         "preliminary": True,
     }
-    assert frames[9]["errorText"] == "NameError: x"
-    assert frames[10]["toolCallId"] == f"{root_id}:3"
-    progress = frames[11:-6]
+    assert frames[6]["errorText"] == "NameError: x"
+    assert frames[7]["toolCallId"] == f"{root_id}:2"
+    progress = frames[8:-6]
     assert all(frame["preliminary"] is True for frame in progress[:-1])
     assert progress[0]["output"] == {"id": str(child_id), "role": "assistant", "parts": []}
 
@@ -307,7 +302,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     child_parts = child_finish.kwargs["ui_parts"]
     assert progress[-1] == {
         "type": "tool-output-available",
-        "toolCallId": f"{root_id}:3",
+        "toolCallId": f"{root_id}:2",
         "output": {"id": str(child_id), "role": "assistant", "parts": child_parts},
         "preliminary": False,
     }
@@ -319,7 +314,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     assert child_parts[2]["preliminary"] is False
     assert root_parts[-3]["output"] == progress[-1]["output"]
     assert root_parts[1] == frames[-6]
-    assert "output" not in root_parts[3]
+    assert "output" not in root_parts[2]
     assert [item["path"] for item in root_finish.kwargs["files"]] == ["artifacts/report.txt"]
     assert offline.store.files[(offline.store.session_id, "artifacts/report.txt")].size_bytes == 6
     assert offline.create_child.await_count == 2

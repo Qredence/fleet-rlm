@@ -3,11 +3,13 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import dspy
+import mlflow
 import pytest
 from dspy.clients.backend_selection import select_backend
 from pydantic import SecretStr, ValidationError
@@ -26,6 +28,7 @@ from fleet_rlm import (
     optimize,
 )
 from fleet_rlm.config import ProviderApiMode, Settings, scrub_secrets
+from fleet_rlm.opt_spec import WorkerSpec
 
 
 def test_guard_database_url_rejects_configured_urls_unless_allowed(settings: Settings) -> None:
@@ -234,6 +237,45 @@ def test_optimize_cli_progress_and_report_files_and_sigterm(
     ]
     assert cancel_events[-1]["status"] == "cancelled"
     assert isinstance(cancel_events[-1]["stage_timeline"], list)
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_a_job_finishes_without_its_mlflow_server(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog, request, started
+) -> None:
+    request.addfinalizer(partial(mlflow.set_tracking_uri, mlflow.get_tracking_uri()))
+    for name in ("MLFLOW_HTTP_REQUEST_TIMEOUT", "MLFLOW_HTTP_REQUEST_MAX_RETRIES"):
+        monkeypatch.setenv(name, "1")  # The job changes both, and this restores them.
+    if started:
+        active = SimpleNamespace(info=SimpleNamespace(run_id="run-1"))
+        monkeypatch.setattr(mlflow, "set_experiment", lambda _name: None)
+        monkeypatch.setattr(mlflow, "start_run", lambda **_kwargs: active)
+        monkeypatch.setattr(mlflow.dspy, "autolog", lambda **_kwargs: None)
+    program = tmp_path / "program.json"
+    program.write_text("{}")
+    run = optimize.common.WorkerRun(
+        WorkerSpec(target="rlm", dataset=program, output=program, log_dir=tmp_path / "logs"),
+        settings.model_copy(update={"mlflow_tracking_uri": "http://127.0.0.1:1"}),
+        optimize.common.ProgressEmitter(tmp_path / "progress.jsonl"),
+        None,
+        {},
+    )
+    result = optimize.common.OptimizationResult(
+        "rlm", program, True, 60.0, 80.0, 6, 2, report={"verdict": "better"}
+    )
+    seen = []
+
+    def work(run_id: str | None) -> optimize.common.Outcome:
+        seen.append(run_id)
+        return optimize.common.Outcome(result, {"target": "rlm"}, {"score": 80.0})
+
+    assert optimize.common.run_tracked(run, work) is result
+    assert seen == ["run-1" if started else None]
+    assert json.loads((tmp_path / "logs/report.json").read_text()) == {"verdict": "better"}
+    last = json.loads((tmp_path / "progress.jsonl").read_text().splitlines()[-1])
+    assert last["status"] == "completed"
+    failed = "report" if started else "start run"
+    assert f"MLflow {failed} failed (MlflowException)" in caplog.messages
 
 
 def test_endpoint_key_normalizes_default_port_and_trailing_dot(settings: Settings) -> None:

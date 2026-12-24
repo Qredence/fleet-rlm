@@ -49,18 +49,9 @@ class _ActionCapture(BaseCallback):
 
     action: dspy.Prediction | None = None
 
-    def __init__(self, activity: RunActivity | None):
-        self.activity = activity
-        self.row_id: str | None = None
-
     def on_module_end(self, call_id, outputs, exception=None):
         if exception is None:
             self.action = outputs
-            self.row_id = self.activity.prediction_row(call_id) if self.activity else None
-
-    def evidence(self, **python: object) -> None:
-        if self.activity is not None:
-            self.activity.evidence(self.row_id, python=python)
 
 
 def _trace_rlm_request(span: LiveSpan | None, root_run_id: str | None, prompt: str) -> None:
@@ -81,8 +72,6 @@ def _observe_workspace(
         return
     with activity.models("primary", submodel=sub_lm):
         if selection is not None and selection.active_skills:
-            for skill in selection.active_skills:
-                activity.protect_text(skill.body)
             row_id = activity.start(
                 "skill_context", skills=[skill.name for skill in selection.active_skills]
             )
@@ -113,14 +102,11 @@ class Workspace:
     selection: SkillSelection | None = None
     skill_dirs: Mapping[str, str] = field(default_factory=dict)
     session_tools: Sequence[dspy.Tool] = ()
-    opened_files: Mapping | None = None
     optimized_state: dict[str, Any] | None = None
     callbacks: tools.ChildCallbacks | None = None
     activity: RunActivity | None = None
     telemetry: TurnTelemetry = field(default_factory=TurnTelemetry)
-    tool_skills: Mapping[str, str] | None = None
     adapter: dspy.Adapter = field(init=False)
-    web_progress: tools.WebProgress = field(init=False, default_factory=tools.WebProgress)
     delegation: DelegationBudget = field(init=False)
     tools_for_run: list[dspy.Tool] = field(init=False, default_factory=list)
     active_skills: str = field(init=False, default="")
@@ -149,7 +135,7 @@ class _Run:
         self.id = run_id
         self.depth = depth
         self.parent_id = parent_id
-        self.action = _ActionCapture(workspace.activity)
+        self.action = _ActionCapture()
         self.interpreters: list[_AbortableInterpreter] = []
         self.registration = Lock()
         self.cancelled = False
@@ -249,18 +235,13 @@ class _Run:
             # database pool and Daytona client, so they take plain JSON arguments here.
             return await session_tool.acall(**kwargs.get("arguments", {}))
         tool_name = kwargs.get("tool") if name == CALL_TOOL else name
-        invoke = tools.observe_skill_tool(
-            workspace.activity, self.depth, workspace.tool_skills, tool_name, invoke
-        )
         if tool_name in ("web_search", "web_open") and any(
             t.name == tool_name for t in workspace.tools_for_run
         ):
             arguments = kwargs.get("arguments", {}) if name == CALL_TOOL else kwargs
             parameter = "query" if tool_name == "web_search" else "url"
             target = arguments.get(parameter, args[0] if args else None)
-            return await workspace.web_progress.invoke(
-                workspace.emit, self.id, tool_name, target, invoke
-            )
+            return await tools.observe_web_call(workspace.emit, self.id, tool_name, target, invoke)
         query_count, argument = workspace.delegation.observe(
             name, args, kwargs, workspace.telemetry
         )
@@ -300,7 +281,6 @@ class _Run:
         if self.depth == 0:
             self.workspace.telemetry.root_actions += 1
         execution_id = next(self.executions)
-        self.action.evidence(action=execution_id, code=current.code, status="running")
         await self.workspace.emit(self.id, tools.PythonExecStartedEvent(execution_id, current.code))
         try:
             output = await execute(
@@ -314,14 +294,10 @@ class _Run:
                 self.workspace.telemetry.python_error(message)
             else:
                 message = f"Python execution failed ({type(error).__name__})"
-            self.action.evidence(action=execution_id, code=current.code, error=message)
             await self.workspace.emit(self.id, tools.PythonExecFailedEvent(execution_id, message))
             raise
         submitted = isinstance(output, FinalOutput)
         result = output.output if submitted else output
-        self.action.evidence(
-            action=execution_id, code=current.code, result=result, submission=submitted
-        )
         await self.workspace.emit(
             self.id, tools.PythonExecCompletedEvent(execution_id, result, submission=submitted)
         )
@@ -359,7 +335,6 @@ class _Run:
                 sub_lm=workspace.sub_lm,
                 optimized_state=workspace.optimized_state,
             )
-            workspace.web_progress.attach(program, workspace.tools_for_run)
             program.generate_action.callbacks.append(self.action)
             with _observe_workspace(
                 workspace.activity, self.depth, workspace.sub_lm, workspace.selection
@@ -367,8 +342,6 @@ class _Run:
                 prediction = invoke_workspace(
                     program,
                     self.prompt,
-                    settings=workspace.settings,
-                    opened_files=None if self.depth else workspace.opened_files,
                     child_lm=workspace.sub_lm if self.depth else None,
                     files_manifest=[
                         item

@@ -59,12 +59,6 @@ async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_
     assert result["body"] == expected_body
     assert result["revision"] and result["revision"] in str(activity.rows())
     assert result["body"] not in str(activity.rows())
-    # Printing a read_skill body inside a Python cell must be redacted from activity evidence.
-    cell_row = activity.start("predict", model="primary")
-    activity.evidence(cell_row, python={"code": "print(body)", "result": result["body"]})
-    activity.finish(cell_row)
-    assert expected_body not in str(activity.rows())
-    assert "[REDACTED]" in str(activity.rows())
 
     # Paging read_skill (>8000 chars) and validating offset bounds/types.
     page1 = await read.acall(name="long-skill")

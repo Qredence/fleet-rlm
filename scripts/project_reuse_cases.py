@@ -778,7 +778,6 @@ def run(args):
                 DATASET / "fixtures.py",
                 root / "backend/uv.lock",
                 root / "scripts/diagnostics/project_cases.py",
-                root / "scripts/diagnostics/project_replay.py",
                 *sorted((root / "backend/src/fleet_rlm/http/turn").glob("*.py")),
                 root / "backend/src/fleet_rlm/agent.py",
                 root / "backend/eval_datasets/project_routing.jsonl",

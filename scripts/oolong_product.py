@@ -176,12 +176,6 @@ async def fleet_case(client, tracker, row, repeat, selected, effort="none"):
                         result["trace_error"] = str(error)
                     else:
                         await asyncio.sleep(2)
-        try:
-            result["trace"] = await request(
-                "GET", f"{path}/runs/{result['turn']}/trace"
-            )
-        except httpx.HTTPError as error:
-            result["trace_summary_error"] = str(error)
     return result
 
 

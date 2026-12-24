@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import dspy
 import mlflow
@@ -15,10 +15,8 @@ from dspy.utils.exceptions import AdapterParseError
 from support.api import PAYLOAD
 
 from fleet_rlm import (
-    activity,
     agent,
     api,
-    db,
 )
 from fleet_rlm import tools as tool_api
 from fleet_rlm.http.turn import state as turn_state
@@ -428,92 +426,3 @@ async def test_optimizer_lookup_retries_after_chat_is_ready(offline, monkeypatch
         await telemetry._initialize(runtime, "optimizer")
     assert calls == [runtime.settings.mlflow_experiment, "optimizer", "optimizer"]
     assert runtime.mlflow_optimization_experiment_id == "1"
-
-
-async def test_trace_link_requires_a_stored_trace(offline, monkeypatch):
-    from mlflow.exceptions import MlflowException
-
-    runtime = api.app.state.runtime
-    settings = runtime.settings.model_copy(update={"mlflow_tracking_uri": "http://127.0.0.1:5001"})
-    monkeypatch.setattr(
-        api.app.state, "runtime", replace(runtime, settings=settings, mlflow_experiment_id="1")
-    )
-    stored = SimpleNamespace(
-        info=SimpleNamespace(
-            trace_location=SimpleNamespace(mlflow_experiment=SimpleNamespace(experiment_id="1"))
-        )
-    )
-    lookup = Mock(side_effect=[MlflowException("tracker offline"), stored])
-    monkeypatch.setattr(
-        mlflow, "MlflowClient", Mock(return_value=SimpleNamespace(get_trace=lookup))
-    )
-    trace_id = "tr-" + "a" * 32
-    path = f"/api/traces/{trace_id}/link"
-    assert (await offline.client.get(path)).json() == {"url": None}
-    assert (await offline.client.get(path)).json() == {
-        "url": f"http://127.0.0.1:5001/#/experiments/1/traces?traceId={trace_id}"
-    }
-    lookup.assert_called_with(trace_id, display=False)
-
-
-async def test_recorded_trace_evidence_requires_run_and_session_ownership(offline, monkeypatch):
-    runtime = api.app.state.runtime
-    settings = runtime.settings.model_copy(update={"mlflow_tracking_uri": "http://127.0.0.1:5001"})
-    monkeypatch.setattr(
-        api.app.state, "runtime", replace(runtime, settings=settings, mlflow_experiment_id="1")
-    )
-    session_id, run_id = uuid4(), uuid4()
-    trace_id = "tr-" + "a" * 32
-    parts = [{"type": "data-turn-details", "data": {"trace_url": f"/?traceId={trace_id}"}}]
-    context = AsyncMock(side_effect=[None] + [("task", parts)] * 8)
-    monkeypatch.setattr(db, "get_turn_trace_context", context)
-    metadata = {}
-    span = SimpleNamespace(
-        name="daytona.python.execute",
-        span_id="python",
-        parent_id="root",
-        events=[],
-        attributes={},
-        status=SimpleNamespace(status_code=SimpleNamespace(name="OK")),
-        start_time_ns=0,
-        end_time_ns=2_000_000,
-        inputs={"code": "print('offline-token')"},
-        outputs={"stdout": "<think>private-marker</think>42"},
-    )
-    trace = SimpleNamespace(
-        info=SimpleNamespace(
-            trace_location=SimpleNamespace(mlflow_experiment=SimpleNamespace(experiment_id="1")),
-            tags={"fleet.run_id": str(run_id), "fleet.trace.kind": "turn"},
-            trace_metadata=metadata,
-        ),
-        data=SimpleNamespace(spans=[span]),
-    )
-    lookup = Mock(return_value=trace)
-    monkeypatch.setattr(
-        mlflow, "MlflowClient", Mock(return_value=SimpleNamespace(get_trace=lookup))
-    )
-    path = f"/api/sessions/{session_id}/runs/{run_id}/trace"
-    assert (await offline.client.get(path)).status_code == 404
-    lookup.assert_not_called()
-    assert (await offline.client.get(path)).json() == {"spans": []}
-    metadata["mlflow.trace.session"] = str(session_id)
-    response = await offline.client.get(path)
-    assert response.status_code == 200
-    python = response.json()["spans"][0]["evidence"]["python"]
-    assert "print" in python["code"] and "42" in python["result"]
-    assert "offline-token" not in response.text and "private-marker" not in response.text
-    context.assert_awaited_with(runtime.sessionmaker, session_id, run_id)
-    trace.data.spans = [SimpleNamespace(**(vars(span) | {"span_id": str(i)})) for i in range(101)]
-    first = (await offline.client.get(path)).json()
-    assert first["next_offset"] == 100 and first["spans"][-1]["id"] == "omitted"
-    last = (await offline.client.get(path + "?offset=100")).json()
-    assert "next_offset" not in last and [row["id"] for row in last["spans"]] == ["100"]
-    # A span larger than a page still appears alone, so paging reaches the spans after it.
-    monkeypatch.setattr(activity, "TURN_BYTES", 1)
-    trace.data.spans = trace.data.spans[:3]
-    pages, offset = [], 0
-    while offset is not None:
-        page = (await offline.client.get(f"{path}?offset={offset}")).json()
-        pages.append([row["id"] for row in page["spans"]])
-        offset = page.get("next_offset")
-    assert pages == [["0", "omitted"], ["1", "omitted"], ["2"]]

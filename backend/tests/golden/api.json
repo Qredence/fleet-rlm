@@ -3459,27 +3459,6 @@
       "422": null
     }
   },
-  "GET /api/sessions/{session_id}/runs/{run_id}/trace": {
-    "authenticated": true,
-    "parameters": {
-      "path session_id": "string:uuid",
-      "path run_id": "string:uuid",
-      "query offset?": {
-        "type": "integer",
-        "default": 0
-      }
-    },
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "type": "object",
-          "additionalProperties": true
-        }
-      },
-      "422": null
-    }
-  },
   "POST /api/sessions/{session_id}/skills": {
     "authenticated": true,
     "parameters": {
@@ -4150,22 +4129,6 @@
           "name": "string",
           "description": "string",
           "body": "string"
-        }
-      },
-      "422": null
-    }
-  },
-  "GET /api/traces/{trace_id}/link": {
-    "authenticated": true,
-    "parameters": {
-      "path trace_id": "string"
-    },
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "type": "object",
-          "additionalProperties": "string | null"
         }
       },
       "422": null
