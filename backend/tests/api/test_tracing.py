@@ -239,8 +239,10 @@ async def test_mlflow_unreachable_during_lifespan(offline, monkeypatch, tracking
     if tracking_endpoint.mode == "stalled":
         await asyncio.wait_for(tracking_endpoint.accepted.wait(), timeout=3)
     await _assert_chat_commits_once(offline, monkeypatch)
+    # A refused connection can be logged while the app is still starting, before this test's body.
+    startup = [record.getMessage() for record in caplog.get_records("setup")]
     async with asyncio.timeout(4):
-        while "MLflow unavailable" not in caplog.text:
+        while "MLflow unavailable" not in "\n".join([*startup, caplog.text]):
             await asyncio.sleep(0.01)
     assert api.app.state.runtime.tracking_pending
 
