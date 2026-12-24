@@ -199,7 +199,6 @@ class _RolloutState:
             return rlm.invoke_workspace(
                 self.rlm,
                 task,
-                settings=self.settings,
                 child_lm=self.sub_lm if self.depth else None,
                 prior_turns=prior_turns,
                 interpreter_factory=self if self.slot else None,

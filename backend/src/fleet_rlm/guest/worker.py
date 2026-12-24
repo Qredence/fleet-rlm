@@ -23,6 +23,7 @@ pending = {}
 pending_lock = threading.Lock()
 output_lock = threading.Lock()
 namespace: dict = {"__name__": "__main__"}
+running = None
 
 
 def read_requests():
@@ -69,7 +70,6 @@ class Cell:
         self.fields = request["fields"]
         self.frame_limit = request["frame_limit"]
         self.rpc_timeout = request["rpc_timeout"]
-        self.active = True
 
     def emit(self, data):
         payload = json.dumps(data, allow_nan=False, separators=(",", ":"))
@@ -79,31 +79,26 @@ class Cell:
             stdout.write("\x1e" + self.token + " " + payload + "\n")
             stdout.flush()
 
-    def tool(self, name):
-        def call(*args, **kwargs):
-            if not self.active:
-                raise RuntimeError("Tool call belongs to a finished execution")
-            request_id = uuid.uuid4().hex
-            key = (self.token, request_id)
-            reply = queue.Queue()
-            with pending_lock:
-                pending[key] = reply
+    def call(self, name, args, kwargs):
+        request_id = uuid.uuid4().hex
+        key = (self.token, request_id)
+        reply = queue.Queue()
+        with pending_lock:
+            pending[key] = reply
+        try:
+            self.emit(
+                {"kind": "call", "id": request_id, "name": name, "args": args, "kwargs": kwargs}
+            )
             try:
-                self.emit(
-                    {"kind": "call", "id": request_id, "name": name, "args": args, "kwargs": kwargs}
-                )
-                try:
-                    response = reply.get(timeout=self.rpc_timeout)
-                except queue.Empty:
-                    raise TimeoutError("Host tool response timed out") from None
-            finally:
-                with pending_lock:
-                    pending.pop(key, None)
-            if "error" in response:
-                raise RuntimeError(response["error"])
-            return response["value"]
-
-        return call
+                response = reply.get(timeout=self.rpc_timeout)
+            except queue.Empty:
+                raise TimeoutError("Host tool response timed out") from None
+        finally:
+            with pending_lock:
+                pending.pop(key, None)
+        if "error" in response:
+            raise RuntimeError(response["error"])
+        return response["value"]
 
     def submit(self, /, *args, **kwargs):
         if len(args) > len(self.fields):
@@ -118,11 +113,24 @@ class Cell:
         raise Submitted(json.loads(serialized))
 
 
+def host_tool(name):
+    """Call through the running cell: DSPy keeps the functions of the cell that imported it."""
+
+    def call(*args, **kwargs):
+        cell = running
+        if cell is None:
+            raise RuntimeError("Tool call belongs to a finished execution")
+        return cell.call(name, args, kwargs)
+
+    return call
+
+
 def run(request):
-    cell = Cell(request)
+    global running
+    cell = running = Cell(request)
     limit = request["limit"]
     namespace.update(request["variables"])
-    namespace.update({name: cell.tool(name) for name in request["tools"]})
+    namespace.update({name: host_tool(name) for name in request["tools"]})
     namespace["SUBMIT"] = cell.submit
     terminal = {"kind": "done"}
     try:
@@ -145,7 +153,7 @@ def run(request):
             )[-budget:],
         }
     finally:
-        cell.active = False
+        running = None
     cell.emit(terminal)
 
 

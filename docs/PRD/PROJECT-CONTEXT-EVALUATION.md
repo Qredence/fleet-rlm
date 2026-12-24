@@ -87,7 +87,7 @@ After reload, both exact-version downloads returned HTTP 200 and both knowledge 
 
 The original request excerpts show the first visible replay moving from action 3 to action 4 after a syntax error. The calculation was then absent. In the recorded comparison, provider calls 1–3 belong to action 1 and calls 22–23 to action 20. Both recoveries together account for three additional calls.
 
-[Replay](../../scripts/diagnostics/project_replay.py) uses the recorded Python actions, stdout, staging metadata and input previews from both local traces. It substitutes an error marker where stdout is missing, approximates the first event's extra inputs with the known Skill length and omits private reasoning. Counts below cover only replay text rendered by DSPy for 20 fixed actions. They exclude current inputs, system prompts, retries and tokenization. They cannot predict which actions a model would choose.
+The replay script, removed on 2026-12-23 with the history trimming it compared, used the recorded Python actions, stdout, staging metadata and input previews from both local traces. It substituted an error marker where stdout was missing, approximated the first event's extra inputs with the known Skill length and omitted private reasoning. Counts below cover only replay text rendered by DSPy for 20 fixed actions. They exclude current inputs, system prompts, retries and tokenization. They cannot predict which actions a model would choose.
 
 | Trace and replay method | XML characters | JSON characters | Actions seeing the first calculation |
 | --- | ---: | ---: | --- |
