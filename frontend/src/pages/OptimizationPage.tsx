@@ -1,483 +1,266 @@
-import {
-  Activity,
-  ChevronDown,
-  Database,
-  HelpCircle,
-  Plus,
-  RefreshCw,
-  Scale,
-  Terminal,
-} from 'lucide-react'
-import { lazy, useCallback, useEffect, useState } from 'react'
-import { DeferredOverlay } from '@/components/Deferred'
+import { Trash2, Upload } from 'lucide-react'
+import { useEffect, useReducer, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router'
+import { IconButton } from '@/components/IconButton'
+import { OptimizationReportView } from '@/components/OptimizationReport'
 import { PageHeader } from '@/components/PageHeader'
-import { ActiveRunBanner } from '@/components/optimization/ActiveRunBanner'
-import { CliReferenceSection } from '@/components/optimization/CliReferenceSection'
-import { DatasetsSection } from '@/components/optimization/DatasetsSection'
-import type { LaunchDefaults } from '@/components/optimization/LaunchOptimizationDialog'
-import { FLEET_CHALLENGE_DATASET } from '@/components/optimization/metrics-catalog'
-import { MetricsSection } from '@/components/optimization/MetricsSection'
-import { RunHistorySection } from '@/components/optimization/RunHistorySection'
-import { TargetSummaryGrid } from '@/components/optimization/TargetSummaryGrid'
-import { asNumber, asRecord } from '@/components/optimization/optimization-report'
+import { PanelLoading } from '@/components/PanelStatus'
+import { RemoveKnowledgeDialog, type Removal } from '@/components/RemoveKnowledgeDialog'
+import { ModelSelector } from '@/components/agent/ModelSelector'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/fluid-tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { useOptimizations } from '@/hooks/use-optimizations'
-import {
-  errorMessage,
-  type FleetApi,
-  type LLMProviderView,
-  type LMRoleSelection,
-  type OptimizationJobDetail,
-  type OptimizationJobSummary,
-  type OptimizationTarget,
-} from '@/lib/api'
-import { fontWeights } from '@/lib/font-weight'
-import { typeClass } from '@/lib/type-scale'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { errorMessage, percent, type FleetApi, type OptimizationOverview, type OptimizationRun, type Program } from '@/lib/api'
+import { formatTimestamp } from '@/lib/relative-time'
 
-const LaunchOptimizationDialog = lazy(() => import('@/components/optimization/LaunchOptimizationDialog').then((module) => ({ default: module.LaunchOptimizationDialog })))
-const RunFullDiffSheet = lazy(() => import('@/components/optimization/RunFullDiffSheet').then((module) => ({ default: module.RunFullDiffSheet })))
+const PROGRAMS: { id: Program; label: string; about: string }[] = [
+  { id: 'agent', label: 'Agent', about: 'The instructions that guide every answer. GEPA rewrites them from the cases that went wrong.' },
+  { id: 'skills', label: 'Skill selector', about: 'Picks the Skills for a message. ReAnchor tunes how sure it must be.' },
+  { id: 'memory', label: 'Memory gate', about: 'Decides what to remember after a turn. ReAnchor tunes how sure it must be.' },
+]
+const BUILTIN = 'builtin'
+const STATUS = { running: 'Running', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled' }
 
-const TAB_INDEX = {
-  runs: 0,
-  metrics: 1,
-  datasets: 2,
-  cli: 3,
-} as const
-
-function extractRoleBinding(
-  config: Record<string, unknown> | undefined,
-  key: string,
-  fallbackProviderId?: string | null,
-  fallbackModel?: string | null,
-): LMRoleSelection | null {
-  const models = config?.models as Record<string, unknown> | undefined
-  const raw = models?.[key.replace(/_config$/, '')] ?? config?.[key]
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const rec = raw as Record<string, unknown>
-    const providerId = typeof rec.provider_id === 'string' ? rec.provider_id : null
-    const model = typeof rec.model === 'string' ? rec.model : null
-    const effort = rec.reasoning_effort
-    if (providerId || model) return {
-      provider_id: providerId,
-      model,
-      reasoning_effort: effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh'
-        ? effort : undefined,
+/** Reads the page again every 3 seconds while a run is under way. */
+function useOptimizations(api: FleetApi) {
+  const [overview, setOverview] = useState<OptimizationOverview>()
+  const [error, setError] = useState('')
+  const [attempt, refresh] = useReducer((value: number) => value + 1, 0)
+  useEffect(() => {
+    const request = new AbortController()
+    let timer: number | undefined
+    let running = false
+    async function load() {
+      try {
+        const next = await api.getOptimizations(request.signal)
+        if (request.signal.aborted) return
+        setOverview(next)
+        setError('')
+        running = next.runs.some(({ status }) => status === 'running')
+      } catch (failure) {
+        if (request.signal.aborted) return
+        setError(errorMessage(failure))
+      }
+      if (running) timer = window.setTimeout(load, 3000)
     }
-  }
-  if (fallbackProviderId || fallbackModel) {
-    return { provider_id: fallbackProviderId ?? null, model: fallbackModel ?? null }
-  }
-  return null
+    void load()
+    return () => {
+      request.abort()
+      window.clearTimeout(timer)
+    }
+  }, [api, attempt])
+  return { overview, error, refresh }
 }
 
-function numThreadsForJob(
-  job: OptimizationJobSummary & Partial<Pick<OptimizationJobDetail, 'report_json'>>,
-  config: Record<string, unknown>,
-) {
-  const execution = asRecord(asRecord(job.report_json?.provenance)?.execution)
-  return [config.num_threads, execution?.num_threads]
-    .map(asNumber)
-    .filter((value): value is number => value !== null)[0]
+/** The latest held-out score of the version chats use, measured on the model they use. */
+function scoreInUse(runs: OptimizationRun[], inUse: OptimizationRun | undefined, model: string) {
+  const run = runs.find(({ id, status, settings }) => status === 'completed' && settings.model === model
+    && (id === inUse?.id || settings.version === (inUse?.id ?? null)))
+  if (!run) return 'Not scored yet'
+  const score = run.id === inUse?.id ? run.scores.after : run.scores.before
+  return `Held-out score ${percent(score)} (${run.scores.cases} cases, ${run.dataset})`
 }
 
-function rerunDefaultsForJob(
-  job: OptimizationJobSummary & Partial<Pick<OptimizationJobDetail, 'report_json'>>,
-): LaunchDefaults {
-  const cfg = job.config_json ?? {}
-  const experiment = cfg.rlm_experiment
-  const datasetId = job.dataset_source === 'builtin'
-    ? (job.dataset_name === 'Fleet Challenge v1'
-      ? FLEET_CHALLENGE_DATASET
-      : `builtin:${job.target}`)
-    : job.dataset_id ?? 'db'
-  return {
-    target: job.target,
-    datasetId,
-    experiment: experiment === 'search' ? 'search' : 'baseline',
-    componentSelector: cfg.gepa_component_selector === 'action' ? 'action' : 'default',
-    comparisonJobId: typeof cfg.comparison_job_id === 'string' ? cfg.comparison_job_id : undefined,
-    seed: typeof cfg.seed === 'number' ? cfg.seed : 0,
-    maxMetricCalls: typeof cfg.max_metric_calls === 'number' ? cfg.max_metric_calls : 80,
-    numThreads: numThreadsForJob(job, cfg),
-    holdoutRepeats: typeof cfg.holdout_repeats === 'number' ? cfg.holdout_repeats : 3,
-    disableCache: typeof cfg.disable_cache === 'boolean' ? cfg.disable_cache : undefined,
-    localInterpreter: typeof cfg.local_interpreter === 'boolean' ? cfg.local_interpreter : undefined,
-    rootLm: extractRoleBinding(cfg, 'root_lm', null, typeof cfg.llm_model === 'string' ? cfg.llm_model : null),
-    subLm: extractRoleBinding(cfg, 'sub_lm', null, typeof cfg.sub_llm_model === 'string' ? cfg.sub_llm_model : null),
-    reflectionLm: extractRoleBinding(
-      cfg,
-      'reflection_lm_config',
-      null,
-      typeof cfg.reflection_lm === 'string' ? cfg.reflection_lm : null,
-    ),
-    judgeLm: extractRoleBinding(
-      cfg,
-      'judge_lm_config',
-      null,
-      typeof cfg.judge_lm === 'string' ? cfg.judge_lm : null,
-    ),
-    decisionLm: extractRoleBinding(
-      cfg,
-      'decision_lm',
-      job.decision_provider_id ?? null,
-      job.resolved_decision_model,
-    ),
-  }
+function progressText({ progress: { stage, total, cases } }: OptimizationRun) {
+  if (!stage) return 'Starting…'
+  return `${stage}: ${cases}${total ? ` of ${total}` : ''} cases`
 }
 
 export function OptimizationPage({ api }: { api: FleetApi }) {
-  const {
-    overview,
-    datasets,
-    jobs,
-    selectedJobId,
-    setSelectedJobId,
-    selectedJob,
-    liveJob,
-    streamWarning,
-    loading,
-    loadingSelected,
-    error,
-    setError,
-    announcement,
-    setAnnouncement,
-    targetFilter,
-    setTargetFilter,
-    statusFilter,
-    setStatusFilter,
-    refreshAll,
-    trackStartedJob,
-    dismissBanner,
-  } = useOptimizations(api)
-
-  const [activeTab, setActiveTab] = useState<number>(TAB_INDEX.runs)
-  const [launchOpen, setLaunchOpen] = useState(false)
-  const [launchDefaults, setLaunchDefaults] = useState<LaunchDefaults>({})
-  const [diffJob, setDiffJob] = useState<OptimizationJobDetail | null>(null)
-  const [guideOpen, setGuideOpen] = useState(false)
-  const [metricsRefresh, setMetricsRefresh] = useState(0)
-
-  const [providers, setProviders] = useState<LLMProviderView[]>([])
-  const refreshProviders = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const result = await api.listProviders(signal)
-      if (!signal?.aborted) setProviders(result.providers)
-    } catch (failure) {
-      if (!signal?.aborted) setError(errorMessage(failure))
-    }
-  }, [api, setError])
-
-  useEffect(() => {
-    const request = new AbortController()
-    void refreshProviders(request.signal)
-    return () => request.abort()
-  }, [refreshProviders])
-
-  const activeOverviewJob = overview?.targets.find((item) => item.active_job)?.active_job ?? null
-  const activeRunForBanner =
-    liveJob ??
-    (activeOverviewJob && selectedJob?.id === activeOverviewJob.id ? selectedJob : null)
-
-  function openLaunch(defaults: LaunchDefaults = {}) {
-    setLaunchDefaults(defaults)
-    setLaunchOpen(true)
-  }
-
-  async function handleRefreshEverything() {
-    setMetricsRefresh(value => value + 1)
-    await Promise.all([refreshAll(), refreshProviders()])
-  }
-
-  async function handleCancel(jobId: string) {
-    try {
-      const updated = await api.cancelOptimizationJob(jobId)
-      trackStartedJob(updated)
-    } catch (failure) {
-      setError(errorMessage(failure))
-    }
-  }
-
-  async function handlePromote(
-    jobId: string,
-    opts: { confirm_non_qualifying: boolean; pin_decision_model: boolean },
-  ) {
-    await api.promoteOptimizationJob(jobId, opts)
-    setAnnouncement('Artifact promoted to live traffic.')
-    await refreshAll({ silent: true })
-  }
-
-  async function handleRollback(target: OptimizationTarget, mode: 'previous' | 'env') {
-    await api.rollbackOptimizationTarget(target, { mode })
-    setAnnouncement(`Rolled back ${target} optimization target.`)
-    await refreshAll({ silent: true })
-  }
-
+  const [params, setParams] = useSearchParams()
+  const { overview, error, refresh } = useOptimizations(api)
+  const selected = Math.max(0, PROGRAMS.findIndex(({ id }) => id === params.get('program')))
   return (
     <>
-      <PageHeader title="Optimization">
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => void handleRefreshEverything()}
-            disabled={loading}
-          >
-            <RefreshCw
-              className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`}
-              aria-hidden="true"
-            />
-            Refresh
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => openLaunch({})}
-            data-testid="new-optimization-run-button"
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            New Run
-          </Button>
-        </div>
-      </PageHeader>
-
-      <div role="status" aria-live="polite" className="sr-only">
-        {announcement}
-      </div>
-
+      <PageHeader title="Optimization" />
       <ScrollArea className="min-h-0 flex-1">
-        <section
-          className="reveal-product mx-auto flex w-full max-w-7xl flex-col gap-6 p-4 sm:p-7"
-          aria-label="Optimization control plane"
-        >
+        <section aria-label="Optimization" className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 sm:p-7">
+          <Tabs idPrefix="optimize" aria-label="Program" selectedIndex={selected}
+            onSelect={(index) => setParams({ program: PROGRAMS[index].id })}>
+            {PROGRAMS.map(({ id, label }, index) => <TabsItem key={id} index={index} label={label} />)}
+          </Tabs>
           {error && (
             <Alert variant="destructive">
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                <span>{error}</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleRefreshEverything()}
-                >
-                  Retry
-                </Button>
+                {error} <Button size="sm" variant="outline" onClick={refresh}>Retry</Button>
               </AlertDescription>
             </Alert>
           )}
-
-          {streamWarning && streamWarning !== error && (
-            <Alert>
-              <AlertDescription>{streamWarning}</AlertDescription>
-            </Alert>
-          )}
-
-          <TargetSummaryGrid
-            overview={overview}
-            loading={loading}
-            onLaunchTarget={(target) => openLaunch({ target })}
-            onRollbackTarget={handleRollback}
-          />
-
-          <ActiveRunBanner
-            job={activeRunForBanner}
-            onCancel={handleCancel}
-            onInspect={(jobId) => {
-              setSelectedJobId(jobId)
-              setActiveTab(TAB_INDEX.runs)
-            }}
-            onDismiss={dismissBanner}
-          />
-
-          <div className="flex min-w-0 flex-col gap-4">
-            <Tabs
-              selectedIndex={activeTab}
-              onSelect={setActiveTab}
-              idPrefix="optimization-tabs"
-              className="workspace-fluid-tabs"
-            >
-              <TabsItem index={TAB_INDEX.runs} icon={Activity} label="Runs" />
-              <TabsItem index={TAB_INDEX.metrics} icon={Scale} label="Metrics" />
-              <TabsItem index={TAB_INDEX.datasets} icon={Database} label="Datasets" />
-              <TabsItem index={TAB_INDEX.cli} icon={Terminal} label="CLI & Environment" />
-            </Tabs>
-
-            <TabsPanel index={TAB_INDEX.runs} selectedIndex={activeTab} idPrefix="optimization-tabs">
-              <div className="flex flex-col gap-4">
-                {/* Collapsible plain-English process guide */}
-                <div className="rounded-xl border bg-card">
-                  <button
-                    type="button"
-                    aria-expanded={guideOpen}
-                    onClick={() => setGuideOpen((prev) => !prev)}
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    data-testid="how-optimization-works-toggle"
-                  >
-                    <span className="flex items-center gap-2">
-                      <HelpCircle className="size-4 text-muted-foreground" aria-hidden="true" />
-                      <span
-                        className={`${typeClass('body')} text-foreground`}
-                        style={{ fontVariationSettings: fontWeights.semibold }}
-                      >
-                        How optimization works
-                      </span>
-                      <span className={`${typeClass('caption')} hidden text-muted-foreground sm:inline`}>
-                        Prepare dataset → Run isolated eval → Review diff &amp; gate checks → Apply
-                        live or roll back
-                      </span>
-                    </span>
-                    <ChevronDown
-                      className={`size-4 shrink-0 text-muted-foreground transition-transform duration-160 ${guideOpen ? 'rotate-180' : ''}`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  {guideOpen && (
-                    <ol className="grid grid-cols-1 gap-3 border-t border-border/60 p-4 sm:grid-cols-2 lg:grid-cols-4">
-                      <li className="flex flex-col gap-1">
-                        <span
-                          className={`${typeClass('caption')} text-foreground`}
-                          style={{ fontVariationSettings: fontWeights.semibold }}
-                        >
-                          1. Prepare dataset
-                        </span>
-                        <span className={`${typeClass('caption')} text-muted-foreground`}>
-                          Use a built-in eval set or upload a validated JSONL dataset to Neon Object
-                          Storage.
-                        </span>
-                      </li>
-                      <li className="flex flex-col gap-1">
-                        <span
-                          className={`${typeClass('caption')} text-foreground`}
-                          style={{ fontVariationSettings: fontWeights.semibold }}
-                        >
-                          2. Run isolated eval
-                        </span>
-                        <span className={`${typeClass('caption')} text-muted-foreground`}>
-                          ReAnchor (Skills/Memory) or GEPA (Root RLM) executes against an isolated
-                          Neon branch using your selected LLM providers.
-                        </span>
-                      </li>
-                      <li className="flex flex-col gap-1">
-                        <span
-                          className={`${typeClass('caption')} text-foreground`}
-                          style={{ fontVariationSettings: fontWeights.semibold }}
-                        >
-                          3. Review diff &amp; gate checks
-                        </span>
-                        <span className={`${typeClass('caption')} text-muted-foreground`}>
-                          Inspect the Promotion Gate Checklist, unified prompt or parameter diffs,
-                          and per-example holdout regressions before applying.
-                        </span>
-                      </li>
-                      <li className="flex flex-col gap-1">
-                        <span
-                          className={`${typeClass('caption')} text-foreground`}
-                          style={{ fontVariationSettings: fontWeights.semibold }}
-                        >
-                          4. Apply live or roll back
-                        </span>
-                        <span className={`${typeClass('caption')} text-muted-foreground`}>
-                          Promoting activates the SHA-256 verified artifact immediately across all
-                          workers; rollback reverts cleanly to a prior promotion or baseline.
-                        </span>
-                      </li>
-                    </ol>
-                  )}
-                </div>
-
-                <RunHistorySection
-                  overview={overview}
-                  jobs={jobs}
-                  loading={loading}
-                  selectedJobId={selectedJobId}
-                  selectedJob={selectedJob}
-                  loadingSelected={loadingSelected}
-                  targetFilter={targetFilter}
-                  statusFilter={statusFilter}
-                  onTargetFilterChange={setTargetFilter}
-                  onStatusFilterChange={setStatusFilter}
-                  onSelectJob={setSelectedJobId}
-                  onPromote={handlePromote}
-                  onRerun={(job) => openLaunch(rerunDefaultsForJob(job))}
-                  onCompare={(job) => {
-                    const defaults = rerunDefaultsForJob(job)
-                    openLaunch({
-                      ...defaults,
-                      comparisonJobId: job.id,
-                    })
-                  }}
-                  onOpenFullDiff={(job) => setDiffJob(job)}
-                  onLaunchFirst={() => openLaunch({})}
-                />
+          {PROGRAMS.map(({ id, about }, index) => (
+            <TabsPanel key={id} index={index} selectedIndex={selected} idPrefix="optimize">
+              <div className="flex flex-col gap-5">
+                <p className="text-sm text-muted-foreground">{about}</p>
+                {overview
+                  ? <ProgramPanel api={api} program={id} overview={overview} openRun={params.get('run')} refresh={refresh} />
+                  : !error && <PanelLoading label="Loading optimization" />}
               </div>
             </TabsPanel>
-
-            <TabsPanel
-              index={TAB_INDEX.metrics}
-              selectedIndex={activeTab}
-              idPrefix="optimization-tabs"
-            >
-              <MetricsSection key={metricsRefresh} api={api} />
-            </TabsPanel>
-
-            <TabsPanel
-              index={TAB_INDEX.datasets}
-              selectedIndex={activeTab}
-              idPrefix="optimization-tabs"
-            >
-              <DatasetsSection
-                api={api}
-                datasets={datasets}
-                loading={loading}
-                onUploaded={(created) => {
-                  setAnnouncement(`Uploaded dataset ${created.name}.`)
-                  void refreshAll({ silent: true })
-                }}
-                onDeleted={() => {
-                  setAnnouncement('Deleted custom dataset.')
-                  void refreshAll({ silent: true })
-                }}
-                onRunWithDataset={(dataset) =>
-                  openLaunch({ target: dataset.target, datasetId: dataset.id })
-                }
-              />
-            </TabsPanel>
-
-            <TabsPanel index={TAB_INDEX.cli} selectedIndex={activeTab} idPrefix="optimization-tabs">
-              <CliReferenceSection capabilities={overview?.capabilities ?? null} />
-            </TabsPanel>
-          </div>
+          ))}
         </section>
       </ScrollArea>
-
-      <DeferredOverlay open={launchOpen}>
-        <LaunchOptimizationDialog
-          open={launchOpen}
-          onOpenChange={setLaunchOpen}
-          api={api}
-          capabilities={overview?.capabilities ?? null}
-          datasets={datasets ?? []}
-          providers={providers}
-          defaults={launchDefaults}
-          onStarted={trackStartedJob}
-          onProviderRefreshed={(updated) => {
-            setProviders((current) => current.map((item) => (item.id === updated.id ? updated : item)))
-          }}
-        />
-      </DeferredOverlay>
-
-      <DeferredOverlay open={Boolean(diffJob)}>
-        <RunFullDiffSheet
-          job={diffJob}
-          open={Boolean(diffJob)}
-          onOpenChange={(open) => {
-            if (!open) setDiffJob(null)
-          }}
-        />
-      </DeferredOverlay>
     </>
   )
+}
+
+function ProgramPanel({ api, program, overview, openRun, refresh }: {
+  api: FleetApi
+  program: Program
+  overview: OptimizationOverview
+  openRun: string | null
+  refresh: () => void
+}) {
+  const [chosen, setChosen] = useState(BUILTIN)
+  const [model, setModel] = useState<string | null>(null)
+  const [budget, setBudget] = useState('light')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [removal, setRemoval] = useState<Removal | null>(null)
+  const upload = useRef<HTMLInputElement>(null)
+  const uploadButton = useRef<HTMLButtonElement>(null)
+
+  const runs = overview.runs.filter((run) => run.program === program)
+  const running = overview.runs.find(({ status }) => status === 'running')
+  const inUse = runs.find(({ active }) => active)
+  const opened = runs.find(({ id }) => id === openRun)
+  const datasets = overview.datasets.filter((item) => item.program === program)
+  const dataset = datasets.find(({ id }) => id === chosen)
+
+  async function act(work: () => Promise<unknown>) {
+    setBusy(true)
+    setError('')
+    try {
+      await work()
+      refresh()
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const start = (kind: OptimizationRun['kind']) =>
+    act(() => api.startOptimization({ program, kind, budget, dataset_id: dataset?.id ?? null, model }))
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border p-4 text-sm">
+        <p>In use: <strong className="weight-semibold">{inUse ? `version of ${formatTimestamp(inUse.created_at)}` : 'default'}</strong></p>
+        <p className="text-muted-foreground">{scoreInUse(runs, inUse, overview.models[program])}</p>
+        {inUse && (
+          <Button size="sm" variant="outline" className="sm:ml-auto" disabled={busy}
+            onClick={() => void act(() => api.chooseVersion(program, null))}>Back to default</Button>
+        )}
+      </div>
+      {overview.ignored.includes(program) && (
+        <Alert variant="destructive"><AlertDescription>
+          Chats leave this version out, because it was tuned for another decision model. Run Optimize again, or go back to the model it was tuned for in Settings.
+        </AlertDescription></Alert>
+      )}
+
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="text-xs text-muted-foreground">Dataset</span>
+          <div className="flex items-center gap-2">
+            <Select value={dataset?.id ?? BUILTIN} onValueChange={setChosen}>
+              <SelectTrigger aria-label="Dataset" className="w-52" />
+              <SelectContent><SelectGroup>
+                <SelectItem index={0} value={BUILTIN}>Built-in cases</SelectItem>
+                {datasets.map(({ id, name }, index) => <SelectItem key={id} index={index + 1} value={id}>{name}</SelectItem>)}
+              </SelectGroup></SelectContent>
+            </Select>
+            <input ref={upload} type="file" accept=".jsonl" hidden aria-label="Dataset file" onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file) void act(async () => setChosen((await api.uploadDataset(program, file)).id))
+            }} />
+            <Button ref={uploadButton} variant="outline" size="sm" disabled={busy} onClick={() => upload.current?.click()}>
+              <Upload data-icon="inline-start" /> Upload
+            </Button>
+            {dataset && (
+              <IconButton label={`Delete ${dataset.name}`} onClick={() => setRemoval({
+                title: `Delete “${dataset.name}”?`,
+                description: 'This permanently deletes the dataset. Runs that used it stay.',
+                run: async () => {
+                  await api.deleteDataset(dataset.id)
+                  refresh()
+                },
+              })}><Trash2 /></IconButton>
+            )}
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="text-xs text-muted-foreground">{program === 'agent' ? 'Model' : 'Decision model, set in Settings'}</span>
+          {program === 'agent'
+            ? <ModelSelector api={api} model={model} disabled={false} saving={false} onChange={setModel} />
+            : <span className="flex h-8 items-center text-sm wrap-anywhere">{modelName(overview.models[program])}</span>}
+        </div>
+        {program === 'agent' && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-muted-foreground">Budget for Optimize</span>
+            <ToggleGroup aria-label="Budget" variant="outline" size="sm" value={[budget]}
+              onValueChange={([value]) => { if (value) setBudget(value) }}>
+              <ToggleGroupItem value="light">Light</ToggleGroupItem>
+              <ToggleGroupItem value="medium">Medium</ToggleGroupItem>
+              <ToggleGroupItem value="heavy">Heavy</ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+        )}
+        <div className="flex gap-2">
+          <Button variant="outline" disabled={busy || !!running} onClick={() => void start('evaluate')}>Evaluate</Button>
+          <Button disabled={busy || !!running} onClick={() => void start('optimize')}>Optimize</Button>
+        </div>
+      </div>
+      {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+      <div role="status">
+        {running && (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <span className="shimmer motion-reduce:shimmer-none">
+              {running.program !== program && `${PROGRAMS.find(({ id }) => id === running.program)?.label}: `}{progressText(running)}
+            </span>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(() => api.cancelOptimization(running.id))}>Cancel run</Button>
+          </div>
+        )}
+      </div>
+
+      <Table aria-label="Runs">
+        <TableHeader><TableRow>
+          <TableHead>Run</TableHead><TableHead className="max-sm:hidden">Dataset</TableHead>
+          <TableHead>Score</TableHead><TableHead>Status</TableHead><TableHead><span className="sr-only">Version</span></TableHead>
+        </TableRow></TableHeader>
+        <TableBody>
+          {runs.map((run, index) => (
+            <TableRow key={run.id} index={index}>
+              <TableCell>
+                <Link to={{ search: `?program=${program}&run=${run.id}` }} replace aria-current={run.id === openRun || undefined}
+                  className="rounded-sm text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring aria-[current]:underline">
+                  {run.kind === 'optimize' ? 'Optimize' : 'Evaluate'}, {formatTimestamp(run.created_at)}
+                </Link>
+              </TableCell>
+              <TableCell className="max-sm:hidden">{run.dataset}</TableCell>
+              <TableCell className="tabular-nums">
+                {percent(run.scores.before)}{run.scores.after !== undefined && ` → ${percent(run.scores.after)}`}
+              </TableCell>
+              <TableCell>{STATUS[run.status]}</TableCell>
+              <TableCell className="text-right">
+                {run.active ? <Badge variant="secondary">In use</Badge> : run.scores.after !== undefined && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(() => api.chooseVersion(program, run.id))}>Use this version</Button>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+          {!runs.length && <TableEmpty columns={5} title="No runs yet" description="Evaluate scores the version in use. Optimize looks for a better one." />}
+        </TableBody>
+      </Table>
+      {opened && <OptimizationReportView key={`${opened.id} ${opened.status}`} api={api} run={opened} />}
+      <RemoveKnowledgeDialog removal={removal} onClose={() => setRemoval(null)} finalFocus={() => uploadButton.current} />
+    </>
+  )
+}
+
+function modelName(model: string) {
+  return model.replace(/^provider\/[^/]+\//, '')
 }

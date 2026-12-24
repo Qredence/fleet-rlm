@@ -21,14 +21,12 @@ from fleet_rlm.memory import DistillMemory, MemoryGate, consolidate_memory
     ],
 )
 async def test_memory_gate(
-    settings, tmp_path, monkeypatch, value, action, probability, scope, saved_action, approved
+    settings, monkeypatch, value, action, probability, scope, saved_action, approved
 ):
     selected = dspy.LM("openai/selected")
     gate = dspy.Predict(MemoryGate)
     gate.fields = {"worth_saving": {"threshold": 0.6}}
-    path = tmp_path / "gate.json"
-    gate.save(path)
-    settings = settings.model_copy(update={"memory_gate_path": path})
+    state = {"decision_model": "typesafe:jev-latest", "gate": gate.dump_state()}
     called = []
 
     async def predict(self, **kwargs):
@@ -54,7 +52,7 @@ async def test_memory_gate(
         for item in ["current", "two", "three", "four"]
     ]
     candidate = await consolidate_memory(
-        settings, "x" * 3000, "EUR", memories, on_save=save, sub_lm=selected
+        settings, "x" * 3000, "EUR", memories, on_save=save, sub_lm=selected, state=state
     )
     assert (candidate.action, candidate.scope, candidate.approved) == (
         saved_action,

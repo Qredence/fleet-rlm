@@ -1,6 +1,7 @@
 """Calibrating the Skill selector and the memory gate with ReAnchor."""
 
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -107,14 +108,13 @@ def test_optimize_single_skill_real_reanchor(
     assert result.saved and result.optimized_score == 1.0
     calibration = skills.read_skill_calibration(output_path)
     assert 0.55 < calibration.thresholds["data-analysis"].threshold <= 0.66
-    runtime = single_settings.model_copy(update={"skill_selector_path": output_path})
-    assert (
-        skills.select_skills(runtime, registry, "csv-6", decision_lm=lm).active_skills
-        == registry.skills
+    select = partial(
+        skills.select_skills, single_settings, registry, state=calibration.model_dump()
     )
-    assert not skills.select_skills(runtime, registry, "chat-6", decision_lm=lm).active_skills
+    assert select("csv-6", decision_lm=lm).active_skills == registry.skills
+    assert not select("chat-6", decision_lm=lm).active_skills
     different_model = lm.copy(model="typesafe:jev-1.13.0")
-    selection = skills.select_skills(runtime, registry, "chat-6", decision_lm=different_model)
+    selection = select("chat-6", decision_lm=different_model)
     assert selection.automatic_available and [s.name for s in selection.active_skills] == [
         "data-analysis"
     ]
@@ -275,8 +275,9 @@ def test_optimize_production_skill_catalog_with_reanchor(
     assert result.saved
     assert set(state.thresholds) == set(skill_names)
     assert result.report["diagnostics_after"]["required_skill_recall"] == 1.0
-    runtime = prod_settings.model_copy(update={"skill_selector_path": out})
-    selected = skills.select_skills(runtime, registry, "smalltalk 6", decision_lm=lm)
+    selected = skills.select_skills(
+        prod_settings, registry, "smalltalk 6", decision_lm=lm, state=state.model_dump()
+    )
     assert not selected.active_skills
 
 

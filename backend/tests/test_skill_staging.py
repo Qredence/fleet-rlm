@@ -20,7 +20,6 @@ from fleet_rlm import agent, datasets, skill_revision_eval, skills, workspace_fi
 from fleet_rlm.config import Settings
 from fleet_rlm.http.turn import execution as turn_module
 from fleet_rlm.interpreter import SandboxStartupError
-from fleet_rlm.opt_runner import ActiveArtifacts
 from fleet_rlm.optimize import offline as offline_module
 from fleet_rlm.optimize import rlm_cases
 
@@ -686,6 +685,7 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         sessionmaker=Mock(),
         settings=settings,
         skills=skills.SkillRegistry((demo,)),
+        optimized_program_state=None,
     )
     execution = turn_module.TurnExecution(
         request=Mock(),
@@ -696,7 +696,8 @@ async def test_turn_execution_and_skill_revision_eval_pass_skill_dirs(
         trace=None,
     )
     prepared = turn_module._Prepared(
-        active=ActiveArtifacts(settings, None),
+        settings=settings,
+        versions={},
         session=SimpleNamespace(model_override=None, reasoning_override=None),
         prior_turns=[],
         sandbox=SimpleNamespace(id="sbx-1"),

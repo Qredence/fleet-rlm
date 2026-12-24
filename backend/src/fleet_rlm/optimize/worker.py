@@ -91,7 +91,8 @@ def run_job(job: Job, reporter: Reporter) -> dict[str, Any]:
                 reporter.stage("Scoring the new version", len(work.held_out))
                 after = _evaluate(work, improved)
         return {
-            "scores": {"before": before.score} | ({"after": after.score} if after else {}),
+            "scores": {"cases": len(work.held_out), "before": before.score}
+            | ({"after": after.score} if after else {}),
             "cases": _case_reports(work, before, after),
             "changes": changes,
             "state": state,

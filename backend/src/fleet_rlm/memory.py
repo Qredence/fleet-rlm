@@ -242,6 +242,14 @@ async def refine_turn(
     return memory.model_copy(update={"content": content})
 
 
+def memory_gate(state: Mapping | None, model: str | None) -> dspy.Predict:
+    """The gate with its tuned numbers, which belong to the exact model they were tuned with."""
+    gate = dspy.Predict(MemoryGate)
+    if state and state["decision_model"] == model:
+        gate.load_state(state["gate"])
+    return gate
+
+
 async def consolidate_memory(
     settings: Settings,
     task: str,
@@ -251,6 +259,7 @@ async def consolidate_memory(
     sub_lm: dspy.BaseLM | None = None,
     on_save: Callable[[MemoryCandidate], Awaitable[None]] | None = None,
     decision_lm: dspy.BaseLM | None = None,
+    state: Mapping | None = None,
 ) -> MemoryCandidate:
     """Evaluate a completed root turn and hand any distilled candidate to the caller."""
     recent = [
@@ -263,10 +272,8 @@ async def consolidate_memory(
         for memory in existing_memories[:3]
     ]
     inputs = {"task": task[:2000], "answer": answer[:4000], "existing_memories": recent}
-    gate = dspy.Predict(MemoryGate)
-    if settings.memory_gate_path is not None and settings.memory_gate_path.is_file():
-        gate.load(settings.memory_gate_path)
     lm = resolve_decision_lm(settings, decision_lm)
+    gate = memory_gate(state, lm.model)
     with dspy.context(lm=lm):
         decision = await gate.acall(**inputs, lm=lm)
     worth_saving = decision.worth_saving.value

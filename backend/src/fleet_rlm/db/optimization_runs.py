@@ -18,7 +18,7 @@ from .models import (
 )
 from .sessions import transcript_value
 
-_SILENCE = timedelta(minutes=5)
+_SILENCE = timedelta(minutes=1)
 
 
 async def start_optimization(session: AsyncSession, run: OptimizationRun) -> UUID:
@@ -69,10 +69,36 @@ async def finish_optimization(
     )
 
 
-async def active_version(session: AsyncSession, program: ProgramName) -> JsonObject | None:
-    """The state of the version in use, or None for Fleet's default."""
-    return await session.scalar(
-        select(OptimizationRun.state).where(
-            OptimizationRun.program == program, OptimizationRun.active
+async def active_versions(
+    session: AsyncSession, *programs: ProgramName
+) -> dict[ProgramName, JsonObject | None]:
+    """The state of each version in use. A program without one runs Fleet's default."""
+    rows = await session.execute(
+        select(OptimizationRun.program, OptimizationRun.state).where(
+            OptimizationRun.active, OptimizationRun.program.in_(programs)
         )
     )
+    return {row.program: row.state for row in rows}
+
+
+async def use_version(session: AsyncSession, program: ProgramName, run_id: UUID | None) -> bool:
+    """Make chats use the version a run produced, or Fleet's default without one."""
+    await session.execute(
+        update(OptimizationRun)
+        .where(OptimizationRun.program == program, OptimizationRun.active)
+        .values(active=False)
+    )
+    if run_id is None:
+        return True
+    used = await session.scalar(
+        update(OptimizationRun)
+        .where(
+            OptimizationRun.id == run_id,
+            OptimizationRun.program == program,
+            OptimizationRun.status == "completed",
+            OptimizationRun.state.is_not(None),
+        )
+        .values(active=True)
+        .returning(OptimizationRun.id)
+    )
+    return used is not None

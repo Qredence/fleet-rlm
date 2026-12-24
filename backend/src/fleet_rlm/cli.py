@@ -362,7 +362,7 @@ def optimize(
     """Score or improve a program with DSPy."""
     from .datasets import DatasetValidationError
     from .db import OptimizationBusyError
-    from .optimize_runs import BUILTIN, Request, read_rows
+    from .optimize_runs import BUILTIN, Request, builtin_rows, read_rows
 
     tk = toolkit()
     load_dotenv(ENV_FILE, override=False)  # DSPy reads TYPESAFE_API_KEY from the environment.
@@ -373,11 +373,12 @@ def optimize(
             program=program,
             kind="evaluate" if evaluate else "optimize",
             budget=budget,
+            model=model,
             dataset=dataset.name if dataset else BUILTIN,
-            rows=read_rows(program, dataset.read_bytes() if dataset else None),
+            rows=read_rows(program, dataset.read_bytes()) if dataset else builtin_rows(program),
         )
         with tk, tk.progress("Starting…", tag="optimize") as progress:
-            run = asyncio.run(_optimize(settings, request, model, progress.log))
+            run = asyncio.run(_optimize(settings, request, progress.log))
     except (DatasetValidationError, OptimizationBusyError, ValueError) as error:
         raise _fail(tk, str(error)) from None
     if run is None or run.status != "completed":
@@ -386,7 +387,7 @@ def optimize(
 
 
 async def _optimize(
-    settings: Settings, request: "Request", model: str | None, log: Callable[[str], None]
+    settings: Settings, request: "Request", log: Callable[[str], None]
 ) -> "OptimizationRun":
     from sqlalchemy.orm import undefer
 
@@ -401,11 +402,7 @@ async def _optimize(
     engine, db = store.create_db(settings)
     try:
         await store.check_schema_revision(engine)
-        overrides = await store.get_workspace_settings_overrides(db)
-        if model:
-            role = "llm_model" if request.program == "agent" else "decision_model"
-            overrides |= {role: model}
-        effective = merge_settings(settings, overrides)
+        effective = merge_settings(settings, await store.get_workspace_settings_overrides(db))
         run_id, job = await optimize_runs.start(db, effective, request)
         await optimize_runs.supervise(db, effective, run_id, job, show)
         async with db() as session:

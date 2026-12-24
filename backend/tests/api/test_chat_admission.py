@@ -585,6 +585,7 @@ async def test_optimized_program_state_cached_once_at_startup(monkeypatch, tmp_p
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))
     monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
+    monkeypatch.setattr(db, "active_versions", AsyncMock(return_value={}))
     monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
     monkeypatch.setattr(db, "acquire_root_run", store.acquire_root)
     monkeypatch.setattr(db, "finish_run", AsyncMock(side_effect=store.finish))

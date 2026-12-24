@@ -41,6 +41,7 @@ class Runtime(Services):
         default_factory=lambda: Path(gettempdir()) / "fleet-rlm-artifacts"
     )
     rlm_state_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
+    optimizations: set[asyncio.Task[None]] = field(default_factory=set)
     optimization_tasks: dict[UUID, asyncio.Task[None]] = field(default_factory=dict)
     optimization_procs: dict[UUID, Any] = field(default_factory=dict)
     optimization_cancel_events: dict[UUID, asyncio.Event] = field(default_factory=dict)

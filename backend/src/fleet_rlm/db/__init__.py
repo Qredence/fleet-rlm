@@ -50,6 +50,7 @@ from .models import (
     OptimizationRun,
     ProgramName,
     Run,
+    RunStatus,
     Session,
     SessionFactory,
     SessionNotFoundError,
@@ -84,11 +85,12 @@ from .optimization import (
     update_optimization_job_progress,
 )
 from .optimization_runs import (
-    active_version,
+    active_versions,
     fail_silent_optimizations,
     finish_optimization,
     save_optimization_progress,
     start_optimization,
+    use_version,
 )
 from .providers import (
     create_llm_provider,

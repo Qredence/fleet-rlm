@@ -122,7 +122,7 @@ def test_gepa_improves_the_agent_through_the_chat_code(settings, local_sandbox, 
     )
     result, progress = _run(_job(settings, "agent", _agent_rows()))
 
-    assert result["scores"] == {"before": 0.0, "after": 100.0}
+    assert result["scores"] == {"cases": 2, "before": 0.0, "after": 100.0}
     assert [case["id"] for case in result["cases"]] == ["case-4", "case-5"]
     assert {(case["before"], case["after"]) for case in result["cases"]} == {(0.0, 100.0)}
     assert [change["name"] for change in result["changes"]] == ["generate_action"]
@@ -134,7 +134,7 @@ def test_gepa_improves_the_agent_through_the_chat_code(settings, local_sandbox, 
     # The saved version starts from its new score, and chat can load it.
     saved = json.loads(json.dumps(result["state"]))
     again, _ = _run(_job(settings, "agent", _agent_rows(), kind="evaluate", state=saved))
-    assert again["scores"] == {"before": 100.0} and again["state"] is None
+    assert again["scores"] == {"cases": 2, "before": 100.0} and again["state"] is None
 
 
 def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, monkeypatch):
@@ -259,7 +259,7 @@ def test_the_worker_gets_no_storage_or_database_access(settings, monkeypatch):
 
 
 def test_datasets_are_checked_before_a_run_starts():
-    counts = {name: len(optimize_runs.read_rows(name)) for name in ("agent", "skills", "memory")}
+    counts = {name: len(optimize_runs.builtin_rows(name)) for name in ("agent", "skills", "memory")}
     assert counts == {"agent": 34, "skills": 156, "memory": 100}
     with pytest.raises(ValueError, match="worth_saving"):
         optimize_runs.read_rows("memory", b'{"task": "No label"}\n')
@@ -426,13 +426,13 @@ async def test_one_run_at_a_time(runs, isolated_settings):
     # A run that stopped answering gives up its place.
     async with runs.begin() as session:
         await session.execute(
-            update(store.OptimizationRun).values(heartbeat_at=func.now() - timedelta(minutes=6))
+            update(store.OptimizationRun).values(heartbeat_at=func.now() - timedelta(minutes=2))
         )
     second = await _start(runs, program="agent")
     async with runs() as session:
         silent = await session.get_one(store.OptimizationRun, run_id)
         assert silent.status == "failed" and silent.finished_at
-        assert silent.settings == {"model": isolated_settings.decision_model}
+        assert silent.settings == {"model": isolated_settings.decision_model, "version": None}
         assert (await session.get_one(store.OptimizationRun, second)).status == "running"
 
 
@@ -450,27 +450,32 @@ async def test_a_cancelled_run_keeps_its_status(runs):
 
 
 async def test_a_program_has_one_active_version(runs):
-    first, second = await _start(runs), None
-    async with runs.begin() as session:
-        outcome = {"scores": {"before": 1.0}, "cases": [{"task": "NUL \x00"}], "state": {"v": 1}}
-        await store.finish_optimization(session, first, "completed", **outcome)
-    second = await _start(runs)
-
-    async def activate(run_id):
+    versions = []
+    for number in (1, 2):
+        versions.append(await _start(runs))
         async with runs.begin() as session:
-            await session.execute(
-                update(store.OptimizationRun)
-                .where(store.OptimizationRun.id == run_id)
-                .values(active=True)
-            )
+            outcome = {"cases": [{"task": "NUL \x00"}], "state": {"v": number}}
+            await store.finish_optimization(session, versions[-1], "completed", **outcome)
+    first, second = versions
 
-    await activate(first)
-    async with runs() as session:
-        assert await store.active_version(session, "memory") == {"v": 1}
-        assert await store.active_version(session, "agent") is None
-    with pytest.raises(IntegrityError, match="optimization_runs_check"):
-        await activate(second)  # Still running, so it has no version to use.
-    async with runs.begin() as session:
-        await store.finish_optimization(session, second, "completed", state={"v": 2})
-    with pytest.raises(IntegrityError, match="optimization_runs_one_active"):
-        await activate(second)
+    async def use(run_id):
+        async with runs.begin() as session:
+            return await store.use_version(session, "memory", run_id)
+
+    async def active():
+        async with runs() as session:
+            return await store.active_versions(session, "memory", "agent")
+
+    assert await active() == {}
+    assert await use(first) and await active() == {"memory": {"v": 1}}
+    assert await use(second) and await active() == {"memory": {"v": 2}}
+    # The table itself allows one version per program, and only from a finished run.
+    row = update(store.OptimizationRun).values(active=True)
+    for run_id, rule in (
+        (first, "optimization_runs_one_active"),
+        (await _start(runs), "optimization_runs_check"),
+    ):
+        with pytest.raises(IntegrityError, match=rule):
+            async with runs.begin() as session:
+                await session.execute(row.where(store.OptimizationRun.id == run_id))
+    assert await use(None) and await active() == {}

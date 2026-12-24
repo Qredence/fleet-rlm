@@ -20,7 +20,6 @@ from pydantic import SecretStr
 from support.jobs import AUTH, FERNET_KEY, swap_runtime_settings
 
 from fleet_rlm import api, db, opt_runner, optimize
-from fleet_rlm.storage import StorageError
 
 
 async def test_credentials_file_allowlisted_env_scrubbing_and_stale_reap_before_409(
@@ -625,32 +624,6 @@ async def test_neon_branch_cleanup_progress_partial_lines_mlflow_url_and_s3_fall
     assert requests_seen[2][0] == "DELETE"
     assert requests_seen[2][1].endswith("/branches/br-leaked-1")
     assert any("HTTP 500" in rec.message for rec in caplog.records)
-
-    # 4. Resilient S3 fallback in resolve_active_artifacts (logs warning, does not crash turns)
-    opt_app.store.promotions.append(
-        db.OptimizationPromotion(
-            id=uuid4(),
-            target="memory",
-            job_id=uuid4(),
-            decision_provider_id=uuid4(),
-            resolved_decision_model="jev-1.14.0",
-            artifact_object_key="optimizations/artifacts/missing/memory.json",
-            artifact_sha256="f" * 64,
-            artifact_size_bytes=99,
-            active=True,
-            promoted_at=datetime.now(UTC),
-        )
-    )
-    monkeypatch.setattr(
-        opt_runner.artifacts, "_resolve_promotion_decision_lm", AsyncMock(return_value=object())
-    )
-    download = AsyncMock(side_effect=StorageError("S3 down"))
-    monkeypatch.setattr(opt_app.storage, "download", download)
-    with caplog.at_level(logging.WARNING, logger="fleet_rlm.opt_runner"):
-        active = await opt_runner.resolve_active_artifacts(api.app.state.runtime, opt_app.settings)
-    download.assert_awaited_once()
-    assert active.settings.memory_gate_path is None
-    assert any("falling back to defaults" in rec.message for rec in caplog.records)
 
 
 async def test_auto_neon_job_redacts_model_and_branch_keys(opt_app, monkeypatch):

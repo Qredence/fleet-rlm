@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,16 +23,6 @@ from ..skills import read_skill_calibration
 from .cache import materialize_artifact
 
 _LOG = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveArtifacts:
-    """Resolved per-turn settings, RLM state, and per-target ReAnchor decision LMs."""
-
-    settings: Settings
-    rlm_state: dict[str, Any] | None
-    skills_decision_lm: dspy.BaseLM | None = None
-    memory_decision_lm: dspy.BaseLM | None = None
 
 
 async def _promoted_rlm_state(
@@ -129,87 +118,3 @@ async def validate_artifact_before_promote(
         decision_model,
     )
     return path
-
-
-async def _resolve_promotion_decision_lm(
-    runtime: Runtime,
-    promo: store.OptimizationPromotion,
-) -> dspy.BaseLM:
-    """Resolve a ReAnchor promotion's pinned (decision_provider_id, resolved_decision_model)."""
-    model = llm.normalize_decision_model(promo.resolved_decision_model)
-    if not promo.decision_provider_id or not model or llm.is_floating_decision_model(model):
-        raise ValueError("Calibration requires a pinned provider and model")
-    provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
-    if provider is None:
-        raise ValueError("Missing calibration provider")
-    lm = llm.build_dspy_lm(
-        provider.dialect,
-        provider.api_mode,
-        model,
-        api_key=llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
-        if provider.api_key_ciphertext
-        else llm.KEYLESS_API_KEY,
-        base_url=provider.base_url,
-    )
-    if llm.is_floating_decision_model(lm.model):
-        raise ValueError("Calibration requires an exact decision model snapshot")
-    return lm
-
-
-async def resolve_active_artifacts(
-    runtime: Runtime,
-    effective: Settings,
-    *,
-    targets: tuple[OptimizationTarget, ...] = ("skills", "memory", "rlm"),
-) -> ActiveArtifacts:
-    """Overlay live promoted artifacts & per-target ReAnchor LMs without blocking or crashing."""
-    # Local gate files lack verified provider provenance.
-    effective = effective.model_copy(update={"skill_selector_path": None, "memory_gate_path": None})
-    try:
-        promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
-    except Exception as error:
-        _LOG.warning(
-            "Could not load active optimization promotions (%s); using fallback artifacts",
-            type(error).__name__,
-        )
-        return ActiveArtifacts(settings=effective, rlm_state=runtime.optimized_program_state)
-
-    updated = effective
-    rlm_state = runtime.optimized_program_state
-    decisions: dict[str, dspy.BaseLM | None] = {}
-    for target in targets:
-        promo = promotions.get(target)
-        if promo is None:
-            continue
-        try:
-            if target == "rlm":
-                rlm_state = await _promoted_rlm_state(runtime, updated, promo)
-                continue
-
-            decision = await _resolve_promotion_decision_lm(runtime, promo)
-            path = await materialize_artifact(
-                runtime,
-                object_key=promo.artifact_object_key,
-                sha256=promo.artifact_sha256,
-                size_bytes=promo.artifact_size_bytes,
-            )
-            if target == "skills":
-                calibration = await asyncio.to_thread(read_skill_calibration, path)
-                calibration.validate_decision_model(decision.model)
-            field = "skill_selector_path" if target == "skills" else "memory_gate_path"
-            updated = updated.model_copy(update={field: path})
-            decisions[target] = decision
-        except Exception as error:
-            _LOG.warning(
-                "Could not materialize promoted %s artifact %s (%s); falling back to defaults",
-                target,
-                promo.artifact_sha256[:12],
-                type(error).__name__,
-            )
-
-    return ActiveArtifacts(
-        settings=updated,
-        rlm_state=rlm_state,
-        skills_decision_lm=decisions.get("skills"),
-        memory_decision_lm=decisions.get("memory"),
-    )

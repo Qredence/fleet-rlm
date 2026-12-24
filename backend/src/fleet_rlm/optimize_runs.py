@@ -12,6 +12,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import cache
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 from uuid import UUID
@@ -19,6 +20,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import undefer
 
 from . import datasets, llm
 from . import db as store
@@ -70,6 +72,7 @@ class Request(BaseModel):
     program: store.ProgramName
     kind: store.OptimizationKind
     budget: Budget = "light"
+    model: str | None = None  # Instead of the one chats use.
     dataset: str = BUILTIN
     rows: list[dict[str, Any]] = Field(repr=False)
 
@@ -85,19 +88,35 @@ class Job(Request):
     installed_skills: list[str] = Field(default=[], repr=False)
 
 
-def read_rows(program: store.ProgramName, raw: bytes | None = None) -> list[dict[str, Any]]:
-    """Check a JSONL dataset, or read the one that ships with Fleet."""
-    target = _TARGETS[program]
-    if raw is None:
-        raw = (bundled("eval_datasets") / f"{target}.jsonl").read_bytes()
-    rows, _ = datasets.validate_and_summarize_jsonl(raw, target)
+def read_rows(program: store.ProgramName, raw: bytes) -> list[dict[str, Any]]:
+    """Check a JSONL dataset."""
+    rows, _ = datasets.validate_and_summarize_jsonl(raw, _TARGETS[program])
     return rows
+
+
+@cache
+def builtin_rows(program: store.ProgramName) -> list[dict[str, Any]]:
+    """The cases that ship with Fleet."""
+    return read_rows(
+        program, (bundled("eval_datasets") / f"{_TARGETS[program]}.jsonl").read_bytes()
+    )
+
+
+def model_role(program: store.ProgramName) -> ModelRole:
+    """The setting that holds the model a program runs on."""
+    return _ROLES[program][0]
 
 
 async def start(db: store.SessionFactory, settings: Settings, request: Request) -> tuple[UUID, Job]:
     """Claim the single running slot. `settings` already holds the workspace's choices."""
+    if request.model:
+        settings = settings.model_copy(update={model_role(request.program): request.model})
     async with db() as session:
-        state = await store.active_version(session, request.program)
+        version = await session.scalar(
+            select(store.OptimizationRun)
+            .where(store.OptimizationRun.active, store.OptimizationRun.program == request.program)
+            .options(undefer(store.OptimizationRun.state))
+        )
         installed = await session.scalars(
             select(store.InstalledSkill.markdown).order_by(store.InstalledSkill.name)
         )
@@ -107,18 +126,20 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
                 registered[role] = await session.get(store.LLMProvider, provider_id)
         job = Job(
             **dict(request),
-            state=state,
+            state=version.state if version else None,
             settings=_worker_settings(settings, request.program),
             installed_skills=[] if request.program == "memory" else list(installed),
         )
     for role, provider in registered.items():
         job.providers[role] = await asyncio.to_thread(_credential, settings, role, provider)
-    model = _ROLES[request.program][0]
     run = store.OptimizationRun(
         program=request.program,
         kind=request.kind,
         dataset=request.dataset,
-        settings={"model": getattr(settings, model)}
+        settings={
+            "model": getattr(settings, model_role(request.program)),
+            "version": str(version.id) if version else None,  # What the run started from.
+        }
         | ({"budget": request.budget} if request.kind == "optimize" else {}),
     )
     async with db.begin() as session:
@@ -294,3 +315,11 @@ async def _stop(worker: asyncio.subprocess.Process) -> None:
         except TimeoutError:
             worker.kill()
             await worker.wait()
+
+
+async def stop_all(tasks: set[asyncio.Task[None]]) -> None:
+    """Cancel the runs this server started, and wait until their workers are gone."""
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks)

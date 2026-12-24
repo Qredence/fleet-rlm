@@ -32,7 +32,11 @@ The programs are `agent`, `skills` and `memory`. `--dataset FILE.jsonl` replaces
 Fleet's own cases, `--model` picks another model, and `--budget` sets how long
 the agent's search runs. Training cases teach, validation cases pick the winner,
 and held-out cases give the printed score. Ctrl+C stops the run and deletes its
-sandboxes. Chats do not use the new version yet.
+sandboxes.
+
+The **Optimization** page does the same with **Evaluate** and **Optimize**, and
+lists runs from both. Open a run to see which cases got better or worse and what
+changed. Chats use a new version once you choose **Use this version**.
 
 An agent case gets the tools a chat turn has, whatever its `enable_spawn_agent`
 says. Web tools appear when one of its skills allows them.
