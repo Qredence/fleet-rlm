@@ -5,18 +5,15 @@ from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any, Literal
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import dspy
-
-ChildStatus = Literal["completed", "failed", "cancelled"]
 
 
 @dataclass(frozen=True, slots=True)
 class ChildRun:
     id: str
     parent_id: str
-    depth: int
     kind: Literal["subagent", "llm_query"]
     prompt: str
 
@@ -107,14 +104,6 @@ type RunEvent = (
     | RunResultEvent
 )
 type EventSink = Callable[[str, RunEvent], Awaitable[None]]
-
-
-@dataclass(frozen=True, slots=True)
-class ChildCallbacks:
-    """A start hook can return the ID assigned by the caller's persistence layer."""
-
-    on_child_start: Callable[[ChildRun], Awaitable[str | UUID | None]]
-    on_child_finish: Callable[[ChildRun, ChildStatus, str | None, str | None], Awaitable[None]]
 
 
 def web_target(tool: str, value: Any) -> str:

@@ -47,7 +47,6 @@ from fleet_rlm.skills import (
     select_skills,
 )
 from fleet_rlm.tools import (
-    ChildCallbacks,
     PythonExecFailedEvent,
     PythonExecStartedEvent,
     RunResultEvent,
@@ -363,18 +362,13 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     events = []
 
     async def emit(run_id, event):
-        if isinstance(event, SubagentCompletedEvent):
-            assert callbacks.on_child_finish.await_args.args[0].id == event.child_id
         events.append((run_id, event))
 
-    persisted_id = uuid4()
-    callbacks = ChildCallbacks(AsyncMock(side_effect=[persisted_id, None]), AsyncMock())
     common = dict(
         interpreter_factory=factory,
         emit=emit,
         root_lm=root_lm,
         sub_lm=sub_lm,
-        callbacks=callbacks,
         selection=selection,
         host_tools={"inspect_csv": inspect_csv, "unrelated": unrelated},
     )
@@ -410,22 +404,11 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     assert 0 < followup_timeout < child_timeout < root_timeout <= 60
     assert len(history.messages) == 1 and len(second.history.messages) == 1
     assert "Delegate CSV arithmetic" in json.dumps(root_lm.get_convo(1)[0])
-    assert callbacks.on_child_start.await_count == callbacks.on_child_finish.await_count == 2
-    child, status, answer, error = callbacks.on_child_finish.await_args.args
-    assert child.id == str(persisted_id)
-    assert (child.depth, child.parent_id, status, answer, error) == (
-        1,
-        "root",
-        "completed",
-        "7",
-        None,
-    )
-    nested_child = callbacks.on_child_start.await_args_list[1].args[0]
-    assert (nested_child.depth, nested_child.parent_id, nested_child.kind) == (
-        2,
-        child.id,
-        "llm_query",
-    )
+    child, nested_child = [
+        event.child for _, event in events if isinstance(event, SubagentStartedEvent)
+    ]
+    assert (child.parent_id, child.kind) == ("root", "subagent")
+    assert (nested_child.parent_id, nested_child.kind) == (child.id, "llm_query")
     assert events[0] == ("root", RunStartedEvent("workspace"))
     assert any(
         run_id == child.id and isinstance(event, PythonExecStartedEvent) for run_id, event in events
@@ -553,12 +536,10 @@ async def test_live_two_turn_csv(tmp_path):
                 async def emit(run_id, event):
                     events.append((run_id, event))
 
-                callbacks = ChildCallbacks(AsyncMock(return_value=None), AsyncMock())
                 common = dict(
                     interpreter_factory=factory,
                     emit=emit,
                     selection=selection,
-                    callbacks=callbacks,
                 )
                 first = await run_workspace_task(
                     Workspace(
@@ -596,14 +577,12 @@ async def test_live_two_turn_csv(tmp_path):
                     )
                 )
                 assert first.answer.strip() == "18" and second.answer.strip() == "18; fresh"
-                calls = [
-                    call.args[0]
-                    for call in callbacks.on_child_start.await_args_list
-                    if call.args[0].kind == "subagent"
+                (child,) = [
+                    event.child
+                    for _, event in events
+                    if isinstance(event, SubagentStartedEvent) and event.child.kind == "subagent"
                 ]
-                assert len(calls) == 1 and calls[0].depth == 1
-                child = calls[0]
-                assert ("first", SubagentStartedEvent(child)) in events
+                assert child.parent_id == "first"
                 assert (child.id, RunStartedEvent("workspace")) in events
                 assert ("first", SubagentCompletedEvent(child.id)) in events
                 assert second.history.messages and history.messages != second.history.messages

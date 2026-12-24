@@ -5,7 +5,6 @@ import hashlib
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import httpx
 import mlflow
@@ -85,7 +84,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     engine = SimpleNamespace(dispose=AsyncMock())
     reap = AsyncMock(return_value=0)
     finish = AsyncMock(side_effect=store.finish)
-    create_child = AsyncMock(return_value=SimpleNamespace(id=uuid4()))
     remote_files = {"artifacts/report.txt": b"report"}
     artifact = {
         "path": "/workspace/artifacts/report.txt",
@@ -143,8 +141,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "register_object_write", store.register_object)
     monkeypatch.setattr(db, "list_discarded_objects", store.discarded_objects)
     monkeypatch.setattr(db, "forget_discarded_objects", store.forget_objects)
-    monkeypatch.setattr(db, "acquire_root_run", store.acquire_root)
-    monkeypatch.setattr(db, "create_child_run", create_child)
+    monkeypatch.setattr(db, "start_run", store.start_run)
     monkeypatch.setattr(db, "finish_run", finish)
     monkeypatch.setattr(db, "list_session_files", list_files)
     monkeypatch.setattr(db, "get_session_ui_message_page", ui_messages)
@@ -186,7 +183,6 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
                 base=f"/api/sessions/{store.session_id}",
                 reap=reap,
                 finish=finish,
-                create_child=create_child,
                 storage=storage,
                 remote_files=remote_files,
                 pull=pull,

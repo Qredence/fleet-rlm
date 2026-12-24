@@ -30,23 +30,21 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from ..config import ProviderApiMode, ProviderDialect
 
-ROOT_LOCK_INDEX = "uq_runs_one_running_root_per_session"
+RUNNING_INDEX = "uq_runs_one_running"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
 INLINE_DOCUMENT_MIN_CHARS = 16_384
-_RUNNING_ROOT = text("parent_run_id IS NULL AND status = 'running'")
 LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 OPTIMIZATION_LOCK_INDEX = "optimization_runs_one_running"
 UPLOAD_LEASE = timedelta(minutes=5)
 
 
-# Mutations lock the Session before its root Run. Allow foreign-key checks by child inserts.
+# Mutations lock the Session before its Run. New rows that point at the Session can still commit.
 SESSION_WRITE_LOCK: dict[str, Any] = {"key_share": True}
 
 type SessionFactory = async_sessionmaker[AsyncSession]
 type JsonObject = dict[str, Any]
 type TerminalStatus = Literal["completed", "failed", "cancelled"]
 type RunStatus = Literal["running", "completed", "failed", "cancelled"]
-type RunKind = Literal["root", "subagent", "llm_query"]
 type FileKind = Literal["input", "artifact"]
 type ProjectFileState = Literal["staging", "committed", "abandoned"]
 type ProjectFileSource = Literal["input", "artifact", "answer", "edit"]
@@ -155,9 +153,6 @@ class Session(Base):
     deleting: Mapped[bool] = mapped_column(server_default=text("false"))
     upload_key: Mapped[str | None]
     upload_started_at: Mapped[datetime | None]
-    history_json: Mapped[JsonObject] = mapped_column(
-        JSONB, server_default=text("""'{"messages": []}'::jsonb"""), deferred=True
-    )
     model_override: Mapped[str | None]
     reasoning_override: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
@@ -165,10 +160,10 @@ class Session(Base):
 
 
 class Run(Base):
+    """One turn. Its transcript holds the work of its sub-agents."""
+
     __tablename__ = "runs"
     __table_args__ = (
-        CheckConstraint("depth BETWEEN 0 AND 8", name="ck_runs_depth"),
-        CheckConstraint("kind IN ('root', 'subagent', 'llm_query')", name="ck_runs_kind"),
         CheckConstraint(
             "status IN ('running', 'completed', 'failed', 'cancelled')", name="ck_runs_status"
         ),
@@ -176,10 +171,6 @@ class Run(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     session_id: Mapped[UUID] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
-    parent_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
-    root_run_id: Mapped[UUID]
-    depth: Mapped[int] = mapped_column(SmallInteger)
-    kind: Mapped[RunKind] = mapped_column(Text)
     prompt: Mapped[str]
     answer: Mapped[str | None]
     ui_parts: Mapped[list[JsonObject]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
@@ -187,7 +178,7 @@ class Run(Base):
     error: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     finished_at: Mapped[datetime | None]
-    # A project root's frozen catalog view and the verified versions it staged.
+    # The turn's frozen view of the project catalog and the verified versions it staged.
     project_revision: Mapped[int | None] = mapped_column(
         BigInteger, CheckConstraint("project_revision IS NULL OR project_revision >= 0")
     )
@@ -197,20 +188,8 @@ class Run(Base):
     project_policy: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
 
 
-Index(ROOT_LOCK_INDEX, Run.session_id, unique=True, postgresql_where=_RUNNING_ROOT)
-Index("idx_runs_root_tree", Run.root_run_id, Run.id)
-Index(
-    "idx_runs_session_roots",
-    Run.session_id,
-    Run.id.desc(),
-    postgresql_where=Run.parent_run_id.is_(None),
-)
-Index("idx_runs_session_id", Run.session_id)
-Index(
-    "idx_runs_parent_run_id",
-    Run.parent_run_id,
-    postgresql_where=Run.parent_run_id.is_not(None),
-)
+Index(RUNNING_INDEX, Run.session_id, unique=True, postgresql_where=Run.status == "running")
+Index("idx_runs_session", Run.session_id, Run.id.desc())
 
 
 class File(Base):

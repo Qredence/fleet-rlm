@@ -1,16 +1,11 @@
-"""Sessions, root and child runs, and turn history."""
+"""Sessions, their runs, and turn history."""
 
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
-    BigInteger,
-    SmallInteger,
-    Text,
-    Uuid,
-    case,
     cast,
     func,
     literal,
@@ -20,10 +15,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .core import completed_turns, lock_session, on_conflict, require_active_root
+from .core import completed_turns, lock_session, on_conflict, require_running
 from .files import publish_files
 from .models import (
-    ROOT_LOCK_INDEX,
+    RUNNING_INDEX,
     SESSION_WRITE_LOCK,
     Deliverable,
     JsonObject,
@@ -95,7 +90,7 @@ async def rebind_session_sandbox(
     async with db.begin() as connection:
         session = await lock_session(connection, session_id)
         if owner_run_id is not None:
-            await require_active_root(connection, session_id, owner_run_id)
+            await require_running(connection, session_id, owner_run_id)
         if session.daytona_sandbox_id != expected:
             return session.daytona_sandbox_id, False
         if allocation_name is not None:
@@ -113,7 +108,7 @@ async def reserve_session_sandbox(
     """Commit the create identity before sending the provider request."""
     async with db.begin() as connection:
         session = await lock_session(connection, session_id)
-        await require_active_root(connection, session_id, owner_run_id)
+        await require_running(connection, session_id, owner_run_id)
         if session.daytona_sandbox_id != expected:
             raise TurnConflictError("Workspace allocation changed while reserving a sandbox")
         if session.pending_sandbox_name is not None:
@@ -123,66 +118,28 @@ async def reserve_session_sandbox(
         return name, False
 
 
-async def acquire_root_run(
+async def start_run(
     db: SessionFactory,
     session_id: UUID,
     prompt: str,
     admit: Callable[[dict | None], None] | None = None,
 ) -> Run:
-    """Admit a root run. `admit` checks the frozen project policy and may reject the turn."""
-    # One server-generated UUID identifies both the row and its run tree.
-    root = select(func.uuidv7(type_=Uuid).label("id")).cte()
-
-    def statement(revision: int | None, policy: dict | None):
-        overrides = select(WorkspaceSettings.overrides_json).where(WorkspaceSettings.id == 1)
-        return (
-            insert(Run)
-            .from_select(
-                [
-                    "id",
-                    "session_id",
-                    "root_run_id",
-                    "depth",
-                    "kind",
-                    "prompt",
-                    "project_revision",
-                    "settings_snapshot",
-                    "project_policy",
-                ],
-                select(
-                    root.c.id,
-                    literal(session_id, Uuid),
-                    root.c.id,
-                    literal(0, SmallInteger),
-                    literal("root", Text),
-                    literal(prompt, Text),
-                    literal(revision, BigInteger),
-                    # Freeze the nonsecret workspace overrides this turn runs with.
-                    func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
-                    literal(policy, JSONB(none_as_null=True)),
-                ),
-            )
-            .returning(Run)
-        )
-
-    with on_conflict(
-        ROOT_LOCK_INDEX, TurnConflictError(f"Session {session_id} already has a running root")
-    ):
+    """Admit a turn. `admit` checks the frozen project policy and may reject it."""
+    busy = TurnConflictError(f"Session {session_id} already has a running turn")
+    with on_conflict(RUNNING_INDEX, busy):
         async with db.begin() as connection:
             session = await lock_member(connection, session_id)
             if upload_is_active(session):
                 raise UploadConflictError(f"Session {session_id} already has an upload in progress")
             if session.upload_key is not None:
                 session.upload_key = session.upload_started_at = None
-            if session.title == "New session":
-                previous_root = await connection.scalar(
-                    select(Run.id).where(Run.session_id == session_id, Run.kind == "root").limit(1)
-                )
-                if previous_root is None:
-                    title = " ".join(prompt.split())
-                    if title:
-                        session.title = title if len(title) <= 80 else title[:79].rstrip() + "…"
-            # The shared project lock holds this view stable until the root row exists.
+            if session.title == "New session" and not await connection.scalar(
+                select(Run.id).where(Run.session_id == session_id).limit(1)
+            ):
+                title = " ".join(prompt.split())
+                if title:
+                    session.title = title if len(title) <= 80 else title[:79].rstrip() + "…"
+            # The shared project lock holds this view stable until the run row exists.
             project = (
                 await connection.get(Project, session.project_id)
                 if session.project_id is not None
@@ -191,45 +148,16 @@ async def acquire_root_run(
             policy = policy_snapshot(project) if project is not None else None
             if admit is not None:
                 admit(policy)
-            revision = project.revision if project is not None else None
-            return (await connection.scalars(statement(revision, policy))).one()
-
-
-async def create_child_run(
-    db: SessionFactory,
-    parent_run_id: UUID,
-    *,
-    kind: Literal["subagent", "llm_query"],
-    prompt: str,
-) -> Run:
-    if kind not in ("subagent", "llm_query"):
-        raise ValueError("create_child_run requires a child kind")
-
-    async with db.begin() as connection:
-        root_id = await connection.scalar(select(Run.root_run_id).where(Run.id == parent_run_id))
-        if root_id is None:
-            raise LookupError(f"Parent run {parent_run_id} does not exist")
-
-        # Lock root before parent. Shared row locks admit siblings but serialize with finish/reap.
-        root = await connection.get(Run, root_id, with_for_update={"read": True})
-        parent = (
-            root
-            if parent_run_id == root_id
-            else await connection.get(Run, parent_run_id, with_for_update={"read": True})
-        )
-        if root is None or root.status != "running" or parent is None or parent.status != "running":
-            raise TurnConflictError(f"Parent run {parent_run_id} is no longer active")
-
-        child = Run(
-            session_id=parent.session_id,
-            parent_run_id=parent.id,
-            root_run_id=root.id,
-            depth=parent.depth + 1,
-            kind=kind,
-            prompt=prompt,
-        )
-        connection.add(child)
-    return child
+            overrides = select(WorkspaceSettings.overrides_json).where(WorkspaceSettings.id == 1)
+            run = insert(Run).values(
+                session_id=session_id,
+                prompt=prompt,
+                project_revision=project.revision if project is not None else None,
+                # Freeze the nonsecret workspace overrides this turn runs with.
+                settings_snapshot=func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
+                project_policy=policy,
+            )
+            return (await connection.scalars(run.returning(Run))).one()
 
 
 def transcript_value(value: Any) -> Any:
@@ -255,21 +183,20 @@ async def finish_run(
     files: list[StagedFile] | None = None,
     declared_paths: tuple[str, ...] = (),
     retire_sandbox_id: str | None = None,
-    child_snapshots: dict[UUID, list[JsonObject]] | None = None,
     project_inputs: list[JsonObject] | None = None,
 ) -> bool:
-    """Commit the terminal result and related root updates. Return false on a late retry."""
+    """Commit how the turn ended, with its files. Return false on a late retry."""
     if status not in ("completed", "failed", "cancelled"):
         raise ValueError("finish_run requires a terminal status")
 
     async with db.begin() as connection:
-        await connection.scalar(
-            select(Session.id)
+        session = await connection.scalar(
+            select(Session)
             .join(Run, Run.session_id == Session.id)
-            .where(Run.id == run_id, Run.parent_run_id.is_(None), Run.status == "running")
+            .where(Run.id == run_id, Run.status == "running")
             .with_for_update(of=Session, key_share=True)
         )
-        result = await connection.execute(
+        finished = await connection.scalar(
             update(Run)
             .where(Run.id == run_id, Run.status == "running")
             .values(
@@ -280,46 +207,17 @@ async def finish_run(
                 finished_at=func.now(),
                 **({"project_inputs": project_inputs} if project_inputs is not None else {}),
             )
-            .returning(Run.session_id, Run.parent_run_id)
+            .returning(Run.id)
         )
-        row = result.one_or_none()
-        if row is None:
+        if session is None or finished is None:
             return False
-        if row.parent_run_id is None and status != "completed":
-            # The root update serializes this sweep with child admission.
-            running_children = (
-                update(Run)
-                .where(
-                    Run.root_run_id == run_id,
-                    Run.parent_run_id.is_not(None),
-                    Run.status == "running",
-                )
-                .values(status=status, finished_at=func.now())
-            )
-            if child_snapshots:
-                snapshots = {
-                    child_id: literal(transcript_value(parts), type_=JSONB)
-                    for child_id, parts in child_snapshots.items()
-                }
-                running_children = running_children.values(
-                    ui_parts=case(snapshots, value=Run.id, else_=Run.ui_parts)
-                )
-            await connection.execute(running_children)
-        if row.parent_run_id is None and status == "completed":
-            await connection.execute(
-                update(Session).where(Session.id == row.session_id).values(updated_at=func.now())
-            )
-        if row.parent_run_id is None and retire_sandbox_id is not None:
-            await connection.execute(
-                update(Session)
-                .where(
-                    Session.id == row.session_id, Session.daytona_sandbox_id == retire_sandbox_id
-                )
-                .values(sandbox_needs_cleanup=True)
-            )
+        if status == "completed":
+            session.updated_at = func.now()
+        if retire_sandbox_id is not None and session.daytona_sandbox_id == retire_sandbox_id:
+            session.sandbox_needs_cleanup = True
         if files:
-            published = await publish_files(connection, row.session_id, files, origin_run_id=run_id)
-            if status == "completed" and row.parent_run_id is None:
+            published = await publish_files(connection, session.id, files, origin_run_id=run_id)
+            if status == "completed":
                 paths = {path.removeprefix("/workspace/") for path in declared_paths}
                 connection.add_all(
                     Deliverable(
@@ -344,49 +242,33 @@ async def reap_stale_runs(
     *,
     session_id: UUID | None = None,
 ) -> int:
-    """Fail expired runs and running descendants of expired roots in one transaction."""
+    """Fail turns that outlived their time and mark their sandboxes for cleanup."""
     cutoff = func.now() - timedelta(seconds=timeout_seconds)
-    running = [Run.status == "running"]
+    stale = [Run.status == "running", Run.created_at < cutoff]
     if session_id is not None:
-        running.append(Run.session_id == session_id)
-    expired = (
-        update(Run)
-        .where(*running)
-        .values(status="failed", error="Run expired", finished_at=func.now())
-    )
-    root_expired = (Run.parent_run_id.is_(None), Run.created_at < cutoff)
+        stale.append(Run.session_id == session_id)
     async with db.begin() as connection:
-        candidates = select(Run.session_id).where(*running, *root_expired)
         sessions = (
             await connection.scalars(
                 select(Session)
-                .where(Session.id.in_(candidates))
+                .where(Session.id.in_(select(Run.session_id).where(*stale)))
                 .order_by(Session.id)
                 .with_for_update(key_share=True)
             )
         ).all()
-        roots = (
-            await connection.execute(
-                expired.where(
-                    *root_expired, Run.session_id.in_([session.id for session in sessions])
-                ).returning(Run.id, Run.session_id)
+        reaped = set(
+            await connection.scalars(
+                update(Run)
+                .where(*stale, Run.session_id.in_([session.id for session in sessions]))
+                .values(status="failed", error="Run expired", finished_at=func.now())
+                .returning(Run.session_id)
+                .execution_options(synchronize_session=False)
             )
-        ).all()
-        expired_sessions = {root.session_id for root in roots}
-        for session in sessions:
-            if session.id in expired_sessions and session.daytona_sandbox_id is not None:
-                session.sandbox_needs_cleanup = True
-        child_condition = Run.created_at < cutoff
-        if roots:
-            child_condition = child_condition | Run.root_run_id.in_([root.id for root in roots])
-        children = await connection.execute(
-            expired.where(
-                Run.parent_run_id.is_not(None),
-                child_condition,
-            ).execution_options(synchronize_session=False)
         )
-        reaped_children = max(getattr(children, "rowcount", 0) or 0, 0)
-        return len(roots) + reaped_children
+        for session in sessions:
+            if session.id in reaped and session.daytona_sandbox_id is not None:
+                session.sandbox_needs_cleanup = True
+        return len(reaped)
 
 
 async def list_deleting_sessions(db: SessionFactory, limit: int) -> tuple[list[Session], int]:
@@ -410,7 +292,6 @@ async def get_session_ui_message_page(
 ) -> tuple[list[JsonObject], UUID | None]:
     query = select(Run.id, Run.prompt, Run.ui_parts).where(
         Run.session_id == session_id,
-        Run.parent_run_id.is_(None),
         Run.status != "running",
     )
     if before is not None:
@@ -452,7 +333,6 @@ async def get_turn_for_refinement(
         .where(
             Run.id == run_id,
             Run.session_id == session_id,
-            Run.parent_run_id.is_(None),
             Session.deleting.is_(False),
         )
     )
@@ -479,7 +359,6 @@ async def save_turn_memory(
                 Session.id == session_id,
                 Session.deleting.is_(False),
                 Run.id == run_id,
-                Run.parent_run_id.is_(None),
                 Run.status == "completed",
             )
             .with_for_update(of=Session, **SESSION_WRITE_LOCK)
@@ -504,7 +383,7 @@ async def save_turn_memory(
 async def get_session_prior_turns(
     db: SessionFactory, session_id: UUID, *, max_turns: int, max_chars: int
 ) -> list[dict[str, str]]:
-    """Read bounded prompt/answer pairs from previous successful root turns."""
+    """Read bounded prompt/answer pairs from previous successful turns."""
     if max_turns <= 0 or max_chars <= 0:
         return []
     async with db() as connection:

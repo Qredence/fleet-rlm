@@ -93,7 +93,6 @@ async def _session_views(db: AsyncSession, sessions: list[store.Session]) -> lis
         select(store.Run.session_id, store.Run.status)
         .where(
             store.Run.session_id.in_([session.id for session in sessions]),
-            store.Run.parent_run_id.is_(None),
         )
         .order_by(store.Run.session_id, store.Run.id.desc())
         .ext(distinct_on(store.Run.session_id))

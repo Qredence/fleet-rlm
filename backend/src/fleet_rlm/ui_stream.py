@@ -142,20 +142,8 @@ class UiStream:
             return self._root
         return self._children[run_id].parts
 
-    def reserve_call(self, run_id: str) -> str:
-        return self._parts(run_id).new_id()
-
-    def add_child(self, child_id: str, parent_id: str, call_id: str) -> None:
-        self._children[child_id] = _ChildStream(parent_id, call_id, UiPartAccumulator(child_id))
-
-    def discard_child(self, child_id: str) -> None:
-        del self._children[child_id]
-
     def snapshot(self, run_id: str) -> list[dict]:
         return self._parts(run_id).snapshot()
-
-    def pending_child_snapshots(self) -> dict[str, list[dict]]:
-        return {run_id: child.parts.snapshot() for run_id, child in self._children.items()}
 
     async def _forward(self, run_id: str, frame: dict) -> None:
         while run_id != self._root.message_id:
@@ -237,9 +225,11 @@ class UiStream:
             case tools.RunStartedEvent():
                 yield parts.start()
             case tools.SubagentStartedEvent(child):
-                yield parts.subagent(
-                    self._children[child.id].call_id, {"task": child.prompt, "kind": child.kind}
+                call_id = parts.new_id()
+                self._children[child.id] = _ChildStream(
+                    child.parent_id, call_id, UiPartAccumulator(child.id)
                 )
+                yield parts.subagent(call_id, {"task": child.prompt, "kind": child.kind})
             case tools.SubagentCompletedEvent(child_id):
                 child = self._children.pop(child_id)
                 yield parts.tool_output(child.call_id, child.parts.message(), preliminary=False)

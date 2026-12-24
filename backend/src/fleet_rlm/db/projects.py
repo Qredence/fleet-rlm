@@ -68,9 +68,7 @@ async def edit_project(
             running = (
                 select(Run.id)
                 .join(Session)
-                .where(
-                    Session.project_id == project_id, Run.kind == "root", Run.status == "running"
-                )
+                .where(Session.project_id == project_id, Run.status == "running")
             )
             uploading = select(Session.id).where(
                 Session.project_id == project_id,
@@ -111,7 +109,7 @@ class Policy(BaseModel, extra="forbid"):
 
 
 def policy_snapshot(project: Project) -> dict:
-    """The policy a root run is admitted with, frozen beside its project revision."""
+    """The policy a turn is admitted with, frozen beside its project revision."""
     return {
         "version": project.policy_version,
         "instructions": project.instructions,
@@ -194,7 +192,7 @@ async def _source(db: AsyncSession, project_id: UUID, source: FileSource | Answe
         )
     run = await db.scalar(
         select(Run)
-        .where(Run.id == source.run_id, Run.session_id == source.session_id, Run.kind == "root")
+        .where(Run.id == source.run_id, Run.session_id == source.session_id)
         .with_for_update()
     )
     if run is None:
@@ -218,7 +216,6 @@ async def _thread_result(
             Deliverable.id == deliverable,
             Run.session_id == session_id,
             Run.status == "completed",
-            Run.kind == "root",
         )
         .with_for_update(of=Deliverable)
     )
@@ -753,7 +750,7 @@ async def search_context(
             SELECT 'exchange',r.id,s.title,left(r.prompt,8192)||chr(10)||left(r.answer,65536),s.id
             FROM runs r JOIN sessions s ON r.session_id=s.id
             WHERE s.project_id=:project AND NOT s.deleting AND s.id IS DISTINCT FROM :session
-            AND r.kind='root' AND r.status='completed' AND r.answer IS NOT NULL
+            AND r.status='completed' AND r.answer IS NOT NULL
             UNION ALL
             SELECT 'memory',id,coalesce(procedure_scope,'fact'),content,NULL FROM memories
             WHERE project_id=:project AND approved
@@ -803,7 +800,6 @@ async def exchange_excerpt(
                     Session.id != session_id,
                     Session.deleting.is_(False),
                     Run.id == run_id,
-                    Run.kind == "root",
                     Run.status == "completed",
                     Run.answer.is_not(None),
                 )
@@ -836,7 +832,6 @@ async def visible_exchanges(
                 Session.deleting.is_(False),
                 Run.id.in_(ids),
                 Run.status == "completed",
-                Run.kind == "root",
                 Run.answer.is_not(None),
             )
         )

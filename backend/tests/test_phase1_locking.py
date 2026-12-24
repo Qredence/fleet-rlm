@@ -8,7 +8,7 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DataError, IntegrityError
 
@@ -23,8 +23,6 @@ from fleet_rlm.db import (
     SessionNotFoundError,
     TurnConflictError,
     WorkspaceSettings,
-    acquire_root_run,
-    create_child_run,
     create_llm_provider,
     create_session,
     delete_llm_provider,
@@ -48,6 +46,7 @@ from fleet_rlm.db import (
     save_or_update_memory,
     save_turn_memory,
     search_memories,
+    start_run,
     update_workspace_settings_overrides,
     upsert_file_record,
 )
@@ -154,18 +153,18 @@ async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> 
 async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> None:
     session = await create_session(db)
     try:
-        first = await acquire_root_run(db, session.id, "  Analyze\n  " + "é" * 100)
+        first = await start_run(db, session.id, "  Analyze\n  " + "é" * 100)
         title = "Analyze " + "é" * 71 + "…"
         assert (await get_session_or_raise(db, session.id)).title == title
         assert await finish_run(db, first.id, status="failed")
-        await acquire_root_run(db, session.id, "A later prompt")
+        await start_run(db, session.id, "A later prompt")
         assert (await get_session_or_raise(db, session.id)).title == title
     finally:
         async with db.begin() as connection:
             await connection.execute(delete(Session).where(Session.id == session.id))
 
 
-async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None:
+async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
     session = await create_session(db, title="Phase 1 locking test")
     try:
         async with db.begin() as connection:
@@ -173,14 +172,14 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             uploading.upload_key = "sessions/abandoned-upload"
             uploading.upload_started_at = datetime.now(UTC)
         with pytest.raises(TurnConflictError, match="upload in progress"):
-            await acquire_root_run(db, session.id, "During upload")
+            await start_run(db, session.id, "During upload")
         async with db.begin() as connection:
             uploading = await connection.get_one(Session, session.id)
             uploading.upload_started_at = datetime.now(UTC) - timedelta(minutes=10)
 
         contenders = await asyncio.gather(
-            acquire_root_run(db, session.id, "First contender"),
-            acquire_root_run(db, session.id, "Second contender"),
+            start_run(db, session.id, "First contender"),
+            start_run(db, session.id, "Second contender"),
             return_exceptions=True,
         )
         winners = [result for result in contenders if isinstance(result, Run)]
@@ -190,30 +189,16 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
         assert isinstance(cause, IntegrityError)
         assert (
             getattr(getattr(cause.orig, "diag", None), "constraint_name", None)
-            == "uq_runs_one_running_root_per_session"
+            == "uq_runs_one_running"
         )
 
         root = winners[0]
         assert (await get_session_or_raise(db, session.id)).upload_key is None
         assert root.id.version == 7
         assert (await get_session_or_raise(db, session.id)).title == "Phase 1 locking test"
-        assert root.root_run_id == root.id
         assert root.status == "running"
-
-        children = await asyncio.gather(
-            create_child_run(db, root.id, kind="subagent", prompt="Delegate"),
-            create_child_run(db, root.id, kind="llm_query", prompt="Ask"),
-        )
-        assert len({child.id for child in children}) == 2
-        for child in children:
-            assert child.session_id == session.id
-            assert child.parent_run_id == child.root_run_id == root.id
-            assert child.depth == 1
-            assert child.status == "running"
         with pytest.raises(TurnConflictError):
-            await acquire_root_run(db, session.id, "Still locked")
-        for child in children:
-            assert await finish_run(db, child.id, status="completed")
+            await start_run(db, session.id, "Still locked")
 
         parts = [
             {
@@ -230,12 +215,6 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             {"type": "text", "text": "Done"},
         ]
         assert await finish_run(db, root.id, status="completed", answer="Done", ui_parts=parts)
-        async with db() as connection:
-            assert (
-                await connection.scalar(
-                    select(Session.history_json).where(Session.id == session.id)
-                )
-            ) == {"messages": []}
         assert (await get_session_ui_message_page(db, session.id))[0] == [
             {
                 "id": f"{root.id}:user",
@@ -257,7 +236,7 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
         assert await get_session_prior_prompt(db, session.id, root.id) == root.prompt
         with pytest.raises(ValueError, match="unavailable"):
             await get_session_prior_prompt(db, uuid4(), root.id)
-        next_root = await acquire_root_run(db, session.id, "Next turn")
+        next_root = await start_run(db, session.id, "Next turn")
         assert next_root.id != root.id
         assert next_root.status == "running"
         binary_output = "PDF stream\x00bytes and literal " + r"\u0000"
@@ -269,16 +248,10 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
             answer=binary_output,
             ui_parts=[{"type": "text", "text": binary_output}],
         )
-        async with db() as connection:
-            assert (
-                await connection.scalar(
-                    select(Session.history_json).where(Session.id == session.id)
-                )
-            ) == {"messages": []}
         assert (await get_session_ui_message_page(db, session.id))[0][-1]["parts"] == [
             {"type": "text", "text": visible}
         ]
-        await acquire_root_run(db, session.id, "After binary output")
+        await start_run(db, session.id, "After binary output")
 
     finally:
         async with db.begin() as connection:
@@ -286,43 +259,22 @@ async def test_root_lock_blocks_only_competing_roots(db: SessionFactory) -> None
 
 
 @pytest.mark.parametrize("status", ["failed", "cancelled"])
-async def test_finish_interrupted_root_fences_child_admission(db: SessionFactory, status) -> None:
+async def test_a_turn_ends_once(db: SessionFactory, status) -> None:
     session = await create_session(db)
     try:
-        root = await acquire_root_run(db, session.id, "Run with descendants")
-        child = await create_child_run(db, root.id, kind="subagent", prompt="Analyze")
-        completed = await create_child_run(db, child.id, kind="llm_query", prompt="Look up")
-        assert await finish_run(db, completed.id, status="completed", answer="Found")
-
+        run = await start_run(db, session.id, "Stop halfway")
         with pytest.raises(DataError):
-            await finish_run(db, root.id, status=status, child_snapshots={child.id: [{"\x00": 1}]})
+            await finish_run(db, run.id, status=status, ui_parts=[{"\x00": 1}])
         async with db() as connection:
-            assert (await connection.get_one(Run, root.id)).status == "running"
-            assert (await connection.get_one(Run, child.id)).status == "running"
+            assert (await connection.get_one(Run, run.id)).status == "running"
 
         parts = [{"type": "text", "text": "Partial result"}]
-        contender, finished = await asyncio.gather(
-            create_child_run(db, child.id, kind="llm_query", prompt="Race finalization"),
-            finish_run(db, root.id, status=status, child_snapshots={child.id: parts}),
-            return_exceptions=True,
-        )
-        assert finished is True
-        with pytest.raises(TurnConflictError):
-            await create_child_run(db, root.id, kind="subagent", prompt="After finalization")
-        assert not await finish_run(
-            db, root.id, status=status, child_snapshots={child.id: [{"type": "other"}]}
-        )
-
+        assert await finish_run(db, run.id, status=status, ui_parts=parts)
+        assert not await finish_run(db, run.id, status="completed", answer="Too late")
         async with db() as connection:
-            assert (await connection.get_one(Run, root.id)).status == status
-            settled = await connection.get_one(Run, child.id)
-            assert settled.status == status and settled.ui_parts == parts
-            assert settled.finished_at is not None
-            assert (await connection.get_one(Run, completed.id)).status == "completed"
-            if isinstance(contender, Run):
-                assert (await connection.get_one(Run, contender.id)).status == status
-            else:
-                assert isinstance(contender, TurnConflictError)
+            settled = await connection.get_one(Run, run.id)
+        assert (settled.status, settled.answer, settled.ui_parts) == (status, None, parts)
+        assert settled.finished_at is not None
     finally:
         async with db.begin() as connection:
             await connection.execute(delete(Session).where(Session.id == session.id))
@@ -331,96 +283,49 @@ async def test_finish_interrupted_root_fences_child_admission(db: SessionFactory
 async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> None:
     session_a = await create_session(db, title="Reap test A")
     session_b = await create_session(db, title="Reap test B")
-    try:
-        root_a = await acquire_root_run(db, session_a.id, "Stale root A")
-        vm_a = f"vm-{uuid4().hex}"
-        await rebind_session_sandbox(db, session_a.id, vm_a, owner_run_id=root_a.id)
-        child_a = await create_child_run(db, root_a.id, kind="subagent", prompt="Fresh child A")
-        grandchild_a = await create_child_run(
-            db, child_a.id, kind="llm_query", prompt="Fresh grandchild A"
-        )
 
-        root_b = await acquire_root_run(db, session_b.id, "Stale root B")
-        child_b = await create_child_run(db, root_b.id, kind="subagent", prompt="Fresh child B")
-
-        # Backdate only the roots; their fresh descendants must still be reaped alongside them.
+    async def age(*runs: Run) -> None:
         async with db.begin() as connection:
             await connection.execute(
                 update(Run)
-                .where(Run.id.in_([root_a.id, root_b.id]))
+                .where(Run.id.in_([run.id for run in runs]))
                 .values(created_at=func.now() - timedelta(seconds=600))
             )
 
-        reaped_a = await reap_stale_runs(db, 300, session_id=session_a.id)
-        assert reaped_a == 3
+    async def reload(run: Run) -> Run:
+        async with db() as connection:
+            return await connection.get_one(Run, run.id)
+
+    try:
+        run_a = await start_run(db, session_a.id, "Stale turn A")
+        vm_a = f"vm-{uuid4().hex}"
+        await rebind_session_sandbox(db, session_a.id, vm_a, owner_run_id=run_a.id)
+        run_b = await start_run(db, session_b.id, "Stale turn B")
+        await age(run_a, run_b)
+
+        assert await reap_stale_runs(db, 300, session_id=session_a.id) == 1
         retiring = await get_session_or_raise(db, session_a.id)
         assert retiring.daytona_sandbox_id == vm_a and retiring.sandbox_needs_cleanup
         with pytest.raises(TurnConflictError, match="active turn"):
             await rebind_session_sandbox(
-                db, session_a.id, f"vm-{uuid4().hex}", expected=vm_a, owner_run_id=root_a.id
+                db, session_a.id, f"vm-{uuid4().hex}", expected=vm_a, owner_run_id=run_a.id
             )
+        expired = await reload(run_a)
+        assert (expired.status, expired.error) == ("failed", "Run expired")
+        assert expired.finished_at is not None
+        assert (await reload(run_b)).status == "running"
 
-        async with db() as connection:
-            runs = {
-                row.id: row
-                for row in (
-                    await connection.scalars(
-                        select(Run).where(
-                            Run.id.in_(
-                                [root_a.id, child_a.id, grandchild_a.id, root_b.id, child_b.id]
-                            )
-                        )
-                    )
-                ).all()
-            }
-
-        for run_id in (root_a.id, child_a.id, grandchild_a.id):
-            assert runs[run_id].status == "failed"
-            assert runs[run_id].error == "Run expired"
-            assert runs[run_id].finished_at is not None
-
-        assert runs[root_b.id].status == "running"
-        assert runs[child_b.id].status == "running"
-
-        # Session A's lock is now free; verify a fresh root survives while its stale child reaps.
-        fresh_root_a = await acquire_root_run(db, session_a.id, "Fresh root A")
+        # The thread is free again, and a fresh turn in it survives the next sweep.
+        fresh = await start_run(db, session_a.id, "Fresh turn A")
         new_vm = f"vm-{uuid4().hex}"
         assert await rebind_session_sandbox(
-            db, session_a.id, new_vm, expected=vm_a, owner_run_id=fresh_root_a.id
+            db, session_a.id, new_vm, expected=vm_a, owner_run_id=fresh.id
         ) == (new_vm, True)
         assert not (await get_session_or_raise(db, session_a.id)).sandbox_needs_cleanup
-        stale_child_a = await create_child_run(
-            db, fresh_root_a.id, kind="llm_query", prompt="Stale child under fresh root"
-        )
-        async with db.begin() as connection:
-            await connection.execute(
-                update(Run)
-                .where(Run.id == stale_child_a.id)
-                .values(created_at=func.now() - timedelta(seconds=600))
-            )
 
-        reaped_child = await reap_stale_runs(db, 300, session_id=session_a.id)
-        assert reaped_child == 1
-
-        reaped_global = await reap_stale_runs(db, 300)
-        assert reaped_global >= 2
-
-        async with db() as connection:
-            after = {
-                row.id: row
-                for row in (
-                    await connection.scalars(
-                        select(Run).where(
-                            Run.id.in_([root_b.id, child_b.id, fresh_root_a.id, stale_child_a.id])
-                        )
-                    )
-                ).all()
-            }
-
-        assert after[stale_child_a.id].status == "failed"
-        assert after[root_b.id].status == "failed"
-        assert after[child_b.id].status == "failed"
-        assert after[fresh_root_a.id].status == "running"
+        assert await reap_stale_runs(db, 300) >= 1
+        assert (await reload(run_b)).status == "failed"
+        assert (await reload(fresh)).status == "running"
     finally:
         async with db.begin() as connection:
             await connection.execute(
@@ -440,7 +345,7 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
         assert (bound_id, won) == (single_id, True)
         assert (await get_session_or_raise(db, session_single.id)).daytona_sandbox_id == single_id
 
-        original = await acquire_root_run(db, session_single.id, "Reserve replacement")
+        original = await start_run(db, session_single.id, "Reserve replacement")
         name, recovering = await reserve_session_sandbox(
             db, session_single.id, original.id, expected=single_id
         )
@@ -449,7 +354,7 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
         assert finished
         fenced = await get_session_or_raise(db, session_single.id)
         assert fenced.sandbox_needs_cleanup and fenced.pending_sandbox_name == name
-        retry = await acquire_root_run(db, session_single.id, "Recover replacement")
+        retry = await start_run(db, session_single.id, "Recover replacement")
         resumed = await reserve_session_sandbox(db, session_single.id, retry.id, expected=single_id)
         assert resumed == (name, True)
         rebound = await rebind_session_sandbox(
@@ -554,7 +459,7 @@ async def test_upsert_file_record_and_list_session_files(db: SessionFactory) -> 
             "/workspace/artifacts/report.md/appendix.md",
             "/workspace/artifacts/report.md",
         ):
-            run = await acquire_root_run(db, session.id, "Replace the artifact path")
+            run = await start_run(db, session.id, "Replace the artifact path")
             key = f"artifacts/{run.id}"
             await register_object_write(db, session.id, key, "multipart-fixture", run_id=run.id)
             assert key not in {
@@ -716,7 +621,7 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
         )
         procedures = []
         for scope in ("global", "session", None):
-            run = await acquire_root_run(db, session.id, "Memory review source")
+            run = await start_run(db, session.id, "Memory review source")
             assert await finish_run(db, run.id, status="completed")
             memory = await save_turn_memory(
                 db, session.id, run.id, content=f"{token} calibration procedure", skill_name=None
@@ -789,9 +694,9 @@ async def test_procedure_recall_requires_approval_scope_and_context(
     try:
         other = await create_session(db, title="Cross-session procedure recall")
         created.append(other.id)
-        typed = await acquire_root_run(db, session.id, "Compare web citations")
+        typed = await start_run(db, session.id, "Compare web citations")
         assert await finish_run(db, typed.id, status="completed")
-        generic = await acquire_root_run(db, session.id, "Verify migration revisions")
+        generic = await start_run(db, session.id, "Verify migration revisions")
         assert await finish_run(db, generic.id, status="completed")
         assert await get_turn_for_refinement(db, other.id, typed.id) is None
         procedure_query = f"Narrow the source after a truncated extract {uuid4().hex}"

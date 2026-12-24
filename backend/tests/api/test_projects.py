@@ -143,9 +143,7 @@ async def test_membership_and_archive_race(project):
         async with t.db.begin() as conn:
             await conn.execute(delete(db.Session).where(db.Session.id == standalone.id))
     peer = await db.create_session(t.db, project_id=UUID(t.p))
-    roots = await asyncio.gather(
-        *(db.acquire_root_run(t.db, sid, "parallel") for sid in (t.a, peer.id))
-    )
+    roots = await asyncio.gather(*(db.start_run(t.db, sid, "parallel") for sid in (t.a, peer.id)))
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
     await asyncio.gather(*(db.finish_run(t.db, r.id, status="cancelled") for r in roots))
     rename = await c.patch(url, json={"expected_revision": 0, "name": "Renamed"})
@@ -153,7 +151,7 @@ async def test_membership_and_archive_race(project):
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
     payload = {"expected_revision": 1, "archive": True}
     root, archive = await asyncio.gather(
-        db.acquire_root_run(t.db, t.a, "compute"),
+        db.start_run(t.db, t.a, "compute"),
         c.patch(url, json=payload),
         return_exceptions=True,
     )
@@ -168,7 +166,7 @@ async def test_membership_and_archive_race(project):
     assert (await c.post(t.session + "/files", files={"file": ("b.csv", b"x")})).status_code == 409
     assert (await c.post(t.files, json=request(t.file))).status_code == 409
     with pytest.raises(projects.ProjectError, match="archived"):
-        await db.acquire_root_run(t.db, t.a, "blocked")
+        await db.start_run(t.db, t.a, "blocked")
 
 
 async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
@@ -184,7 +182,7 @@ async def test_publication_survives_deletion_and_lost_ack(project, monkeypatch):
     monkeypatch.setattr(projects, "publish", lose_ack)
     assert (await c.post(t.files, json=payload)).status_code == 503
     monkeypatch.setattr(projects, "publish", publish)
-    root = await db.acquire_root_run(t.db, t.a, "sum")
+    root = await db.start_run(t.db, t.a, "sum")
     key = t.storage.new_key(t.a)
     t.storage.objects[key] = b"30"
     digest = hashlib.sha256(b"30").hexdigest()
@@ -258,10 +256,10 @@ async def test_session_lists_report_the_latest_turn(project):
         return {item["id"]: item["last_run_status"] for item in listed.json()}
 
     assert await statuses() == {str(t.a): None, other: None}
-    first = await db.acquire_root_run(t.db, t.a, "first")
+    first = await db.start_run(t.db, t.a, "first")
     assert (await statuses())[str(t.a)] == "running"
     await db.finish_run(t.db, first.id, status="completed")
-    second = await db.acquire_root_run(t.db, t.a, "second")
+    second = await db.start_run(t.db, t.a, "second")
     await db.finish_run(t.db, second.id, status="failed", error="boom")
     assert await statuses() == {str(t.a): "failed", other: None}
     assert (await t.client.get(t.session)).json()["last_run_status"] == "failed"
@@ -527,7 +525,7 @@ async def test_lineage_marks_stale_and_unknown_results(project):
     c = t.client
     source = (await c.post(t.files, json=request(t.file))).json()
     assert source["freshness"] == "source" and source["dependency_ids"] == []
-    root = await db.acquire_root_run(t.db, t.a, "sum the source")
+    root = await db.start_run(t.db, t.a, "sum the source")
     keys = {name: t.storage.new_key(t.a) for name in ("total", "legacy")}
     for key in keys.values():
         t.storage.objects[key] = b"30"
@@ -603,7 +601,7 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     peer = await db.create_session(t.db, project_id=UUID(t.p))
     await db.update_workspace_settings_overrides(t.db, {"history_max_turns": 3})
     try:
-        root = await db.acquire_root_run(t.db, peer.id, "read the rows")
+        root = await db.start_run(t.db, peer.id, "read the rows")
     finally:
         await db.reset_workspace_settings_overrides(t.db)
     assert root.project_revision == 1 and root.settings_snapshot == {"history_max_turns": 3}
@@ -672,7 +670,7 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     async with t.db() as conn:
         assert (await conn.get(db.Run, root.id)).project_inputs == inputs
 
-    later = await db.acquire_root_run(t.db, peer.id, "read again")
+    later = await db.start_run(t.db, peer.id, "read again")
     assert later.project_revision == 2 and later.settings_snapshot == {}
     _, view = _view(t, later)
     async with AsyncExitStack() as stack:
@@ -694,7 +692,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
     saved = []
     for name in ("sources/a.csv", "sources/b.csv", "notes/c.txt"):
         saved.append((await c.post(t.files, json=request(t.file, name))).json())
-    root = await db.acquire_root_run(t.db, t.a, "bounded")
+    root = await db.start_run(t.db, t.a, "bounded")
     _, view = _view(t, root)
     monkeypatch.setattr(project_files, "PROJECT_PAGE_SIZE", 2)
     async with AsyncExitStack() as stack:
@@ -809,7 +807,7 @@ async def test_project_policy_gates_skills(project):
         runs = select(func.count()).where(db.Run.session_id == t.a)
         assert await conn.scalar(runs) == 0
     seen = []
-    root = await db.acquire_root_run(t.db, t.a, "Sum it", seen.append)
+    root = await db.start_run(t.db, t.a, "Sum it", seen.append)
     await db.finish_run(t.db, root.id, status="cancelled")
     frozen = {"version": 1, **{k: saved[k] for k in policy if k != "expected_version"}}
     assert seen == [root.project_policy] == [frozen]
@@ -841,7 +839,7 @@ async def test_project_procedures_are_shared_by_review(project):
         query = f"Reconcile currency columns {uuid4().hex}"
         procedures = {}
         for sid in (t.a, outsider.id):
-            run = await db.acquire_root_run(t.db, sid, query)
+            run = await db.start_run(t.db, sid, query)
             await db.finish_run(t.db, run.id, status="completed", answer="ok")
             procedures[sid] = await db.save_turn_memory(
                 t.db, sid, run.id, content=f"{query} first.", skill_name=None
@@ -902,7 +900,7 @@ async def test_sibling_context_and_retention(project):
     t = project
     pid = UUID(t.p)
     peer = await db.create_session(t.db, project_id=pid)
-    run = await db.acquire_root_run(t.db, t.a, "What is the total?")
+    run = await db.start_run(t.db, t.a, "What is the total?")
     await db.finish_run(t.db, run.id, status="completed", answer="Neptune total 30")
     fact = await db.save_or_update_memory(
         t.db, session_id=t.a, project_id=pid, content="Neptune sales", approved=True
@@ -1051,7 +1049,7 @@ async def test_declared_results_retry_exact_snapshot_after_replacement(project):
     endpoint = f"/api/projects/{t.p}/threads/{t.a}/results"
 
     async def finish(content, declare):
-        root = await db.acquire_root_run(t.db, t.a, "generate")
+        root = await db.start_run(t.db, t.a, "generate")
         key = t.storage.new_key(t.a)
         t.storage.objects[key] = content
         assert await db.finish_run(
@@ -1105,7 +1103,7 @@ async def test_declared_results_retry_exact_snapshot_after_replacement(project):
 
 async def _finish_artifact(t, path, content, *, declare=True, session_id=None):
     sid = session_id or t.a
-    root = await db.acquire_root_run(t.db, sid, "generate")
+    root = await db.start_run(t.db, sid, "generate")
     key = t.storage.new_key(sid)
     t.storage.objects[key] = content
     assert await db.finish_run(
@@ -1312,7 +1310,7 @@ async def test_deliverable_nfc_expansion_subdirs_and_unrelated_head(project):
     assert len(nfc_saved["path"].encode("utf-8")) <= 255
 
     # Distinct subdirectories with identical basenames publish separately.
-    root = await db.acquire_root_run(t.db, t.a, "subdirs")
+    root = await db.start_run(t.db, t.a, "subdirs")
     files = []
     for path, content in (("artifacts/a/r.csv", b"a"), ("artifacts/b/r.csv", b"b")):
         key = t.storage.new_key(t.a)
@@ -1373,7 +1371,7 @@ def finish_phases(execution, project_files, artifacts, answer, declared):
 async def test_turn_execution_auto_shares_declared_result_with_lineage(project, monkeypatch):
     t = project
     source = (await t.client.post(t.files, json=request(t.file))).json()
-    root = await db.acquire_root_run(t.db, t.a, "total")
+    root = await db.start_run(t.db, t.a, "total")
     key = t.storage.new_key(t.a)
     content = b"30"
     t.storage.objects[key] = content
@@ -1419,7 +1417,7 @@ async def test_turn_execution_auto_shares_declared_result_with_lineage(project, 
     assert shared["freshness"] == "current"
 
     # Draft-only project turn (artifact_paths=[]) skips scheduling share_completed.
-    draft_root = await db.acquire_root_run(t.db, t.a, "draft")
+    draft_root = await db.start_run(t.db, t.a, "draft")
     draft_key = t.storage.new_key(t.a)
     t.storage.objects[draft_key] = b"scratch"
     draft_permit = turn_state.TurnPermit(asyncio.Semaphore(1))
@@ -1892,7 +1890,7 @@ async def test_session_file_edit_edge_cases_and_deliverable_preservation(project
     ).status_code == 422
 
     # Running turn blocks session file edit with 409.
-    root = await db.acquire_root_run(t.db, t.a, "running turn")
+    root = await db.start_run(t.db, t.a, "running turn")
     try:
         assert (
             await c.put(

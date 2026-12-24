@@ -171,7 +171,6 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
 
 async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     child_id, nested_id = uuid4(), uuid4()
-    offline.create_child.side_effect = [SimpleNamespace(id=child_id), SimpleNamespace(id=nested_id)]
     run_turn = chat_routes._run_turn
     sse_queue = None
 
@@ -187,7 +186,6 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
         run_id = workspace.run_id
         selection = workspace.selection
         emit = workspace.emit
-        callbacks = workspace.callbacks
         task = inputs.task
         assert offline.store.checkouts == 0
         assert task == "Analyze @table" and selection.active_skills[0].name == "table"
@@ -201,25 +199,20 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
         await emit(run_id, tool_api.PythonExecProgressEvent(1, "working\n"))
         await emit(run_id, tool_api.PythonExecFailedEvent(1, "NameError: x"))
 
-        child = tool_api.ChildRun(str(child_id), run_id, 1, "subagent", "Read the table")
-        assert await callbacks.on_child_start(child) == child_id
+        child = tool_api.ChildRun(str(child_id), run_id, "subagent", "Read the table")
         await emit(run_id, tool_api.SubagentStartedEvent(child))
         await emit(child.id, tool_api.RunStartedEvent("workspace"))
 
-        nested = tool_api.ChildRun(str(nested_id), child.id, 2, "llm_query", "Check the totals")
-        assert await callbacks.on_child_start(nested) == nested_id
+        nested = tool_api.ChildRun(str(nested_id), child.id, "llm_query", "Check the totals")
         await emit(child.id, tool_api.SubagentStartedEvent(nested))
         await emit(nested.id, tool_api.RunStartedEvent("llm_query"))
         await emit(nested.id, tool_api.RunResultEvent("Totals checked"))
         offline.finish.assert_not_awaited()
         assert offline.store.statements == []
-        await callbacks.on_child_finish(nested, "completed", "Totals checked", None)
         await emit(child.id, tool_api.SubagentCompletedEvent(nested.id))
 
         await emit(child.id, tool_api.RunResultEvent("Table read"))
-        assert offline.finish.await_count == 1
         assert offline.store.statements == []
-        await callbacks.on_child_finish(child, "completed", "Table read", None)
         await emit(run_id, tool_api.SubagentCompletedEvent(child.id))
         await emit(run_id, tool_api.RunResultEvent("Verified"))
         return dspy.Prediction(answer="Verified", history=dspy.History(messages=[{"task": task}]))
@@ -281,7 +274,7 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     assert all(frame["preliminary"] is True for frame in progress[:-1])
     assert progress[0]["output"] == {"id": str(child_id), "role": "assistant", "parts": []}
 
-    nested_finish, child_finish, root_finish = offline.finish.await_args_list
+    root_finish = offline.finish.await_args
     root_parts = [
         part for part in root_finish.kwargs["ui_parts"] if part["type"] != "data-run-activity"
     ]
@@ -299,34 +292,28 @@ async def test_post_sse_frames_and_persistence(offline, monkeypatch):
     ]
     assert outcomes["memory"]["memories"] == 0 and outcomes["memory"]["procedures"] == 0
     assert outcomes["publish"]["status"] == "completed" and outcomes["publish"]["artifacts"] == 1
-    child_parts = child_finish.kwargs["ui_parts"]
+    child_parts = progress[-1]["output"]["parts"]
     assert progress[-1] == {
         "type": "tool-output-available",
         "toolCallId": f"{root_id}:2",
         "output": {"id": str(child_id), "role": "assistant", "parts": child_parts},
         "preliminary": False,
     }
-    assert child_parts[2]["output"] == {
-        "id": str(nested_id),
-        "role": "assistant",
-        "parts": nested_finish.kwargs["ui_parts"],
-    }
+    nested = child_parts[2]["output"]
+    assert (nested["id"], nested["role"]) == (str(nested_id), "assistant")
+    assert nested["parts"][-1]["text"] == "Totals checked"
+    assert child_parts[-1]["text"] == "Table read"
     assert child_parts[2]["preliminary"] is False
     assert root_parts[-3]["output"] == progress[-1]["output"]
     assert root_parts[1] == frames[-6]
     assert "output" not in root_parts[2]
     assert [item["path"] for item in root_finish.kwargs["files"]] == ["artifacts/report.txt"]
     assert offline.store.files[(offline.store.session_id, "artifacts/report.txt")].size_bytes == 6
-    assert offline.create_child.await_count == 2
-    assert [call.kwargs["status"] for call in offline.finish.await_args_list] == [
-        "completed",
-        "completed",
-        "completed",
-    ]
+    offline.finish.assert_awaited_once()
+    assert offline.finish.await_args.kwargs["status"] == "completed"
     assert offline.store.statements == []
     assert offline.finish.await_args.kwargs["answer"] == "Verified"
     assert offline.finish.await_args.kwargs["ui_parts"][-1]["text"] == "Verified"
-    assert offline.store.session.history_json == {"messages": []}
     assert not offline.store.active and offline.store.checkouts == 0
     offline.memory.assert_awaited_once()
 
@@ -529,10 +516,8 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
 
     async def interrupt(workspace):
         run_id = workspace.run_id
-        callbacks = workspace.callbacks
-        await callbacks.on_child_start(
-            tool_api.ChildRun("placeholder", run_id, 1, "subagent", "Read")
-        )
+        child = tool_api.ChildRun("child", run_id, "subagent", "Read")
+        await workspace.emit(run_id, tool_api.SubagentStartedEvent(child))
         raise RuntimeError("interrupted")
 
     monkeypatch.setattr(agent, "run_workspace_task", interrupt)
@@ -542,10 +527,8 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
     terminal = offline.finish.await_args.kwargs
     assert terminal["status"] == "failed"
     assert [part["type"] for part in terminal["ui_parts"]] == ["data-turn-details"]
-    assert offline.finish.await_args_list[0].kwargs["child_snapshots"] == {
-        offline.create_child.return_value.id: []
-    }
-    assert terminal["child_snapshots"] == {}
+    rejected = offline.finish.await_args_list[0].kwargs["ui_parts"]
+    assert "tool-subagent" in {part["type"] for part in rejected}
     assert terminal["retire_sandbox_id"] == "test-sandbox"
     assert not offline.store.active
     offline.daytona.v2.delete.assert_awaited_once_with("test-sandbox", timeout=30)
@@ -554,18 +537,14 @@ async def test_rejected_transcript_releases_run_and_retires_vm(offline, monkeypa
 @pytest.mark.parametrize(
     ("status", "retry"), [("failed", False), ("failed", True), ("cancelled", False)]
 )
-async def test_incomplete_child_snapshot_survives_root_teardown(
+async def test_a_stopped_sub_agents_work_stays_in_the_transcript(
     offline, monkeypatch, status, retry
 ):
     async def interrupt(workspace):
         run_id = workspace.run_id
         emit = workspace.emit
-        callbacks = workspace.callbacks
         await emit(run_id, tool_api.RunStartedEvent("workspace"))
-        child_id = await callbacks.on_child_start(
-            tool_api.ChildRun("placeholder", run_id, 1, "subagent", "Read the table")
-        )
-        child = tool_api.ChildRun(str(child_id), run_id, 1, "subagent", "Read the table")
+        child = tool_api.ChildRun("child", run_id, "subagent", "Read the table")
         await emit(run_id, tool_api.SubagentStartedEvent(child))
         await emit(child.id, tool_api.RunStartedEvent("workspace"))
         await emit(child.id, tool_api.PythonExecStartedEvent(1, "print('working')"))
@@ -574,7 +553,7 @@ async def test_incomplete_child_snapshot_survives_root_teardown(
         offline.finish.assert_not_awaited()
         if status == "cancelled":
             raise asyncio.CancelledError
-        raise RuntimeError("Turn interrupted before the child was finalized")
+        raise RuntimeError("Turn interrupted before the child finished")
 
     monkeypatch.setattr(agent, "run_workspace_task", interrupt)
     if retry:
@@ -611,8 +590,6 @@ async def test_incomplete_child_snapshot_survives_root_teardown(
     assert parts[-1]["state"] == "input-streaming"
     assert parts[-1]["input"] == "print('working')"
 
-    for attempt in offline.finish.await_args_list:
-        assert attempt.kwargs["child_snapshots"] == {offline.create_child.return_value.id: parts}
     assert offline.store.statements == []
 
 

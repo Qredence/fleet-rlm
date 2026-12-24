@@ -1,4 +1,4 @@
-"""Turn state, root finalization, and failure reporting shared by chat turns."""
+"""Turn state, finalization and failure reporting shared by chat turns."""
 
 import asyncio
 from dataclasses import dataclass
@@ -48,12 +48,10 @@ class Turn:
     sandbox_for_cleanup: str | None = None
 
 
-async def finish_root(
+async def finish_turn(
     sessionmaker: store.SessionFactory,
     turn: Turn,
     status: store.TerminalStatus,
-    *,
-    child_snapshots: dict[str, list[dict]] | None = None,
     **result,
 ) -> bool:
     committed = await store.finish_run(
@@ -61,9 +59,6 @@ async def finish_root(
         turn.run_id,
         status=status,
         retire_sandbox_id=turn.sandbox_for_cleanup,
-        child_snapshots={
-            UUID(child_id): parts for child_id, parts in (child_snapshots or {}).items()
-        },
         **result,
     )
     turn.finalized = True

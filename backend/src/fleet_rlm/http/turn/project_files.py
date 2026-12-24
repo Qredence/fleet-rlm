@@ -26,7 +26,7 @@ _SAFE_SUFFIX = re.compile(r"\.[a-z0-9]{1,10}")
 
 @dataclass
 class ProjectFiles:
-    """One root turn's pinned project view and the verified copies it staged."""
+    """One turn's pinned project view and the verified copies it staged."""
 
     runtime: Runtime
     turn: Turn
@@ -155,7 +155,7 @@ class ProjectFiles:
         return [await self.open(file_id, selected=True, versions=versions) for file_id in ids]
 
     def inputs(self) -> list[dict]:
-        """The verified versions this turn staged, recorded on its root run."""
+        """The verified versions this turn staged, recorded on its run."""
         return [
             {
                 "id": entry["file_id"],
