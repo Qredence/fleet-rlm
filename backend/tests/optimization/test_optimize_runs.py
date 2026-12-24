@@ -137,6 +137,16 @@ def test_gepa_improves_the_agent_through_the_chat_code(settings, local_sandbox, 
     assert again["scores"] == {"cases": 2, "before": 100.0} and again["state"] is None
 
 
+@pytest.mark.parametrize(
+    ("budget", "auto", "answers"), [("quick", None, 105), ("light", "light", None)]
+)
+def test_a_quick_budget_replaces_the_one_dspy_picks(settings, monkeypatch, budget, auto, answers):
+    monkeypatch.setattr(llm, "settings_lm", lambda *_: PolicyLM())
+    job = _job(settings, "agent", _agent_rows(), budget=budget)
+    with programs.prepare(job, settings, lambda: None) as work:
+        assert (work.optimizer.auto, work.optimizer.max_metric_calls) == (auto, answers)
+
+
 def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, monkeypatch):
     lm = PolicyLM()
     monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)

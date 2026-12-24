@@ -55,9 +55,9 @@ describe('OptimizationPage', () => {
     expect(api.startOptimization).toHaveBeenLastCalledWith({
       program: 'agent', kind: 'evaluate', budget: 'light', dataset_id: null, model: null,
     })
-    await user.click(screen.getByRole('button', { name: 'Medium' }))
+    await user.click(screen.getByRole('button', { name: 'Quick' }))
     await user.click(screen.getByRole('button', { name: 'Optimize' }))
-    expect(api.startOptimization).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'optimize', budget: 'medium' }))
+    expect(api.startOptimization).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'optimize', budget: 'quick' }))
     expect(api.getOptimizations).toHaveBeenCalledTimes(3)
   })
 
