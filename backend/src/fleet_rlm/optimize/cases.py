@@ -14,7 +14,8 @@ from dspy import AdapterParseError
 
 from .. import agent, interpreter, rlm, skills, workspace_files
 from ..config import Settings
-from .offline import _OfflineWebResearch, _RolloutTelemetry
+from ..skills import SkillDefinition
+from .recorded_web import CaseTelemetry, RecordedWeb
 
 type Run = Callable[[Coroutine[Any, Any, dspy.Prediction]], dspy.Prediction]
 
@@ -23,10 +24,9 @@ type Run = Callable[[Coroutine[Any, Any, dspy.Prediction]], dspy.Prediction]
 class AgentCase:
     """What one case puts in the workspace before the agent starts."""
 
-    id: str
     files: Mapping[str, bytes] = field(default_factory=dict, repr=False)
     web: Mapping[str, Any] = field(default_factory=dict, repr=False)
-    skills: tuple[skills.SkillDefinition, ...] = field(default=(), repr=False)
+    skills: tuple[SkillDefinition, ...] = field(default=(), repr=False)
     memories: list[str] = field(default_factory=list)
     prior_turns: list[dict[str, str]] = field(default_factory=list)
     project_instructions: str = ""
@@ -77,6 +77,7 @@ class AgentCases(dspy.Module):
         self,
         settings: Settings,
         sub_lm: dspy.BaseLM,
+        cases: Mapping[str, AgentCase],
         run: Run,
         state: dict[str, Any] | None = None,
     ) -> None:
@@ -84,11 +85,13 @@ class AgentCases(dspy.Module):
         with dspy.context(interpreter_factory=_ExecutionRules()):
             self.rlm = rlm.build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
         # GEPA copies the program for each candidate. A function is shared by the copies.
-        self._solve = lambda program, task, case: run(solve(settings, sub_lm, program, task, case))
+        self._solve = lambda program, task, case_id: run(
+            solve(settings, sub_lm, program, task, cases[case_id])
+        )
 
-    def forward(self, task: str, case: AgentCase) -> dspy.Prediction:
+    def forward(self, task: str, case_id: str) -> dspy.Prediction:
         try:
-            return self._solve(self.rlm, task, case)
+            return self._solve(self.rlm, task, case_id)
         except AdapterParseError as error:
             # Each run derives its own signature. GEPA looks for the one this program declares.
             fields = cast(type[dspy.Signature], error.signature).output_fields
@@ -106,8 +109,8 @@ async def solve(
 ) -> dspy.Prediction:
     """Run one case as a chat turn, in a sandbox of its own."""
     timeout = settings.daytona_exec_timeout_seconds
-    telemetry = _RolloutTelemetry()
-    web = _OfflineWebResearch(case.web, telemetry)
+    telemetry = CaseTelemetry()
+    web = RecordedWeb(case.web, telemetry)
     async with (
         interpreter.make_daytona_client(settings) as daytona,
         interpreter.ephemeral_sandbox(daytona, settings) as sandbox,

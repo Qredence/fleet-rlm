@@ -41,6 +41,7 @@ OPT_PROMOTION_LOCK_INDEX = "uq_optimization_promotions_one_active_per_target"
 _ACTIVE_OPT_PROMOTION = text("active = true")
 LLM_PROVIDER_NAME_CONSTRAINT = "uq_llm_providers_name"
 _OPT_DATASET_NAME_CONSTRAINT = "uq_optimization_datasets_name"
+OPTIMIZATION_LOCK_INDEX = "optimization_runs_one_running"
 UPLOAD_LEASE = timedelta(minutes=5)
 
 
@@ -57,6 +58,8 @@ type ProjectFileState = Literal["staging", "committed", "abandoned"]
 type ProjectFileSource = Literal["input", "artifact", "answer", "edit"]
 type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
+type ProgramName = Literal["agent", "skills", "memory"]
+type OptimizationKind = Literal["evaluate", "optimize"]
 
 
 class Base(DeclarativeBase):
@@ -522,6 +525,66 @@ Index(
 )
 
 
+class Dataset(Base):
+    """An uploaded dataset. Fleet's own datasets are files."""
+
+    __tablename__ = "datasets"
+    __table_args__ = (
+        CheckConstraint("program IN ('agent', 'skills', 'memory')"),
+        UniqueConstraint("program", "name"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    program: Mapped[ProgramName] = mapped_column(Text)
+    name: Mapped[str]
+    rows: Mapped[list[JsonObject]] = mapped_column(JSONB, deferred=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class OptimizationRun(Base):
+    """One evaluation or optimization, and the version of the program it produced."""
+
+    __tablename__ = "optimization_runs"
+    __table_args__ = (
+        CheckConstraint("program IN ('agent', 'skills', 'memory')"),
+        CheckConstraint("kind IN ('evaluate', 'optimize')"),
+        CheckConstraint("status IN ('running', 'completed', 'failed', 'cancelled')"),
+        CheckConstraint("NOT active OR (status = 'completed' AND state IS NOT NULL)"),
+        Index(
+            OPTIMIZATION_LOCK_INDEX,
+            "status",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+        Index(
+            "optimization_runs_one_active", "program", unique=True, postgresql_where=text("active")
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    program: Mapped[ProgramName] = mapped_column(Text)
+    kind: Mapped[OptimizationKind] = mapped_column(Text)
+    dataset: Mapped[str]
+    settings: Mapped[JsonObject] = mapped_column(JSONB)
+    status: Mapped[RunStatus] = mapped_column(Text, server_default=text("'running'"))
+    progress: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    # Average percent on the held-out cases: before, and after for an optimization.
+    scores: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    cases: Mapped[list[JsonObject]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), deferred=True
+    )
+    changes: Mapped[list[JsonObject]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), deferred=True
+    )
+    state: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
+    active: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    error: Mapped[str | None]
+    mlflow_run_id: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    heartbeat_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    finished_at: Mapped[datetime | None]
+
+
 class SessionNotFoundError(LookupError):
     pass
 
@@ -544,6 +607,10 @@ class OptimizationConflictError(RuntimeError):
 
 class OptimizationJobBusyError(OptimizationConflictError):
     pass
+
+
+class OptimizationBusyError(RuntimeError):
+    """Another optimization is running."""
 
 
 class StaleRlmIncumbentError(OptimizationConflictError):

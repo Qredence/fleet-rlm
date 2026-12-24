@@ -24,6 +24,7 @@ from fleet_rlm.http.turn.project_files import ProjectFiles
 from fleet_rlm.http.turn.workspace import session_tools
 from fleet_rlm.interpreter import make_interpreter_factory
 from fleet_rlm.optimize import offline, rlm_cases
+from fleet_rlm.optimize.cases import AgentCases
 from fleet_rlm.optimize.datasets import load_rlm_dataset
 from fleet_rlm.resources import BACKEND_ROOT
 
@@ -63,8 +64,12 @@ def _session_and_project_tools() -> list[dspy.Tool]:
     return [*session_tools(None, UUID(RUN_ID), None, history, None, 1), *files.tools()]
 
 
-async def test_turn_messages(web_settings, registry, selection, tmp_path, golden):
-    """A project turn with every input and host tool, then the child RLM it starts."""
+@pytest.mark.parametrize("ready", [False, True], ids=["chat", "optimizer"])
+async def test_turn_messages(web_settings, registry, selection, tmp_path, golden, ready):
+    """A project turn with every input and host tool, then the child RLM it starts.
+
+    Chat builds the program for each turn. The optimizer binds the turn's tools to a ready one.
+    """
     root = DummyLM(
         [
             {"plan": "Read the inputs", "code": "print(task, files_manifest)"},
@@ -105,6 +110,7 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
             *_session_and_project_tools(),
             *skills.skill_read_tools(registry, web_settings, RunActivity()),
         ],
+        program=AgentCases(web_settings, child, {}, _unused).rlm if ready else None,
     )
     result = await run_workspace_task(workspace)
 

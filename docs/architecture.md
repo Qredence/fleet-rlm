@@ -82,6 +82,14 @@ The turn coordinator buffers definitive artifact and answer frames until root fi
 
 ## Optimization
 
+A new optimizer is replacing the one described below it. It has three parts:
+
+- [`optimize_runs.py`](../backend/src/fleet_rlm/optimize_runs.py) claims the single running slot in `optimization_runs`, starts a worker process and follows it. The job travels over stdin. The worker starts in an empty folder with an allowlisted environment, so it holds no database or storage access. A heartbeat saves progress every two seconds. Changing the row's status cancels the run: the next heartbeat finds no running row and asks the worker to stop.
+- [`optimize/worker.py`](../backend/src/fleet_rlm/optimize/worker.py) scores the version in use with `dspy.Evaluate`, runs the optimizer, then scores the result on the same held-out cases. It reports JSON lines on stdout.
+- [`optimize/programs.py`](../backend/src/fleet_rlm/optimize/programs.py) defines the three programs. The agent uses `dspy.GEPA`. The Skill Selector and MemoryGate use ReAnchor, and their versions apply only to the exact decision model they were tuned with.
+
+[`optimize/cases.py`](../backend/src/fleet_rlm/optimize/cases.py) runs each agent case through `run_workspace_task`, the function that runs chat turns. Dataset rows, scores and program states live in Postgres.
+
 The API and supervisor enforce admission limits with `JobOptions`. The
 [worker specification](../backend/src/fleet_rlm/opt_spec.py) validates both
 local CLI arguments and private job files for RLM, Skill Selector and

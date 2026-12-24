@@ -315,9 +315,9 @@ def bind_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> dspy.RLM:
     """Copy a program for one run. The copy keeps its prompts and gets that run's tools."""
     named = {str(tool.name): tool for tool in tools}
     docs = tool_docs(program, named)
-    return replace_tools(
-        program.deepcopy(), named, lambda text: strip_dynamic_tool_docs(text) + docs
-    )
+    copy = program.deepcopy()
+    copy.sub_lm = program.sub_lm  # As in chat, every query counts on the model itself.
+    return replace_tools(copy, named, lambda text: strip_dynamic_tool_docs(text) + docs)
 
 
 def scope_tools(program: dspy.RLM, spawn_enabled: bool, web_enabled: bool) -> dspy.RLM:
