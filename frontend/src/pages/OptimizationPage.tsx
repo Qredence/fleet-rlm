@@ -68,7 +68,7 @@ function scoreInUse(runs: OptimizationRun[], inUse: OptimizationRun | undefined,
 
 function progressText({ progress: { stage, total, cases } }: OptimizationRun) {
   if (!stage) return 'Starting…'
-  return `${stage}: ${cases}${total ? ` of ${total}` : ''} cases`
+  return total ? `${stage}: ${cases} of ${total} cases` : `${stage}: ${cases} cases scored`
 }
 
 export function OptimizationPage({ api }: { api: FleetApi }) {
