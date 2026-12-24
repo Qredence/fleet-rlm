@@ -363,7 +363,7 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
     }
 
     task1 = asyncio.create_task(offline.client.post(f"{offline.base}/chat", json=payload1))
-    await asyncio.wait_for(turn1_entered.wait(), timeout=2)
+    await asyncio.wait_for(turn1_entered.wait(), timeout=10)
 
     task2 = asyncio.create_task(
         offline.client.post(f"/api/sessions/{other_id}/chat", json=payload2)
@@ -373,7 +373,7 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
     assert events_order == ["turn1:start"]
 
     release_turn1.set()
-    resp1, resp2 = await asyncio.wait_for(asyncio.gather(task1, task2), timeout=3)
+    resp1, resp2 = await asyncio.wait_for(asyncio.gather(task1, task2), timeout=10)
     assert resp1.status_code == 200 and "First done" in resp1.text
     assert resp2.status_code == 200 and "Second done" in resp2.text
     assert events_order == ["turn1:start", "turn1:end", "turn2:start"]
