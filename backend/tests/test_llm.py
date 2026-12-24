@@ -635,37 +635,6 @@ def test_registered_models_are_sent_as_the_provider_lists_them(
     assert sent_by(lm)[1] == model
 
 
-async def test_keyless_promotion_provider_does_not_use_host_env_key(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    from fleet_rlm import opt_runner
-
-    monkeypatch.setenv("OPENAI_API_KEY", "ambient-test-key")
-    provider = SimpleNamespace(
-        dialect="openai_compatible",
-        api_mode="chat",
-        api_key_ciphertext=None,
-        base_url="https://gateway.invalid/v1",
-        default_model="gateway-model",
-    )
-
-    async def get_provider(_sessionmaker, _provider_id):
-        return provider
-
-    monkeypatch.setattr(opt_runner.artifacts.store, "get_llm_provider", get_provider)
-    settings = _make_settings()
-    runtime = SimpleNamespace(sessionmaker=None, settings=settings)
-    promo = SimpleNamespace(decision_provider_id=uuid4(), resolved_decision_model="gateway-model")
-
-    lm = await opt_runner.artifacts._resolve_promotion_decision_lm(runtime, promo)
-
-    assert lm is not None
-    assert select_backend(lm).clients["api_key"] == KEYLESS_API_KEY
-
-
 def test_decision_lm_preserves_injection_and_matching_context():
     settings = Settings.model_construct(decision_model="openai/decision")
     active = dspy.LM(settings.decision_model)
@@ -712,31 +681,3 @@ def test_normalize_and_floating_decision_models() -> None:
         "   ",
     ):
         assert not is_floating_decision_model(model), model
-
-
-@pytest.mark.parametrize("bad_model", ["   ", "jev-latest", "typesafe/jev-preview"])
-async def test_promotion_decision_lm_rejects_floating_and_blank_models(
-    monkeypatch: pytest.MonkeyPatch, bad_model: str
-) -> None:
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    from fleet_rlm import opt_runner
-
-    provider = SimpleNamespace(
-        dialect="typesafe",
-        api_mode="auto",
-        api_key_ciphertext=None,
-        base_url="https://api.typesafe.ai",
-        default_model="jev-1.14.0",
-    )
-
-    async def get_provider(_sessionmaker, _provider_id):
-        return provider
-
-    monkeypatch.setattr(opt_runner.artifacts.store, "get_llm_provider", get_provider)
-    runtime = SimpleNamespace(sessionmaker=None, settings=_make_settings())
-    promo = SimpleNamespace(decision_provider_id=uuid4(), resolved_decision_model=bad_model)
-
-    with pytest.raises(ValueError, match="exact decision model snapshot|pinned provider"):
-        await opt_runner.artifacts._resolve_promotion_decision_lm(runtime, promo)

@@ -12,7 +12,7 @@ from fastapi import BackgroundTasks, Request
 from mlflow.entities import LiveSpan
 from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
-from ... import agent, memory, opt_runner, rlm, tools, ui_stream, workspace_files
+from ... import agent, memory, rlm, tools, ui_stream, workspace_files
 from ... import db as store
 from ...activity import RunActivity, evidence_secrets
 from ...config import Settings
@@ -56,15 +56,12 @@ _LOG = logging.getLogger(__name__)
 class _Prepared:
     """The settings, history and restored sandbox the turn starts from."""
 
-    active: opt_runner.ActiveArtifacts
+    settings: Settings
+    versions: dict[store.ProgramName, store.JsonObject | None]
     session: store.Session
     prior_turns: list[dict[str, str]]
     sandbox: AsyncSandbox
     files: list[store.File]
-
-    @property
-    def settings(self) -> Settings:
-        return self.active.settings
 
     @property
     def manifest(self) -> list[dict]:
@@ -198,22 +195,20 @@ class TurnExecution:
         await self.queue.put(self.stream.start())
         sessionmaker, turn = self.runtime.sessionmaker, self.turn
         effective = await effective_settings(self.runtime, turn.settings_snapshot)
-        active = await opt_runner.resolve_active_artifacts(
-            self.runtime, effective, targets=("skills", "rlm")
-        )
         # Read history after acquiring the root so it includes the previous completed turn.
         async with sessionmaker() as db:
             session = await require_session(db, turn.session_id)
+            versions = await store.active_versions(db, "agent", "skills")
         prior_turns = await store.get_session_prior_turns(
             sessionmaker,
             turn.session_id,
-            max_turns=active.settings.history_max_turns,
-            max_chars=active.settings.history_max_chars,
+            max_turns=effective.history_max_turns,
+            max_chars=effective.history_max_chars,
         )
         self.stage = "workspace.retain"
         await retain_inline_documents(self.runtime, turn)
-        sandbox, files = await self.open_sandbox(session, active.settings)
-        return _Prepared(active, session, prior_turns, sandbox, files)
+        sandbox, files = await self.open_sandbox(session, effective)
+        return _Prepared(effective, versions, session, prior_turns, sandbox, files)
 
     async def open_sandbox(
         self, session: store.Session, settings: Settings
@@ -279,8 +274,8 @@ class TurnExecution:
                     self.turn,
                     prepared.prior_turns,
                     prepared.files,
-                    prepared.active.skills_decision_lm,
                     selected_inputs,
+                    prepared.versions.get("skills"),
                 )
             skill_names = [skill.name for skill in selection.active_skills]
             info.update(
@@ -382,7 +377,8 @@ class TurnExecution:
                 host_tools=load_host_tools(self.runtime.skills, selection, settings),
                 root_lm=root_lm,
                 sub_lm=self.turn.sub_lm,
-                optimized_state=prepared.active.rlm_state,
+                optimized_state=prepared.versions.get("agent")
+                or self.runtime.optimized_program_state,
                 callbacks=tools.ChildCallbacks(self.start_child, self.finish_child),
                 telemetry=self.telemetry,
                 activity=self.activity,

@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Dialog } from '@/components/ui/dialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { createApi, type GateCalibration, type Session, type WorkspaceSettingsFields, type WorkspaceSettingsView } from '@/lib/api'
+import { createApi, type Session, type WorkspaceSettingsFields, type WorkspaceSettingsView } from '@/lib/api'
 import { SettingsDialogBody } from './SettingsDialogBody'
 
 const defaults: WorkspaceSettingsFields = {
@@ -19,16 +19,6 @@ const defaults: WorkspaceSettingsFields = {
   history_max_turns: 8,
   history_max_chars: 16_000,
   daytona_exec_timeout_seconds: 120,
-}
-
-const noGate: GateCalibration = {
-  state: 'none',
-  source: null,
-  calibrated_model: null,
-  calibrated_provider: null,
-  active_model: null,
-  active_provider: null,
-  detail: 'No gate artifact is loaded.',
 }
 
 function settingsView(
@@ -53,11 +43,6 @@ function settingsView(
       max_concurrent_turns_per_worker: 1,
       mlflow_tracking_uri: null,
       mlflow_experiment: 'fleet',
-      optimized_program_path: null,
-      skill_selector_path: null,
-      memory_gate_path: null,
-      skill_selector_calibration: noGate,
-      memory_gate_calibration: noGate,
       skills_count: 2,
       ...status,
     },
@@ -128,36 +113,6 @@ describe('SettingsDialogBody', () => {
     expect(resetButton().disabled).toBe(true)
     const settingsCall = fetchMock.mock.calls.find(([input]) => input === '/api/settings')
     expect(settingsCall?.[1]?.headers).toEqual({ Authorization: 'Bearer secret' })
-  })
-
-  it('flags gates whose calibration does not match the active model', async () => {
-    mockBackend({
-      'GET /api/settings': () => json(settingsView({}, {
-        skill_selector_path: '/models/skills.json',
-        skill_selector_calibration: {
-          ...noGate,
-          state: 'mismatch',
-          source: 'local',
-          calibrated_model: 'typesafe:jev-1.14.0',
-          active_model: 'typesafe:jev-1.15.0',
-          detail: 'Calibrated on typesafe:jev-1.14.0, but runs on typesafe:jev-1.15.0.',
-        },
-        memory_gate_path: 'promoted:abc123',
-        memory_gate_calibration: {
-          ...noGate,
-          state: 'unknown',
-          source: 'promoted',
-          detail: "The artifact doesn't record which model it was calibrated on.",
-        },
-      })),
-    })
-    renderSettings()
-
-    expect(await screen.findByText('/models/skills.json · Calibration mismatch')).toBeTruthy()
-    expect(screen.getByText('Calibrated on typesafe:jev-1.14.0, but runs on typesafe:jev-1.15.0.')).toBeTruthy()
-    // Unknown provenance is never shown as compatible.
-    expect(screen.getByText('promoted:abc123 · Calibration unverified')).toBeTruthy()
-    expect(screen.queryByText(/Calibration verified/)).toBeNull()
   })
 
   it('shows a readiness failure', async () => {

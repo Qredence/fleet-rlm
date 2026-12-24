@@ -11,7 +11,7 @@ from uuid import UUID
 import mlflow
 
 from ... import db as store
-from ... import memory, opt_runner
+from ... import memory
 from ...activity import RunActivity
 from ...runtime import Runtime
 from ...tracing import active_span, record, root_trace
@@ -114,13 +114,9 @@ async def _consolidate_memory(
     project = turn.project_id is not None
     try:
         effective = await effective_settings(runtime, turn.settings_snapshot)
-        active_artifacts = await opt_runner.resolve_active_artifacts(
-            runtime, effective, targets=("memory",)
-        )
-        effective = active_artifacts.settings
-        decision_lm = active_artifacts.memory_decision_lm or await request_decision_lm(
-            runtime, effective
-        )
+        decision_lm = await request_decision_lm(runtime, effective)
+        async with runtime.sessionmaker() as db:
+            versions = await store.active_versions(db, "memory")
         candidates = await store.search_memories(
             runtime.sessionmaker,
             turn.session_id,
@@ -145,6 +141,7 @@ async def _consolidate_memory(
             on_save=functools.partial(_save_memory, runtime, turn),
             sub_lm=turn.sub_lm,
             decision_lm=decision_lm,
+            state=versions.get("memory"),
         )
     except Exception as error:
         _LOG.warning("Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__)

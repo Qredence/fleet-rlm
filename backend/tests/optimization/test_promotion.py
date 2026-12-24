@@ -1,15 +1,14 @@
 """Promoting an artifact to chat and rolling it back."""
 
 import hashlib
-import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import dspy
 import pytest
 from support.jobs import swap_runtime_settings
 
-from fleet_rlm import api, db, llm, opt_runner
+from fleet_rlm import api, db, opt_runner
 from fleet_rlm import memory as memories_api
 from fleet_rlm import rlm as workspace_rlm
 from fleet_rlm.skills import SkillRegistry, build_skill_selector
@@ -375,41 +374,6 @@ async def test_promote_force_guard_per_target_reanchor_pinning_and_rollback(
     # Global workspace_settings.decision_model was NEVER mutated!
     assert "decision_model" not in mem_store.overrides
 
-    # resolve_active_artifacts builds distinct LMs for skills and memory independently!
-    built_calls: list[tuple[str, str, str, str | None, str | None]] = []
-    real_build_lm = llm.build_dspy_lm
-
-    def spy_build_lm(dialect, api_mode, model, api_key=None, base_url=None, **kwargs):
-        built_calls.append((dialect, api_mode, model, api_key, base_url))
-        return real_build_lm(dialect, api_mode, model, api_key, base_url, **kwargs)
-
-    monkeypatch.setattr(llm, "build_dspy_lm", spy_build_lm)
-    active = await opt_runner.resolve_active_artifacts(api.app.state.runtime, opt_app.settings)
-    assert active.settings.skill_selector_path is not None
-    assert active.settings.memory_gate_path is not None
-    assert active.skills_decision_lm is not None
-    assert active.memory_decision_lm is not None
-    assert active.skills_decision_lm is not active.memory_decision_lm
-    router = build_skill_selector(
-        selector, active.settings.skill_selector_path, decision_model=skills_model
-    )
-    assert active.skills_decision_lm.model == skills_model
-    assert router.threshold_parameters()["table"]["threshold"] == 0.83
-    assert (
-        "typesafe",
-        "auto",
-        skills_model,
-        "ts_providerakey1111111111",
-        "https://skills-a.example.com/v1",
-    ) in built_calls
-    assert (
-        "typesafe",
-        "auto",
-        "typesafe:jev-1.15.0",
-        "ts_providerbkey2222222222",
-        "https://api.typesafe.ai",
-    ) in built_calls
-
     # 3. Rollback history stepping cleanly backward across P3 -> P2 -> P1 -> default!
     mem_job_3 = uuid4()
     mem_key_3 = "optimizations/artifacts/mem-3/memory.json"
@@ -471,7 +435,7 @@ async def test_promote_force_guard_per_target_reanchor_pinning_and_rollback(
     assert rb3["active_promotion"] is None
     assert "decision_model" not in mem_store.overrides
 
-    # Unpromoted local gate paths are ignored by chat, overview, and settings status.
+    # The overview ignores local gate paths.
     await client.post("/api/optimizations/targets/skills/rollback", json={"mode": "env"})
     local_settings = opt_app.settings.model_copy(
         update={
@@ -485,47 +449,12 @@ async def test_promote_force_guard_per_target_reanchor_pinning_and_rollback(
         t_view = next(t for t in ov_local["targets"] if t["target"] == t_name)
         assert t_view["source"] == "default"
         assert t_view["env_path"] is None
-    settings_view = (await client.get("/api/settings")).json()["status"]
-    assert settings_view["skill_selector_path"] is None
-    assert settings_view["memory_gate_path"] is None
-    assert "not loaded by chat serving" in settings_view["skill_selector_calibration"]["detail"]
-    assert "not loaded by chat serving" in settings_view["memory_gate_calibration"]["detail"]
 
     # Deleted provider produces a distinct 422 on promote.
     skills_job.decision_provider_id = uuid4()
     missing_prov = await client.post(skills_promotion_url, json={})
     assert missing_prov.status_code == 422
     assert "no longer exists" in missing_prov.json()["detail"]
-
-    # resolve_active_artifacts strips local paths, honors targets=, and validates decision.model.
-    local_stripped = await opt_runner.resolve_active_artifacts(
-        api.app.state.runtime, local_settings, targets=("rlm",)
-    )
-    assert local_stripped.settings.skill_selector_path is None
-    assert local_stripped.settings.memory_gate_path is None
-    assert local_stripped.skills_decision_lm is None
-    assert local_stripped.memory_decision_lm is None
-
-    mismatch_promo = db.OptimizationPromotion(
-        id=uuid4(),
-        target="skills",
-        job_id=skills_job_id,
-        decision_provider_id=UUID(prov_a["id"]),
-        resolved_decision_model="jev-1.15.0",
-        artifact_object_key=skills_key,
-        artifact_sha256=sel_sha,
-        artifact_size_bytes=len(sel_bytes),
-        active=True,
-        promoted_at=datetime.now(UTC) + timedelta(minutes=1),
-    )
-    mem_store.promotions.append(mismatch_promo)
-    with caplog.at_level(logging.WARNING, logger="fleet_rlm.opt_runner"):
-        active_mismatch = await opt_runner.resolve_active_artifacts(
-            api.app.state.runtime, local_settings, targets=("skills",)
-        )
-    assert active_mismatch.settings.skill_selector_path is None
-    assert active_mismatch.skills_decision_lm is None
-    mem_store.promotions.remove(mismatch_promo)
 
     # Restore original settings for subsequent tests.
     swap_runtime_settings(opt_app.settings)

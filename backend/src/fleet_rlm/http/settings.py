@@ -1,8 +1,5 @@
 """Workspace settings and interactive model selection."""
 
-import asyncio
-from contextlib import suppress
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Response
@@ -10,9 +7,7 @@ from pydantic import BaseModel, Field
 
 from .. import db as store
 from .. import llm
-from ..config import Settings
 from ..runtime import Runtime
-from ..skills import read_skill_calibration
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
     CatalogModel,
@@ -21,179 +16,12 @@ from .models import (
     cached_models,
     effective_settings,
     merge_settings,
-    registered_model_reference,
     sanitize_overrides,
     settings_fields,
     validate_decision_model,
 )
 
 router = APIRouter()
-
-
-GateState = Literal["none", "verified", "floating", "mismatch", "unknown"]
-WORKSPACE_DECISION_PROVIDER = "Workspace decision model"
-_WORKSPACE_PROVIDER_ID = "workspace"
-
-
-class GateCalibration(BaseModel):
-    """Whether a decision gate runs on the model and provider it was calibrated against."""
-
-    state: GateState
-    source: Literal["promoted", "local"] | None = None
-    calibrated_model: str | None = None
-    calibrated_provider: str | None = None
-    active_model: str | None = None
-    active_provider: str | None = None
-    detail: str
-
-
-class _Route(BaseModel):
-    model: str | None
-    provider_id: str | None
-    provider_name: str | None
-
-
-async def _workspace_decision_route(runtime: Runtime, effective: Settings) -> _Route:
-    selected = effective.decision_model
-    if selected.startswith("provider/"):
-        try:
-            provider_id, raw_model = registered_model_reference(selected)
-        except ValueError:
-            return _Route(
-                model=llm.normalize_decision_model(selected),
-                provider_id=_WORKSPACE_PROVIDER_ID,
-                provider_name=WORKSPACE_DECISION_PROVIDER,
-            )
-        provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
-        if provider is not None:
-            model = llm.normalize_decision_model(
-                raw_model,
-                dialect=provider.dialect,
-                api_mode=provider.api_mode,
-            )
-            return _Route(model=model, provider_id=str(provider.id), provider_name=provider.name)
-        return _Route(
-            model=llm.normalize_decision_model(raw_model),
-            provider_id=str(provider_id),
-            provider_name="a deleted provider",
-        )
-    return _Route(
-        model=llm.normalize_decision_model(selected),
-        provider_id=_WORKSPACE_PROVIDER_ID,
-        provider_name=WORKSPACE_DECISION_PROVIDER,
-    )
-
-
-def classify_gate(calibrated: _Route, active: _Route) -> tuple[GateState, str]:
-    """Classify calibration provenance. Missing evidence is never reported as compatible."""
-    if llm.is_floating_decision_model(active.model) or llm.is_floating_decision_model(
-        calibrated.model
-    ):
-        return (
-            "floating",
-            "The decision model is a floating reference, so its probabilities can drift "
-            "from the calibrated thresholds.",
-        )
-    if not calibrated.model:
-        return "unknown", "The artifact doesn't record which model it was calibrated on."
-    if calibrated.model != active.model:
-        return "mismatch", f"Calibrated on {calibrated.model}, but runs on {active.model}."
-    if calibrated.provider_id is None or active.provider_id is None:
-        return (
-            "unknown",
-            "The model matches, but the calibration provider isn't recorded, so the "
-            "same model name may be served differently.",
-        )
-    if calibrated.provider_id != active.provider_id:
-        return (
-            "mismatch",
-            f"Calibrated through {calibrated.provider_name}, but runs through "
-            f"{active.provider_name}.",
-        )
-    return "verified", "Runs on the model and provider it was calibrated on."
-
-
-async def _promoted_gate(
-    runtime: Runtime, effective: Settings, promo: store.OptimizationPromotion
-) -> GateCalibration:
-    provider = None
-    if promo.decision_provider_id is not None:
-        provider = await store.get_llm_provider(runtime.sessionmaker, promo.decision_provider_id)
-    pinned = llm.normalize_decision_model(
-        promo.resolved_decision_model,
-        dialect=provider.dialect if provider is not None else None,
-        api_mode=provider.api_mode if provider is not None else "auto",
-    )
-    # Mirrors opt_runner.artifacts._resolve_promotion_decision_lm.
-    if provider is not None:
-        provider_id = str(provider.id)
-        calibrated = _Route(model=pinned, provider_id=provider_id, provider_name=provider.name)
-    else:
-        missing = promo.decision_provider_id
-        calibrated = _Route(
-            model=pinned,
-            provider_id=str(missing) if missing else None,
-            provider_name="a deleted provider" if missing else None,
-        )
-    can_serve = (
-        provider is not None and pinned is not None and not llm.is_floating_decision_model(pinned)
-    )
-    active = (
-        _Route(model=pinned, provider_id=str(provider.id), provider_name=provider.name)
-        if can_serve and provider is not None
-        else await _workspace_decision_route(runtime, effective)
-    )
-    state, detail = classify_gate(calibrated, active)
-    return GateCalibration(
-        state=state,
-        source="promoted",
-        calibrated_model=calibrated.model,
-        calibrated_provider=calibrated.provider_name,
-        active_model=active.model,
-        active_provider=active.provider_name,
-        detail=detail if state == "verified" else f"{detail} Using native DSPy defaults.",
-    )
-
-
-def _read_calibrated_model(path: Path) -> str | None:
-    with suppress(OSError, ValueError):
-        return read_skill_calibration(path).decision_model
-    return None
-
-
-async def _local_gate(
-    runtime: Runtime, target: str, path: Path, effective: Settings
-) -> GateCalibration:
-    # Local skill calibrations record only the model; memory gates record neither.
-    model = await asyncio.to_thread(_read_calibrated_model, path) if target == "skills" else None
-    calibrated = _Route(
-        model=llm.normalize_decision_model(model), provider_id=None, provider_name=None
-    )
-    active = await _workspace_decision_route(runtime, effective)
-    state, detail = classify_gate(calibrated, active)
-    return GateCalibration(
-        state=state,
-        source="local",
-        calibrated_model=calibrated.model,
-        active_model=active.model,
-        active_provider=active.provider_name,
-        detail=f"{detail} Local gate files are not loaded by chat serving. "
-        "Using native DSPy defaults.",
-    )
-
-
-async def _gate_calibration(
-    runtime: Runtime,
-    effective: Settings,
-    target: str,
-    promo: store.OptimizationPromotion | None,
-    local_path: Path | None,
-) -> GateCalibration:
-    if promo is not None:
-        return await _promoted_gate(runtime, effective, promo)
-    if local_path is not None:
-        return await _local_gate(runtime, target, local_path, effective)
-    return GateCalibration(state="none", detail="No gate artifact is loaded.")
 
 
 class WorkspaceSettingsStatus(BaseModel):
@@ -210,11 +38,6 @@ class WorkspaceSettingsStatus(BaseModel):
     max_concurrent_turns_per_worker: int
     mlflow_tracking_uri: str | None
     mlflow_experiment: str
-    optimized_program_path: str | None
-    skill_selector_path: str | None
-    memory_gate_path: str | None
-    skill_selector_calibration: GateCalibration
-    memory_gate_calibration: GateCalibration
     skills_count: int
 
 
@@ -237,10 +60,6 @@ async def _workspace_settings_view(
     overrides = sanitize_overrides(raw_overrides)
     base = runtime.settings
     effective = merge_settings(base, overrides)
-    promotions = await store.list_active_optimization_promotions(runtime.sessionmaker)
-    rlm_promo = promotions.get("rlm")
-    skills_promo = promotions.get("skills")
-    memory_promo = promotions.get("memory")
     return WorkspaceSettingsView(
         effective=settings_fields(effective),
         defaults=settings_fields(base),
@@ -260,27 +79,6 @@ async def _workspace_settings_view(
             max_concurrent_turns_per_worker=base.max_concurrent_turns_per_worker,
             mlflow_tracking_uri=display_endpoint_url(base.mlflow_tracking_uri),
             mlflow_experiment=base.mlflow_experiment,
-            optimized_program_path=(
-                f"promoted:{rlm_promo.artifact_sha256[:12]}"
-                if rlm_promo is not None
-                else (str(base.optimized_program_path) if base.optimized_program_path else None)
-            ),
-            skill_selector_path=(
-                f"promoted:{skills_promo.artifact_sha256[:12]}"
-                if skills_promo is not None
-                else None
-            ),
-            memory_gate_path=(
-                f"promoted:{memory_promo.artifact_sha256[:12]}"
-                if memory_promo is not None
-                else None
-            ),
-            skill_selector_calibration=await _gate_calibration(
-                runtime, effective, "skills", skills_promo, base.skill_selector_path
-            ),
-            memory_gate_calibration=await _gate_calibration(
-                runtime, effective, "memory", memory_promo, base.memory_gate_path
-            ),
             skills_count=len((await skill_registry(runtime)).available_skills(base)),
         ),
     )

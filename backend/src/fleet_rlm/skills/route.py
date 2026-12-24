@@ -210,12 +210,12 @@ def read_skill_calibration(path: Path) -> SkillCalibration:
     return SkillCalibration.model_validate_json(path.read_bytes())
 
 
-def _calibration_for_model(path: Path | None, model: str | None) -> dict[str, SkillThreshold]:
-    if path is not None:
-        with suppress(OSError, ValueError):
-            calibration = read_skill_calibration(path)
-            calibration.validate_decision_model(model)
-            return calibration.thresholds
+def _calibration_for_model(state: object, model: str | None) -> dict[str, SkillThreshold]:
+    """The tuned thresholds, which belong to the exact model they were tuned with."""
+    with suppress(ValueError):
+        calibration = SkillCalibration.model_validate(state)
+        calibration.validate_decision_model(model)
+        return calibration.thresholds
     return {}
 
 
@@ -317,11 +317,11 @@ class SkillRouter(dspy.Module):
 
 def build_skill_selector(
     candidates: tuple[SkillDefinition, ...],
-    state_path: Path | None = None,
+    state: object = None,
     *,
     decision_model: str | None = None,
 ) -> SkillRouter:
-    return SkillRouter(candidates, _calibration_for_model(state_path, decision_model))
+    return SkillRouter(candidates, _calibration_for_model(state, decision_model))
 
 
 def select_skills(
@@ -335,6 +335,7 @@ def select_skills(
     project: bool = False,
     decision_lm: dspy.BaseLM | None = None,
     deadline: float | None = None,
+    state: object = None,
 ) -> SkillSelection:
     pins = pinned_skills_for_request(registry, pinned_skills or ())
     available = tuple(skill for skill in registry.available_skills(settings) if skill not in pins)
@@ -345,8 +346,8 @@ def select_skills(
     try:
         lm = resolve_decision_lm(settings, decision_lm)
         model = lm.model
-        router = build_skill_selector(available, settings.skill_selector_path, decision_model=model)
-        state = format_selector_task(
+        router = build_skill_selector(available, state, decision_model=model)
+        context = format_selector_task(
             task,
             prior_turns,
             settings=settings,
@@ -355,7 +356,7 @@ def select_skills(
             project=project,
         )
         with dspy.context(lm=lm):
-            result = router(task=state, deadline=deadline)
+            result = router(task=context, deadline=deadline)
         automatic = set(result.selected_skills)
         active = pins + tuple(skill for skill in available if skill.name in automatic)
         return build_selection(active, result.skill_scores, pins=pins, model=model)

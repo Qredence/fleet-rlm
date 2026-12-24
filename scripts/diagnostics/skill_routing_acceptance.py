@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -93,14 +94,14 @@ def apply_arm(select, settings, registry, ex, decision_lm, *, files=False):
         return [], type(error).__name__, monotonic() - started
 
 
-def calibration_digest(
-    path: Path, registry: skills.SkillRegistry, settings: Settings
-) -> str:
-    saved = skills.read_skill_calibration(path)
+def check_calibration(
+    state: object, registry: skills.SkillRegistry, settings: Settings
+) -> None:
+    saved = skills.SkillCalibration.model_validate(state)
     available = registry.available_skills(settings)
     model = settings.decision_model
     current = skills.build_skill_selector(
-        available, path, decision_model=model
+        available, state, decision_model=model
     ).calibration(model)
     if saved.decision_model != model or not saved.thresholds:
         raise ValueError(
@@ -115,15 +116,13 @@ def calibration_digest(
         raise ValueError(
             f"Calibration has outdated or unavailable skill criteria: {', '.join(stale)}"
         )
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def evaluate(args, scratch: Path):
     legacy = incumbent_selector(args.incumbent, scratch)
-    settings = Settings(skill_selector_path=None)
-    candidate_settings = settings.model_copy(
-        update={"skill_selector_path": args.calibration}
-    )
+    settings = Settings()
+    state = json.loads(args.calibration.read_bytes()) if args.calibration else None
+    candidate_selector = partial(skills.select_skills, state=state)
     model = settings.decision_model
     if not model.startswith("typesafe:jev-") or model.endswith(("latest", "preview")):
         raise ValueError("Set FLEET_DECISION_MODEL to an exact Jev version")
@@ -136,11 +135,8 @@ def evaluate(args, scratch: Path):
     ]
     project = bool(project_rows) and all(project_rows)
     registry = catalog if project else catalog.with_installed([INSTALLED.read_bytes()])
-    calibration_sha256 = (
-        calibration_digest(args.calibration, registry, settings)
-        if args.calibration
-        else None
-    )
+    if state is not None:
+        check_calibration(state, registry, settings)
     dataset = load_skills_dataset(args.dataset, registry, settings=settings)
     rows = [ex for ex in dataset if ex.split == "holdout"]
     if not rows:
@@ -163,7 +159,7 @@ def evaluate(args, scratch: Path):
         lm = dspy.LM(model, cache=False)
         old, old_error, old_time = apply_arm(legacy, settings, registry, ex, lm)
         new, new_error, new_time = apply_arm(
-            skills.select_skills, candidate_settings, registry, ex, lm, files=True
+            candidate_selector, settings, registry, ex, lm, files=True
         )
         return {
             "id": ex.lineage,
@@ -213,7 +209,11 @@ def evaluate(args, scratch: Path):
         "dspy_version": dspy.__version__,
         "dataset_sha256": hashlib.sha256(args.dataset.read_bytes()).hexdigest(),
         "calibration": str(args.calibration) if args.calibration else None,
-        "calibration_sha256": calibration_sha256,
+        "calibration_sha256": (
+            hashlib.sha256(args.calibration.read_bytes()).hexdigest()
+            if args.calibration
+            else None
+        ),
         "completed_pairs": len(complete),
         "scheduled_pairs": len(paired_rows),
         "incumbent": incumbent,

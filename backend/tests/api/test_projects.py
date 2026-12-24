@@ -755,11 +755,7 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
             await on_save(memory.MemoryCandidate("insert", "global", True, 0.95, True, "kept"))
 
         monkeypatch.setattr(turn_memories, "effective_settings", AsyncMock(return_value=settings))
-        monkeypatch.setattr(
-            turn_memories.opt_runner,
-            "resolve_active_artifacts",
-            AsyncMock(return_value=SimpleNamespace(settings=settings, memory_decision_lm=object())),
-        )
+        monkeypatch.setattr(turn_memories, "request_decision_lm", AsyncMock())
         monkeypatch.setattr(turn_memories.memory, "consolidate_memory", gate)
         global_item = {"id": str(fact.id), "content": marker, "scope": "global", "approved": True}
         await turn_memories._consolidate_memory(

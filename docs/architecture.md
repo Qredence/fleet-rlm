@@ -82,13 +82,17 @@ The turn coordinator buffers definitive artifact and answer frames until root fi
 
 ## Optimization
 
-A new optimizer is replacing the one described below it. It has three parts:
+The Optimization page and `fleet-rlm optimize` share one optimizer. It has three parts:
 
 - [`optimize_runs.py`](../backend/src/fleet_rlm/optimize_runs.py) claims the single running slot in `optimization_runs`, starts a worker process and follows it. The job travels over stdin. The worker starts in an empty folder with an allowlisted environment, so it holds no database or storage access. A heartbeat saves progress every two seconds. Changing the row's status cancels the run: the next heartbeat finds no running row and asks the worker to stop.
 - [`optimize/worker.py`](../backend/src/fleet_rlm/optimize/worker.py) scores the version in use with `dspy.Evaluate`, runs the optimizer, then scores the result on the same held-out cases. It reports JSON lines on stdout.
 - [`optimize/programs.py`](../backend/src/fleet_rlm/optimize/programs.py) defines the three programs. The agent uses `dspy.GEPA`. The Skill Selector and MemoryGate use ReAnchor, and their versions apply only to the exact decision model they were tuned with.
 
 [`optimize/cases.py`](../backend/src/fleet_rlm/optimize/cases.py) runs each agent case through `run_workspace_task`, the function that runs chat turns. Dataset rows, scores and program states live in Postgres.
+
+[`http/optimize.py`](../backend/src/fleet_rlm/http/optimize.py) serves the page, which reads a running run again every three seconds. **Use this version** marks one completed run per program as active. Each chat turn reads the active versions with its other settings: the root agent gets the optimized instructions, and skill routing and memory saving get the tuned thresholds. Chat leaves a gate version out when the workspace's decision model differs from the one it was tuned with, and the page says so.
+
+The older optimizer below still serves `python -m fleet_rlm.optimize` and is about to be removed.
 
 The API and supervisor enforce admission limits with `JobOptions`. The
 [worker specification](../backend/src/fleet_rlm/opt_spec.py) validates both
@@ -102,7 +106,7 @@ The [dataset package](../backend/src/fleet_rlm/datasets/) defines row and verifi
 
 RLM optimization snapshots the serving incumbent at admission. Native DSPy compares the incumbent and candidate on the same holdout, and PostgreSQL checks incumbent freshness during promotion. DSPy’s `set_lm(None)` clears predictor model bindings before saving and after loading. Serving restores instructions with request-local tools and model selection. See the [evaluation guide](evaluation.md) for scores, evidence, and reproduction.
 
-Skill Selector jobs fit per-skill thresholds with ReAnchor using the same DSPy routing program as chat. Version 2 artifacts bind each threshold to its criteria and the resolved decision model. Promotion requires that exact model snapshot and pins it for skill routing. Fleet uses the native `0.50` threshold for uncalibrated skills. Both gates require a pinned model and provider for promoted thresholds. Chat falls back to native defaults for unverifiable local files. Legacy Choice artifacts remain in promotion storage for releases that support them. Settings status reports whether each skill and memory gate runs on the model and provider it was calibrated on. It shows verified, floating, mismatch or unknown. A matching model name without a recorded provider stays unknown. [DSPy ReAnchor](https://dspy.ai/3.5.1/api/experimental/ReAnchor/) · [TypeSafe Noul](https://docs.typesafe.ai/primitives/noul)
+Skill Selector jobs fit per-skill thresholds with ReAnchor using the same DSPy routing program as chat. Version 2 artifacts bind each threshold to its criteria and the resolved decision model. Fleet uses the native `0.50` threshold for uncalibrated skills. [DSPy ReAnchor](https://dspy.ai/3.5.1/api/experimental/ReAnchor/) · [TypeSafe Noul](https://docs.typesafe.ai/primitives/noul)
 
 ## Tracing
 

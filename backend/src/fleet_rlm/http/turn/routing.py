@@ -4,8 +4,8 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from time import monotonic
+from typing import Any
 
-import dspy
 from mlflow.entities import LiveSpan
 
 from ... import db as store
@@ -72,8 +72,8 @@ async def route_turn_skills(
     turn: Turn,
     prior_turns: list[dict[str, str]],
     files: list[store.File],
-    promoted_decision_lm: dspy.BaseLM | None,
     selected_inputs: Sequence[dict] = (),
+    state: dict[str, Any] | None = None,
 ) -> SkillSelection:
     registry = turn.skills
     pinned = pinned_skills_for_request(registry, turn.pinned_skills)
@@ -82,10 +82,10 @@ async def route_turn_skills(
     remaining = turn.deadline - asyncio.get_running_loop().time()
     seconds = min(_SKILL_ROUTING_SECONDS, remaining / 2)
     deadline = monotonic() + seconds
-    lm = promoted_decision_lm
+    lm = None
     try:
         async with asyncio.timeout(seconds):
-            lm = lm or await request_decision_lm(runtime, effective)
+            lm = await request_decision_lm(runtime, effective)
             return await asyncio.to_thread(
                 select_skills,
                 effective,
@@ -98,6 +98,7 @@ async def route_turn_skills(
                 + [{"path": entry["project_path"], "kind": "input"} for entry in selected_inputs],
                 decision_lm=lm,
                 deadline=deadline,
+                state=state,
             )
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)

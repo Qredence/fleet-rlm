@@ -2,9 +2,7 @@
 
 from .admission import SKILL_REVISION_BENCHMARK, admit_optimization_job
 from .artifacts import (
-    ActiveArtifacts,
     fallback_rlm_incumbent,
-    resolve_active_artifacts,
     validate_artifact_before_promote,
 )
 from .cache import (

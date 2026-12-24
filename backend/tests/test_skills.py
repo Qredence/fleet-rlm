@@ -171,9 +171,7 @@ def test_router_considers_the_whole_catalog_and_loads_matching_calibration(
         for field in predictor.fields:
             if router.skills_by_field[field].name == "skill-64":
                 predictor.fields[field]["threshold"] = 0.75
-    path = tmp_path / "selector.json"
-    path.write_text(router.calibration(settings.decision_model).model_dump_json())
-    settings = settings.model_copy(update={"skill_selector_path": path})
+    state = router.calibration(settings.decision_model).model_dump()
     seen = []
 
     def decide(self, *, task):
@@ -181,13 +179,13 @@ def test_router_considers_the_whole_catalog_and_loads_matching_calibration(
         return skill_decisions(self, {"skill-00": 0.8, "skill-09": 0.81, "skill-64": 0.73})
 
     monkeypatch.setattr(dspy.Predict, "forward", decide)
-    result = select_skills(settings, registry, "Render images")
+    result = select_skills(settings, registry, "Render images", state=state)
     assert len(set(seen)) == 65 and len(router.batches) > 1
     assert [skill.name for skill in result.active_skills] == ["skill-00", "skill-09"]
     assert result.scores["skill-64"] == 0.73
 
     changed = settings.model_copy(update={"decision_model": "typesafe:jev-1.10.0"})
-    result = select_skills(changed, registry, "Render images")
+    result = select_skills(changed, registry, "Render images", state=state)
     assert [skill.name for skill in result.active_skills] == ["skill-00", "skill-09", "skill-64"]
 
 
@@ -198,14 +196,12 @@ def test_single_router_rejects_missing_probability_and_ignores_legacy_state(
 ):
     write_skill(tmp_path, "data-analysis", "Inspect tabular CSV datasets")
     registry = SkillRegistry.load(tmp_path)
-    path = tmp_path / "legacy.json"
-    path.write_text(json.dumps({"fields": {"needs_skill": {"threshold": 0.99}}}))
-    settings = settings.model_copy(update={"skill_selector_path": path})
+    legacy = {"fields": {"needs_skill": {"threshold": 0.99}}}
 
     monkeypatch.setattr(
         dspy.Predict, "forward", lambda self, **_: skill_decisions(self, {"data-analysis": 0.85})
     )
-    selected = select_skills(settings, registry, "Analyze CSV totals")
+    selected = select_skills(settings, registry, "Analyze CSV totals", state=legacy)
     assert [skill.name for skill in selected.active_skills] == ["data-analysis"]
     assert selected.scores == {"data-analysis": 0.85}
 

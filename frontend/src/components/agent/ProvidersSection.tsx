@@ -729,8 +729,8 @@ export function ProvidersSection({
           </div>
           <p className={`${typeClass('body')} max-w-2xl text-muted-foreground`}>
             Runs currently fall back to your workspace <code>.env</code> models. Add OpenAI,
-            Anthropic, Gemini, OpenRouter, TypeSafe (Jev), or a local Ollama/vLLM endpoint to mix
-            providers per optimizer role.
+            Anthropic, Gemini, OpenRouter, TypeSafe (Jev), or a local Ollama/vLLM endpoint to use
+            their models in chat and optimization.
           </p>
           <Button type="button" size="sm" disabled={!dialects.length} onClick={(event) => openEditor(event, null)}>
             <Plus className="size-3.5" aria-hidden="true" />
@@ -919,7 +919,6 @@ export function ProvidersSection({
             <AlertDialogTitle>Delete LLM provider?</AlertDialogTitle>
             <AlertDialogDescription>
               Permanently removes <code>{deleteTarget?.name}</code> and its encrypted credentials.
-              Providers pinned to an active promotion or currently running job cannot be deleted.
             </AlertDialogDescription>
           </AlertDialogHeader>
 

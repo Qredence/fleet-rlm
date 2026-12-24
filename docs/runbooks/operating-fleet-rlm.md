@@ -113,9 +113,9 @@ uv run python -m fleet_rlm.optimize --target skills --dataset skills.jsonl
 uv run python -m fleet_rlm.optimize --target memory --dataset memory.jsonl
 ```
 
-Chat serving ignores local `FLEET_SKILL_SELECTOR_PATH` and `FLEET_MEMORY_GATE_PATH` files because they lack verified provider provenance. To serve a ReAnchor-calibrated **Skill Selector** or **MemoryGate**, promote the completed run in **Optimization**; promotion pins both the registered provider and exact non-floating decision model snapshot. For offline CLI or acceptance checks with local artifacts, pin the same exact TypeSafe Jev snapshot in `FLEET_DECISION_MODEL`. See the [evaluation guide](../evaluation.md).
+To tune what chats use, open **Optimization**, choose a program, run **Optimize**, then choose **Use this version** on the run. A **Skill selector** or **Memory gate** version applies only while Settings names the exact decision model it was tuned with, so set an exact release such as `typesafe:jev-1.14.0` first. **Back to default** undoes the choice. Chats ignore `FLEET_SKILL_SELECTOR_PATH` and `FLEET_MEMORY_GATE_PATH`. See the [evaluation guide](../evaluation.md).
 
-To calibrate skill selection, upload a labeled JSONL file under **Optimization → Datasets** and run it with **Skill Selector (ReAnchor)**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../backend/eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../backend/eval_datasets/skill_routing_implicit.jsonl). Review required-skill recall, turns with extra activations, and explicit exclusions under **Runs**.
+To calibrate skill selection, upload a labeled JSONL file under **Optimization → Skill selector** and choose **Optimize**. Keep whole lineages within a single split. The existing `expected_skill` and `secondary_skills` labels describe the required set. Add optional `workspace_files` entries with `path` and `kind` (`input` or `artifact`), `pinned_skills`, and `forbidden_skills`. Install the [parcel fixture](../../backend/eval_datasets/skill_candidates/parcel-threshold-demo-1203/SKILL.md) in the evaluation host's isolated `FLEET_SKILLS_DIR` before uploading the [implicit routing dataset](../../backend/eval_datasets/skill_routing_implicit.jsonl). Open the run to see the expected and chosen skills of each case.
 
 Compare a candidate against the incumbent on the frozen holdout with the same Jev snapshot. Supply `--calibration` with a saved version 2 artifact when qualifying fitted thresholds. The command exits unsuccessfully if the candidate misses the recall, extra-activation, or exclusion gate.
 
@@ -125,14 +125,6 @@ FLEET_DECISION_MODEL=typesafe:jev-1.14.0 uv run --locked --env-file .env \
   python ../scripts/diagnostics/skill_routing_acceptance.py --incumbent 57eb08464 \
   --repeats 3 --output "${FLEET_EVAL_OUTPUT:-../.fleet-evidence}/skill-routing"
 ```
-
-## Evaluate skill revision
-
-In **Optimization → New Run**, choose **Skill revision evaluation** and select a registered
-provider and model. The run checks automatic routing, reads the generated `SKILL.md` from
-Daytona, and checks its behavior on a matching chart and a chart whose bars are swapped.
-Review the artifact, observed values, and label-only control under **Runs**. The report
-distinguishes a failed check from an inconclusive control or a worker error.
 
 ## Configure the Neon smoke workflow
 

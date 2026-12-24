@@ -1772,6 +1772,286 @@
       "422": null
     }
   },
+  "GET /api/optimize": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "models": {
+            "additionalProperties": "string",
+            "propertyNames": {
+              "$ref": "#/components/schemas/ProgramName"
+            },
+            "type": "object"
+          },
+          "ignored": [
+            {
+              "type": "string",
+              "enum": [
+                "agent",
+                "skills",
+                "memory"
+              ]
+            }
+          ],
+          "datasets": [
+            {
+              "id": "string:uuid",
+              "program": {
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "skills",
+                  "memory"
+                ]
+              },
+              "name": "string"
+            }
+          ],
+          "runs": [
+            {
+              "id": "string:uuid",
+              "program": {
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "skills",
+                  "memory"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "evaluate",
+                  "optimize"
+                ]
+              },
+              "dataset": "string",
+              "settings": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "progress": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "scores": {
+                "additionalProperties": "number",
+                "type": "object"
+              },
+              "active": "boolean",
+              "error": "string | null",
+              "created_at": "string:date-time",
+              "finished_at": "string:date-time | null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "POST /api/optimize/datasets": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "multipart/form-data": {
+        "file": {
+          "type": "string",
+          "contentMediaType": "application/octet-stream"
+        },
+        "program": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "skills",
+            "memory"
+          ]
+        },
+        "name": "string"
+      }
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "program": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "skills",
+              "memory"
+            ]
+          },
+          "name": "string"
+        }
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/optimize/datasets/{dataset_id}": {
+    "authenticated": true,
+    "parameters": {
+      "path dataset_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "POST /api/optimize/runs": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "program": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "skills",
+            "memory"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "evaluate",
+            "optimize"
+          ]
+        },
+        "budget?": {
+          "type": "string",
+          "enum": [
+            "light",
+            "medium",
+            "heavy"
+          ]
+        },
+        "dataset_id?": "string:uuid | null",
+        "model?": "string | null",
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "201": {
+        "application/json": "string:uuid"
+      },
+      "422": null
+    }
+  },
+  "GET /api/optimize/runs/{run_id}": {
+    "authenticated": true,
+    "parameters": {
+      "path run_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "program": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "skills",
+              "memory"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "evaluate",
+              "optimize"
+            ]
+          },
+          "dataset": "string",
+          "settings": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "progress": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "scores": {
+            "additionalProperties": "number",
+            "type": "object"
+          },
+          "active": "boolean",
+          "error": "string | null",
+          "created_at": "string:date-time",
+          "finished_at": "string:date-time | null",
+          "cases": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          ],
+          "changes": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          ],
+          "mlflow_url": "string | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/optimize/runs/{run_id}/cancel": {
+    "authenticated": true,
+    "parameters": {
+      "path run_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "PUT /api/optimize/versions/{program}": {
+    "authenticated": true,
+    "parameters": {
+      "path program": {
+        "enum": [
+          "agent",
+          "skills",
+          "memory"
+        ],
+        "type": "string"
+      }
+    },
+    "body": {
+      "application/json": {
+        "run_id": "string:uuid | null",
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
   "GET /api/projects": {
     "authenticated": true,
     "parameters": {
@@ -3519,67 +3799,6 @@
             "max_concurrent_turns_per_worker": "integer",
             "mlflow_tracking_uri": "string | null",
             "mlflow_experiment": "string",
-            "optimized_program_path": "string | null",
-            "skill_selector_path": "string | null",
-            "memory_gate_path": "string | null",
-            "skill_selector_calibration": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "verified",
-                  "floating",
-                  "mismatch",
-                  "unknown"
-                ]
-              },
-              "source?": {
-                "any": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "promoted",
-                      "local"
-                    ]
-                  },
-                  "null"
-                ]
-              },
-              "calibrated_model?": "string | null",
-              "calibrated_provider?": "string | null",
-              "active_model?": "string | null",
-              "active_provider?": "string | null",
-              "detail": "string"
-            },
-            "memory_gate_calibration": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "verified",
-                  "floating",
-                  "mismatch",
-                  "unknown"
-                ]
-              },
-              "source?": {
-                "any": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "promoted",
-                      "local"
-                    ]
-                  },
-                  "null"
-                ]
-              },
-              "calibrated_model?": "string | null",
-              "calibrated_provider?": "string | null",
-              "active_model?": "string | null",
-              "active_provider?": "string | null",
-              "detail": "string"
-            },
             "skills_count": "integer"
           }
         }
@@ -3709,67 +3928,6 @@
             "max_concurrent_turns_per_worker": "integer",
             "mlflow_tracking_uri": "string | null",
             "mlflow_experiment": "string",
-            "optimized_program_path": "string | null",
-            "skill_selector_path": "string | null",
-            "memory_gate_path": "string | null",
-            "skill_selector_calibration": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "verified",
-                  "floating",
-                  "mismatch",
-                  "unknown"
-                ]
-              },
-              "source?": {
-                "any": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "promoted",
-                      "local"
-                    ]
-                  },
-                  "null"
-                ]
-              },
-              "calibrated_model?": "string | null",
-              "calibrated_provider?": "string | null",
-              "active_model?": "string | null",
-              "active_provider?": "string | null",
-              "detail": "string"
-            },
-            "memory_gate_calibration": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "verified",
-                  "floating",
-                  "mismatch",
-                  "unknown"
-                ]
-              },
-              "source?": {
-                "any": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "promoted",
-                      "local"
-                    ]
-                  },
-                  "null"
-                ]
-              },
-              "calibrated_model?": "string | null",
-              "calibrated_provider?": "string | null",
-              "active_model?": "string | null",
-              "active_provider?": "string | null",
-              "detail": "string"
-            },
             "skills_count": "integer"
           }
         }
@@ -3913,67 +4071,6 @@
             "max_concurrent_turns_per_worker": "integer",
             "mlflow_tracking_uri": "string | null",
             "mlflow_experiment": "string",
-            "optimized_program_path": "string | null",
-            "skill_selector_path": "string | null",
-            "memory_gate_path": "string | null",
-            "skill_selector_calibration": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "verified",
-                  "floating",
-                  "mismatch",
-                  "unknown"
-                ]
-              },
-              "source?": {
-                "any": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "promoted",
-                      "local"
-                    ]
-                  },
-                  "null"
-                ]
-              },
-              "calibrated_model?": "string | null",
-              "calibrated_provider?": "string | null",
-              "active_model?": "string | null",
-              "active_provider?": "string | null",
-              "detail": "string"
-            },
-            "memory_gate_calibration": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "verified",
-                  "floating",
-                  "mismatch",
-                  "unknown"
-                ]
-              },
-              "source?": {
-                "any": [
-                  {
-                    "type": "string",
-                    "enum": [
-                      "promoted",
-                      "local"
-                    ]
-                  },
-                  "null"
-                ]
-              },
-              "calibrated_model?": "string | null",
-              "calibrated_provider?": "string | null",
-              "active_model?": "string | null",
-              "active_provider?": "string | null",
-              "detail": "string"
-            },
             "skills_count": "integer"
           }
         }

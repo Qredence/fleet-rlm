@@ -100,17 +100,6 @@ async def test_chat_model_reports_and_persists_model_bound_effort(offline, model
     assert (await offline.client.get(url)).json()["efforts"] == []
 
 
-_NO_GATE = {
-    "state": "none",
-    "source": None,
-    "calibrated_model": None,
-    "calibrated_provider": None,
-    "active_model": None,
-    "active_provider": None,
-    "detail": "No gate artifact is loaded.",
-}
-
-
 async def test_workspace_settings_crud_validation_and_secret_safety(offline, monkeypatch):
     for method in ("GET", "PATCH", "DELETE"):
         kwargs = {"json": {"rlm_max_iters": 12}} if method == "PATCH" else {}
@@ -149,11 +138,6 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
         "max_concurrent_turns_per_worker": 16,
         "mlflow_tracking_uri": None,
         "mlflow_experiment": "fleet-rlm",
-        "optimized_program_path": None,
-        "skill_selector_path": None,
-        "memory_gate_path": None,
-        "skill_selector_calibration": _NO_GATE,
-        "memory_gate_calibration": _NO_GATE,
         "skills_count": 1,
     }
     assert set(data["effective"]) == {

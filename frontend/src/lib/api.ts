@@ -167,18 +167,6 @@ export interface WorkspaceSettingsFields {
   daytona_exec_timeout_seconds: number
 }
 
-export type GateCalibrationState = 'none' | 'verified' | 'floating' | 'mismatch' | 'unknown'
-
-export interface GateCalibration {
-  state: GateCalibrationState
-  source: 'promoted' | 'local' | null
-  calibrated_model: string | null
-  calibrated_provider: string | null
-  active_model: string | null
-  active_provider: string | null
-  detail: string
-}
-
 export interface WorkspaceSettingsStatus {
   database_configured: boolean
   daytona_configured: boolean
@@ -193,11 +181,6 @@ export interface WorkspaceSettingsStatus {
   max_concurrent_turns_per_worker: number
   mlflow_tracking_uri: string | null
   mlflow_experiment: string
-  optimized_program_path: string | null
-  skill_selector_path: string | null
-  memory_gate_path: string | null
-  skill_selector_calibration: GateCalibration
-  memory_gate_calibration: GateCalibration
   skills_count: number
 }
 
@@ -208,11 +191,65 @@ export interface WorkspaceSettingsView {
   status: WorkspaceSettingsStatus
 }
 
-export type OptimizationTarget = 'skills' | 'memory' | 'rlm'
-export type OptimizationJobTarget = OptimizationTarget | 'skill_revision'
-export type OptimizationBranchMode = 'auto_neon' | 'configured_branch' | 'custom_branch' | 'direct_readonly'
-export type OptimizationJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
-export type OptimizationStorageBackend = 'builtin' | 'neon'
+export type Program = 'agent' | 'skills' | 'memory'
+
+/** One evaluation or optimization. `scores` holds the average percent on the held-out cases. */
+export interface OptimizationRun {
+  id: string
+  program: Program
+  kind: 'evaluate' | 'optimize'
+  dataset: string
+  /** `version` is the run whose version this one started from, or null for Fleet's default. */
+  settings: { model: string; version: string | null; budget?: string }
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  progress: { stage?: string; total?: number | null; cases?: number }
+  scores: { cases?: number; before?: number; after?: number }
+  /** Chats use the version this run produced. */
+  active: boolean
+  error: string | null
+  created_at: string
+  finished_at: string | null
+}
+
+/** A score as the pages show it, such as 85.3. */
+export const percent = (score: number | undefined) => score === undefined ? '—' : String(Math.round(score * 10) / 10)
+
+export interface OptimizationCase {
+  id: string
+  task: string
+  before: number
+  after?: number
+  feedback: string
+}
+
+export interface OptimizationReport extends OptimizationRun {
+  cases: OptimizationCase[]
+  changes: { name: string; before: string | number | null; after: string | number }[]
+  mlflow_url: string | null
+}
+
+export interface OptimizationDataset {
+  id: string
+  program: Program
+  name: string
+}
+
+export interface OptimizationOverview {
+  /** The model chats run each program on. */
+  models: Record<Program, string>
+  /** Programs whose version in use was tuned for another model, so chats leave it out. */
+  ignored: Program[]
+  datasets: OptimizationDataset[]
+  runs: OptimizationRun[]
+}
+
+export interface OptimizationStart {
+  program: Program
+  kind: OptimizationRun['kind']
+  budget: string
+  dataset_id: string | null
+  model: string | null
+}
 
 export type LLMProviderDialect =
   | 'openai'
@@ -318,188 +355,6 @@ export interface LLMProviderRefreshModelsResponse {
   count: number
 }
 
-export interface LMRoleSelection {
-  reasoning_effort?: 'low' | 'medium' | 'high' | 'xhigh'
-  provider_id?: string | null
-  model?: string | null
-}
-
-export interface OptimizationPromotionView {
-  id: string
-  target: OptimizationTarget
-  job_id: string
-  artifact_object_key: string
-  artifact_sha256: string
-  artifact_size_bytes: number
-  resolved_decision_model: string | null
-  decision_provider_id?: string | null
-  decision_provider_name?: string | null
-  optimized_score?: number | null
-  baseline_score?: number | null
-  active: boolean
-  promoted_at: string
-  rolled_back_at: string | null
-}
-
-export interface OptimizationStageTimelineEntry {
-  stage: string
-  label?: string
-  status?: string
-  started_at?: string | null
-  finished_at?: string | null
-  duration_seconds?: number | null
-}
-
-export interface OptimizationJobProgress {
-  stage?: string
-  label?: string
-  status?: string
-  completed?: number | null
-  total?: number | null
-  baseline_score?: number | null
-  best_score?: number | null
-  message?: string | null
-  last_active_stage?: string | null
-  stage_timeline?: OptimizationStageTimelineEntry[]
-  ts?: string
-}
-
-export interface OptimizationJobSummary {
-  id: string
-  target: OptimizationJobTarget
-  status: OptimizationJobStatus
-  stage: string
-  dataset_source: 'builtin' | 'custom' | 'db'
-  dataset_name: string | null
-  dataset_id: string | null
-  config_json: Record<string, unknown>
-  progress_json: OptimizationJobProgress
-  saved: boolean | null
-  baseline_score: number | null
-  optimized_score: number | null
-  train_size: number | null
-  val_size: number | null
-  holdout_size: number | null
-  artifact_object_key: string | null
-  artifact_sha256: string | null
-  artifact_size_bytes: number | null
-  resolved_decision_model: string | null
-  decision_provider_id?: string | null
-  mlflow_run_id: string | null
-  mlflow_experiment: string | null
-  mlflow_run_url: string | null
-  cancel_requested: boolean
-  error: string | null
-  created_at: string
-  started_at: string | null
-  finished_at: string | null
-}
-
-export interface OptimizationJobDetail extends OptimizationJobSummary {
-  report_json: Record<string, unknown> | null
-  log_tail: string
-  /** Why the server would reject promotion, even with confirmation. */
-  promotion_blocked_reason: string | null
-}
-
-export interface TargetStatusSummary {
-  target: OptimizationTarget
-  source: 'promoted' | 'env' | 'default'
-  env_path: string | null
-  active_promotion: OptimizationPromotionView | null
-  previous_promotion?: OptimizationPromotionView | null
-  can_rollback_previous: boolean
-  can_rollback_env: boolean
-  latest_scored_job?: OptimizationJobSummary | null
-  latest_job: OptimizationJobSummary | null
-  active_job: OptimizationJobSummary | null
-}
-
-export interface OptimizationCapabilities {
-  auto_neon_enabled: boolean
-  configured_branch_enabled: boolean
-  configured_branch_label: string | null
-  mlflow_tracking_uri: string | null
-  mlflow_experiment: string
-  daytona_configured: boolean
-  neon_storage_enabled?: boolean
-  credentials_encryption_enabled?: boolean
-  allow_private_llm_endpoints?: boolean
-  allow_local_interpreter?: boolean
-  decision_model: string
-  llm_model: string
-  sub_llm_model: string
-}
-
-export interface OptimizationOverview {
-  targets: TargetStatusSummary[]
-  capabilities: OptimizationCapabilities
-}
-
-export interface OptimizationDatasetSummary {
-  id: string
-  name: string
-  target: OptimizationTarget
-  source: 'builtin' | 'custom'
-  storage_backend?: OptimizationStorageBackend
-  row_count: number
-  size_bytes: number
-  sha256: string | null
-  summary_json: {
-    deletion_pending?: boolean
-    row_count?: number
-    splits?: Record<string, number>
-    lineage_count?: number
-    positive_count?: number
-    negative_count?: number
-    blocking_count?: number
-  }
-  created_at: string | null
-}
-
-export interface OptimizationDatasetPreview {
-  dataset: OptimizationDatasetSummary
-  rows: Record<string, unknown>[]
-}
-
-export interface OptimizationJobCreate {
-  target: OptimizationJobTarget
-  dataset_id?: string | null
-  rlm_experiment?: 'qualify' | 'baseline' | 'search' | 'compare'
-  gepa_component_selector?: 'default' | 'action'
-  comparison_job_id?: string
-  branch_mode?: OptimizationBranchMode | null
-  custom_database_url?: string | null
-  allow_direct_opt_in?: boolean
-  train_ratio?: number | null
-  val_ratio?: number | null
-  seed?: number
-  auto?: 'light' | 'medium' | 'heavy' | null
-  max_metric_calls?: number | null
-  holdout_repeats?: number
-  disable_cache?: boolean
-  local_interpreter?: boolean
-  num_threads?: number | null
-  limit?: number
-  force?: boolean
-  reflection_lm?: string | null
-  judge_lm?: string | null
-  root_lm?: LMRoleSelection | null
-  sub_lm?: LMRoleSelection | null
-  reflection_lm_config?: LMRoleSelection | null
-  judge_lm_config?: LMRoleSelection | null
-  decision_lm?: LMRoleSelection | null
-}
-
-export interface PromoteJobRequest {
-  confirm_non_qualifying?: boolean
-  pin_decision_model?: boolean
-}
-
-export interface RollbackTargetRequest {
-  mode?: 'previous' | 'env'
-}
-
 export class ApiError extends Error {
   readonly status: number
 
@@ -516,12 +371,11 @@ export function bearerHeaders(token?: string) {
 
 export const sessionsPath = '/api/sessions'
 export const settingsPath = '/api/settings'
-export const optimizationsPath = '/api/optimizations'
+export const optimizePath = '/api/optimize'
 export const sessionPath = (id: string) => `${sessionsPath}/${encodeURIComponent(id)}`
 export const chatPath = (id: string) => `${sessionPath(id)}/chat`
 export const projectsPath = '/api/projects'
 export const projectPath = (id: string) => `${projectsPath}/${encodeURIComponent(id)}`
-export const optimizationJobEventsUrl = (id: string) => `${optimizationsPath}/jobs/${encodeURIComponent(id)}/events`
 
 export async function responseError(response: Response): Promise<ApiError> {
   const body = await response.text()
@@ -729,51 +583,27 @@ export function createApi(token?: string) {
     updateSettings: (changes: Partial<WorkspaceSettingsFields>) =>
       json<WorkspaceSettingsView>(settingsPath, writeJson('PATCH', changes)),
     resetSettings: () => json<WorkspaceSettingsView>(settingsPath, { method: 'DELETE' }),
-    getOptimizationOverview: (signal?: AbortSignal) =>
-      json<OptimizationOverview>(`${optimizationsPath}/overview`, { signal }),
-    listOptimizationDatasets: (signal?: AbortSignal) =>
-      json<OptimizationDatasetSummary[]>(`${optimizationsPath}/datasets`, { signal }),
-    previewOptimizationDataset: (id: string, limit = 25, signal?: AbortSignal) =>
-      json<OptimizationDatasetPreview>(
-        `${optimizationsPath}/datasets/${encodeURIComponent(id)}/preview?limit=${limit}`,
-        { signal },
-      ),
-    uploadOptimizationDataset: (body: FormData, signal?: AbortSignal) =>
-      json<OptimizationDatasetSummary>(`${optimizationsPath}/datasets`, { method: 'POST', body, signal }),
-    async deleteOptimizationDataset(id: string) {
-      await request(`${optimizationsPath}/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    getOptimizations: (signal?: AbortSignal) => json<OptimizationOverview>(optimizePath, { signal }),
+    getOptimization: (id: string, signal?: AbortSignal) =>
+      json<OptimizationReport>(`${optimizePath}/runs/${encodeURIComponent(id)}`, { signal }),
+    startOptimization: (choice: OptimizationStart) => json<string>(`${optimizePath}/runs`, writeJson('POST', choice)),
+    async cancelOptimization(id: string) {
+      await request(`${optimizePath}/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
     },
-    listOptimizationJobs(filters: { target?: OptimizationJobTarget; status?: OptimizationJobStatus; limit?: number } = {}, signal?: AbortSignal) {
-      const params = new URLSearchParams()
-      if (filters.target) params.set('target', filters.target)
-      if (filters.status) params.set('status', filters.status)
-      if (filters.limit !== undefined) params.set('limit', String(filters.limit))
-      return json<OptimizationJobSummary[]>(
-        `${optimizationsPath}/jobs${params.size ? `?${params}` : ''}`,
-        { signal },
-      )
+    /** Without a run, chats go back to Fleet's default. */
+    async chooseVersion(program: Program, runId: string | null) {
+      await request(`${optimizePath}/versions/${program}`, writeJson('PUT', { run_id: runId }))
     },
-    getOptimizationJob: (id: string, signal?: AbortSignal) =>
-      json<OptimizationJobDetail>(`${optimizationsPath}/jobs/${encodeURIComponent(id)}`, { signal }),
-    createOptimizationJob: (payload: OptimizationJobCreate) =>
-      json<OptimizationJobDetail>(`${optimizationsPath}/jobs`, writeJson('POST', payload)),
-    cancelOptimizationJob: (id: string) =>
-      json<OptimizationJobDetail>(`${optimizationsPath}/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
-    promoteOptimizationJob: (id: string, payload: PromoteJobRequest = {}) =>
-      json<OptimizationPromotionView>(
-        `${optimizationsPath}/jobs/${encodeURIComponent(id)}/promote`,
-        writeJson('POST', payload),
-      ),
-    rollbackOptimizationTarget: (target: OptimizationTarget, payload: RollbackTargetRequest = { mode: 'previous' }) =>
-      json<TargetStatusSummary>(
-        `${optimizationsPath}/targets/${encodeURIComponent(target)}/rollback`,
-        writeJson('POST', payload),
-      ),
-    openOptimizationEvents: (id: string, signal?: AbortSignal) =>
-      request(optimizationJobEventsUrl(id), {
-        headers: { Accept: 'text/event-stream' },
-        signal,
-      }),
+    uploadDataset(program: Program, file: File) {
+      const body = new FormData()
+      body.append('program', program)
+      body.append('name', file.name.replace(/\.jsonl$/, ''))
+      body.append('file', file)
+      return json<OptimizationDataset>(`${optimizePath}/datasets`, { method: 'POST', body })
+    },
+    async deleteDataset(id: string) {
+      await request(`${optimizePath}/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    },
     listProviders: (signal?: AbortSignal) =>
       json<LLMProviderListResponse>('/api/providers', { signal }),
     createProvider: (payload: LLMProviderCreateRequest) =>

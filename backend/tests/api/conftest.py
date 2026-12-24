@@ -137,6 +137,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_optimization_jobs", AsyncMock(return_value=0))
     monkeypatch.setattr(db, "reap_stale_runs", reap)
+    monkeypatch.setattr(db, "active_versions", AsyncMock(return_value={}))
     monkeypatch.setattr(db, "get_session_or_raise", store.get_session)
     monkeypatch.setattr(db, "rebind_session_sandbox", bind_sandbox)
     monkeypatch.setattr(db, "reserve_session_sandbox", store.reserve_sandbox)

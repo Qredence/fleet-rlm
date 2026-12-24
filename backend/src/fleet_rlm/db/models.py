@@ -568,13 +568,13 @@ class OptimizationRun(Base):
     settings: Mapped[JsonObject] = mapped_column(JSONB)
     status: Mapped[RunStatus] = mapped_column(Text, server_default=text("'running'"))
     progress: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
-    # Average percent on the held-out cases: before, and after for an optimization.
+    # How many cases were held out, and their average percent before and after.
     scores: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     cases: Mapped[list[JsonObject]] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), deferred=True
+        JSONB, server_default=text("'[]'::jsonb"), deferred_group="report"
     )
     changes: Mapped[list[JsonObject]] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), deferred=True
+        JSONB, server_default=text("'[]'::jsonb"), deferred_group="report"
     )
     state: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True), deferred=True)
     active: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))

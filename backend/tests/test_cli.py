@@ -347,13 +347,13 @@ def test_optimize_shows_the_score_and_the_cases_that_matter(
         {"task": "right", "before": 100.0, "feedback": "Fine"} | after,
     ]
 
-    async def run(settings, request, model, log):
+    async def run(settings, request, log):
         assert (request.program, request.kind, request.dataset) == (
             "memory",
             kind,
             "Built-in cases",
         )
-        assert len(request.rows) == 100 and model == "typesafe:jev-1.14.0"
+        assert len(request.rows) == 100 and request.model == "typesafe:jev-1.14.0"
         log("Improving: 3 cases")
         return SimpleNamespace(status="completed", kind=kind, scores=scores, cases=cases)
 

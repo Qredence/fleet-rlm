@@ -204,10 +204,7 @@ def _numbers(fields: Mapping[str, Mapping[str, Any]]) -> dict[str, float]:
 def _skill_selector(job: Job, settings: Settings, on_case: Callable[[], object]) -> Work:
     lm = _lm(job, settings, "decision_model")
     registry = _registry(job, settings)
-    thresholds = {}
-    if job.state:
-        saved = skills.SkillCalibration.model_validate(job.state)
-        thresholds = saved.thresholds if saved.decision_model == lm.model else {}
+    available = registry.available_skills(settings)
     return _gate(
         job,
         lm,
@@ -215,7 +212,7 @@ def _skill_selector(job: Job, settings: Settings, on_case: Callable[[], object])
         on_case,
         examples=skill_examples(enumerate(job.rows, 1), registry, settings),
         strata=("needs_skill", "expected_skill"),
-        program=skills.SkillRouter(registry.available_skills(settings), thresholds),
+        program=skills.build_skill_selector(available, job.state, decision_model=lm.model),
         parameters=lambda router: _numbers(router.threshold_parameters()),
         state=lambda router: router.calibration(lm.model).model_dump(),
         explain=_explain_skills,
@@ -234,9 +231,6 @@ def _explain_skills(example: dspy.Example, prediction: Any, _score: float) -> st
 
 def _memory_gate(job: Job, settings: Settings, on_case: Callable[[], object]) -> Work:
     lm = _lm(job, settings, "decision_model")
-    gate = dspy.Predict(memory.MemoryGate)
-    if job.state and job.state["decision_model"] == lm.model:
-        gate.load_state(job.state["gate"])
     return _gate(
         job,
         lm,
@@ -244,7 +238,7 @@ def _memory_gate(job: Job, settings: Settings, on_case: Callable[[], object]) ->
         on_case,
         examples=memory_examples(enumerate(job.rows, 1)),
         strata=("worth_saving", "action", "scope"),
-        program=gate,
+        program=memory.memory_gate(job.state, lm.model),
         parameters=lambda predictor: _numbers(predictor.fields),
         state=lambda predictor: {"decision_model": lm.model, "gate": predictor.dump_state()},
         explain=_explain_memory,

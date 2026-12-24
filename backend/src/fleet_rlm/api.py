@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import db as store
-from . import llm, opt_runner, rlm
+from . import llm, opt_runner, optimize_runs, rlm
 from .config import Settings
 from .db.projects import ProjectError
 from .http import (
@@ -23,6 +23,7 @@ from .http import (
     files,
     memories,
     optimizations,
+    optimize,
     projects,
     providers,
     sessions,
@@ -89,6 +90,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                         tracking_client(runtime, opt_runner.optimization_experiment(settings))
                     )
                 clients.push_async_callback(opt_runner.shutdown_optimization_runtime, runtime)
+                clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
                 app.state.runtime = runtime
                 yield
     finally:
@@ -169,6 +171,7 @@ for router in (
     projects.router,
     settings.router,
     providers.router,
+    optimize.router,
     optimizations.router,
     chat.router,
 ):
