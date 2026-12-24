@@ -65,11 +65,12 @@
       "query scope?": {
         "any": [
           {
+            "type": "string",
             "enum": [
               "session",
+              "project",
               "global"
-            ],
-            "type": "string"
+            ]
           },
           "null"
         ]
@@ -82,20 +83,19 @@
         "application/json": [
           {
             "id": "string:uuid",
-            "session_id": "string:uuid | null",
-            "source_run_id": "string:uuid | null",
-            "skill_name": "string | null",
-            "procedure_scope": {
-              "any": [
-                {
-                  "type": "string",
-                  "enum": [
-                    "session",
-                    "project",
-                    "global"
-                  ]
-                },
-                "null"
+            "kind": {
+              "type": "string",
+              "enum": [
+                "fact",
+                "procedure"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "session",
+                "project",
+                "global"
               ]
             },
             "suggested_scope": {
@@ -111,12 +111,13 @@
                 "null"
               ]
             },
+            "origin_session_id": "string:uuid | null",
+            "origin_run_id": "string:uuid | null",
+            "project_id": "string:uuid | null",
+            "skill_name": "string | null",
             "content": "string",
             "approved": "boolean",
-            "created_at": "string:date-time",
-            "origin_session_id?": "string:uuid | null",
-            "origin_run_id?": "string:uuid | null",
-            "project_id?": "string:uuid | null"
+            "created_at": "string:date-time"
           }
         ]
       },
@@ -143,7 +144,7 @@
       "application/json": {
         "content?": "string | null",
         "approved?": "boolean | null",
-        "procedure_scope?": {
+        "scope?": {
           "any": [
             {
               "type": "string",
@@ -162,20 +163,19 @@
       "200": {
         "application/json": {
           "id": "string:uuid",
-          "session_id": "string:uuid | null",
-          "source_run_id": "string:uuid | null",
-          "skill_name": "string | null",
-          "procedure_scope": {
-            "any": [
-              {
-                "type": "string",
-                "enum": [
-                  "session",
-                  "project",
-                  "global"
-                ]
-              },
-              "null"
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "procedure"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "session",
+              "project",
+              "global"
             ]
           },
           "suggested_scope": {
@@ -191,12 +191,13 @@
               "null"
             ]
           },
+          "origin_session_id": "string:uuid | null",
+          "origin_run_id": "string:uuid | null",
+          "project_id": "string:uuid | null",
+          "skill_name": "string | null",
           "content": "string",
           "approved": "boolean",
-          "created_at": "string:date-time",
-          "origin_session_id?": "string:uuid | null",
-          "origin_run_id?": "string:uuid | null",
-          "project_id?": "string:uuid | null"
+          "created_at": "string:date-time"
         }
       },
       "422": null
@@ -2034,20 +2035,19 @@
             "any": [
               {
                 "id": "string:uuid",
-                "session_id": "string:uuid | null",
-                "source_run_id": "string:uuid | null",
-                "skill_name": "string | null",
-                "procedure_scope": {
-                  "any": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "session",
-                        "project",
-                        "global"
-                      ]
-                    },
-                    "null"
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "fact",
+                    "procedure"
+                  ]
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "session",
+                    "project",
+                    "global"
                   ]
                 },
                 "suggested_scope": {
@@ -2063,12 +2063,13 @@
                     "null"
                   ]
                 },
+                "origin_session_id": "string:uuid | null",
+                "origin_run_id": "string:uuid | null",
+                "project_id": "string:uuid | null",
+                "skill_name": "string | null",
                 "content": "string",
                 "approved": "boolean",
-                "created_at": "string:date-time",
-                "origin_session_id?": "string:uuid | null",
-                "origin_run_id?": "string:uuid | null",
-                "project_id?": "string:uuid | null"
+                "created_at": "string:date-time"
               },
               "null"
             ]

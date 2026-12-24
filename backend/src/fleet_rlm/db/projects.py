@@ -752,7 +752,7 @@ async def search_context(
             WHERE s.project_id=:project AND NOT s.deleting AND s.id IS DISTINCT FROM :session
             AND r.status='completed' AND r.answer IS NOT NULL
             UNION ALL
-            SELECT 'memory',id,coalesce(procedure_scope,'fact'),content,NULL FROM memories
+            SELECT 'memory',id,kind,content,NULL FROM memories
             WHERE project_id=:project AND approved
         ), matches AS (
             SELECT *,to_tsvector('simple',title||' '||body) AS doc,

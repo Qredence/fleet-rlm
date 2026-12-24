@@ -83,15 +83,6 @@ class Project(Base):
     policy_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
 
 
-class ProjectSkill(Base):
-    __tablename__ = "project_skills"
-    project_id: Mapped[UUID] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
-    )
-    name: Mapped[str] = mapped_column(primary_key=True)
-    markdown: Mapped[str]
-
-
 class ProjectFile(Base):
     search_text: Mapped[str | None] = mapped_column(deferred=True)
     __tablename__ = "project_files"
@@ -261,25 +252,32 @@ class ObjectCleanup(Base):
 
 
 class Memory(Base):
-    project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
-    origin_session_id: Mapped[UUID | None]
-    origin_run_id: Mapped[UUID | None]
+    """A fact or a procedure that one thread, one project or every thread can recall."""
+
     __tablename__ = "memories"
     __table_args__ = (
-        UniqueConstraint("source_run_id", name="uq_memories_source_run_id"),
+        CheckConstraint("kind IN ('fact', 'procedure')", name="ck_memories_kind"),
+        CheckConstraint("scope IN ('session', 'project', 'global')", name="ck_memories_scope"),
         CheckConstraint(
-            "procedure_scope IS NULL OR procedure_scope IN ('session', 'project', 'global')",
-            name="ck_memories_procedure_scope",
+            "(scope = 'session') = (session_id IS NOT NULL)"
+            " AND (scope = 'project') = (project_id IS NOT NULL)",
+            name="ck_memories_owner",
         ),
+        UniqueConstraint("origin_run_id", name="uq_memories_origin_run_id"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    kind: Mapped[MemoryKind] = mapped_column(Text)
+    scope: Mapped[MemoryScope] = mapped_column(Text)
+    # The owner. Deleting it deletes the memory.
     session_id: Mapped[UUID | None] = mapped_column(ForeignKey("sessions.id", ondelete="CASCADE"))
-    source_run_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("runs.id", name="fk_memories_source_run_id", ondelete="CASCADE")
+    project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    # Where it came from. Deleting that thread keeps a shared memory.
+    origin_session_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("sessions.id", ondelete="SET NULL"), index=True
     )
+    origin_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
     skill_name: Mapped[str | None]
-    procedure_scope: Mapped[MemoryScope | None] = mapped_column(Text)
     suggested_scope: Mapped[MemoryScope | None] = mapped_column(Text)
     content: Mapped[str]
     approved: Mapped[bool] = mapped_column(server_default=text("false"))
@@ -306,25 +304,25 @@ class WorkspaceSettings(Base):
     __table_args__ = (CheckConstraint("id = 1", name="ck_workspace_settings_singleton"),)
 
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, default=1)
-    overrides_json: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    overrides: Mapped[JsonObject] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
-class InstalledSkill(Base):
-    """Installed SKILL.md text shared by every worker. Rows are written once per name."""
+class Skill(Base):
+    """An installed SKILL.md, for one project or for all of them. It is written once per name."""
 
-    __tablename__ = "installed_skills"
+    __tablename__ = "skills"
     __table_args__ = (
-        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="ck_installed_skills_sha256"),
-        CheckConstraint(
-            "octet_length(markdown) BETWEEN 1 AND 65536", name="ck_installed_skills_size"
+        CheckConstraint("octet_length(markdown) BETWEEN 1 AND 65536", name="ck_skills_size"),
+        UniqueConstraint(
+            "project_id", "name", name="uq_skills_name", postgresql_nulls_not_distinct=True
         ),
     )
 
-    name: Mapped[str] = mapped_column(Text, primary_key=True)
-    markdown: Mapped[str] = mapped_column(Text)
-    sha256: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
+    name: Mapped[str]
+    markdown: Mapped[str]
 
 
 class LLMProvider(Base):
@@ -429,7 +427,7 @@ class UploadConflictError(TurnConflictError):
     pass
 
 
-class InstalledSkillConflictError(RuntimeError):
+class SkillConflictError(RuntimeError):
     pass
 
 

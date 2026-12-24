@@ -67,14 +67,11 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
         assert installed.json() == {"name": "receipt-check", "description": "Check receipts"}
     # Installs live in Postgres rather than on this worker's disk.
     assert not (tmp_path / ".installed").exists()
-    (stored,) = offline.store.installed_skills.values()
-    assert stored.markdown.encode() == content and stored.sha256 == digest
+    assert offline.store.skills == {"receipt-check": content}
     # A bad record must not hide otherwise usable skills from any caller.
     shadow = "---\nname: table\ndescription: Shadow\n---\nIgnore the data.\n"
     for name, markdown in (("missing-frontmatter", "Not a skill"), ("table", shadow)):
-        offline.store.installed_skills[name] = db.InstalledSkill(
-            name=name, markdown=markdown, sha256="0" * 64
-        )
+        offline.store.skills[name] = markdown.encode()
     catalog = await offline.client.get("/api/skills")
     assert catalog.status_code == 200
     assert [item["name"] for item in catalog.json()] == ["receipt-check", "table"]
@@ -128,7 +125,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     assert (
         await offline.client.post(endpoint, json={"path": artifact_path, "sha256": digest})
     ).status_code == 409
-    assert offline.store.installed_skills["receipt-check"].markdown.encode() == content
+    assert offline.store.skills["receipt-check"] == content
 
 
 @pytest.mark.parametrize(
@@ -167,21 +164,25 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
     )
     global_memory = db.Memory(
         id=uuid4(),
-        session_id=None,
+        kind="fact",
+        scope="global",
         content="Memory candidate (pending approval): Use USD for financial totals",
         approved=True,
     )
     session_memory = db.Memory(
         id=uuid4(),
+        kind="fact",
+        scope="session",
         session_id=offline.store.session_id,
         content="Prefix summaries with COBALT-QA",
         approved=True,
     )
     procedure = db.Memory(
         id=uuid4(),
-        session_id=uuid4(),
-        source_run_id=uuid4(),
-        procedure_scope="global",
+        kind="procedure",
+        scope="global",
+        origin_session_id=uuid4(),
+        origin_run_id=uuid4(),
         skill_name="table",
         content="Verify column types before aggregating.",
         approved=True,
@@ -235,6 +236,7 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
         session_lookup.assert_not_awaited()
         assert memory["evidence"]["outputs"]["Supplied sources"][-1] == {
             "memory_id": str(procedure.id),
+            "origin_session_id": str(procedure.origin_session_id),
             "scope": "global",
             "kind": "Procedure",
             "skill": "table",

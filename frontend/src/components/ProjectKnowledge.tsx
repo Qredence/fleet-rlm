@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty'
 import { errorMessage, type FleetApi, type Memory, type Project, type Skill, type SkillDetail } from '@/lib/api'
-import { allowedSkills, memoryRun, needsReview } from '@/lib/project-knowledge'
+import { allowedSkills, needsReview } from '@/lib/project-knowledge'
 import { typeClass } from '@/lib/type-scale'
 import { cn } from '@/lib/utils'
 
@@ -31,10 +31,10 @@ export function ProjectMemories({ memories, onApprove, onRemove }: {
       {sorted.map((item) => (
         <li key={item.id} className={card}>
           <p className={cn(typeClass('caption'), 'flex flex-wrap items-center gap-x-1.5 text-muted-foreground')}>
-            {memoryRun(item) ? 'Procedure' : 'Fact'} ·{' '}
-            {item.session_id
-              ? <Link to={`/sessions/${item.session_id}`} className="rounded-sm underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">Source thread</Link>
-              : `Deleted thread ${item.origin_session_id?.slice(-8) ?? ''}`}
+            {item.kind === 'procedure' ? 'Procedure' : 'Fact'} ·{' '}
+            {item.origin_session_id
+              ? <Link to={`/sessions/${item.origin_session_id}`} className="rounded-sm underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">Source thread</Link>
+              : 'Deleted thread'}
             {needsReview(item) && <Badge variant="secondary">To review</Badge>}
           </p>
           <p className={typeClass('body')}>{item.content}</p>

@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
 from ..db import projects as catalog
-from ..db.models import Deliverable, Project, ProjectFile, ProjectSkill
+from ..db.models import Deliverable, Project, ProjectFile, Skill
 from .dependencies import DbDep, DisplayName, RuntimeDep, TemporaryFileResponse, skill_registry
 from .publication import (
     Version,
@@ -219,9 +219,7 @@ async def search(
 async def owned_skills(project_id: UUID, db: DbDep) -> list[str]:
     return list(
         await db.scalars(
-            select(ProjectSkill.name)
-            .where(ProjectSkill.project_id == project_id)
-            .order_by(ProjectSkill.name)
+            select(Skill.name).where(Skill.project_id == project_id).order_by(Skill.name)
         )
     )
 
@@ -232,7 +230,9 @@ async def remove_skill(project_id: UUID, name: str, db: DbDep) -> None:
         project = await catalog.lock_active_project(db, project_id, exclusive=True)
         if name in project.default_pins or name in (project.skill_allowlist or []):
             raise HTTPException(409, "Remove this Skill from the project policy first")
-        skill = await db.get(ProjectSkill, (project_id, name))
+        skill = await db.scalar(
+            select(Skill).where(Skill.project_id == project_id, Skill.name == name)
+        )
         if not skill:
             raise HTTPException(404, "Project Skill not found")
         await db.delete(skill)

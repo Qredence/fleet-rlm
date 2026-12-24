@@ -109,7 +109,7 @@ class Job(Request):
     state: dict[str, Any] | None = Field(default=None, repr=False)
     settings: dict[str, Any] = Field(repr=False)
     providers: dict[ModelRole, llm.RoleModelConfig] = {}
-    installed_skills: list[str] = Field(default=[], repr=False)
+    installed_skills: list[bytes] = Field(default=[], repr=False)
 
 
 @cache
@@ -140,9 +140,7 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
             .where(store.OptimizationRun.active, store.OptimizationRun.program == request.program)
             .options(undefer(store.OptimizationRun.state))
         )
-        installed = await session.scalars(
-            select(store.InstalledSkill.markdown).order_by(store.InstalledSkill.name)
-        )
+        installed = await store.list_installed_skills(session)
         registered = {}
         for role in _ROLES[request.program]:
             if provider_id := store.model_provider_id(getattr(settings, role)):
@@ -151,7 +149,7 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
             **dict(request),
             state=version.state if version else None,
             settings=_worker_settings(settings, request.program),
-            installed_skills=[] if request.program == "memory" else list(installed),
+            installed_skills=[] if request.program == "memory" else installed,
         )
     for role, provider in registered.items():
         job.providers[role] = await asyncio.to_thread(_credential, settings, role, provider)

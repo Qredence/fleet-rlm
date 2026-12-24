@@ -17,7 +17,8 @@ from botocore.response import StreamingBody
 from dspy.primitives.sandbox_guest import CALL_TOOL
 from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import delete, func, select, text, update
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import OperationalError
+from support.db import call
 from support.sandbox import MemorySandbox
 
 from fleet_rlm import agent, db, maintenance, memory
@@ -119,11 +120,6 @@ async def test_membership_and_archive_race(project):
         not row["project_id"] for row in (await c.get("/api/sessions?standalone=true")).json()
     )
     assert (await c.patch(t.session, json={"project_id": t.q})).status_code == 422
-    with pytest.raises(IntegrityError):
-        async with t.db.begin() as conn:
-            await conn.execute(
-                update(db.Session).where(db.Session.id == t.a).values(project_id=UUID(t.q))
-            )
     message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "hello"}]}]}
     standalone = await db.create_session(t.db)
     try:
@@ -720,9 +716,11 @@ async def test_project_reads_are_bounded(project, monkeypatch):
 async def test_project_memory_stays_in_its_project(project, monkeypatch, settings):
     t = project
     marker = f"projectfact{uuid4().hex}"
-    fact = await db.save_or_update_memory(t.db, session_id=None, content=marker, approved=True)
-    local = await db.save_or_update_memory(
-        t.db, session_id=t.a, content=marker + " local", approved=True
+    fact = await call(
+        t.db, db.save_or_update_memory, session_id=None, content=marker, approved=True
+    )
+    local = await call(
+        t.db, db.save_or_update_memory, session_id=t.a, content=marker + " local", approved=True
     )
     turn = SimpleNamespace(
         session_id=t.a,
@@ -734,7 +732,7 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
     )
     try:
         assert [
-            m.id for m in await db.search_memories(t.db, t.a, marker, include_global=False)
+            m.id for m in await call(t.db, db.search_memories, t.a, marker, include_global=False)
         ] == [local.id]
         records, _, supplied = await turn_memories.retrieve_turn_memories(
             SimpleNamespace(sessionmaker=t.db),
@@ -761,8 +759,10 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
         )
         async with t.db() as conn:
             assert (await conn.get(db.Memory, fact.id)).content == marker
-        kept = await db.search_memories(t.db, t.a, "kept", include_unapproved=True)
-        assert [(m.content, m.session_id) for m in kept] == [("kept", t.a)]
+        kept = await call(t.db, db.search_memories, t.a, "kept", project_id=UUID(t.p))
+        assert [(m.content, m.scope, m.origin_session_id) for m in kept] == [
+            ("kept", "project", t.a)
+        ]
     finally:
         async with t.db.begin() as conn:
             await conn.execute(delete(db.Memory).where(db.Memory.id == fact.id))
@@ -841,24 +841,24 @@ async def test_project_procedures_are_shared_by_review(project):
         for sid in (t.a, outsider.id):
             run = await db.start_run(t.db, sid, query)
             await db.finish_run(t.db, run.id, status="completed", answer="ok")
-            procedures[sid] = await db.save_turn_memory(
-                t.db, sid, run.id, content=f"{query} first.", skill_name=None
+            procedures[sid] = await call(
+                t.db, db.save_turn_memory, sid, run.id, content=f"{query} first.", skill_name=None
             )
         source, loose = procedures[t.a], procedures[outsider.id]
         listed = (await c.get("/api/memories", params={"memory_id": str(source.id)})).json()
         assert listed[0]["project_id"] == t.p
-        share = {"approved": True, "procedure_scope": "project"}
+        share = {"approved": True, "scope": "project"}
         refused = await c.patch(f"/api/memories/{loose.id}", json=share)
         assert refused.status_code == 422
-        assert await db.recall_procedures(t.db, peer.id, query, [], UUID(t.p)) == []
+        assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
         shared = (await c.patch(f"/api/memories/{source.id}", json=share)).json()
-        assert shared["procedure_scope"] == "project" and shared["approved"]
-        recalled = await db.recall_procedures(t.db, peer.id, query, [], UUID(t.p))
+        assert shared["scope"] == "project" and shared["approved"]
+        recalled = await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p))
         assert [m.id for m in recalled] == [source.id]
-        assert await db.recall_procedures(t.db, outsider.id, query, []) == []
+        assert await call(t.db, db.recall_procedures, outsider.id, query, []) == []
         revoked = (await c.patch(f"/api/memories/{source.id}", json={"approved": False})).json()
-        assert revoked["procedure_scope"] == "session"
-        assert await db.recall_procedures(t.db, peer.id, query, [], UUID(t.p)) == []
+        assert revoked["scope"] == "project" and not revoked["approved"]
+        assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
     finally:
         async with t.db.begin() as conn:
             await conn.execute(delete(db.Session).where(db.Session.id == outsider.id))
@@ -902,14 +902,19 @@ async def test_sibling_context_and_retention(project):
     peer = await db.create_session(t.db, project_id=pid)
     run = await db.start_run(t.db, t.a, "What is the total?")
     await db.finish_run(t.db, run.id, status="completed", answer="Neptune total 30")
-    fact = await db.save_or_update_memory(
-        t.db, session_id=t.a, project_id=pid, content="Neptune sales", approved=True
+    fact = await call(
+        t.db,
+        db.save_or_update_memory,
+        session_id=t.a,
+        project_id=pid,
+        content="Neptune sales",
+        approved=True,
     )
-    procedure = await db.save_turn_memory(
-        t.db, t.a, run.id, content="Neptune total by sum", skill_name=None
+    procedure = await call(
+        t.db, db.save_turn_memory, t.a, run.id, content="Neptune total by sum", skill_name=None
     )
     response = await t.client.patch(
-        f"/api/memories/{procedure.id}", json={"approved": True, "procedure_scope": "project"}
+        f"/api/memories/{procedure.id}", json={"approved": True, "scope": "project"}
     )
     assert response.status_code == 200
     await t.client.post(t.files, json=request(t.file))
@@ -939,43 +944,44 @@ async def test_sibling_context_and_retention(project):
         assert activity.rows()[-1]["status"] == "failed"
     with pytest.raises(ValueError, match="Exchange unavailable"):
         await projects.exchange_excerpt(t.db, pid, peer.id, run.id, 0)
-    assert not await db.search_memories(t.db, None, "Neptune")
-    retained = await db.search_memories(t.db, peer.id, "Neptune", project_id=pid)
+    assert not await call(t.db, db.search_memories, None, "Neptune")
+    retained = await call(t.db, db.search_memories, peer.id, "Neptune", project_id=pid)
     assert [m.id for m in retained] == [fact.id]
     with activity.step("memory") as (row_id, _):
         turn_memories.record_memory_evidence(activity, row_id, retained, [], retained)
     source = activity.rows()[-1]["evidence"]["outputs"]["Supplied sources"][0]
     assert source["scope"] == "project" and source["memory_id"] == str(fact.id)
-    assert [m.id for m in await db.recall_procedures(t.db, peer.id, "Neptune", [], pid)] == [
+    assert [m.id for m in await call(t.db, db.recall_procedures, peer.id, "Neptune", [], pid)] == [
         procedure.id
     ]
     url = f"/api/memories/{procedure.id}"
     revoked = (await t.client.patch(url, json={"approved": False})).json()
-    assert not revoked["approved"] and revoked["procedure_scope"] == "project"
-    assert not await db.recall_procedures(t.db, peer.id, "Neptune", [], pid)
+    assert not revoked["approved"] and revoked["scope"] == "project"
+    assert not await call(t.db, db.recall_procedures, peer.id, "Neptune", [], pid)
     assert not await projects.search_context(t.db, pid, 1, peer.id, "sum")
-    for scope in ("session", "global"):
-        denied = await t.client.patch(url, json={"approved": True, "procedure_scope": scope})
-        assert denied.status_code == 422
-    restored = await t.client.patch(url, json={"approved": True, "procedure_scope": "project"})
-    assert restored.json()["origin_run_id"] == str(run.id)
-    assert [m.id for m in await db.recall_procedures(t.db, peer.id, "Neptune", [], pid)] == [
+    denied = await t.client.patch(url, json={"approved": True, "scope": "session"})
+    assert denied.status_code == 422
+    restored = await t.client.patch(url, json={"approved": True, "scope": "project"})
+    assert restored.json()["origin_run_id"] is None and restored.json()["kind"] == "procedure"
+    assert [m.id for m in await call(t.db, db.recall_procedures, peer.id, "Neptune", [], pid)] == [
         procedure.id
     ]
     assert not await projects.search_context(t.db, UUID(t.q), 1, peer.id, "sum")
     records = (await t.client.get(f"/api/memories?project_id={pid}")).json()
-    assert len(records) == 2 and all(r["origin_session_id"] == str(t.a) for r in records)
+    assert {r["kind"] for r in records} == {"fact", "procedure"}
+    assert all(r["origin_session_id"] is None and r["project_id"] == t.p for r in records)
 
 
 async def test_project_skill_survives_source_thread(project):
-    from fleet_rlm.http.skills import _install_project_skill
-
     t = project
     name = "cedar-check"
     content = (
         b"---\nname: cedar-check\ndescription: Check Cedar totals\n---\nUse the latest source.\n"
     )
-    await _install_project_skill(t.runtime, t.a, UUID(t.p), name, content)
+    await call(t.db, db.install_skill, name, content, UUID(t.p))
+    await call(t.db, db.install_skill, name, content, UUID(t.p))
+    with pytest.raises(db.SkillConflictError):
+        await call(t.db, db.install_skill, name, content + b"Other.\n", UUID(t.p))
     async with t.db.begin() as conn:
         await conn.execute(delete(db.Session).where(db.Session.id == t.a))
     path = f"/api/projects/{t.p}/skills"
@@ -1029,8 +1035,13 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
     async with t.db.begin() as saving:
         await saving.get(Project, pid, with_for_update=True)
         remembering = asyncio.create_task(
-            db.save_or_update_memory(
-                t.db, session_id=t.a, project_id=pid, content="Ordered lock", approved=True
+            call(
+                t.db,
+                db.save_or_update_memory,
+                session_id=t.a,
+                project_id=pid,
+                content="Ordered lock",
+                approved=True,
             )
         )
         await asyncio.sleep(0.3)

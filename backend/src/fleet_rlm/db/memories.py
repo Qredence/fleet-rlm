@@ -1,6 +1,5 @@
 """Fact and procedure memories and their search."""
 
-from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import (
@@ -9,6 +8,7 @@ from sqlalchemy import (
     case,
     cast,
     func,
+    or_,
     select,
     update,
 )
@@ -18,7 +18,16 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.sql.elements import ColumnElement
 
-from .models import Memory, MemoryKind, MemoryScope, Project, Session, SessionFactory
+from .models import (
+    SESSION_WRITE_LOCK,
+    Memory,
+    MemoryKind,
+    MemoryScope,
+    Project,
+    Run,
+    Session,
+    SessionNotFoundError,
+)
 
 
 async def list_memories(
@@ -34,12 +43,10 @@ async def list_memories(
     q: str = "",
     limit: int = 100,
 ) -> list[Memory]:
-    deleting_source = select(Session.id).where(
-        Session.id == Memory.session_id, Session.deleting.is_(True)
-    )
-    filters: list[ColumnElement[bool]] = [~deleting_source.exists()]
+    deleting = select(Session.id).where(Session.id == Memory.session_id, Session.deleting)
+    filters: list[ColumnElement[bool]] = [~deleting.exists()]
     if session_id is not None:
-        filters.append(Memory.session_id == session_id)
+        filters.append(Memory.origin_session_id == session_id)
     if project_id is not None:
         members = select(Session.id).where(Session.project_id == project_id)
         filters.append((Memory.project_id == project_id) | Memory.session_id.in_(members))
@@ -48,20 +55,9 @@ async def list_memories(
     if memory_id is not None:
         filters.append(Memory.id == memory_id)
     if kind is not None:
-        filters.append(
-            (Memory.source_run_id.is_not(None) | Memory.origin_run_id.is_not(None))
-            if kind == "procedure"
-            else (Memory.source_run_id.is_(None) & Memory.origin_run_id.is_(None))
-        )
+        filters.append(Memory.kind == kind)
     if scope is not None:
-        # A procedure keeps its source session even after Global approval.
-        global_scope = (Memory.source_run_id.is_(None) & Memory.session_id.is_(None)) | (
-            Memory.source_run_id.is_not(None)
-            & Memory.procedure_scope.is_not_distinct_from("global")
-            & Memory.approved.is_(True)
-        )
-        global_scope &= Memory.project_id.is_(None)
-        filters.append(global_scope if scope == "global" else ~global_scope)
+        filters.append(Memory.scope == scope)
     if before_id is not None:
         filters.append(Memory.id < before_id)
 
@@ -83,7 +79,7 @@ def _ranked_memory_query(query: str, filters: list[ColumnElement[bool]]) -> Sele
 
 
 async def search_memories(
-    db: SessionFactory,
+    db: AsyncSession,
     session_id: UUID | None,
     query: str,
     *,
@@ -93,17 +89,15 @@ async def search_memories(
     project_id: UUID | None = None,
 ) -> list[Memory]:
     # Excluded scopes are filtered before ranking, so they never consume the limit.
-    scope = Memory.session_id.is_(None) & Memory.project_id.is_(None)
+    scopes = [Memory.scope == "global"] if include_global else []
     if session_id is not None:
-        local = Memory.session_id == session_id
-        scope = scope | local if include_global else local
+        scopes.append(Memory.session_id == session_id)
     if project_id is not None:
-        scope = scope | (Memory.project_id == project_id)
-    filters = [scope, Memory.source_run_id.is_(None), Memory.origin_run_id.is_(None)]
+        scopes.append(Memory.project_id == project_id)
+    filters: list[ColumnElement[bool]] = [Memory.kind == "fact", or_(*scopes)]
     if not include_unapproved:
         filters.append(Memory.approved.is_(True))
-    async with db() as connection:
-        return await _match_memories(connection, query, filters, limit)
+    return await _match_memories(db, query, filters, limit)
 
 
 async def _match_memories(
@@ -143,85 +137,59 @@ async def _match_memories(
     return matches
 
 
-def _shared_procedure_scopes(
-    filters: Sequence[ColumnElement[bool]], selected_skills: list[str], project_id: UUID | None
-) -> list[list[ColumnElement[bool]]]:
-    """Approved project procedures rank above qualified global ones."""
-    live = select(Session.id).where(Session.deleting.is_(False))
-    shared = [*filters, Memory.skill_name.is_(None) | Memory.skill_name.in_(selected_skills)]
-    scopes = []
-    if project_id is not None:
-        scopes.append(
-            [*shared, Memory.procedure_scope == "project", Memory.project_id == project_id]
-        )
-    scopes.append([*shared, Memory.procedure_scope == "global", Memory.session_id.in_(live)])
-    return scopes
-
-
 async def recall_procedures(
-    db: SessionFactory,
+    db: AsyncSession,
     session_id: UUID,
     query: str,
     selected_skills: list[str],
     project_id: UUID | None = None,
 ) -> list[Memory]:
-    """Prefer source-session procedures, then the project's, then task-matched global ones."""
+    """Prefer procedures from this thread, then the project's, then task-matched global ones."""
     limit = 2
-    filters = [
+    approved: list[ColumnElement[bool]] = [
+        Memory.kind == "procedure",
         Memory.approved.is_(True),
-        Memory.source_run_id.is_not(None) | Memory.origin_run_id.is_not(None),
     ]
-    local = [
-        *filters,
-        Memory.session_id == session_id,
-        Memory.procedure_scope.is_distinct_from("global"),
-    ]
-    async with db() as connection:
-        procedures = []
-        if selected_skills:
-            procedures = list(
-                await connection.scalars(
-                    select(Memory)
-                    .where(*local, Memory.skill_name.in_(selected_skills))
-                    .order_by(Memory.id.desc())
-                    .limit(limit)
-                )
+    local = [*approved, Memory.origin_session_id == session_id, Memory.scope != "global"]
+    shared = [*approved, Memory.skill_name.is_(None) | Memory.skill_name.in_(selected_skills)]
+    searches = [[*local, Memory.skill_name.is_(None)], [*shared, Memory.scope == "global"]]
+    if project_id is not None:
+        searches.insert(1, [*shared, Memory.project_id == project_id])
+    procedures = []
+    if selected_skills:
+        procedures = list(
+            await db.scalars(
+                select(Memory)
+                .where(*local, Memory.skill_name.in_(selected_skills))
+                .order_by(Memory.id.desc())
+                .limit(limit)
             )
-        for scope in (
-            [*local, Memory.skill_name.is_(None)],
-            *_shared_procedure_scopes(filters, selected_skills, project_id),
-        ):
-            if len(procedures) >= limit:
-                break
-            # A concurrent scope change between statements must not duplicate a procedure.
-            if procedures:
-                scope.append(Memory.id.not_in([row.id for row in procedures]))
-            procedures.extend(
-                await _match_memories(connection, query, scope, limit - len(procedures))
-            )
-        return procedures
+        )
+    for filters in searches:
+        if len(procedures) >= limit:
+            break
+        # A concurrent scope change between statements must not duplicate a procedure.
+        if procedures:
+            filters.append(Memory.id.not_in([row.id for row in procedures]))
+        procedures.extend(await _match_memories(db, query, filters, limit - len(procedures)))
+    return procedures
 
 
 async def list_approved_session_memories(
-    db: SessionFactory, session_id: UUID, *, limit: int = 10
+    db: AsyncSession, session_id: UUID, *, limit: int = 10
 ) -> list[Memory]:
-    """Return the most recent approved factual memories belonging to this session."""
-    async with db() as connection:
-        result = await connection.scalars(
-            select(Memory)
-            .where(
-                Memory.session_id == session_id,
-                Memory.approved.is_(True),
-                Memory.source_run_id.is_(None),
-            )
-            .order_by(Memory.id.desc())
-            .limit(limit)
-        )
-        return list(result)
+    """Return the most recent approved facts that came from this session."""
+    result = await db.scalars(
+        select(Memory)
+        .where(Memory.origin_session_id == session_id, Memory.approved, Memory.kind == "fact")
+        .order_by(Memory.id.desc())
+        .limit(limit)
+    )
+    return list(result)
 
 
 async def save_or_update_memory(
-    db: SessionFactory,
+    db: AsyncSession,
     *,
     session_id: UUID | None,
     content: str,
@@ -229,16 +197,16 @@ async def save_or_update_memory(
     project_id: UUID | None = None,
     memory_id: UUID | None = None,
 ) -> Memory:
-    async with db.begin() as connection:
-        if project_id is not None:
-            # Lock the project before the thread, the order project saves and turns use.
-            # The memory's project foreign key would otherwise take it after the thread.
-            await connection.execute(
-                select(Project.id)
-                .where(Project.id == project_id)
-                .with_for_update(read=True, key_share=True)
-            )
-        if project_id is not None and not await connection.scalar(
+    """Save a fact for the project, else for the session, else for every session."""
+    if project_id is not None:
+        # Lock the project before the thread, the order project saves and turns use.
+        # The memory's project foreign key would otherwise take it after the thread.
+        await db.execute(
+            select(Project.id)
+            .where(Project.id == project_id)
+            .with_for_update(read=True, key_share=True)
+        )
+        if not await db.scalar(
             select(Session.id)
             .where(
                 Session.id == session_id,
@@ -248,29 +216,86 @@ async def save_or_update_memory(
             .with_for_update()
         ):
             raise LookupError("Project thread unavailable")
-        if memory_id is None:
-            memory = Memory(
-                project_id=project_id,
-                origin_session_id=session_id if project_id else None,
-                session_id=session_id,
-                content=content,
-                approved=approved,
-            )
-            connection.add(memory)
-        else:
-            memory = await connection.scalar(
-                update(Memory)
-                .where(
-                    Memory.id == memory_id,
-                    Memory.project_id == project_id,
-                    Memory.session_id == session_id
-                    if project_id is None
-                    else Memory.origin_run_id.is_(None),
-                    Memory.source_run_id.is_(None),
-                )
-                .values(content=content, approved=approved)
-                .returning(Memory)
-            )
-            if memory is None:
-                raise LookupError(f"Memory {memory_id} does not exist in this scope")
+    owner = session_id if project_id is None else None
+    if memory_id is None:
+        memory = Memory(
+            kind="fact",
+            scope="project" if project_id else "session" if owner else "global",
+            session_id=owner,
+            project_id=project_id,
+            origin_session_id=session_id,
+            content=content,
+            approved=approved,
+        )
+        db.add(memory)
+        await db.flush()
+        return memory
+    memory = await db.scalar(
+        update(Memory)
+        .where(
+            Memory.id == memory_id,
+            Memory.kind == "fact",
+            Memory.project_id == project_id,
+            Memory.session_id == owner,
+        )
+        .values(content=content, approved=approved)
+        .returning(Memory)
+    )
+    if memory is None:
+        raise LookupError(f"Memory {memory_id} does not exist in this scope")
+    return memory
+
+
+async def get_turn_for_refinement(
+    db: AsyncSession, session_id: UUID, run_id: UUID
+) -> tuple[Run, Memory | None] | None:
+    query = (
+        select(Run, Memory)
+        .join(Session, Session.id == Run.session_id)
+        .outerjoin(Memory, Memory.origin_run_id == Run.id)
+        .where(Run.id == run_id, Run.session_id == session_id, Session.deleting.is_(False))
+    )
+    row = (await db.execute(query)).one_or_none()
+    return (row[0], row[1]) if row is not None else None
+
+
+async def save_turn_memory(
+    db: AsyncSession,
+    session_id: UUID,
+    run_id: UUID,
+    *,
+    content: str,
+    skill_name: str | None,
+    suggested_scope: MemoryScope | None = None,
+) -> Memory:
+    """Save one procedure per turn, for its own thread until someone shares it."""
+    # Recheck the source after the model call and serialize concurrent saves for this session.
+    source = await db.scalar(
+        select(Session.id)
+        .join(Run, Run.session_id == Session.id)
+        .where(
+            Session.id == session_id,
+            Session.deleting.is_(False),
+            Run.id == run_id,
+            Run.status == "completed",
+        )
+        .with_for_update(of=Session, **SESSION_WRITE_LOCK)
+    )
+    if source is None:
+        raise SessionNotFoundError(session_id)
+    existing = await db.scalar(select(Memory).where(Memory.origin_run_id == run_id))
+    if existing is not None:
+        return existing
+    memory = Memory(
+        kind="procedure",
+        scope="session",
+        session_id=session_id,
+        origin_session_id=session_id,
+        origin_run_id=run_id,
+        content=content,
+        skill_name=skill_name,
+        suggested_scope=suggested_scope,
+    )
+    db.add(memory)
+    await db.flush()
     return memory

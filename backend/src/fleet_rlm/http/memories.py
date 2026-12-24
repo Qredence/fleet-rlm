@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
@@ -25,17 +25,17 @@ class MemoryView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    session_id: UUID | None
-    source_run_id: UUID | None
-    skill_name: str | None
-    procedure_scope: store.MemoryScope | None
+    kind: store.MemoryKind
+    scope: store.MemoryScope
     suggested_scope: store.MemoryScope | None
+    origin_session_id: UUID | None
+    origin_run_id: UUID | None
+    # Its project, or the project of the thread it came from.
+    project_id: UUID | None
+    skill_name: str | None
     content: str
     approved: bool
     created_at: datetime
-    origin_session_id: UUID | None = None
-    origin_run_id: UUID | None = None
-    project_id: UUID | None = None
 
     @field_validator("content")
     @classmethod
@@ -46,7 +46,7 @@ class MemoryView(BaseModel):
 class MemoryEdit(BaseModel):
     content: str | None = Field(default=None, min_length=1)
     approved: bool | None = None
-    procedure_scope: store.MemoryScope | None = None
+    scope: store.MemoryScope | None = None
 
 
 class RefineTurnView(BaseModel):
@@ -63,8 +63,7 @@ async def list_memories(
     memory_id: UUID | None = None,
     q: Annotated[str, Query(max_length=200)] = "",
     kind: store.MemoryKind | None = None,
-    # Project procedures list with session ones: neither is shared across the instance.
-    scope: Literal["session", "global"] | None = None,
+    scope: store.MemoryScope | None = None,
     before_id: UUID | None = None,
 ) -> list[MemoryView]:
     term = q.strip()
@@ -86,51 +85,38 @@ async def list_memories(
 
 
 async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[MemoryView]:
-    sources = {memory.session_id for memory in memories if memory.source_run_id is not None}
+    sources = {memory.origin_session_id for memory in memories}
     members = select(store.Session.id, store.Session.project_id).where(
         store.Session.id.in_(sources), store.Session.project_id.is_not(None)
     )
     projects = {row.id: row.project_id for row in await db.execute(members)}
     return [
         MemoryView.model_validate(memory).model_copy(
-            update={"project_id": memory.project_id or projects.get(memory.session_id)}
+            update={"project_id": memory.project_id or projects.get(memory.origin_session_id)}
         )
         for memory in memories
     ]
 
 
-async def _edit_memory_record(
-    db: AsyncSession, memory: store.Memory, payload: MemoryEdit, content: str | None
-):
-    if payload.procedure_scope is not None and (
-        memory.source_run_id is None or memory.session_id is None
-    ):
+async def _share_procedure(
+    db: AsyncSession, memory: store.Memory, scope: store.MemoryScope
+) -> None:
+    """Give a reviewed procedure to its thread, to that thread's project, or to every thread."""
+    if memory.kind != "procedure":
         raise HTTPException(422, "Scope can only be chosen for a procedure memory")
-    if payload.approved is not None:
-        memory.approved = payload.approved
-    if payload.procedure_scope is not None:
-        memory.procedure_scope = payload.procedure_scope
-    if content is not None:
-        memory.content = content
-    if not memory.approved and memory.procedure_scope in ("global", "project"):
-        memory.procedure_scope = "session"
-    if memory.source_run_id:
-        await _set_procedure_owner(db, memory)
-
-
-async def _set_procedure_owner(db: AsyncSession, memory: store.Memory) -> None:
-    if memory.procedure_scope == "project":
-        memory.project_id = await db.scalar(
-            select(store.Session.project_id).where(store.Session.id == memory.session_id)
+    project_id = memory.project_id
+    if scope == "project":
+        project_id = project_id or await db.scalar(
+            select(store.Session.project_id).where(store.Session.id == memory.origin_session_id)
         )
-        if memory.project_id is None:
+        if project_id is None:
             raise HTTPException(422, "Only a procedure from a project thread can be shared with it")
-    else:
-        memory.project_id = None
-    if memory.project_id:
-        await lock_active_project(db, memory.project_id)
-    memory.origin_session_id = memory.session_id if memory.project_id else None
-    memory.origin_run_id = memory.source_run_id if memory.project_id else None
+        await lock_active_project(db, project_id)
+    elif scope == "session" and memory.origin_session_id is None:
+        raise HTTPException(422, "The thread this procedure came from was deleted")
+    memory.scope = scope
+    memory.project_id = project_id if scope == "project" else None
+    memory.session_id = memory.origin_session_id if scope == "session" else None
 
 
 @router.patch("/memories/{memory_id}")
@@ -138,7 +124,7 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
     content = memories_api.memory_fact(payload.content) if payload.content is not None else None
     if content == "":
         raise HTTPException(422, "Memory content is required")
-    if payload.procedure_scope is not None and payload.approved is not True:
+    if payload.scope is not None and payload.approved is not True:
         raise HTTPException(422, "Procedure scope requires explicit approval")
     if content is None and payload.approved is None:
         raise HTTPException(422, "A content or approval change is required")
@@ -146,19 +132,12 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
         memory = await db.get(store.Memory, memory_id, with_for_update=True)
         if memory is None:
             raise HTTPException(404, "Memory not found")
-        if memory.origin_run_id and memory.project_id and memory.source_run_id is None:
-            # Detached procedures have no live session to fall back to on revocation.
-            if payload.procedure_scope not in (None, "project"):
-                raise HTTPException(422, "A retained procedure belongs to its project")
-            if payload.approved:
-                await lock_active_project(db, memory.project_id)
-            memory.procedure_scope = "project"
-            if payload.approved is not None:
-                memory.approved = payload.approved
-            if content is not None:
-                memory.content = content
-        else:
-            await _edit_memory_record(db, memory, payload, content)
+        if payload.scope is not None:
+            await _share_procedure(db, memory, payload.scope)
+        if payload.approved is not None:
+            memory.approved = payload.approved
+        if content is not None:
+            memory.content = content
         [view] = await _memory_views(db, [memory])
     return view
 
@@ -174,7 +153,8 @@ async def delete_memory(memory_id: UUID, db: DbDep) -> None:
 
 @router.post("/sessions/{session_id}/runs/{run_id}/refine")
 async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> RefineTurnView:
-    source = await store.get_turn_for_refinement(runtime.sessionmaker, session_id, run_id)
+    async with runtime.sessionmaker() as db:
+        source = await store.get_turn_for_refinement(db, session_id, run_id)
     if source is None:
         raise HTTPException(404, "Turn not found")
     run, existing = source
@@ -211,12 +191,13 @@ async def refine_turn(session_id: UUID, run_id: UUID, runtime: RuntimeDep) -> Re
         _LOG.warning(
             "Procedure scope recommendation failed for %s (%s)", run.id, type(error).__name__
         )
-    memory = await store.save_turn_memory(
-        runtime.sessionmaker,
-        session_id,
-        run_id,
-        content=draft.content,
-        skill_name=draft.skill_name,
-        suggested_scope=suggested_scope,
-    )
+    async with runtime.sessionmaker.begin() as db:
+        memory = await store.save_turn_memory(
+            db,
+            session_id,
+            run_id,
+            content=draft.content,
+            skill_name=draft.skill_name,
+            suggested_scope=suggested_scope,
+        )
     return RefineTurnView(memory=MemoryView.model_validate(memory))

@@ -34,9 +34,9 @@ from .models import (
 async def get_workspace_settings_overrides(db: SessionFactory) -> dict[str, Any]:
     async with db() as connection:
         row = await connection.get(WorkspaceSettings, 1)
-        if row is None or not row.overrides_json:
+        if row is None or not row.overrides:
             return {}
-        return dict(row.overrides_json)
+        return dict(row.overrides)
 
 
 _WORKSPACE_MODEL_ROLES = {
@@ -74,14 +74,14 @@ async def update_workspace_settings_overrides(
     # Merge under the singleton row lock. Null deletes only the named top-level fields.
     fields = {key: value for key, value in changes.items() if value is not None}
     removed = list(changes.keys() - fields.keys())
-    statement = insert(WorkspaceSettings).values(id=1, overrides_json=fields)
-    merged = WorkspaceSettings.overrides_json.concat(statement.excluded.overrides_json)
+    statement = insert(WorkspaceSettings).values(id=1, overrides=fields)
+    merged = WorkspaceSettings.overrides.concat(statement.excluded.overrides)
     if removed:
         merged = merged.self_group().op("-")(cast(removed, ARRAY(Text)))
     statement = statement.on_conflict_do_update(
         index_elements=[WorkspaceSettings.id],
-        set_={"overrides_json": merged, "updated_at": func.now()},
-    ).returning(WorkspaceSettings.overrides_json)
+        set_={"overrides": merged, "updated_at": func.now()},
+    ).returning(WorkspaceSettings.overrides)
     async with db.begin() as connection:
         await lock_model_providers(connection, (fields.get(key) for key in _WORKSPACE_MODEL_ROLES))
         return (await connection.execute(statement)).scalar_one()
@@ -90,10 +90,10 @@ async def update_workspace_settings_overrides(
 async def reset_workspace_settings_overrides(db: SessionFactory) -> dict[str, Any]:
     statement = (
         insert(WorkspaceSettings)
-        .values(id=1, overrides_json={})
+        .values(id=1, overrides={})
         .on_conflict_do_update(
             index_elements=[WorkspaceSettings.id],
-            set_={"overrides_json": {}, "updated_at": func.now()},
+            set_={"overrides": {}, "updated_at": func.now()},
         )
     )
     async with db.begin() as connection:
@@ -195,7 +195,7 @@ async def delete_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvi
         if provider is None:
             return None
         workspace = await connection.get(WorkspaceSettings, 1)
-        overrides = workspace.overrides_json if workspace else {}
+        overrides = workspace.overrides if workspace else {}
         _guard_workspace_provider_removal(overrides or {}, provider_id)
         # Match UUID spellings already accepted by the model resolver.
         session_provider = func.split_part(Session.model_override, "/", 2)

@@ -1,34 +1,41 @@
-"""Installed skills shared by every worker."""
+"""Installed Skills, shared by every worker."""
 
-import hashlib
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import InstalledSkill, InstalledSkillConflictError, SessionFactory
-
-
-async def list_installed_skills(db: SessionFactory) -> list[InstalledSkill]:
-    async with db() as connection:
-        rows = await connection.scalars(select(InstalledSkill).order_by(InstalledSkill.name))
-        return list(rows)
+from .models import Skill, SkillConflictError
 
 
-async def install_skill(db: SessionFactory, name: str, content: bytes) -> bool:
-    """Store a validated SKILL.md once. Returns False when identical bytes already exist."""
-    digest = hashlib.sha256(content).hexdigest()
-    async with db.begin() as connection:
-        created = await connection.scalar(
-            insert(InstalledSkill)
-            .values(name=name, markdown=content.decode("utf-8"), sha256=digest)
-            .on_conflict_do_nothing(index_elements=[InstalledSkill.name])
-            .returning(InstalledSkill.name)
+async def list_installed_skills(db: AsyncSession, project_id: UUID | None = None) -> list[bytes]:
+    """The SKILL.md of each Skill a thread can use, with its project's own Skills first."""
+    rows = await db.scalars(
+        select(Skill.markdown)
+        .where(Skill.project_id.is_(None) | (Skill.project_id == project_id))
+        .order_by(Skill.project_id.is_(None), Skill.name)
+    )
+    return [markdown.encode() for markdown in rows]
+
+
+async def install_skill(
+    db: AsyncSession, name: str, content: bytes, project_id: UUID | None = None
+) -> None:
+    """Store a validated SKILL.md once. Installing the same text again changes nothing.
+
+    A project cannot take a name that every project already uses for another Skill.
+    """
+    markdown = content.decode()
+    await db.execute(
+        insert(Skill)
+        .values(project_id=project_id, name=name, markdown=markdown)
+        .on_conflict_do_nothing()
+    )
+    stored = await db.scalars(
+        select(Skill.markdown).where(
+            Skill.name == name, Skill.project_id.is_(None) | (Skill.project_id == project_id)
         )
-        if created is not None:
-            return True
-        stored = await connection.scalar(
-            select(InstalledSkill.sha256).where(InstalledSkill.name == name)
-        )
-    if stored != digest:
-        raise InstalledSkillConflictError(f"Skill '{name}' already exists")
-    return False
+    )
+    if set(stored) != {markdown}:
+        raise SkillConflictError(f"Skill '{name}' already exists")

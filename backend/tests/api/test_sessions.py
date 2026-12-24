@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import create_engine, delete
+from support.db import call
 
 from fleet_rlm import api, db
 from fleet_rlm.http.turn import workspace as turn_workspace
@@ -311,7 +312,9 @@ async def test_two_standalone_sessions(postgres, workspace_api):
     storage = runtime.storage
     a, b = await db.create_session(postgres), await db.create_session(postgres)
     marker = f"fleetcurrency{uuid4().hex}"
-    fact = await db.save_or_update_memory(postgres, session_id=None, content=marker, approved=True)
+    fact = await call(
+        postgres, db.save_or_update_memory, session_id=None, content=marker, approved=True
+    )
     try:
         response = await client.post(
             f"/api/sessions/{a.id}/files", files={"file": ("rows.csv", b"10,20")}
@@ -352,14 +355,18 @@ async def test_two_standalone_sessions(postgres, workspace_api):
         for read in [db.get_session_prior_prompt, db.get_saved_result]:
             with pytest.raises(ValueError, match="unavailable"):
                 await read(postgres, b.id, root.id)
-        local = await db.save_or_update_memory(
-            postgres, session_id=a.id, content=marker + " private", approved=True
+        local = await call(
+            postgres,
+            db.save_or_update_memory,
+            session_id=a.id,
+            content=marker + " private",
+            approved=True,
         )
-        assert {m.id for m in await db.search_memories(postgres, a.id, marker)} == {
+        assert {m.id for m in await call(postgres, db.search_memories, a.id, marker)} == {
             local.id,
             fact.id,
         }
-        assert [m.id for m in await db.search_memories(postgres, b.id, marker)] == [fact.id]
+        assert [m.id for m in await call(postgres, db.search_memories, b.id, marker)] == [fact.id]
     finally:
         async with postgres.begin() as connection:
             await connection.execute(delete(db.Session).where(db.Session.id.in_([a.id, b.id])))

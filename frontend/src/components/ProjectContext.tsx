@@ -14,10 +14,9 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import type { EditorDraftStore } from '@/hooks/use-editor-drafts'
 import { useProjectKnowledge, useProjectSearch, type Conversations, type Knowledge } from '@/hooks/use-project-knowledge'
 import type { useProjectFiles } from '@/hooks/use-projects'
-import { errorMessage, type FleetApi, type Project, type ProjectFile } from '@/lib/api'
+import { errorMessage, type FleetApi, type Memory, type Project, type ProjectFile } from '@/lib/api'
 import { contextTrail, fileName, placeKey, projectFolder, threadFolder, type ContextPlace } from '@/lib/context-place'
 import type { WorkspaceFileEntry } from '@/lib/messages'
-import { memoryRun } from '@/lib/project-knowledge'
 import { spring } from '@/lib/springs'
 import { typeClass } from '@/lib/type-scale'
 import { cn } from '@/lib/utils'
@@ -231,7 +230,7 @@ export function ProjectContext({
                     leave(`thread:${path}`)
                     thread?.onOpen(path)
                   }}
-                  onApprove={(id, procedure) => act(api.editMemory(id, procedure ? { approved: true, procedure_scope: 'project' } : { approved: true }).then(shared.refresh))}
+                  onApprove={({ id, kind }) => act(api.editMemory(id, kind === 'procedure' ? { approved: true, scope: 'project' } : { approved: true }).then(shared.refresh))}
                   onRemoveMemory={(text, id) => confirmRemoval({ ...text, run: async () => {
                     await api.deleteMemory(id)
                     shared.refresh()
@@ -302,7 +301,7 @@ interface ContextViewProps extends FileChoice, Pick<ProjectContextProps, 'api' |
   onOpenFile: (file: ProjectFile, versions?: boolean) => void
   onOpenThreadFile: (path: string) => void
   onDownload: (file: ProjectFile) => void
-  onApprove: (id: string, procedure: boolean) => void
+  onApprove: (item: Memory) => void
   onRemoveMemory: (text: RemovalText, id: string) => void
   onRemoveSkill: (text: RemovalText, name: string) => void
 }
@@ -384,7 +383,7 @@ function KnowledgeView({ place, project, knowledge, thread, onOpen, onApprove, o
   return (
     <>
       <ProjectMemories
-        memories={knowledge.memories} onApprove={(item) => onApprove(item.id, Boolean(memoryRun(item)))}
+        memories={knowledge.memories} onApprove={onApprove}
         onRemove={(text, item) => onRemoveMemory(text, item.id)}
       />
       {thread && (

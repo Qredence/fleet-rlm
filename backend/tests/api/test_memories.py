@@ -54,9 +54,11 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     async def save(_db, sid, source_id, **fields):
         assert (sid, source_id) == (session_id, run_id)
         record = db.Memory(
+            kind="procedure",
+            scope="session",
             session_id=sid,
-            source_run_id=source_id,
-            procedure_scope="session",
+            origin_session_id=sid,
+            origin_run_id=source_id,
             approved=False,
             **fields,
         )
@@ -119,10 +121,10 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     memory = result.json()["memory"]
     assert memory["content"] == content
     assert memory["approved"] is False
-    assert memory["procedure_scope"] == "session"
+    assert memory["scope"] == "session"
     assert memory["suggested_scope"] == ("global" if decision_available else "session")
     assert memory["skill_name"] == "table"
-    assert memory["source_run_id"] == str(run_id)
+    assert memory["origin_run_id"] == str(run_id)
     asked = len(scope_model.history)
     assert asked > 0
     assert (await offline.client.post(path)).json() == result.json()
@@ -147,30 +149,27 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     assert scoped.json() == [memory]
 
     memory_path = f"/api/memories/{memory['id']}"
-    assert (
-        await offline.client.patch(memory_path, json={"procedure_scope": "global"})
-    ).status_code == 422
+    assert (await offline.client.patch(memory_path, json={"scope": "global"})).status_code == 422
     approved = await offline.client.patch(memory_path, json={"approved": True})
     assert approved.json() == {**memory, "approved": True}
-    promoted = await offline.client.patch(
-        memory_path, json={"approved": True, "procedure_scope": "global"}
-    )
-    assert promoted.json() == {**memory, "approved": True, "procedure_scope": "global"}
+    promoted = await offline.client.patch(memory_path, json={"approved": True, "scope": "global"})
+    assert promoted.json() == {**memory, "approved": True, "scope": "global"}
     assert (await offline.client.post(path)).json() == {"memory": promoted.json()}
     revoked = await offline.client.patch(memory_path, json={"approved": False})
-    assert revoked.json() == memory
+    assert revoked.json() == {**memory, "scope": "global"}
 
 
 async def test_approving_legacy_memory_displays_only_the_fact(offline):
     record = db.Memory(
         id=uuid4(),
-        session_id=None,
+        kind="fact",
+        scope="global",
         content="Memory candidate (pending approval): Use code FIR-42 for the handoff.",
         approved=False,
     )
     offline.store.add(record)
     invalid = await offline.client.patch(
-        f"/api/memories/{record.id}", json={"approved": True, "procedure_scope": "global"}
+        f"/api/memories/{record.id}", json={"approved": True, "scope": "global"}
     )
     assert invalid.status_code == 422 and record.approved is False
     response = await offline.client.patch(f"/api/memories/{record.id}", json={"approved": True})
@@ -190,12 +189,15 @@ async def test_consolidate_searches_prompt_and_answer_including_unapproved_memor
     approved_id = uuid4()
     pending_memory = db.Memory(
         id=pending_id,
-        session_id=None,
+        kind="fact",
+        scope="global",
         content="The user's name is Zachary.",
         approved=False,
     )
     approved_memory = db.Memory(
         id=approved_id,
+        kind="fact",
+        scope="session",
         session_id=offline.store.session_id,
         content="Prefix summaries with COBALT-QA.",
         approved=True,
@@ -259,25 +261,35 @@ async def test_memories_crud_filters_and_limit(offline):
     other_session = uuid4()
     m1 = db.Memory(
         id=UUID("00000000-0000-0000-0000-000000000001"),
+        kind="fact",
+        scope="session",
         session_id=offline.store.session_id,
+        origin_session_id=offline.store.session_id,
         content="Session unapproved fact",
         approved=False,
     )
     m2 = db.Memory(
         id=UUID("00000000-0000-0000-0000-000000000002"),
+        kind="fact",
+        scope="session",
         session_id=offline.store.session_id,
+        origin_session_id=offline.store.session_id,
         content="Session approved fact",
         approved=True,
     )
     m3 = db.Memory(
         id=UUID("00000000-0000-0000-0000-000000000003"),
-        session_id=None,
+        kind="fact",
+        scope="global",
         content="Global approved fact",
         approved=True,
     )
     m4 = db.Memory(
         id=UUID("00000000-0000-0000-0000-000000000004"),
+        kind="fact",
+        scope="session",
         session_id=other_session,
+        origin_session_id=other_session,
         content="Other session fact",
         approved=False,
     )

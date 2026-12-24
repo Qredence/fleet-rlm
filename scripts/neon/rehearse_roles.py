@@ -243,9 +243,8 @@ def verify_runtime(conn, existing_id):
         {
             "alembic_version",
             "deliverables",
-            "installed_skills",
             "project_files",
-            "project_skills",
+            "skills",
             "projects",
             "sessions",
         }.issubset(checked_tables),
