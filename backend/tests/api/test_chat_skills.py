@@ -504,9 +504,8 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     if scenario == "reuse":
         steps.extend(
             [
-                {"plan": "Fill action history", "code": "print('x' * 1800)"},
                 {
-                    "plan": "Reopen after history trim",
+                    "plan": "Reopen the page",
                     "code": f"page = {open_call}\n"
                     "assert page['truncated'] and page['reused']\n"
                     "assert page['budget'] == {'used': 1, 'limit': 8, 'requested': False}\n"
@@ -541,7 +540,6 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         settings=runtime.settings.model_copy(
             update={
                 "tavily_api_key": SecretStr("mock-host-key"),
-                **({"history_max_chars": 1000} if scenario == "reuse" else {}),
                 **({"history_max_turns": 0} if disabled else {}),
             }
         ),
@@ -604,25 +602,17 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     assert details in events
     assert details["data"]["runtime"] == "dspy.RLM"
     assert details["data"]["completion"] == "submit"
-    assert details["data"]["root_actions"] == (4 if scenario == "reuse" else 1)
+    assert details["data"]["root_actions"] == (3 if scenario == "reuse" else 1)
     assert details["data"]["child_rlms"] == int(scenario == "cap")
     assert details["data"]["sub_lm_queries"] == 0
     assert details["data"]["trace_url"] is None
     if scenario == "reuse":
         assert [part["data"]["used"] for part in saved_web] == [1, 1, 1, 1]
         assert [part["data"]["requested"] for part in saved_web] == [True, False, False, False]
-        first_prompt = model.get_convo(0)[0][0]["content"]
         assert prior_spy.await_args.kwargs["max_turns"] == (
             0 if disabled else offline.settings.history_max_turns
         )
         assert ("Prior turn sentinel" in json.dumps(model.get_convo(0)[0])) is (not disabled)
-        trimmed_prompt = model.get_convo(2)[0][0]["content"]
-        final_prompt = model.get_convo(3)[0][0]["content"]
-        assert "Current-turn web progress" not in first_prompt
-        assert "Provider requests used: 1/8" in trimmed_prompt
-        assert f'["{tool_api.web_page_id(url)}", "{url}", "truncated"]' in trimmed_prompt
-        assert final_prompt.count("Current-turn web progress") == 1
-        assert f'["{tool_api.web_page_id(url)}", "{url}", "suppressed"]' in final_prompt
         _, evidence = memories_api.refinement_evidence(saved)
         assert evidence["web_open.reused"] == evidence["web_open.repeated_displayed_targets"] == 1
         assert evidence["web_open.suppressed"] == 2

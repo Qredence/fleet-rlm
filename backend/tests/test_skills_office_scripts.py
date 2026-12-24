@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from fleet_rlm.skills import SkillRegistry
+from fleet_rlm.skills import SkillRegistry, render_active_skills
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
@@ -141,6 +141,20 @@ def test_office_skills_frontmatter_budget_and_deleted_document_extraction():
             assert len(pair_text) <= 4000, f"Pair ({left}, {right}) exceeds 4000 preview chars"
 
 
+def test_pptx_skill_import_lines_work_as_written(monkeypatch):
+    skills = [s for s in SkillRegistry.load(SKILLS_DIR).skills if s.name in ("docx", "pptx")]
+    active_skills = render_active_skills(
+        skills, skill_dirs={skill.name: str(SKILLS_DIR / skill.name) for skill in skills}
+    )
+    pptx = next(skill for skill in skills if skill.name == "pptx")
+    snippet = pptx.body.split("```python\n")[1].split("```")[0]
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    namespace = {"active_skills": active_skills}
+    exec(snippet, namespace)
+    assert namespace["skill_dir"] == str(SKILLS_DIR / "pptx")
+    assert callable(namespace["render_pptx_slides"])
+
+
 def test_office_skills_have_no_banned_imports_or_terms_and_isolate_soffice():
     notices = SKILLS_DIR / "THIRD_PARTY_NOTICES.md"
     assert notices.is_file()
@@ -161,7 +175,7 @@ def test_office_skills_have_no_banned_imports_or_terms_and_isolate_soffice():
     files_to_scan: list[Path] = [notices]
     for name in OFFICE_SKILLS:
         for path in sorted((SKILLS_DIR / name).rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts:
+            if path.is_file() and path.suffix != ".pptx" and "__pycache__" not in path.parts:
                 files_to_scan.append(path)
 
     for path in files_to_scan:
@@ -462,6 +476,7 @@ def test_audit_workbook_stdlib_shared_formulas_and_skips_non_worksheet_rels(tmp_
 def test_docx_and_pptx_render_unlink_stale_pngs(tmp_path, monkeypatch):
     docx_tools = _load_module("docx_tools", SKILLS_DIR / "docx/scripts/docx_tools.py")
     pptx_tools = _load_module("pptx_tools", SKILLS_DIR / "pptx/scripts/pptx_tools.py")
+    monkeypatch.setattr(pptx_tools, "find_layout_problems", lambda *_a, **_kw: [])
 
     def _write_nonblank_png(path: Path) -> None:
         img = Image.new("RGB", (120, 120), "white")
@@ -494,7 +509,6 @@ def test_docx_and_pptx_render_unlink_stale_pngs(tmp_path, monkeypatch):
         result = getattr(mod, fn_name)(src, out_dir, dpi=120)
         count_key = "page_count" if prefix == "page" else "slide_count"
         assert result[count_key] == 1
-        assert result["all_nonblank"] is True
         assert not (out_dir / f"{prefix}-2.png").exists()
 
 
@@ -827,22 +841,71 @@ def test_pptx_tools_chart_edit_preserves_order_caption_and_appendix(tmp_path):
 
 
 @pytest.mark.skipif(
-    shutil.which("soffice") is None or shutil.which("pdftoppm") is None,
-    reason="soffice and pdftoppm are required for live PPTX rendering",
+    any(shutil.which(tool) is None for tool in ("soffice", "pdftoppm", "pdftotext")),
+    reason="soffice, pdftoppm, and pdftotext are required for live PPTX rendering",
 )
-def test_pptx_tools_live_render(tmp_path):
+def test_pptx_tools_render_checks_the_layout(tmp_path):
     pptx = pytest.importorskip("pptx")
-    pptx_tools = _load_module("pptx_tools", SKILLS_DIR / "pptx/scripts/pptx_tools.py")
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.enum.shapes import PP_PLACEHOLDER
+    from pptx.util import Inches
 
+    pptx_tools = _load_module("pptx_tools", SKILLS_DIR / "pptx/scripts/pptx_tools.py")
+    sentence = "Two of the 42 crates that left the north depot are still unaccounted for"
+    chart_data = CategoryChartData()
+    chart_data.categories = ["Shipped", "Received"]
+    chart_data.add_series("Crates", [42, 40])
+    deck = pptx.Presentation(str(SKILLS_DIR / "pptx/references/briefing.pptx"))
+    assert len(deck.slides) == 0
+
+    def add(layout, rows=12, cols=3, cell="North depot"):
+        slide = deck.slides.add_slide(deck.slide_layouts.get_by_name(layout))
+        frame = None
+        for box in list(slide.placeholders):
+            slot = box.placeholder_format
+            if slot.type == PP_PLACEHOLDER.TABLE:
+                frame = box.insert_table(rows, cols)
+                for table_cell in frame.table.iter_cells():
+                    table_cell.text = cell
+            elif slot.type == PP_PLACEHOLDER.CHART:
+                box.insert_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, chart_data)
+            elif layout in ("Two columns", "Key numbers") and slot.idx in (1, 3, 5):
+                box.text = "42 crates"  # headings and figures take one line
+            else:
+                box.text = sentence
+        return slide, frame
+
+    layouts = ["Title", "Section", "Bullets", "Two columns", "Table", "Chart", "Key numbers"]
+    assert [layout.name for layout in deck.slide_layouts] == layouts
+    for layout in layouts:
+        add(layout)
+    add("Table", rows=100, cols=1, cell="S")  # a string passed where rows were expected
+    _, wide = add("Table")
+    wide.table.columns[0].width = Inches(15)
+    add("Table", rows=9, cols=2, cell=sentence * 3)  # the rows only grow once they are rendered
+    covered, _ = add("Bullets")
+    covered.shapes.add_textbox(Inches(1), Inches(1.7), Inches(9), Inches(1)).text = sentence
+    # The text went to the layout, so the slide's own placeholder stays empty.
+    blank = deck.slides.add_slide(deck.slide_layouts.get_by_name("Bullets"))
+    blank.placeholders[0].text = blank.placeholders[9].text = sentence
+    blank.slide_layout.placeholders.get(1).text = sentence
     src = tmp_path / "briefing.pptx"
-    deck = pptx.Presentation()
-    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = "Dispatch update"
-    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = "Appendix F17"
     deck.save(str(src))
 
-    rendered = pptx_tools.render_pptx_slides(src, tmp_path / "rendered", dpi=120)
-    assert rendered["slide_count"] == 2
-    assert rendered["all_nonblank"] is True
+    with pytest.raises(ValueError, match="split the slide") as failure:
+        pptx_tools.render_pptx_slides(src, tmp_path / "rendered")
+    problems = str(failure.value).splitlines()[1:]
+    assert [line.partition(":")[0] for line in problems] == [f"slide {n}" for n in range(8, 13)]
+    for line, flaw in zip(
+        problems,
+        ("past the bottom", "past the right", "past the bottom", "overlaps", "are empty"),
+        strict=True,
+    ):
+        assert flaw in line
+
+    rendered = pptx_tools.render_pptx_slides(src, tmp_path / "rendered", untouched=range(8, 13))
+    assert rendered["slide_count"] == len(rendered["slides"]) == 12
 
 
 def test_docx_preserves_non_text_xml_and_deduplicates_paragraphs(tmp_path):
@@ -956,6 +1019,7 @@ def test_render_unlinks_stale_pdf_before_soffice(tmp_path, monkeypatch):
 
     docx_tools = _load_module("docx_tools", SKILLS_DIR / "docx/scripts/docx_tools.py")
     pptx_tools = _load_module("pptx_tools", SKILLS_DIR / "pptx/scripts/pptx_tools.py")
+    monkeypatch.setattr(pptx_tools, "find_layout_problems", lambda *_a, **_kw: [])
 
     for mod, ext, fn_name in (
         (docx_tools, ".docx", "render_docx_pages"),
@@ -971,7 +1035,7 @@ def test_render_unlinks_stale_pdf_before_soffice(tmp_path, monkeypatch):
         def _noop_soffice(cmd, *, _pdf=stale_pdf, **_kwargs):
             assert cmd[0] == "soffice"
             assert not _pdf.exists()
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=0, stdout="")
 
         monkeypatch.setattr(mod.subprocess, "run", _noop_soffice)
         with pytest.raises(RuntimeError, match="did not produce expected PDF"):

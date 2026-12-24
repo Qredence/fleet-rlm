@@ -1,20 +1,18 @@
 """The workspace DSPy program, its prompts and its saved state."""
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from copy import deepcopy
-from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
 import dspy
 from dspy import CodeExecutionError
 
-from .. import llm, tracing
+from .. import llm
 from ..config import Settings
-from ..dspy_internals import REPL_ENTRY_KEY, interpreter_rules, replace_tools, tool_docs
-from .history import bound_history, compact_action, working_events
+from ..dspy_internals import interpreter_rules, replace_tools, tool_docs
 
 
 class WorkspaceTask(dspy.Signature):
@@ -109,11 +107,6 @@ def build_program(
         max_output_chars=settings.rlm_max_output_chars,
         sub_lm=cast(dspy.LM, resolved_sub_lm),
         tools=tools,
-        history_processor=partial(
-            bound_history,
-            max_turns=1,
-            max_chars=settings.history_max_chars,
-        ),
     )
     if optimized_state is not None:
         program.load_state(deepcopy(optimized_state))
@@ -151,11 +144,12 @@ def build_program(
 _TOOL_DOCS_HEADER = (
     "\nAdditional tools available (use these instead of standard library equivalents):"
 )
-_SUBMISSION_GUIDANCE = """Use the current/limit iteration counter to budget your actions. As soon
-as the available evidence supports an answer, call SUBMIT(answer, artifact_paths). A printed draft
-or saved artifact does not finish the turn. Include the requested final text in the answer field,
-even when the answer is a single code or token. Keep attached reports consistent with the findings
-and caveats you submit.
+_SUBMISSION_GUIDANCE = """Use the current/limit iteration counter to budget your actions. It is
+prompt text, not a Python variable. As soon as the available evidence supports an answer, call
+SUBMIT(answer, artifact_paths). A printed draft or saved artifact does not finish the turn. Include
+the requested final text in the answer field, even when the answer is a single code or token. Keep
+attached reports consistent with the findings and caveats you submit. If you could not read a source
+the user named, open the answer by saying so.
 
 With three actions left, wrap up any essential check or requested artifact. On the penultimate
 action, call SUBMIT with the best supported answer and state what remains unresolved. Reserve the
@@ -178,9 +172,9 @@ _ACTION_GUIDANCE = (
     "the source of each unit and leave unsupported causes unresolved.\n"
 )
 _ACTION_FORMAT_GUIDANCE = (
-    "Follow the adapter's response format. For XML start with <code> and end with </code>. "
-    "For JSON put Python in the code string. Write all calls, including SUBMIT, as Python "
-    "inside that field. Omit provider markup and Markdown fences. "
+    "Follow the adapter's response format. For XML start with <code>, then a # comment that names "
+    "the step, and end with </code>. For JSON put Python in the code string. Write all calls, "
+    "including SUBMIT, as Python inside that field. Omit provider markup and Markdown fences. "
     "The requested output format applies to the answer string passed to SUBMIT."
 )
 
@@ -189,8 +183,6 @@ def invoke_workspace(
     program: dspy.RLM,
     task: str,
     *,
-    settings: Settings,
-    opened_files: Mapping | None = None,
     child_lm: dspy.BaseLM | None = None,
     prior_turns: Sequence[dict[str, str]] = (),
     project_instructions: str = "",
@@ -201,59 +193,14 @@ def invoke_workspace(
     The parent delegates only the context a child needs, so children get neither the saved
     conversation nor the project's instructions.
     """
-    if "history" in inputs:
-        raise TypeError("invoke_workspace manages task-scoped history internally")
     child = child_lm is not None
-    trim = program.history_processor
-    assert trim is not None
-    step = 0
-
-    def working_history(history: dspy.History) -> dspy.History:
-        nonlocal step
-        step += 1
-        if not history.messages:
-            return history
-        latest = history.messages[-1]
-        if REPL_ENTRY_KEY not in latest:
-            active = trim(history)
-            assert active is not None
-            return active
-        budget = settings.history_max_chars
-        messages = working_events(history, step, budget, opened_files)
-        active = trim(dspy.History(messages=messages))
-        assert active is not None
-        if not active.messages:
-            # JSON escaping can exceed the raw text budget even for a short excerpt.
-            messages[-1] = compact_action(latest, budget // 8, recent=False)
-            active = bound_history(dspy.History(messages=messages), 1, budget)
-        span = tracing.active_span()
-        if span is not None:
-            tracing.record(
-                span.set_attribute,
-                f"fleet.history.{step}",
-                {
-                    "before": len(history.model_dump_json()),
-                    "after": len(active.model_dump_json()),
-                    "metadata": len(json.dumps(latest.get("variables_info"), ensure_ascii=False)),
-                    "code": len(latest[REPL_ENTRY_KEY].code),
-                    "output": len(latest[REPL_ENTRY_KEY].output),
-                    "retained": [m.get("iteration") for m in active.messages],
-                    "discarded": [
-                        m.get("iteration") for m in messages[: len(messages) - len(active.messages)]
-                    ],
-                },
-            )
-        return active
-
     with dspy.context(lm=child_lm) if child else nullcontext():
-        result = program(
-            history_processor=working_history,
+        return program(
             task=task,
             prior_turns=[] if child else list(prior_turns),
             project_instructions="" if child else project_instructions,
             **inputs,
         )
-    return result
 
 
 def child_output(result: dspy.Prediction) -> dict:
