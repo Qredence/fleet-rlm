@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
+import { dirname, resolve, join } from 'node:path'
 import { newDesignViolations } from './check-design.mjs'
 
 const designGuidance = {
@@ -32,6 +32,13 @@ const directory = mkdtempSync(join(tmpdir(), 'fleet-lint-'))
 try {
   const archive = execFileSync('git', ['-C', '..', 'archive', base + ':frontend'], { maxBuffer: 32 * 1024 * 1024 })
   execFileSync('tar', ['-xf', '-', '-C', directory], { input: archive })
+  // Findings are counted per file, so a moved file keeps the count from its old path.
+  const moves = git('diff', '--relative', '--find-renames', '--diff-filter=R', '--name-status', base, '--', '.')
+  for (const move of moves.split('\n').filter(Boolean)) {
+    const [, from, to] = move.split('\t')
+    mkdirSync(dirname(join(directory, to)), { recursive: true })
+    renameSync(join(directory, from), join(directory, to))
+  }
   symlinkSync(resolve('node_modules'), join(directory, 'node_modules'), 'dir')
   const previous = counts(diagnostics(directory))
   const current = diagnostics(process.cwd())

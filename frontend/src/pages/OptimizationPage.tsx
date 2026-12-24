@@ -3,13 +3,12 @@ import {
   ChevronDown,
   Database,
   HelpCircle,
-  KeyRound,
   Plus,
   RefreshCw,
   Scale,
   Terminal,
 } from 'lucide-react'
-import { lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, useCallback, useEffect, useState } from 'react'
 import { DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
 import { ActiveRunBanner } from '@/components/optimization/ActiveRunBanner'
@@ -18,7 +17,6 @@ import { DatasetsSection } from '@/components/optimization/DatasetsSection'
 import type { LaunchDefaults } from '@/components/optimization/LaunchOptimizationDialog'
 import { FLEET_CHALLENGE_DATASET } from '@/components/optimization/metrics-catalog'
 import { MetricsSection } from '@/components/optimization/MetricsSection'
-import { ProvidersSection } from '@/components/optimization/ProvidersSection'
 import { RunHistorySection } from '@/components/optimization/RunHistorySection'
 import { TargetSummaryGrid } from '@/components/optimization/TargetSummaryGrid'
 import { asNumber, asRecord } from '@/components/optimization/optimization-report'
@@ -31,7 +29,6 @@ import {
   errorMessage,
   type FleetApi,
   type LLMProviderView,
-  type ProviderDialectView,
   type LMRoleSelection,
   type OptimizationJobDetail,
   type OptimizationJobSummary,
@@ -47,8 +44,7 @@ const TAB_INDEX = {
   runs: 0,
   metrics: 1,
   datasets: 2,
-  providers: 3,
-  cli: 4,
+  cli: 3,
 } as const
 
 function extractRoleBinding(
@@ -164,48 +160,21 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
   const [guideOpen, setGuideOpen] = useState(false)
   const [metricsRefresh, setMetricsRefresh] = useState(0)
 
-  const [dialects, setDialects] = useState<ProviderDialectView[]>([])
-  const [providers, setProviders] = useState<LLMProviderView[] | null>(null)
-  const [encryptionConfigured, setEncryptionConfigured] = useState(true)
-  const [allowPrivateEndpoints, setAllowPrivateEndpoints] = useState(false)
-  const [providersError, setProvidersError] = useState<string | null>(null)
-  const [loadingProviders, setLoadingProviders] = useState(true)
-  const providersControllerRef = useRef<AbortController | null>(null)
-
-  const refreshProviders = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      providersControllerRef.current?.abort()
-      const controller = new AbortController()
-      providersControllerRef.current = controller
-      setProvidersError(null)
-      if (!opts?.silent) setLoadingProviders(true)
-      try {
-        const res = await api.listOptimizationProviders(controller.signal)
-        if (controller.signal.aborted) return
-        setDialects(res.dialects ?? [])
-        setProviders(res.providers)
-        setEncryptionConfigured(res.encryption_configured)
-        setAllowPrivateEndpoints(res.allow_private_endpoints)
-      } catch (failure) {
-        if (!controller.signal.aborted) {
-          setProvidersError(errorMessage(failure))
-        }
-      } finally {
-        if (!controller.signal.aborted) setLoadingProviders(false)
-      }
-    },
-    [api],
-  )
+  const [providers, setProviders] = useState<LLMProviderView[]>([])
+  const refreshProviders = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const result = await api.listProviders(signal)
+      if (!signal?.aborted) setProviders(result.providers)
+    } catch (failure) {
+      if (!signal?.aborted) setError(errorMessage(failure))
+    }
+  }, [api, setError])
 
   useEffect(() => {
-    void refreshProviders()
-    return () => providersControllerRef.current?.abort()
+    const request = new AbortController()
+    void refreshProviders(request.signal)
+    return () => request.abort()
   }, [refreshProviders])
-
-  const effectiveEncryptionConfigured =
-    overview?.capabilities.credentials_encryption_enabled ?? encryptionConfigured
-  const effectiveAllowPrivateEndpoints =
-    overview?.capabilities.allow_private_llm_endpoints ?? allowPrivateEndpoints
 
   const activeOverviewJob = overview?.targets.find((item) => item.active_job)?.active_job ?? null
   const activeRunForBanner =
@@ -332,7 +301,6 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
               <TabsItem index={TAB_INDEX.runs} icon={Activity} label="Runs" />
               <TabsItem index={TAB_INDEX.metrics} icon={Scale} label="Metrics" />
               <TabsItem index={TAB_INDEX.datasets} icon={Database} label="Datasets" />
-              <TabsItem index={TAB_INDEX.providers} icon={KeyRound} label="Providers" />
               <TabsItem index={TAB_INDEX.cli} icon={Terminal} label="CLI & Environment" />
             </Tabs>
 
@@ -478,27 +446,6 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
               />
             </TabsPanel>
 
-            <TabsPanel
-              index={TAB_INDEX.providers}
-              selectedIndex={activeTab}
-              idPrefix="optimization-tabs"
-            >
-              <ProvidersSection
-                dialects={dialects}
-                api={api}
-                providers={providers}
-                encryptionConfigured={effectiveEncryptionConfigured}
-                allowPrivateEndpoints={effectiveAllowPrivateEndpoints}
-                loading={loadingProviders}
-                loadError={providersError}
-                onRetry={() => void refreshProviders()}
-                onChanged={async (msg) => {
-                  if (msg) setAnnouncement(msg)
-                  await refreshProviders({ silent: true })
-                }}
-              />
-            </TabsPanel>
-
             <TabsPanel index={TAB_INDEX.cli} selectedIndex={activeTab} idPrefix="optimization-tabs">
               <CliReferenceSection capabilities={overview?.capabilities ?? null} />
             </TabsPanel>
@@ -513,14 +460,11 @@ export function OptimizationPage({ api }: { api: FleetApi }) {
           api={api}
           capabilities={overview?.capabilities ?? null}
           datasets={datasets ?? []}
-          providers={providers ?? []}
+          providers={providers}
           defaults={launchDefaults}
           onStarted={trackStartedJob}
-          onManageProviders={() => setActiveTab(TAB_INDEX.providers)}
           onProviderRefreshed={(updated) => {
-            setProviders((current) =>
-              current ? current.map((item) => (item.id === updated.id ? updated : item)) : [updated],
-            )
+            setProviders((current) => current.map((item) => (item.id === updated.id ? updated : item)))
           }}
         />
       </DeferredOverlay>

@@ -248,7 +248,7 @@ async def test_promote_force_guard_per_target_reanchor_pinning_and_rollback(
     #    and NEITHER clobbers workspace_settings.decision_model!
     prov_a = (
         await client.post(
-            "/api/optimizations/providers",
+            "/api/providers",
             json={
                 "name": "Skills Provider A",
                 "dialect": "typesafe",
@@ -260,7 +260,7 @@ async def test_promote_force_guard_per_target_reanchor_pinning_and_rollback(
     ).json()
     prov_b = (
         await client.post(
-            "/api/optimizations/providers",
+            "/api/providers",
             json={
                 "name": "Memory Provider B",
                 "dialect": "typesafe",

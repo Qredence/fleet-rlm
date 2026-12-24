@@ -11,7 +11,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
-import { ModelCombobox } from '@/components/optimization/ModelCombobox'
+import { ModelCombobox } from '@/components/agent/ModelCombobox'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -68,8 +68,6 @@ import {
   type LLMProviderModelItem,
   type LLMProviderView,
 } from '@/lib/api'
-import { Elevated } from '@/lib/elevated'
-import { fontWeights } from '@/lib/font-weight'
 import { typeClass } from '@/lib/type-scale'
 import { formatTimestamp } from '@/lib/relative-time'
 
@@ -164,7 +162,7 @@ function ProviderFormBody({
     setTestedConnection(null)
     setProbing(true)
     try {
-      const result = await api.probeOptimizationProvider({
+      const result = await api.probeProvider({
         provider_id: editing && !clearSavedKey && !apiKey.trim() ? editing.id : null,
         dialect,
         api_mode: apiMode,
@@ -245,9 +243,9 @@ function ProviderFormBody({
         } else if (trimmedKey) {
           patch.api_key = trimmedKey
         }
-        saved = await api.updateOptimizationProvider(editing.id, patch)
+        saved = await api.updateProvider(editing.id, patch)
       } else {
-        saved = await api.createOptimizationProvider({
+        saved = await api.createProvider({
           name: trimmedName,
           dialect,
           api_mode: changedMode,
@@ -259,7 +257,7 @@ function ProviderFormBody({
       let refreshError: string | undefined
       if (connection === testedConnection) {
         try {
-          await api.refreshOptimizationProviderModels(saved.id)
+          await api.refreshProviderModels(saved.id)
         } catch (failure) {
           refreshError = errorMessage(failure)
         }
@@ -470,8 +468,7 @@ function ProviderFormBody({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <p
-                  className={`${typeClass('body')} text-foreground`}
-                  style={{ fontVariationSettings: fontWeights.semibold }}
+                  className={`${typeClass('body')} weight-semibold text-foreground`}
                 >
                   Connection &amp; model discovery
                 </p>
@@ -560,9 +557,9 @@ function ProviderFormBody({
   )
 }
 
-function ProviderEntry({ rows, ...props }: React.ComponentProps<'div'> & { rows: boolean }) {
-  return rows ? <div {...props} /> : <Elevated offset={1} shadowLevel={2} {...props} />
-}
+const PROVIDER_LIST = '@container min-w-0 divide-y divide-border/60'
+const PROVIDER_ROW =
+  'flex min-w-0 flex-col gap-3 py-4 @lg:flex-row @lg:items-center @lg:justify-between'
 
 export function ProvidersSection({
   dialects,
@@ -575,7 +572,6 @@ export function ProvidersSection({
   loading,
   onChanged,
   onOpenModels,
-  layout = 'cards',
 }: {
   api: FleetApi
   loadError: string | null
@@ -585,17 +581,9 @@ export function ProvidersSection({
   encryptionConfigured: boolean
   allowPrivateEndpoints: boolean
   loading: boolean
-  onOpenModels?: () => void
-  layout?: 'cards' | 'rows'
+  onOpenModels: () => void
   onChanged: (announcement?: string) => Promise<void> | void
 }) {
-  const rows = layout === 'rows'
-  const providerListClass = rows
-    ? '@container min-w-0 divide-y divide-border/60'
-    : 'grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,24rem),1fr))] gap-4'
-  const providerEntryClass = rows
-    ? 'flex min-w-0 flex-col gap-3 py-4 @lg:flex-row @lg:items-center @lg:justify-between'
-    : 'flex min-w-0 flex-col gap-3 rounded-xl p-4 ring-1 ring-foreground/10'
   const editorTrigger = useRef<HTMLButtonElement | null>(null)
   const nextEditorId = useRef(0)
   const [editor, setEditor] = useState<{ id: number; provider: LLMProviderView | null } | null>(null)
@@ -620,7 +608,7 @@ export function ProvidersSection({
       return next
     })
     try {
-      const result = await api.refreshOptimizationProviderModels(provider.id)
+      const result = await api.refreshProviderModels(provider.id)
       setCardNotice((prev) => ({
         ...prev,
         [provider.id]: {
@@ -644,7 +632,7 @@ export function ProvidersSection({
       {/* Section Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
-          <h2 className={typeClass('title')} style={{ fontVariationSettings: fontWeights.semibold }}>
+          <h2 className={`${typeClass('title')} weight-semibold`}>
             LLM Providers
           </h2>
           <p className={`${typeClass('body')} text-muted-foreground`}>
@@ -680,8 +668,7 @@ export function ProvidersSection({
             <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
             <div className="flex min-w-0 flex-col gap-1">
               <p
-                className={`${typeClass('subtitle')} text-foreground`}
-                style={{ fontVariationSettings: fontWeights.semibold }}
+                className={`${typeClass('subtitle')} weight-semibold text-foreground`}
               >
                 FLEET_CREDENTIALS_ENCRYPTION_KEY is not configured
               </p>
@@ -718,26 +705,25 @@ export function ProvidersSection({
           <Button size="sm" variant="outline" onClick={onRetry}>Retry</Button>
         </Alert>
       ) : loading && !providers ? (
-        <div className={providerListClass} role="status" aria-label="Loading providers">
+        <div className={PROVIDER_LIST} role="status" aria-label="Loading providers">
           {[0, 1, 2].map((idx) => (
-            <ProviderEntry
+            <div
               key={idx}
-              rows={rows}
-              className={providerEntryClass}
+              className={PROVIDER_ROW}
             >
               <div className="grid min-w-0 flex-1 gap-2">
                 <Skeleton className="h-5 w-36 bg-hover motion-reduce:animate-none" />
                 <Skeleton className="h-4 w-full max-w-64 bg-hover motion-reduce:animate-none" />
               </div>
               <Skeleton className="h-7 w-40 bg-hover motion-reduce:animate-none" />
-            </ProviderEntry>
+            </div>
           ))}
         </div>
       ) : !providers || providers.length === 0 ? (
-        <div className={rows ? "flex flex-col items-start gap-3 py-4" : "flex flex-col items-start gap-3 rounded-xl border bg-card p-5"}>
+        <div className="flex flex-col items-start gap-3 py-4">
           <div className="flex items-center gap-2">
             <KeyRound className="size-4 text-muted-foreground" aria-hidden="true" />
-            <h3 className={typeClass('subtitle')} style={{ fontVariationSettings: fontWeights.semibold }}>
+            <h3 className={`${typeClass('subtitle')} weight-semibold`}>
               No custom LLM providers registered yet
             </h3>
           </div>
@@ -752,7 +738,7 @@ export function ProvidersSection({
           </Button>
         </div>
       ) : (
-        <div className={providerListClass} role="region" aria-label="Registered LLM providers">
+        <div className={PROVIDER_LIST} role="region" aria-label="Registered LLM providers">
           {providers.map((provider) => {
             const preset = dialects.find(item => item.dialect === provider.dialect)
             const isRefreshing = refreshingId === provider.id
@@ -761,18 +747,16 @@ export function ProvidersSection({
               provider.dialect === 'openai' || provider.dialect === 'openai_compatible'
 
             return (
-              <ProviderEntry
+              <div
                 key={provider.id}
-                rows={rows}
-                data-testid={`provider-${rows ? "row" : "card"}-${provider.id}`}
-                className={providerEntryClass}
+                data-testid={`provider-row-${provider.id}`}
+                className={PROVIDER_ROW}
               >
                 <div className="flex min-w-0 flex-col gap-3">
                   <div className="flex min-w-0 flex-col items-start gap-2">
                     <div className="min-w-0">
                       <h3
-                        className={`${typeClass('subtitle')} [overflow-wrap:anywhere] text-foreground`}
-                        style={{ fontVariationSettings: fontWeights.semibold }}
+                        className={`${typeClass('subtitle')} weight-semibold [overflow-wrap:anywhere] text-foreground`}
                         title={provider.name}
                       >
                         {provider.name}
@@ -789,7 +773,7 @@ export function ProvidersSection({
                     </div>
                   </div>
 
-                  <dl className={rows ? "flex flex-wrap gap-x-4 gap-y-2" : "grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-2 border-t border-border/60 pt-2.5"}>
+                  <dl className="flex flex-wrap gap-x-4 gap-y-2">
                     <div className="min-w-0">
                       <dt className={`${typeClass('caption')} text-muted-foreground`}>API key</dt>
                       <dd className={`${typeClass('body')} [overflow-wrap:anywhere] font-mono text-foreground`}>
@@ -807,7 +791,7 @@ export function ProvidersSection({
                     </div>
                   </dl>
 
-                  <div className={rows ? "flex min-w-0 flex-col gap-1.5" : "flex min-w-0 flex-col gap-1.5 border-t border-border/60 pt-2.5"}>
+                  <div className="flex min-w-0 flex-col gap-1.5">
                     <p className={`${typeClass('caption')} tabular-nums text-muted-foreground`}>
                       {provider.cached_models.length} cached model
                       {provider.cached_models.length === 1 ? '' : 's'} ·{' '}
@@ -823,7 +807,7 @@ export function ProvidersSection({
                     )}
                   </div>
                 </div>
-                <div className={rows ? "flex shrink-0 flex-wrap items-center gap-2 @lg:justify-end" : "mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5"}>
+                <div className="flex shrink-0 flex-wrap items-center gap-2 @lg:justify-end">
                   <Button
                     type="button"
                     size="sm"
@@ -840,7 +824,7 @@ export function ProvidersSection({
                   </Button>
 
                   <div className="flex flex-wrap items-center gap-1">
-                    {onOpenModels && (provider.default_model || provider.cached_models.length > 0) && (
+                    {(provider.default_model || provider.cached_models.length > 0) && (
                       <Button type="button" variant="ghost" size="sm" onClick={onOpenModels}>
                         Open Models
                       </Button>
@@ -886,7 +870,7 @@ export function ProvidersSection({
                     </Tooltip>
                   </div>
                 </div>
-              </ProviderEntry>
+              </div>
             )
           })}
         </div>
@@ -946,7 +930,7 @@ export function ProvidersSection({
           )}
 
           <AlertDialogFooter>
-            {onOpenModels && deleteError.includes('workspace defaults') && (
+            {deleteError.includes('workspace defaults') && (
               <Button type="button" variant="outline" disabled={deleting} onClick={() => {
                 setDeleteTarget(null)
                 onOpenModels()
@@ -961,7 +945,7 @@ export function ProvidersSection({
                 setDeleting(true)
                 try {
                   const targetName = deleteTarget.name
-                  await api.deleteOptimizationProvider(deleteTarget.id)
+                  await api.deleteProvider(deleteTarget.id)
                   setDeleteTarget(null)
                   await onChanged(`Deleted provider ${targetName}.`)
                 } catch (failure) {

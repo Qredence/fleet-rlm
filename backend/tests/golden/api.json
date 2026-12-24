@@ -1430,471 +1430,6 @@
       }
     }
   },
-  "GET /api/optimizations/providers": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "dialects": [
-            {
-              "dialect": {
-                "type": "string",
-                "enum": [
-                  "openai",
-                  "openai_compatible",
-                  "anthropic",
-                  "gemini",
-                  "openrouter",
-                  "xai",
-                  "groq",
-                  "deepseek",
-                  "ollama",
-                  "vllm",
-                  "typesafe"
-                ]
-              },
-              "label": "string",
-              "default_api_mode": {
-                "type": "string",
-                "enum": [
-                  "auto",
-                  "chat",
-                  "responses"
-                ]
-              },
-              "default_base_url": "string | null",
-              "requires_api_key": "boolean",
-              "requires_base_url": "boolean",
-              "supports_api_mode": "boolean"
-            }
-          ],
-          "providers": [
-            {
-              "id": "string:uuid",
-              "name": "string",
-              "dialect": {
-                "type": "string",
-                "enum": [
-                  "openai",
-                  "openai_compatible",
-                  "anthropic",
-                  "gemini",
-                  "openrouter",
-                  "xai",
-                  "groq",
-                  "deepseek",
-                  "ollama",
-                  "vllm",
-                  "typesafe"
-                ]
-              },
-              "api_mode": {
-                "type": "string",
-                "enum": [
-                  "auto",
-                  "chat",
-                  "responses"
-                ]
-              },
-              "base_url?": "string | null",
-              "has_api_key": "boolean",
-              "api_key_hint?": "string | null",
-              "default_model?": "string | null",
-              "cached_models?": [
-                {
-                  "id": "string",
-                  "label?": "string | null",
-                  "owned_by?": "string | null",
-                  "efforts?": [
-                    "string"
-                  ]
-                }
-              ],
-              "last_tested_at?": "string:date-time | null",
-              "created_at": "string:date-time",
-              "updated_at": "string:date-time"
-            }
-          ],
-          "encryption_configured": "boolean",
-          "allow_private_endpoints": "boolean"
-        }
-      }
-    }
-  },
-  "POST /api/optimizations/providers": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {
-      "application/json": {
-        "api_mode?": {
-          "any": [
-            {
-              "type": "string",
-              "enum": [
-                "auto",
-                "chat",
-                "responses"
-              ]
-            },
-            "null"
-          ]
-        },
-        "base_url?": "string | null",
-        "api_key?": {
-          "any": [
-            {
-              "type": "string",
-              "format": "password",
-              "writeOnly": true
-            },
-            "null"
-          ]
-        },
-        "name": "string",
-        "dialect": {
-          "type": "string",
-          "enum": [
-            "openai",
-            "openai_compatible",
-            "anthropic",
-            "gemini",
-            "openrouter",
-            "xai",
-            "groq",
-            "deepseek",
-            "ollama",
-            "vllm",
-            "typesafe"
-          ]
-        },
-        "default_model?": "string | null",
-        "other fields": "rejected"
-      }
-    },
-    "responses": {
-      "201": {
-        "application/json": {
-          "id": "string:uuid",
-          "name": "string",
-          "dialect": {
-            "type": "string",
-            "enum": [
-              "openai",
-              "openai_compatible",
-              "anthropic",
-              "gemini",
-              "openrouter",
-              "xai",
-              "groq",
-              "deepseek",
-              "ollama",
-              "vllm",
-              "typesafe"
-            ]
-          },
-          "api_mode": {
-            "type": "string",
-            "enum": [
-              "auto",
-              "chat",
-              "responses"
-            ]
-          },
-          "base_url?": "string | null",
-          "has_api_key": "boolean",
-          "api_key_hint?": "string | null",
-          "default_model?": "string | null",
-          "cached_models?": [
-            {
-              "id": "string",
-              "label?": "string | null",
-              "owned_by?": "string | null",
-              "efforts?": [
-                "string"
-              ]
-            }
-          ],
-          "last_tested_at?": "string:date-time | null",
-          "created_at": "string:date-time",
-          "updated_at": "string:date-time"
-        }
-      },
-      "422": null
-    }
-  },
-  "POST /api/optimizations/providers/probe": {
-    "authenticated": true,
-    "parameters": {},
-    "body": {
-      "application/json": {
-        "api_mode?": {
-          "any": [
-            {
-              "type": "string",
-              "enum": [
-                "auto",
-                "chat",
-                "responses"
-              ]
-            },
-            "null"
-          ]
-        },
-        "base_url?": "string | null",
-        "api_key?": {
-          "any": [
-            {
-              "type": "string",
-              "format": "password",
-              "writeOnly": true
-            },
-            "null"
-          ]
-        },
-        "provider_id?": "string:uuid | null",
-        "dialect?": {
-          "any": [
-            {
-              "type": "string",
-              "enum": [
-                "openai",
-                "openai_compatible",
-                "anthropic",
-                "gemini",
-                "openrouter",
-                "xai",
-                "groq",
-                "deepseek",
-                "ollama",
-                "vllm",
-                "typesafe"
-              ]
-            },
-            "null"
-          ]
-        },
-        "other fields": "rejected"
-      }
-    },
-    "responses": {
-      "200": {
-        "application/json": {
-          "ok": "boolean",
-          "models?": [
-            {
-              "id": "string",
-              "label?": "string | null",
-              "owned_by?": "string | null",
-              "efforts?": [
-                "string"
-              ]
-            }
-          ],
-          "count?": {
-            "type": "integer",
-            "default": 0
-          },
-          "error?": "string | null"
-        }
-      },
-      "422": null
-    }
-  },
-  "DELETE /api/optimizations/providers/{provider_id}": {
-    "authenticated": true,
-    "parameters": {
-      "path provider_id": "string:uuid"
-    },
-    "body": {},
-    "responses": {
-      "204": {},
-      "422": null
-    }
-  },
-  "PATCH /api/optimizations/providers/{provider_id}": {
-    "authenticated": true,
-    "parameters": {
-      "path provider_id": "string:uuid"
-    },
-    "body": {
-      "application/json": {
-        "api_mode?": {
-          "any": [
-            {
-              "type": "string",
-              "enum": [
-                "auto",
-                "chat",
-                "responses"
-              ]
-            },
-            "null"
-          ]
-        },
-        "base_url?": "string | null",
-        "api_key?": {
-          "any": [
-            {
-              "type": "string",
-              "format": "password",
-              "writeOnly": true
-            },
-            "null"
-          ]
-        },
-        "name?": "string | null",
-        "dialect?": {
-          "any": [
-            {
-              "type": "string",
-              "enum": [
-                "openai",
-                "openai_compatible",
-                "anthropic",
-                "gemini",
-                "openrouter",
-                "xai",
-                "groq",
-                "deepseek",
-                "ollama",
-                "vllm",
-                "typesafe"
-              ]
-            },
-            "null"
-          ]
-        },
-        "clear_api_key?": {
-          "type": "boolean",
-          "default": false
-        },
-        "default_model?": "string | null",
-        "other fields": "rejected"
-      }
-    },
-    "responses": {
-      "200": {
-        "application/json": {
-          "id": "string:uuid",
-          "name": "string",
-          "dialect": {
-            "type": "string",
-            "enum": [
-              "openai",
-              "openai_compatible",
-              "anthropic",
-              "gemini",
-              "openrouter",
-              "xai",
-              "groq",
-              "deepseek",
-              "ollama",
-              "vllm",
-              "typesafe"
-            ]
-          },
-          "api_mode": {
-            "type": "string",
-            "enum": [
-              "auto",
-              "chat",
-              "responses"
-            ]
-          },
-          "base_url?": "string | null",
-          "has_api_key": "boolean",
-          "api_key_hint?": "string | null",
-          "default_model?": "string | null",
-          "cached_models?": [
-            {
-              "id": "string",
-              "label?": "string | null",
-              "owned_by?": "string | null",
-              "efforts?": [
-                "string"
-              ]
-            }
-          ],
-          "last_tested_at?": "string:date-time | null",
-          "created_at": "string:date-time",
-          "updated_at": "string:date-time"
-        }
-      },
-      "422": null
-    }
-  },
-  "POST /api/optimizations/providers/{provider_id}/models": {
-    "authenticated": true,
-    "parameters": {
-      "path provider_id": "string:uuid"
-    },
-    "body": {},
-    "responses": {
-      "200": {
-        "application/json": {
-          "provider": {
-            "id": "string:uuid",
-            "name": "string",
-            "dialect": {
-              "type": "string",
-              "enum": [
-                "openai",
-                "openai_compatible",
-                "anthropic",
-                "gemini",
-                "openrouter",
-                "xai",
-                "groq",
-                "deepseek",
-                "ollama",
-                "vllm",
-                "typesafe"
-              ]
-            },
-            "api_mode": {
-              "type": "string",
-              "enum": [
-                "auto",
-                "chat",
-                "responses"
-              ]
-            },
-            "base_url?": "string | null",
-            "has_api_key": "boolean",
-            "api_key_hint?": "string | null",
-            "default_model?": "string | null",
-            "cached_models?": [
-              {
-                "id": "string",
-                "label?": "string | null",
-                "owned_by?": "string | null",
-                "efforts?": [
-                  "string"
-                ]
-              }
-            ],
-            "last_tested_at?": "string:date-time | null",
-            "created_at": "string:date-time",
-            "updated_at": "string:date-time"
-          },
-          "models": [
-            {
-              "id": "string",
-              "label?": "string | null",
-              "owned_by?": "string | null",
-              "efforts?": [
-                "string"
-              ]
-            }
-          ],
-          "count": "integer"
-        }
-      },
-      "422": null
-    }
-  },
   "POST /api/optimizations/targets/{target}/rollback": {
     "authenticated": true,
     "parameters": {
@@ -2784,6 +2319,471 @@
               "null"
             ]
           }
+        }
+      },
+      "422": null
+    }
+  },
+  "GET /api/providers": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "dialects": [
+            {
+              "dialect": {
+                "type": "string",
+                "enum": [
+                  "openai",
+                  "openai_compatible",
+                  "anthropic",
+                  "gemini",
+                  "openrouter",
+                  "xai",
+                  "groq",
+                  "deepseek",
+                  "ollama",
+                  "vllm",
+                  "typesafe"
+                ]
+              },
+              "label": "string",
+              "default_api_mode": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "chat",
+                  "responses"
+                ]
+              },
+              "default_base_url": "string | null",
+              "requires_api_key": "boolean",
+              "requires_base_url": "boolean",
+              "supports_api_mode": "boolean"
+            }
+          ],
+          "providers": [
+            {
+              "id": "string:uuid",
+              "name": "string",
+              "dialect": {
+                "type": "string",
+                "enum": [
+                  "openai",
+                  "openai_compatible",
+                  "anthropic",
+                  "gemini",
+                  "openrouter",
+                  "xai",
+                  "groq",
+                  "deepseek",
+                  "ollama",
+                  "vllm",
+                  "typesafe"
+                ]
+              },
+              "api_mode": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "chat",
+                  "responses"
+                ]
+              },
+              "base_url?": "string | null",
+              "has_api_key": "boolean",
+              "api_key_hint?": "string | null",
+              "default_model?": "string | null",
+              "cached_models?": [
+                {
+                  "id": "string",
+                  "label?": "string | null",
+                  "owned_by?": "string | null",
+                  "efforts?": [
+                    "string"
+                  ]
+                }
+              ],
+              "last_tested_at?": "string:date-time | null",
+              "created_at": "string:date-time",
+              "updated_at": "string:date-time"
+            }
+          ],
+          "encryption_configured": "boolean",
+          "allow_private_endpoints": "boolean"
+        }
+      }
+    }
+  },
+  "POST /api/providers": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "api_mode?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "null"
+          ]
+        },
+        "base_url?": "string | null",
+        "api_key?": {
+          "any": [
+            {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "null"
+          ]
+        },
+        "name": "string",
+        "dialect": {
+          "type": "string",
+          "enum": [
+            "openai",
+            "openai_compatible",
+            "anthropic",
+            "gemini",
+            "openrouter",
+            "xai",
+            "groq",
+            "deepseek",
+            "ollama",
+            "vllm",
+            "typesafe"
+          ]
+        },
+        "default_model?": "string | null",
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "201": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "openai_compatible",
+              "anthropic",
+              "gemini",
+              "openrouter",
+              "xai",
+              "groq",
+              "deepseek",
+              "ollama",
+              "vllm",
+              "typesafe"
+            ]
+          },
+          "api_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "chat",
+              "responses"
+            ]
+          },
+          "base_url?": "string | null",
+          "has_api_key": "boolean",
+          "api_key_hint?": "string | null",
+          "default_model?": "string | null",
+          "cached_models?": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
+            }
+          ],
+          "last_tested_at?": "string:date-time | null",
+          "created_at": "string:date-time",
+          "updated_at": "string:date-time"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/providers/probe": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "api_mode?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "null"
+          ]
+        },
+        "base_url?": "string | null",
+        "api_key?": {
+          "any": [
+            {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "null"
+          ]
+        },
+        "provider_id?": "string:uuid | null",
+        "dialect?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "openai",
+                "openai_compatible",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "xai",
+                "groq",
+                "deepseek",
+                "ollama",
+                "vllm",
+                "typesafe"
+              ]
+            },
+            "null"
+          ]
+        },
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "ok": "boolean",
+          "models?": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
+            }
+          ],
+          "count?": {
+            "type": "integer",
+            "default": 0
+          },
+          "error?": "string | null"
+        }
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/providers/{provider_id}": {
+    "authenticated": true,
+    "parameters": {
+      "path provider_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "204": {},
+      "422": null
+    }
+  },
+  "PATCH /api/providers/{provider_id}": {
+    "authenticated": true,
+    "parameters": {
+      "path provider_id": "string:uuid"
+    },
+    "body": {
+      "application/json": {
+        "api_mode?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "null"
+          ]
+        },
+        "base_url?": "string | null",
+        "api_key?": {
+          "any": [
+            {
+              "type": "string",
+              "format": "password",
+              "writeOnly": true
+            },
+            "null"
+          ]
+        },
+        "name?": "string | null",
+        "dialect?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "openai",
+                "openai_compatible",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "xai",
+                "groq",
+                "deepseek",
+                "ollama",
+                "vllm",
+                "typesafe"
+              ]
+            },
+            "null"
+          ]
+        },
+        "clear_api_key?": {
+          "type": "boolean",
+          "default": false
+        },
+        "default_model?": "string | null",
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "id": "string:uuid",
+          "name": "string",
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "openai_compatible",
+              "anthropic",
+              "gemini",
+              "openrouter",
+              "xai",
+              "groq",
+              "deepseek",
+              "ollama",
+              "vllm",
+              "typesafe"
+            ]
+          },
+          "api_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "chat",
+              "responses"
+            ]
+          },
+          "base_url?": "string | null",
+          "has_api_key": "boolean",
+          "api_key_hint?": "string | null",
+          "default_model?": "string | null",
+          "cached_models?": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
+            }
+          ],
+          "last_tested_at?": "string:date-time | null",
+          "created_at": "string:date-time",
+          "updated_at": "string:date-time"
+        }
+      },
+      "422": null
+    }
+  },
+  "POST /api/providers/{provider_id}/models": {
+    "authenticated": true,
+    "parameters": {
+      "path provider_id": "string:uuid"
+    },
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "provider": {
+            "id": "string:uuid",
+            "name": "string",
+            "dialect": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "openai_compatible",
+                "anthropic",
+                "gemini",
+                "openrouter",
+                "xai",
+                "groq",
+                "deepseek",
+                "ollama",
+                "vllm",
+                "typesafe"
+              ]
+            },
+            "api_mode": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "chat",
+                "responses"
+              ]
+            },
+            "base_url?": "string | null",
+            "has_api_key": "boolean",
+            "api_key_hint?": "string | null",
+            "default_model?": "string | null",
+            "cached_models?": [
+              {
+                "id": "string",
+                "label?": "string | null",
+                "owned_by?": "string | null",
+                "efforts?": [
+                  "string"
+                ]
+              }
+            ],
+            "last_tested_at?": "string:date-time | null",
+            "created_at": "string:date-time",
+            "updated_at": "string:date-time"
+          },
+          "models": [
+            {
+              "id": "string",
+              "label?": "string | null",
+              "owned_by?": "string | null",
+              "efforts?": [
+                "string"
+              ]
+            }
+          ],
+          "count": "integer"
         }
       },
       "422": null

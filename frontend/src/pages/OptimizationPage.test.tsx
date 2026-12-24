@@ -8,7 +8,6 @@ import { CliReferenceSection } from '@/components/optimization/CliReferenceSecti
 import { DatasetsSection } from '@/components/optimization/DatasetsSection'
 import { LaunchOptimizationFormBody } from '@/components/optimization/LaunchOptimizationDialog'
 import { FLEET_CHALLENGE_DATASET } from '@/components/optimization/metrics-catalog'
-import { ProvidersSection } from '@/components/optimization/ProvidersSection'
 import { RunFullDiffContent } from '@/components/optimization/RunFullDiffSheet'
 import { RunHistorySection } from '@/components/optimization/RunHistorySection'
 import { RunInspectorPanel } from '@/components/optimization/RunInspectorPanel'
@@ -468,7 +467,7 @@ describe('Optimization Control Plane API client', () => {
     })
   })
 
-  it('wires provider CRUD, probe, /models refresh, Neon dataset upload, and per-role LM job creation', async () => {
+  it('wires Neon dataset upload and per-role LM job creation', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
       new Response(JSON.stringify({ ok: true, providers: [], models: [], count: 0 }), {
         status: 200,
@@ -478,22 +477,6 @@ describe('Optimization Control Plane API client', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const api = createApi('secret-bearer')
-    await api.listOptimizationProviders()
-    await api.createOptimizationProvider({
-      name: 'OpenAI Prod',
-      dialect: 'openai',
-      api_mode: 'responses',
-      api_key: 'sk-test-1234',
-    })
-    await api.updateOptimizationProvider('prov-openai', { api_key: null })
-    await api.probeOptimizationProvider({
-      dialect: 'openai_compatible',
-      api_mode: 'chat',
-      base_url: 'https://gateway.example.com/v1',
-    })
-    await api.refreshOptimizationProviderModels('prov-openai')
-    await api.deleteOptimizationProvider('prov-openai')
-
     const form = new FormData()
     form.append('target', 'rlm')
     form.append('storage_backend', 'neon')
@@ -515,12 +498,6 @@ describe('Optimization Control Plane API client', () => {
     await api.deleteOptimizationDataset('custom-1')
 
     expect(fetchMock.mock.calls.map((call) => [call[0], call[1]?.method ?? 'GET'])).toEqual([
-      ['/api/optimizations/providers', 'GET'],
-      ['/api/optimizations/providers', 'POST'],
-      ['/api/optimizations/providers/prov-openai', 'PATCH'],
-      ['/api/optimizations/providers/probe', 'POST'],
-      ['/api/optimizations/providers/prov-openai/models', 'POST'],
-      ['/api/optimizations/providers/prov-openai', 'DELETE'],
       ['/api/optimizations/datasets', 'POST'],
       ['/api/optimizations/jobs', 'POST'],
       ['/api/optimizations/jobs/job-1/promote', 'POST'],
@@ -528,11 +505,11 @@ describe('Optimization Control Plane API client', () => {
       ['/api/optimizations/datasets/custom-1', 'DELETE'],
     ])
 
-    const uploadBody = fetchMock.mock.calls[6]?.[1]?.body
+    const uploadBody = fetchMock.mock.calls[0]?.[1]?.body
     expect(uploadBody).toBeInstanceOf(FormData)
     expect((uploadBody as FormData).get('storage_backend')).toBe('neon')
 
-    const jobBody = JSON.parse(String(fetchMock.mock.calls[7]?.[1]?.body))
+    const jobBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))
     expect(jobBody.root_lm).toEqual({ provider_id: 'prov-openai', model: 'gpt-5' })
     expect(jobBody.reflection_lm_config).toEqual({ provider_id: 'prov-openai', model: 'gpt-5' })
   })
@@ -555,7 +532,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     vi.unstubAllGlobals()
   })
 
-  it('renders page shell with 5 tabs (Runs, Metrics, Datasets, Providers, CLI & Environment), process guide, targets, banner, history, and CLI capabilities', () => {
+  it('renders page shell with 4 tabs (Runs, Metrics, Datasets, CLI & Environment), process guide, targets, banner, history, and CLI capabilities', () => {
     const api = createApi('token')
 
     const pageHtml = renderToStaticMarkup(
@@ -574,7 +551,7 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(pageHtml).toContain('Runs')
     expect(pageHtml).toContain('Metrics')
     expect(pageHtml).toContain('Datasets')
-    expect(pageHtml).toContain('Providers')
+    expect(pageHtml).not.toContain('Providers')
     expect(pageHtml).toContain('CLI &amp; Environment')
     expect(pageHtml).toContain('How optimization works')
 
@@ -679,61 +656,6 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
     expect(inherited).not.toContain('Workspace default')
   })
 
-  it('renders ProvidersSection cards, masked hints, keyless local provider, and encryption warning banner', () => {
-    const api = createApi('token')
-    const html = renderToStaticMarkup(
-      <TooltipProvider>
-        <ProvidersSection dialects={[]}
-          loadError={null}
-          onRetry={() => {}}
-          api={api}
-          providers={MOCK_PROVIDERS}
-          encryptionConfigured={false}
-          allowPrivateEndpoints={false}
-          loading={false}
-          onChanged={() => {}}
-        />
-      </TooltipProvider>,
-    )
-    expect(html).toContain('FLEET_CREDENTIALS_ENCRYPTION_KEY is not configured')
-    expect(html).toContain('Fernet.generate_key()')
-    expect(html).toContain('OpenAI Prod')
-    expect(html).toContain('sk-...9a4f')
-    expect(html).toContain('Responses API')
-    expect(html).toContain('Local Ollama')
-    expect(html).toContain('No API key')
-    expect(html).toContain('Fetch /models')
-    expect(html).toContain('provider-card-prov-openai')
-
-    const rows = renderToStaticMarkup(
-      <TooltipProvider>
-        <ProvidersSection dialects={[]} api={api} providers={MOCK_PROVIDERS} layout="rows"
-          encryptionConfigured allowPrivateEndpoints={false} loading={false}
-          loadError={null} onRetry={() => {}} onChanged={() => {}} onOpenModels={() => {}} />
-      </TooltipProvider>,
-    )
-    expect(rows).toContain('provider-row-prov-openai')
-    expect(rows).not.toContain('provider-card-')
-    expect(rows).toContain('sk-...9a4f')
-    expect(rows).toContain('Fetch /models')
-    expect(rows).toContain('Open Models')
-    expect(rows).toContain('Edit provider OpenAI Prod')
-    expect(rows).toContain('Delete provider OpenAI Prod')
-  })
-
-  it('shows provider fetch errors with a retry action instead of an empty registry', () => {
-    const html = renderToStaticMarkup(
-      <TooltipProvider>
-        <ProvidersSection dialects={[]} api={createApi('token')} providers={null} loading={false}
-          encryptionConfigured allowPrivateEndpoints={false} onChanged={() => {}}
-          loadError="Service unavailable" onRetry={() => {}} />
-      </TooltipProvider>,
-    )
-    expect(html).toContain('Service unavailable')
-    expect(html).toContain('Retry')
-    expect(html).not.toContain('No custom LLM providers registered yet')
-  })
-
   it('renders DatasetsSection with Neon uploads, dropzone, and storage badges', () => {
     const api = createApi('token')
     const html = renderToStaticMarkup(
@@ -770,14 +692,13 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
             defaults={{ target: 'rlm' }}
             onClose={() => {}}
             onStarted={() => {}}
-            onManageProviders={() => {}}
           />
         </Dialog>
       </TooltipProvider>,
     )
     expect(rlmFormHtml).toContain('Root LM (agent being optimized)')
     expect(rlmFormHtml).toContain('Reflection LM (GEPA prompt editor)')
-    expect(rlmFormHtml).toContain('Manage providers…')
+    expect(rlmFormHtml).toContain('Add providers in Settings')
     expect(rlmFormHtml).not.toContain('Use local DSPy interpreter')
 
     const nonJevReanchorHtml = renderToStaticMarkup(
@@ -794,7 +715,6 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
             }}
             onClose={() => {}}
             onStarted={() => {}}
-            onManageProviders={() => {}}
           />
         </Dialog>
       </TooltipProvider>,
@@ -915,7 +835,6 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
               defaults={{ target: 'skills', decisionLm }}
               onClose={() => {}}
               onStarted={() => {}}
-              onManageProviders={() => {}}
             />
           </Dialog>
         </TooltipProvider>,
@@ -1007,7 +926,6 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
             defaults={{ comparisonJobId: MOCK_RLM_JOB.id, disableCache: false, localInterpreter: true }}
             onClose={() => {}}
             onStarted={() => {}}
-            onManageProviders={() => {}}
           />
         </Dialog>
       </TooltipProvider>,
@@ -1037,7 +955,6 @@ describe('Optimization Control Plane SSR rendering & v2 UX components', () => {
             defaults={{ target: 'rlm', datasetId: FLEET_CHALLENGE_DATASET, experiment: 'search' }}
             onClose={() => {}}
             onStarted={() => {}}
-            onManageProviders={() => {}}
           />
         </Dialog>
       </TooltipProvider>,
