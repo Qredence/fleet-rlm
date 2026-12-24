@@ -375,10 +375,18 @@ async def test_cancelling_stops_the_worker(settings, saved, script, how, tmp_pat
 
 async def test_a_worker_that_ignores_the_request_is_killed(settings, saved, script, monkeypatch):
     monkeypatch.setattr(optimize_runs, "_STOP_SECONDS", 0.2)
-    workers = script("signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)")
-    saved.running = False
+    workers = script(
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print(json.dumps({'progress': {'stage': 'Improving'}}), flush=True); time.sleep(60)"
+    )
+    seen = []
+    task = asyncio.create_task(_supervise(settings, saved, seen))
     async with asyncio.timeout(10):
-        await _supervise(settings, saved)
+        # A signal that arrives before the worker ignores it would stop the worker.
+        while not seen:
+            await asyncio.sleep(0.01)
+        saved.running = False
+        await task
     assert workers[0].returncode == -9 and saved.outcome[0] != "completed"
 
 
