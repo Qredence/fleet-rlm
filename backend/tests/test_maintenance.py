@@ -1,13 +1,13 @@
 """Shared installed skills and operator recovery against a migrated Postgres branch."""
 
 import asyncio
-import hashlib
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import delete, update
+from support.db import call
 
 from fleet_rlm import db as store
 from fleet_rlm import maintenance
@@ -21,23 +21,18 @@ def _markdown(name: str, body: str = "Follow the checklist.") -> bytes:
 
 async def _forget_skills(db: store.SessionFactory, *names: str) -> None:
     async with db.begin() as connection:
-        await connection.execute(
-            delete(store.InstalledSkill).where(store.InstalledSkill.name.in_(names))
-        )
+        await connection.execute(delete(store.Skill).where(store.Skill.name.in_(names)))
 
 
 async def test_installed_skill_rows_are_written_once_per_name(db):
     name = f"shared-{uuid4().hex[:8]}"
     content = _markdown(name)
     try:
-        created = await asyncio.gather(*(store.install_skill(db, name, content) for _ in range(5)))
-        assert sorted(created) == [False, False, False, False, True]
-        assert await store.install_skill(db, name, content) is False
-        with pytest.raises(store.InstalledSkillConflictError):
-            await store.install_skill(db, name, _markdown(name, "Different rules."))
-        (row,) = [row for row in await store.list_installed_skills(db) if row.name == name]
-        assert row.markdown.encode() == content
-        assert row.sha256 == hashlib.sha256(content).hexdigest()
+        await asyncio.gather(*(call(db, store.install_skill, name, content) for _ in range(5)))
+        await call(db, store.install_skill, name, content)
+        with pytest.raises(store.SkillConflictError):
+            await call(db, store.install_skill, name, _markdown(name, "Different rules."))
+        assert (await call(db, store.list_installed_skills)).count(content) == 1
     finally:
         await _forget_skills(db, name)
 

@@ -348,26 +348,27 @@ async def evaluate(
             async with test_session(f"{repeat} skill-creator") as source:
                 engine, db = create_db(settings)
                 try:
-                    await save_or_update_memory(
-                        db,
-                        session_id=UUID(source),
-                        approved=True,
-                        content=(
-                            f"For depot {run_tag}-{repeat} receipt audits "
-                            f"with three or more receipts, return {token}."
-                        ),
-                    )
-                    await save_or_update_memory(
-                        db,
-                        session_id=UUID(source),
-                        content=f"For receipt audits, also print {pending}.",
-                    )
-                    global_rule = await save_or_update_memory(
-                        db,
-                        session_id=None,
-                        approved=True,
-                        content=f"For receipt audits, also print {global_token}.",
-                    )
+                    async with db.begin() as connection:
+                        await save_or_update_memory(
+                            connection,
+                            session_id=UUID(source),
+                            approved=True,
+                            content=(
+                                f"For depot {run_tag}-{repeat} receipt audits "
+                                f"with three or more receipts, return {token}."
+                            ),
+                        )
+                        await save_or_update_memory(
+                            connection,
+                            session_id=UUID(source),
+                            content=f"For receipt audits, also print {pending}.",
+                        )
+                        global_rule = await save_or_update_memory(
+                            connection,
+                            session_id=None,
+                            approved=True,
+                            content=f"For receipt audits, also print {global_token}.",
+                        )
                     global_id = global_rule.id
                     draft = await turn(
                         source,

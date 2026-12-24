@@ -32,10 +32,7 @@ export function useProjectKnowledge(api: FleetApi, project: Project) {
       api.projectSkills(project.id, signal),
     ]).then(([memories, skills, owned]) => {
       if (signal.aborted) return
-      setKnowledge({
-        memories: memories.filter((item) => item.procedure_scope !== 'global'),
-        skills, owned,
-      })
+      setKnowledge({ memories, skills, owned })
       setError('')
     }).catch((failure) => {
       if (!signal.aborted) setError(errorMessage(failure))

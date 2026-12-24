@@ -102,32 +102,32 @@ export interface MemoryFilters {
   memory_id?: string
   approved?: boolean
   kind?: MemoryKind
-  scope?: Exclude<MemoryScope, 'project'>
+  scope?: MemoryScope
   q?: string
   before_id?: string
   limit?: number
 }
 
 export interface Memory {
-  origin_session_id?: string | null
-  origin_run_id?: string | null
   id: string
-  session_id: string | null
-  source_run_id: string | null
-  skill_name: string | null
-  procedure_scope: MemoryScope | null
+  kind: MemoryKind
+  /** Which threads can recall it. */
+  scope: MemoryScope
   suggested_scope: MemoryScope | null
+  /** The thread it came from, until that thread is deleted. */
+  origin_session_id: string | null
+  /** Its project, or the project of the thread it came from. */
+  project_id: string | null
+  skill_name: string | null
   content: string
   approved: boolean
   created_at: string
-  /** The source session's project. Only its procedures can be shared with that project. */
-  project_id?: string | null
 }
 
 export type MemoryEdit =
   | { content: string; approved?: boolean }
   | { approved: boolean }
-  | { approved: true; procedure_scope: MemoryScope }
+  | { approved: true; scope: MemoryScope }
 
 export interface Skill {
   name: string

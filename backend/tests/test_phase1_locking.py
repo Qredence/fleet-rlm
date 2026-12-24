@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DataError, IntegrityError
+from support.db import call
 
 from fleet_rlm.config import Settings
 from fleet_rlm.db import (
@@ -499,51 +500,59 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
     token = f"nebula{uuid4().hex[:8]}"
     calibration_token = f"calibration{uuid4().hex[:8]}"
     try:
-        global_approved = await save_or_update_memory(
+        global_approved = await call(
             db,
+            save_or_update_memory,
             session_id=None,
             content=f"Global {token} guideline for deterministic outputs",
             approved=True,
         )
         global_ids.append(global_approved.id)
 
-        global_draft = await save_or_update_memory(
+        global_draft = await call(
             db,
+            save_or_update_memory,
             session_id=None,
             content=f"Global {token} unapproved draft note",
             approved=False,
         )
         global_ids.append(global_draft.id)
 
-        session_a_mem = await save_or_update_memory(
+        session_a_mem = await call(
             db,
+            save_or_update_memory,
             session_id=session_a.id,
             content=f"Session A {token} {calibration_token} result",
             approved=True,
         )
-        session_b_mem = await save_or_update_memory(
+        session_b_mem = await call(
             db,
+            save_or_update_memory,
             session_id=session_b.id,
             content=f"Session B {token} private metric",
             approved=True,
         )
-        await save_or_update_memory(
-            db, session_id=session_a.id, content="Pending calibration proposal", approved=False
+        await call(
+            db,
+            save_or_update_memory,
+            session_id=session_a.id,
+            content="Pending calibration proposal",
+            approved=False,
         )
 
-        global_hits = await search_memories(db, None, token)
+        global_hits = await call(db, search_memories, None, token)
         assert [m.id for m in global_hits] == [global_approved.id]
 
-        global_hits_all = await search_memories(db, None, token, include_unapproved=True)
+        global_hits_all = await call(db, search_memories, None, token, include_unapproved=True)
         assert {m.id for m in global_hits_all} == {global_approved.id, global_draft.id}
 
-        session_a_hits = await search_memories(db, session_a.id, token)
+        session_a_hits = await call(db, search_memories, session_a.id, token)
         assert {m.id for m in session_a_hits} == {global_approved.id, session_a_mem.id}
         assert session_b_mem.id not in {m.id for m in session_a_hits}
 
         # Multi-word conversational prompt with extra words still matches via relaxed OR fallback.
-        conversational_hits = await search_memories(
-            db, session_a.id, f"{token} unmatched{uuid4().hex[:8]}"
+        conversational_hits = await call(
+            db, search_memories, session_a.id, f"{token} unmatched{uuid4().hex[:8]}"
         )
         assert {m.id for m in conversational_hits} == {global_approved.id, session_a_mem.id}
         assert session_b_mem.id not in {m.id for m in conversational_hits}
@@ -551,24 +560,25 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
         # Fixture-specific terms keep both overlap cases independent of existing global memories.
         unmatched_terms = f"samples{uuid4().hex[:8]} analysis{uuid4().hex[:8]}"
         incidental_prompt = f"{token} {unmatched_terms}"
-        assert await search_memories(db, session_a.id, incidental_prompt) == []
+        assert await call(db, search_memories, session_a.id, incidental_prompt) == []
         topical_prompt = f"{token} {calibration_token} {unmatched_terms}"
-        topical_hits = await search_memories(db, session_a.id, topical_prompt)
+        topical_hits = await call(db, search_memories, session_a.id, topical_prompt)
         assert [m.id for m in topical_hits] == [session_a_mem.id]
 
         ledger_terms = " ".join(f"ledger{row:05d}" for row in range(50_000))
-        large_prompt_hits = await search_memories(
-            db, session_a.id, f"{topical_prompt} {ledger_terms}"
+        large_prompt_hits = await call(
+            db, search_memories, session_a.id, f"{topical_prompt} {ledger_terms}"
         )
         assert [m.id for m in large_prompt_hits] == [session_a_mem.id]
 
         # Ordinary prompts without lexical matches should not receive arbitrary memories.
-        assert await search_memories(db, session_a.id, f"unmatched{uuid4().hex[:8]}") == []
-        synthesis_memories = await list_approved_session_memories(db, session_a.id)
+        assert await call(db, search_memories, session_a.id, f"unmatched{uuid4().hex[:8]}") == []
+        synthesis_memories = await call(db, list_approved_session_memories, session_a.id)
         assert [memory.id for memory in synthesis_memories] == [session_a_mem.id]
 
-        updated_session_a = await save_or_update_memory(
+        updated_session_a = await call(
             db,
+            save_or_update_memory,
             session_id=session_a.id,
             content=f"Session A {token} revised calibration schema",
             approved=True,
@@ -577,8 +587,9 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
         assert updated_session_a.id == session_a_mem.id
         assert "revised calibration schema" in updated_session_a.content
 
-        promoted_global = await save_or_update_memory(
+        promoted_global = await call(
             db,
+            save_or_update_memory,
             session_id=None,
             content=f"Global {token} approved note",
             approved=True,
@@ -587,12 +598,13 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
         assert promoted_global.id == global_draft.id
         assert promoted_global.approved is True
 
-        global_hits_after = await search_memories(db, None, token)
+        global_hits_after = await call(db, search_memories, None, token)
         assert {m.id for m in global_hits_after} == {global_approved.id, global_draft.id}
 
         with pytest.raises(LookupError):
-            await save_or_update_memory(
+            await call(
                 db,
+                save_or_update_memory,
                 session_id=session_b.id,
                 content="Wrong scope update",
                 approved=True,
@@ -611,29 +623,45 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
     session = await create_session(db, title="Memory review")
     other = await create_session(db, title="Other memory review")
     token = f"orbit{uuid4().hex[:8]}"
-    global_fact = None
     try:
-        global_fact = await save_or_update_memory(
-            db, session_id=None, content=f"{token} global fact", approved=True
+        global_fact = await call(
+            db,
+            save_or_update_memory,
+            session_id=None,
+            content=f"{token} global fact",
+            approved=True,
         )
-        fact = await save_or_update_memory(
-            db, session_id=session.id, content=f"{token} source fact", approved=False
+        fact = await call(
+            db,
+            save_or_update_memory,
+            session_id=session.id,
+            content=f"{token} source fact",
+            approved=False,
         )
         procedures = []
-        for scope in ("global", "session", None):
+        for scope in ("global", "session", "session"):
             run = await start_run(db, session.id, "Memory review source")
             assert await finish_run(db, run.id, status="completed")
-            memory = await save_turn_memory(
-                db, session.id, run.id, content=f"{token} calibration procedure", skill_name=None
+            memory = await call(
+                db,
+                save_turn_memory,
+                session.id,
+                run.id,
+                content=f"{token} calibration procedure",
+                skill_name=None,
             )
             async with db.begin() as connection:
                 await connection.execute(
                     update(Memory)
                     .where(Memory.id == memory.id)
-                    .values(procedure_scope=scope, approved=True)
+                    .values(
+                        scope=scope,
+                        session_id=session.id if scope == "session" else None,
+                        approved=True,
+                    )
                 )
             procedures.append(memory)
-        promoted, local, legacy = procedures
+        promoted, local, latest = procedures
         async with db() as connection:
             rows = await list_memories(connection, scope="global", q=token)
             assert {row.id for row in rows} == {promoted.id, global_fact.id}
@@ -641,7 +669,7 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
             rows = await list_memories(
                 connection, session_id=session.id, scope="global", kind="procedure", approved=True
             )
-            assert [(row.id, row.session_id) for row in rows] == [(promoted.id, session.id)]
+            assert [(row.id, row.origin_session_id) for row in rows] == [(promoted.id, session.id)]
             assert not await list_memories(connection, session_id=other.id, scope="global")
             rows = await list_memories(
                 connection,
@@ -650,11 +678,11 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
                 kind="procedure",
                 q=f'{token} "calibration procedure"',
             )
-            assert [row.id for row in rows] == sorted([local.id, legacy.id], reverse=True)
+            assert [row.id for row in rows] == sorted([local.id, latest.id], reverse=True)
             assert not await list_memories(connection, q=f"{token} absent{uuid4().hex}")
 
             first = await list_memories(connection, session_id=session.id, limit=2)
-            assert [row.id for row in first] == [legacy.id, local.id]
+            assert [row.id for row in first] == [latest.id, local.id]
 
         # A cursor remains useful even when its anchor row has been removed.
         async with db.begin() as connection:
@@ -669,20 +697,20 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
                 promoted.id
             ]
 
-        # Hide pending-deletion memories from browsing, search, and exact-ID links.
+        # A thread pending deletion hides what goes with it, not what every thread shares.
         async with db.begin() as connection:
             await connection.execute(
                 update(Session).where(Session.id == session.id).values(deleting=True)
             )
         async with db() as connection:
-            assert not await list_memories(connection, session_id=session.id)
-            assert not await list_memories(connection, memory_id=promoted.id)
+            rows = await list_memories(connection, session_id=session.id)
+            assert [row.id for row in rows] == [promoted.id]
+            assert not await list_memories(connection, memory_id=latest.id)
             rows = await list_memories(connection, scope="global", q=token)
-            assert [row.id for row in rows] == [global_fact.id]
+            assert {row.id for row in rows} == {global_fact.id, promoted.id}
     finally:
         async with db.begin() as connection:
-            if global_fact is not None:
-                await connection.execute(delete(Memory).where(Memory.id == global_fact.id))
+            await connection.execute(delete(Memory).where(Memory.content.startswith(token)))
             await connection.execute(delete(Session).where(Session.id.in_([session.id, other.id])))
 
 
@@ -691,6 +719,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
 ) -> None:
     session = await create_session(db, title="Procedure recall")
     created = [session.id]
+    shared = []
     try:
         other = await create_session(db, title="Cross-session procedure recall")
         created.append(other.id)
@@ -698,13 +727,14 @@ async def test_procedure_recall_requires_approval_scope_and_context(
         assert await finish_run(db, typed.id, status="completed")
         generic = await start_run(db, session.id, "Verify migration revisions")
         assert await finish_run(db, generic.id, status="completed")
-        assert await get_turn_for_refinement(db, other.id, typed.id) is None
+        assert await call(db, get_turn_for_refinement, other.id, typed.id) is None
         procedure_query = f"Narrow the source after a truncated extract {uuid4().hex}"
 
         targeted, duplicate = await asyncio.gather(
             *(
-                save_turn_memory(
+                call(
                     db,
+                    save_turn_memory,
                     session.id,
                     typed.id,
                     content=procedure_query,
@@ -715,58 +745,68 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             )
         )
         assert targeted.id == duplicate.id and targeted.approved is False
-        assert targeted.procedure_scope == "session" and targeted.suggested_scope == "global"
-        source = await get_turn_for_refinement(db, session.id, typed.id)
+        assert targeted.scope == "session" and targeted.suggested_scope == "global"
+        source = await call(db, get_turn_for_refinement, session.id, typed.id)
         assert source is not None and source[1] is not None and source[1].id == targeted.id
         query = f"Verify migration revisions {uuid4().hex}"
-        general = await save_turn_memory(
+        general = await call(
             db,
+            save_turn_memory,
             session.id,
             generic.id,
             content=f"{query} before deploying.",
             skill_name=None,
         )
-        assert await recall_procedures(db, session.id, query, ["web-research"]) == []
+        shared.extend([targeted.id, general.id])
+        assert await call(db, recall_procedures, session.id, query, ["web-research"]) == []
         async with db.begin() as connection:
             await connection.execute(
                 update(Memory).where(Memory.session_id == session.id).values(approved=True)
             )
-        recalled = await recall_procedures(db, session.id, query, ["web-research"])
+        recalled = await call(db, recall_procedures, session.id, query, ["web-research"])
         assert [memory.id for memory in recalled] == [targeted.id, general.id]
-        recalled = await recall_procedures(db, session.id, query, ["xlsx"])
+        recalled = await call(db, recall_procedures, session.id, query, ["xlsx"])
         assert [memory.id for memory in recalled] == [general.id]
         assert targeted.id not in {
             memory.id
-            for memory in await recall_procedures(db, other.id, procedure_query, ["web-research"])
+            for memory in await call(
+                db, recall_procedures, other.id, procedure_query, ["web-research"]
+            )
         }
 
-        facts = await search_memories(db, session.id, query, include_unapproved=True)
+        facts = await call(db, search_memories, session.id, query, include_unapproved=True)
         assert general.id not in {memory.id for memory in facts}
         with pytest.raises(LookupError):
-            await save_or_update_memory(
-                db, session_id=session.id, content="Attempted fact update", memory_id=targeted.id
+            await call(
+                db,
+                save_or_update_memory,
+                session_id=session.id,
+                content="Attempted fact update",
+                memory_id=targeted.id,
             )
         async with db.begin() as connection:
             await connection.execute(
-                update(Memory).where(Memory.id == targeted.id).values(procedure_scope="global")
+                update(Memory)
+                .where(Memory.id == targeted.id)
+                .values(scope="global", session_id=None)
             )
-        recalled = await recall_procedures(db, other.id, procedure_query, ["web-research"])
-        assert recalled[0].id == targeted.id and recalled[0].session_id == session.id
-        assert recalled[0].source_run_id == typed.id
+        recalled = await call(db, recall_procedures, other.id, procedure_query, ["web-research"])
+        assert recalled[0].id == targeted.id and recalled[0].origin_session_id == session.id
+        assert recalled[0].origin_run_id == typed.id
         for task, skills in (
             (procedure_query, []),
             (procedure_query, ["xlsx"]),
             ("Count wild orchid species", ["web-research"]),
         ):
             assert targeted.id not in {
-                memory.id for memory in await recall_procedures(db, other.id, task, skills)
+                memory.id for memory in await call(db, recall_procedures, other.id, task, skills)
             }
-        recalled = await recall_procedures(
-            db, session.id, f"{query} {procedure_query}", ["web-research"]
+        recalled = await call(
+            db, recall_procedures, session.id, f"{query} {procedure_query}", ["web-research"]
         )
         assert [memory.id for memory in recalled] == [general.id, targeted.id]
         assert targeted.id not in {
-            memory.id for memory in await search_memories(db, other.id, procedure_query)
+            memory.id for memory in await call(db, search_memories, other.id, procedure_query)
         }
         async with db.begin() as connection:
             await connection.execute(
@@ -774,23 +814,30 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             )
         assert targeted.id not in {
             memory.id
-            for memory in await recall_procedures(db, other.id, procedure_query, ["web-research"])
+            for memory in await call(
+                db, recall_procedures, other.id, procedure_query, ["web-research"]
+            )
         }
         async with db.begin() as connection:
             await connection.execute(
-                update(Memory).where(Memory.id == general.id).values(procedure_scope="global")
+                update(Memory)
+                .where(Memory.id == general.id)
+                .values(scope="global", session_id=None)
             )
-        recalled = await recall_procedures(db, other.id, query, [])
+        recalled = await call(db, recall_procedures, other.id, query, [])
         assert recalled[0].id == general.id
         async with db.begin() as connection:
             await connection.execute(
                 update(Memory).where(Memory.id == targeted.id).values(approved=True)
             )
             await connection.execute(delete(Session).where(Session.id == session.id))
-        async with db() as connection:
-            assert await connection.get(Memory, targeted.id) is None
+        # Deleting a thread keeps the procedures it shared with every thread.
+        recalled = await call(db, recall_procedures, other.id, query, [])
+        assert recalled[0].id == general.id
+        assert recalled[0].origin_session_id is None and recalled[0].origin_run_id is None
     finally:
         async with db.begin() as connection:
+            await connection.execute(delete(Memory).where(Memory.id.in_(shared)))
             await connection.execute(delete(Session).where(Session.id.in_(created)))
 
 
@@ -798,7 +845,7 @@ async def test_workspace_settings_overrides_lifecycle(db: SessionFactory) -> Non
     async with db() as connection:
         existing = await connection.get(WorkspaceSettings, 1)
         prior_exists = existing is not None
-        prior_overrides = dict(existing.overrides_json) if existing is not None else None
+        prior_overrides = dict(existing.overrides) if existing is not None else None
     try:
         assert await reset_workspace_settings_overrides(db) == {}
         assert await get_workspace_settings_overrides(db) == {}
@@ -824,9 +871,9 @@ async def test_workspace_settings_overrides_lifecycle(db: SessionFactory) -> Non
             else:
                 await connection.execute(
                     insert(WorkspaceSettings)
-                    .values(id=1, overrides_json=prior_overrides or {})
+                    .values(id=1, overrides=prior_overrides or {})
                     .on_conflict_do_update(
                         index_elements=[WorkspaceSettings.id],
-                        set_={"overrides_json": prior_overrides or {}, "updated_at": func.now()},
+                        set_={"overrides": prior_overrides or {}, "updated_at": func.now()},
                     )
                 )

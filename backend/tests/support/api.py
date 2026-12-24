@@ -48,7 +48,7 @@ class OfflineStore:
         self.ui_messages_by_session: dict[UUID, list[dict]] = {}
         self.statements = []
         self.workspace_overrides = {}
-        self.installed_skills: dict[str, db.InstalledSkill] = {}
+        self.skills: dict[str, bytes] = {}
 
     @property
     def active(self) -> UUID | None:
@@ -61,19 +61,12 @@ class OfflineStore:
         else:
             self.active_by_session[self.session_id] = value
 
-    async def list_installed_skills(self, _db):
-        return [self.installed_skills[name] for name in sorted(self.installed_skills)]
+    async def list_installed_skills(self, _db, _project_id=None):
+        return [self.skills[name] for name in sorted(self.skills)]
 
-    async def install_skill(self, _db, name, content):
-        digest = hashlib.sha256(content).hexdigest()
-        if (stored := self.installed_skills.get(name)) is not None:
-            if stored.sha256 != digest:
-                raise db.InstalledSkillConflictError(f"Skill '{name}' already exists")
-            return False
-        self.installed_skills[name] = db.InstalledSkill(
-            name=name, markdown=content.decode(), sha256=digest
-        )
-        return True
+    async def install_skill(self, _db, name, content, _project_id=None):
+        if self.skills.setdefault(name, content) != content:
+            raise db.SkillConflictError(f"Skill '{name}' already exists")
 
     @asynccontextmanager
     async def __call__(self):
@@ -85,7 +78,7 @@ class OfflineStore:
 
     @asynccontextmanager
     async def begin(self):
-        yield
+        yield self
 
     async def get(self, model, identity, **_options):
         if model is db.Session:
@@ -139,8 +132,8 @@ class OfflineStore:
             rows = list(self.memories.values())
             if "id_1" in params:
                 rows = [item for item in rows if item.id == params["id_1"]]
-            if "session_id_1" in params:
-                rows = [item for item in rows if item.session_id == params["session_id_1"]]
+            if source := params.get("origin_session_id_1"):
+                rows = [item for item in rows if item.origin_session_id == source]
             if "memories.approved IS true" in sql:
                 rows = [item for item in rows if item.approved is True]
             elif "memories.approved IS false" in sql:

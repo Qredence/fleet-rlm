@@ -19,11 +19,8 @@ from .core import completed_turns, lock_session, on_conflict, require_running
 from .files import publish_files
 from .models import (
     RUNNING_INDEX,
-    SESSION_WRITE_LOCK,
     Deliverable,
     JsonObject,
-    Memory,
-    MemoryScope,
     Project,
     Run,
     Session,
@@ -148,7 +145,7 @@ async def start_run(
             policy = policy_snapshot(project) if project is not None else None
             if admit is not None:
                 admit(policy)
-            overrides = select(WorkspaceSettings.overrides_json).where(WorkspaceSettings.id == 1)
+            overrides = select(WorkspaceSettings.overrides).where(WorkspaceSettings.id == 1)
             run = insert(Run).values(
                 session_id=session_id,
                 prompt=prompt,
@@ -321,63 +318,6 @@ async def get_session_ui_message_page(
         if ui_parts:
             messages.append({"id": str(run_id), "role": "assistant", "parts": ui_parts})
     return messages, next_before
-
-
-async def get_turn_for_refinement(
-    db: SessionFactory, session_id: UUID, run_id: UUID
-) -> tuple[Run, Memory | None] | None:
-    query = (
-        select(Run, Memory)
-        .join(Session, Session.id == Run.session_id)
-        .outerjoin(Memory, Memory.source_run_id == Run.id)
-        .where(
-            Run.id == run_id,
-            Run.session_id == session_id,
-            Session.deleting.is_(False),
-        )
-    )
-    async with db() as connection:
-        row = (await connection.execute(query)).one_or_none()
-        return (row[0], row[1]) if row is not None else None
-
-
-async def save_turn_memory(
-    db: SessionFactory,
-    session_id: UUID,
-    run_id: UUID,
-    *,
-    content: str,
-    skill_name: str | None,
-    suggested_scope: MemoryScope | None = None,
-) -> Memory:
-    async with db.begin() as connection:
-        # Recheck the source after the model call and serialize concurrent saves for this session.
-        source = await connection.scalar(
-            select(Session.id)
-            .join(Run, Run.session_id == Session.id)
-            .where(
-                Session.id == session_id,
-                Session.deleting.is_(False),
-                Run.id == run_id,
-                Run.status == "completed",
-            )
-            .with_for_update(of=Session, **SESSION_WRITE_LOCK)
-        )
-        if source is None:
-            raise SessionNotFoundError(session_id)
-        existing = await connection.scalar(select(Memory).where(Memory.source_run_id == run_id))
-        if existing is not None:
-            return existing
-        memory = Memory(
-            session_id=session_id,
-            source_run_id=run_id,
-            content=content,
-            skill_name=skill_name,
-            procedure_scope="session",
-            suggested_scope=suggested_scope,
-        )
-        connection.add(memory)
-    return memory
 
 
 async def get_session_prior_turns(

@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from .. import db as store
-from ..db.models import ProjectSkill
 from ..interpreter import safe_workspace_component
 from ..runtime import Runtime
 from ..skills import SkillRegistry
@@ -42,17 +41,8 @@ DbDep = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
 async def skill_registry(runtime: Runtime, project_id: UUID | None = None) -> SkillRegistry:
     """Bundled skills plus the installed skills that every worker reads from Postgres."""
-    rows = await store.list_installed_skills(runtime.sessionmaker)
-    documents: list[bytes] = []
-    if project_id is not None:
-        async with runtime.sessionmaker() as db:
-            documents.extend(
-                body.encode()
-                for body in await db.scalars(
-                    select(ProjectSkill.markdown).where(ProjectSkill.project_id == project_id)
-                )
-            )
-    documents.extend(row.markdown.encode() for row in rows)
+    async with runtime.sessionmaker() as db:
+        documents = await store.list_installed_skills(db, project_id)
     return await asyncio.to_thread(runtime.skills.with_installed, documents)
 
 

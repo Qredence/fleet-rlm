@@ -156,7 +156,7 @@ export function TurnDetailsActivity({ details, refine }: {
               {refining ? 'Saving…' : 'Save as procedure'}
             </Button>
           ) : memory ? (
-            <Link className="text-sm underline" to={`/memories?session_id=${memory.session_id}&memory_id=${memory.id}`}>
+            <Link className="text-sm underline" to={`/memories?session_id=${memory.origin_session_id}&memory_id=${memory.id}`}>
               Review procedure
             </Link>
           ) : <span role="status" className="text-sm">Fleet found no procedure to save in this turn.</span>}

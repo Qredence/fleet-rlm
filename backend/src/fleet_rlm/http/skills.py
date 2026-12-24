@@ -4,11 +4,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.dialects.postgresql import insert
 
 from .. import db as store
-from ..db.models import ProjectSkill
-from ..db.projects import lock_member
+from ..db.projects import lock_active_project
 from ..skills import MAX_SKILL_BYTES
 from ..storage import StorageIntegrityError
 from .dependencies import RuntimeDep, skill_registry
@@ -75,33 +73,12 @@ async def install_skill(session_id: UUID, payload: SkillInstall, runtime: Runtim
         raise HTTPException(409, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
+    member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
     try:
-        member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
-        if member.project_id:
-            await _install_project_skill(
-                runtime, session_id, member.project_id, skill.name, content
-            )
-        else:
-            await store.install_skill(runtime.sessionmaker, skill.name, content)
-    except store.InstalledSkillConflictError as error:
+        async with runtime.sessionmaker.begin() as db:
+            if member.project_id:
+                await lock_active_project(db, member.project_id)
+            await store.install_skill(db, skill.name, content, member.project_id)
+    except store.SkillConflictError as error:
         raise HTTPException(409, str(error)) from error
     return SkillView.model_validate(skill)
-
-
-async def _install_project_skill(
-    runtime: RuntimeDep, session_id: UUID, project_id: UUID, name: str, content: bytes
-) -> None:
-    registry = await skill_registry(runtime)
-    if name in registry.pin_names():
-        raise HTTPException(409, "Skill already exists in the workspace")
-    async with runtime.sessionmaker.begin() as db:
-        await lock_member(db, session_id)
-        body = content.decode()
-        await db.execute(
-            insert(ProjectSkill)
-            .values(project_id=project_id, name=name, markdown=body)
-            .on_conflict_do_nothing()
-        )
-        stored = await db.get(ProjectSkill, (project_id, name))
-        if not stored or stored.markdown != body:
-            raise HTTPException(409, "Project Skill name already in use")

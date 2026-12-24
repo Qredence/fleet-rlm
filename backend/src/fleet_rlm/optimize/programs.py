@@ -69,7 +69,7 @@ def _lm(job: Job, settings: Settings, role: ModelRole) -> dspy.LM:
 
 def _registry(job: Job, settings: Settings) -> skills.SkillRegistry:
     registry = skills.SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-    return registry.with_installed(text.encode() for text in job.installed_skills)
+    return registry.with_installed(job.installed_skills)
 
 
 def _agent(job: Job, settings: Settings, on_case: Callable[[], object], run: Run) -> Work:

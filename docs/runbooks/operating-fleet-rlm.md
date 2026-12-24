@@ -140,7 +140,7 @@ A run migrates and tests a disposable branch, then deletes it in teardown. A one
 
 ## Share installed skills across workers
 
-Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores the exact `SKILL.md` text and its SHA-256 in the `installed_skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name, or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Optimizer runs read the installed skills when they start.
+Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores the exact `SKILL.md` text in the `skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name, or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Optimizer runs read the installed skills when they start.
 
 ## Test project publication
 
