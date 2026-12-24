@@ -1,6 +1,6 @@
 ---
 name: recursive-synthesis
-description: Compare conflicting text/log sources to explain incompatible counts, reconcile scope differences, or flag unresolvable claims; also decompose multi-file investigations or large archives via child agents or batched chunks. Not for recomputing single-table totals against a saved report.
+description: Reconcile two or more text/log sources that disagree, or decompose multi-file investigations and large archives via child agents or batched chunks. Not for spreadsheet or single-table recomputation, or for summarizing or presenting one short source, even when it notes an open gap.
 ---
 
 ## Claim ledger & reconciliation
