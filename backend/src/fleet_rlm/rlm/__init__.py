@@ -1,7 +1,6 @@
 """The native DSPy RLM that works in a session's workspace."""
 
 from .adapter import WorkspaceAdapter
-from .history import bound_history, working_events
 from .program import (
     INPUT_NAMES,
     WorkspaceTask,

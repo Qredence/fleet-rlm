@@ -11,6 +11,9 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Within a turn, the agent sees all its earlier steps. Before, it saw a short excerpt of them and often read the same data again. A long turn sends more input tokens per model call, so use a model with a context window of 128,000 tokens or more. **History max chars** now limits only the earlier turns of the conversation.
+- Most Python steps now open with a comment that names the step, and the thread shows it as the step's title.
+- When the agent can't read a source you named, its answer says so first.
 - A turn's activity shows one row per step, with its code, output, tool calls and model call inside. The row is named after the comment that opens the step's code, or numbered if there is none. Saved threads change too, and load about half as much data.
 - `fleet-rlm sandbox` names the reason when Daytona cannot build the image.
 - Settings shows newly saved provider keys as `sk-...9a4f`, without the longer prefix such as `sk-proj-`. A key of eight characters or fewer shows none of its characters.
@@ -29,6 +32,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- `dspy.Predict` and other DSPy modules work in every Python step of a turn. Before, they worked only in the step that first imported DSPy, and later ones failed with "Tool call belongs to a finished execution".
 - An optimization job finishes when its MLflow server is down. Before, it retried for over 100 seconds and then failed.
 - A Python error in a thread no longer starts with a line of Fleet's own code.
 - A long sub-agent request scrolls in its own box, and a long word in a result wraps, so neither stretches the thread.
