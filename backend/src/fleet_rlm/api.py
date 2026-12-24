@@ -4,11 +4,12 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager, closing
+from pathlib import Path
 
 import dspy
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -27,13 +28,14 @@ from .http import (
     settings,
     skills,
 )
-from .http.access import SettingsCORS, WorkspaceAccess, require_auth
+from .http.access import WorkspaceAccess, require_auth
 from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
 from .interpreter import (
     DaytonaError,
     SandboxStartupError,
     make_daytona_client,
 )
+from .resources import bundled
 from .runtime import Runtime
 from .session_cleanup import sweep_objects
 from .skills import SkillRegistry
@@ -145,7 +147,6 @@ async def readiness(runtime: RuntimeDep, db: DbDep) -> dict[str, str]:
 
 
 app.add_middleware(WorkspaceAccess)
-app.add_middleware(SettingsCORS)
 
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (
@@ -161,3 +162,18 @@ for router in (
 ):
     api_router.include_router(router)
 app.include_router(api_router)
+
+
+def serve_web(app: FastAPI, web: Path) -> None:
+    """Serve the built web app from the same address. API routes win over its files."""
+
+    @app.get("/", include_in_schema=False)
+    async def index() -> FileResponse:
+        # This page names the other files of its release, so a browser must not keep an old one.
+        return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
+
+    app.frontend("/", directory=web, fallback=None)
+
+
+if (_web := bundled("web")).is_dir():
+    serve_web(app, _web)

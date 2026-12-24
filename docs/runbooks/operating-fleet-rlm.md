@@ -1,17 +1,17 @@
 # Operating Fleet-RLM
 
-For installation and local startup, start with the [README](../../README.md) and [backend environment example](../../backend/.env.example). To run only the API from PyPI, see [Run the API from PyPI](#run-the-api-from-pypi).
+For installation and local startup, start with the [README](../../README.md) and [backend environment example](../../backend/.env.example). To run Fleet from PyPI, see [Run Fleet from PyPI](#run-fleet-from-pypi).
 
-## Run the API from PyPI
+## Run Fleet from PyPI
 
-The `fleet-rlm` package contains the FastAPI backend, migrations, bundled skills, and sandbox image inputs. It doesn't include the frontend. Use Python 3.13 or 3.14, and run the commands from the directory that will hold `.env`.
+The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. Use Python 3.13 or 3.14, and run the commands from the directory that will hold `.env`.
 
 ```sh
 uv venv && uv pip install fleet-rlm
 uv run fleet-rlm init      # guided setup: write ./.env and check each service
 uv run fleet-rlm sandbox   # build the Daytona image, then test a sandbox
 uv run fleet-rlm migrate   # apply Alembic migrations through head
-uv run fleet-rlm serve     # start the API on 127.0.0.1:8000
+uv run fleet-rlm serve     # start Fleet, then open http://127.0.0.1:8000
 ```
 
 `init` runs four steps, and each step checks its service as soon as you answer:
@@ -21,11 +21,11 @@ uv run fleet-rlm serve     # start the API on 127.0.0.1:8000
 3. **Models.** A provider from the list, the model and sub-model, the provider key, and an optional TypeSafe key for skill routing and memory decisions.
 4. **Extras.** Optional Tavily web research.
 
-A failed check lets you edit the step, retry, or continue. Answers are saved to `.env` (owner-only) after each step, and other lines in the file are kept. Running `init` again shows a summary, so you can edit one step, recheck every service, or finish. To finish, pick any of: build the sandbox image, apply migrations, or start the API.
+A failed check lets you edit the step, retry, or continue. Answers are saved to `.env` (owner-only) after each step, and other lines in the file are kept. Running `init` again shows a summary, so you can edit one step, recheck every service, or finish. To finish, pick any of: build the sandbox image, apply migrations, or start Fleet.
 
 `sandbox` builds the image `fleet-rlm-<version>-dspy-<dspy-version>` from the packaged `Dockerfile`, lock, and skills, then records it as `FLEET_DAYTONA_IMAGE`. Rerunning `sandbox` reuses a ready image. After an upgrade, `serve` asks you to rebuild if the configured image name is from another version.
 
-In an interactive terminal, `serve` offers to install a newer PyPI release with uv (`uv tool upgrade` for a `uv tool` install). It loads `./.env` into the environment, so keys outside the `FLEET_` prefix such as `TYPESAFE_API_KEY` reach the API; variables already set win. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. To serve a separately hosted frontend, add its origin to `FLEET_CORS_ORIGINS`. Other settings are listed in the [backend environment example](../../backend/.env.example).
+In an interactive terminal, `serve` offers to install a newer PyPI release with uv (`uv tool upgrade` for a `uv tool` install). It loads `./.env` into the environment, so keys outside the `FLEET_` prefix such as `TYPESAFE_API_KEY` reach the API; variables already set win. Set `FLEET_NO_UPDATE_CHECK=1` to skip the check. The API and the web app share one address, and Fleet accepts no requests from pages on another one. Other settings are listed in the [backend environment example](../../backend/.env.example).
 
 ## Configure providers and shared access
 

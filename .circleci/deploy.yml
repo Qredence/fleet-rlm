@@ -18,6 +18,19 @@ commands:
             echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
 
 jobs:
+  web:
+    docker:
+      - image: cimg/node:26.15.1
+    steps:
+      - checkout
+      - run:
+          name: Build the web app
+          command: cd frontend && pnpm install --frozen-lockfile && pnpm build
+      - persist_to_workspace:
+          root: .
+          paths:
+            - backend/web
+
   prepare:
     docker: &python
       - image: cimg/python:3.13
@@ -26,6 +39,8 @@ jobs:
       FLEET_RELEASE_SHA: << pipeline.parameters.release_sha >>
     steps:
       - checkout
+      - attach_workspace:
+          at: .
       - install-uv
       - run:
           name: Verify the exact main source and unpublished version
@@ -137,7 +152,10 @@ workflows:
   publish-pypi:
     when: pipeline.git.branch == "main" and pipeline.parameters.release_version != "" and pipeline.parameters.release_sha != ""
     jobs:
-      - prepare
+      - web
+      - prepare:
+          requires:
+            - web
       - check-validation-context:
           context: fleet-pypi-validation-webhook
       - publish:

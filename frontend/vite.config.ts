@@ -12,13 +12,14 @@ export default defineConfig({
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
+  // The backend serves this folder, and its package includes it.
+  build: { outDir: '../backend/web', emptyOutDir: true },
   server: {
     // Also check files that plugins load, not only direct requests.
     fs: { strict: 'extended' },
     proxy: {
       '/api': {
         target: backend,
-        changeOrigin: true,
         configure(proxy) {
           proxy.on('proxyRes', (response) => {
             if (response.headers['content-type']?.startsWith('text/event-stream')) {

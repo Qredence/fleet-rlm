@@ -53,13 +53,6 @@ jobs:
       - run:
           name: Check documentation links and scripts
           command: make check-hygiene
-      - run:
-          name: Verify installed wheel resources
-          command: |
-            cd backend
-            wheel_dir=$(mktemp -d)
-            uv build --wheel --out-dir "$wheel_dir"
-            bash ../.circleci/smoke-wheel.sh "$wheel_dir"/*.whl
 
   backend-py314:
     docker:
@@ -84,13 +77,6 @@ jobs:
           key: v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
           paths:
             - ~/.cache/uv
-      - run:
-          name: Verify installed wheel resources on Python 3.14
-          command: |
-            cd backend
-            wheel_dir=$(mktemp -d)
-            uv build --wheel --out-dir "$wheel_dir"
-            FLEET_SMOKE_PYTHON=3.14 bash ../.circleci/smoke-wheel.sh "$wheel_dir"/*.whl
 
   neon-smoke:
     docker:
@@ -161,6 +147,29 @@ jobs:
       - run:
           name: Build
           command: cd frontend && pnpm build
+      - persist_to_workspace:
+          root: .
+          paths:
+            - backend/web
+
+  wheel-check:
+    docker:
+      - image: cimg/python:3.13
+    environment:
+      UV_LINK_MODE: copy
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - run:
+          name: Install the package with its web app on Python 3.13 and 3.14
+          command: |
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            export PATH="$HOME/.local/bin:$PATH"
+            uv build --out-dir "$PWD/dist" backend
+            for python in 3.13 3.14; do
+              FLEET_SMOKE_PYTHON=$python bash .circleci/smoke-wheel.sh dist/fleet_rlm-*.whl
+            done
 
   skip-notice:
     docker:
@@ -189,6 +198,9 @@ workflows:
       - backend-check
       - backend-py314
       - frontend-check
+      - wheel-check:
+          requires:
+            - frontend-check
 
   backend:
     when: >-

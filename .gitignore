@@ -9,6 +9,7 @@ pytest-of-*/
 .mypy_cache/
 dist/
 build/
+/backend/web/
 .coverage
 .coverage.*
 htmlcov/
