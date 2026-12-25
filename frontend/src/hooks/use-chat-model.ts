@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { errorMessage, type ChatModel, type FleetApi, type Session, type SessionUpdate } from '@/lib/api'
+import { errorMessage, type ChatModel, type FleetApi, type ReasoningOverride, type Session, type SessionUpdate } from '@/lib/api'
 
 /** The model and thinking effort a thread runs with. The server resolves them, so they reload on focus. */
 export function useChatModel({ api, session, visible, settingsOpen, isBusy, onChange }: {
@@ -76,3 +76,40 @@ export function useChatModel({ api, session, visible, settingsOpen, isBusy, onCh
 }
 
 export type ChatModelSettings = ReturnType<typeof useChatModel>
+
+/** The same choice for a thread that does not exist yet: kept here, and handed over as `settings` when it starts. */
+export function useNewThreadModel(api: FleetApi) {
+  const [override, setOverride] = useState<string | null>(null)
+  const [reasoning, setReasoning] = useState<ReasoningOverride | null>(null)
+  const [resolved, setResolved] = useState<ChatModel>()
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const request = new AbortController()
+    void api.previewChatModel(override, request.signal).then((model) => {
+      if (!request.signal.aborted) setResolved(model)
+    }).catch((failure) => {
+      if (!request.signal.aborted) setError(errorMessage(failure))
+    })
+    return () => request.abort()
+  }, [api, override])
+
+  async function save({ model_override, reasoning_override }: SessionUpdate) {
+    if (model_override !== undefined && model_override !== override) {
+      setOverride(model_override)
+      setReasoning(null)
+      setResolved(undefined)
+      setError('')
+    }
+    if (reasoning_override !== undefined) setReasoning(reasoning_override)
+  }
+
+  const settings: SessionUpdate = {
+    ...(override && { model_override: override }),
+    ...(reasoning && { reasoning_override: reasoning }),
+  }
+  return {
+    override, settings, error, save, saving: false, unavailable: Boolean(error),
+    info: resolved && { ...resolved, effort: reasoning?.effort ?? null },
+  }
+}

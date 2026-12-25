@@ -377,12 +377,15 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
           )}
         </AnimatePresence>
 
-      {/* The focus ring is an outline 2px outside the row, which the row's
-          own overflow-hidden can't clip. */}
+      {/* The focus ring is a box shadow, which the row's own overflow-hidden
+          can't clip. */}
       <motion.div
         ref={mergedRef}
         className={cn(
-          "relative w-full h-8 select-none touch-none border border-border overflow-hidden outline-offset-2",
+          "relative w-full h-8 select-none touch-none border overflow-hidden transition-[border-color,box-shadow] duration-80",
+          // The transparent outline only shows in forced colors, which drop the
+          // box shadow.
+          isFocused ? "border-ring ring-3 ring-ring/50 outline-hidden" : "border-border",
           variant === "scrubber"
             ? "flex items-center gap-3 px-4 cursor-ew-resize"
             : "cursor-ew-resize",
@@ -390,11 +393,6 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
           disabled && "opacity-50 pointer-events-none",
           className
         )}
-        initial={false}
-        animate={{
-          outline: isFocused ? "1px solid var(--focus-ring, #6B97FF)" : "1px solid transparent",
-        }}
-        transition={spring.fast}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

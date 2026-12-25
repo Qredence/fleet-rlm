@@ -95,7 +95,7 @@ interface SelectProps {
   disabled?: boolean;
   name?: string;
   required?: boolean;
-  /** Pins trigger and popup to one step of the size ladder (default 36px,
+  /** Pins trigger and popup to one step of the size ladder (default 32px,
    *  compact 28px — see /docs/sizes). Omitted, both follow the surrounding
    *  SizeProvider. */
   size?: SizeVariant;
@@ -236,7 +236,7 @@ const triggerVariants = cva(
     // trigger's height and padding.
     "transition-[color,background-color,border-radius,box-shadow,opacity] duration-80",
     "disabled:opacity-50 disabled:pointer-events-none",
-    "focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)]",
+    "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
   ],
   {
     variants: {

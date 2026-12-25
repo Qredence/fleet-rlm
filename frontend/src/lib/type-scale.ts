@@ -29,7 +29,7 @@ const typeStyles = {
     compact: { size: 13, leading: 18 },
   },
   /** Control labels, body copy, and paragraphs. 20px also puts a row of
-   *  padded text on the 36px ladder (8 + 20 + 8), 18px on the 28px one. */
+   *  padded text on the 32px ladder (6 + 20 + 6), 18px on the 28px one. */
   body: {
     default: { size: 13, leading: 20 },
     compact: { size: 12, leading: 18 },

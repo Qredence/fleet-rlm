@@ -92,7 +92,7 @@ export function DropdownMenuPopup({
               {checkboxGroup.options.map(({ id, label, description, checked, onCheckedChange }) => (
                 <DropdownMenuCheckboxItem
                   key={id} label={label} checked={checked} onCheckedChange={onCheckedChange} closeOnClick={false}
-                  title={description || label} aria-description={description || undefined} className="min-h-9 pl-2"
+                  title={description || label} aria-description={description || undefined} className="min-h-8 pl-2"
                 >
                   <span className="truncate">{label}</span>
                 </DropdownMenuCheckboxItem>

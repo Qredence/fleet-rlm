@@ -39,7 +39,7 @@ function MemoryFilter({ label, value, options, onChange }: {
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="outline" size="sm" aria-label={`${label}: ${options[value]}`} />}>
+      <DropdownMenuTrigger render={<Button variant="outline" size="sm" className="rounded-lg" aria-label={`${label}: ${options[value]}`} />}>
         {options[value]}<ChevronDown data-icon="inline-end" />
       </DropdownMenuTrigger>
       <DropdownMenuContent>
@@ -97,7 +97,7 @@ export function MemoriesPage({ api, sessions, completedAt }: {
           </form>
           <div className="flex flex-wrap items-center gap-2">
             <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="outline" size="sm" className="max-w-full" aria-label={`Source session: ${sourceLabel}`} />}>
+              <DropdownMenuTrigger render={<Button variant="outline" size="sm" className="max-w-full rounded-lg" aria-label={`Source session: ${sourceLabel}`} />}>
                 <span className="truncate">{sourceLabel}</span><ChevronDown data-icon="inline-end" />
               </DropdownMenuTrigger>
               <DropdownMenuContent className="max-w-[min(20rem,calc(100vw-2rem))]">

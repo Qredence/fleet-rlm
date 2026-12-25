@@ -16,7 +16,7 @@ export function PageHeader({ title, parent, children }: { title: string; parent?
       <Tooltip>
         <TooltipTrigger render={<SidebarTrigger
           id="fleet-sidebar-trigger" aria-label="Toggle navigation sidebar" aria-expanded={isMobile ? openMobile : open}
-          aria-haspopup={isMobile ? 'dialog' : undefined} className="size-9 pointer-coarse:size-11"
+          aria-haspopup={isMobile ? 'dialog' : undefined} className="size-8 pointer-coarse:size-11"
         />} />
         <TooltipContent>Toggle navigation sidebar</TooltipContent>
       </Tooltip>

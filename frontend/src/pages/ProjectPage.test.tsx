@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { ApiError } from '@/lib/api'
-import type { FleetApi, Project, ProjectFile, Session, Skill } from '@/lib/api'
+import type { ChatModel, FleetApi, Project, ProjectFile, Session, Skill } from '@/lib/api'
 import { ProjectPage } from './ProjectPage'
 
 Element.prototype.getAnimations ??= () => []
@@ -28,7 +28,7 @@ const skills: Skill[] = [
   { name: 'pdf', description: 'Read PDF files' },
 ]
 
-function renderPage(onStart = vi.fn(async () => {}), running: string | null = null, onEditPolicy = vi.fn(async () => {})) {
+function renderPage(onStart = vi.fn(async () => {}), running: string | null = null, onEditPolicy = vi.fn(async () => {}), { shown = project, ...calls }: Partial<FleetApi> & { shown?: Project } = {}) {
   const user = userEvent.setup()
   const onNewThread = vi.fn()
   const api = {
@@ -39,6 +39,7 @@ function renderPage(onStart = vi.fn(async () => {}), running: string | null = nu
     listMemories: vi.fn(async () => []),
     listProjectFiles: vi.fn(async () => ({ revision: 1, files: [file] })),
     listSkills: vi.fn(async () => skills),
+    ...calls,
   } as unknown as FleetApi
   const sessions = [
     thread('s1', 'Draft totals', { updated_at: '2026-12-02T00:00:00Z' }),
@@ -50,7 +51,7 @@ function renderPage(onStart = vi.fn(async () => {}), running: string | null = nu
     <MemoryRouter>
       <SidebarProvider>
         <ProjectPage
-          api={api} project={project} sessions={sessions} running={running} changing={false}
+          api={api} project={shown} skills={skills} sessions={sessions} running={running} changing={false}
           onStart={onStart} onNewThread={onNewThread} onRename={vi.fn()} onArchive={vi.fn()}
           onEditPolicy={onEditPolicy}
         />
@@ -109,6 +110,84 @@ describe('ProjectPage', () => {
 
     await user.type(task(), 'Total the rows{Enter}')
     expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], pins: [], settings: {} })
+  })
+
+  it('starts a thread with uploads and the Skills the project allows', async () => {
+    const { user, onStart } = renderPage(undefined, null, undefined, {
+      shown: { ...project, skill_allowlist: ['report-writing', 'xlsx'] },
+    })
+    const kept = new File(['a'], 'kept.csv')
+    await user.upload(screen.getByLabelText('Attach workspace files'), [kept, new File(['b'], 'dropped.csv')])
+
+    await user.click(screen.getByRole('button', { name: 'Add to chat' }))
+    expect(await screen.findByRole('menuitem', { name: 'Upload to project' })).toBeTruthy()
+    expect(screen.getAllByRole('menuitemcheckbox').map((item) => item.textContent)).toEqual([
+      expect.stringContaining('Report writing'), expect.stringContaining('Xlsx'),
+    ])
+    await user.click(screen.getByRole('menuitemcheckbox', { name: /Xlsx/ }))
+    await user.keyboard('{Escape}')
+
+    const chips = screen.getByRole('list', { name: 'Uploads and Skills for the new thread' })
+    expect(within(chips).getAllByRole('listitem').map((chip) => chip.textContent)).toEqual(['kept.csv', 'dropped.csv', '@xlsx'])
+    await user.click(within(chips).getByRole('button', { name: 'Remove dropped.csv' }))
+
+    await user.type(task(), 'Total the rows{Enter}')
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [kept], pins: ['xlsx'], settings: {} })
+  })
+
+  it('starts a thread with the chosen model and thinking effort', async () => {
+    const previewChatModel = vi.fn(async (model: string | null): Promise<ChatModel> => (
+      { id: model ?? 'openai/gpt-5', label: model ? 'Big' : 'GPT-5', efforts: ['low', 'high'], effort: null }
+    ))
+    const { user, onStart } = renderPage(undefined, null, undefined, {
+      previewChatModel,
+      listModels: async () => ({ workspace_default: 'openai/gpt-5', catalog_status: 'ready', models: [{ id: 'openai/big', label: 'Big' }] }),
+    })
+    const chooseHigh = async () => {
+      await user.click(await screen.findByRole('combobox', { name: 'Thinking effort: Default' }))
+      await user.click(await screen.findByRole('option', { name: 'High' }))
+      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+    }
+    await chooseHigh()
+
+    // A new model starts from its own default effort.
+    await user.click(screen.getByRole('combobox', { name: 'Model: GPT-5' }))
+    await user.click(await screen.findByRole('option', { name: 'Big' }))
+    await chooseHigh()
+    expect(previewChatModel).toHaveBeenLastCalledWith('openai/big', expect.anything())
+
+    await user.type(task(), 'Total the rows{Enter}')
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [], {
+      uploads: [], pins: [],
+      settings: { model_override: 'openai/big', reasoning_override: { model: 'openai/big', effort: 'high' } },
+    })
+  })
+
+  it('starts once, and takes no more choices while the thread is starting', async () => {
+    const { user, onStart } = renderPage(vi.fn(() => new Promise<void>(() => {})), null, undefined, {
+      previewChatModel: async () => ({ id: 'm', label: 'GPT-5', efforts: ['low'], effort: null }),
+    })
+    await screen.findByRole('combobox', { name: 'Thinking effort: Default' })
+
+    await user.type(task(), 'Total the rows{Enter}{Enter}')
+    expect(onStart).toHaveBeenCalledOnce()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start thread' }).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('combobox', { name: 'Model: GPT-5' }).disabled).toBe(true)
+    expect(screen.getByRole<HTMLButtonElement>('combobox', { name: 'Thinking effort: Default' }).disabled).toBe(true)
+    await user.click(screen.getByRole('button', { name: 'Add to chat' }))
+    const upload = await screen.findByRole('menuitem', { name: 'Upload to project' })
+    expect(upload.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('shows why the model could not be read and still starts a thread', async () => {
+    const { user, onStart } = renderPage(undefined, null, undefined, {
+      previewChatModel: async () => { throw new Error('Gateway offline') },
+    })
+    expect(await screen.findByText('Gateway offline')).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'Model: Model unavailable' })).toBeTruthy()
+
+    await user.type(task(), 'Total the rows{Enter}')
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [], pins: [], settings: {} })
   })
 
   it('edits the instructions and Skills every new turn starts with', async () => {

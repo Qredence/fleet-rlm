@@ -1,7 +1,7 @@
 import type { FleetMessage, WorkspaceFileEntry } from './messages'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-type ReasoningOverride = { model: string; effort: ReasoningEffort }
+export type ReasoningOverride = { model: string; effort: ReasoningEffort }
 
 export interface Session {
   id: string

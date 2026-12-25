@@ -45,7 +45,7 @@ interface TabsProps extends Omit<HTMLAttributes<HTMLDivElement>, "onSelect"> {
   idPrefix?: string;
   /** When true, only the selected tab shows its text label. Requires icons on tabs. */
   activeLabel?: boolean;
-  /** Pins the tabs to one step of the size ladder (default 36px, compact
+  /** Pins the tabs to one step of the size ladder (default 32px, compact
    *  28px — see /docs/sizes). Omitted, they follow the surrounding
    *  SizeProvider. */
   size?: SizeVariant;
@@ -250,13 +250,15 @@ const Tabs = forwardRef<HTMLDivElement, TabsProps>(
               <AnimatePresence>
                 {focusRect && (
                   <motion.div
-                    className={cn("absolute pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)]", shape.focusRing)}
+                    className={cn("absolute pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)] ring-3 ring-ring/50", shape.bg)}
                     initial={false}
                     animate={{
-                      left: focusRect.left - 2,
-                      top: focusRect.top - 2,
-                      width: focusRect.width + 4,
-                      height: focusRect.height + 4,
+                      // On the tab's edge: the list clips anything more than
+                      // 4px outside it, and the halo takes 3.
+                      left: focusRect.left,
+                      top: focusRect.top,
+                      width: focusRect.width,
+                      height: focusRect.height,
                     }}
                     exit={{ opacity: 0, transition: spring.fast.exit }}
                     transition={{

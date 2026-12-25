@@ -254,7 +254,7 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
           "relative z-10 flex items-center cursor-pointer select-none touch-none",
           sizeClasses.gap,
           sizeClasses.px,
-          sizeClasses.variant === "compact" ? "py-1" : "py-2",
+          sizeClasses.variant === "compact" ? "py-1" : "py-1.5",
           disabled && "opacity-50 pointer-events-none",
           className
         )}
@@ -291,9 +291,9 @@ const Switch = forwardRef<HTMLDivElement, SwitchProps>(
             "relative shrink-0 outline-none cursor-pointer",
             sharp ? "rounded-none" : "rounded-full",
             "transition-colors duration-80",
-            // Only on :focus-visible, so a click leaves no ring. The 2px
-            // offset is filled with the background to part it from the track.
-            "focus-visible:ring-1 focus-visible:ring-[color:var(--focus-ring,#6B97FF)] focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            // Only on :focus-visible, so a click leaves no ring. Same line and
+            // halo as buttons and fields.
+            "focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring focus-visible:ring-3 focus-visible:ring-ring/50"
           )}
           style={{
             width: m.trackWidth,

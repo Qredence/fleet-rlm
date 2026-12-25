@@ -9,11 +9,12 @@ const effortLabels: Record<ReasoningEffort | 'default', string> = {
   high: 'High', xhigh: 'Extra high', max: 'Max',
 }
 
+/** Thinking effort and model for a thread, saved or about to start. */
 export function ModelControls({ api, override, model, disabled }: {
   api: FleetApi
   /** The model chosen for this thread, or null for the workspace default. */
   override: string | null
-  model: ChatModelSettings
+  model: Pick<ChatModelSettings, 'info' | 'unavailable' | 'saving' | 'save'>
   disabled: boolean
 }) {
   const { info, unavailable, saving, save } = model
