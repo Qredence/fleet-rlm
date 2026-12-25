@@ -179,7 +179,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               </div>
               <div className="flex flex-wrap items-end gap-2">
                 <DeferredDropdownMenu
-                  trigger={<Button type="button" size="icon-sm" variant="ghost" aria-label="Add files or Skills"><Plus /></Button>}
+                  trigger={<Button type="button" size="icon" variant="ghost" aria-label="Add files or Skills"><Plus /></Button>}
                   items={[{ label: 'Upload to project', icon: <Paperclip />, onSelect: () => picker.current?.click() }]}
                   checkboxGroup={{ label: 'Skills', options: skills.filter(({ name }) => !project.skill_allowlist || project.skill_allowlist.includes(name)).map(({ name, description }) => ({
                     id: name, label: name, description, checked: pins.includes(name),
@@ -190,7 +190,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
                   onChange={(value) => { if (value !== model) { setResolved(undefined); setEffort(null); setModel(value) } }} />
                 {resolved && resolved.efforts.length > 0 && (
                   <Select value={effort ?? 'default'} onValueChange={(value) => setEffort(resolved.efforts.find((item) => item === value) ?? null)}>
-                    <SelectTrigger variant="borderless" size="compact" aria-label="Thinking effort" />
+                    <SelectTrigger variant="borderless" size="compact" aria-label="Thinking effort" className="h-8" />
                     <SelectContent>
                       <SelectItem index={0} value="default">Default</SelectItem>
                       {resolved.efforts.map((item, index) => <SelectItem key={item} index={index + 1} value={item}>{item}</SelectItem>)}
@@ -203,7 +203,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
                     onRemove={(id) => setChoice((current) => withoutChoice(current, id))}
                   />
                 </div>
-                <Button type="submit" size="icon-sm" aria-label="Start thread" title="Start thread" disabled={!task.trim() || starting || changing}>
+                <Button type="submit" size="icon" aria-label="Start thread" title="Start thread" disabled={!task.trim() || starting || changing}>
                   <ArrowUp />
                 </Button>
               </div>

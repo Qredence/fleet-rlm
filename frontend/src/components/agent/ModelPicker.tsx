@@ -68,7 +68,7 @@ export function ModelPicker({ api, model, disabled, saving, onChange, label, tri
         <ComboboxEmpty>No matching models</ComboboxEmpty>
         <ComboboxList className="min-h-0 max-h-64">
           {(item: ModelOption) => (
-            <ComboboxItem key={item.value} value={item} className="min-h-9 px-2 pr-8" title={item.label}>
+            <ComboboxItem key={item.value} value={item} className="min-h-8 px-2 pr-8" title={item.label}>
               <span className="flex min-w-0 flex-col">
                 <span className="truncate">{item.label}</span>
                 {item.detail && <span className="truncate text-xs text-muted-foreground">{item.detail}</span>}

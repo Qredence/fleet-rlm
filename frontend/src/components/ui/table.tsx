@@ -63,7 +63,7 @@ const TableContext = createContext<TableContextValue | null>(null);
 
 interface TableProps extends HTMLAttributes<HTMLTableElement> {
   children: ReactNode;
-  /** Pins the table's rows to one step of the size ladder (default 36px,
+  /** Pins the table's rows to one step of the size ladder (default 32px,
    *  compact 28px). Omitted, it follows the surrounding SizeProvider. */
   size?: SizeVariant;
   /** Selected body rows, by `index`. Contiguous ones share one merged
@@ -411,7 +411,7 @@ const Table = forwardRef<HTMLTableElement, TableProps>(
               // sticky cell paints over the dividers scrolling under it
               // (collapsed borders paint over every cell).
               "w-full border-separate border-spacing-0",
-              sizeClasses.variant === "compact" ? "[--table-cell-py:5px]" : "[--table-cell-py:--spacing(2)]",
+              sizeClasses.variant === "compact" ? "[--table-cell-py:5px]" : "[--table-cell-py:--spacing(1.5)]",
               sizeClasses.text,
               className
             )}
@@ -542,7 +542,7 @@ const TableHead = forwardRef<HTMLTableCellElement, TableHeadProps>(({ hoverIndex
       data-head-hover={hoverIndex !== undefined || undefined}
       className={cn(
         "text-left text-foreground",
-        // py + line box lands the row on the ladder (36px / 28px).
+        // py + line box lands the row on the ladder (32px / 28px).
         "py-(--table-cell-py)",
         sizeClasses.variant === "compact" ? "px-2.5" : "px-3",
         className

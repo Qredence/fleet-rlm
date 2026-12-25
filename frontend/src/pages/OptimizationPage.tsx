@@ -161,7 +161,7 @@ function ProgramPanel({ api, program, overview, openRun, refresh }: {
         </AlertDescription></Alert>
       )}
 
-      <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+      <div className="flex flex-wrap items-end gap-4">
         <div className="flex min-w-0 flex-col gap-1.5">
           <span className="text-xs text-muted-foreground">Dataset</span>
           <div className="flex items-center gap-2">
@@ -177,11 +177,11 @@ function ProgramPanel({ api, program, overview, openRun, refresh }: {
               event.target.value = ''
               if (file) void act(async () => setChosen((await api.uploadDataset(program, file)).id))
             }} />
-            <Button ref={uploadButton} variant="outline" size="sm" disabled={busy} onClick={() => upload.current?.click()}>
+            <Button ref={uploadButton} variant="outline" disabled={busy} onClick={() => upload.current?.click()}>
               <Upload data-icon="inline-start" /> Upload
             </Button>
             {dataset && (
-              <IconButton label={`Delete ${dataset.name}`} onClick={() => setRemoval({
+              <IconButton label={`Delete ${dataset.name}`} size="icon" onClick={() => setRemoval({
                 title: `Delete “${dataset.name}”?`,
                 description: 'This permanently deletes the dataset. Runs that used it stay.',
                 run: async () => {
@@ -201,7 +201,7 @@ function ProgramPanel({ api, program, overview, openRun, refresh }: {
         {program === 'agent' && (
           <div className="flex flex-col gap-1.5">
             <span className="text-xs text-muted-foreground">Budget for Optimize</span>
-            <ToggleGroup aria-label="Budget" variant="outline" size="sm" value={[budget]}
+            <ToggleGroup aria-label="Budget" variant="outline" value={[budget]}
               onValueChange={([value]) => { if (value) setBudget(value) }}>
               <ToggleGroupItem value="quick">Quick</ToggleGroupItem>
               <ToggleGroupItem value="light">Light</ToggleGroupItem>

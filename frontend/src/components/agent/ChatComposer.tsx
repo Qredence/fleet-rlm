@@ -178,7 +178,7 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
             />
             <DeferredDropdownMenu
               trigger={(
-                <Button variant="ghost" size="icon" aria-label="Add to chat" className="rounded-(--prompt-inner-radius)">
+                <Button variant="ghost" size="icon" aria-label="Add to chat">
                   <Plus aria-hidden="true" />
                 </Button>
               )}
@@ -188,7 +188,7 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
                 label: projectUpload ? 'Upload to project' : 'Files and attachments',
                 icon: <Paperclip aria-hidden="true" />,
                 disabled: !onUpload,
-                className: 'min-h-9 px-2',
+                className: 'min-h-8 px-2',
                 onSelect: () => filePicker.current?.click(),
               }]}
               checkboxGroup={skills.length ? {

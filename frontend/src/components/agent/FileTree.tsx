@@ -37,7 +37,7 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
     return (
       <div className={cn('flex min-w-0 items-center gap-0.5 rounded-md', selected && 'bg-accent')}>
         <Button
-          className="min-w-0 flex-1 justify-start text-left"
+          className="min-w-0 flex-1 justify-start rounded-md text-left"
           variant="ghost"
           size={compact ? 'xs' : 'sm'}
           title={`${node.path} (${formatFileSize(node.sizeBytes)})`}
@@ -74,7 +74,7 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
       onFolderChange?.(folderPath, open)
     }}>
       <CollapsibleTrigger
-        render={<Button variant="ghost" size={compact ? 'xs' : 'sm'} className="group w-full justify-start" />}
+        render={<Button variant="ghost" size={compact ? 'xs' : 'sm'} className="group w-full justify-start rounded-md" />}
         data-files-focus={`folder:${folderPath}`}
       >
         <ChevronRight className="transition-transform group-aria-expanded:rotate-90" />

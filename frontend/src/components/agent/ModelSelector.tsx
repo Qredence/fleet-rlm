@@ -43,7 +43,7 @@ export function ModelSelector(props: ModelSelectorProps) {
     type: 'button',
     variant: 'ghost',
     size: 'sm',
-    className: 'h-8 min-w-0 max-w-60 shrink rounded-(--prompt-inner-radius)',
+    className: 'h-8 min-w-0 max-w-60 shrink rounded-(--prompt-inner-radius,var(--radius-lg))',
     'aria-label': loadError ? 'Retry opening model selector' : `Model: ${label}`,
     'aria-busy': saving || loading || undefined,
     'aria-disabled': saving || undefined,

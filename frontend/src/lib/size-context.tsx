@@ -39,7 +39,7 @@ interface SizeClasses {
   segmentPad: string;
   /** Body text inside controls (size + line height), same as `type.body`.
    *  Its 20px line box (18px compact) is what puts a padded row on the
-   *  ladder: 8 + 20 + 8 = 36, 5 + 18 + 5 = 28. */
+   *  ladder: 6 + 20 + 6 = 32, 5 + 18 + 5 = 28. */
   text: string;
   /** `text` for an editable field: the same body role, plus 16px on touch
    *  screens (`fieldTouchClass`), since iOS Safari zooms the page into a
@@ -63,13 +63,13 @@ interface SizeClasses {
 }
 
 const sizeMap: Record<SizeVariant, SizeClasses> = {
-  // 36px — the default control height. Matches a 13px label with comfortable
-  // breathing room and keeps controls a workable pointer target.
+  // 32px — the default control height. Fluid ships 36px; Fleet is a dense tool,
+  // so every control, menu row and table row sits on 32px (see AGENTS.md).
   default: {
     variant: "default",
-    control: "h-9",
-    controlHeight: 36,
-    segmentItem: "h-7",
+    control: "h-8",
+    controlHeight: 32,
+    segmentItem: "h-6",
     segmentPad: "p-1",
     text: typeClasses.default.body,
     field: `${typeClasses.default.body} ${fieldTouchClass}`,

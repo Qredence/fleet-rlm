@@ -310,7 +310,7 @@
 
 /* Fleet's sidebar rows share a Fluid hover fill while keeping shadcn's selected and focus styles. */
 [data-sidebar-density="comfortable"] {
-    --sidebar-control-height: 2.25rem;
+    --sidebar-control-height: 2rem;
 }
 
 @media (pointer: coarse) {
@@ -777,7 +777,8 @@ html.transitioning *::after {
 
         & [role="tab"]:focus-visible {
             outline: 1px solid var(--ring);
-            outline-offset: 2px;
+            outline-offset: -1px;
+            box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
         }
 
         & [role="tab"] :is(span, svg) {
