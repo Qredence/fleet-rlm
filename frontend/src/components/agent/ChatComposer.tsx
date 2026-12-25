@@ -27,15 +27,19 @@ function skillTitle(name: string) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, projectUpload, submitDisabled, modelSelector, context, inputRef }: {
+/** The one composer: a chat sends its next message from it, and the project page starts a thread. */
+export function ChatComposer({ label = 'Message Fleet', placeholder = 'Message Fleet…', submitLabel, skills, pinned, setPinned, value, onValueChange, onSubmit, onStop, loading, attachments, onUpload, projectUpload, submitDisabled, modelSelector, context, inputRef }: {
+  label?: string
+  placeholder?: string
+  submitLabel?: string
   skills: Skill[]
   pinned: string[]
   setPinned: Dispatch<SetStateAction<string[]>>
   value: string
   onValueChange: (value: string) => void
   onSubmit: (value: string) => Promise<void>
-  onStop: () => void
-  loading: boolean
+  onStop?: () => void
+  loading?: boolean
   attachments: ReactNode
   onUpload?: (files: File[]) => void
   projectUpload?: boolean
@@ -133,8 +137,9 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
       onOpenChange={(open) => { if (!open) setMention(null) }}
     >
       <PromptInput
-        label="Message Fleet"
-        placeholder="Message Fleet…"
+        label={label}
+        placeholder={placeholder}
+        submitLabel={submitLabel}
         value={value}
         onValueChange={onValueChange}
         onSubmit={(text) => {
@@ -144,7 +149,7 @@ export function ChatComposer({ skills, pinned, setPinned, value, onValueChange, 
         onStop={onStop}
         loading={loading}
         submitDisabled={submitDisabled}
-        attachments={context ? <>{context}{attachments}</> : attachments}
+        attachments={context ? <div className="flex flex-col gap-1">{context}{attachments}</div> : attachments}
         onFileDrop={onUpload}
         textareaRef={textarea}
         textareaProps={{

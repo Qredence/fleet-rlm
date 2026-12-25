@@ -12,10 +12,12 @@ interface PromptInputProps {
   value: string
   onValueChange: (value: string) => void
   onSubmit: (value: string) => void | Promise<void>
-  onStop: () => void
-  loading: boolean
+  /** Missing when a submit cannot be stopped. */
+  onStop?: () => void
+  loading?: boolean
   label: string
   placeholder?: string
+  submitLabel?: string
   leadingAction?: ReactNode
   trailingAction?: ReactNode
   attachments?: ReactNode
@@ -29,7 +31,7 @@ interface PromptInputProps {
 }
 
 export function PromptInput({
-  value, onValueChange, onSubmit, onStop, loading, label, placeholder, leadingAction, trailingAction,
+  value, onValueChange, onSubmit, onStop, loading = false, label, placeholder, submitLabel = 'Send', leadingAction, trailingAction,
   textareaRef: forwardedRef, textareaProps, attachments, onFileDrop, submitDisabled,
 }: PromptInputProps) {
   const localRef = useRef<HTMLTextAreaElement>(null)
@@ -130,12 +132,12 @@ export function PromptInput({
               size="icon"
               variant={loading ? 'outline' : 'default'}
               disabled={!loading && (!text || submitDisabled)}
-              aria-label={loading ? 'Stop' : 'Send'}
+              aria-label={loading ? 'Stop' : submitLabel}
               onClick={(event) => {
                 if (!loading) return
                 // Stopping can switch the button back to submit during the same click.
                 event.preventDefault()
-                onStop()
+                onStop?.()
               }}
               className="shrink-0 rounded-full"
             >

@@ -1,7 +1,32 @@
 import { X } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { ProjectChoice } from '@/lib/project-choice'
+
+/** What a message will carry, one removable chip each. */
+export function ComposerChips({ label, children }: { label: string; children: ReactNode }) {
+  return <ul aria-label={label} className="flex flex-wrap gap-1 px-1">{children}</ul>
+}
+
+export function ComposerChip({ name, detail, removeLabel, onRemove }: {
+  name: string
+  detail?: string
+  removeLabel: string
+  onRemove: () => void
+}) {
+  return (
+    <li>
+      <Badge variant="secondary" className="h-6 gap-1 pr-0.5">
+        <span className="max-w-48 truncate" title={name}>{name}</span>
+        {detail && <span className="text-muted-foreground">{detail}</span>}
+        <Button variant="ghost" size="icon-xs" aria-label={removeLabel} onClick={onRemove}>
+          <X />
+        </Button>
+      </Badge>
+    </li>
+  )
+}
 
 /** The saved project versions a message will read, each removable. */
 export function ProjectChoiceChips({ choice, label, onRemove }: {
@@ -11,19 +36,13 @@ export function ProjectChoiceChips({ choice, label, onRemove }: {
 }) {
   if (!choice.size) return null
   return (
-    <ul aria-label={label} className="flex flex-wrap gap-1 px-1">
+    <ComposerChips label={label}>
       {[...choice.values()].map((file) => (
-        <li key={file.id}>
-          <Badge variant="secondary" className="h-6 gap-1 pr-0.5">
-            <span className="max-w-48 truncate">{file.path}</span>
-            <span className="text-muted-foreground">r{file.revision}</span>
-            <Button variant="ghost" size="icon-xs" aria-label={`Remove ${file.path} revision ${file.revision}`}
-              onClick={() => onRemove(file.id)}>
-              <X />
-            </Button>
-          </Badge>
-        </li>
+        <ComposerChip
+          key={file.id} name={file.path} detail={`r${file.revision}`}
+          removeLabel={`Remove ${file.path} revision ${file.revision}`} onRemove={() => onRemove(file.id)}
+        />
       ))}
-    </ul>
+    </ComposerChips>
   )
 }
