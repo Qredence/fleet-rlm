@@ -18,6 +18,10 @@
   <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
+<p>
+  <a href="https://neon.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://neon.com/badges/open-source/sponsored-by-neon-dark.svg"><img src="https://neon.com/badges/open-source/sponsored-by-neon-light.svg" alt="Sponsored by Neon" height="32"></picture></a>
+</p>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workspace-dark.png">
   <img alt="A Fleet-RLM project: a thread that cleaned and charted a sales spreadsheet, beside the project’s shared context panel" src="./docs/assets/workspace-light.png" width="900">
