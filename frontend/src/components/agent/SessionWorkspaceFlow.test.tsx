@@ -88,6 +88,7 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
   return {
     getMessagePage: vi.fn(async () => page(transcript)),
     getChatModel: vi.fn(async () => { throw new Error('No model info') }),
+    listModels: vi.fn(async () => ({ workspace_default: 'openai/gpt-5', models: [] })),
     listFiles: vi.fn(async () => []),
     listWorkspace: vi.fn(async () => []),
     uploadFile: vi.fn(async (_id: string, file: File) => uploadedFile(file.name)),
@@ -162,7 +163,7 @@ describe('SessionWorkspace', () => {
     renderWorkspace(fakeApi({ getMessagePage: vi.fn(async () => page([])) }))
 
     expect(await screen.findByText('Start a conversation')).toBeTruthy()
-    expect(screen.getByText('Type @ to pin a skill.', { exact: false })).toBeTruthy()
+    expect(screen.getByText('Type / to pin a Skill.', { exact: false })).toBeTruthy()
   })
 
   it('retries a failed transcript load', async () => {
@@ -235,7 +236,7 @@ describe('SessionWorkspace', () => {
 
     await user.type(composer(), 'Find the totals{Enter}')
 
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Find the totals' }, { body: { pinned_skills: [], selected_project_file_ids: [] } }))
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Find the totals' }, { body: { pinned_skills: [], selected_project_file_ids: [], selected_project_thread_ids: [] } }))
     expect(composer().value).toBe('')
     expect(screen.getByText('Starting run…')).toBeTruthy()
     expect(onActivity).toHaveBeenCalledWith('s1')
@@ -283,12 +284,12 @@ describe('SessionWorkspace', () => {
     const { user } = renderWorkspace()
     await screen.findByText('Summarize the report')
 
-    await user.type(composer(), 'Use @pdf')
+    await user.type(composer(), 'Use /pdf')
     await user.keyboard('{Enter}')
     await user.keyboard('now{Enter}')
 
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-      { text: 'Use @pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
+      { text: 'Use /pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [], selected_project_thread_ids: [] } },
     ))
   })
 
@@ -298,8 +299,8 @@ describe('SessionWorkspace', () => {
     }) as ChatModel
 
     async function chooseHighEffort(user: ReturnType<typeof userEvent.setup>) {
-      await user.click(await screen.findByRole('combobox', { name: 'Thinking effort: Low' }))
-      await user.click(await screen.findByRole('option', { name: 'High' }))
+      await user.click(await screen.findByRole('combobox', { name: 'Model: GPT-5, thinking effort: Low' }))
+      await user.click(await screen.findByRole('button', { name: 'High' }))
     }
 
     it('holds sending until the model loads, and reads it again when the window regains focus', async () => {
@@ -314,10 +315,10 @@ describe('SessionWorkspace', () => {
 
       resolveModel(model())
       await waitFor(() => expect(sendButton().disabled).toBe(false))
-      expect(screen.getByRole('combobox', { name: 'Model: GPT-5' })).toBeTruthy()
+      expect(screen.getByRole('combobox', { name: 'Model: GPT-5, thinking effort: Low' })).toBeTruthy()
 
       fireEvent.focus(window)
-      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5 mini' })).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5 mini, thinking effort: Low' })).toBeTruthy()
     })
 
     it('saves the thinking effort and holds sending until the save finishes', async () => {
@@ -334,7 +335,7 @@ describe('SessionWorkspace', () => {
 
       finishSave(session)
       await waitFor(() => expect(sendButton().disabled).toBe(false))
-      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5, thinking effort: High' })).toBeTruthy()
     })
 
     it('reports a failed save and reads the stored model again', async () => {
@@ -344,7 +345,7 @@ describe('SessionWorkspace', () => {
       await chooseHighEffort(user)
 
       expect(await screen.findByText('Settings unavailable')).toBeTruthy()
-      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5, thinking effort: High' })).toBeTruthy()
       expect(getChatModel).toHaveBeenCalledTimes(2)
     })
   })
@@ -756,9 +757,32 @@ describe('SessionWorkspace', () => {
       await user.type(composer(), 'Total the rows{Enter}', { skipClick: true })
 
       await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
+        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'], selected_project_thread_ids: [] } },
       ))
       await waitFor(() => expect(screen.queryByRole('list', { name: 'Project files for the next message' })).toBeNull())
+    })
+
+    it('refers to another thread of the project picked after @', async () => {
+      const current = { ...projectSession, title: 'Totals recap', last_run_status: 'completed' as const }
+      const threads: Session[] = [
+        current,
+        { ...projectSession, id: 's0', title: 'Totals import', last_run_status: 'completed' },
+        { ...projectSession, id: 's9', title: 'Totals draft', last_run_status: null },
+      ]
+      const { user } = renderWorkspace(projectApi(), { session: current, project, threads })
+      await screen.findByText('Summarize the report')
+
+      await user.type(composer(), 'Compare with @totals')
+      expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([expect.stringContaining('Totals import')])
+      await user.keyboard('{Enter}')
+      const chips = screen.getByRole('list', { name: 'Threads for the next message' })
+      expect(within(chips).getByText('Totals import')).toBeTruthy()
+
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        { text: 'Compare with' }, { body: { pinned_skills: [], selected_project_file_ids: [], selected_project_thread_ids: ['s0'] } },
+      ))
+      await waitFor(() => expect(screen.queryByRole('list', { name: 'Threads for the next message' })).toBeNull())
     })
 
     it('sends the task it was started with once, with the chosen project files', async () => {
@@ -768,7 +792,7 @@ describe('SessionWorkspace', () => {
       })
 
       await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
+        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'], selected_project_thread_ids: [] } },
       ))
       expect(chat.sendMessage).toHaveBeenCalledTimes(1)
       expect(onLaunched).toHaveBeenCalledTimes(1)
@@ -779,10 +803,10 @@ describe('SessionWorkspace', () => {
       const api = projectApi({ getMessagePage: vi.fn(async () => page([])) })
       renderWorkspace(api, {
         session: projectSession, project,
-        launch: { prompt: 'Check the file', files: [], uploads: [new File(['a'], 'a.csv')], pins: ['pdf-reader'] },
+        launch: { prompt: '/pdf-reader Check the file', files: [], uploads: [new File(['a'], 'a.csv')] },
       })
       await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-        { text: 'Check the file' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
+        { text: '/pdf-reader Check the file' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [], selected_project_thread_ids: [] } },
       ))
       expect(api.saveProjectFile).toHaveBeenCalledOnce()
       expect(chat.sendMessage).toHaveBeenCalledOnce()

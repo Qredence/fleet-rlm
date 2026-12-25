@@ -177,7 +177,7 @@ describe('FilePreview', () => {
 
     expect(installSkill).toHaveBeenCalledWith('s1', 'artifacts/demo/SKILL.md', skillDigest)
     expect(onSkillInstalled).toHaveBeenCalledWith({ name: 'demo', description: 'Demo skill' })
-    expect((await screen.findByRole('status')).textContent).toBe('Installed @demo. Available in Skills for all sessions.')
+    expect((await screen.findByRole('status')).textContent).toBe('Installed /demo. Available in Skills for all sessions.')
     expect(screen.queryByRole('button', { name: 'Install skill' })).toBeNull()
   })
 

@@ -1,7 +1,6 @@
 import { useEffect, useRef, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import {
-  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
-  DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem,
 } from './dropdown-menu'
 
 interface MenuItem {
@@ -15,22 +14,11 @@ interface MenuItem {
   onSelect: () => void
 }
 
-interface CheckboxGroup {
-  label: string
-  options: Array<{
-    id: string
-    label: string
-    description: string
-    checked: boolean
-    onCheckedChange: (checked: boolean) => void
-  }>
-}
-
 export type DropdownMenuOptions = Pick<ComponentProps<typeof DropdownMenuContent>, 'align' | 'side' | 'sideOffset' | 'className'> & {
   modal?: boolean
 } & (
-  | { items: MenuItem[]; checkboxGroup?: CheckboxGroup; choices?: never }
-  | { items?: never; checkboxGroup?: never; choices: { value: string; options: Array<MenuItem & { value: string }> } }
+  | { items: MenuItem[]; choices?: never }
+  | { items?: never; choices: { value: string; options: Array<MenuItem & { value: string }> } }
 )
 
 type DropdownMenuPopupProps = DropdownMenuOptions & {
@@ -42,7 +30,7 @@ type DropdownMenuPopupProps = DropdownMenuOptions & {
 }
 
 export function DropdownMenuPopup({
-  anchor, triggerId, keyboardStart, open, onOpenChange, modal, items, choices, checkboxGroup, ...content
+  anchor, triggerId, keyboardStart, open, onOpenChange, modal, items, choices, ...content
 }: DropdownMenuPopupProps) {
   const popup = useRef<HTMLDivElement>(null)
   const afterClose = useRef<(() => void) | null>(null)
@@ -84,22 +72,6 @@ export function DropdownMenuPopup({
         ) : items.map(({ label, icon, movesFocus = false, onSelect, ...props }) => (
           <DropdownMenuItem key={label} {...props} onClick={movesFocus ? () => { afterClose.current = onSelect } : onSelect}>{icon}{label}</DropdownMenuItem>
         ))}
-        {checkboxGroup && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>{checkboxGroup.label}</DropdownMenuLabel>
-              {checkboxGroup.options.map(({ id, label, description, checked, onCheckedChange }) => (
-                <DropdownMenuCheckboxItem
-                  key={id} label={label} checked={checked} onCheckedChange={onCheckedChange} closeOnClick={false}
-                  title={description || label} aria-description={description || undefined} className="min-h-8 pl-2"
-                >
-                  <span className="truncate">{label}</span>
-                </DropdownMenuCheckboxItem>
-              ))}
-            </DropdownMenuGroup>
-          </>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

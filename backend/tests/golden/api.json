@@ -1776,6 +1776,9 @@
         ],
         "selected_project_file_ids?": [
           "string:uuid"
+        ],
+        "selected_project_thread_ids?": [
+          "string:uuid"
         ]
       }
     },
@@ -2433,18 +2436,27 @@
       "200": {
         "application/json": {
           "workspace_default": "string",
-          "catalog_status": {
-            "type": "string",
-            "enum": [
-              "ready",
-              "unavailable",
-              "unconfigured"
-            ]
-          },
-          "models?": [
+          "models": [
             {
               "id": "string",
-              "label": "string"
+              "label": "string",
+              "provider": "string",
+              "dialect": {
+                "type": "string",
+                "enum": [
+                  "openai",
+                  "openai_compatible",
+                  "anthropic",
+                  "gemini",
+                  "openrouter",
+                  "xai",
+                  "groq",
+                  "deepseek",
+                  "ollama",
+                  "vllm",
+                  "typesafe"
+                ]
+              }
             }
           ]
         }

@@ -1,25 +1,40 @@
-import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
+import { Settings2 } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import {
-  Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger,
+  Combobox, ComboboxCollection, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger,
 } from '@/components/ui/combobox'
-import type { ModelCatalog } from '@/lib/api'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import type { ChatModel, LLMProviderDialect, ModelCatalog, SessionUpdate } from '@/lib/api'
+import { effortLabels, modelName } from '@/lib/model-name'
 import type { ModelSelectorProps } from './ModelSelector'
+import { ProviderLogo } from './ProviderLogo'
+import { RowHighlight } from './RowHighlight'
 
 interface ModelOption {
   value: string
   label: string
-  detail?: string
+  provider: string
+  dialect?: LLMProviderDialect
 }
 
-export function ModelPicker({ api, model, disabled, saving, onChange, label, trigger, children }: ModelSelectorProps & {
-  label: string
+function modelOptions(catalog: ModelCatalog | null): ModelOption[] {
+  return [
+    { value: '', label: 'Workspace default', provider: catalog ? modelName(catalog.workspace_default) : '' },
+    ...(catalog?.models ?? []).map(({ id, ...item }) => ({ value: id, ...item })),
+  ]
+}
+
+export function ModelPicker({ api, model, disabled, saving, onChange, effort, align = 'end', returnFocus, trigger, children }: ModelSelectorProps & {
   trigger: ReactElement
   children: ReactNode
 }) {
   const [open, setOpen] = useState(!disabled)
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null)
+  const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const chose = useRef(false)
+  const list = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -27,20 +42,29 @@ export function ModelPicker({ api, model, disabled, saving, onChange, label, tri
     void api.listModels(request.signal).then((result) => {
       if (!request.signal.aborted) setCatalog(result)
     }).catch(() => {
-      if (!request.signal.aborted) setCatalog({ workspace_default: '', catalog_status: 'unavailable', models: [] })
+      if (!request.signal.aborted) setFailed(true)
     })
     return () => request.abort()
   }, [api, attempt, open])
 
-  const workspace: ModelOption = {
-    value: '', label: 'Workspace default',
-    detail: catalog?.models.find((item) => item.id === catalog.workspace_default)?.label ?? catalog?.workspace_default,
+  // The list can arrive after the menu opens. Its rows learn which one is selected a render later.
+  const listed = open && catalog !== null
+  useEffect(() => {
+    if (!listed) return
+    const frame = requestAnimationFrame(() => {
+      list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [listed])
+
+  function changeEffort(changes: SessionUpdate) {
+    chose.current = true
+    setOpen(false)
+    effort?.onChange(changes)
   }
-  const providerModels: ModelOption[] = (catalog?.models ?? []).map(({ id, label }) => ({ value: id, label }))
-  const selection = model ? providerModels.find(({ value }) => value === model)
-    ?? { value: model, label } : { ...workspace, label }
-  const options = [workspace, ...providerModels]
-  if (model && !providerModels.includes(selection)) options.splice(1, 0, selection)
+
+  const options = modelOptions(catalog)
+  const selection = options.find(({ value }) => value === (model ?? '')) ?? null
 
   return (
     <Combobox<ModelOption>
@@ -48,50 +72,99 @@ export function ModelPicker({ api, model, disabled, saving, onChange, label, tri
       value={selection}
       open={open}
       disabled={disabled}
-      itemToStringLabel={(item) => item.label}
+      itemToStringLabel={({ label, provider }) => `${label} ${provider}`}
       itemToStringValue={(item) => item.value}
       isItemEqualToValue={(item, value) => item.value === value.value}
       onOpenChange={(next) => {
         if (next && saving) return
-        if (next) setCatalog(null)
+        if (next) {
+          // The last list stays while a new one loads.
+          chose.current = false
+          setFailed(false)
+        }
         setOpen(next)
       }}
       onValueChange={(item) => {
-        if (item) onChange(item.value || null)
+        if (!item) return
+        chose.current = true
+        if (item.value !== (model ?? '')) onChange(item.value || null)
       }}
     >
       <ComboboxTrigger render={trigger}>
         {children}
       </ComboboxTrigger>
-      <ComboboxContent side="top" align="end" className="flex w-80 min-w-0 flex-col">
+      <ComboboxContent
+        side="top" align={align} sideOffset={14} finalFocus={() => (chose.current && returnFocus?.current) || true}
+        className="flex w-84 min-w-0 flex-col"
+      >
         <ComboboxInput aria-label="Search models" placeholder="Search models…" showTrigger={false} className="shrink-0" />
         <ComboboxEmpty>No matching models</ComboboxEmpty>
-        <ComboboxList className="min-h-0 max-h-64">
-          {(item: ModelOption) => (
-            <ComboboxItem key={item.value} value={item} className="min-h-8 px-2 pr-8" title={item.label}>
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate">{item.label}</span>
-                {item.detail && <span className="truncate text-xs text-muted-foreground">{item.detail}</span>}
-              </span>
-            </ComboboxItem>
-          )}
+        <ComboboxList ref={list} className="max-h-72 min-h-0">
+          <RowHighlight rows={['[data-highlighted]', '[aria-selected="true"]']}>
+            <ComboboxCollection>
+              {(item: ModelOption) => <ModelRow key={item.value} item={item} />}
+            </ComboboxCollection>
+          </RowHighlight>
         </ComboboxList>
-        {catalog?.catalog_status !== 'ready' && (
-          <div className="flex shrink-0 items-center justify-between gap-2 border-t px-2.5 py-1.5 text-xs text-muted-foreground">
-            <span role="status">
-              {catalog === null && <span className="shimmer motion-reduce:shimmer-none">Loading models…</span>}
-              {catalog?.catalog_status === 'unavailable' && 'Gateway model catalog unavailable.'}
-              {catalog?.catalog_status === 'unconfigured' && 'No model gateway configured.'}
-            </span>
-            {catalog?.catalog_status === 'unavailable' && (
-              <Button type="button" variant="ghost" size="xs" onClick={() => {
-                setCatalog(null)
-                setAttempt((value) => value + 1)
-              }}>Retry</Button>
+        {effort && effort.model.efforts.length > 0 && <EffortChoice model={effort.model} disabled={saving} onChange={changeEffort} />}
+        {!catalog?.models.length && (
+          <div role="status" className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+            {failed ? (
+              <>
+                The model list could not load.
+                <Button type="button" variant="ghost" size="xs" onClick={() => {
+                  setFailed(false)
+                  setAttempt((value) => value + 1)
+                }}>Retry</Button>
+              </>
+            ) : catalog ? 'To choose another model, add a provider in Settings and fetch its models.' : (
+              <span className="shimmer motion-reduce:shimmer-none">Loading models…</span>
             )}
           </div>
         )}
       </ComboboxContent>
     </Combobox>
+  )
+}
+
+function ModelRow({ item }: { item: ModelOption }) {
+  const { label, provider, dialect } = item
+  return (
+    <ComboboxItem
+      value={item} title={provider ? `${label} · ${provider}` : label}
+      className="h-10 px-2 py-0 text-xs data-highlighted:bg-transparent pointer-coarse:h-11 [&>.absolute]:hidden"
+    >
+      {dialect ? <ProviderLogo dialect={dialect} provider={provider} /> : (
+        <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center text-muted-foreground"><Settings2 /></span>
+      )}
+      <span className="min-w-0 truncate font-medium">{label}</span>
+      <span className="min-w-12 flex-1 truncate text-muted-foreground">{provider}</span>
+    </ComboboxItem>
+  )
+}
+
+function EffortChoice({ model, disabled, onChange }: {
+  model: ChatModel
+  disabled: boolean
+  onChange: (changes: SessionUpdate) => void
+}) {
+  const labelId = useId()
+  return (
+    <div className="flex shrink-0 flex-col gap-1 border-t p-2">
+      <span id={labelId} className="px-1 text-xs text-muted-foreground">Thinking effort</span>
+      <ToggleGroup
+        aria-labelledby={labelId} size="sm" spacing={0.5} disabled={disabled} className="w-full flex-wrap" value={[model.effort ?? 'default']}
+        onValueChange={([value]) => {
+          const effort = model.efforts.find((item) => item === value)
+          if (value === 'default') onChange({ reasoning_override: null })
+          else if (effort) onChange({ reasoning_override: { model: model.id, effort } })
+        }}
+      >
+        <ToggleGroupItem value="default" className="px-1.5 text-xs">Default</ToggleGroupItem>
+        {model.efforts.map((effort) => (
+          <ToggleGroupItem key={effort} value={effort} className="px-1.5 text-xs">{effortLabels[effort]}</ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+    </div>
   )
 }

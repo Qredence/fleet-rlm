@@ -2,7 +2,7 @@ import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import type { ProjectChoice } from '@/lib/project-choice'
+import type { ProjectChoice, ThreadChoice } from '@/lib/project-choice'
 
 /** What a message will carry, one removable chip each. */
 export function ComposerChips({ label, children }: { label: string; children: ReactNode }) {
@@ -42,6 +42,22 @@ export function ProjectChoiceChips({ choice, label, onRemove }: {
           key={file.id} name={file.path} detail={`r${file.revision}`}
           removeLabel={`Remove ${file.path} revision ${file.revision}`} onRemove={() => onRemove(file.id)}
         />
+      ))}
+    </ComposerChips>
+  )
+}
+
+/** The threads a message refers to, each removable. */
+export function ThreadChoiceChips({ choice, label, onRemove }: {
+  choice: ThreadChoice
+  label: string
+  onRemove: (id: string) => void
+}) {
+  if (!choice.size) return null
+  return (
+    <ComposerChips label={label}>
+      {[...choice.values()].map(({ id, title }) => (
+        <ComposerChip key={id} name={title} detail="thread" removeLabel={`Remove thread ${title}`} onRemove={() => onRemove(id)} />
       ))}
     </ComposerChips>
   )

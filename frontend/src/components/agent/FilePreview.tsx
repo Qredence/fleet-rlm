@@ -475,7 +475,7 @@ export function FilePreview({
       {installError && <Alert variant="destructive"><AlertDescription>{installError}</AlertDescription></Alert>}
       {installed && (
         <p role="status" className="shrink-0 border-b px-3 py-2 text-sm">
-          Installed @{installed.name}. {projectId ? 'Available to threads in this project.' : 'Available in Skills for all sessions.'}
+          Installed /{installed.name}. {projectId ? 'Available to threads in this project.' : 'Available in Skills for all sessions.'}
         </p>
       )}
       {editing && editableFormat ? (

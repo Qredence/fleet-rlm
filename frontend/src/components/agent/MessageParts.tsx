@@ -255,7 +255,7 @@ export function MessageParts({ downloadSource, parts, live = false, openInline, 
           <div key={part.id ?? index} className="flex flex-wrap gap-1.5" aria-label="Activated skills">
             {part.data.skills.map(({ name, score, source }) => (
               <Badge key={name} variant="secondary">
-                @{name} {source === 'pinned' ? (
+                /{name} {source === 'pinned' ? (
                   <span title="Pinned by you">Pinned</span>
                 ) : (
                   <span title="Skill score">{Math.round(score * 100)}%</span>

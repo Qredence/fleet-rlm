@@ -34,7 +34,7 @@ The agent writes and runs Python in an isolated [Daytona](https://www.daytona.io
 - **Real files.** Upload spreadsheets, PDFs, Office documents, or code up to 100 MiB. Download charts, reports, and data.
 - **Visible work.** Follow the Python, its output, and each subagent live.
 - **Projects.** Share sources, results, and knowledge across threads.
-- **Skills.** Pin a bundled skill such as `@xlsx` or `@report-writing`, or install your own.
+- **Skills.** Type `/` to pin a bundled skill such as `/xlsx` or `/report-writing`, or install your own.
 - **Memory and optimization.** Review what Fleet remembers and tune its prompts with DSPy.
 
 On generated 1.059M-token file sets, too large for GPT-6 Luna’s context window, Fleet with Luna got 8 of 8 runs right. Fixed chunking got 4 of 8. [See all results](./docs/evaluation.md#results-of-record), including where Fleet is slower or trails.

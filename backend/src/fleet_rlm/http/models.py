@@ -183,7 +183,7 @@ async def workspace_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM
     return _request_sub_lm(runtime, effective)
 
 
-def _chat_model_label(name: str) -> str:
+def chat_model_label(name: str) -> str:
     label = "GPT-" + name[4:] if name.startswith("gpt-") else name
     return re.sub(r"-(luna|sol|astra|terra)$", lambda match: " " + match[1].title(), label)
 
@@ -223,7 +223,7 @@ async def primary_chat_model(
     name, catalog = _catalog_route(lm, name)
     if catalog and not efforts:
         efforts = await asyncio.to_thread(llm.catalog_efforts, catalog, name)
-    return ChatModel(id=selected, label=_chat_model_label(name), efforts=efforts)
+    return ChatModel(id=selected, label=chat_model_label(name), efforts=efforts)
 
 
 def applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffort | None:

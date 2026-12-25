@@ -340,12 +340,13 @@ async def test_lineage_marks_stale_and_unknown_results(project):
     assert pinned["results/total.txt"]["freshness"] == "current"
 
 
-def _view(t, root, selected=(), session_id=None):
+def _view(t, root, selected=(), session_id=None, threads=()):
     turn = SimpleNamespace(
         project_id=UUID(t.p),
         session_id=session_id or t.a,
         project_revision=root.project_revision,
         selected_project_files=selected,
+        selected_project_threads=threads,
     )
     sandbox = MemorySandbox()
     return sandbox, lambda stack, activity=None: project_files.ProjectFiles(
@@ -734,6 +735,67 @@ async def test_sibling_context_and_retention(project):
     records = (await t.client.get(f"/api/memories?project_id={pid}")).json()
     assert {r["kind"] for r in records} == {"fact", "procedure"}
     assert all(r["origin_session_id"] is None and r["project_id"] == t.p for r in records)
+
+
+async def test_chosen_threads_belong_to_the_project(project, monkeypatch):
+    t = project
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    standalone = await db.create_session(t.db)
+    message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "compare"}]}]}
+    seen = []
+
+    async def run_turn(runtime, current, queue, background):
+        seen.append(current.selected_project_threads)
+        return []
+
+    monkeypatch.setattr(chat, "_run_turn", run_turn)
+
+    async def post(*ids, session=t.a):
+        chosen = {**message, "selected_project_thread_ids": [str(item) for item in ids]}
+        return (await t.client.post(f"/api/sessions/{session}/chat", json=chosen)).status_code
+
+    try:
+        assert await post(peer.id, peer.id) == 200
+        for refused in (t.a, foreign.id, standalone.id, uuid4()):
+            assert await post(peer.id, refused) == 404
+        assert await post(peer.id, session=standalone.id) == 422
+        assert await post(*(uuid4() for _ in range(9))) == 422
+        assert seen == [(peer.id,)]
+    finally:
+        async with t.db.begin() as conn:
+            await conn.execute(delete(db.Session).where(db.Session.id == standalone.id))
+
+
+async def test_chosen_threads_are_listed_for_the_agent(project):
+    t = project
+    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    runs = []
+    for prompt, status in (
+        ("What is the total?", "completed"),
+        ("And the mean?", "failed"),
+        ("Round it " + "x" * 300, "completed"),
+    ):
+        run = await db.start_run(t.db, peer.id, prompt)
+        await db.finish_run(t.db, run.id, status=status, answer="30")
+        runs.append(run)
+    empty = await db.create_session(t.db, project_id=UUID(t.p), title="Empty")
+    _, view = _view(t, SimpleNamespace(project_revision=0), threads=(peer.id, empty.id))
+    async with AsyncExitStack() as stack:
+        files = view(stack)
+        upload, first, second = await files.manifest([{"path": "files/a.csv"}])
+        assert upload == {"path": "files/a.csv"}
+        assert first["kind"] == "thread" and first["title"] == "What is the total?"
+        assert "open_project_excerpt" in first["note"]
+        assert [item["exchange_id"] for item in first["exchanges"]] == [
+            str(runs[2].id),
+            str(runs[0].id),
+        ]
+        assert first["exchanges"][0]["asked"] == ("Round it " + "x" * 300)[:200]
+        assert second["title"] == "Empty" and second["exchanges"] == []
+        assert "no finished answer" in second["note"]
+        excerpt = {tool.name: tool.func for tool in files.tools()}["open_project_excerpt"]
+        assert "30" in (await excerpt(first["exchanges"][1]["exchange_id"]))["excerpt"]
 
 
 async def test_project_skill_survives_source_thread(project):

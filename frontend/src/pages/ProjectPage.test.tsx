@@ -109,7 +109,38 @@ describe('ProjectPage', () => {
     expect(within(chips).getByText('sources/data.csv')).toBeTruthy()
 
     await user.type(task(), 'Total the rows{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], pins: [], settings: {} })
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], settings: {}, threads: [] })
+  })
+
+  it('starts a thread with a project file picked after @', async () => {
+    const { user, onStart } = renderPage()
+
+    await user.type(task(), 'Total @data')
+    await user.click(await screen.findByRole('option', { name: /sources\/data\.csv/ }))
+    expect(task().value).toBe('Total ')
+    const chips = screen.getByRole('list', { name: 'Project files for the new thread' })
+    expect(within(chips).getByText('sources/data.csv')).toBeTruthy()
+
+    // A chosen file is not offered twice.
+    await user.type(task(), 'the rows @data')
+    expect(await screen.findByText('No matches for “data”.')).toBeTruthy()
+    await user.keyboard('{Backspace>5/}{Enter}')
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], settings: {}, threads: [] })
+  })
+
+  it('starts a thread that refers to another thread picked after @', async () => {
+    const { user, onStart } = renderPage()
+
+    await user.type(task(), 'Fix what broke in @import')
+    await user.click(await screen.findByRole('option', { name: /Broken import/ }))
+    expect(task().value).toBe('Fix what broke in ')
+    const chips = screen.getByRole('list', { name: 'Threads for the new thread' })
+    expect(within(chips).getByText('Broken import')).toBeTruthy()
+
+    await user.keyboard('{Enter}')
+    expect(onStart).toHaveBeenCalledWith('Fix what broke in', [], {
+      uploads: [], settings: {}, threads: [expect.objectContaining({ id: 's2' })],
+    })
   })
 
   it('starts a thread with uploads and the Skills the project allows', async () => {
@@ -119,20 +150,18 @@ describe('ProjectPage', () => {
     const kept = new File(['a'], 'kept.csv')
     await user.upload(screen.getByLabelText('Attach workspace files'), [kept, new File(['b'], 'dropped.csv')])
 
-    await user.click(screen.getByRole('button', { name: 'Add to chat' }))
-    expect(await screen.findByRole('menuitem', { name: 'Upload to project' })).toBeTruthy()
-    expect(screen.getAllByRole('menuitemcheckbox').map((item) => item.textContent)).toEqual([
-      expect.stringContaining('Report writing'), expect.stringContaining('Xlsx'),
-    ])
-    await user.click(screen.getByRole('menuitemcheckbox', { name: /Xlsx/ }))
-    await user.keyboard('{Escape}')
-
-    const chips = screen.getByRole('list', { name: 'Uploads and Skills for the new thread' })
-    expect(within(chips).getAllByRole('listitem').map((chip) => chip.textContent)).toEqual(['kept.csv', 'dropped.csv', '@xlsx'])
+    const chips = screen.getByRole('list', { name: 'Uploads for the new thread' })
+    expect(within(chips).getAllByRole('listitem').map((chip) => chip.textContent)).toEqual(['kept.csv', 'dropped.csv'])
     await user.click(within(chips).getByRole('button', { name: 'Remove dropped.csv' }))
 
-    await user.type(task(), 'Total the rows{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [kept], pins: ['xlsx'], settings: {} })
+    await user.type(task(), 'Total the rows with /')
+    const skills = await screen.findByRole('listbox', { name: 'Skills' })
+    expect(within(skills).getAllByRole('option').map((option) => option.textContent)).toEqual([
+      expect.stringContaining('/report-writing'), expect.stringContaining('/xlsx'),
+    ])
+    await user.click(within(skills).getByRole('option', { name: /xlsx/ }))
+    await user.keyboard('{Enter}')
+    expect(onStart).toHaveBeenCalledWith('Total the rows with /xlsx', [], { uploads: [kept], settings: {}, threads: [] })
   })
 
   it('starts a thread with the chosen model and thinking effort', async () => {
@@ -141,25 +170,30 @@ describe('ProjectPage', () => {
     ))
     const { user, onStart } = renderPage(undefined, null, undefined, {
       previewChatModel,
-      listModels: async () => ({ workspace_default: 'openai/gpt-5', catalog_status: 'ready', models: [{ id: 'openai/big', label: 'Big' }] }),
+      listModels: async () => ({ workspace_default: 'openai/gpt-5', models: [{ id: 'provider/p/big', label: 'Big', provider: 'Acme', dialect: 'openai_compatible' }] }),
     })
-    const chooseHigh = async () => {
-      await user.click(await screen.findByRole('combobox', { name: 'Thinking effort: Default' }))
-      await user.click(await screen.findByRole('option', { name: 'High' }))
-      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+    const chooseHigh = async (model: string) => {
+      await user.click(await screen.findByRole('combobox', { name: `Model: ${model}` }))
+      await user.click(await screen.findByRole('button', { name: 'High' }))
+      expect(await screen.findByRole('combobox', { name: `Model: ${model}, thinking effort: High` })).toBeTruthy()
     }
-    await chooseHigh()
+    await chooseHigh('GPT-5')
 
     // A new model starts from its own default effort.
-    await user.click(screen.getByRole('combobox', { name: 'Model: GPT-5' }))
-    await user.click(await screen.findByRole('option', { name: 'Big' }))
-    await chooseHigh()
-    expect(previewChatModel).toHaveBeenLastCalledWith('openai/big', expect.anything())
+    await user.click(screen.getByRole('combobox', { name: 'Model: GPT-5, thinking effort: High' }))
+    const search = await screen.findByRole('combobox', { name: 'Search models' })
+    await user.type(search, 'acme')
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['BigAcme'])
+    await user.click(screen.getByRole('option', { name: /Big/ }))
+    await waitFor(() => expect(document.activeElement).toBe(task()))
+    await chooseHigh('Big')
+    expect(previewChatModel).toHaveBeenLastCalledWith('provider/p/big', expect.anything())
 
     await user.type(task(), 'Total the rows{Enter}')
     expect(onStart).toHaveBeenCalledWith('Total the rows', [], {
-      uploads: [], pins: [],
-      settings: { model_override: 'openai/big', reasoning_override: { model: 'openai/big', effort: 'high' } },
+      uploads: [],
+      settings: { model_override: 'provider/p/big', reasoning_override: { model: 'provider/p/big', effort: 'high' } },
+      threads: [],
     })
   })
 
@@ -167,16 +201,26 @@ describe('ProjectPage', () => {
     const { user, onStart } = renderPage(vi.fn(() => new Promise<void>(() => {})), null, undefined, {
       previewChatModel: async () => ({ id: 'm', label: 'GPT-5', efforts: ['low'], effort: null }),
     })
-    await screen.findByRole('combobox', { name: 'Thinking effort: Default' })
+    await screen.findByRole('combobox', { name: 'Model: GPT-5' })
 
     await user.type(task(), 'Total the rows{Enter}{Enter}')
     expect(onStart).toHaveBeenCalledOnce()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start thread' }).disabled).toBe(true)
     expect(screen.getByRole<HTMLButtonElement>('combobox', { name: 'Model: GPT-5' }).disabled).toBe(true)
-    expect(screen.getByRole<HTMLButtonElement>('combobox', { name: 'Thinking effort: Default' }).disabled).toBe(true)
     await user.click(screen.getByRole('button', { name: 'Add to chat' }))
-    const upload = await screen.findByRole('menuitem', { name: 'Upload to project' })
+    const upload = await screen.findByRole('option', { name: /Files and attachments/ })
     expect(upload.getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('says to add a provider when no provider has models', async () => {
+    const { user } = renderPage(undefined, null, undefined, {
+      previewChatModel: async () => ({ id: 'openai/gpt-5', label: 'GPT-5', efforts: [], effort: null }),
+      listModels: async () => ({ workspace_default: 'openai/gpt-5', models: [] }),
+    })
+    await user.click(await screen.findByRole('combobox', { name: 'Model: GPT-5' }))
+
+    expect(await screen.findByText('To choose another model, add a provider in Settings and fetch its models.')).toBeTruthy()
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Workspace defaultGPT-5'])
   })
 
   it('shows why the model could not be read and still starts a thread', async () => {
@@ -187,7 +231,7 @@ describe('ProjectPage', () => {
     expect(screen.getByRole('combobox', { name: 'Model: Model unavailable' })).toBeTruthy()
 
     await user.type(task(), 'Total the rows{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [], pins: [], settings: {} })
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [], settings: {}, threads: [] })
   })
 
   it('edits the instructions and Skills every new turn starts with', async () => {

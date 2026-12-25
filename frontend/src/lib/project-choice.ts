@@ -1,4 +1,4 @@
-import type { ProjectFile } from './api'
+import type { ProjectFile, Session } from './api'
 
 export type ProjectChoice = ReadonlyMap<string, ProjectFile>
 
@@ -16,7 +16,21 @@ export function toggleProjectChoice(current: ProjectChoice, file: ProjectFile): 
   return next
 }
 
-export function withoutChoice(current: ProjectChoice, id: string): ProjectChoice {
+/** The project's other threads the next message refers to. */
+export type ThreadChoice = ReadonlyMap<string, Session>
+
+const maxThreads = 8
+
+export function withThread(current: ThreadChoice, thread: Session): ThreadChoice {
+  return current.size < maxThreads ? new Map(current).set(thread.id, thread) : current
+}
+
+/** The threads a message can refer to: they have run, and are not already chosen. */
+export function mentionableThreads(threads: Session[], choice: ThreadChoice, current?: string) {
+  return threads.filter(({ id, deleting, last_run_status }) => id !== current && !deleting && last_run_status && !choice.has(id))
+}
+
+export function withoutChoice<T>(current: ReadonlyMap<string, T>, id: string): ReadonlyMap<string, T> {
   const next = new Map(current)
   next.delete(id)
   return next

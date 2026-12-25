@@ -1,27 +1,38 @@
 import { ChevronDown } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useRef, useState, type RefObject } from 'react'
 import { Button } from '@/components/ui/button'
-import type { FleetApi } from '@/lib/api'
+import type { ChatModel, FleetApi, SessionUpdate } from '@/lib/api'
+import { effortLabels, modelName } from '@/lib/model-name'
+import { cn } from '@/lib/utils'
 import type { ModelPicker } from './ModelPicker'
 
 export interface ModelSelectorProps {
   api: FleetApi
+  /** The chosen model, or null for the workspace default. */
   model: string | null
+  /** The model in use, when the server has named it. */
   resolvedLabel?: string
   disabled: boolean
   saving: boolean
   onChange: (model: string | null) => void
+  /** Adds the thinking effort of the model in use. */
+  effort?: { model: ChatModel; onChange: (changes: SessionUpdate) => void }
+  align?: 'start' | 'end'
+  /** Takes focus once a choice is made. Otherwise the trigger does. */
+  returnFocus?: RefObject<HTMLElement | null>
+  className?: string
 }
 
+/** Names the current model. The menu loads when it is first opened. */
 export function ModelSelector(props: ModelSelectorProps) {
-  const { model, disabled, saving } = props
+  const { model, resolvedLabel, disabled, saving, effort, className } = props
   const [Picker, setPicker] = useState<typeof ModelPicker>()
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const loadingRef = useRef(false)
-  const modelName = model?.replace(/^provider\/[^/]+\//, '').replace(/^openai\//, '')
-  const name = modelName?.replace(/^gpt-/i, 'GPT-') || 'Workspace default'
-  const label = props.resolvedLabel ?? name
+  const name = resolvedLabel ?? (model ? modelName(model) : 'Workspace default')
+  const level = effort?.model.effort && effortLabels[effort.model.effort]
+  const label = level ? `Model: ${name}, thinking effort: ${level}` : `Model: ${name}`
 
   async function openPicker() {
     if (disabled || loadingRef.current) return
@@ -43,16 +54,21 @@ export function ModelSelector(props: ModelSelectorProps) {
     type: 'button',
     variant: 'ghost',
     size: 'sm',
-    className: 'h-8 min-w-0 max-w-60 shrink rounded-(--prompt-inner-radius,var(--radius-lg))',
-    'aria-label': loadError ? 'Retry opening model selector' : `Model: ${label}`,
+    className: cn('h-8 min-w-0 max-w-64 shrink', className),
+    'aria-label': loadError ? 'Retry opening model selector' : label,
     'aria-busy': saving || loading || undefined,
     'aria-disabled': saving || undefined,
-    title: loadError ? 'Model selector could not load. Try again.' : `Model: ${label}`,
+    title: loadError ? 'Model selector could not load. Try again.' : label,
   } as const
 
-  const content = <span className="truncate">{loadError ? 'Retry models' : label}</span>
+  const content = loadError ? 'Retry models' : (
+    <>
+      <span className="truncate">{name}</span>
+      {level && <span className="shrink-0 font-normal">{level}</span>}
+    </>
+  )
 
-  if (Picker) return <Picker {...props} label={label} trigger={<Button {...triggerProps} />}>{content}</Picker>
+  if (Picker) return <Picker {...props} trigger={<Button {...triggerProps} />}>{content}</Picker>
 
   return (
     <Button

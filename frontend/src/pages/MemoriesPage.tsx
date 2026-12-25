@@ -303,7 +303,7 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
           </Badge>
           {isProcedure && (
             <>
-              <Badge variant="outline">{memory.skill_name ? `Procedure · @${memory.skill_name}` : 'Procedure'}</Badge>
+              <Badge variant="outline">{memory.skill_name ? `Procedure · /${memory.skill_name}` : 'Procedure'}</Badge>
               <Badge variant="outline">{scopeLabels[memory.scope]}</Badge>
             </>
           )}
@@ -400,5 +400,5 @@ function MemoryApproval({ memory, disabled, save }: {
 
 function skillDraftPrompt(memory: Memory) {
   const dependency = memory.skill_name ? ` Document any dependency on the existing ${memory.skill_name} skill.` : ''
-  return `@skill-creator Draft an installable Fleet skill from the approved procedure below. Make it reusable and include a verification step.${dependency} Write a SKILL.md artifact for review.\n\n${memory.content}`
+  return `/skill-creator Draft an installable Fleet skill from the approved procedure below. Make it reusable and include a verification step.${dependency} Write a SKILL.md artifact for review.\n\n${memory.content}`
 }
