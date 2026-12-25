@@ -120,7 +120,7 @@ export function AppSidebar({
         <div data-sidebar-density="comfortable" className="flex size-full min-h-0 flex-col" inert={collapsed} aria-hidden={collapsed || undefined}>
           <SidebarHeader className="shrink-0 px-2 pt-0 pb-2">
             <div className="flex h-(--pane-header-height) items-center gap-2 px-2 pb-px">
-              <span className="flex-1 truncate text-sm font-semibold">Fleet RLM</span>
+              <span className="flex-1 truncate text-sm font-semibold">Qredence Fleet</span>
               <SidebarTrigger aria-label="Close navigation sidebar" title="Close navigation sidebar" className="size-(--sidebar-control-height) md:hidden" />
             </div>
             <nav aria-label="Main navigation">
