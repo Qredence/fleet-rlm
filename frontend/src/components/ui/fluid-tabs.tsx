@@ -250,13 +250,15 @@ const Tabs = forwardRef<HTMLDivElement, TabsProps>(
               <AnimatePresence>
                 {focusRect && (
                   <motion.div
-                    className={cn("absolute pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)] ring-3 ring-ring/50", shape.focusRing)}
+                    className={cn("absolute pointer-events-none z-20 border border-[color:var(--focus-ring,#6B97FF)] ring-3 ring-ring/50", shape.bg)}
                     initial={false}
                     animate={{
-                      left: focusRect.left - 2,
-                      top: focusRect.top - 2,
-                      width: focusRect.width + 4,
-                      height: focusRect.height + 4,
+                      // On the tab's edge: the list clips anything more than
+                      // 4px outside it, and the halo takes 3.
+                      left: focusRect.left,
+                      top: focusRect.top,
+                      width: focusRect.width,
+                      height: focusRect.height,
                     }}
                     exit={{ opacity: 0, transition: spring.fast.exit }}
                     transition={{

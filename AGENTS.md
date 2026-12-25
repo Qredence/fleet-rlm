@@ -29,7 +29,7 @@ Consult the [architecture guide](docs/architecture.md) for ownership and executi
 
 These differ from the registry on purpose. Re-apply them after `shadcn add` overwrites a file.
 
-- Controls, menu rows, table rows and sidebar rows are 32px (28px compact), not 36px. See `frontend/src/lib/size-context.tsx`, `table.tsx` and `switch.tsx`.
+- Controls, menu rows, sidebar rows and table rows (plus their 1px divider) are 32px (28px compact), not 36px; `xs` buttons for small actions inside messages and lists stay 24px. See `frontend/src/lib/size-context.tsx`, `table.tsx` and `switch.tsx`.
 - `Button` and `InputGroupButton` are pills. Fields, selects, tabs, toggles and buttons that pick a value keep rounded corners.
 - Controls share one focus style: a 1px `ring` line with a 3px half-strength halo. See `switch.tsx`, `select.tsx`, `fluid-tabs.tsx` and `slider.tsx`.
 
