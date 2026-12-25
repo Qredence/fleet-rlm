@@ -13,7 +13,7 @@ FLEET_NO_UPDATE_CHECK=1 "$smoke_dir/bin/fleet-rlm" --version
 "$smoke_python" -I - <<'PY'
 import os
 import re
-from importlib.metadata import version
+from importlib.metadata import distributions, metadata, version
 from io import BytesIO
 from pathlib import Path
 
@@ -34,6 +34,12 @@ from fleet_rlm.skills import SkillRegistry
 
 if release_version := os.environ.get("FLEET_RELEASE_VERSION"):
     assert version("fleet-rlm") == release_version
+about = metadata("fleet-rlm")
+assert about.get_payload().startswith("# Fleet-RLM")
+assert "LICENSE" in about.get_all("License-File")
+# Fleet uses only the MLflow client. The full package more than doubles the install size.
+installed = {package.name.lower() for package in distributions()}
+assert not installed & {"mlflow", "pandas", "pyarrow", "scikit-learn", "scipy"}
 settings = Settings.model_construct()
 registry = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
 expected_skills = {

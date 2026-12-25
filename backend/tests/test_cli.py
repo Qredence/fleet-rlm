@@ -14,7 +14,7 @@ from packaging.requirements import Requirement
 from typer.testing import CliRunner
 
 from fleet_rlm import cli, interpreter, onboarding
-from fleet_rlm.config import Settings
+from fleet_rlm.config import Settings, image_name
 
 
 @pytest.fixture
@@ -303,7 +303,7 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
 
     monkeypatch.setattr(interpreter, "make_daytona_client", client)
     monkeypatch.setattr(interpreter, "ephemeral_sandbox", box)
-    monkeypatch.setattr(cli, "_version", lambda: "0.16.0")
+    name = image_name()
     _configure()
 
     result = runner.invoke(cli.app, ["sandbox"])
@@ -313,13 +313,13 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
         "assert version('dspy') == '3.5.1'"
     )
     assert calls == [
-        "get fleet-rlm-0.16.0-dspy-3.5.1",
-        *(["delete img_1", "build fleet-rlm-0.16.0-dspy-3.5.1"] if built else []),
+        f"get {name}",
+        *(["delete img_1", f"build {name}"] if built else []),
         "get img_1",
-        "sandbox from fleet-rlm-0.16.0-dspy-3.5.1",
+        f"sandbox from {name}",
         check_dspy,
     ]
-    assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == "fleet-rlm-0.16.0-dspy-3.5.1"
+    assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == name
 
 
 def test_commands_without_configuration_point_to_init(workdir: Path) -> None:

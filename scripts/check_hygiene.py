@@ -20,6 +20,7 @@ def broken_links():
             "README.md",
             "AGENTS.md",
             "GLOSSARY.md",
+            "backend/README.md",
             "frontend/README.md",
             "docs/*.md",
         ]

@@ -1,9 +1,11 @@
 [project]
 name = "fleet-rlm"
-version = "0.16.0"
+version = "0.17.0"
 description = "Stateless recursive agent workspace powered by DSPy 3.5 RLM, Daytona sandboxes, Neon Postgres 18, and MLflow"
+readme = "README.md"
 requires-python = ">=3.13,<3.15"
 license = "MIT"
+license-files = ["LICENSE", "skills/THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Qredence" }]
 keywords = [
     "dspy",
@@ -27,24 +29,28 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Typing :: Typed",
 ]
+# Caps end at the newest series the checks have run on, so a new series cannot break a release
+# that is already on PyPI. Raise a cap and the lock together.
 dependencies = [
-    "fastapi[standard]>=0.165.0",
-    "httpx>=0.28.0",
+    "fastapi>=0.165.0,<0.169",
+    "uvicorn[standard]>=0.54.0,<0.59",
+    "python-multipart>=0.0.34,<0.1",
+    "httpx>=0.28.0,<1",
     "dspy==3.5.1",
     "gepa>=0.1.4,<0.2",
     "pillow>=13.0.0,<14",
     "daytona[otel]==2.15.0",
     "boto3>=1.43.0,<2",
-    "sqlalchemy[asyncio]>=2.1.9",
-    "alembic>=1.20.1",
-    "psycopg[binary]>=3.3.9",
-    "pydantic-settings>=2.16.3",
-    "python-dotenv>=1.2",
+    "sqlalchemy[asyncio]>=2.1.9,<2.2",
+    "alembic>=1.20.1,<2",
+    "psycopg[binary]>=3.3.9,<3.4",
+    "pydantic-settings>=2.16.3,<3",
+    "python-dotenv>=1.2,<2",
     "rich-toolkit>=0.20,<0.21",
-    "typer>=0.29",
-    "pyyaml>=6.0.2",
-    "mlflow>=3.18.0",
-    "cryptography>=50.0.2",
+    "typer>=0.29,<0.30",
+    "pyyaml>=6.0.2,<7",
+    "mlflow-skinny>=3.18.0,<3.20",
+    "cryptography>=50.0.2,<52",
 ]
 
 [project.scripts]
@@ -55,6 +61,7 @@ Homepage = "https://github.com/qredence/fleet-rlm"
 Repository = "https://github.com/qredence/fleet-rlm"
 Issues = "https://github.com/qredence/fleet-rlm/issues"
 Documentation = "https://docs.qredence.ai/"
+Changelog = "https://github.com/qredence/fleet-rlm/blob/main/CHANGELOG.md"
 
 [build-system]
 requires = ["hatchling"]
@@ -62,6 +69,9 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    # The full package adds the MLflow server and the plotting libraries that skill tests import.
+    "mlflow>=3.18.0,<3.20",
+    "httpx2>=2.16.2",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
     "ruff>=0.9.0",
@@ -187,6 +197,17 @@ allowed_importers = ["fleet_rlm.storage"]
 # `pnpm build` writes the web app to web/, which Git ignores.
 [tool.hatch.build]
 artifacts = ["/web"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/fleet_rlm",
+    "alembic",
+    "alembic.ini",
+    "skills",
+    "eval_datasets",
+    "snapshot",
+    "web",
+]
 
 [tool.hatch.build.targets.wheel]
 dev-mode-dirs = ["src"]

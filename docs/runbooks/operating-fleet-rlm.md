@@ -4,15 +4,19 @@ For installation and local startup, start with the [README](../../README.md) and
 
 ## Run Fleet from PyPI
 
-The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. Use Python 3.13 or 3.14, and run the commands from the directory that will hold `.env`.
+The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. It runs on Python 3.13 or 3.14, which uv installs if needed. Run the commands from the directory that will hold `.env`.
 
 ```sh
-uv venv && uv pip install fleet-rlm
-uv run fleet-rlm init      # guided setup: write ./.env and check each service
-uv run fleet-rlm sandbox   # build the Daytona image, then test a sandbox
-uv run fleet-rlm migrate   # apply Alembic migrations through head
-uv run fleet-rlm serve     # start Fleet, then open http://127.0.0.1:8000
+uv tool install fleet-rlm
+fleet-rlm init      # guided setup: write ./.env and check each service
+fleet-rlm sandbox   # build the Daytona image, then test a sandbox
+fleet-rlm migrate   # apply Alembic migrations through head
+fleet-rlm serve     # start Fleet, then open http://127.0.0.1:8000
 ```
+
+To upgrade, back up the database and read the [changelog](../../CHANGELOG.md). Stop Fleet, run `uv tool upgrade fleet-rlm`, then `sandbox`, `migrate` and `serve` again.
+
+To install into a virtual environment instead, run `uv venv && uv pip install fleet-rlm` and start each command with `uv run`.
 
 `init` runs four steps, and each step checks its service as soon as you answer:
 
@@ -100,7 +104,7 @@ cap. Increasing publication limits alone does not increase the verifier cap.
 
 ## Enable MLflow tracing
 
-For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
+The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
 
 ## Run offline optimization
 
@@ -191,6 +195,15 @@ Use a disposable schema-only child of protected `main`. The migrator owns the Fl
 ```
 
 The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour child, verifies branch metadata, both endpoint types and SQL identities, then runs [the provisioning transaction](../../scripts/neon/fleet_roles.sql), Alembic, permission probes and the contention test. Use your system CA bundle path if it differs. To rerun through existing loopback forwards, pass the child's ID and set `REHEARSAL_DIRECT_PORT=15433` and `REHEARSAL_POOL_PORT=15432`. A rerun reuses the provisioned credentials. A schema-only child has no revision row, so the runner records Alembic head and skips the migration and row-survival checks; it still exercises permissions and root contention. Expect six `42501` results and `1 passed`, which is not migration evidence. Production `main` uses `app_runtime` for the pooled URL and `app_migrator` for the direct URL. Capacity, latency and throughput remain unmeasured.
+
+## Publish a release
+
+1. Merge a pull request that sets `version` in `backend/pyproject.toml`, updates `uv.lock`, and moves the changelog's Unreleased entries under the new version. When a dependency cap changes, raise the cap and the lock together.
+2. Wait for CI on that `main` commit. `wheel-check` builds the package, checks its PyPI page, and installs it on Python 3.13 and 3.14.
+3. In CircleCI, run the pipeline that uses [`.circleci/deploy.yml`](../../.circleci/deploy.yml) on `main`. Set `release_version` to the version, such as `0.17.0`, and `release_sha` to the full hash of the commit at the head of `main`. It stops if either doesn't match, or if PyPI already has the version.
+4. After `pypi-canary` passes, tag the commit as `v<version>` and create the GitHub release from its changelog section.
+
+PyPI never accepts the same version twice. To fix a bad release, publish a new version, and yank the bad one on PyPI if it can't start.
 
 ## Open operational checks
 

@@ -4,13 +4,29 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0](https://github.com/Qredence/fleet-rlm/compare/v0.16.0...v0.17.0)
+
+### Upgrade from 0.16.0
+
+1. Back up the database, for example with a Neon branch. Migration `0026_drop_old_optimizer` deletes optimization jobs, promotions and datasets, and migration `0027_one_row_per_turn` deletes the stored sub-agent rows. Only a backup brings them back. Download any optimization dataset you want to keep.
+2. If you still have skills that releases before 0.16.0 stored on disk, run `fleet-rlm import-installed-skills` with 0.16.0 now.
+3. Stop Fleet and run `uv tool upgrade fleet-rlm`, or `uv pip install -U fleet-rlm` in the virtual environment that holds it.
+4. Run `fleet-rlm sandbox` to build the image for this version, then `fleet-rlm migrate`, then `fleet-rlm serve`.
+5. Open Fleet at the address that `serve` prints. A web app on another address can no longer reach it.
+
 ### Added
 
+- The PyPI package includes the web app. `uv tool install fleet-rlm` is a complete installation, without Node.js or a clone, and `fleet-rlm serve` opens the whole app at one address.
+- Projects share files, instructions, knowledge and Skill rules across threads.
+- Preview Word, Excel and PowerPoint files, and edit Markdown and Word files in place.
+- `fleet-rlm optimize` scores or improves the agent, the skill selector or the memory gate. The rebuilt **Optimization** page does the same, and chats use the version you choose there.
 - Decks the agent builds start from a designed template with title, section, bullets, two columns, table, chart and key numbers slides.
 - Set `FLEET_DAYTONA_NETWORK_ALLOW_DOMAINS='["github.com"]'` to let new sandboxes clone public GitHub repositories.
 
 ### Changed
 
+- Installing the package takes about a third of the disk space, 81 packages instead of 137. It depends on `mlflow-skinny`, the MLflow client, instead of the full package. Chat traces and optimization runs still reach an MLflow server, but an optimization run no longer attaches its training examples and score table there. To keep those files, install with `uv tool install fleet-rlm --with "mlflow<3.20"`.
+- Dependencies stop at the newest series tested with this release, so a new FastAPI or MLflow series can't break an installation.
 - The composer is one line until the message needs more room. Type `@` or press the plus button for files, and in a project for its files and other threads, which Fleet reads before it answers. Type `/` for Skills. The `/names` in a message are the Skills it pins, so deleting one unpins it. The list of Skills to tick behind the plus button is gone.
 - The model menu lists only the models of the providers added in Settings, each with its provider's logo and name, and holds the thinking effort. Models of the gateway set in the environment no longer appear, except as the workspace default. `GET /api/settings/models` returns each model's `provider` and `dialect`, and no longer returns `catalog_status`.
 - Within a turn, the agent sees all its earlier steps. Before, it saw a short excerpt of them and often read the same data again. A long turn sends more input tokens per model call, so use a model with a context window of 128,000 tokens or more. **History max chars** now limits only the earlier turns of the conversation.
@@ -24,13 +40,12 @@ All notable changes to this project are documented in this file.
 - Starting a workspace retries for up to 30 seconds when Daytona is out of capacity.
 - Copying a conversation's files into a new sandbox takes fewer Daytona calls, so its first turn starts sooner.
 - Update Daytona to 2.15.0, which sends only sandbox tokens to the sandbox toolbox, never the API key.
-- Several internal Python modules are now packages, so import paths such as `fleet_rlm.llm_registry` and `fleet_rlm.opt_datasets` changed. The `fleet-rlm` command, `fleet_rlm.api:app` and `python -m fleet_rlm.optimize` did not.
+- Several internal Python modules are now packages, so import paths such as `fleet_rlm.llm_registry` and `fleet_rlm.opt_datasets` changed. The `fleet-rlm` command and `fleet_rlm.api:app` did not.
 - An RLM dataset with a malformed verifier, such as text where a list belongs, stops when a run loads it and names the line and field. Before, such a check compared single characters or failed in every case.
 - Registered models are sent under the exact name the provider lists. If you typed a provider's name in front of a model, such as `anthropic/claude-opus-5-6` on an Anthropic provider, remove it.
 - The thinking levels offered for a model come from its provider, or from DSPy's model catalog when the provider doesn't publish them, so new models such as Claude Opus 5.6 have them without a Fleet update. Refresh a provider's models once to load them.
 - Gemini 3 Pro Preview no longer offers thinking levels. Neither do xAI, DeepSeek and OpenRouter models set only as the workspace default; register the provider under Settings → Providers to get them. DeepSeek no longer offers "none".
 - A provider that answers with an empty model list is reported as an error and keeps the models already saved.
-- In the optimizer's credentials file, write the gateway dialect as `openai_compatible`. The spelling `openai-compatible` no longer works.
 
 - **Refine this turn** is now **Save as procedure**. It takes about 12 seconds with DeepSeek V4.1 Flash. Before, it nearly always stopped at its 30-second limit with that model.
 - You approve procedures for every session yourself, web-research ones included. The benchmark some of them had to pass first is gone, with its `POST /api/memories/{memory_id}/evaluate` endpoint. Run migration `0023_drop_memory_evaluations` before starting this version. It deletes that benchmark's past reports.
@@ -53,12 +68,16 @@ All notable changes to this project are documented in this file.
 
 ### Removed
 
+- Sign in with ChatGPT, with `FLEET_CHATGPT_PLAN_ENABLED`. Add a provider with an API key under **Settings → Providers**.
+- The old optimizer: `python -m fleet_rlm.optimize`, `FLEET_OPTIMIZED_PROGRAM_PATH`, `FLEET_SKILL_SELECTOR_PATH` and `FLEET_MEMORY_GATE_PATH`. Use `fleet-rlm optimize`, or choose a version on the **Optimization** page.
+- `FLEET_CORS_ORIGINS`. The web app and the API share one address.
+- `FLEET_CHAT_MAX_BODY_BYTES`. Chat always accepts requests up to 3 MiB.
 - **Recorded trace spans** and **Open in MLflow** in a turn's details, with the `/api/sessions/{session_id}/runs/{run_id}/trace` and `/api/traces/{trace_id}/link` endpoints. Threads no longer need MLflow. Tracing works as before if you turn it on.
 - The fixed solver for one microgrid battery scheduling prompt. Requests like it now run like any other task.
 - The search box in the sidebar.
 - `fleet-rlm import-installed-skills`. To keep skills that releases before 0.16.0 stored on disk, import them with 0.16.0 before you upgrade.
 - Datasets stored on a Daytona Volume, with the `DAYTONA_API_SERVICE_KEY` and `FLEET_DAYTONA_DATASET_VOLUME` settings. 0.15.0 was the last release that could save one there. To keep it, copy its file out of the Volume and upload it again before you migrate. Migration `0022` deletes the entries of datasets that are still on a Volume.
-- Flex optimization runs, the `--program` option of `python -m fleet_rlm.optimize`, and `program_kind` in the optimization API. Flex runs could never be promoted to chat. Migration `0022` deletes them.
+- Flex optimization runs and `program_kind` in the optimization API. Flex runs could never be promoted to chat. Migration `0022` deletes them.
 - Memory dataset rows that use `turn_exchange` or `should_save`. Use `task`, `answer` and `worth_saving`.
 - The step that told RLM programs saved before project workspaces about project instructions. Those programs still load. Optimize again before using them in projects.
 

@@ -43,40 +43,50 @@ On generated 1.059M-token file sets, too large for GPT-6 Luna’s context window
 
 | Requirement | Details |
 | --- | --- |
-| **Python** | 3.13 or 3.14, with [uv](https://docs.astral.sh/uv/) |
-| **Node.js** | The version in [`.node-version`](./.node-version), with pnpm 12 |
+| **uv** | [Install uv](https://docs.astral.sh/uv/). It also provides Python 3.13 or 3.14 |
 | **Neon** | Postgres 18 and a private Object Storage bucket on the same branch |
 | **API keys** | Daytona v2 and an LLM provider |
 | **Optional** | TypeSafe for automatic skill selection and memory, Tavily for web research |
 
-**1. Install and configure.** `init` asks for a pooled and a direct Postgres URL. Both must point to the same Neon branch and database.
+**1. Install and configure.** Run Fleet from a folder of its own, which will hold its `.env` file. `init` asks for a pooled and a direct Postgres URL. Both must point to the same Neon branch and database.
 
 ```bash
-git clone https://github.com/Qredence/fleet-rlm.git
-cd fleet-rlm/backend
-uv sync --locked
-uv run fleet-rlm init      # guided setup: writes backend/.env and checks each service
-uv run fleet-rlm sandbox   # build the Daytona sandbox image
-uv run fleet-rlm migrate   # apply database migrations
-cd ../frontend
-pnpm install --frozen-lockfile
-pnpm build                 # the web app, which the backend serves
+uv tool install fleet-rlm
+mkdir my-fleet && cd my-fleet
+fleet-rlm init      # guided setup: writes .env and checks each service
+fleet-rlm sandbox   # build the Daytona sandbox image
+fleet-rlm migrate   # apply database migrations
 ```
 
-**2. Start Fleet** from `backend/`
+**2. Start Fleet** from the same folder
 
 ```bash
-uv run fleet-rlm serve
+fleet-rlm serve
 ```
 
 Open [localhost:8000](http://localhost:8000), upload a spreadsheet, and ask Fleet to check for missing data, chart a trend, and export the cleaned rows.
 
+The package includes the web app from version 0.17.0. See [Run Fleet from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-fleet-from-pypi) for what each step does.
+
 <details>
-<summary><strong>Install from PyPI</strong></summary>
+<summary><strong>Install from source</strong></summary>
 
 <br>
 
-Releases after 0.16.0 include the web app, so they need neither Node.js nor a clone. Install with `uv tool install fleet-rlm`, then follow [Run Fleet from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-fleet-from-pypi). Version 0.16.0 and earlier contain only the API.
+You also need Node.js, in the version in [`.node-version`](./.node-version), with pnpm 12.
+
+```bash
+git clone https://github.com/Qredence/fleet-rlm.git
+cd fleet-rlm/frontend
+pnpm install --frozen-lockfile
+pnpm build                 # the web app, which the backend serves
+cd ../backend
+uv sync --locked
+uv run fleet-rlm init      # writes backend/.env
+uv run fleet-rlm sandbox
+uv run fleet-rlm migrate
+uv run fleet-rlm serve
+```
 
 </details>
 
@@ -94,16 +104,16 @@ Run `make dev-backend` and `make dev-frontend` in two terminals from the reposit
 
 <br>
 
-Coming from 0.14.0? [Back up your workspace](./CHANGELOG.md#upgrade-from-0140) first. Then run these from `backend/` and restart Fleet:
+Back up your database, and read the upgrade steps in the [changelog](./CHANGELOG.md). Then stop Fleet and run these from the folder that holds `.env`:
 
 ```bash
-uv sync --locked
-uv run fleet-rlm sandbox   # build the sandbox image for this version
-uv run fleet-rlm migrate   # apply database migrations
-cd ../frontend
-pnpm install --frozen-lockfile
-pnpm build                 # rebuild the web app
+uv tool upgrade fleet-rlm
+fleet-rlm sandbox   # build the sandbox image for this version
+fleet-rlm migrate   # apply database migrations
+fleet-rlm serve
 ```
+
+In a clone, run `uv sync --locked` in `backend/` instead of the first command, add `uv run` before the others, and rebuild the web app with `pnpm install --frozen-lockfile` and `pnpm build` in `frontend/`.
 
 - **Installed skills:** releases before 0.16.0 stored them on disk, and this version doesn't read those files. Import them with 0.16.0 before you upgrade, or install them again.
 - **Newer database:** if startup reports a database newer than your installed version, deploy a Fleet-RLM version that supports it.
