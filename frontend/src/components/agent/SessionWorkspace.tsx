@@ -88,6 +88,7 @@ export interface Launch {
   uploads?: File[]
   prompt: string
   files: ProjectFile[]
+  threads?: Session[]
 }
 
 export function SessionWorkspace({
@@ -141,10 +142,11 @@ export function SessionWorkspace({
   async function submit(text: string) {
     if (!text || active || sharing.sharing || model.resolving || model.isSaving() || files.isUploading() || files.hasFailed) return
     const fileIds = [...draft.choice.keys()]
+    const threadIds = [...draft.threads.keys()]
     await chat.send(text, pinnedSkills(text, skills), () => {
-      draft.accepted(text, fileIds)
+      draft.accepted(text, fileIds, threadIds)
       files.clearCompleted()
-    }, fileIds)
+    }, fileIds, threadIds)
   }
 
   // Send the task from the project page once the thread can accept it. A refusal leaves it in the composer.
@@ -238,7 +240,7 @@ export function SessionWorkspace({
             <ProjectResults active={active} turns={completedTurns} page={projectFiles.page} runId={latestRunId} />
             <ComposerArea
               api={api} session={session} inProject={Boolean(projectId)} chat={chat} model={model} draft={draft} files={files}
-              sharing={sharing} projectPage={projectFiles.page} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
+              sharing={sharing} projectPage={projectFiles.page} projectThreads={projectThreads} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
               attachments={attachments} inputRef={composer} onUpload={busy ? undefined : upload} onSubmit={submit}
             />
           </section>

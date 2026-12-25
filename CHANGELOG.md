@@ -11,7 +11,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
-- The composer is one line until the message needs more room. Type `@` or press the plus button for files, including the project's, and `/` for Skills. The `/names` in a message are the Skills it pins, so deleting one unpins it. The list of Skills to tick behind the plus button is gone.
+- The composer is one line until the message needs more room. Type `@` or press the plus button for files, and in a project for its files and other threads, which Fleet reads before it answers. Type `/` for Skills. The `/names` in a message are the Skills it pins, so deleting one unpins it. The list of Skills to tick behind the plus button is gone.
 - The model menu lists only the models of the providers added in Settings, each with its provider's logo and name, and holds the thinking effort. Models of the gateway set in the environment no longer appear, except as the workspace default. `GET /api/settings/models` returns each model's `provider` and `dialect`, and no longer returns `catalog_status`.
 - Within a turn, the agent sees all its earlier steps. Before, it saw a short excerpt of them and often read the same data again. A long turn sends more input tokens per model call, so use a model with a context window of 128,000 tokens or more. **History max chars** now limits only the earlier turns of the conversation.
 - Most Python steps now open with a comment that names the step, and the thread shows it as the step's title.

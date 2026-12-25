@@ -37,7 +37,7 @@ it('sends a turn and reads Fleet text and data frames through the SDK', async ()
   })
 
   await chat.sendMessage({ text: 'Write a report' }, {
-    body: { pinned_skills: ['pdf'], selected_project_file_ids: ['version-1'] },
+    body: { pinned_skills: ['pdf'], selected_project_file_ids: ['version-1'], selected_project_thread_ids: ['thread-1'] },
   })
 
   expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -49,6 +49,7 @@ it('sends a turn and reads Fleet text and data frames through the SDK', async ()
     messages: [{ role: 'user', parts: [{ type: 'text', text: 'Write a report' }] }],
     pinned_skills: ['pdf'],
     selected_project_file_ids: ['version-1'],
+    selected_project_thread_ids: ['thread-1'],
   })
   expect(chat.status).toBe('ready')
   expect(chat.error).toBeUndefined()

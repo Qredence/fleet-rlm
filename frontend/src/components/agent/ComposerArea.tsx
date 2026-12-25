@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react'
-import { ProjectChoiceChips } from '@/components/ProjectChoiceChips'
+import { ProjectChoiceChips, ThreadChoiceChips } from '@/components/ProjectChoiceChips'
 import { Button } from '@/components/ui/button'
 import type { ChatDraft } from '@/hooks/use-chat-draft'
 import type { ChatModelSettings } from '@/hooks/use-chat-model'
@@ -8,11 +8,12 @@ import type { SessionChat } from '@/hooks/use-session-chat'
 import type { WorkspaceFiles } from '@/hooks/use-workspace-files'
 import type { FleetApi, ProjectFilePage, Session, Skill } from '@/lib/api'
 import type { FleetMessage } from '@/lib/messages'
+import { mentionableThreads } from '@/lib/project-choice'
 import { ChatComposer } from './ChatComposer'
 import { ChatError, RunStatus } from './ChatStatus'
 
 /** Everything below the transcript: failures, run status and the composer. */
-export function ComposerArea({ api, session, inProject, chat, model, draft, files, sharing, projectPage, messages, loaded, skills, skillsError, attachments, inputRef, onUpload, onSubmit }: {
+export function ComposerArea({ api, session, inProject, chat, model, draft, files, sharing, projectPage, projectThreads = [], messages, loaded, skills, skillsError, attachments, inputRef, onUpload, onSubmit }: {
   api: FleetApi
   session: Session
   inProject: boolean
@@ -23,6 +24,8 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
   sharing: ProjectSharing
   /** The files of the thread's project. */
   projectPage?: ProjectFilePage | null
+  /** The threads of the thread's project. */
+  projectThreads?: Session[]
   messages: FleetMessage[]
   /** Whether the transcript has loaded. */
   loaded: boolean
@@ -57,10 +60,12 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
         onSubmit={onSubmit} onStop={chat.stop} loading={chat.active}
         submitDisabled={submitDisabled}
         projectFiles={projectPage?.files.filter(({ id }) => !draft.choice.has(id))} onPickFile={draft.toggleFile}
+        projectThreads={mentionableThreads(projectThreads, draft.threads, session.id)} onPickThread={draft.addThread}
         onUpload={onUpload} projectUpload={inProject}
         attachments={(
           <>
             {inProject && <ProjectChoiceChips choice={draft.choice} label="Project files for the next message" onRemove={draft.removeFile} />}
+            <ThreadChoiceChips choice={draft.threads} label="Threads for the next message" onRemove={draft.removeThread} />
             {attachments}
           </>
         )}

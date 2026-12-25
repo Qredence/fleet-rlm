@@ -236,7 +236,7 @@ describe('SessionWorkspace', () => {
 
     await user.type(composer(), 'Find the totals{Enter}')
 
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Find the totals' }, { body: { pinned_skills: [], selected_project_file_ids: [] } }))
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: 'Find the totals' }, { body: { pinned_skills: [], selected_project_file_ids: [], selected_project_thread_ids: [] } }))
     expect(composer().value).toBe('')
     expect(screen.getByText('Starting run…')).toBeTruthy()
     expect(onActivity).toHaveBeenCalledWith('s1')
@@ -289,7 +289,7 @@ describe('SessionWorkspace', () => {
     await user.keyboard('now{Enter}')
 
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-      { text: 'Use /pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
+      { text: 'Use /pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [], selected_project_thread_ids: [] } },
     ))
   })
 
@@ -757,9 +757,32 @@ describe('SessionWorkspace', () => {
       await user.type(composer(), 'Total the rows{Enter}', { skipClick: true })
 
       await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
+        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'], selected_project_thread_ids: [] } },
       ))
       await waitFor(() => expect(screen.queryByRole('list', { name: 'Project files for the next message' })).toBeNull())
+    })
+
+    it('refers to another thread of the project picked after @', async () => {
+      const current = { ...projectSession, title: 'Totals recap', last_run_status: 'completed' as const }
+      const threads: Session[] = [
+        current,
+        { ...projectSession, id: 's0', title: 'Totals import', last_run_status: 'completed' },
+        { ...projectSession, id: 's9', title: 'Totals draft', last_run_status: null },
+      ]
+      const { user } = renderWorkspace(projectApi(), { session: current, project, threads })
+      await screen.findByText('Summarize the report')
+
+      await user.type(composer(), 'Compare with @totals')
+      expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual([expect.stringContaining('Totals import')])
+      await user.keyboard('{Enter}')
+      const chips = screen.getByRole('list', { name: 'Threads for the next message' })
+      expect(within(chips).getByText('Totals import')).toBeTruthy()
+
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        { text: 'Compare with' }, { body: { pinned_skills: [], selected_project_file_ids: [], selected_project_thread_ids: ['s0'] } },
+      ))
+      await waitFor(() => expect(screen.queryByRole('list', { name: 'Threads for the next message' })).toBeNull())
     })
 
     it('sends the task it was started with once, with the chosen project files', async () => {
@@ -769,7 +792,7 @@ describe('SessionWorkspace', () => {
       })
 
       await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'] } },
+        { text: 'Total the rows' }, { body: { pinned_skills: [], selected_project_file_ids: ['v1'], selected_project_thread_ids: [] } },
       ))
       expect(chat.sendMessage).toHaveBeenCalledTimes(1)
       expect(onLaunched).toHaveBeenCalledTimes(1)
@@ -783,7 +806,7 @@ describe('SessionWorkspace', () => {
         launch: { prompt: '/pdf-reader Check the file', files: [], uploads: [new File(['a'], 'a.csv')] },
       })
       await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-        { text: '/pdf-reader Check the file' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
+        { text: '/pdf-reader Check the file' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [], selected_project_thread_ids: [] } },
       ))
       expect(api.saveProjectFile).toHaveBeenCalledOnce()
       expect(chat.sendMessage).toHaveBeenCalledOnce()

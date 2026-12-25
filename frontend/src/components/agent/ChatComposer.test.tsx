@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { FleetApi, ProjectFile, Skill } from '@/lib/api'
+import type { FleetApi, ProjectFile, Session, Skill } from '@/lib/api'
 import { ChatComposer } from './ChatComposer'
 
 const effects = vi.hoisted(() => ({ beam: vi.fn(), sweep: vi.fn() }))
@@ -139,6 +139,23 @@ describe('the @ menu', () => {
     await user.keyboard('{Enter}')
     expect(open).toHaveBeenCalledOnce()
     expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('lists recent threads before a search, finds any of them and picks one', async () => {
+    const onPickThread = vi.fn()
+    const projectThreads = ['Budget', 'Forecast', 'Hiring', 'Pricing', 'Roadmap', 'Churn audit'].map((title) => (
+      { id: title, title, updated_at: '2026-12-01T00:00:00Z' }) as Session)
+    const { user, textarea } = setup({ projectThreads, onPickThread, projectFiles: files })
+
+    await user.type(textarea, 'See @')
+    expect(await screen.findByRole('listbox', { name: 'Files and threads' })).toBeTruthy()
+    expect(rows()).toEqual(['Files and attachments', 'Budget', 'Forecast', 'Hiring', 'Pricing', 'Roadmap', 'sources/data.csv', 'notes.md'])
+
+    await user.keyboard('audit')
+    expect(rows()).toEqual(['Churn audit'])
+    await user.keyboard('{Enter}')
+    expect(onPickThread).toHaveBeenCalledExactlyOnceWith(projectThreads[5])
+    expect(textarea.value).toBe('See ')
   })
 
   it('offers no upload while uploads are not accepted', async () => {

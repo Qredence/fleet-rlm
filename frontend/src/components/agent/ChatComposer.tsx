@@ -8,7 +8,7 @@ import type { ChatModelSettings } from '@/hooks/use-chat-model'
 import { useComposerMenu } from '@/hooks/use-composer-menu'
 import { useFileDrop } from '@/hooks/use-file-drop'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import type { FleetApi, ProjectFile, Skill } from '@/lib/api'
+import type { FleetApi, ProjectFile, Session, Skill } from '@/lib/api'
 import { SurfaceProvider } from '@/lib/surface-context'
 import { useSurfaceLayer } from '@/lib/use-surface-layer'
 import { cn } from '@/lib/utils'
@@ -69,7 +69,7 @@ function useComposerShape(value: string, form: RefObject<HTMLFormElement | null>
 /** The one composer: a chat sends its next message from it, and the project page starts a thread. */
 export function ChatComposer({
   label = 'Message Fleet', placeholder = 'Message Fleet…', submitLabel = 'Send', value, onValueChange, onSubmit, onStop, loading = false,
-  submitDisabled = false, inputRef, skills, projectFiles = [], onPickFile, projectUpload, onUpload, attachments, model,
+  submitDisabled = false, inputRef, skills, projectFiles = [], onPickFile, projectThreads = [], onPickThread, projectUpload, onUpload, attachments, model,
 }: {
   label?: string
   placeholder?: string
@@ -87,6 +87,9 @@ export function ChatComposer({
   /** The project files in the @ menu. */
   projectFiles?: ProjectFile[]
   onPickFile?: (file: ProjectFile) => void
+  /** The project's other threads in the @ menu. */
+  projectThreads?: Session[]
+  onPickThread?: (thread: Session) => void
   /** Whether uploads go to the project. */
   projectUpload?: boolean
   /** Missing while uploads are not accepted. */
@@ -103,7 +106,7 @@ export function ChatComposer({
   const { line, wide } = useComposerShape(value, form)
   const drop = useFileDrop(onUpload)
   const menu = useComposerMenu({
-    value, onValueChange, textarea, skills, projectFiles, onPickFile, projectUpload,
+    value, onValueChange, textarea, skills, projectFiles, onPickFile, projectThreads, onPickThread, projectUpload,
     onBrowse: onUpload && (() => filePicker.current?.click()),
   })
   const text = value.trim()

@@ -293,8 +293,8 @@ class TurnExecution:
         timeout = settings.daytona_exec_timeout_seconds
         manifest, selection = prepared.manifest, routed.selection
         inputs_manifest = [*manifest, *routed.selected_inputs]
-        if self.project and not inputs_manifest:
-            inputs_manifest = await self.project.catalog_preview()
+        if self.project:
+            inputs_manifest = await self.project.manifest(inputs_manifest)
         self.stage = "skills.stage"
         with workspace_span("fleet.skills.stage"):
             skill_dirs = await workspace_files.stage_bundled_skill_files(

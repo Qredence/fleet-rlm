@@ -1,17 +1,23 @@
-import { FileText, Package, Paperclip } from 'lucide-react'
+import { FileText, MessageSquare, Package, Paperclip } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { ComposerRow } from '@/components/agent/ComposerMenu'
-import type { ProjectFile, Skill } from '@/lib/api'
+import type { ProjectFile, Session, Skill } from '@/lib/api'
 import { replaceToken, tokenAt } from '@/lib/composer-text'
+import { ago } from '@/lib/relative-time'
 
-/** The composer's menu: files after @ or from the plus button, Skills after /. */
-export function useComposerMenu({ value, onValueChange, textarea, skills, projectFiles, onPickFile, projectUpload, onBrowse }: {
+/** The threads listed before a search, the most recent ones. */
+const recentThreads = 5
+
+/** The composer's menu: files and threads after @ or from the plus button, Skills after /. */
+export function useComposerMenu({ value, onValueChange, textarea, skills, projectFiles, onPickFile, projectThreads, onPickThread, projectUpload, onBrowse }: {
   value: string
   onValueChange: (value: string) => void
   textarea: RefObject<HTMLTextAreaElement | null>
   skills: Skill[]
   projectFiles: ProjectFile[]
   onPickFile?: (file: ProjectFile) => void
+  projectThreads: Session[]
+  onPickThread?: (thread: Session) => void
   projectUpload?: boolean
   /** Opens the file picker. Missing while uploads are not accepted. */
   onBrowse?: () => void
@@ -21,6 +27,7 @@ export function useComposerMenu({ value, onValueChange, textarea, skills, projec
   const [caret, setCaret] = useState<number | null>(null)
   const [browsing, setBrowsing] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
   const pendingCaret = useRef<number | null>(null)
 
   const token = caret === null ? null : tokenAt(value, caret)
@@ -46,6 +53,7 @@ export function useComposerMenu({ value, onValueChange, textarea, skills, projec
             id: `${listId}-upload`, label: 'Files and attachments', icon: Paperclip, insert: '', disabled: !onBrowse,
             description: projectUpload ? 'Upload to the project' : 'Upload from your computer',
           },
+          ...threadRows(),
           ...projectFiles.map((file) => ({
             id: `${listId}-${file.id}`, label: file.path, description: `Project file, revision ${file.revision}`, icon: FileText, insert: '', file,
           })),
@@ -53,7 +61,16 @@ export function useComposerMenu({ value, onValueChange, textarea, skills, projec
     return all.filter((row) => row.label.toLowerCase().includes(query))
   }
 
+  function threadRows(): ComposerRow[] {
+    const matching = projectThreads.filter(({ title }) => title.toLowerCase().includes(query))
+    return matching.slice(0, query ? undefined : recentThreads).map((thread) => ({
+      id: `${listId}-${thread.id}`, label: thread.title, description: `Thread, ${ago(thread.updated_at, now)}`,
+      icon: MessageSquare, insert: '', thread,
+    }))
+  }
+
   function show(at: number | null, files: boolean) {
+    setNow(Date.now())
     setCaret(at)
     setBrowsing(files)
     setActiveIndex(0)
@@ -75,6 +92,7 @@ export function useComposerMenu({ value, onValueChange, textarea, skills, projec
     close()
     focusText()
     if (row.file) onPickFile?.(row.file)
+    else if (row.thread) onPickThread?.(row.thread)
     else if (!showsSkills) onBrowse?.()
   }
 
@@ -109,6 +127,9 @@ export function useComposerMenu({ value, onValueChange, textarea, skills, projec
       show(null, true)
       focusText()
     },
-    popup: { id: listId, label: showsSkills ? 'Skills' : 'Files', rows, active, query, onActive: setActiveIndex, onPick: pick },
+    popup: {
+      id: listId, label: showsSkills ? 'Skills' : projectThreads.length ? 'Files and threads' : 'Files',
+      rows, active, query, onActive: setActiveIndex, onPick: pick,
+    },
   }
 }

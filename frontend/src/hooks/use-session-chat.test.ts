@@ -83,7 +83,7 @@ describe('useSessionChat', () => {
 
     let sending!: Promise<void>
     act(() => {
-      sending = result.current.send('Hello', ['pdf-reader'], onStart, ['version-1'])
+      sending = result.current.send('Hello', ['pdf-reader'], onStart, ['version-1'], ['thread-1'])
     })
     expect(result.current.preparing).toBe(true)
     expect(result.current.active).toBe(true)
@@ -93,7 +93,7 @@ describe('useSessionChat', () => {
       id: 's1', token: 'secret', messages: history,
     }))
     expect(current.chat.sendMessage).toHaveBeenCalledWith({ text: 'Hello' }, {
-      body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: ['version-1'] },
+      body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: ['version-1'], selected_project_thread_ids: ['thread-1'] },
     })
     // The draft callback waits for the server to accept the turn.
     expect(onStart).not.toHaveBeenCalled()

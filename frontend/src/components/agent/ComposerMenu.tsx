@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react'
 import { useEffect, type RefObject } from 'react'
 import { PopoverContent } from '@/components/ui/popover'
-import type { ProjectFile } from '@/lib/api'
+import type { ProjectFile, Session } from '@/lib/api'
 import { RowHighlight } from './RowHighlight'
 
 export interface ComposerRow {
@@ -15,6 +15,8 @@ export interface ComposerRow {
   insert: string
   /** The project file to add. */
   file?: ProjectFile
+  /** The project thread to refer to. */
+  thread?: Session
 }
 
 /** The list above the composer. Focus stays in the text box, which moves `active` and picks. */

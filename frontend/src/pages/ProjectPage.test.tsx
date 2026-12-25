@@ -109,7 +109,7 @@ describe('ProjectPage', () => {
     expect(within(chips).getByText('sources/data.csv')).toBeTruthy()
 
     await user.type(task(), 'Total the rows{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], settings: {} })
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], settings: {}, threads: [] })
   })
 
   it('starts a thread with a project file picked after @', async () => {
@@ -125,7 +125,22 @@ describe('ProjectPage', () => {
     await user.type(task(), 'the rows @data')
     expect(await screen.findByText('No matches for “data”.')).toBeTruthy()
     await user.keyboard('{Backspace>5/}{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], settings: {} })
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [file], { uploads: [], settings: {}, threads: [] })
+  })
+
+  it('starts a thread that refers to another thread picked after @', async () => {
+    const { user, onStart } = renderPage()
+
+    await user.type(task(), 'Fix what broke in @import')
+    await user.click(await screen.findByRole('option', { name: /Broken import/ }))
+    expect(task().value).toBe('Fix what broke in ')
+    const chips = screen.getByRole('list', { name: 'Threads for the new thread' })
+    expect(within(chips).getByText('Broken import')).toBeTruthy()
+
+    await user.keyboard('{Enter}')
+    expect(onStart).toHaveBeenCalledWith('Fix what broke in', [], {
+      uploads: [], settings: {}, threads: [expect.objectContaining({ id: 's2' })],
+    })
   })
 
   it('starts a thread with uploads and the Skills the project allows', async () => {
@@ -146,7 +161,7 @@ describe('ProjectPage', () => {
     ])
     await user.click(within(skills).getByRole('option', { name: /xlsx/ }))
     await user.keyboard('{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows with /xlsx', [], { uploads: [kept], settings: {} })
+    expect(onStart).toHaveBeenCalledWith('Total the rows with /xlsx', [], { uploads: [kept], settings: {}, threads: [] })
   })
 
   it('starts a thread with the chosen model and thinking effort', async () => {
@@ -178,6 +193,7 @@ describe('ProjectPage', () => {
     expect(onStart).toHaveBeenCalledWith('Total the rows', [], {
       uploads: [],
       settings: { model_override: 'provider/p/big', reasoning_override: { model: 'provider/p/big', effort: 'high' } },
+      threads: [],
     })
   })
 
@@ -215,7 +231,7 @@ describe('ProjectPage', () => {
     expect(screen.getByRole('combobox', { name: 'Model: Model unavailable' })).toBeTruthy()
 
     await user.type(task(), 'Total the rows{Enter}')
-    expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [], settings: {} })
+    expect(onStart).toHaveBeenCalledWith('Total the rows', [], { uploads: [], settings: {}, threads: [] })
   })
 
   it('edits the instructions and Skills every new turn starts with', async () => {

@@ -409,6 +409,57 @@ async def require_versions(db: AsyncSession, project_id: UUID, ids: list[UUID]) 
         raise ProjectError("Project file not found", 404)
 
 
+async def require_threads(
+    db: AsyncSession, project_id: UUID, session_id: UUID, ids: list[UUID]
+) -> None:
+    """Reject chosen ids that are not other live threads of the session's project."""
+    found = set(
+        await db.scalars(
+            select(Session.id).where(
+                Session.project_id == project_id,
+                Session.id != session_id,
+                Session.deleting.is_(False),
+                Session.id.in_(ids),
+            )
+        )
+    )
+    if found != set(ids):
+        raise ProjectError("Project thread not found", 404)
+
+
+async def chosen_threads(
+    db: AsyncSession, project_id: UUID, session_id: UUID, ids: tuple[UUID, ...], limit: int
+) -> list[dict]:
+    """Each chosen thread's title and latest finished exchanges, in the order chosen."""
+    titles = dict(
+        (
+            await db.execute(
+                select(Session.id, Session.title).where(
+                    Session.project_id == project_id,
+                    Session.id != session_id,
+                    Session.deleting.is_(False),
+                    Session.id.in_(ids),
+                )
+            )
+        ).all()
+    )
+    threads = []
+    for thread_id in (item for item in ids if item in titles):
+        rows = await db.execute(
+            select(Run.id, func.left(Run.prompt, 200))
+            .where(
+                Run.session_id == thread_id,
+                Run.status == "completed",
+                Run.answer.is_not(None),
+            )
+            .order_by(Run.id.desc())
+            .limit(limit)
+        )
+        exchanges = [dict(exchange_id=str(run_id), asked=asked) for run_id, asked in rows]
+        threads.append(dict(title=titles[thread_id][:256], exchanges=exchanges))
+    return threads
+
+
 async def pinned_versions(
     db: AsyncSession, project_id: UUID, pin: int, ids: tuple[UUID, ...]
 ) -> dict[UUID, tuple[ProjectFile, bool, Freshness]]:

@@ -45,6 +45,7 @@ class ChatPayload(BaseModel):
     messages: list[Message]
     pinned_skills: list[str] = Field(default_factory=list)
     selected_project_file_ids: list[UUID] = Field(default_factory=list, max_length=16)
+    selected_project_thread_ids: list[UUID] = Field(default_factory=list, max_length=8)
 
     def latest_prompt(self) -> str:
         for message in reversed(self.messages):
@@ -129,7 +130,8 @@ async def _prepare_turn(
             asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - 5
         )
         selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
-        run = await _admit_root(request, runtime, member, prompt, selected, admit)
+        threads = tuple(dict.fromkeys(payload.selected_project_thread_ids))
+        run = await _admit_root(request, runtime, member, prompt, selected, threads, admit)
         skills, pins = admitted
         turn = Turn(
             run.id,
@@ -144,6 +146,7 @@ async def _prepare_turn(
             settings_snapshot=run.settings_snapshot,
             project_policy=run.project_policy,
             selected_project_files=selected,
+            selected_project_threads=threads,
         )
         response.headers["x-vercel-ai-ui-message-stream"] = "v1"
         try:
@@ -187,13 +190,15 @@ async def _admit_root(
     session: store.Session,
     prompt: str,
     selected: tuple[UUID, ...],
+    threads: tuple[UUID, ...],
     admit: Callable[[dict | None], None],
 ) -> store.Run:
-    if selected:
+    if selected or threads:
         if session.project_id is None:
-            raise HTTPException(422, "Only project sessions can select project files")
+            raise HTTPException(422, "Only project sessions can select project files and threads")
         async with runtime.sessionmaker() as db:
             await project_store.require_versions(db, session.project_id, list(selected))
+            await project_store.require_threads(db, session.project_id, session.id, list(threads))
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
     return await _acquire_root(runtime, session.id, prompt, admit)

@@ -2,7 +2,7 @@ import { Archive, Ellipsis, Library, MessagesSquare, Pencil, ScrollText } from '
 import { lazy, useId, useMemo, useRef, useState } from 'react'
 import { DeferredOverlay } from '@/components/Deferred'
 import { PageHeader, PaneHeader } from '@/components/PageHeader'
-import { ComposerChip, ComposerChips, ProjectChoiceChips } from '@/components/ProjectChoiceChips'
+import { ComposerChip, ComposerChips, ProjectChoiceChips, ThreadChoiceChips } from '@/components/ProjectChoiceChips'
 import type { ProjectAction } from '@/components/ProjectDialogs'
 import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
@@ -26,7 +26,7 @@ import { useNewThreadModel } from '@/hooks/use-chat-model'
 import { useProjectFiles } from '@/hooks/use-projects'
 import { errorMessage, type SessionUpdate, type FleetApi, type Project, type ProjectFile, type ProjectPolicy, type Session, type Skill } from '@/lib/api'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
-import { toggleProjectChoice, withoutChoice, type ProjectChoice } from '@/lib/project-choice'
+import { mentionableThreads, toggleProjectChoice, withoutChoice, withThread, type ProjectChoice, type ThreadChoice } from '@/lib/project-choice'
 import { allowedSkills } from '@/lib/project-knowledge'
 import { typeClass } from '@/lib/type-scale'
 
@@ -41,6 +41,8 @@ const overviewTabs = [
 export interface ThreadOptions {
   uploads: File[]
   settings: SessionUpdate
+  /** The project's threads the task refers to. */
+  threads: Session[]
 }
 
 export interface ProjectPageProps {
@@ -73,6 +75,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
   const [tab, setTab] = useState(0)
   const [task, setTask] = useState('')
   const [choice, setChoice] = useState<ProjectChoice>(new Map())
+  const [threadChoice, setThreadChoice] = useState<ThreadChoice>(new Map())
   const [place, setPlace] = useState<ContextPlace>(contextRoot)
   const [preview, setPreview] = useState<ProjectFile>()
   const [starting, setStarting] = useState(false)
@@ -97,7 +100,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
     setStarting(true)
     setError('')
     try {
-      await onStart(text, [...choice.values()], { uploads, settings: model.settings })
+      await onStart(text, [...choice.values()], { uploads, settings: model.settings, threads: [...threadChoice.values()] })
     } catch (failure) {
       setError(errorMessage(failure))
       setStarting(false)
@@ -138,6 +141,8 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               skills={allowedSkills(skills, project)}
               projectFiles={files.page?.files.filter(({ id }) => !choice.has(id))}
               onPickFile={(file) => setChoice((current) => toggleProjectChoice(current, file))}
+              projectThreads={mentionableThreads(threads, threadChoice)}
+              onPickThread={(thread) => setThreadChoice((current) => withThread(current, thread))}
               value={task} onValueChange={setTask} inputRef={composer}
               onSubmit={start} submitDisabled={starting || changing}
               projectUpload onUpload={starting ? undefined : (batch) => setUploads((current) => [...current, ...batch])}
@@ -146,6 +151,10 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
                   <ProjectChoiceChips
                     choice={choice} label="Project files for the new thread"
                     onRemove={(id) => setChoice((current) => withoutChoice(current, id))}
+                  />
+                  <ThreadChoiceChips
+                    choice={threadChoice} label="Threads for the new thread"
+                    onRemove={(id) => setThreadChoice((current) => withoutChoice(current, id))}
                   />
                   {uploads.length > 0 && (
                     <ComposerChips label="Uploads for the new thread">
