@@ -51,7 +51,7 @@ On generated 1.059M-token file sets, too large for GPT-6 Luna’s context window
 **1. Install and configure.** Run Fleet from a folder of its own, which will hold its `.env` file. `init` asks for a pooled and a direct Postgres URL. Both must point to the same Neon branch and database.
 
 ```bash
-uv tool install fleet-rlm
+uv tool install --python 3.13 fleet-rlm
 mkdir my-fleet && cd my-fleet
 fleet-rlm init      # guided setup: writes .env and checks each service
 fleet-rlm sandbox   # build the Daytona sandbox image

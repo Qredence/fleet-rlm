@@ -8,7 +8,7 @@ All notable changes to this project are documented in this file.
 
 ### Upgrade from 0.16.0
 
-1. Back up the database, for example with a Neon branch. Migration `0026_drop_old_optimizer` deletes optimization jobs, promotions and datasets, and migration `0027_one_row_per_turn` deletes the stored sub-agent rows. Only a backup brings them back. Download any optimization dataset you want to keep.
+1. Back up the database, for example with a Neon branch. Migration `0026_drop_old_optimizer` deletes the old optimizer's jobs, promotions and datasets, and migration `0027_one_row_per_turn` deletes the stored sub-agent rows. Only a backup brings them back.
 2. If you still have skills that releases before 0.16.0 stored on disk, run `fleet-rlm import-installed-skills` with 0.16.0 now.
 3. Stop Fleet and run `uv tool upgrade fleet-rlm`, or `uv pip install -U fleet-rlm` in the virtual environment that holds it.
 4. Run `fleet-rlm sandbox` to build the image for this version, then `fleet-rlm migrate`, then `fleet-rlm serve`.
@@ -16,7 +16,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- The PyPI package includes the web app. `uv tool install fleet-rlm` is a complete installation, without Node.js or a clone, and `fleet-rlm serve` opens the whole app at one address.
+- The PyPI package includes the web app. `uv tool install --python 3.13 fleet-rlm` is a complete installation, without Node.js or a clone, and `fleet-rlm serve` opens the whole app at one address.
 - Projects share files, instructions, knowledge and Skill rules across threads.
 - Preview Word, Excel and PowerPoint files, and edit Markdown and Word files in place.
 - `fleet-rlm optimize` scores or improves the agent, the skill selector or the memory gate. The rebuilt **Optimization** page does the same, and chats use the version you choose there.
@@ -25,7 +25,7 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
-- Installing the package takes about a third of the disk space, 81 packages instead of 137. It depends on `mlflow-skinny`, the MLflow client, instead of the full package. Chat traces and optimization runs still reach an MLflow server, but an optimization run no longer attaches its training examples and score table there. To keep those files, install with `uv tool install fleet-rlm --with "mlflow<3.20"`.
+- Installing the package takes about a third of the disk space, 81 packages instead of 137. It depends on `mlflow-skinny`, the MLflow client, instead of the full package. Chat traces and optimization runs still reach an MLflow server, but an optimization run no longer attaches its training examples and score table there. To keep those files, install with `uv tool install --python 3.13 fleet-rlm --with "mlflow<3.20"`.
 - Dependencies stop at the newest series tested with this release, so a new FastAPI or MLflow series can't break an installation.
 - The composer is one line until the message needs more room. Type `@` or press the plus button for files, and in a project for its files and other threads, which Fleet reads before it answers. Type `/` for Skills. The `/names` in a message are the Skills it pins, so deleting one unpins it. The list of Skills to tick behind the plus button is gone.
 - The model menu lists only the models of the providers added in Settings, each with its provider's logo and name, and holds the thinking effort. Models of the gateway set in the environment no longer appear, except as the workspace default. `GET /api/settings/models` returns each model's `provider` and `dialect`, and no longer returns `catalog_status`.

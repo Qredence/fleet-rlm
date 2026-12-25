@@ -4,10 +4,10 @@ For installation and local startup, start with the [README](../../README.md) and
 
 ## Run Fleet from PyPI
 
-The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. It runs on Python 3.13 or 3.14, which uv installs if needed. Run the commands from the directory that will hold `.env`.
+The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. It runs on Python 3.13 or 3.14. Name one with `--python`, and uv downloads it if needed. Without it, uv may use an older Python and install an old Fleet release. Run the commands from the directory that will hold `.env`.
 
 ```sh
-uv tool install fleet-rlm
+uv tool install --python 3.13 fleet-rlm
 fleet-rlm init      # guided setup: write ./.env and check each service
 fleet-rlm sandbox   # build the Daytona image, then test a sandbox
 fleet-rlm migrate   # apply Alembic migrations through head
@@ -16,7 +16,7 @@ fleet-rlm serve     # start Fleet, then open http://127.0.0.1:8000
 
 To upgrade, back up the database and read the [changelog](../../CHANGELOG.md). Stop Fleet, run `uv tool upgrade fleet-rlm`, then `sandbox`, `migrate` and `serve` again.
 
-To install into a virtual environment instead, run `uv venv && uv pip install fleet-rlm` and start each command with `uv run`.
+To install into a virtual environment instead, run `uv venv --python 3.13 && uv pip install fleet-rlm` and start each command with `uv run`.
 
 `init` runs four steps, and each step checks its service as soon as you answer:
 
@@ -104,7 +104,7 @@ cap. Increasing publication limits alone does not increase the verifier cap.
 
 ## Enable MLflow tracing
 
-The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
+The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install --python 3.13 fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
 
 ## Run offline optimization
 

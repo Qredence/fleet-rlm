@@ -19,8 +19,10 @@ This package contains the FastAPI backend, the web app, database migrations, bun
 ## Install
 
 ```bash
-uv tool install fleet-rlm
+uv tool install --python 3.13 fleet-rlm
 ```
+
+Keep `--python 3.13` (3.14 works too). With an older Python, uv would install an old Fleet release.
 
 Run Fleet from a folder of its own. It reads its settings and keys from the `.env` file there.
 
