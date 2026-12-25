@@ -1,8 +1,10 @@
 ---
 name: web-research
-description: Find current public information, verify external claims against online primary sources, or read a supplied public HTTP/HTTPS URL. Not for local-only tasks or facts already answered above.
+description: Find current public information, verify external claims against online primary sources, or read a public URL. Needed for a text or deck presenting a real product, place or organization when the workspace holds only an earlier brief or answer, not the original source. Not for the user's own data.
 allowed-tools: web_search web_open
 ---
+
+If the request lacks facts, look up the original source on the web. An earlier brief is not one.
 
 ## Discovery & reading results
 Do not print `references/` files unless stuck. If the user supplied a URL, start with `web_open(url)`. For unknown sources, call `web_search(query)` with public terms, prefer primary/official sources, and open the best hit; follow links in extracted Markdown to primary evidence. Both tools return dicts. Inspect search hits concisely: `for hit in search.get("results", [])[:2]: print(hit["title"], hit["url"], hit["snippet"][:240])` (or scan titles/URLs in `search["results"]` for multi-entity plans). Read pages via `page.get("markdown", "")`, check `page.get("truncated")` and `page.get("error")`, and print only needed passages.
