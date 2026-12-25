@@ -167,6 +167,7 @@ jobs:
             curl -LsSf https://astral.sh/uv/install.sh | sh
             export PATH="$HOME/.local/bin:$PATH"
             uv build --out-dir "$PWD/dist" backend
+            uvx --python 3.13 --from 'twine>=7,<8' twine check --strict dist/fleet_rlm-*
             for python in 3.13 3.14; do
               FLEET_SMOKE_PYTHON=$python bash .circleci/smoke-wheel.sh dist/fleet_rlm-*.whl
             done

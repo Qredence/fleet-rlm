@@ -53,7 +53,7 @@ jobs:
           name: Build and smoke-test release distributions
           command: |
             uv build --python 3.13 --clear --out-dir "$PWD/dist" backend
-            uvx --python 3.13 --from 'twine>=7,<8' twine check dist/fleet_rlm-*
+            uvx --python 3.13 --from 'twine>=7,<8' twine check --strict dist/fleet_rlm-*
             sha256sum dist/fleet_rlm-* > dist/SHA256SUMS
             bash .circleci/smoke-wheel.sh dist/fleet_rlm-*.whl
       - store_artifacts:
