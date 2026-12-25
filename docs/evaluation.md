@@ -21,9 +21,11 @@ better or worse and what changed. Chats use a new version once you choose **Use 
 
 Training cases teach, validation cases pick the winner, and held-out cases give the score you
 see. The agent uses `dspy.GEPA`. The two gates use DSPy's ReAnchor, need no validation cases,
-and keep their thresholds only for the exact decision model they were tuned with. The built-in
-agent set has 11 held-out cases, so one case moves the score by 9 points. Read the case list
-before you trust a small change.
+and keep their thresholds only for the exact decision model they were tuned with. Editing a
+skill's description also resets that skill to the default threshold until you run **Optimize**
+for the **Skill selector** and choose the new version. The built-in agent set has 11 held-out
+cases, so one case moves the score by 9 points. Read the case list before you trust a small
+change.
 
 ## Write a dataset
 
