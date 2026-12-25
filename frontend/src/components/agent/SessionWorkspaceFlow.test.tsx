@@ -88,6 +88,7 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
   return {
     getMessagePage: vi.fn(async () => page(transcript)),
     getChatModel: vi.fn(async () => { throw new Error('No model info') }),
+    listModels: vi.fn(async () => ({ workspace_default: 'openai/gpt-5', models: [] })),
     listFiles: vi.fn(async () => []),
     listWorkspace: vi.fn(async () => []),
     uploadFile: vi.fn(async (_id: string, file: File) => uploadedFile(file.name)),
@@ -162,7 +163,7 @@ describe('SessionWorkspace', () => {
     renderWorkspace(fakeApi({ getMessagePage: vi.fn(async () => page([])) }))
 
     expect(await screen.findByText('Start a conversation')).toBeTruthy()
-    expect(screen.getByText('Type @ to pin a skill.', { exact: false })).toBeTruthy()
+    expect(screen.getByText('Type / to pin a Skill.', { exact: false })).toBeTruthy()
   })
 
   it('retries a failed transcript load', async () => {
@@ -283,12 +284,12 @@ describe('SessionWorkspace', () => {
     const { user } = renderWorkspace()
     await screen.findByText('Summarize the report')
 
-    await user.type(composer(), 'Use @pdf')
+    await user.type(composer(), 'Use /pdf')
     await user.keyboard('{Enter}')
     await user.keyboard('now{Enter}')
 
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-      { text: 'Use @pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
+      { text: 'Use /pdf-reader now' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
     ))
   })
 
@@ -298,8 +299,8 @@ describe('SessionWorkspace', () => {
     }) as ChatModel
 
     async function chooseHighEffort(user: ReturnType<typeof userEvent.setup>) {
-      await user.click(await screen.findByRole('combobox', { name: 'Thinking effort: Low' }))
-      await user.click(await screen.findByRole('option', { name: 'High' }))
+      await user.click(await screen.findByRole('combobox', { name: 'Model: GPT-5, thinking effort: Low' }))
+      await user.click(await screen.findByRole('button', { name: 'High' }))
     }
 
     it('holds sending until the model loads, and reads it again when the window regains focus', async () => {
@@ -314,10 +315,10 @@ describe('SessionWorkspace', () => {
 
       resolveModel(model())
       await waitFor(() => expect(sendButton().disabled).toBe(false))
-      expect(screen.getByRole('combobox', { name: 'Model: GPT-5' })).toBeTruthy()
+      expect(screen.getByRole('combobox', { name: 'Model: GPT-5, thinking effort: Low' })).toBeTruthy()
 
       fireEvent.focus(window)
-      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5 mini' })).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5 mini, thinking effort: Low' })).toBeTruthy()
     })
 
     it('saves the thinking effort and holds sending until the save finishes', async () => {
@@ -334,7 +335,7 @@ describe('SessionWorkspace', () => {
 
       finishSave(session)
       await waitFor(() => expect(sendButton().disabled).toBe(false))
-      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5, thinking effort: High' })).toBeTruthy()
     })
 
     it('reports a failed save and reads the stored model again', async () => {
@@ -344,7 +345,7 @@ describe('SessionWorkspace', () => {
       await chooseHighEffort(user)
 
       expect(await screen.findByText('Settings unavailable')).toBeTruthy()
-      expect(await screen.findByRole('combobox', { name: 'Thinking effort: High' })).toBeTruthy()
+      expect(await screen.findByRole('combobox', { name: 'Model: GPT-5, thinking effort: High' })).toBeTruthy()
       expect(getChatModel).toHaveBeenCalledTimes(2)
     })
   })
@@ -779,10 +780,10 @@ describe('SessionWorkspace', () => {
       const api = projectApi({ getMessagePage: vi.fn(async () => page([])) })
       renderWorkspace(api, {
         session: projectSession, project,
-        launch: { prompt: 'Check the file', files: [], uploads: [new File(['a'], 'a.csv')], pins: ['pdf-reader'] },
+        launch: { prompt: '/pdf-reader Check the file', files: [], uploads: [new File(['a'], 'a.csv')] },
       })
       await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
-        { text: 'Check the file' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
+        { text: '/pdf-reader Check the file' }, { body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: [] } },
       ))
       expect(api.saveProjectFile).toHaveBeenCalledOnce()
       expect(chat.sendMessage).toHaveBeenCalledOnce()

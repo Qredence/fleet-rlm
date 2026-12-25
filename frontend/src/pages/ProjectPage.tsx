@@ -7,7 +7,6 @@ import type { ProjectAction } from '@/components/ProjectDialogs'
 import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
 import { ChatComposer } from '@/components/agent/ChatComposer'
-import { ModelControls } from '@/components/agent/ModelControls'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -41,7 +40,6 @@ const overviewTabs = [
 
 export interface ThreadOptions {
   uploads: File[]
-  pins: string[]
   settings: SessionUpdate
 }
 
@@ -71,7 +69,6 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
   const files = useProjectFiles(api, project.id, onPublished)
   const [error, setError] = useState('')
   const [uploads, setUploads] = useState<File[]>([])
-  const [pins, setPins] = useState<string[]>([])
   const model = useNewThreadModel(api)
   const [tab, setTab] = useState(0)
   const [task, setTask] = useState('')
@@ -100,7 +97,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
     setStarting(true)
     setError('')
     try {
-      await onStart(text, [...choice.values()], { uploads, pins, settings: model.settings })
+      await onStart(text, [...choice.values()], { uploads, settings: model.settings })
     } catch (failure) {
       setError(errorMessage(failure))
       setStarting(false)
@@ -137,34 +134,32 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               </p>
             </div>
             <ChatComposer
-              label="Task for the new thread" placeholder={`What should a thread in ${project.name} do?`} submitLabel="Start thread"
-              skills={allowedSkills(skills, project)} pinned={pins} setPinned={setPins}
+              label="Task for the new thread" placeholder="What should this thread do?" submitLabel="Start thread"
+              skills={allowedSkills(skills, project)}
+              projectFiles={files.page?.files.filter(({ id }) => !choice.has(id))}
+              onPickFile={(file) => setChoice((current) => toggleProjectChoice(current, file))}
               value={task} onValueChange={setTask} inputRef={composer}
               onSubmit={start} submitDisabled={starting || changing}
               projectUpload onUpload={starting ? undefined : (batch) => setUploads((current) => [...current, ...batch])}
-              attachments={(uploads.length > 0 || pins.length > 0) && (
-                <ComposerChips label="Uploads and Skills for the new thread">
-                  {uploads.map((file, index) => (
-                    <ComposerChip
-                      key={index} name={file.name} removeLabel={`Remove ${file.name}`}
-                      onRemove={() => setUploads((items) => items.filter((_, i) => i !== index))}
-                    />
-                  ))}
-                  {pins.map((name) => (
-                    <ComposerChip
-                      key={name} name={`@${name}`} removeLabel={`Remove @${name}`}
-                      onRemove={() => setPins((items) => items.filter((item) => item !== name))}
-                    />
-                  ))}
-                </ComposerChips>
+              attachments={(
+                <>
+                  <ProjectChoiceChips
+                    choice={choice} label="Project files for the new thread"
+                    onRemove={(id) => setChoice((current) => withoutChoice(current, id))}
+                  />
+                  {uploads.length > 0 && (
+                    <ComposerChips label="Uploads for the new thread">
+                      {uploads.map((file, index) => (
+                        <ComposerChip
+                          key={index} name={file.name} removeLabel={`Remove ${file.name}`}
+                          onRemove={() => setUploads((items) => items.filter((_, i) => i !== index))}
+                        />
+                      ))}
+                    </ComposerChips>
+                  )}
+                </>
               )}
-              context={choice.size > 0 && (
-                <ProjectChoiceChips
-                  choice={choice} label="Project files for the new thread"
-                  onRemove={(id) => setChoice((current) => withoutChoice(current, id))}
-                />
-              )}
-              modelSelector={<ModelControls api={api} override={model.override} model={model} disabled={starting} />}
+              model={{ api, override: model.override, settings: model, disabled: starting }}
             />
             {shownError && <Alert variant="destructive"><AlertDescription>{shownError}</AlertDescription></Alert>}
           </div>

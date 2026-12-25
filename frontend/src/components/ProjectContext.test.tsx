@@ -85,7 +85,7 @@ describe('ProjectContext skills inspection', () => {
     expect(trail()).toEqual(['All files', 'Skills', 'data-analysis'])
     expect(api.getSkill).toHaveBeenCalledWith('data-analysis', expect.any(AbortSignal), project.id)
     const article = await screen.findByRole('article', { name: 'Skill data-analysis' })
-    expect(within(article).getByText('@data-analysis')).toBeTruthy()
+    expect(within(article).getByText('/data-analysis')).toBeTruthy()
     expect(within(article).getByText('Analyze tabular datasets.')).toBeTruthy()
     expect(await within(article).findByText('Follow the verified checklist.')).toBeTruthy()
 
@@ -156,7 +156,7 @@ describe('ProjectContext skills inspection', () => {
 
     await user.click(open)
     const article = await screen.findByRole('article', { name: 'Skill custom-skill' })
-    expect(within(article).getByText('@custom-skill')).toBeTruthy()
+    expect(within(article).getByText('/custom-skill')).toBeTruthy()
     expect(within(article).queryByRole('button', { name: 'Remove custom-skill' })).toBeNull()
   })
 })

@@ -1,60 +1,66 @@
 """Workspace settings and the models they select."""
 
 import json
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import dspy
 import pytest
 from dspy.utils.dummies import DummyLM
 from support.api import PAYLOAD
 
-from fleet_rlm import agent, api, llm
+from fleet_rlm import agent, api, db, llm
 from fleet_rlm import tools as tool_api
 from fleet_rlm.config import Settings
 
 
-async def test_models_reads_the_configured_gateway(offline, model_server):
-    offline.settings.llm_base_url = f"{model_server.url}/"
+async def test_models_come_only_from_added_providers(offline, model_server, monkeypatch):
+    offline.settings.llm_base_url = model_server.url
     offline.store.workspace_overrides = {"llm_model": "openai/default"}
-    model_server.reply = {
-        "data": [
-            {"id": "org/z-model"},
-            {"id": "openai/a-model", "display_name": "A"},
-            {"id": "org/image-model", "type": "image"},
-        ]
-    }
-    checkouts = []
-    model_server.before_reply = lambda: checkouts.append(offline.store.checkouts)
-    assert (
-        await offline.client.get("/api/settings/models", headers={"Authorization": ""})
-    ).status_code == 401
-    assert not model_server.requests
-    response = await offline.client.get("/api/settings/models")
+    url = "/api/settings/models"
+    assert (await offline.client.get(url, headers={"Authorization": ""})).status_code == 401
+    response = await offline.client.get(url)
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "private, no-store"
-    assert response.json() == {
-        "workspace_default": "openai/default",
-        "catalog_status": "ready",
-        "models": [
-            {"id": "openai/openai/a-model", "label": "openai/a-model"},
-            {"id": "openai/org/z-model", "label": "org/z-model"},
-        ],
-    }
-    [(path, headers)] = model_server.requests
-    assert path == "/v1/models" and headers["authorization"] == "Bearer offline"
-    assert checkouts == [0]
+    assert response.json() == {"workspace_default": "openai/default", "models": []}
 
-
-@pytest.mark.parametrize("configured", [False, True])
-async def test_models_falls_back_to_default(offline, model_server, configured):
-    offline.settings.llm_base_url = model_server.url if configured else None
-    model_server.status = 500
-    response = await offline.client.get("/api/settings/models")
-    assert response.status_code == 200
-    assert response.json() == {
-        "workspace_default": offline.settings.llm_model,
-        "catalog_status": "unavailable" if configured else "unconfigured",
-        "models": [],
-    }
+    gateway, claude = (
+        db.LLMProvider(id=uuid4(), name=name, dialect=dialect, **models)
+        for name, dialect, models in (
+            (
+                "CommandCode",
+                "openai_compatible",
+                {
+                    "cached_models_json": [{"id": "gpt-6.2-sol"}, {"id": "deepseek/v4.1"}],
+                    "default_model": "gpt-6.2-sol",
+                },
+            ),
+            ("Anthropic", "anthropic", {"default_model": "claude-opus-5-6"}),
+        )
+    )
+    monkeypatch.setattr(db, "list_llm_providers", AsyncMock(return_value=[gateway, claude]))
+    assert (await offline.client.get(url)).json()["models"] == [
+        {
+            "id": f"provider/{gateway.id}/gpt-6.2-sol",
+            "label": "GPT-6.2 Sol",
+            "provider": "CommandCode",
+            "dialect": "openai_compatible",
+        },
+        {
+            "id": f"provider/{gateway.id}/deepseek/v4.1",
+            "label": "deepseek/v4.1",
+            "provider": "CommandCode",
+            "dialect": "openai_compatible",
+        },
+        {
+            "id": f"provider/{claude.id}/claude-opus-5-6",
+            "label": "claude-opus-5-6",
+            "provider": "Anthropic",
+            "dialect": "anthropic",
+        },
+    ]
+    # The environment's gateway is not asked for its models.
+    assert not model_server.requests
 
 
 @pytest.mark.parametrize("model_id", ["openai/gpt-6-luna", "gpt-6-luna"])

@@ -6,14 +6,13 @@ import type { ChatModelSettings } from '@/hooks/use-chat-model'
 import type { ProjectSharing } from '@/hooks/use-project-sharing'
 import type { SessionChat } from '@/hooks/use-session-chat'
 import type { WorkspaceFiles } from '@/hooks/use-workspace-files'
-import type { FleetApi, Session, Skill } from '@/lib/api'
+import type { FleetApi, ProjectFilePage, Session, Skill } from '@/lib/api'
 import type { FleetMessage } from '@/lib/messages'
 import { ChatComposer } from './ChatComposer'
 import { ChatError, RunStatus } from './ChatStatus'
-import { ModelControls } from './ModelControls'
 
 /** Everything below the transcript: failures, run status and the composer. */
-export function ComposerArea({ api, session, inProject, chat, model, draft, files, sharing, messages, loaded, skills, skillsError, attachments, inputRef, onUpload, onSubmit }: {
+export function ComposerArea({ api, session, inProject, chat, model, draft, files, sharing, projectPage, messages, loaded, skills, skillsError, attachments, inputRef, onUpload, onSubmit }: {
   api: FleetApi
   session: Session
   inProject: boolean
@@ -22,6 +21,8 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
   draft: ChatDraft
   files: WorkspaceFiles
   sharing: ProjectSharing
+  /** The files of the thread's project. */
+  projectPage?: ProjectFilePage | null
   messages: FleetMessage[]
   /** Whether the transcript has loaded. */
   loaded: boolean
@@ -31,7 +32,7 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
   inputRef: RefObject<HTMLTextAreaElement | null>
   /** Missing while uploads are not accepted. */
   onUpload?: (files: File[]) => void
-  onSubmit: (text: string, pins?: string[]) => Promise<void>
+  onSubmit: (text: string) => Promise<void>
 }) {
   const modelLocked = chat.active || model.saving
   const submitDisabled = !loaded || model.resolving || model.saving || sharing.sharing || files.uploading || files.hasFailed
@@ -42,7 +43,7 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
         chat={chat} modelError={model.error} skillsError={skillsError} projectError={sharing.error} retryDisabled={chat.active || submitDisabled}
         onRetry={latestPrompt && (() => {
           const text = latestPrompt.parts.flatMap((part) => part.type === 'text' ? [part.text] : []).join(' ')
-          void onSubmit(text, draft.lastPins())
+          void onSubmit(text)
         })}
       />
       <RunStatus chat={chat} latestMessage={messages.at(-1)} />
@@ -52,17 +53,19 @@ export function ComposerArea({ api, session, inProject, chat, model, draft, file
         </Button>
       )}
       <ChatComposer
-        skills={skills} pinned={draft.pinned} setPinned={draft.setPinned} value={draft.text}
-        onValueChange={draft.setText}
+        skills={skills} value={draft.text} onValueChange={draft.setText}
         onSubmit={onSubmit} onStop={chat.stop} loading={chat.active}
         submitDisabled={submitDisabled}
-        attachments={attachments} onUpload={onUpload}
-        projectUpload={inProject}
-        context={inProject && draft.choice.size > 0 ? (
-          <ProjectChoiceChips choice={draft.choice} label="Project files for the next message" onRemove={draft.removeFile} />
-        ) : undefined}
+        projectFiles={projectPage?.files.filter(({ id }) => !draft.choice.has(id))} onPickFile={draft.toggleFile}
+        onUpload={onUpload} projectUpload={inProject}
+        attachments={(
+          <>
+            {inProject && <ProjectChoiceChips choice={draft.choice} label="Project files for the next message" onRemove={draft.removeFile} />}
+            {attachments}
+          </>
+        )}
         inputRef={inputRef}
-        modelSelector={<ModelControls api={api} override={session.model_override} model={model} disabled={modelLocked} />}
+        model={{ api, override: session.model_override, settings: model, disabled: modelLocked }}
       />
     </div>
   )

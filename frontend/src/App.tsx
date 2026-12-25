@@ -120,7 +120,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   async function startThread(project: Project, task: string, files: ProjectFile[], options: ThreadOptions) {
     const created = await sessions.create(project.id)
     if (Object.keys(options.settings).length) await sessions.update(created.id, options.settings)
-    setLaunch({ sessionId: created.id, prompt: task, files, pins: options.pins, uploads: options.uploads })
+    setLaunch({ sessionId: created.id, prompt: task, files, uploads: options.uploads })
     void navigate(`/sessions/${created.id}`)
   }
 

@@ -1,12 +1,12 @@
 """Workspace settings and interactive model selection."""
 
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from .. import db as store
-from .. import llm
+from ..config import ProviderDialect
 from ..runtime import Runtime
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
@@ -15,6 +15,7 @@ from .models import (
     WorkspaceSettingsFields,
     WorkspaceSettingsPatch,
     cached_models,
+    chat_model_label,
     effective_settings,
     merge_settings,
     primary_chat_model,
@@ -50,10 +51,14 @@ class WorkspaceSettingsView(BaseModel):
     status: WorkspaceSettingsStatus
 
 
+class ProviderCatalogModel(CatalogModel):
+    provider: str
+    dialect: ProviderDialect
+
+
 class ModelCatalog(BaseModel):
     workspace_default: str
-    catalog_status: Literal["ready", "unavailable", "unconfigured"]
-    models: list[CatalogModel] = Field(default_factory=list)
+    models: list[ProviderCatalogModel]
 
 
 async def _workspace_settings_view(
@@ -88,6 +93,7 @@ async def _workspace_settings_view(
 
 @router.get("/models")
 async def list_models(runtime: RuntimeDep, response: Response) -> ModelCatalog:
+    """The models of the providers added in Settings."""
     effective = await effective_settings(runtime)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
@@ -95,27 +101,16 @@ async def list_models(runtime: RuntimeDep, response: Response) -> ModelCatalog:
         names = [model.id for model in cached_models(provider)]
         if provider.default_model:
             names.append(provider.default_model)
-        for name in dict.fromkeys(names):
-            models.append(
-                CatalogModel(id=f"provider/{provider.id}/{name}", label=f"{provider.name} · {name}")
+        models.extend(
+            ProviderCatalogModel(
+                id=f"provider/{provider.id}/{name}",
+                label=chat_model_label(name),
+                provider=provider.name,
+                dialect=provider.dialect,
             )
-    status: Literal["ready", "unavailable", "unconfigured"] = "unconfigured"
-    if effective.llm_base_url:
-        try:
-            found = await llm.list_models(
-                "openai_compatible",
-                effective.llm_base_url,
-                effective.llm_api_key.get_secret_value(),
-            )
-            models.extend(CatalogModel(id=f"openai/{model.id}", label=model.id) for model in found)
-            status = "ready"
-        except llm.ProviderProbeError:
-            status = "unavailable"
-    return ModelCatalog(
-        workspace_default=effective.llm_model,
-        catalog_status="ready" if models else status,
-        models=models,
-    )
+            for name in dict.fromkeys(names)
+        )
+    return ModelCatalog(workspace_default=effective.llm_model, models=models)
 
 
 @router.get("/chat-model")

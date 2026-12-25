@@ -303,7 +303,7 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
           </Badge>
           {isProcedure && (
             <>
-              <Badge variant="outline">{memory.skill_name ? `Procedure · @${memory.skill_name}` : 'Procedure'}</Badge>
+              <Badge variant="outline">{memory.skill_name ? `Procedure · /${memory.skill_name}` : 'Procedure'}</Badge>
               <Badge variant="outline">{scopeLabels[memory.scope]}</Badge>
             </>
           )}

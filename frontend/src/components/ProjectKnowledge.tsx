@@ -171,7 +171,7 @@ export function ProjectSkillView({ api, project, name, owned, summary, refreshTo
     <article aria-label={`Skill ${skill.name}`} className="flex flex-col gap-3 px-2.5 py-2 wrap-anywhere">
       <header className="flex flex-col gap-1.5 border-b pb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className={cn(typeClass('subtitle'), 'weight-semibold text-foreground')}>@{skill.name}</h3>
+          <h3 className={cn(typeClass('subtitle'), 'weight-semibold text-foreground')}>/{skill.name}</h3>
           <SkillBadges owned={owned} alwaysUsed={alwaysUsed} />
           {owned && !project.archived_at && onRemove && (
             <Button

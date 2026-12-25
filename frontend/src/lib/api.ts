@@ -137,10 +137,15 @@ export interface ChatModel extends CatalogModel {
   effort: ReasoningEffort | null
 }
 
+export interface ProviderCatalogModel extends CatalogModel {
+  provider: string
+  dialect: LLMProviderDialect
+}
+
+/** The models of the providers added in Settings. */
 export interface ModelCatalog {
   workspace_default: string
-  catalog_status: 'ready' | 'unavailable' | 'unconfigured'
-  models: CatalogModel[]
+  models: ProviderCatalogModel[]
 }
 
 export interface WorkspaceSettingsFields {

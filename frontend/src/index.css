@@ -100,6 +100,7 @@
     --color-info: var(--info);
     --color-tint-hover: var(--tint-hover);
     --color-tint: var(--tint);
+    --color-brand: var(--brand);
 
     @keyframes reveal-preset {
         from {
@@ -242,6 +243,7 @@
     --info: #2563EB;
     --success: #15803D;
     --warning: #B45309;
+    --brand: #2867E4;
 }
 
 .dark {
@@ -306,6 +308,7 @@
     --info: #93C5FD;
     --success: #86EFAC;
     --warning: #FCD34D;
+    --brand: #669BFF;
 }
 
 /* Fleet's sidebar rows share a Fluid hover fill while keeping shadcn's selected and focus styles. */
@@ -617,10 +620,6 @@
         max-width: 100%;
         height: auto;
         border-radius: var(--radius-md);
-    }
-
-    [data-slot="prompt-input"] {
-        --prompt-inner-radius: max(0px, calc(var(--radius-2xl) - (var(--spacing) * 2) - 1px));
     }
 }
 

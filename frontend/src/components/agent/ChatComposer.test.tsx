@@ -1,102 +1,280 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
-import { expect, it, vi } from 'vitest'
-import type { Skill } from '@/lib/api'
+import { useState, type ComponentProps } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { FleetApi, ProjectFile, Skill } from '@/lib/api'
 import { ChatComposer } from './ChatComposer'
+
+const effects = vi.hoisted(() => ({ beam: vi.fn(), sweep: vi.fn() }))
+vi.mock('./ComposerBeam', () => ({ default: ({ active }: { active: boolean }) => { effects.beam(active); return null } }))
+vi.mock('./ComposerSweep', () => ({ default: () => { effects.sweep(); return null } }))
 
 const skills: Skill[] = [
   { name: 'pdf-reader', description: 'Read PDF files' },
   { name: 'pdf-writer', description: 'Write PDF files' },
+  { name: 'web_search', description: 'Search the web' },
 ]
+const files = ['sources/data.csv', 'notes.md'].map((path) => ({ id: path, path, revision: 2 }) as ProjectFile)
 
-function Harness({ onSubmit }: { onSubmit: (value: string) => Promise<void> }) {
+type Props = Partial<ComponentProps<typeof ChatComposer>>
+
+function Harness(props: Props) {
   const [value, setValue] = useState('')
-  const [pinned, setPinned] = useState<string[]>([])
-  return (
-    <>
-      <ChatComposer
-        skills={skills} pinned={pinned} setPinned={setPinned} value={value} onValueChange={setValue}
-        onSubmit={onSubmit} onStop={() => {}} loading={false} attachments={null}
-        submitDisabled={false} modelSelector={null}
-      />
-      <output aria-label="Pinned skills">{pinned.join(',')}</output>
-    </>
-  )
+  return <ChatComposer skills={skills} value={value} onValueChange={setValue} onSubmit={async () => {}} {...props} />
 }
 
-function setup() {
+function setup(props: Props = {}) {
   const user = userEvent.setup()
   const onSubmit = vi.fn(async (_value: string) => {})
-  render(<Harness onSubmit={onSubmit} />)
+  const view = render(<Harness onSubmit={onSubmit} {...props} />)
   const textarea = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message Fleet' })
-  return { user, onSubmit, textarea }
+  return { user, onSubmit, textarea, rerender: (next: Props) => view.rerender(<Harness onSubmit={onSubmit} {...next} />) }
 }
 
-const pinnedSkills = () => screen.getByLabelText('Pinned skills').textContent
+const rows = () => screen.queryAllByRole('option').map((option) => option.firstElementChild?.nextElementSibling?.textContent)
 
-// Simulates an IME commit: the text arrives while composing, then the composition ends.
-function compose(textarea: HTMLTextAreaElement, value: string) {
-  fireEvent.compositionStart(textarea)
-  fireEvent.input(textarea, { target: { value }, isComposing: true })
-  fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
-  fireEvent.compositionEnd(textarea)
+function activeRow() {
+  const id = screen.getByRole('textbox', { name: 'Message Fleet' }).getAttribute('aria-activedescendant')
+  return id && document.getElementById(id)?.querySelector('span')?.textContent
 }
 
-it('does not send the prompt on Enter while an IME composition is active', async () => {
-  const { user, onSubmit, textarea } = setup()
+afterEach(() => vi.clearAllMocks())
 
-  textarea.focus()
-  compose(textarea, '東京について')
+describe('the / menu', () => {
+  it('filters Skills and moves with the arrow keys', async () => {
+    const { user, textarea } = setup()
 
-  expect(onSubmit).not.toHaveBeenCalled()
-  expect(textarea.value).toBe('東京について')
+    await user.type(textarea, 'Use /pdf')
+    expect(await screen.findByRole('listbox', { name: 'Skills' })).toBeTruthy()
+    expect(rows()).toEqual(['/pdf-reader', '/pdf-writer'])
+    expect(activeRow()).toBe('/pdf-reader')
 
-  await user.keyboard('{Enter}')
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith('東京について')
+    await user.keyboard('{ArrowDown}')
+    expect(activeRow()).toBe('/pdf-writer')
+    await user.keyboard('{ArrowDown}')
+    expect(activeRow()).toBe('/pdf-reader')
+    await user.keyboard('{ArrowUp}')
+    expect(activeRow()).toBe('/pdf-writer')
+  })
+
+  it.each(['{Enter}', '{Tab}'])('completes the active Skill on %s without sending', async (key) => {
+    const { user, onSubmit, textarea } = setup()
+
+    await user.type(textarea, 'Use /pdf')
+    await user.keyboard(`{ArrowDown}${key}`)
+
+    expect(textarea.value).toBe('Use /pdf-writer ')
+    expect(textarea.selectionStart).toBe(textarea.value.length)
+    expect(document.activeElement).toBe(textarea)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('completes a Skill on click', async () => {
+    const { user, textarea } = setup()
+
+    await user.type(textarea, '/web')
+    await user.click(await screen.findByRole('option', { name: /web_search/ }))
+    expect(textarea.value).toBe('/web_search ')
+  })
+
+  it('closes on Escape, and Enter then sends', async () => {
+    const { user, onSubmit, textarea } = setup()
+
+    await user.type(textarea, 'Hi /pdf')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    await user.keyboard('{Enter}')
+    expect(onSubmit).toHaveBeenCalledWith('Hi /pdf')
+  })
+
+  it('stays closed when the Escape key also reports a caret move', async () => {
+    const { user, textarea } = setup()
+
+    await user.type(textarea, '/pdf')
+    textarea.setSelectionRange(2, 2)
+    fireEvent.keyDown(textarea, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('says when nothing matches, and Enter still sends', async () => {
+    const { user, onSubmit, textarea } = setup()
+
+    await user.type(textarea, '/zzz')
+    expect((await screen.findByText('No matches for “zzz”.')).getAttribute('role')).toBe('status')
+    await user.keyboard('{Enter}')
+    expect(onSubmit).toHaveBeenCalledWith('/zzz')
+  })
 })
 
-it('does not confirm a skill mention on Enter while an IME composition is active', async () => {
-  const { user, onSubmit, textarea } = setup()
+describe('the @ menu', () => {
+  it('adds a project file and takes its word out of the text', async () => {
+    const onPickFile = vi.fn()
+    const { user, textarea } = setup({ projectFiles: files, projectUpload: true, onPickFile, onUpload: vi.fn() })
 
-  await user.type(textarea, '@pdf')
-  await screen.findByRole('listbox', { name: 'Skills' })
-  fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
+    await user.type(textarea, 'Total @')
+    expect(await screen.findByRole('listbox', { name: 'Files' })).toBeTruthy()
+    expect(rows()).toEqual(['Files and attachments', 'sources/data.csv', 'notes.md'])
 
-  expect(textarea.value).toBe('@pdf')
-  expect(pinnedSkills()).toBe('')
-  expect(screen.getByRole('listbox', { name: 'Skills' })).toBeTruthy()
-  expect(onSubmit).not.toHaveBeenCalled()
+    await user.keyboard('data{Enter}')
+    expect(onPickFile).toHaveBeenCalledExactlyOnceWith(files[0])
+    expect(textarea.value).toBe('Total ')
+  })
 
-  await user.keyboard('{ArrowDown}{Enter}')
-  expect(textarea.value).toBe('@pdf-writer ')
-  expect(pinnedSkills()).toBe('pdf-writer')
-  expect(onSubmit).not.toHaveBeenCalled()
+  it('opens from the plus button with focus in the text, and opens the file picker', async () => {
+    const { user, textarea } = setup({ onUpload: vi.fn() })
+    const open = vi.spyOn(screen.getByLabelText<HTMLInputElement>('Attach workspace files'), 'click')
 
-  await user.keyboard('{Enter}')
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith('@pdf-writer')
+    await user.click(screen.getByRole('button', { name: 'Add to chat' }))
+    expect(await screen.findByRole('listbox', { name: 'Files' })).toBeTruthy()
+    expect(document.activeElement).toBe(textarea)
+
+    await user.click(screen.getByRole('button', { name: 'Add to chat' }))
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Add to chat' }))
+    await user.keyboard('{Enter}')
+    expect(open).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('offers no upload while uploads are not accepted', async () => {
+    const { user, textarea } = setup()
+    const open = vi.spyOn(screen.getByLabelText<HTMLInputElement>('Attach workspace files'), 'click')
+
+    await user.type(textarea, '@')
+    const row = await screen.findByRole('option', { name: /Files and attachments/ })
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    await user.click(row)
+    expect(open).not.toHaveBeenCalled()
+  })
 })
 
-it('opens the skill picker only after an IME composition ends', async () => {
-  const { user, onSubmit, textarea } = setup()
+describe('sending', () => {
+  it('sends trimmed text on Enter and keeps Shift+Enter as a new line', async () => {
+    const { user, onSubmit, textarea } = setup()
 
-  textarea.focus()
-  fireEvent.compositionStart(textarea)
-  fireEvent.input(textarea, { target: { value: '@pdf' }, isComposing: true })
-  expect(screen.queryByRole('listbox')).toBeNull()
+    await user.type(textarea, '  hello{Shift>}{Enter}{/Shift}')
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(onSubmit).toHaveBeenCalledWith('hello')
+  })
 
-  fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
-  fireEvent.compositionEnd(textarea)
-  const options = await screen.findAllByRole('option')
-  expect(options.map((option) => option.getAttribute('aria-label'))).toEqual(['Pdf reader', 'Pdf writer'])
-  expect(pinnedSkills()).toBe('')
+  it('stops a turn from the same button', async () => {
+    const onStop = vi.fn()
+    const { user, onSubmit } = setup({ loading: true, onStop })
 
-  await user.keyboard('{Enter}')
-  expect(textarea.value).toBe('@pdf-reader ')
-  expect(pinnedSkills()).toBe('pdf-reader')
+    await user.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onStop).toHaveBeenCalledOnce()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
 
-  await user.type(textarea, 'summarize{Enter}')
-  expect(onSubmit).toHaveBeenCalledExactlyOnceWith('@pdf-reader summarize')
+  it('passes picked files to the upload handler', async () => {
+    const onUpload = vi.fn()
+    const { user } = setup({ onUpload })
+    const file = new File(['a,b'], 'data.csv', { type: 'text/csv' })
+
+    await user.upload(screen.getByLabelText<HTMLInputElement>('Attach workspace files'), file)
+    expect(onUpload).toHaveBeenCalledWith([file])
+  })
+})
+
+// The text arrives while composing, then the composition ends.
+describe('Chinese and Japanese input', () => {
+  it('does not send on the Enter that ends a composition', async () => {
+    const { user, onSubmit, textarea } = setup()
+
+    textarea.focus()
+    fireEvent.compositionStart(textarea)
+    fireEvent.input(textarea, { target: { value: '東京について' }, isComposing: true })
+    fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
+    fireEvent.compositionEnd(textarea)
+    // Safari ends the composition first and reports the key as 229.
+    fireEvent.keyDown(textarea, { key: 'Enter', keyCode: 229 })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await user.keyboard('{Enter}')
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith('東京について')
+  })
+
+  it('does not pick a row on the Enter that ends a composition', async () => {
+    const { user, onSubmit, textarea } = setup()
+
+    await user.type(textarea, '/pdf')
+    fireEvent.keyDown(textarea, { key: 'Enter', isComposing: true })
+    expect(textarea.value).toBe('/pdf')
+    expect(screen.getByRole('listbox', { name: 'Skills' })).toBeTruthy()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('opens a menu only after the composition ends', async () => {
+    const { textarea } = setup()
+
+    textarea.focus()
+    fireEvent.compositionStart(textarea)
+    fireEvent.input(textarea, { target: { value: '/pdf' }, isComposing: true })
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    fireEvent.compositionEnd(textarea)
+    expect(await screen.findByRole('listbox', { name: 'Skills' })).toBeTruthy()
+    expect(rows()).toEqual(['/pdf-reader', '/pdf-writer'])
+  })
+})
+
+describe('effects', () => {
+  const pick = async (user: ReturnType<typeof userEvent.setup>, name: RegExp) => {
+    await user.click(screen.getByRole('combobox', { name: /^Model:/ }))
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  const save = vi.fn(async () => {})
+  const model = {
+    api: {
+      listModels: async () => ({
+        workspace_default: 'openai/gpt-5',
+        models: ['gpt-6.2-sol', 'gpt-6.2-sol-mini'].map((name) => (
+          { id: `provider/p/${name}`, label: name, provider: 'CommandCode', dialect: 'openai_compatible' as const }
+        )),
+      }),
+    } as unknown as FleetApi,
+    override: null, disabled: false, settings: { info: undefined, unavailable: false, saving: false, save },
+  }
+
+  it('runs the beam only while Fleet works', async () => {
+    const { rerender } = setup()
+    expect(effects.beam).not.toHaveBeenCalled()
+
+    rerender({ loading: true })
+    await waitFor(() => expect(effects.beam).toHaveBeenLastCalledWith(true))
+    rerender({ loading: false })
+    await waitFor(() => expect(effects.beam).toHaveBeenLastCalledWith(false))
+  })
+
+  it('plays the sweep when the featured model is picked, and for no other', async () => {
+    const { user } = setup({ model })
+
+    await pick(user, /^gpt-6\.2-sol-mini/)
+    expect(save).toHaveBeenLastCalledWith({ model_override: 'provider/p/gpt-6.2-sol-mini' })
+    expect(effects.sweep).not.toHaveBeenCalled()
+
+    await pick(user, /^gpt-6\.2-solCommand|^gpt-6\.2-sol Command/)
+    expect(save).toHaveBeenLastCalledWith({ model_override: 'provider/p/gpt-6.2-sol' })
+    await waitFor(() => expect(effects.sweep).toHaveBeenCalled())
+  })
+
+  it('shows neither with reduced motion', async () => {
+    const matchMedia = window.matchMedia
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => (
+      { ...matchMedia(query), matches: query.includes('prefers-reduced-motion'), addEventListener: () => {}, removeEventListener: () => {} } as MediaQueryList
+    ))
+    const { user } = setup({ model, loading: true })
+
+    await pick(user, /^gpt-6\.2-solCommand|^gpt-6\.2-sol Command/)
+    await waitFor(() => expect(save).toHaveBeenCalled())
+    expect(effects.beam).not.toHaveBeenCalled()
+    expect(effects.sweep).not.toHaveBeenCalled()
+    vi.mocked(window.matchMedia).mockRestore()
+  })
 })

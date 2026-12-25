@@ -24,6 +24,7 @@ import { useSessionChat } from '@/hooks/use-session-chat'
 import { useRunTarget, useTranscript } from '@/hooks/use-transcript'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
 import type { FleetApi, Project, ProjectFile, Session, SessionUpdate, Skill } from '@/lib/api'
+import { pinnedSkills } from '@/lib/composer-text'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import type { FleetMessage } from '@/lib/messages'
 import { ChatHeader } from './ChatHeader'
@@ -84,7 +85,6 @@ interface SessionWorkspaceProps {
 }
 
 export interface Launch {
-  pins?: string[]
   uploads?: File[]
   prompt: string
   files: ProjectFile[]
@@ -138,11 +138,11 @@ export function SessionWorkspace({
     return () => onActivity(null)
   }, [active, onActivity, session.id])
 
-  async function submit(text: string, pins = draft.pinned) {
+  async function submit(text: string) {
     if (!text || active || sharing.sharing || model.resolving || model.isSaving() || files.isUploading() || files.hasFailed) return
     const fileIds = [...draft.choice.keys()]
-    await chat.send(text, pins, () => {
-      draft.accepted(text, pins, fileIds)
+    await chat.send(text, pinnedSkills(text, skills), () => {
+      draft.accepted(text, fileIds)
       files.clearCompleted()
     }, fileIds)
   }
@@ -238,7 +238,7 @@ export function SessionWorkspace({
             <ProjectResults active={active} turns={completedTurns} page={projectFiles.page} runId={latestRunId} />
             <ComposerArea
               api={api} session={session} inProject={Boolean(projectId)} chat={chat} model={model} draft={draft} files={files}
-              sharing={sharing} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
+              sharing={sharing} projectPage={projectFiles.page} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
               attachments={attachments} inputRef={composer} onUpload={busy ? undefined : upload} onSubmit={submit}
             />
           </section>

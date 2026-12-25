@@ -105,7 +105,7 @@ function InstructionsCard({ project, label, onOpen }: { project: Project; label?
   const detailId = useId()
   const allowed = project.skill_allowlist
   const skills = allowed === null ? 'Every Skill' : allowed.length ? plural(allowed.length, 'Skill') : 'No Skills'
-  const always = project.default_pins.map((name) => `@${name}`).join(', ')
+  const always = project.default_pins.map((name) => `/${name}`).join(', ')
   return (
     <button
       type="button" aria-label={label} aria-describedby={label ? detailId : undefined} data-files-focus="instructions"

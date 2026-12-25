@@ -68,7 +68,7 @@ export function ChatTranscript({ transcript, messages, status, linkedRun, hasSki
                       <EmptyTitle>Start a conversation</EmptyTitle>
                       <EmptyDescription>
                         Ask Fleet a question or attach files from your device.
-                        {hasSkills && ' Type @ to pin a skill.'}
+                        {hasSkills && ' Type / to pin a Skill.'}
                       </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
