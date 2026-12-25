@@ -3,7 +3,7 @@ name: pptx
 description: Create PowerPoint (.pptx) briefing decks or update supplied .pptx templates, titles, and embedded charts while preserving layouts, sibling slides, category order, and captions. Use when building or editing a .pptx file; not for standalone PNG/SVG charts.
 ---
 
-Run these lines as written. Do not print the skill's files.
+Run as written. Do not print the skill's files.
 
 ```python
 import sys
@@ -21,7 +21,7 @@ Cell 1: `inspect_pptx(path)`. Cell 2: edit only the target (`run.text` and `upda
 
 ## Build a deck
 
-1. If the request lacks facts, look up the original source. An earlier brief is not one. Outline one message per slide: full-sentence title, evidence, source, gaps. Prefer tables and charts.
+1. If the request lacks facts, look up the original source on the web. An earlier brief is not one. Outline one message per slide: full-sentence title, evidence, source, gaps. Prefer tables and charts.
 2. Open `Presentation(f"{skill_dir}/references/briefing.pptx")`, or the user's deck: print its layouts' `idx`. If drawn on `Blank`, rebuild in the template and say so.
 3. `add_slide(deck.slide_layouts.get_by_name(name))`, fill only the slide's `placeholders[idx]`: no text boxes, fonts, sizes, colors. Save often. Template `idx`: 0 title, 9 source file or page:
    - `Title`, `Section`: 1 text. `Bullets`: 1, a line per bullet. `Two columns`: 1, 3 headings; 2, 4 bullets. Never type `•`.

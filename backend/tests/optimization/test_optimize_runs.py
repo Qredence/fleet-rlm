@@ -272,7 +272,7 @@ def test_the_worker_gets_no_storage_or_database_access(settings, monkeypatch):
 
 def test_datasets_are_checked_before_a_run_starts():
     counts = {name: len(optimize_runs.builtin_rows(name)) for name in ("agent", "skills", "memory")}
-    assert counts == {"agent": 34, "skills": 156, "memory": 100}
+    assert counts == {"agent": 34, "skills": 191, "memory": 100}
     with pytest.raises(ValueError, match="worth_saving"):
         datasets.read_dataset(b'{"task": "No label"}\n', "memory")
 
