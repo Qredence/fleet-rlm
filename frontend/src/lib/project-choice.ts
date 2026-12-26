@@ -4,6 +4,15 @@ export type ProjectChoice = ReadonlyMap<string, ProjectFile>
 
 const maxChoices = 16
 
+export function recomputePrompt(path: string) {
+  return `Recompute ${path} from the current project sources and cite the revisions you used.`
+}
+
+export function withoutProjectPath(current: ProjectChoice, path: string): ProjectChoice {
+  for (const [id, file] of current) if (file.path === path) return withoutChoice(current, id)
+  return current
+}
+
 /** Adds or removes one saved version. One version per path keeps the request unambiguous. */
 export function toggleProjectChoice(current: ProjectChoice, file: ProjectFile): ProjectChoice {
   const next = new Map(current)

@@ -1,6 +1,7 @@
 """Score or improve one of Fleet's programs, and choose the version chats use."""
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -14,7 +15,9 @@ from sqlalchemy.orm import undefer, undefer_group
 from .. import datasets, llm, optimize_runs
 from .. import db as store
 from ..config import Settings
+from ..memory import memory_calibration_applies
 from ..runtime import Runtime
+from ..skills import skill_calibration_applies
 from ..tracing import experiment_link
 from .dependencies import DbDep, DisplayName, RuntimeDep
 from .models import effective_settings, request_decision_lm
@@ -58,7 +61,7 @@ class RunReport(RunView):
 
 class Overview(BaseModel):
     models: dict[store.ProgramName, str]  # What chats run each program on.
-    ignored: list[store.ProgramName]  # Versions in use that were tuned for another model.
+    ignored: list[store.ProgramName]  # Versions in use that chats do not apply.
     datasets: list[DatasetView]
     runs: list[RunView]
 
@@ -88,16 +91,12 @@ async def overview(runtime: RuntimeDep, db: DbDep) -> Overview:
     recent = await db.scalars(
         select(run).order_by(run.active.desc(), run.created_at.desc()).limit(_RUNS)
     )
-    tuned = await db.execute(
-        select(run.program, run.state["decision_model"].astext.label("model")).where(
-            run.active, run.program != "agent"
-        )
-    )
+    states = await store.active_versions(db, "skills", "memory")
     return Overview(
         models={
             program: getattr(effective, optimize_runs.model_role(program)) for program in _PROGRAMS
         },
-        ignored=await _ignored(runtime, effective, {row.program: row.model for row in tuned}),
+        ignored=await _ignored(runtime, effective, states),
         datasets=[
             DatasetView.model_validate(row)
             for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
@@ -106,16 +105,39 @@ async def overview(runtime: RuntimeDep, db: DbDep) -> Overview:
     )
 
 
+def _calibration_applies(
+    program: store.ProgramName, state: store.JsonObject | None, model: str
+) -> bool:
+    if program == "memory":
+        return memory_calibration_applies(state, model)
+    if program == "skills":
+        return skill_calibration_applies(state, model)
+    return True
+
+
 async def _ignored(
-    runtime: Runtime, effective: Settings, tuned: dict[store.ProgramName, str]
+    runtime: Runtime,
+    effective: Settings,
+    states: Mapping[store.ProgramName, store.JsonObject | None],
 ) -> list[store.ProgramName]:
-    if not tuned:
+    if not states:
         return []
     try:
         model = (await request_decision_lm(runtime, effective)).model
-    except HTTPException:  # The provider is gone, so chats have no decision model.
+    except (
+        HTTPException,
+        ValueError,
+        llm.EndpointValidationError,
+        llm.CredentialEncryptionError,
+    ):  # The provider is unavailable, so chats have no usable decision model.
         model = None
-    return [program for program, tuned_for in tuned.items() if tuned_for != model]
+    if model is None or llm.is_floating_decision_model(model):
+        return list(states)
+    return [
+        program
+        for program, state in states.items()
+        if not _calibration_applies(program, state, model)
+    ]
 
 
 @router.get("/runs/{run_id}")

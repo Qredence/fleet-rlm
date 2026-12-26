@@ -36,7 +36,7 @@ from daytona.v2.types import StreamLogEvent
 from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
 
 from ..config import Settings
-from ..dspy_internals import INTERPRETER_TOOL
+from ..dspy_internals import BOOTSTRAP, CALL_TOOL, INTERPRETER_TOOL, preload_wire_types, unwrap
 from ..resources import guest_script
 from ..tracing import active_span, record
 from ..tracing import payload as trace_payload
@@ -44,8 +44,11 @@ from ..tracing import span as workspace_span
 from .sandbox import WORKSPACE, SandboxCleanupError, sandbox_cleanup_failed
 
 _LOG = logging.getLogger(__name__)
-_MAX_FRAME = 1024 * 1024
+_MAX_FRAME = 4 * 1024 * 1024
 _MAX_REQUEST_FRAME = 4 * 1024 * 1024
+_WIRE_INJECT_RE = re.compile(
+    r'([A-Za-z_]\w*) = __dspy_values\.decode\(__import__\("json"\)\.loads\(_raw_\1\)\)'
+)
 
 StdoutObserver = Callable[[str], Awaitable[None]]
 Execution = Callable[[StdoutObserver | None], Awaitable[str | FinalOutput]]
@@ -127,10 +130,16 @@ class _Output:
 
 
 def _final_output(submission: dict[str, Any]) -> FinalOutput:
-    answer = submission.get("answer")
+    answer = unwrap(submission.get("answer"))
     if isinstance(answer, str) and not answer.strip():
         raise CodeExecutionError("SUBMIT requires a nonempty answer. Submit the answer text.")
     return FinalOutput(submission)
+
+
+def _display_tool_name(name: str, kwargs: dict[str, Any]) -> str:
+    if name == CALL_TOOL and isinstance(kwargs.get("tool"), str):
+        return kwargs["tool"]
+    return name
 
 
 class _Cell:
@@ -230,6 +239,7 @@ class DaytonaCodeInterpreter:
         on_tool: ToolObserver | None = None,
         observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
     ):
+        preload_wire_types()
         self.tools: dict[str, Callable] = {}
         self.output_fields: list[dict] = []
         self._sandbox = sandbox
@@ -248,6 +258,8 @@ class DaytonaCodeInterpreter:
         self._operation: asyncio.Task | None = None
         self._closing = asyncio.Lock()
         self._closed = False
+        self._setup_cells: list[tuple[str, dict[str, Any]]] = []
+        self._setup_complete = False
 
     def _bridge[T](self, operation: Coroutine[Any, Any, T]) -> T:
         try:
@@ -262,37 +274,63 @@ class DaytonaCodeInterpreter:
     def start(self) -> None:
         self._bridge(self._perform(self._start))
 
+    def _is_setup_cell(self, code: str, variables: dict[str, Any]) -> bool:
+        if code == BOOTSTRAP and "__dspy_spec" in variables:
+            return True
+        if not self._setup_cells:
+            return False
+        if code == "import dspy" and not variables:
+            return True
+        match = _WIRE_INJECT_RE.fullmatch(code)
+        return match is not None and variables.keys() == {f"_raw_{match.group(1)}"}
+
+    async def _replay_setup_cells(self) -> None:
+        for setup_code, setup_variables in self._setup_cells:
+            await self._execute(setup_code, setup_variables, None)
+
+    async def _execute_traced(
+        self, code: str, variables: dict[str, Any], on_stdout: StdoutObserver | None
+    ) -> str | FinalOutput:
+        with workspace_span(
+            "daytona.python.execute",
+            span_type="TOOL",
+            attributes={
+                "daytona.sandbox_id": self._sandbox.id,
+                "daytona.worker_id": self._handle.id if self._handle else "",
+            },
+        ) as span:
+            if span is None:
+                return await self._execute(code, variables, on_stdout)
+            record(span.set_inputs, trace_payload({"code": code}))
+            try:
+                output = await self._execute(code, variables, on_stdout)
+            except asyncio.CancelledError:
+                record(span.set_status, "ERROR")
+                record(span.set_attribute, "daytona.execution.status", "cancelled")
+                raise
+            record(
+                span.set_outputs,
+                trace_payload(
+                    {"submission": output.output}
+                    if isinstance(output, FinalOutput)
+                    else {"stdout": output}
+                ),
+            )
+            return output
+
     def execute(self, code: str, variables: dict[str, Any] | None = None) -> str | FinalOutput:
         async def run() -> str | FinalOutput:
             await self._start()
+            values = variables or {}
+            is_setup = not self._setup_complete and self._is_setup_cell(code, values)
+            if not is_setup:
+                self._setup_complete = True
 
             async def cell(on_stdout: StdoutObserver | None = None) -> str | FinalOutput:
-                with workspace_span(
-                    "daytona.python.execute",
-                    span_type="TOOL",
-                    attributes={
-                        "daytona.sandbox_id": self._sandbox.id,
-                        "daytona.worker_id": self._handle.id if self._handle else "",
-                    },
-                ) as span:
-                    if span is None:
-                        return await self._execute(code, variables or {}, on_stdout)
-                    record(span.set_inputs, trace_payload({"code": code}))
-                    try:
-                        output = await self._execute(code, variables or {}, on_stdout)
-                    except asyncio.CancelledError:
-                        record(span.set_status, "ERROR")
-                        record(span.set_attribute, "daytona.execution.status", "cancelled")
-                        raise
-                    record(
-                        span.set_outputs,
-                        trace_payload(
-                            {"submission": output.output}
-                            if isinstance(output, FinalOutput)
-                            else {"stdout": output}
-                        ),
-                    )
-                    return output
+                output = await self._execute_traced(code, values, on_stdout)
+                if is_setup:
+                    self._setup_cells.append((code, dict(values)))
+                return output
 
             if self._on_execution is not None:
                 return await self._on_execution(code, cell)
@@ -347,6 +385,7 @@ class DaytonaCodeInterpreter:
                             "daytona.worker.execution_timeout_seconds",
                             remaining,
                         )
+            await self._replay_setup_cells()
         except (Exception, asyncio.CancelledError) as error:
             self._closed = True
             await self._reset()
@@ -472,22 +511,27 @@ class DaytonaCodeInterpreter:
             return await value if inspect.isawaitable(value) else value
 
         frame = {"kind": "reply", "token": token, "id": request["id"]}
+        tool_name = _display_tool_name(name, kwargs)
         try:
             value = (
                 await self._on_tool(name, args, kwargs, invoke) if self._on_tool else await invoke()
             )
-            if len(json.dumps(value, allow_nan=False)) > _MAX_FRAME:
-                raise ValueError("Host tool response exceeds the size limit")
             frame["value"] = value
+            encoded = json.dumps(
+                frame, allow_nan=False, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+            if len(encoded) + 1 > _MAX_REQUEST_FRAME:
+                raise ValueError("Host tool response exceeds the size limit")
         except Exception as error:
             if isinstance(error, CodeInterpreterError) and not isinstance(
                 error, CodeExecutionError
             ):
                 raise
+            frame.pop("value", None)
             frame["error"] = (
                 str(error)[:512]
                 if isinstance(error, CodeExecutionError) and str(error)
-                else f"Host tool {name!r} failed ({type(error).__name__})"
+                else f"Host tool {tool_name!r} failed ({type(error).__name__})"
             )
         return frame
 

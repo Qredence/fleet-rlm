@@ -157,3 +157,106 @@ def test_memory_rows_read_like_chat():
         {"id": "mem-2", "content": "Draft batch size 32.", "scope": "session", "status": "pending"},
         {"id": "m3", "content": "Explicit status.", "scope": "session", "status": "pending"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("verifier", "field"),
+    [
+        ({"type": "artifact"}, "artifacts"),
+        ({"type": "artifact", "artifacts": {}, "answer_verifier": {"type": "exact"}}, "artifacts"),
+        ({"type": "artifact", "artifcats": {"report.md": True}}, "artifcats"),
+        ({"type": "fact_checklist", "required_paterns": ["right"]}, "required_paterns"),
+        (
+            {"type": "artifact", "artifacts": {"report.md": {"text_contans": ["right"]}}},
+            "artifacts.report.md.text_contans",
+        ),
+        (
+            {
+                "type": "artifact",
+                "artifacts": {"report.md": True},
+                "answer_verifier": {"type": "exact", "expected": "right", "typo": 1},
+            },
+            "answer_verifier.typo",
+        ),
+    ],
+)
+def test_bad_verifier_names_the_line_and_field(verifier, field, settings):
+    good = {"task": "Count", "answer": "right"}
+    bad = good | {"verifier": verifier}
+    raw = f"{json.dumps(good)}\n\n{json.dumps(bad)}\n{json.dumps(good)}".encode()
+    with pytest.raises(datasets.DatasetValidationError) as error:
+        datasets.read_dataset(raw, "agent")
+    assert str(error.value).startswith(f"Line 3: verifier.{field}:")
+    with pytest.raises(datasets.DatasetValidationError) as error:
+        programs.agent_cases([good, bad], skills.SkillRegistry.load(settings.skills_dir))
+    assert str(error.value).startswith(f"Row:2: verifier.{field}:")
+
+
+def test_artifact_check_round_trips_serialization():
+    # Existence-only checks serialize to {} and round-trip through model_dump/model_dump_json.
+    empty = datasets.ArtifactCheck()
+    assert empty.model_dump() == {}
+    assert datasets.ArtifactCheck.model_validate(empty.model_dump()) == empty
+    assert datasets.ArtifactCheck.model_validate_json(empty.model_dump_json()) == empty
+
+    for raw_check in (True, {}):
+        verifier = datasets.parse_verifier(
+            {"type": "artifact", "artifacts": {"out.txt": raw_check}}
+        )
+        assert isinstance(verifier, datasets.ArtifactVerifier)
+        dumped = verifier.model_dump()
+        dumped_json = json.loads(verifier.model_dump_json())
+        assert dumped["artifacts"]["out.txt"] == {}
+        assert dumped_json["artifacts"]["out.txt"] == {}
+        assert datasets.parse_verifier(dumped) == verifier
+        assert datasets.parse_verifier(dumped_json) == verifier
+        assert datasets.RlmRow.model_validate({"task": "x", "verifier": dumped}).verifier == dumped
+        assert (
+            datasets.RlmRow.model_validate({"task": "x", "verifier": dumped_json}).verifier
+            == dumped_json
+        )
+
+    # Content-checked ArtifactChecks still dump their full fields and round-trip cleanly.
+    for raw_check in (
+        {"png_nonblank": True, "min_size": 50},
+        {"json_equals": False},
+        {"text_contains": ["ok"]},
+    ):
+        verifier = datasets.parse_verifier(
+            {"type": "artifact", "artifacts": {"out.bin": raw_check}}
+        )
+        assert isinstance(verifier, datasets.ArtifactVerifier)
+        dumped = verifier.model_dump()
+        dumped_json = json.loads(verifier.model_dump_json())
+        assert set(dumped["artifacts"]["out.bin"]) == set(datasets.ArtifactCheck.model_fields)
+        assert datasets.parse_verifier(dumped) == verifier
+        assert datasets.parse_verifier(dumped_json) == verifier
+        assert datasets.RlmRow.model_validate({"task": "x", "verifier": dumped}).verifier == dumped
+
+    # Option-only dicts and invalid shorthands remain rejected.
+    for bad_check in (
+        {"min_size": 50},
+        {"abs_tol": 0.1},
+        {"png_nonblank": False},
+        {"text_contains": []},
+        {"json_equals": None},
+        False,
+        None,
+        1,
+    ):
+        with pytest.raises(ValidationError):
+            datasets.parse_verifier({"type": "artifact", "artifacts": {"out.txt": bad_check}})
+
+
+def test_shipped_agent_cases_reject_a_wrong_answer():
+    import dspy
+
+    from fleet_rlm import evals, optimize_runs
+
+    examples, cases = programs.agent_cases(
+        optimize_runs.builtin_rows("agent"), skills.SkillRegistry.load(BACKEND_ROOT / "skills")
+    )
+    assert len(examples) == len(cases) == 34
+    example = next(case for case in examples if case.case_id == "web-truncated-triage")
+    result = evals.rlm_metric(example, dspy.Prediction(answer="deliberately wrong"))
+    assert result.score == 0 and not result.outcome.passed

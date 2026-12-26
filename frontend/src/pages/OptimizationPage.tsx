@@ -157,7 +157,7 @@ function ProgramPanel({ api, program, overview, openRun, refresh }: {
       </div>
       {overview.ignored.includes(program) && (
         <Alert variant="destructive"><AlertDescription>
-          Chats leave this version out, because it was tuned for another decision model. Run Optimize again, or go back to the model it was tuned for in Settings.
+          Chats leave this version out, because it does not match the current decision model or gate criteria. Run Optimize again, or switch back to its model in Settings.
         </AlertDescription></Alert>
       )}
 

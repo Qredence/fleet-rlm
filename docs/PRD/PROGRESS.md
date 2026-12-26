@@ -49,10 +49,27 @@ Record the size variance below in the release decision. External deployment rema
 ### Milestone B checkpoints
 
 1. **Offline checkpoint completed.** Prepare two development projects, rehearse the three tasks above with simulated responses and exercise reload and download in @Browser on local Vite 5173 and FastAPI 8000. Include deliberately incorrect answers, stale sources, missing files, unrelated project namesakes and mismatched Skill digests. Preserve the four unseen projects for evaluation. Stop with the fixture manifest, check results, UI evidence and a costed live proposal including cleanup. The earlier release budget does not carry over. Simulated responses establish no model benefit.
-2. **Development completed. Independent comparison on hold.** Freeze the candidate, scorer, schedule and automatic routing policy before opening unseen cases. Compare Skills disabled against only the reviewed Skill pinned on four unseen projects × three tasks × two arms (24 attempts). Require more verified passes with no previously passing task lost. All isolation, override, missing-source and stale-policy checks must pass. A tie shows no gain. Retain every miss and stop on incomplete evidence. Never tune on these projects.
+2. **Independent comparison completed.** The original four-project holdout
+   scored 4/12 in each arm. Both arms subtracted removals on every initial
+   and revised turn. In a separate development comparison, defining
+   `units = loaded` per row improved initial and revised turns from 0/8 to
+   8/8. A fresh four-project holdout using that wording scored **24/24**
+   through Browser. Skills disabled and the reviewed `data-analysis` Skill
+   pinned each passed 12/12 across initial, revised and override tasks,
+   with verified source reads and primary and memory traces. Pinning added
+   no verified passes. The resumed run restored the first 12 transcripts
+   and CSVs in a disposable branch and submitted only the remaining 12.
+   The original holdout and its scores are preserved. The local report is
+   `backend/artifacts/method-transfer/explicit-unseen-20261226/final-report.md`.
 3. **Only after a pinned gain.** Repeat the same 12 tasks on fresh copies with the normal bundled catalog and no pins. Require every pinned pass to survive and verify the reviewed digest on gained cases. Include unrelated tasks where data-analysis should stay inactive. Specify their count in the cost proposal. Report selection separately from supported answers, by project and task. This small pilot supports a workflow decision only.
 
 Keep approved procedure reuse as a separate follow-up within project scope. Do not mix procedure changes, program optimization or a repeat of the shared-reuse study into this comparison.
+
+**Next step.** Use explicit row formulas and benchmark definitions in new
+authored reconciliation tasks. Keep automatic routing gated on a verified
+pinned gain. If the next goal is to measure Skill value, first use development
+cases with clear instructions and room for improvement, then freeze a new
+independent comparison.
 
 ### B1 and B2 · Offline checkpoint · 18 December 2026
 

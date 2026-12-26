@@ -5,7 +5,6 @@ from .catalog import (
     ProviderProbeError,
     catalog_efforts,
     list_models,
-    listed_models,
 )
 from .credentials import (
     CredentialEncryptionError,

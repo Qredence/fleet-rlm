@@ -9,7 +9,6 @@ from typing import Any
 import dspy
 
 from ..datasets import parse_verifier
-from ..dspy_internals import ScoreWithFeedback
 from .verifiers import evaluate_verifier
 
 _ITERATION_LIMIT_MULTIPLIER = 0.75
@@ -108,7 +107,7 @@ def rlm_metric(
     program_trace: Any = None,
     *,
     judge_lm: dspy.BaseLM | None = None,
-) -> ScoreWithFeedback:
+) -> dspy.Prediction:
     """Verifier-first hybrid GEPA metric combining correctness with execution discipline."""
     cached = getattr(pred, "_fleet_rlm_outcome", None)
     if cached is not None and cached[0] is gold and cached[1] is judge_lm:
@@ -118,7 +117,7 @@ def rlm_metric(
         if isinstance(pred, dspy.Prediction):
             # Native GEPA reuses this prediction when requesting component feedback.
             pred._fleet_rlm_outcome = (gold, judge_lm, outcome)
-    return ScoreWithFeedback(
+    return dspy.Prediction(
         score=outcome.score,
         feedback=_predictor_feedback(pred_name, pred_trace, outcome),
         outcome=outcome,

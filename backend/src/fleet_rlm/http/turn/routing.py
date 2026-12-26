@@ -3,9 +3,9 @@
 import asyncio
 import logging
 from collections.abc import Sequence
-from time import monotonic
 from typing import Any
 
+import dspy
 from mlflow.entities import LiveSpan
 
 from ... import db as store
@@ -14,8 +14,9 @@ from ...config import Settings
 from ...runtime import Runtime
 from ...skills import (
     SkillSelection,
+    build_selection,
     pinned_skills_for_request,
-    select_skills,
+    select_skills_async,
     unavailable_skill_selection,
 )
 from ...tracing import record
@@ -78,28 +79,29 @@ async def route_turn_skills(
     registry = turn.skills
     pinned = pinned_skills_for_request(registry, turn.pinned_skills)
     if all(skill in pinned for skill in registry.available_skills(effective)):
-        return select_skills(effective, registry, turn.prompt, turn.pinned_skills)
+        return build_selection(pinned, pins=pinned)
     remaining = turn.deadline - asyncio.get_running_loop().time()
     seconds = min(_SKILL_ROUTING_SECONDS, remaining / 2)
-    deadline = monotonic() + seconds
     lm = None
     try:
-        async with asyncio.timeout(seconds):
-            lm = await request_decision_lm(runtime, effective)
-            return await asyncio.to_thread(
-                select_skills,
-                effective,
-                registry,
-                turn.prompt,
-                turn.pinned_skills,
-                prior_turns=prior_turns,
-                project=turn.project_id is not None,
-                files=[{"path": file.path, "kind": file.kind} for file in files]
-                + [{"path": entry["project_path"], "kind": "input"} for entry in selected_inputs],
-                decision_lm=lm,
-                deadline=deadline,
-                state=state,
-            )
+        with dspy.context(disable_history=True):
+            async with asyncio.timeout(seconds):
+                lm = await request_decision_lm(runtime, effective)
+                return await select_skills_async(
+                    effective,
+                    registry,
+                    turn.prompt,
+                    turn.pinned_skills,
+                    prior_turns=prior_turns,
+                    project=turn.project_id is not None,
+                    files=[{"path": file.path, "kind": file.kind} for file in files]
+                    + [
+                        {"path": entry["project_path"], "kind": "input"}
+                        for entry in selected_inputs
+                    ],
+                    decision_lm=lm,
+                    state=state,
+                )
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
         return unavailable_skill_selection(

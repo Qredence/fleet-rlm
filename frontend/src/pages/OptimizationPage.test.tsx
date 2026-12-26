@@ -127,7 +127,9 @@ describe('OptimizationPage', () => {
 
   it('says when chats leave a gate version out', async () => {
     renderPage({ ignored: ['memory'] }, '/optimization?program=memory')
-    expect(await screen.findByText(/Chats leave this version out/)).toBeTruthy()
+    expect(await screen.findByText(
+      'Chats leave this version out, because it does not match the current decision model or gate criteria. Run Optimize again, or switch back to its model in Settings.',
+    )).toBeTruthy()
     expect(screen.getByText('typesafe:jev-1.14.0')).toBeTruthy()
     expect(screen.queryByRole('group', { name: 'Budget' })).toBeNull()
   })

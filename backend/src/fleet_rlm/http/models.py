@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,6 +17,7 @@ from ..config import (
     HistoryMaxChars,
     HistoryMaxTurns,
     ProviderDialect,
+    ReasoningEffort,
     RlmMaxDepth,
     RlmMaxIters,
     RlmMaxLlmCalls,
@@ -25,9 +26,6 @@ from ..config import (
 )
 from ..dspy_internals import select_backend
 from ..runtime import Runtime
-
-type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-
 
 ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -144,7 +142,12 @@ async def _registered_model(runtime: Runtime, selected: str) -> tuple[store.LLMP
 
 
 async def _registered_chat_model(
-    runtime: Runtime, effective: Settings, selected: str, effort: str | None = None
+    runtime: Runtime,
+    effective: Settings,
+    selected: str,
+    effort: str | None = None,
+    *,
+    allow_prompt_cache: bool = True,
 ):
     provider, name = await _registered_model(runtime, selected)
     base = provider.base_url
@@ -159,13 +162,18 @@ async def _registered_chat_model(
         if provider.api_key_ciphertext
         else llm.KEYLESS_API_KEY
     )
+    options: dict[str, Any] = {}
+    if effort is not None:
+        options["reasoning_effort"] = effort
+    if not allow_prompt_cache:
+        options["prompt_cache"] = None
     lm = llm.build_dspy_lm(
         provider.dialect,
         provider.api_mode,
         name,
         key,
         base,
-        **({"reasoning_effort": effort} if effort is not None else {}),
+        **options,
     )
     return lm, f"{provider.name} · {name}"
 
@@ -252,7 +260,9 @@ async def validate_decision_model(runtime: Runtime, selection: str) -> None:
 
 async def request_decision_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
     if effective.decision_model.startswith("provider/"):
-        lm, _ = await _registered_chat_model(runtime, effective, effective.decision_model)
+        lm, _ = await _registered_chat_model(
+            runtime, effective, effective.decision_model, allow_prompt_cache=False
+        )
         return lm
     if effective.decision_model != runtime.settings.decision_model:
         return dspy.LM(effective.decision_model)

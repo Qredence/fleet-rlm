@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import dspy
 import pytest
+from dspy import AdapterParseError
+from pydantic import ValidationError
 
 from fleet_rlm import datasets, evals
 from fleet_rlm.evals import judge
@@ -397,7 +399,7 @@ def test_verifiers_read_loosely_typed_checks() -> None:
     verifier = datasets.parse_verifier(
         {
             "type": "artifact",
-            "artifacts": {"report.md": True, "total.json": {"text_contains": [42], "typo": 1}},
+            "artifacts": {"report.md": True, "total.json": {"text_contains": [42]}},
             "answer_verifier": {
                 "type": "fact_checklist",
                 "required_patterns": ["EUR", ["Q1", 2026]],
@@ -415,3 +417,143 @@ def test_verifiers_read_loosely_typed_checks() -> None:
             type="fact_checklist", required_patterns=[["EUR"], ["Q1", "2026"]], max_words=50
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        False,
+        None,
+        1,
+        "yes",
+        {"min_size": 5},
+        {"abs_tol": 1},
+        {"png_nonblank": False},
+        {"text_contains": []},
+        {"text_contains": [""]},
+        {"text_contains": [42], "typo": 1},
+        {"skill_md": {"typo": 1}},
+    ],
+)
+def test_invalid_file_checks_are_not_existence_checks(check):
+    with pytest.raises(ValidationError) as error:
+        datasets.parse_verifier({"type": "artifact", "artifacts": {"report.md": check}})
+    assert error.value.errors()[0]["loc"][:3] == ("artifact", "artifacts", "report.md")
+
+
+@pytest.mark.parametrize("patterns", [[], [[]], [" "], [["ok", ""]], [None]])
+def test_checklists_require_nonblank_patterns(patterns):
+    with pytest.raises(ValueError, match="required_patterns"):
+        datasets.parse_verifier(
+            {"type": "fact_checklist", "required_patterns": patterns, "max_words": 5}
+        )
+
+
+@pytest.mark.parametrize("check", [True, {}])
+def test_file_existence_and_answer_checks_are_both_enforced(check):
+    example = dspy.Example(
+        verifier={
+            "type": "artifact",
+            "artifacts": {"report.md": check},
+            "answer_verifier": {"type": "fact_checklist", "required_patterns": ["right"]},
+        }
+    )
+    files = {"report.md": b""}
+    for answer, artifacts, passed in [
+        ("right", files, True),
+        ("wrong", files, False),
+        ("right", {}, False),
+    ]:
+        result = evals.rlm_metric(example, dspy.Prediction(answer=answer, artifacts=artifacts))
+        assert result.outcome.passed is passed
+        assert result.score == float(passed)
+
+
+def test_rlm_metric_returns_public_dspy_prediction() -> None:
+    gold = dspy.Example(answer="42", verifier={"type": "exact", "expected": "42"})
+    result = evals.rlm_metric(gold, dspy.Prediction(answer="42"))
+    assert type(result) is dspy.Prediction
+    assert result.score == 1.0
+    assert result["score"] == 1.0
+    assert isinstance(result.feedback, str) and result["feedback"] == result.feedback
+    assert result.outcome.passed is True
+
+
+def test_rubric_judge_orders_critique_before_score_and_uses_json_adapter(monkeypatch) -> None:
+    assert list(judge._RubricJudge.output_fields) == ["critique", "score"]
+    seen: list[tuple[type[dspy.Adapter], dict]] = []
+
+    def fake_forward(self, **kwargs):
+        seen.append((type(dspy.settings.adapter), kwargs["config"]))
+        return SimpleNamespace(critique="Clear and grounded.", score=0.85)
+
+    monkeypatch.setattr(dspy.Predict, "forward", fake_forward)
+    score, critique = judge._judge_rubric(
+        "Summarize", "Ref", "Actual", ["Groundedness"], dspy.LM("openai/judge")
+    )
+    assert (score, critique) == (0.85, "Clear and grounded.")
+    assert seen == [(dspy.JSONAdapter, {"cache": False})]
+
+
+def test_rubric_judge_retries_once_on_parse_error_and_falls_back(monkeypatch) -> None:
+    attempts = 0
+
+    def fail_once(self, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise AdapterParseError("JSONAdapter", judge._RubricJudge, "not json")
+        return SimpleNamespace(critique="Recovered critique.", score=0.8)
+
+    monkeypatch.setattr(dspy.Predict, "forward", fail_once)
+    assert judge._judge_rubric("Task", "Ref", "Actual", [], dspy.LM("openai/judge")) == (
+        0.8,
+        "Recovered critique.",
+    )
+    assert attempts == 2
+
+    double_attempts = 0
+
+    def fail_twice(self, **kwargs):
+        nonlocal double_attempts
+        double_attempts += 1
+        raise AdapterParseError("JSONAdapter", judge._RubricJudge, "unparseable")
+
+    monkeypatch.setattr(dspy.Predict, "forward", fail_twice)
+    fallback = judge._judge_rubric("Task", "Ref", "Actual", [], dspy.LM("openai/judge"))
+    assert fallback == (0.0, "Judge output could not be parsed")
+    assert double_attempts == 2
+
+    score, passed, notes = judge.verify_rubric(
+        dspy.Example(task="Task"),
+        datasets.RubricVerifier(type="rubric"),
+        "Ref",
+        "Actual",
+        dspy.LM("openai/judge"),
+    )
+    assert (score, passed) == (0.0, False)
+    assert "Judge output could not be parsed" in notes
+
+
+@pytest.mark.parametrize(
+    ("raw_score", "expected"),
+    [
+        (1.5, 1.0),
+        (-0.2, 0.0),
+        ("nan", 0.0),
+        ("inf", 0.0),
+        ("-inf", 0.0),
+        ("not-a-number", 0.0),
+        (True, 0.0),
+        (0.75, 0.75),
+    ],
+)
+def test_rubric_judge_clamps_scores_to_unit_interval(monkeypatch, raw_score, expected) -> None:
+    monkeypatch.setattr(
+        dspy.Predict,
+        "forward",
+        lambda self, **kwargs: SimpleNamespace(critique="Checked.", score=raw_score),
+    )
+    score, critique = judge._judge_rubric("Task", "Ref", "Actual", [], dspy.LM("openai/judge"))
+    assert score == expected
+    assert critique == "Checked."

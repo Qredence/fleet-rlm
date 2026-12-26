@@ -9,6 +9,7 @@ from contextlib import (
     suppress,
 )
 from importlib.metadata import version
+from typing import Literal
 from uuid import uuid4
 
 from daytona import AsyncDaytona, DaytonaConfig
@@ -159,6 +160,7 @@ async def prepare_sandbox(sandbox: AsyncSandbox, *, refresh: bool = True) -> Non
         raise SandboxStartupError("Daytona workspace startup failed") from error
 
 
+_DELETING_SANDBOX_STATES = frozenset({"destroyed", "destroying"})
 _TERMINAL_SANDBOX_STATES = frozenset({"destroyed", "destroying", "error"})
 
 
@@ -242,27 +244,88 @@ async def get_running_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSa
     return sandbox if sandbox.state == "started" else None
 
 
+type _ReuseOutcome = Literal["ready", "discard", "gone"]
+
+
+async def _prepare_reusable_sandbox(sandbox: AsyncSandbox) -> _ReuseOutcome:
+    try:
+        await prepare_sandbox(sandbox, refresh=False)
+    except SandboxStartupError as error:
+        cause = error.__cause__
+        if (
+            sandbox.state in _DELETING_SANDBOX_STATES
+            or isinstance(cause, NotFoundError)
+            or (
+                isinstance(cause, SandboxTerminalStateError)
+                and cause.state in _DELETING_SANDBOX_STATES
+            )
+        ):
+            return "gone"
+        if (
+            isinstance(error, StaleImageError)
+            or sandbox.state in _TERMINAL_SANDBOX_STATES
+            or isinstance(cause, SandboxTerminalStateError)
+        ):
+            return "discard"
+        raise
+    return "ready"
+
+
+async def _reuse_outcome(sandbox: AsyncSandbox) -> _ReuseOutcome:
+    if sandbox.state in _DELETING_SANDBOX_STATES:
+        return "gone"
+    if sandbox.state == "started":
+        stamped = (sandbox.labels or {}).get("fleet-dspy")
+        if stamped == version("dspy"):
+            return "ready"
+        return await _prepare_reusable_sandbox(sandbox) if stamped is None else "discard"
+    if sandbox.state in _STARTING_SANDBOX_STATES:
+        return await _prepare_reusable_sandbox(sandbox)
+    if sandbox.state in _TERMINAL_SANDBOX_STATES:
+        return "discard"
+    raise SandboxStartupError("Daytona workspace is in an unexpected state")
+
+
 async def reusable_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
-    """Return a session's sandbox if the next turn can use it. Otherwise delete it."""
+    """Return a session's sandbox if the next turn can use it. Otherwise retire it."""
     try:
         sandbox = await daytona.v2.get(sandbox_id)
-        started = sandbox.state == "started"
-        if started or sandbox.state in _STARTING_SANDBOX_STATES:
-            stamped = (sandbox.labels or {}).get("fleet-dspy") if started else None
-            if stamped == version("dspy"):
-                return sandbox
-            if stamped is None:
-                with suppress(StaleImageError):
-                    await prepare_sandbox(sandbox, refresh=False)
-                    return sandbox
-        elif sandbox.state not in _TERMINAL_SANDBOX_STATES:
-            raise SandboxStartupError("Daytona workspace is in an unexpected state")
-        await delete_sandbox_by_id(daytona, sandbox.id)
+        outcome = await _reuse_outcome(sandbox)
+        if outcome == "ready":
+            return sandbox
+        if outcome == "discard":
+            await discard_sandbox(daytona, sandbox.id)
     except NotFoundError:
         pass  # Daytona confirmed the binding is gone.
     except DaytonaError as error:
         raise SandboxStartupError("Daytona workspace startup failed") from error
     return None
+
+
+async def retire_session_sandbox(daytona: AsyncDaytona, sandbox_id: str) -> None:
+    """Ensure a dirty session sandbox is deleted or already deleting before replacement."""
+    try:
+        sandbox = await daytona.v2.get(sandbox_id)
+    except NotFoundError:
+        return
+    if sandbox.state in _DELETING_SANDBOX_STATES:
+        return
+    try:
+        await delete_sandbox_by_id(daytona, sandbox.id)
+    except DaytonaError:
+        with suppress(DaytonaError):
+            try:
+                refreshed = await daytona.v2.get(sandbox.id)
+            except NotFoundError:
+                return
+            if refreshed.state in _DELETING_SANDBOX_STATES:
+                _LOG.warning(
+                    "Daytona sandbox %s is still %s; continuing with a fresh workspace",
+                    sandbox.id,
+                    refreshed.state,
+                )
+                return
+        raise
 
 
 async def delete_sandbox_by_id(daytona: AsyncDaytona, sandbox_id: str) -> None:

@@ -3,9 +3,11 @@
 import asyncio
 import logging
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
+import dspy
+import mlflow
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
@@ -13,7 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db as store
 from .. import memory as memories_api
+from ..config import Settings
 from ..db.projects import lock_active_project
+from ..runtime import Runtime
+from ..tracing import active_span, record, root_trace
 from .dependencies import DbDep, RuntimeDep
 from .models import effective_settings, request_decision_lm, workspace_sub_lm
 
@@ -156,6 +161,98 @@ async def delete_memory(memory_id: UUID, db: DbDep) -> None:
         await db.delete(memory)
 
 
+async def _resolve_decision_lm(
+    runtime: Runtime, effective: Settings
+) -> tuple[dspy.BaseLM | None, Exception | None]:
+    try:
+        return await request_decision_lm(runtime, effective), None
+    except Exception as error:
+        return None, error
+
+
+async def _suggest_procedure_scope(
+    run_id: UUID,
+    draft: memories_api.ProcedureDraft,
+    decision_lm: dspy.BaseLM | None,
+    decision_error: Exception | None,
+) -> store.MemoryScope:
+    if decision_lm is None:
+        _LOG.warning(
+            "Procedure scope recommendation failed for %s (%s)",
+            run_id,
+            type(decision_error).__name__,
+        )
+        return "session"
+    try:
+        async with asyncio.timeout(5):
+            return await memories_api.recommend_procedure_scope(draft, lm=decision_lm)
+    except Exception as error:
+        _LOG.warning(
+            "Procedure scope recommendation failed for %s (%s)", run_id, type(error).__name__
+        )
+        return "session"
+
+
+def _record_refinement_error(outcome: str, error: BaseException) -> None:
+    if active := active_span():
+        record(active.set_status, "ERROR")
+        record(active.set_attribute, "error.type", type(error).__name__)
+        record(
+            mlflow.update_current_trace,
+            tags={"fleet.outcome": outcome, "fleet.error.stage": "memory_refine"},
+        )
+
+
+async def _run_refinement(
+    runtime: Runtime,
+    turn: TurnSource,
+    run: store.Run,
+    skills: list[str],
+    observations: dict[str, Any],
+    sub_lm: dspy.BaseLM,
+    decision_lm: dspy.BaseLM | None,
+    decision_error: Exception | None,
+) -> tuple[memories_api.ProcedureDraft, store.MemoryScope] | None:
+    tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory_refine"}
+    with (
+        root_trace(
+            runtime.settings,
+            "fleet.memory.refine",
+            enabled=runtime.tracing_enabled,
+            session_id=str(turn.session_id),
+            tags=tags,
+        ),
+        dspy.context(disable_history=True),
+    ):
+        try:
+            try:
+                async with asyncio.timeout(60):
+                    draft = await memories_api.refine_turn(
+                        run.prompt, skills, observations, lm=sub_lm
+                    )
+            except memories_api.UngroundedMemoryError as error:
+                _LOG.warning("Refinement rejected for %s (%s)", run.id, error)
+                draft = None
+            if draft is None:
+                if active_span() is not None:
+                    record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
+                return None
+            suggested_scope = await _suggest_procedure_scope(
+                run.id, draft, decision_lm, decision_error
+            )
+        except asyncio.CancelledError as error:
+            _record_refinement_error("cancelled", error)
+            raise
+        except Exception as error:
+            _record_refinement_error(
+                "timeout" if isinstance(error, TimeoutError) else "failed", error
+            )
+            raise
+        if active_span() is not None:
+            record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
+        return draft, suggested_scope
+
+
 @router.post("")
 async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
     """Learn a procedure from a completed turn."""
@@ -173,30 +270,19 @@ async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
         raise HTTPException(409, "This turn has no saved steps to learn from")
     effective = await effective_settings(runtime)
     try:
-        async with asyncio.timeout(60):
-            draft = await memories_api.refine_turn(
-                run.prompt, skills, observations, lm=await workspace_sub_lm(runtime, effective)
-            )
-    except memories_api.UngroundedMemoryError as error:
-        _LOG.warning("Refinement rejected for %s (%s)", run.id, error)
-        draft = None
+        sub_lm = await workspace_sub_lm(runtime, effective)
+        decision_lm, decision_error = await _resolve_decision_lm(runtime, effective)
+        refined = await _run_refinement(
+            runtime, turn, run, skills, observations, sub_lm, decision_lm, decision_error
+        )
     except TimeoutError as error:
         raise HTTPException(504, "Saving the procedure timed out. Try again.") from error
     except Exception as error:
         _LOG.warning("Refinement failed for %s (%s)", run.id, type(error).__name__)
         raise HTTPException(502, "Fleet could not save a procedure. Try again.") from error
-    if draft is None:
+    if refined is None:
         return RefineTurnView(memory=None)
-    suggested_scope: store.MemoryScope = "session"
-    try:
-        async with asyncio.timeout(5):
-            suggested_scope = await memories_api.recommend_procedure_scope(
-                draft, lm=await request_decision_lm(runtime, effective)
-            )
-    except Exception as error:
-        _LOG.warning(
-            "Procedure scope recommendation failed for %s (%s)", run.id, type(error).__name__
-        )
+    draft, suggested_scope = refined
     async with runtime.sessionmaker.begin() as db:
         memory = await store.save_turn_memory(
             db,

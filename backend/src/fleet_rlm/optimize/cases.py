@@ -3,9 +3,9 @@
 import asyncio
 from collections.abc import Callable, Coroutine, Generator, Mapping
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
-from threading import Thread
+from threading import Lock, Thread
 from typing import Any, NoReturn, cast
 from uuid import uuid4
 
@@ -17,7 +17,10 @@ from ..config import Settings
 from ..skills import SkillDefinition
 from .recorded_web import CaseTelemetry, RecordedWeb
 
-type Run = Callable[[Coroutine[Any, Any, dspy.Prediction]], dspy.Prediction]
+type CaseRunner = Callable[[interpreter.AsyncDaytona], Coroutine[Any, Any, dspy.Prediction]]
+type Run = Callable[[CaseRunner], dspy.Prediction]
+
+_UNSET: Any = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,32 +35,103 @@ class AgentCase:
     project_instructions: str = ""
 
 
-@contextmanager
-def case_loop() -> Generator[Run]:
-    """One event loop for the cases DSPy starts from its own threads.
+async def _cancel_pending() -> None:
+    current = asyncio.current_task()
+    pending = [task for task in asyncio.all_tasks() if task is not current]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
-    Leaving cancels the cases still running and waits until their sandboxes are gone.
+
+def _run_case_loop(
+    serve: Callable[[], Coroutine[Any, Any, None]],
+    ready: Future[asyncio.AbstractEventLoop],
+) -> None:
+    try:
+        asyncio.run(serve())
+    except BaseException as error:
+        if not ready.done():
+            ready.set_exception(error)
+            return
+        raise
+
+
+def _schedule_case(
+    loop: asyncio.AbstractEventLoop,
+    coro: Coroutine[Any, Any, dspy.Prediction],
+) -> Future[dspy.Prediction]:
+    try:
+        return asyncio.run_coroutine_threadsafe(coro, loop)
+    except RuntimeError:
+        coro.close()
+        raise
+
+
+@contextmanager
+def case_loop(settings: Settings) -> Generator[Run]:
+    """One event loop and shared Daytona client for the cases DSPy starts from its own threads.
+
+    Leaving cancels the cases still running, waits until their sandboxes are gone, and closes
+    the shared client.
     """
     ready: Future[asyncio.AbstractEventLoop] = Future()
     release: Future[None] = Future()
+    submit_lock = Lock()
+    shared_daytona: interpreter.AsyncDaytona | None = None
+    daytona_lock: asyncio.Lock | None = None
+    client_stack: AsyncExitStack | None = None
+    stopping = False
+
+    async def get_daytona() -> interpreter.AsyncDaytona:
+        nonlocal shared_daytona
+        assert daytona_lock is not None and client_stack is not None
+        async with daytona_lock:
+            if stopping or release.done():
+                raise RuntimeError("The run is stopping")
+            if shared_daytona is None:
+                shared_daytona = await client_stack.enter_async_context(
+                    interpreter.make_daytona_client(settings)
+                )
+            return shared_daytona
+
+    async def run_case(case: CaseRunner) -> dspy.Prediction:
+        if stopping or release.done():
+            raise RuntimeError("The run is stopping")
+        return await case(await get_daytona())
 
     async def serve() -> None:
-        ready.set_result(asyncio.get_running_loop())
-        await asyncio.wrap_future(release)
+        nonlocal client_stack, daytona_lock, stopping
+        async with AsyncExitStack() as stack:
+            client_stack = stack
+            daytona_lock = asyncio.Lock()
+            ready.set_result(asyncio.get_running_loop())
+            try:
+                await asyncio.wrap_future(release)
+            finally:
+                with submit_lock:
+                    stopping = True
+                await asyncio.sleep(0)
+                await _cancel_pending()
 
-    def run(case: Coroutine[Any, Any, dspy.Prediction]) -> dspy.Prediction:
-        if release.done():
-            case.close()
-            raise RuntimeError("The run is stopping")
-        return asyncio.run_coroutine_threadsafe(case, loop).result()
-
-    thread = Thread(target=lambda: asyncio.run(serve()), name="fleet-cases")
+    thread = Thread(target=_run_case_loop, args=(serve, ready), name="fleet-cases")
     thread.start()
-    loop = ready.result()
     try:
+        loop = ready.result()
+
+        def run(case: CaseRunner) -> dspy.Prediction:
+            with submit_lock:
+                if stopping or release.done():
+                    raise RuntimeError("The run is stopping")
+                future = _schedule_case(loop, run_case(case))
+            return future.result()
+
         yield run
     finally:
-        release.set_result(None)
+        with submit_lock:
+            stopping = True
+            if not release.done():
+                release.set_result(None)
         thread.join()
 
 
@@ -86,7 +160,7 @@ class AgentCases(dspy.Module):
             self.rlm = rlm.build_program(settings, [], sub_lm=sub_lm, optimized_state=state)
         # GEPA copies the program for each candidate. A function is shared by the copies.
         self._solve = lambda program, task, case_id: run(
-            solve(settings, sub_lm, program, task, cases[case_id])
+            lambda daytona: solve(settings, sub_lm, program, task, cases[case_id], daytona=daytona)
         )
 
     def forward(self, task: str, case_id: str) -> dspy.Prediction:
@@ -105,16 +179,25 @@ async def _ignore(*_: object) -> None:
 
 
 async def solve(
-    settings: Settings, sub_lm: dspy.BaseLM, program: dspy.RLM, task: str, case: AgentCase
+    settings: Settings,
+    sub_lm: dspy.BaseLM,
+    program: dspy.RLM,
+    task: str,
+    case: AgentCase,
+    *,
+    daytona: Any = _UNSET,
 ) -> dspy.Prediction:
     """Run one case as a chat turn, in a sandbox of its own."""
     timeout = settings.daytona_exec_timeout_seconds
     telemetry = CaseTelemetry()
     web = RecordedWeb(case.web, telemetry)
-    async with (
-        interpreter.make_daytona_client(settings) as daytona,
-        interpreter.ephemeral_sandbox(daytona, settings) as sandbox,
-    ):
+    async with AsyncExitStack() as stack:
+        client = (
+            await stack.enter_async_context(interpreter.make_daytona_client(settings))
+            if daytona is _UNSET
+            else daytona
+        )
+        sandbox = await stack.enter_async_context(interpreter.ephemeral_sandbox(client, settings))
         manifest = await workspace_files.stage_workspace_bytes(sandbox, case.files, timeout=timeout)
         workspace = agent.Workspace(
             settings,
