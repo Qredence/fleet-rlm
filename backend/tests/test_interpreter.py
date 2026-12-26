@@ -633,6 +633,11 @@ async def test_guest_worker_supports_forward_refs_and_prunes_removed_tools(setti
         del interpreter.tools["ephemeral"]
         pruned = await execute("print('ephemeral' in globals())")
         assert pruned == "False\n"
+
+        interpreter.tools["ephemeral"] = lambda: "present"
+        await execute("ephemeral = 42")
+        del interpreter.tools["ephemeral"]
+        assert await execute("print(ephemeral)") == "42\n"
     finally:
         await asyncio.to_thread(interpreter.shutdown)
 

@@ -79,7 +79,7 @@ _DATA_URI_RE = re.compile(
     rf"[a-z0-9+/_-]{{60,76}}+(?={_DATA_URI_NL})"
     rf"(?:(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
     # Only infer wrapping from a second line when it doesn't start a sentence like "Describe this".
-    rf"|(?!{_DATA_URI_NL}(?-i:[A-Z][a-z]{{3,11}})[ \t]+[a-z]){_DATA_URI_FINAL_LINE})"
+    rf"|(?!{_DATA_URI_NL}(?-i:[A-Z][a-z]{{3,11}})(?:[ \t]+[a-z]|[.!?,;:])){_DATA_URI_FINAL_LINE})"
     rf"|(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
     rf"|{_DATA_URI_SHORT_WRAP}"
     rf"|[a-z0-9+/_-]{{1,76}}+(?={_DATA_URI_NL}){_DATA_URI_SHORT_WRAP}"
@@ -111,14 +111,14 @@ def _data_uri_mime(value: Any) -> str | None:
 def _wire_object_label(import_path: Any) -> str:
     if not isinstance(import_path, str) or not import_path:
         return "object"
-    short = import_path.rsplit(".", 1)[-1]
+    short = _redact_data_uris(import_path).rsplit(".", 1)[-1]
     return f"dspy.{short}" if import_path.startswith("dspy.") else short
 
 
 def _format_media_summary(label: str, url: Any, file_data: Any, audio_format: Any) -> str:
     detail = _data_uri_mime(url) or _data_uri_mime(file_data)
     if detail is None and isinstance(audio_format, str):
-        detail = f"audio/{audio_format}"
+        detail = f"audio/{_redact_data_uris(audio_format)}"
     return f"[{label} ({detail})]" if detail else f"[{label}]"
 
 
@@ -157,7 +157,7 @@ def _summarize_mapping(value: Mapping[str, Any], seen: set[int], depth: int) -> 
             return "[bytes]"
         if tag in WIRE_COLLECTIONS and isinstance(value.get("items"), list):
             return [_summarize_value(item, seen, depth) for item in value["items"]]
-        return f"[dspy.{tag}]"
+        return f"[dspy.{_redact_data_uris(tag)}]"
     return {
         _summarize_key(key, seen, depth): _summarize_value(item, seen, depth)
         for key, item in value.items()

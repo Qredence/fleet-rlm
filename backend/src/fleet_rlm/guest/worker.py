@@ -26,7 +26,7 @@ output_lock = threading.Lock()
 workspace = types.ModuleType("__main__")
 sys.modules["__main__"] = workspace
 namespace: dict = workspace.__dict__
-tool_names: set[str] = set()
+installed_tools: dict = {}
 running = None
 
 
@@ -130,16 +130,15 @@ def host_tool(name):
 
 
 def run(request):
-    global running
+    global running, installed_tools
     cell = running = Cell(request)
     limit = request["limit"]
-    next_tools = set(request["tools"])
-    for removed in tool_names - next_tools:
-        namespace.pop(removed, None)
-    tool_names.clear()
-    tool_names.update(next_tools)
+    for name, wrapper in installed_tools.items():
+        if namespace.get(name) is wrapper:
+            del namespace[name]
+    installed_tools = {name: host_tool(name) for name in request["tools"]}
     namespace.update(request["variables"])
-    namespace.update({name: host_tool(name) for name in request["tools"]})
+    namespace.update(installed_tools)
     namespace["SUBMIT"] = cell.submit
     terminal = {"kind": "done"}
     try:

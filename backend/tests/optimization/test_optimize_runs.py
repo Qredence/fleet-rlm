@@ -421,12 +421,13 @@ def test_case_loop_prevents_toctou_deadlock_on_loop_close(settings, monkeypatch)
             def release_after_exit_starts():
                 # Give the main thread a moment to block on submit_lock in case_loop's finally.
                 threading.Event().wait(0.05)
-                assert not close_reached.is_set()
+                race_outcome["closed_early"] = close_reached.is_set()
                 allow_schedule.set()
 
             releaser = Thread(target=release_after_exit_starts)
             releaser.start()
         releaser.join(timeout=5.0)
+        assert race_outcome.get("closed_early") is False
         worker_thread.join(timeout=5.0)
         assert not worker_thread.is_alive()
         gc.collect()

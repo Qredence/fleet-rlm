@@ -1324,6 +1324,13 @@ def test_summarize_query_argument_redacts_media_wire_objects_and_data_uris(tmp_p
     aud = dspy.Audio.from_path(tmp_path / "c.wav")
     wire = Wire()
 
+    uri = "data:image/svg+xml;base64,QUJDRA=="
+    for label in (
+        {"__dspy__": uri},
+        {"__dspy__": "object", "import": uri},
+        {"__dspy__": "object", "fields": {"audio_format": uri}},
+    ):
+        assert "QUJDRA" not in _summarize_query_argument(label)
     assert _summarize_query_argument("plain text") == "plain text"
     assert (
         _summarize_query_argument("prefix data:image/jpeg;base64,/9j/4AAQ== suffix")
@@ -1977,6 +1984,7 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
             f"\n{'-' * 64}\nHeading",
             "\nThanks",
             "\nDescribe this",
+            "\nContinue.",
             "\npath/to/dir",
         ):
             assert (
