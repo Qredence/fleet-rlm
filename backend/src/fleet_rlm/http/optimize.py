@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
@@ -59,9 +59,13 @@ class RunReport(RunView):
     mlflow_url: str | None
 
 
+type IgnoreReason = Literal["model_mismatch", "invalid_calibration", "model_unavailable"]
+
+
 class Overview(BaseModel):
     models: dict[store.ProgramName, str]  # What chats run each program on.
     ignored: list[store.ProgramName]  # Versions in use that chats do not apply.
+    ignored_reasons: dict[store.ProgramName, IgnoreReason]
     datasets: list[DatasetView]
     runs: list[RunView]
 
@@ -98,11 +102,13 @@ async def overview(runtime: RuntimeDep, db: DbDep) -> Overview:
     ]
     states = await store.active_versions(db, "skills", "memory")
     await db.commit()  # Give the connection back first, because `_ignored` opens its own sessions.
+    reasons = await _ignored(runtime, effective, states)
     return Overview(
         models={
             program: getattr(effective, optimize_runs.model_role(program)) for program in _PROGRAMS
         },
-        ignored=await _ignored(runtime, effective, states),
+        ignored=list(reasons),
+        ignored_reasons=reasons,
         datasets=datasets,
         runs=runs,
     )
@@ -127,9 +133,9 @@ async def _ignored(
     runtime: Runtime,
     effective: Settings,
     states: Mapping[store.ProgramName, store.JsonObject | None],
-) -> list[store.ProgramName]:
+) -> dict[store.ProgramName, IgnoreReason]:
     if not states:
-        return []
+        return {}
     try:
         model = (await request_decision_lm(runtime, effective)).model
     except (
@@ -140,12 +146,15 @@ async def _ignored(
     ):  # The provider is unavailable, so chats have no usable decision model.
         model = None
     if model is None or llm.is_floating_decision_model(model):
-        return list(states)
-    return [
-        program
-        for program, state in states.items()
-        if not await _calibration_applies(runtime, effective, program, state, model)
-    ]
+        return {program: "model_unavailable" for program in states}
+    reasons: dict[store.ProgramName, IgnoreReason] = {}
+    for program, state in states.items():
+        tuned_model = state.get("decision_model") if state else None
+        if isinstance(tuned_model, str) and tuned_model and tuned_model != model:
+            reasons[program] = "model_mismatch"
+        elif not await _calibration_applies(runtime, effective, program, state, model):
+            reasons[program] = "invalid_calibration"
+    return reasons
 
 
 @router.get("/runs/{run_id}")

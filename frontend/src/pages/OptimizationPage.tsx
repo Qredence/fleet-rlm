@@ -66,10 +66,10 @@ function scoreInUse(runs: OptimizationRun[], inUse: OptimizationRun | undefined,
   return `Held-out score ${percent(score)} (${run.scores.cases} cases, ${run.dataset})`
 }
 
-function ignoredVersionMessage(inUse: OptimizationRun | undefined, model: string) {
-  return inUse?.settings.model && inUse.settings.model !== model
-    ? 'Chats leave this version out, because it was tuned for a different decision model. Run Optimize again, or switch back to its model in Settings.'
-    : 'Chats leave this version out, because its calibration is outdated or invalid for the current decision model and gate criteria. Run Optimize and select the new version.'
+function ignoredVersionMessage(reason?: string) {
+  if (reason === 'model_unavailable') return 'Chats skip this version. Choose an available, fixed decision model in Settings.'
+  if (reason === 'model_mismatch') return 'Chats skip this version because it was tuned for another decision model. Switch back to that model in Settings or run Optimize again.'
+  return 'Chats skip this version because its calibration is outdated or invalid. Run Optimize and select the new version.'
 }
 
 function progressText({ progress: { stage, total, cases } }: OptimizationRun) {
@@ -163,7 +163,7 @@ function ProgramPanel({ api, program, overview, openRun, refresh }: {
       </div>
       {overview.ignored.includes(program) && (
         <Alert variant="destructive"><AlertDescription>
-          {ignoredVersionMessage(inUse, overview.models[program])}
+          {ignoredVersionMessage(overview.ignored_reasons?.[program])}
         </AlertDescription></Alert>
       )}
 

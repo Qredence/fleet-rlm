@@ -128,10 +128,11 @@ describe('OptimizationPage', () => {
   it('says when chats leave a gate version out', async () => {
     renderPage({
       ignored: ['memory'],
-      runs: [run('stale', { program: 'memory', active: true, settings: { model: models.memory, version: null } })],
+      ignored_reasons: { memory: 'invalid_calibration' },
+      runs: [run('stale', { program: 'memory', active: true, settings: { model: 'other-provider', version: null } })],
     }, '/optimization?program=memory')
     expect(await screen.findByText(
-      'Chats leave this version out, because its calibration is outdated or invalid for the current decision model and gate criteria. Run Optimize and select the new version.',
+      'Chats skip this version because its calibration is outdated or invalid. Run Optimize and select the new version.',
     )).toBeTruthy()
     expect(screen.getByText('typesafe:jev-1.14.0')).toBeTruthy()
     expect(screen.queryByRole('group', { name: 'Budget' })).toBeNull()
@@ -140,10 +141,11 @@ describe('OptimizationPage', () => {
   it('offers switching models when an ignored gate version was tuned for another model', async () => {
     renderPage({
       ignored: ['memory'],
+      ignored_reasons: { memory: 'model_mismatch' },
       runs: [run('mismatch', { program: 'memory', active: true, settings: { model: 'typesafe:jev-1.13.0', version: null } })],
     }, '/optimization?program=memory')
     expect(await screen.findByText(
-      'Chats leave this version out, because it was tuned for a different decision model. Run Optimize again, or switch back to its model in Settings.',
+      'Chats skip this version because it was tuned for another decision model. Switch back to that model in Settings or run Optimize again.',
     )).toBeTruthy()
   })
 

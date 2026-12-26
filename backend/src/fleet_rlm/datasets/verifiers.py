@@ -94,7 +94,7 @@ class ArtifactCheck(_Check):
 
     svg_labels: _Listed[_CheckText] = []
     svg_bars: SvgBars | None = None
-    png_nonblank: Annotated[bool, _or_saved(bool)] = False
+    png_nonblank: Annotated[bool, Field(strict=True), _or_saved(bool)] = False
     min_size: int = 100
     json_equals: Any = None
     abs_tol: float = 0.0

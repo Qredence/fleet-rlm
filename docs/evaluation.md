@@ -25,8 +25,9 @@ and keep their thresholds only for the exact decision model they were tuned with
 skill's description also resets that skill to the default threshold until you run **Optimize**
 for the **Skill selector** and choose the new version. `MemoryGate` v2 calibration checks its
 criteria digest as well, so legacy v1 rows or changed gate criteria fall back to defaults until
-you re-tune and choose the new version. The page tells you when chats use none of a version's
-thresholds. The built-in agent set has 11 held-out cases, so one case moves the score by 9 points.
+you re-tune and choose the new version. If chats use none of a version's thresholds, the page
+explains why. Fleet compares the resolved decision model with the one saved during tuning.
+The built-in agent set has 11 held-out cases, so one case moves the score by 9 points.
 Read the case list before you trust a small change.
 
 ## Write a dataset
@@ -67,6 +68,8 @@ the training and validation cases too.
   A nonempty file rule must check text, SVG labels or bars, a nonblank PNG, a non-null
   `json_equals` value or a valid `skill_md`. Options like `min_size` or `abs_tol` alone
   do nothing and are rejected. For an answer alone, use its verifier directly.
+  Use JSON booleans for `png_nonblank`. Older datasets treat any nonempty string, including
+  `"false"`, as enabling the PNG check.
 - A `fact_checklist` needs at least one entry in `required_patterns`. Each entry is a
   nonblank pattern or a nonempty list of nonblank alternatives. For example,
   `["EUR", ["Q1", "first quarter"]]` requires EUR and either spelling of the quarter.

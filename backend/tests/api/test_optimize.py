@@ -251,7 +251,7 @@ async def test_ignored_handles_provider_errors_and_floating_models(
 
         monkeypatch.setattr(http_optimize, "request_decision_lm", fake)
 
-    assert await http_optimize._ignored(runtime, settings, {}) == []  # type: ignore[arg-type]
+    assert await http_optimize._ignored(runtime, settings, {}) == {}  # type: ignore[arg-type]
 
     await resolve_model(MODEL)
     assert (
@@ -260,9 +260,9 @@ async def test_ignored_handles_provider_errors_and_floating_models(
             settings,
             {"memory": valid_memory, "skills": valid_skills},  # type: ignore[arg-type]
         )
-        == []
+        == {}
     )
-    assert await http_optimize._ignored(runtime, settings, states) == ["skills"]  # type: ignore[arg-type]
+    assert await http_optimize._ignored(runtime, settings, states) == {"skills": "model_mismatch"}  # type: ignore[arg-type]
 
     # Legacy v1 memory, stale criteria digest, and invalid/legacy skills are ignored even when
     # decision_model matches the current model.
@@ -275,16 +275,18 @@ async def test_ignored_handles_provider_errors_and_floating_models(
         {"memory": legacy_memory, "skills": valid_skills},
         {"memory": stale_memory, "skills": valid_skills},
     ):
-        assert await http_optimize._ignored(runtime, settings, bad_states) == ["memory"]  # type: ignore[arg-type]
+        assert await http_optimize._ignored(runtime, settings, bad_states) == {
+            "memory": "invalid_calibration"
+        }  # type: ignore[arg-type]
     for bad_skills in (legacy_skills, v1_skills, stale_skills, None):
         assert await http_optimize._ignored(
             runtime,
             settings,
             {"memory": valid_memory, "skills": bad_skills},  # type: ignore[arg-type]
-        ) == ["skills"]
+        ) == {"skills": "invalid_calibration"}
     # One edited skill goes back to its default. Chats still use the rest of the version.
     one_edited = _with_other_criteria(valid_skills, "web-research", "data-analysis")
-    assert await http_optimize._ignored(runtime, settings, {"skills": one_edited}) == []  # type: ignore[arg-type]
+    assert await http_optimize._ignored(runtime, settings, {"skills": one_edited}) == {}  # type: ignore[arg-type]
 
     # Floating decision models ignore every tuned gate, even when names match.
     for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
@@ -293,10 +295,10 @@ async def test_ignored_handles_provider_errors_and_floating_models(
             "memory": valid_memory | {"decision_model": floating},
             "skills": valid_skills | {"decision_model": floating},
         }
-        assert await http_optimize._ignored(runtime, settings, floating_states) == [  # type: ignore[arg-type]
-            "memory",
-            "skills",
-        ]
+        assert await http_optimize._ignored(runtime, settings, floating_states) == {  # type: ignore[arg-type]
+            "memory": "model_unavailable",
+            "skills": "model_unavailable",
+        }
 
     # Deleted providers, blocked endpoints, decrypt failures, and HTTP errors never 500.
     for error in (
@@ -310,10 +312,10 @@ async def test_ignored_handles_provider_errors_and_floating_models(
             raise err
 
         monkeypatch.setattr(http_optimize, "request_decision_lm", fail)
-        assert await http_optimize._ignored(runtime, settings, states) == [  # type: ignore[arg-type]
-            "memory",
-            "skills",
-        ]
+        assert await http_optimize._ignored(runtime, settings, states) == {  # type: ignore[arg-type]
+            "memory": "model_unavailable",
+            "skills": "model_unavailable",
+        }
 
 
 async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibrations(
@@ -366,3 +368,7 @@ async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibratio
     active["skills"] = _with_other_criteria(skill_version)
     result = await http_optimize.overview(runtime, session)  # type: ignore[arg-type]
     assert result.ignored == ["memory", "skills"]
+    assert result.ignored_reasons == {
+        "memory": "invalid_calibration",
+        "skills": "invalid_calibration",
+    }

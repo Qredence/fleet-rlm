@@ -207,6 +207,13 @@ def test_bad_verifier_names_the_line_and_field(verifier, field, settings):
             {"type": "artifact", "artifacts": {"report.md": {"png_nonblank": None, "min_size": 5}}},
             [1, 1, 0],
         ),
+        (
+            {
+                "type": "artifact",
+                "artifacts": {"report.md": {"png_nonblank": "false", "text_contains": ["text"]}},
+            },
+            [0, 0, 0],
+        ),
         ({"type": "artifact"}, [1, 1, 1]),
         (
             {
