@@ -61,8 +61,8 @@ _DATA_URI_FINAL_LINE = (
     rf"{_DATA_URI_NL}(?:"
     rf"{_DATA_URI_PADDED_LINE}{_DATA_URI_INLINE_END}"
     rf"|{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{60,76}}+{_DATA_URI_INLINE_END}"
-    rf"|{_DATA_URI_NON_DIVIDER}(?:[a-z0-9+/_-]{{4}}){{4,14}}+{_DATA_URI_INLINE_END}"
-    rf"|{_DATA_URI_NON_DIVIDER}(?:[a-z0-9+/_-]{{4}}){{1,3}}+{_DATA_URI_LINE_END}"
+    rf"|{_DATA_URI_NON_DIVIDER}(?!data:)"
+    rf"(?:[a-z0-9+/_-]{{4}}){{1,14}}+{_DATA_URI_INLINE_END}"
     r")"
 )
 _DATA_URI_SHORT_WRAP = (
@@ -75,7 +75,9 @@ _DATA_URI_RE = re.compile(
     r"; ?base64,"
     r"(?:"
     rf"[a-z0-9+/_-]{{60,76}}+(?={_DATA_URI_NL})"
-    rf"(?:(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+|{_DATA_URI_FINAL_LINE})"
+    rf"(?:(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
+    # Only infer wrapping from a second line when it doesn't start a sentence like "Describe this".
+    rf"|(?!{_DATA_URI_NL}(?-i:[A-Z][a-z]{{3,11}})[ \t]+[a-z]){_DATA_URI_FINAL_LINE})"
     rf"|(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
     rf"|{_DATA_URI_SHORT_WRAP}"
     rf"|[a-z0-9+/_-]{{1,76}}+(?={_DATA_URI_NL}){_DATA_URI_SHORT_WRAP}"

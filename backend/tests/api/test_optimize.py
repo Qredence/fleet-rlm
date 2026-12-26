@@ -11,11 +11,11 @@ from fastapi import HTTPException
 from sqlalchemy import delete
 from support.api import PAYLOAD
 
-from fleet_rlm import agent, db, llm, optimize_runs, tools
+from fleet_rlm import agent, db, llm, optimize_runs, skills, tools
 from fleet_rlm.http import optimize as http_optimize
 from fleet_rlm.http.turn import memories, routing
 from fleet_rlm.memory import memory_criteria_sha256
-from fleet_rlm.skills import unavailable_skill_selection
+from fleet_rlm.skills import SkillRegistry, build_skill_selector, unavailable_skill_selection
 
 URL = "/api/optimize"
 MODEL = "typesafe:jev-1.14.0"
@@ -205,7 +205,32 @@ async def test_chats_use_the_chosen_versions(offline, monkeypatch):
     assert seen == versions
 
 
-async def test_ignored_handles_provider_errors_and_floating_models(settings, monkeypatch):
+@pytest.fixture
+def skill_version(settings, monkeypatch):
+    """A Skill selector version that was tuned for the bundled skills."""
+    registry = SkillRegistry.load(skills.bundled_skills_dir())
+
+    async def installed(_runtime):
+        return registry
+
+    monkeypatch.setattr(http_optimize, "skill_registry", installed)
+    router = build_skill_selector(registry.available_skills(settings))
+    return router.calibration(MODEL).model_dump()
+
+
+def _with_other_criteria(version, *names):
+    """The version as it is after an edit to these skills, or to all of them."""
+    stale = {
+        name: threshold | {"criteria_sha256": "0" * 64}
+        for name, threshold in version["thresholds"].items()
+        if name in names or not names
+    }
+    return version | {"thresholds": version["thresholds"] | stale}
+
+
+async def test_ignored_handles_provider_errors_and_floating_models(
+    settings, monkeypatch, skill_version
+):
     runtime = SimpleNamespace(settings=settings, decision_lm=dspy.LM(MODEL))
     valid_memory = {
         "version": 2,
@@ -213,8 +238,8 @@ async def test_ignored_handles_provider_errors_and_floating_models(settings, mon
         "criteria_sha256": memory_criteria_sha256(),
         "fields": {},
     }
-    valid_skills = {"version": 2, "decision_model": MODEL, "thresholds": {}}
-    mismatched_skills = {"version": 2, "decision_model": "typesafe:jev-1.13.0", "thresholds": {}}
+    valid_skills = skill_version
+    mismatched_skills = valid_skills | {"decision_model": "typesafe:jev-1.13.0"}
     states: dict[db.ProgramName, db.JsonObject | None] = {
         "memory": valid_memory,
         "skills": mismatched_skills,
@@ -244,18 +269,22 @@ async def test_ignored_handles_provider_errors_and_floating_models(settings, mon
     legacy_memory = {"decision_model": MODEL, "gate": {"signature": {"instructions": "old"}}}
     stale_memory = valid_memory | {"criteria_sha256": "0" * 64}
     legacy_skills = {"fields": {"needs_skill": {"threshold": 0.9}}}
-    v1_skills = {"version": 1, "decision_model": MODEL, "thresholds": {}}
+    v1_skills = valid_skills | {"version": 1}
+    stale_skills = _with_other_criteria(valid_skills)
     for bad_states in (
         {"memory": legacy_memory, "skills": valid_skills},
         {"memory": stale_memory, "skills": valid_skills},
     ):
         assert await http_optimize._ignored(runtime, settings, bad_states) == ["memory"]  # type: ignore[arg-type]
-    for bad_skills in (legacy_skills, v1_skills, None):
+    for bad_skills in (legacy_skills, v1_skills, stale_skills, None):
         assert await http_optimize._ignored(
             runtime,
             settings,
             {"memory": valid_memory, "skills": bad_skills},  # type: ignore[arg-type]
         ) == ["skills"]
+    # One edited skill goes back to its default. Chats still use the rest of the version.
+    one_edited = _with_other_criteria(valid_skills, "web-research", "data-analysis")
+    assert await http_optimize._ignored(runtime, settings, {"skills": one_edited}) == []  # type: ignore[arg-type]
 
     # Floating decision models ignore every tuned gate, even when names match.
     for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
@@ -288,33 +317,41 @@ async def test_ignored_handles_provider_errors_and_floating_models(settings, mon
 
 
 async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibrations(
-    settings, monkeypatch
+    settings, monkeypatch, skill_version
 ):
     effective = settings.model_copy(update={"decision_model": MODEL})
     runtime = SimpleNamespace(settings=effective, decision_lm=dspy.LM(MODEL))
     seen_programs: list[tuple[db.ProgramName, ...]] = []
+    active: dict[str, dict] = {
+        "memory": {"decision_model": MODEL, "gate": {}},
+        "skills": skill_version,
+    }
 
     async def fake_fail_silent(_db):
         return None
 
     async def fake_active_versions(_db, *programs):
         seen_programs.append(programs)
-        return {
-            "memory": {"decision_model": MODEL, "gate": {}},
-            "skills": {"version": 2, "decision_model": MODEL, "thresholds": {}},
-        }
+        return active
 
     class FakeDb:
+        connected = False
+
         async def commit(self):
-            return None
+            self.connected = False
 
         async def scalars(self, _stmt):
+            self.connected = True
             return []
+
+    session = FakeDb()
 
     async def fake_effective(_runtime):
         return effective
 
     async def fake_decision_lm(_runtime, _effective):
+        # This and the Skills need sessions of their own. Holding one meanwhile can empty the pool.
+        assert not session.connected
         return dspy.LM(MODEL)
 
     monkeypatch.setattr(http_optimize, "effective_settings", fake_effective)
@@ -322,6 +359,10 @@ async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibratio
     monkeypatch.setattr(db, "fail_silent_optimizations", fake_fail_silent)
     monkeypatch.setattr(db, "active_versions", fake_active_versions)
 
-    result = await http_optimize.overview(runtime, FakeDb())  # type: ignore[arg-type]
+    result = await http_optimize.overview(runtime, session)  # type: ignore[arg-type]
     assert seen_programs == [("skills", "memory")]
     assert result.ignored == ["memory"]
+
+    active["skills"] = _with_other_criteria(skill_version)
+    result = await http_optimize.overview(runtime, session)  # type: ignore[arg-type]
+    assert result.ignored == ["memory", "skills"]

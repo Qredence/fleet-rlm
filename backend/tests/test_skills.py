@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -108,30 +109,47 @@ async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_
     assert skill_read_tools(registry.only([]), settings, activity) == []
 
 
-def test_tuned_thresholds_apply_only_with_the_exact_model_they_were_tuned_with():
+def test_tuned_thresholds_apply_only_with_the_model_and_criteria_they_were_tuned_with(
+    tmp_path, monkeypatch
+):
     exact = "typesafe:jev-1.14.0"
-    thresholds = {"table": {"criteria_sha256": "a" * 64, "threshold": 0.7}}
+    write_skill(tmp_path, "charts")
+    write_skill(tmp_path, "table")
+    charts, table = SkillRegistry.load(tmp_path).skills
+    router = build_skill_selector((charts, table))
+    for predictor in router.batches:
+        for config in predictor.fields.values():
+            config["threshold"] = 0.7
+    state = router.calibration(exact).model_dump()
 
-    def state_for(tuned_with):
-        return {"version": 2, "decision_model": tuned_with, "thresholds": thresholds}
+    def applied(saved, model, candidates=(charts, table)):
+        """What chats use. The Optimization page has to agree."""
+        selector = build_skill_selector(candidates, saved, decision_model=model)
+        thresholds = selector.threshold_parameters().items()
+        tuned = {name for name, config in thresholds if config["threshold"] == 0.7}
+        assert skill_calibration_applies(saved, model, candidates) is bool(tuned)
+        return tuned
 
-    def applied(tuned_with, model):
-        return route._calibration_for_model(state_for(tuned_with), model)
-
-    assert applied(exact, exact).keys() == {"table"}
-    assert skill_calibration_applies(state_for(exact), exact) is True
+    assert applied(state, exact) == {"charts", "table"}
     for model in ("typesafe:jev-1.15.0", f"  {exact}  ", "jev-latest", "", None):
-        assert applied(exact, model) == {}
-        assert skill_calibration_applies(state_for(exact), model) is False
+        assert applied(state, model) == set()
     for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
-        assert applied(floating, floating) == {}
-        assert skill_calibration_applies(state_for(floating), floating) is False
+        assert applied(state | {"decision_model": floating}, floating) == set()
     for invalid_state in (
         None,
         {"fields": {"needs_skill": {"threshold": 0.99}}},
-        {"version": 1, "decision_model": exact, "thresholds": thresholds},
+        state | {"version": 1},
+        state | {"thresholds": {}},
     ):
-        assert skill_calibration_applies(invalid_state, exact) is False
+        assert applied(invalid_state, exact) == set()
+
+    # An edited skill goes back to the default alone. A version that tunes no skill is not in use.
+    edited = replace(table, description="Join two tables")
+    assert applied(state, exact, (charts, edited)) == {"charts"}
+    assert applied(state, exact, (edited,)) == set()
+    assert applied(state, exact, ()) == set()
+    monkeypatch.setattr(route, "_ROUTING_GUIDANCE", "Judge every candidate.")
+    assert applied(state, exact) == set()
 
 
 def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_path, monkeypatch):

@@ -199,23 +199,27 @@ class SkillCalibration(BaseModel):
     thresholds: dict[str, SkillThreshold]
 
 
-def _validated_skill_calibration(state: object, model: str | None) -> SkillCalibration | None:
+def _tuned_thresholds(
+    state: object, model: str | None, candidates: Iterable[SkillDefinition]
+) -> dict[str, float]:
+    """The saved thresholds that still hold: for this exact model and each skill's own criteria."""
     with suppress(ValueError):
         calibration = SkillCalibration.model_validate(state)
         if calibration.decision_model == model and not is_floating_decision_model(model):
-            return calibration
-    return None
+            return {
+                skill.name: saved.threshold
+                for skill in candidates
+                if (saved := calibration.thresholds.get(skill.name))
+                and saved.criteria_sha256 == _criteria_digest(skill)
+            }
+    return {}
 
 
-def skill_calibration_applies(state: object, model: str | None) -> bool:
-    """Whether saved skill calibration state will be applied for `model`."""
-    return _validated_skill_calibration(state, model) is not None
-
-
-def _calibration_for_model(state: object, model: str | None) -> dict[str, SkillThreshold]:
-    """The tuned thresholds, which belong to the exact model they were tuned with."""
-    calibration = _validated_skill_calibration(state, model)
-    return calibration.thresholds if calibration is not None else {}
+def skill_calibration_applies(
+    state: object, model: str | None, candidates: Iterable[SkillDefinition]
+) -> bool:
+    """Whether choosing among these skills with `model` uses any threshold of a saved version."""
+    return bool(_tuned_thresholds(state, model, candidates))
 
 
 def _skill_batches(candidates: tuple[SkillDefinition, ...]):
@@ -233,7 +237,7 @@ def _skill_batches(candidates: tuple[SkillDefinition, ...]):
         yield batch
 
 
-def _skill_predictor(batch: list[SkillDefinition], thresholds: Mapping[str, SkillThreshold]):
+def _skill_predictor(batch: list[SkillDefinition], thresholds: Mapping[str, float]):
     fields: dict = {"task": (str, dspy.InputField(desc="Structured context for this turn."))}
     for skill in batch:
         question, yes, no = _skill_question(skill)
@@ -243,12 +247,7 @@ def _skill_predictor(batch: list[SkillDefinition], thresholds: Mapping[str, Skil
         )
     predict = dspy.Predict(dspy.make_signature(fields, _ROUTING_GUIDANCE))
     for skill in batch:
-        saved = thresholds.get(skill.name)
-        threshold = (
-            saved.threshold
-            if saved is not None and saved.criteria_sha256 == _criteria_digest(skill)
-            else DEFAULT_SELECTION_THRESHOLD
-        )
+        threshold = thresholds.get(skill.name, DEFAULT_SELECTION_THRESHOLD)
         predict.fields[_field_name(skill)] = {"threshold": threshold}
     return predict
 
@@ -282,7 +281,7 @@ class SkillRouter(dspy.Module):
     """Give ReAnchor and serving the same independent decisions, batched for transport."""
 
     def __init__(
-        self, candidates: tuple[SkillDefinition, ...], thresholds: Mapping[str, SkillThreshold]
+        self, candidates: tuple[SkillDefinition, ...], thresholds: Mapping[str, float]
     ) -> None:
         super().__init__()
         self.batches = [_skill_predictor(batch, thresholds) for batch in _skill_batches(candidates)]
@@ -346,7 +345,7 @@ def build_skill_selector(
     *,
     decision_model: str | None = None,
 ) -> SkillRouter:
-    return SkillRouter(candidates, _calibration_for_model(state, decision_model))
+    return SkillRouter(candidates, _tuned_thresholds(state, decision_model, candidates))
 
 
 def _selection_candidates(

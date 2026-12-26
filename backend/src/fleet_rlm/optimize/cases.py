@@ -20,8 +20,6 @@ from .recorded_web import CaseTelemetry, RecordedWeb
 type CaseRunner = Callable[[interpreter.AsyncDaytona], Coroutine[Any, Any, dspy.Prediction]]
 type Run = Callable[[CaseRunner], dspy.Prediction]
 
-_UNSET: Any = object()
-
 
 @dataclass(frozen=True, slots=True)
 class AgentCase:
@@ -205,19 +203,13 @@ async def solve(
     task: str,
     case: AgentCase,
     *,
-    daytona: Any = _UNSET,
+    daytona: interpreter.AsyncDaytona,
 ) -> dspy.Prediction:
     """Run one case as a chat turn, in a sandbox of its own."""
     timeout = settings.daytona_exec_timeout_seconds
     telemetry = CaseTelemetry()
     web = RecordedWeb(case.web, telemetry)
-    async with AsyncExitStack() as stack:
-        client = (
-            await stack.enter_async_context(interpreter.make_daytona_client(settings))
-            if daytona is _UNSET
-            else daytona
-        )
-        sandbox = await stack.enter_async_context(interpreter.ephemeral_sandbox(client, settings))
+    async with interpreter.ephemeral_sandbox(daytona, settings) as sandbox:
         manifest = await workspace_files.stage_workspace_bytes(sandbox, case.files, timeout=timeout)
         workspace = agent.Workspace(
             settings,

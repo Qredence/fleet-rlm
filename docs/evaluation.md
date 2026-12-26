@@ -25,9 +25,9 @@ and keep their thresholds only for the exact decision model they were tuned with
 skill's description also resets that skill to the default threshold until you run **Optimize**
 for the **Skill selector** and choose the new version. `MemoryGate` v2 calibration checks its
 criteria digest as well, so legacy v1 rows or changed gate criteria fall back to defaults until
-you re-tune and choose the new version. The built-in agent set has 11 held-out
-cases, so one case moves the score by 9 points. Read the case list before you trust a small
-change.
+you re-tune and choose the new version. The page tells you when chats use none of a version's
+thresholds. The built-in agent set has 11 held-out cases, so one case moves the score by 9 points.
+Read the case list before you trust a small change.
 
 ## Write a dataset
 

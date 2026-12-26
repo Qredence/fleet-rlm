@@ -2030,8 +2030,8 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
         == "[data:image/png], [data:image/jpeg]"
     )
 
-    # Stripped short, unpadded final lines (16-56 chars / 4-14 quads) before inline prose redact.
-    for short_quads in (4, 14):
+    # Short unpadded final lines before inline prose, including the 1–3 quad tails.
+    for short_quads in (1, 2, 3, 4, 14):
         short_wrapped = "QUFB" * 19 + "\n" + "QUFB" * short_quads
         redacted = _summarize_query_argument(f"data:image/png;base64,{short_wrapped} please")
         assert redacted == "[data:image/png] please"
@@ -2042,6 +2042,10 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
     for nbytes in range(1, 201):
         ml = base64.encodebytes((b"TOP_SECRET_BINARY_PAYLOAD_" * 10)[:nbytes]).decode()
         lines = ml.splitlines()
+        for suffix in (" please", ", describe it", "."):
+            assert _summarize_query_argument(f"data:image/png;base64,{ml.rstrip()}{suffix}") == (
+                f"[data:image/png]{suffix}"
+            )
         for text in (
             f"data:image/png;base64,{ml}",
             f"data:image/png;base64,{ml.rstrip()}",

@@ -19,7 +19,7 @@ from ..memory import memory_calibration_applies
 from ..runtime import Runtime
 from ..skills import skill_calibration_applies
 from ..tracing import experiment_link
-from .dependencies import DbDep, DisplayName, RuntimeDep
+from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
 from .models import effective_settings, request_decision_lm
 
 router = APIRouter(prefix="/optimize", tags=["optimize"])
@@ -91,27 +91,35 @@ async def overview(runtime: RuntimeDep, db: DbDep) -> Overview:
     recent = await db.scalars(
         select(run).order_by(run.active.desc(), run.created_at.desc()).limit(_RUNS)
     )
+    runs = sorted(map(RunView.model_validate, recent), key=lambda row: row.id, reverse=True)
+    datasets = [
+        DatasetView.model_validate(row)
+        for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
+    ]
     states = await store.active_versions(db, "skills", "memory")
+    await db.commit()  # Give the connection back first, because `_ignored` opens its own sessions.
     return Overview(
         models={
             program: getattr(effective, optimize_runs.model_role(program)) for program in _PROGRAMS
         },
         ignored=await _ignored(runtime, effective, states),
-        datasets=[
-            DatasetView.model_validate(row)
-            for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
-        ],
-        runs=sorted(map(RunView.model_validate, recent), key=lambda row: row.id, reverse=True),
+        datasets=datasets,
+        runs=runs,
     )
 
 
-def _calibration_applies(
-    program: store.ProgramName, state: store.JsonObject | None, model: str
+async def _calibration_applies(
+    runtime: Runtime,
+    effective: Settings,
+    program: store.ProgramName,
+    state: store.JsonObject | None,
+    model: str,
 ) -> bool:
     if program == "memory":
         return memory_calibration_applies(state, model)
     if program == "skills":
-        return skill_calibration_applies(state, model)
+        registry = await skill_registry(runtime)
+        return skill_calibration_applies(state, model, registry.available_skills(effective))
     return True
 
 
@@ -136,7 +144,7 @@ async def _ignored(
     return [
         program
         for program, state in states.items()
-        if not _calibration_applies(program, state, model)
+        if not await _calibration_applies(runtime, effective, program, state, model)
     ]
 
 
