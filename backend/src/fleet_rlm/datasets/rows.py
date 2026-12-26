@@ -3,6 +3,7 @@
 import base64
 import json
 from collections.abc import Callable
+from functools import partial
 from typing import Annotated, Any, Literal, NamedTuple, Self
 
 from pydantic import (
@@ -13,6 +14,7 @@ from pydantic import (
     PlainValidator,
     StrictBool,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -21,7 +23,7 @@ from ..config import contains_secret
 from ..db import ProgramName
 from ..skills import SkillLabelNames, leading_skill_pins
 from .splits import split_cases
-from .verifiers import AnyText, Flag, NonBlank, nonblank, parse_verifier
+from .verifiers import SAVED, AnyText, Flag, NonBlank, nonblank, parse_verifier
 
 type SplitKind = Literal["train", "val", "holdout"]
 
@@ -211,8 +213,8 @@ class RlmRow(DatasetRow):
 
     @field_validator("verifier")
     @classmethod
-    def _check_verifier(cls, value: dict | None) -> dict | None:
-        parse_verifier(value)
+    def _check_verifier(cls, value: dict | None, info: ValidationInfo) -> dict | None:
+        parse_verifier(value, saved=info.context is SAVED)
         return value
 
     @model_validator(mode="after")
@@ -220,6 +222,15 @@ class RlmRow(DatasetRow):
         if self.verifier is None and not (self.answer or "").strip():
             raise ValueError("'answer' must be a nonempty string unless the row has a verifier")
         return self
+
+
+def read_saved_case(raw: object, *, location: str) -> tuple[RlmRow, str | None]:
+    """Read an agent case of a saved dataset, and say what an upload would refuse in its checks."""
+    try:
+        return checked(RlmRow.model_validate, raw, location=location), None
+    except DatasetValidationError as error:
+        as_saved = partial(RlmRow.model_validate, context=SAVED)
+        return checked(as_saved, raw, location=location), str(error)
 
 
 def _json_object(line: str, location: str) -> dict[str, Any]:

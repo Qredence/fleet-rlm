@@ -3,10 +3,11 @@
 import json
 from types import SimpleNamespace as Case
 
+import dspy
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from fleet_rlm import datasets, skills
+from fleet_rlm import datasets, evals, skills
 from fleet_rlm.optimize import programs
 from fleet_rlm.resources import BACKEND_ROOT
 
@@ -163,6 +164,7 @@ def test_memory_rows_read_like_chat():
     ("verifier", "field"),
     [
         ({"type": "artifact"}, "artifacts"),
+        ({"type": "artifact", "artifacts": None}, "artifacts"),
         ({"type": "artifact", "artifacts": {}, "answer_verifier": {"type": "exact"}}, "artifacts"),
         ({"type": "artifact", "artifcats": {"report.md": True}}, "artifcats"),
         ({"type": "fact_checklist", "required_paterns": ["right"]}, "required_paterns"),
@@ -187,9 +189,84 @@ def test_bad_verifier_names_the_line_and_field(verifier, field, settings):
     with pytest.raises(datasets.DatasetValidationError) as error:
         datasets.read_dataset(raw, "agent")
     assert str(error.value).startswith(f"Line 3: verifier.{field}:")
-    with pytest.raises(datasets.DatasetValidationError) as error:
-        programs.agent_cases([good, bad], skills.SkillRegistry.load(settings.skills_dir))
-    assert str(error.value).startswith(f"Row:2: verifier.{field}:")
+    # A dataset that was saved before uploads refused this still runs, and the case names it.
+    examples, _ = programs.agent_cases([good, bad], skills.SkillRegistry.load(settings.skills_dir))
+    assert examples[0].refused_check is None
+    assert examples[1].refused_check.startswith(f"Row:2: verifier.{field}:")
+
+
+@pytest.mark.parametrize(
+    ("verifier", "scores"),
+    [
+        ({"type": "exact", "expected": "right", "typo": 1}, [1, 0, 1]),
+        ({"type": "artifact", "artifacts": {"report.md": "yes"}}, [1, 1, 0]),
+        ({"type": "artifact", "artifacts": {"report.md": None}}, [1, 1, 0]),
+        ({"type": "artifact", "artifacts": {"report.md": {"min_size": 50}}}, [1, 1, 0]),
+        ({"type": "artifact", "artifacts": {"report.md": {"text_contans": ["no"]}}}, [1, 1, 0]),
+        (
+            {"type": "artifact", "artifacts": {"report.md": {"png_nonblank": None, "min_size": 5}}},
+            [1, 1, 0],
+        ),
+        ({"type": "artifact"}, [1, 1, 1]),
+        (
+            {
+                "type": "artifact",
+                "artifacts": {},
+                "answer_verifier": {"type": "exact", "expected": "right"},
+            },
+            [1, 0, 1],
+        ),
+        ({"type": "fact_checklist", "required_patterns": None, "max_words": 1}, [1, 0, 1]),
+        ({"type": "fact_checklist", "required_patterns": ["right", ""]}, [1, 0.5, 1]),
+        ({"type": "fact_checklist", "required_patterns": ["right", [None]]}, [0.5, 0, 0.5]),
+    ],
+)
+def test_a_saved_case_keeps_the_score_it_had(verifier, scores, settings):
+    """Fleet 0.17.0 saved these checks and gave these scores. An upload may no longer have them."""
+    with pytest.raises(ValidationError):
+        datasets.parse_verifier(verifier)
+    registry = skills.SkillRegistry.load(settings.skills_dir)
+    (example,), _ = programs.agent_cases([{"task": "Count", "verifier": verifier}], registry)
+    files = {"report.md": b"text"}
+    answers = [("right", files), ("wrong answer", files), ("right", {})]
+    assert [
+        evals.rlm_metric(example, dspy.Prediction(answer=answer, artifacts=artifacts)).score
+        for answer, artifacts in answers
+    ] == scores
+
+
+def test_a_saved_case_that_never_worked_still_stops_the_run(settings):
+    registry = skills.SkillRegistry.load(settings.skills_dir)
+    check = {"type": "artifact", "artifacts": {"report.md": {"text_contains": "right"}}}
+    with pytest.raises(
+        datasets.DatasetValidationError, match=r"^Row:1: verifier\.artifacts\.report\.md\.text_co"
+    ):
+        programs.agent_cases([{"task": "Count", "verifier": check | {"typo": 1}}], registry)
+
+
+def test_null_is_an_empty_list_in_an_optional_check(settings):
+    def rows(empty):
+        checklist = {
+            "type": "fact_checklist",
+            "required_patterns": ["EUR"],
+            "forbidden_patterns": empty,
+        }
+        files = {
+            "chart.svg": {"svg_labels": empty, "text_contains": empty, "text_excludes": ["x"]},
+            "notes.md": {"text_contains": ["x"], "text_excludes": empty},
+            "SKILL.md": {"skill_md": {"required_tokens": empty, "forbidden_tokens": empty}},
+        }
+        verifiers = (checklist, {"type": "artifact", "artifacts": files}, {"type": "exact"})
+        return [{"task": "Count", "verifier": verifier} for verifier in verifiers]
+
+    def parsed(empty):
+        return [datasets.parse_verifier(row["verifier"]) for row in rows(empty)]
+
+    assert parsed(None) == parsed([])
+    upload = "\n".join(map(json.dumps, rows(None))).encode()
+    saved = datasets.read_dataset(upload, "agent")
+    examples, _ = programs.agent_cases(saved, skills.SkillRegistry.load(settings.skills_dir))
+    assert [example.refused_check for example in examples] == [None] * 3
 
 
 def test_artifact_check_round_trips_serialization():
@@ -239,6 +316,7 @@ def test_artifact_check_round_trips_serialization():
         {"abs_tol": 0.1},
         {"png_nonblank": False},
         {"text_contains": []},
+        {"text_contains": None},
         {"json_equals": None},
         False,
         None,
@@ -249,9 +327,7 @@ def test_artifact_check_round_trips_serialization():
 
 
 def test_shipped_agent_cases_reject_a_wrong_answer():
-    import dspy
-
-    from fleet_rlm import evals, optimize_runs
+    from fleet_rlm import optimize_runs
 
     examples, cases = programs.agent_cases(
         optimize_runs.builtin_rows("agent"), skills.SkillRegistry.load(BACKEND_ROOT / "skills")

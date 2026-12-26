@@ -111,7 +111,16 @@ def _agent(job: Job, settings: Settings, on_case: Callable[[], object], run: Run
             for name, predictor in program.named_predictors()
         },
         state=_agent_state,
-        explain=lambda _example, _prediction, score: score.feedback,
+        explain=_explain_agent,
+    )
+
+
+def _explain_agent(example: dspy.Example, _prediction: Any, score: Any) -> str:
+    if example.refused_check is None:
+        return score.feedback
+    return (
+        "A check in this case is not valid and may not do what it says. "
+        f"{example.refused_check}. Correct the file and upload it again. {score.feedback}"
     )
 
 
@@ -130,7 +139,7 @@ def agent_cases(
     cases: dict[str, AgentCase] = {}
     for index, raw in enumerate(rows, 1):
         place = f"Row:{index}"
-        row = datasets.checked(datasets.RlmRow.model_validate, raw, location=place)
+        row, refused_check = datasets.read_saved_case(raw, location=place)
         case_id = row.id or f"row-{index}"
         if case_id in cases:
             raise ValueError(f"{place}: the ID {case_id!r} is used twice")
@@ -151,6 +160,7 @@ def agent_cases(
                 case_id=case_id,
                 answer=row.answer or "",
                 verifier=row.verifier,
+                refused_check=refused_check,
                 max_expected_actions=row.max_expected_actions,
                 lineage=row.lineage,
                 split=row.split,

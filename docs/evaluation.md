@@ -51,11 +51,15 @@ pages.
 
 ### Agent verifier compatibility
 
-Fleet now rejects unknown verifier fields, including those inside file checks and nested
+Uploads reject unknown verifier fields, including those inside file checks and nested
 `answer_verifier` rules. Previously, a typo could silently disable a check and award full credit.
-Uploads report the JSONL line and field, for example `Line 3: verifier.artifacts.report.md.text_contans`.
-The worker checks saved rows again and reports their row number. Correct the field (here,
-`text_contains`) and upload the corrected dataset before rerunning it.
+The error names the JSONL line and field, for example `Line 3: verifier.artifacts.report.md.text_contans`.
+Correct the field (here, `text_contains`) and upload the file again.
+
+A dataset saved by Fleet 0.17.0 or earlier can still hold a check that uploads now reject. It keeps
+running, and that check counts as it did before, which may be for nothing. The report names the
+row and field in the feedback of the held-out case. Upload the file again to find such checks in
+the training and validation cases too.
 
 - An `artifact` verifier needs at least one named file, even with an `answer_verifier`.
   For existence alone, use `{"type":"artifact","artifacts":{"report.md":true}}`. An empty
@@ -67,6 +71,7 @@ The worker checks saved rows again and reports their row number. Correct the fie
   nonblank pattern or a nonempty list of nonblank alternatives. For example,
   `["EUR", ["Q1", "first quarter"]]` requires EUR and either spelling of the quarter.
   Forbidden patterns and word or sentence limits only supplement required patterns.
+- In an optional list, such as `text_contains` or `forbidden_patterns`, `null` means no entries.
 
 ## How cases are scored
 

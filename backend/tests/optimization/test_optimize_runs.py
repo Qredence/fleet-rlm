@@ -521,6 +521,16 @@ def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, mo
     assert result["cases"][1]["feedback"] != result["cases"][0]["feedback"]
 
 
+def test_the_report_names_a_check_that_an_upload_would_refuse(settings, local_sandbox, monkeypatch):
+    monkeypatch.setattr(llm, "settings_lm", lambda *_: PolicyLM())
+    rows = _agent_rows()
+    rows[4]["verifier"]["typo"] = 1
+    result, _ = _run(_job(settings, "agent", rows, kind="evaluate"))
+    outdated, valid = (case["feedback"] for case in result["cases"])
+    assert "Row:5: verifier.typo: Extra inputs are not permitted." in outdated
+    assert outdated.endswith(f" {valid}")  # The verdict on the answer is the same.
+
+
 def test_agent_rows_name_what_is_wrong(settings):
     registry = skills.SkillRegistry.load(settings.skills_dir)
     row = _agent_rows()[0]

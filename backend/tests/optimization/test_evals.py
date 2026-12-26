@@ -430,6 +430,7 @@ def test_verifiers_read_loosely_typed_checks() -> None:
         {"abs_tol": 1},
         {"png_nonblank": False},
         {"text_contains": []},
+        {"text_contains": None},
         {"text_contains": [""]},
         {"text_contains": [42], "typo": 1},
         {"skill_md": {"typo": 1}},
@@ -441,7 +442,7 @@ def test_invalid_file_checks_are_not_existence_checks(check):
     assert error.value.errors()[0]["loc"][:3] == ("artifact", "artifacts", "report.md")
 
 
-@pytest.mark.parametrize("patterns", [[], [[]], [" "], [["ok", ""]], [None]])
+@pytest.mark.parametrize("patterns", [None, [], [[]], [" "], [["ok", ""]], [None]])
 def test_checklists_require_nonblank_patterns(patterns):
     with pytest.raises(ValueError, match="required_patterns"):
         datasets.parse_verifier(

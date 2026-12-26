@@ -33,8 +33,11 @@ def _evaluate_rlm_case(
 ) -> RlmCaseOutcome:
     raw = getattr(pred, "telemetry", None)
     telemetry = asdict(raw) if is_dataclass(raw) and not isinstance(raw, type) else dict(raw or {})
+    verifier = parse_verifier(
+        getattr(gold, "verifier", None), saved=bool(getattr(gold, "refused_check", None))
+    )
     correctness, passed, correctness_feedback = evaluate_verifier(
-        gold, pred, parse_verifier(getattr(gold, "verifier", None)), judge_lm=judge_lm
+        gold, pred, verifier, judge_lm=judge_lm
     )
 
     if correctness <= 0.0:
