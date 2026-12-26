@@ -1,5 +1,6 @@
 import { Archive, Ellipsis, Library, MessagesSquare, Pencil, ScrollText } from 'lucide-react'
 import { lazy, useId, useMemo, useRef, useState } from 'react'
+import { ConfirmNavigationDialog } from '@/components/ConfirmNavigationDialog'
 import { DeferredOverlay } from '@/components/Deferred'
 import { PageHeader, PaneHeader } from '@/components/PageHeader'
 import { ComposerChip, ComposerChips, ProjectChoiceChips, ThreadChoiceChips } from '@/components/ProjectChoiceChips'
@@ -8,17 +9,8 @@ import { ProjectContext } from '@/components/ProjectContext'
 import { ProjectThreads } from '@/components/ProjectThreads'
 import { ChatComposer } from '@/components/agent/ChatComposer'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { useEditorDrafts } from '@/hooks/use-editor-drafts'
+import { useNavigationGuard } from '@/hooks/use-navigation-guard'
 import { Button } from '@/components/ui/button'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/fluid-tabs'
@@ -26,7 +18,7 @@ import { useNewThreadModel } from '@/hooks/use-chat-model'
 import { useProjectFiles } from '@/hooks/use-projects'
 import { errorMessage, type SessionUpdate, type FleetApi, type Project, type ProjectFile, type ProjectPolicy, type Session, type Skill } from '@/lib/api'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
-import { mentionableThreads, toggleProjectChoice, withoutChoice, withThread, type ProjectChoice, type ThreadChoice } from '@/lib/project-choice'
+import { mentionableThreads, recomputePrompt, toggleProjectChoice, withoutChoice, withoutProjectPath, withThread, type ProjectChoice, type ThreadChoice } from '@/lib/project-choice'
 import { allowedSkills } from '@/lib/project-knowledge'
 import { typeClass } from '@/lib/type-scale'
 
@@ -81,13 +73,8 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
   const [starting, setStarting] = useState(false)
   const [action, setAction] = useState<ProjectAction | null>(null)
   const [editingPolicy, setEditingPolicy] = useState(false)
-  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null)
   const editorDrafts = useEditorDrafts()
-  const activeEditKey = preview ? `project:${preview.id}` : null
-  function guardNavigation(actionFn: () => void) {
-    if (editorDrafts.isDirty(activeEditKey) || editorDrafts.isSaving(activeEditKey)) setPendingNav(() => actionFn)
-    else actionFn()
-  }
+  const nav = useNavigationGuard(editorDrafts, preview ? `project:${preview.id}` : null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
   const policyTrigger = useRef<HTMLElement | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
@@ -175,7 +162,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
         </section>
         <aside aria-label="Project overview" className="flex min-h-0 min-w-0 flex-col border-t lg:border-t-0 lg:border-l">
           <PaneHeader className="px-2.5 sm:px-2.5">
-            <Tabs idPrefix={tabsId} selectedIndex={tab} onSelect={(next) => guardNavigation(() => setTab(next))} size="compact" className="workspace-fluid-tabs min-w-0" aria-label="Project views">
+            <Tabs idPrefix={tabsId} selectedIndex={tab} onSelect={(next) => nav.guardNavigation(() => setTab(next))} size="compact" className="workspace-fluid-tabs min-w-0" aria-label="Project views">
               {overviewTabs.map(({ label, icon }, index) => <TabsItem key={label} index={index} label={label} icon={icon} />)}
             </Tabs>
           </PaneHeader>
@@ -189,11 +176,11 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               <ProjectContext
                 api={api} project={project} files={files} threadTitles={threadTitles} place={place} onPlaceChange={setPlace}
                 file={preview}
-                onOpenFile={(next) => guardNavigation(() => setPreview(next))}
-                onCloseFile={() => guardNavigation(() => setPreview(undefined))}
+                onOpenFile={(next) => nav.guardNavigation(() => setPreview(next))}
+                onCloseFile={() => nav.guardNavigation(() => setPreview(undefined))}
                 selected={choice} onToggle={(file) => setChoice((current) => toggleProjectChoice(current, file))}
                 editorDrafts={editorDrafts}
-                guardNavigation={guardNavigation}
+                guardNavigation={nav.guardNavigation}
                 onProjectFileSaved={(previous, saved) => {
                   setChoice((current) => {
                     if (!current.has(previous.id)) return current
@@ -203,10 +190,10 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
                   files.refresh()
                   setPreview(saved)
                 }}
-                onRecompute={(file) => guardNavigation(() => {
+                onRecompute={(file) => nav.guardNavigation(() => {
                   setPreview(undefined)
-                  setChoice((current) => current.has(file.id) ? current : toggleProjectChoice(current, file))
-                  setTask(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
+                  setChoice((current) => withoutProjectPath(current, file.path))
+                  setTask(recomputePrompt(file.path))
                   composer.current?.focus()
                 })}
                 onEditInstructions={(trigger) => { policyTrigger.current = trigger; setEditingPolicy(true) }}
@@ -224,32 +211,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
           onCreate={async () => {}} onRename={onRename} onArchive={onArchive}
         />
       </DeferredOverlay>
-      <AlertDialog open={pendingNav !== null} onOpenChange={(open) => { if (!open) setPendingNav(null) }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Leaving this file will discard your unsaved edits.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep editing</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={editorDrafts.isSaving()}
-              onClick={() => {
-                if (editorDrafts.isSaving()) return
-                const next = pendingNav
-                setPendingNav(null)
-                if (activeEditKey) editorDrafts.clearKey(activeEditKey)
-                next?.()
-              }}
-            >
-              Discard
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmNavigationDialog pending={nav.pending} saving={nav.saving} onClose={nav.close} />
       <DeferredOverlay open={editingPolicy}>
         <ProjectPolicyDialog
           api={api} project={project} open={editingPolicy} onClose={() => setEditingPolicy(false)}

@@ -46,6 +46,7 @@ interface WorkspaceInspectorProps {
   onSkillInstalled: (skill: Skill) => void
   editorDrafts: EditorDraftStore
   guardNavigation: (action: () => void) => void
+  onRecompute: (file: ProjectFile) => void
   onReplaceProjectChoice: (previous: ProjectFile, next: ProjectFile) => void
 }
 
@@ -83,7 +84,7 @@ export function WorkspaceInspector(props: WorkspaceInspectorProps) {
 }
 
 function projectViews(
-  { api, session, panel, files, projectFiles, threadTitles, draft, place, onPlaceChange, tab, onTabChange, threads, attachments, editorDrafts, guardNavigation, onReplaceProjectChoice }: WorkspaceInspectorProps,
+  { api, session, panel, files, projectFiles, threadTitles, draft, place, onPlaceChange, tab, onTabChange, threads, attachments, editorDrafts, guardNavigation, onRecompute, onReplaceProjectChoice }: WorkspaceInspectorProps,
   project: Project, filePreview: ReactNode,
 ): ProjectViews {
   const { docked, selection } = panel
@@ -109,10 +110,7 @@ function projectViews(
           projectFiles.refresh()
           panel.openProjectFile(next)
         }}
-        onRecompute={(file) => guardNavigation(() => {
-          draft.setPrompt(`Recompute ${file.path} from the current project sources and cite the revisions you used.`)
-          panel.leaveToComposer()
-        })}
+        onRecompute={onRecompute}
         thread={{
           id: session.id, files: files.files, failed: Boolean(files.error),
           open: selection.path ? { path: selection.path, preview: filePreview } : undefined,
@@ -144,7 +142,7 @@ function threadEditReason(archived: boolean, canUpload: boolean, kind?: string):
   return undefined
 }
 
-function ThreadFilePreview({ api, session, project, panel, files, messages, canUpload, onReview, onSkillInstalled, editorDrafts, guardNavigation, path }: WorkspaceInspectorProps & { path: string }) {
+function ThreadFilePreview({ api, session, project, panel, files, messages, canUpload, onReview, onSkillInstalled, editorDrafts, path }: WorkspaceInspectorProps & { path: string }) {
   const file = resolveThreadFile(files, messages, path)
   const version = file?.sha256 ?? file?.revision ?? ''
   const heading = file ? `Thread file · ${formatFileSize(file.size_bytes)}` : 'Thread file'
@@ -154,7 +152,10 @@ function ThreadFilePreview({ api, session, project, panel, files, messages, canU
   const archived = Boolean(project?.archived_at)
   const editable = isThreadFileEditable(file, path, canUpload, archived)
   const editDisabledReason = threadEditReason(archived, canUpload, file?.kind)
-  const onClose = panel.docked && !project ? () => guardNavigation(panel.closePreview) : undefined
+  const onClose = panel.docked && !project ? () => {
+    editorDrafts.clearKey(editKey)
+    panel.closePreview()
+  } : undefined
   const canSaveSha = pinnedSha256 ?? file?.sha256
   const onSaveEdit = canSaveSha ? async (blob: Blob, expectedSha?: string) => {
     const shaToSend = expectedSha ?? pinnedSha256 ?? file?.sha256

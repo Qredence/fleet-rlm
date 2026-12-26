@@ -31,26 +31,50 @@ from .config import Settings, scrub_secrets
 from .dspy_internals import UsageTracker
 
 
-def _reported_usage(response: Any) -> dict[str, int]:
-    usage = (
-        response.get("usage") if isinstance(response, Mapping) else getattr(response, "usage", None)
-    )
-    fields = {
-        "input_tokens": "prompt_tokens",
-        "output_tokens": "completion_tokens",
-        "total_tokens": "total_tokens",
-        "cache_read_input_tokens": "cache_read_tokens",
-        "cache_creation_input_tokens": "cache_write_tokens",
-    }
-    totals = {}
-    for name, alias in fields.items():
-        value = (
-            usage.get(name, usage.get(alias))
-            if isinstance(usage, Mapping)
-            else getattr(usage, name, getattr(usage, alias, None))
-        )
+def _usage_item(source: Any, name: str) -> Any:
+    if source is None:
+        return None
+    if isinstance(source, Mapping):
+        return source.get(name)
+    return getattr(source, name, None)
+
+
+def _usage_value(sources: tuple[tuple[Any, str], ...]) -> int | None:
+    for source, key in sources:
+        value = _usage_item(source, key)
         if type(value) is int and value >= 0:
-            totals[name] = value
+            return value
+    return None
+
+
+def _reported_usage(response: Any) -> dict[str, int]:
+    usage = _usage_item(response, "usage")
+    prompt_details = _usage_item(usage, "prompt_tokens_details")
+    completion_details = _usage_item(usage, "completion_tokens_details")
+    fields = {
+        "input_tokens": ((usage, "input_tokens"), (usage, "prompt_tokens")),
+        "output_tokens": ((usage, "output_tokens"), (usage, "completion_tokens")),
+        "total_tokens": ((usage, "total_tokens"),),
+        "cache_read_input_tokens": (
+            (usage, "cache_read_input_tokens"),
+            (usage, "cache_read_tokens"),
+            (prompt_details, "cached_tokens"),
+        ),
+        "cache_creation_input_tokens": (
+            (usage, "cache_creation_input_tokens"),
+            (usage, "cache_write_tokens"),
+            (prompt_details, "cache_creation_tokens"),
+        ),
+        "reasoning_tokens": (
+            (usage, "reasoning_tokens"),
+            (completion_details, "reasoning_tokens"),
+        ),
+    }
+    totals = {
+        name: value
+        for name, sources in fields.items()
+        if (value := _usage_value(sources)) is not None
+    }
     if "total_tokens" not in totals and {"input_tokens", "output_tokens"} <= totals.keys():
         totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
     return totals

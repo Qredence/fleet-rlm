@@ -251,6 +251,20 @@
               ]
             }
           ],
+          "ignored_reasons": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "model_mismatch",
+                "invalid_calibration",
+                "model_unavailable"
+              ]
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ProgramName"
+            },
+            "type": "object"
+          },
           "datasets": [
             {
               "id": "string:uuid",

@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import dspy
@@ -131,7 +131,7 @@ async def test_chat_billing_error_matches_failing_model(offline, monkeypatch, ro
     failure.__cause__ = cause
     if role == "decision":
         runtime.decision_lm = SimpleNamespace(model="typesafe:jev-test")
-        monkeypatch.setattr(turn_routing, "select_skills", Mock(side_effect=failure))
+        monkeypatch.setattr(turn_routing, "select_skills_async", AsyncMock(side_effect=failure))
         run = AsyncMock(
             return_value=dspy.Prediction(answer="Hello", history=dspy.History(messages=[]))
         )

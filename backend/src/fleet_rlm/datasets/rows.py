@@ -3,6 +3,7 @@
 import base64
 import json
 from collections.abc import Callable
+from functools import partial
 from typing import Annotated, Any, Literal, NamedTuple, Self
 
 from pydantic import (
@@ -13,6 +14,8 @@ from pydantic import (
     PlainValidator,
     StrictBool,
     ValidationError,
+    ValidationInfo,
+    field_validator,
     model_validator,
 )
 
@@ -20,7 +23,7 @@ from ..config import contains_secret
 from ..db import ProgramName
 from ..skills import SkillLabelNames, leading_skill_pins
 from .splits import split_cases
-from .verifiers import AnyText, Flag, NonBlank, nonblank, parse_verifier
+from .verifiers import SAVED, AnyText, Flag, NonBlank, nonblank, parse_verifier
 
 type SplitKind = Literal["train", "val", "holdout"]
 
@@ -37,8 +40,18 @@ def checked[T](validate: Callable[[Any], T], raw: object, *, location: str) -> T
     try:
         return validate(raw)
     except ValidationError as error:
-        problem = error.errors(include_url=False)[0]
-        where = ".".join(map(str, problem["loc"]))
+        problems = error.errors(include_url=False)
+        problem = problems[0]
+        if problem["loc"][:1] == ("verifier",):
+            # Prefer the misspelled key to the missing field it was meant to supply.
+            problem = next((p for p in problems if p["type"] == "extra_forbidden"), problem)
+        path = list(problem["loc"])
+        # Discriminated unions insert the selected type after each verifier field.
+        index = 0
+        while index + 1 < len(path) and path[index] in ("verifier", "answer_verifier"):
+            path.pop(index + 1)
+            index += 1
+        where = ".".join(map(str, path))
         message = problem["msg"].removeprefix("Value error, ")
         raise DatasetValidationError(": ".join(filter(None, (location, where, message)))) from error
 
@@ -198,11 +211,26 @@ class RlmRow(DatasetRow):
     id: _OptionalText = None
     fixture_id: _OptionalText = None
 
+    @field_validator("verifier")
+    @classmethod
+    def _check_verifier(cls, value: dict | None, info: ValidationInfo) -> dict | None:
+        parse_verifier(value, saved=info.context is SAVED)
+        return value
+
     @model_validator(mode="after")
     def _check_answer(self) -> Self:
         if self.verifier is None and not (self.answer or "").strip():
             raise ValueError("'answer' must be a nonempty string unless the row has a verifier")
         return self
+
+
+def read_saved_case(raw: object, *, location: str) -> tuple[RlmRow, str | None]:
+    """Read an agent case of a saved dataset, and say what an upload would refuse in its checks."""
+    try:
+        return checked(RlmRow.model_validate, raw, location=location), None
+    except DatasetValidationError as error:
+        as_saved = partial(RlmRow.model_validate, context=SAVED)
+        return checked(as_saved, raw, location=location), str(error)
 
 
 def _json_object(line: str, location: str) -> dict[str, Any]:
@@ -245,8 +273,6 @@ def read_dataset(raw: bytes, program: ProgramName) -> list[dict[str, Any]]:
         row = checked(_ROWS[program].model_validate, values[-1], location=location)
         if isinstance(row, SkillRow):
             row.labels(None, location=location)
-        elif isinstance(row, RlmRow):
-            checked(parse_verifier, row.verifier, location=f"{location}: verifier")
         rows.append(row)
     try:
         split_cases(program, rows)

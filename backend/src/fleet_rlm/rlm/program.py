@@ -10,7 +10,13 @@ from dspy import CodeExecutionError
 
 from .. import llm
 from ..config import Settings
-from ..dspy_internals import interpreter_rules, replace_tools, tool_docs
+from ..dspy_internals import (
+    interpreter_rules,
+    replace_sub_agent_instructions,
+    replace_tools,
+    rewrite_sub_agent_instructions,
+    tool_docs,
+)
 
 
 class WorkspaceTask(dspy.Signature):
@@ -128,8 +134,29 @@ def build_program(
         )
     }
     program.generate_action.signature = signature.with_updated_fields("code", **code_field)
+    rewrite_sub_agent_instructions(program, _FLEET_SUB_AGENT_INSTRUCTIONS)
     apply_submission_guidance(program)
     return program
+
+
+_FLEET_SUB_AGENT_INSTRUCTIONS = (
+    "\nSub-agents (dspy):\n"
+    "You may `import dspy` and build sub-agents in the REPL for subtasks that need structured "
+    "inputs/outputs.\n"
+    '- `dspy.Predict("question -> answer")(question=...)` or `dspy.ChainOfThought(...)` - '
+    "single-step sub-agents.\n"
+    '- `dspy.ReAct("question -> answer", tools=[...])(question=...)` - '
+    "a multi-step tool-using sub-agent.\n"
+    "  Pass it the provided tools listed above or functions you define in the REPL.\n"
+    "- `spawn_agent(task)` - delegate a distinct recursive workspace subtask to an isolated "
+    "RLM with its\n"
+    "  own REPL; reserve it for deep subtasks whose input is too large or structured to "
+    "prompt directly,\n"
+    "  and prefer Predict/ChainOfThought/ReAct for everything else.\n"
+    "Prefer `llm_query` for simple one-shot prompts; use sub-agents for structured, "
+    "tool-using, or\n"
+    "recursive subtasks.\n"
+)
 
 
 _TOOL_DOCS_HEADER = (
@@ -273,4 +300,13 @@ def bind_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> dspy.RLM:
     docs = tool_docs(program, named)
     copy = program.deepcopy()
     copy.sub_lm = program.sub_lm  # As in chat, every query counts on the model itself.
-    return replace_tools(copy, named, lambda text: strip_dynamic_tool_docs(text) + docs)
+    return replace_tools(
+        copy,
+        named,
+        lambda text: (
+            replace_sub_agent_instructions(
+                strip_dynamic_tool_docs(text), _FLEET_SUB_AGENT_INSTRUCTIONS
+            )
+            + docs
+        ),
+    )

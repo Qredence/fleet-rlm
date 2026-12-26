@@ -2,10 +2,12 @@
 
 import asyncio
 import hashlib
+import inspect
 import json
 import os
+from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -13,6 +15,7 @@ import dspy
 import pytest
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr, ValidationError
+from support.models import PromptCapture
 from support.sandbox import LocalSandbox
 from support.skills import skill_decisions, write_skill
 
@@ -34,6 +37,8 @@ from fleet_rlm.skills import (
     format_selector_task,
     route,
     select_skills,
+    select_skills_async,
+    skill_calibration_applies,
     skill_read_tools,
 )
 
@@ -104,19 +109,47 @@ async def test_skill_read_tools_only_expose_admitted_instructions(settings, tmp_
     assert skill_read_tools(registry.only([]), settings, activity) == []
 
 
-def test_tuned_thresholds_apply_only_with_the_exact_model_they_were_tuned_with():
+def test_tuned_thresholds_apply_only_with_the_model_and_criteria_they_were_tuned_with(
+    tmp_path, monkeypatch
+):
     exact = "typesafe:jev-1.14.0"
-    thresholds = {"table": {"criteria_sha256": "a" * 64, "threshold": 0.7}}
+    write_skill(tmp_path, "charts")
+    write_skill(tmp_path, "table")
+    charts, table = SkillRegistry.load(tmp_path).skills
+    router = build_skill_selector((charts, table))
+    for predictor in router.batches:
+        for config in predictor.fields.values():
+            config["threshold"] = 0.7
+    state = router.calibration(exact).model_dump()
 
-    def applied(tuned_with, model):
-        state = {"version": 2, "decision_model": tuned_with, "thresholds": thresholds}
-        return route._calibration_for_model(state, model)
+    def applied(saved, model, candidates=(charts, table)):
+        """What chats use. The Optimization page has to agree."""
+        selector = build_skill_selector(candidates, saved, decision_model=model)
+        thresholds = selector.threshold_parameters().items()
+        tuned = {name for name, config in thresholds if config["threshold"] == 0.7}
+        assert skill_calibration_applies(saved, model, candidates) is bool(tuned)
+        return tuned
 
-    assert applied(exact, exact).keys() == {"table"}
+    assert applied(state, exact) == {"charts", "table"}
     for model in ("typesafe:jev-1.15.0", f"  {exact}  ", "jev-latest", "", None):
-        assert applied(exact, model) == {}
+        assert applied(state, model) == set()
     for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
-        assert applied(floating, floating) == {}
+        assert applied(state | {"decision_model": floating}, floating) == set()
+    for invalid_state in (
+        None,
+        {"fields": {"needs_skill": {"threshold": 0.99}}},
+        state | {"version": 1},
+        state | {"thresholds": {}},
+    ):
+        assert applied(invalid_state, exact) == set()
+
+    # An edited skill goes back to the default alone. A version that tunes no skill is not in use.
+    edited = replace(table, description="Join two tables")
+    assert applied(state, exact, (charts, edited)) == {"charts"}
+    assert applied(state, exact, (edited,)) == set()
+    assert applied(state, exact, ()) == set()
+    monkeypatch.setattr(route, "_ROUTING_GUIDANCE", "Judge every candidate.")
+    assert applied(state, exact) == set()
 
 
 def test_skill_registry_with_additive_pins_and_provider_fallback(settings, tmp_path, monkeypatch):
@@ -874,3 +907,342 @@ def test_format_selector_task_bounds_context_and_prioritizes_the_current_request
     assert bounded["current_request"].endswith("at the end")
     assert bounded["workspace_files"][0]["name"] == "measurements.csv"
     assert bounded["previous_exchanges"]
+
+
+async def test_async_skill_router_runs_batches_concurrently_without_engine_pool_leak(
+    settings, tmp_path, monkeypatch
+):
+    from dspy.clients.engines.lm15_engine import AsyncLM15Engine
+
+    settings = settings.model_copy(update={"decision_model": "typesafe:jev-1.14.0"})
+    for index in range(65):
+        write_skill(tmp_path, f"skill-{index:02}", "Render an image. " * 34)
+    registry = SkillRegistry.load(tmp_path)
+    router = build_skill_selector(registry.skills)
+    assert len(router.batches) > 1
+    for predictor in router.batches:
+        for field in predictor.fields:
+            if router.skills_by_field[field].name == "skill-64":
+                predictor.fields[field]["threshold"] = 0.75
+    state = router.calibration(settings.decision_model).model_dump()
+
+    # Prove batches execute concurrently via an asyncio barrier across all batches.
+    entered = 0
+    all_entered = asyncio.Event()
+    seen_lms: list[dspy.BaseLM] = []
+
+    async def concurrent_decide(self, *, task, lm):
+        nonlocal entered
+        seen_lms.append(lm)
+        entered += 1
+        if entered == len(router.batches):
+            all_entered.set()
+        await asyncio.wait_for(all_entered.wait(), timeout=2)
+        return skill_decisions(self, {"skill-00": 0.8, "skill-09": 0.81, "skill-64": 0.73})
+
+    base_lm = dspy.LM(settings.decision_model, api_key="stub")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(dspy.Predict, "aforward", concurrent_decide)
+        result = await select_skills_async(
+            settings, registry, "Render images", decision_lm=base_lm, state=state
+        )
+
+    assert [skill.name for skill in result.active_skills] == ["skill-00", "skill-09"]
+    assert result.scores["skill-64"] == 0.73
+    assert len(seen_lms) == len(router.batches)
+    assert all(lm.num_retries == 0 and "timeout" not in lm.kwargs for lm in seen_lms)
+
+    # Exercise real _select_engine across repeated async turns and verify _engine_store stays 1.
+    async def fake_engine_complete(_self, request):
+        props = request.config.response_format["schema"]["properties"]
+        part = dspy.lm15.DataPart(
+            value=dict.fromkeys(props, True),
+            probabilities={name: {"true": 0.8, "false": 0.2} for name in props},
+            method="provider_classification",
+        )
+        answers = {name: {"noul": 0.8, "confidence": 0.8} for name in props}
+        return dspy.lm15.Response(
+            id=None,
+            model=request.model,
+            finish_reason="stop",
+            message=dspy.lm15.Message(role="assistant", parts=(part,)),
+            usage=dspy.lm15.Usage(input_tokens=10, output_tokens=5, total_tokens=15),
+            provider_data={"typesafe": {"answers": answers}},
+        )
+
+    real_lm = dspy.LM("typesafe:jev-1.14.0", api_key="stub", cache=False)
+    monkeypatch.setattr(AsyncLM15Engine, "complete", fake_engine_complete)
+    small_dir = tmp_path / "small"
+    small_dir.mkdir()
+    write_skill(small_dir, "alpha", "Alpha workflow")
+    small_registry = SkillRegistry.load(small_dir)
+    try:
+        for _ in range(5):
+            selection = await select_skills_async(
+                settings, small_registry, "Run alpha", decision_lm=real_lm
+            )
+            assert selection.automatic_available is True
+            assert "alpha" in selection.scores
+        assert len(real_lm._engine_store) == 1
+    finally:
+        await real_lm.aclose()
+
+
+async def test_select_skills_async_supports_cooperative_cancellation_and_custom_lms(
+    settings, tmp_path, monkeypatch
+):
+    write_skill(tmp_path, "data-analysis", "Inspect tabular CSV datasets")
+    registry = SkillRegistry.load(tmp_path)
+
+    with pytest.raises(ValueError, match="Unknown pinned Skills"):
+        await select_skills_async(settings, registry, "Analyze", ["@missing"])
+
+    # Cooperative cancellation via asyncio.timeout cancels in-flight Predict.aforward immediately.
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_decide(self, **_kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(dspy.Predict, "aforward", slow_decide)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await select_skills_async(
+                    settings, registry, "Analyze CSV", decision_lm=DummyLM([])
+                )
+    assert started.is_set() and cancelled.is_set()
+
+    # Invalid Noul evidence degrades cleanly to pinned skills only.
+    async def invalid_evidence(self, **_kwargs):
+        field, info = next(iter(self.signature.output_fields.items()))
+        return dspy.Prediction(**{field: info.annotation(value=True, confidence=0.9)})
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(dspy.Predict, "aforward", invalid_evidence)
+        degraded = await select_skills_async(
+            settings, registry, "Analyze CSV", decision_lm=DummyLM([])
+        )
+    assert degraded.active_skills == () and degraded.automatic_available is False
+
+    # Custom/dummy LMs without .copy() or whose .copy() raises ValueError work safely.
+    seen_lms = []
+
+    async def ok_decide(self, *, task, lm=None):
+        seen_lms.append(lm)
+        return skill_decisions(self, {"data-analysis": 0.9})
+
+    monkeypatch.setattr(dspy.Predict, "aforward", ok_decide)
+
+    class _NoCopyLM:
+        model = "typesafe:jev-1.14.0"
+
+    class _RaisingCopyLM:
+        model = "typesafe:jev-1.14.0"
+
+        def copy(self, **_kwargs):
+            raise ValueError("custom engine does not support copy overrides")
+
+    dummy = DummyLM([])
+    dummy.model = "typesafe:jev-1.14.0"
+    no_copy = _NoCopyLM()
+    raising_copy = _RaisingCopyLM()
+    for candidate in (dummy, no_copy, raising_copy):
+        selection = await select_skills_async(
+            settings, registry, "Analyze CSV", decision_lm=candidate
+        )
+        assert [skill.name for skill in selection.active_skills] == ["data-analysis"]
+    assert seen_lms[0].num_retries == 0
+    assert seen_lms[1] is no_copy
+    assert seen_lms[2] is raising_copy
+
+
+async def test_route_turn_skills_disables_history_and_cancels_cooperatively(
+    settings, tmp_path, monkeypatch
+):
+    from dspy.clients.base_lm import GLOBAL_HISTORY
+
+    from fleet_rlm.http.turn.routing import route_turn_skills
+    from fleet_rlm.http.turn.state import Turn, TurnPermit
+
+    write_skill(tmp_path, "data-analysis", "Inspect tabular CSV datasets")
+    registry = SkillRegistry.load(tmp_path)
+    capture = PromptCapture()
+    decision_lm = DummyLM([{route._field_name(registry.skills[0]): {"noul": 0.9}}])
+    decision_lm.callbacks.append(capture)
+    runtime = SimpleNamespace(settings=settings, decision_lm=decision_lm)
+    loop = asyncio.get_running_loop()
+    turn = Turn(
+        uuid4(),
+        uuid4(),
+        "Analyze CSV totals",
+        [],
+        registry,
+        loop.time() + 60,
+        TurnPermit(asyncio.Semaphore(1)),
+    )
+    before_global_history = len(GLOBAL_HISTORY)
+    selection = await route_turn_skills(runtime, settings, turn, [], [])
+    assert [skill.name for skill in selection.active_skills] == ["data-analysis"]
+    assert len(capture.requests) == 1
+    assert decision_lm.history == []
+    assert len(GLOBAL_HISTORY) == before_global_history
+
+    # Client disconnect / external task cancellation cancels routing cooperatively.
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_decide(self, **_kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(dspy.Predict, "aforward", slow_decide)
+    task = asyncio.create_task(route_turn_skills(runtime, settings, turn, [], []))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    assert cancelled.is_set()
+
+
+async def test_skill_routing_computes_candidates_once_and_drops_legacy_deadline(
+    settings, tmp_path, monkeypatch
+):
+    from fleet_rlm.http.turn import routing as turn_routing
+    from fleet_rlm.http.turn.state import Turn, TurnPermit
+
+    write_skill(tmp_path, "data-analysis", "Inspect tabular CSV datasets")
+    write_skill(tmp_path, "charts", "Plot charts")
+    registry = SkillRegistry.load(tmp_path)
+
+    # L2: obsolete deadline parameter is removed from SkillRouter.forward and select_skills.
+    assert "deadline" not in inspect.signature(skills.SkillRouter.forward).parameters
+    parameters = [*inspect.signature(select_skills).parameters]
+    assert "deadline" not in parameters
+    assert [*inspect.signature(select_skills_async).parameters] == [*parameters, "blocking"]
+
+    # U5: select_skills and select_skills_async compute pins and available_skills once per call.
+    available_calls = 0
+    pin_calls = 0
+    real_available = SkillRegistry.available_skills
+    real_pins = route.pinned_skills_for_request
+
+    def counting_available(self, conf):
+        nonlocal available_calls
+        available_calls += 1
+        return real_available(self, conf)
+
+    def counting_pins(reg, requested):
+        nonlocal pin_calls
+        pin_calls += 1
+        return real_pins(reg, requested)
+
+    monkeypatch.setattr(SkillRegistry, "available_skills", counting_available)
+    monkeypatch.setattr(route, "pinned_skills_for_request", counting_pins)
+    monkeypatch.setattr(
+        dspy.Predict, "forward", lambda self, **_: skill_decisions(self, {"charts": 0.9})
+    )
+
+    async def decide_async(self, **_kwargs):
+        return skill_decisions(self, {"charts": 0.9})
+
+    monkeypatch.setattr(dspy.Predict, "aforward", decide_async)
+    sync_sel = select_skills(settings, registry, "Plot", ["data-analysis"], decision_lm=DummyLM([]))
+    assert [s.name for s in sync_sel.active_skills] == ["data-analysis", "charts"]
+    assert (available_calls, pin_calls) == (1, 1)
+
+    available_calls = 0
+    pin_calls = 0
+    async_sel = await select_skills_async(
+        settings, registry, "Plot", ["data-analysis"], decision_lm=DummyLM([])
+    )
+    assert async_sel == sync_sel
+    assert (available_calls, pin_calls) == (1, 1)
+
+    # L1: route_turn_skills all-pinned fast path uses build_selection directly.
+    assert not hasattr(turn_routing, "select_skills")
+    turn = Turn(
+        uuid4(),
+        uuid4(),
+        "Plot",
+        ["data-analysis", "charts"],
+        registry,
+        asyncio.get_running_loop().time() + 60,
+        TurnPermit(asyncio.Semaphore(1)),
+    )
+    fast = await turn_routing.route_turn_skills(
+        SimpleNamespace(settings=settings, decision_lm=DummyLM([])), settings, turn, [], []
+    )
+    assert [s.name for s in fast.active_skills] == ["data-analysis", "charts"]
+    assert fast.pins == ("data-analysis", "charts")
+    assert fast.automatic_available is True
+
+
+async def test_both_selectors_keep_only_the_pins_when_routing_fails(
+    settings, tmp_path, monkeypatch, caplog
+):
+    write_skill(tmp_path, "data-analysis")
+    write_skill(tmp_path, "charts")
+    registry = SkillRegistry.load(tmp_path)
+    failure = RuntimeError("provider failed")
+    monkeypatch.setattr(dspy.Predict, "forward", Mock(side_effect=failure))
+    monkeypatch.setattr(dspy.Predict, "aforward", AsyncMock(side_effect=failure))
+    lm = DummyLM([])
+    request = (settings, registry, "Plot", ["data-analysis"])
+    with caplog.at_level("INFO", logger=route.__name__):
+        blocking = select_skills(*request, decision_lm=lm)
+        awaited = await select_skills_async(*request, decision_lm=lm)
+    assert blocking == awaited
+    assert [skill.name for skill in blocking.active_skills] == ["data-analysis"]
+    assert blocking.automatic_available is False and blocking.decision_model == lm.model
+    assert caplog.messages == ["Automatic skill selection unavailable (RuntimeError)"] * 2
+
+
+async def test_select_skills_async_cancels_pending_batches_on_failure(
+    settings, tmp_path, monkeypatch
+):
+    for index in range(65):
+        write_skill(
+            tmp_path,
+            f"skill-{index:02d}",
+            f"Workflow {index:02d} " + ("detail " * 80),
+        )
+    registry = SkillRegistry.load(tmp_path)
+    started_second = asyncio.Event()
+    cancelled_second = asyncio.Event()
+    cleanup_done = asyncio.Event()
+    batch_calls = 0
+
+    async def failing_first_cancelling_second(self, **_kwargs):
+        nonlocal batch_calls
+        batch_calls += 1
+        if batch_calls == 1:
+            await started_second.wait()
+            raise RuntimeError("provider failure")
+        started_second.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled_second.set()
+            await asyncio.sleep(0)
+            cleanup_done.set()
+            raise
+
+    monkeypatch.setattr(dspy.Predict, "aforward", failing_first_cancelling_second)
+    selection = await select_skills_async(
+        settings, registry, "Run workflow", ["skill-00"], decision_lm=DummyLM([])
+    )
+    assert batch_calls >= 2
+    assert cancelled_second.is_set()
+    assert cleanup_done.is_set()
+    assert [s.name for s in selection.active_skills] == ["skill-00"]
+    assert selection.automatic_available is False

@@ -24,7 +24,9 @@ from mlflow.environment_variables import (
 )
 
 from ..config import Settings
+from ..dspy_internals import disable_evaluate_straggler_retry
 from ..optimize_runs import Job
+from ..rlm import WorkspaceAdapter
 from ..tracing import capture, record, telemetry_operation, without_tracing
 from .programs import THREADS, Work, prepare
 
@@ -66,6 +68,7 @@ class Reporter:
 
 def run_job(job: Job, reporter: Reporter) -> dict[str, Any]:
     """Score the version in use. For an optimization, also improve it and score the new one."""
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
     settings = Settings(
         _env_file=None,  # type: ignore[call-arg]
         database_url=_NO_DATABASE,
@@ -75,16 +78,20 @@ def run_job(job: Job, reporter: Reporter) -> dict[str, Any]:
     with (
         _tracked(settings, job) as mlflow_run_id,
         prepare(job, settings, reporter.case) as work,
-        dspy.context(lm=work.lm),
+        dspy.context(
+            lm=work.lm,
+            **({"adapter": WorkspaceAdapter()} if job.program == "agent" else {}),
+        ),
     ):
         reporter.stage("Scoring the version in use", len(work.held_out))
         before = _evaluate(work, work.program)
         after, state, changes = None, None, []
         if job.kind == "optimize":
             reporter.stage("Improving")
-            improved = work.optimizer.compile(
-                work.program, trainset=work.train, valset=work.validation or None
-            )
+            with disable_evaluate_straggler_retry():
+                improved = work.optimizer.compile(
+                    work.program, trainset=work.train, valset=work.validation or None
+                )
             changes = _changes(work.parameters(work.program), work.parameters(improved))
             if changes:
                 state = work.state(improved)

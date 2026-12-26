@@ -25,6 +25,7 @@ type ProviderDialect = Literal[
     "typesafe",
 ]
 type ProviderApiMode = Literal["auto", "chat", "responses"]
+type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
 def psycopg_url(url: str) -> str:
