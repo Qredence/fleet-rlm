@@ -28,7 +28,6 @@ from mlflow.tracing.provider import detach_span_from_context
 from pydantic import BaseModel
 
 from .config import Settings, scrub_secrets
-from .dspy_internals import UsageTracker
 
 
 def _usage_item(source: Any, name: str) -> Any:
@@ -80,34 +79,36 @@ def _reported_usage(response: Any) -> dict[str, int]:
     return totals
 
 
-class _ModelUsage(UsageTracker):
-    def __init__(self, parent: UsageTracker | None):
-        super().__init__()
-        self.parent = parent
-        self.provider_called = False
-
-    def add_usage(self, lm: str, usage_entry: dict[str, Any]) -> None:
-        self.provider_called = True
-        super().add_usage(lm, usage_entry)
-        if self.parent is not None:
-            self.parent.add_usage(lm, usage_entry)
-
-
 class ModelCallUsage:
     def __init__(self, instance: dspy.BaseLM, cache: bool | None):
         self.model = instance.model
-        self.tracker = _ModelUsage(dspy.settings.usage_tracker)
-        self.context = dspy.context(usage_tracker=self.tracker)
+        self._scope = dspy.track_usage()
+        self.tracker: Any = None
+        self.provider_called = False
         self.uses_dspy_cache = type(instance) is dspy.LM and (
             instance.cache if cache is None else cache
         )
 
+    def __enter__(self) -> None:
+        tracker = self._scope.__enter__()
+        self.tracker = tracker
+        add_usage = tracker.add_usage
+
+        def record_usage(lm: str, usage_entry: dict[str, Any]) -> None:
+            self.provider_called = True
+            add_usage(lm, usage_entry)
+
+        tracker.add_usage = record_usage
+
+    def __exit__(self, *exc: Any) -> None:
+        self._scope.__exit__(*exc)
+
     def result(self, outputs: Any, exception: BaseException | None) -> tuple[dict[str, int], bool]:
         response = outputs if outputs is not None else getattr(exception, "partial", None)
-        recorded = self.tracker.get_total_tokens().get(self.model)
+        recorded = self.tracker.get_total_tokens().get(self.model) if self.tracker else None
         usage = _reported_usage({"usage": recorded}) if recorded else _reported_usage(response)
         cached = getattr(response, "cache_hit", False) is True or (
-            self.uses_dspy_cache and exception is None and not self.tracker.provider_called
+            self.uses_dspy_cache and exception is None and not self.provider_called
         )
         return usage, cached
 
@@ -424,7 +425,7 @@ class FleetMlflowCallback(MlflowCallback):
         super().on_lm_start(call_id, instance, inputs)
         if call_id in self._call_id_to_span:
             if owns_usage:
-                usage.context.__enter__()
+                usage.__enter__()
         else:
             self._model_calls.pop(call_id, None)
 
@@ -495,7 +496,7 @@ class FleetMlflowCallback(MlflowCallback):
             )
         finally:
             if model is not None and model.owns_usage:
-                model.usage.context.__exit__(None, None, None)
+                model.usage.__exit__(None, None, None)
             if state.token is not None:
                 detach_span_from_context(state.token)
 

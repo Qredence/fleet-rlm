@@ -2,9 +2,6 @@
 
 import asyncio
 import base64
-import datetime
-import decimal
-import enum
 import json
 import os
 import sys
@@ -12,15 +9,21 @@ import time
 import typing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import dspy
 import pytest
 from dspy.clients.call_context import stream_emitted
-from dspy.lm15 import ImagePart, Message, Response, TextPart, Usage
-from dspy.predict import rlm as dspy_rlm
-from dspy.primitives.facade import SandboxSession
-from dspy.primitives.sandbox_guest import GuestValues, HostTool, Wire
+from dspy.lm15 import (
+    AudioPart,
+    DocumentPart,
+    ImagePart,
+    Message,
+    Request,
+    Response,
+    TextPart,
+    Usage,
+)
 from dspy.utils import BaseCallback
 from dspy.utils.dummies import DummyLM
 from dspy.utils.exceptions import AdapterParseError, LMUnexpectedError
@@ -32,13 +35,11 @@ from fleet_rlm import llm
 from fleet_rlm.agent import (
     Workspace,
     WorkspaceInputs,
-    _parse_submission,
-    _submission_event_output,
-    _summarize_query_argument,
+    _prompt_preview,
+    _redact_data_uris,
     run_workspace_task,
 )
 from fleet_rlm.config import Settings
-from fleet_rlm.dspy_internals import SUB_AGENT_INSTRUCTIONS
 from fleet_rlm.interpreter import (
     allocate_session_sandbox,
     delete_sandbox_by_id,
@@ -49,11 +50,10 @@ from fleet_rlm.interpreter import (
 from fleet_rlm.memory import consolidate_memory
 from fleet_rlm.resources import BACKEND_ROOT
 from fleet_rlm.rlm import (
-    DelegationBudget,
     TurnTelemetry,
     WorkspaceAdapter,
-    bind_program,
     build_program,
+    scoped_program,
     strip_dynamic_tool_docs,
 )
 from fleet_rlm.rlm.adapter import _as_xml
@@ -62,7 +62,6 @@ from fleet_rlm.rlm.program import (
     _ACTION_GUIDANCE,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
-    WorkspaceTask,
     apply_submission_guidance,
 )
 from fleet_rlm.skills import (
@@ -72,7 +71,6 @@ from fleet_rlm.skills import (
 from fleet_rlm.tools import (
     PythonExecCompletedEvent,
     PythonExecFailedEvent,
-    PythonExecStartedEvent,
     RunResultEvent,
     RunStartedEvent,
     SubagentCompletedEvent,
@@ -281,10 +279,11 @@ async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settin
             {
                 "plan": "Delegate",
                 "code": (
+                    "import dspy\n"
                     "assert prior_turns[0]['user']=='a'\n"
                     "assert project_instructions=='Answer in euros.'\n"
-                    "r=spawn_agent('sum')\n"
-                    "SUBMIT(r['answer'], r['artifact_paths'])"
+                    "r = dspy.RLM('task -> answer')(task='sum')\n"
+                    "SUBMIT(r.answer, ['artifacts/sum.txt'])"
                 ),
             },
         ]
@@ -294,8 +293,9 @@ async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settin
             {
                 "plan": "Sum",
                 "code": (
-                    "assert prior_turns == [] and project_instructions == ''\n"
-                    "SUBMIT(str(2+5), ['artifacts/sum.txt'])"
+                    "assert 'prior_turns' not in globals()\n"
+                    "assert 'project_instructions' not in globals()\n"
+                    "SUBMIT(str(2+5))"
                 ),
             }
         ]
@@ -323,9 +323,9 @@ async def test_a_child_gets_neither_the_conversation_nor_the_instructions(settin
     )
     assert (result.answer, result.artifact_paths) == ("7", ["artifacts/sum.txt"])
     assert len(result.history.messages) == 2
-    assert telemetry.max_child_depth == telemetry.child_rlms == telemetry.python_errors == 1
+    assert telemetry.child_rlms == telemetry.python_errors == 1
     assert (telemetry.root_actions, telemetry.completion) == (2, "submit")
-    assert "spawn_agent" in json.dumps(root.get_convo(0))
+    assert "dspy.RLM(" in json.dumps(root.get_convo(0))
     assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
 
 
@@ -345,16 +345,23 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     def unrelated() -> None:
         pytest.fail("An unselected tool was called")
 
+    async def root_only_secret() -> str:
+        """Root-only session tool."""
+        return "secret"
+
     root_lm = DummyLM(
         [
             {
-                "plan": "Delegate CSV arithmetic",
+                "plan": "Delegate CSV arithmetic to two depth-1 siblings",
                 "code": "import dspy\n"
                 "sentinel = 1\n"
                 "assert inspect_csv() == 'sales.csv'\n"
                 "assert 'unrelated' not in globals()\n"
-                "child = spawn_agent('Total sales')\n"
-                "SUBMIT(child['answer'], [])",
+                "child = dspy.RLM('task -> answer', tools=[root_only_secret])("
+                "task='Total sales')\n"
+                "sibling = dspy.RLM('task -> answer')(task='Confirm sibling')\n"
+                "assert sibling.answer == 'sibling-ok'\n"
+                "SUBMIT(child.answer, [])",
             },
             {
                 "plan": "Verify fresh context",
@@ -367,21 +374,34 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     sub_lm = DummyLM(
         [
             {
-                "plan": "Sum the CSV",
+                "plan": "Sum the CSV and verify depth + root-only isolation",
                 "code": "import csv\n"
+                "try:\n"
+                "    root_only_secret()\n"
+                "except RuntimeError as err:\n"
+                "    assert 'only available in the root workspace' in str(err), str(err)\n"
+                "else:\n"
+                "    raise AssertionError('Root-only tool was not blocked')\n"
                 "import dspy\n"
                 "try:\n"
-                "    spawn_agent('Exceeds allowed depth')\n"
+                "    root_only_secret()\n"
+                "except RuntimeError:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise AssertionError('Root-only tool bypassed after import dspy')\n"
+                "try:\n"
+                "    dspy.RLM('task -> answer')(task='Exceeds allowed depth')\n"
                 "except RuntimeError as err:\n"
-                "    assert str(err) == 'Maximum spawn_agent depth reached', str(err)\n"
+                "    assert 'Maximum nested RLM depth reached' in str(err), str(err)\n"
                 "else:\n"
                 "    raise AssertionError('Depth limit was bypassed')\n"
                 "with open('sales.csv') as f:\n"
                 "    total = sum(int(row['value']) for row in csv.DictReader(f))\n"
                 "assert 'verified' in llm_query('Check the calculation')\n"
-                "SUBMIT(str(total), [])",
+                "SUBMIT(str(total))",
             },
             {"text": "verified"},
+            {"plan": "Confirm sibling runs at depth 1", "code": "SUBMIT('sibling-ok')"},
         ]
     )
     events = []
@@ -389,6 +409,7 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
     async def emit(run_id, event):
         events.append((run_id, event))
 
+    telemetry = TurnTelemetry()
     common = dict(
         interpreter_factory=factory,
         emit=emit,
@@ -396,6 +417,7 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
         sub_lm=sub_lm,
         selection=selection,
         host_tools={"inspect_csv": inspect_csv, "unrelated": unrelated},
+        session_tools=[dspy.Tool(root_only_secret)],
     )
     first = await run_workspace_task(
         Workspace(
@@ -406,6 +428,7 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
                 memories=[],
             ),
             run_id="root",
+            telemetry=telemetry,
             **common,
         )
     )
@@ -424,33 +447,75 @@ async def test_native_rlm_recursion_and_history_round_trip(settings, tmp_path):
         )
     )
     assert first.answer == "7" and second.answer == "Still 7"
-    assert len(sandbox.contexts) == 3 and set(sandbox.contexts) == set(sandbox.deleted)
-    root_timeout, child_timeout, followup_timeout = sandbox.worker_timeouts
-    assert 0 < followup_timeout < child_timeout < root_timeout <= 60
+    assert telemetry.child_rlms == 2 and telemetry.sub_lm_queries == 1
+    assert len(sandbox.contexts) == 4 and set(sandbox.contexts) == set(sandbox.deleted)
+    root_timeout, child_timeout, sibling_timeout, followup_timeout = sandbox.worker_timeouts
+    assert 0 < followup_timeout < sibling_timeout < child_timeout < root_timeout <= 60
     assert len(history.messages) == 1 and len(second.history.messages) == 1
     assert "Delegate CSV arithmetic" in json.dumps(root_lm.get_convo(1)[0])
-    child, nested_child = [
-        event.child for _, event in events if isinstance(event, SubagentStartedEvent)
-    ]
-    assert (child.parent_id, child.kind) == ("root", "subagent")
-    assert (nested_child.parent_id, nested_child.kind) == (child.id, "llm_query")
+    (llm_child,) = [event.child for _, event in events if isinstance(event, SubagentStartedEvent)]
+    assert (llm_child.parent_id, llm_child.kind) == ("root", "llm_query")
     assert events[0] == ("root", RunStartedEvent("workspace"))
-    assert any(
-        run_id == child.id and isinstance(event, PythonExecStartedEvent) for run_id, event in events
-    )
     assert [
         (run_id, event)
         for run_id, event in events
         if isinstance(event, (SubagentStartedEvent, SubagentCompletedEvent))
     ] == [
-        ("root", SubagentStartedEvent(child)),
-        (child.id, SubagentStartedEvent(nested_child)),
-        (child.id, SubagentCompletedEvent(nested_child.id)),
-        ("root", SubagentCompletedEvent(child.id)),
+        ("root", SubagentStartedEvent(llm_child)),
+        ("root", SubagentCompletedEvent(llm_child.id)),
     ]
-    assert (child.id, RunResultEvent("7")) in events
     assert ("root", RunResultEvent("7")) in events
     assert events[-1] == ("followup", RunResultEvent("Still 7"))
+
+
+async def test_cancelling_turn_aborts_nested_interpreter_before_root_without_deadlock(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, settings, loop, turn_deadline=loop.time() + 60)
+    child_entered = asyncio.Event()
+
+    async def hold_child() -> str:
+        """Pause inside the nested RLM until cancelled."""
+        child_entered.set()
+        await asyncio.Future()
+        return "never"
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Spawn blocking child RLM",
+                "code": (
+                    "import dspy\n"
+                    "dspy.RLM('task -> answer', tools=[hold_child])(task='block')\n"
+                    "SUBMIT('unreachable', [])"
+                ),
+            }
+        ]
+    )
+    sub_lm = DummyLM([{"plan": "Block", "code": "hold_child()"}])
+    selection = SimpleNamespace(active_skills=(), allowed_tools=("hold_child",))
+    task = asyncio.create_task(
+        run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Cancel nested", files_manifest=[], memories=[]),
+                interpreter_factory=factory,
+                run_id="cancel-nested",
+                emit=AsyncMock(),
+                root_lm=root_lm,
+                sub_lm=sub_lm,
+                selection=selection,
+                host_tools={"hold_child": hold_child},
+            )
+        )
+    )
+    await asyncio.wait_for(child_entered.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=5)
+    assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
 
 
 @pytest.mark.parametrize("max_iters", [1, 3])
@@ -566,6 +631,7 @@ async def test_live_two_turn_csv(tmp_path):
                     emit=emit,
                     selection=selection,
                 )
+                first_telemetry = TurnTelemetry()
                 first = await run_workspace_task(
                     Workspace(
                         settings,
@@ -573,11 +639,12 @@ async def test_live_two_turn_csv(tmp_path):
                         inputs=WorkspaceInputs(
                             files_manifest=[{"path": path}],
                             memories=[],
-                            task="Use spawn_agent exactly once to compute the CSV sum. "
-                            "Tell the child to "
-                            "read the file itself. Set a Python global phase2_sentinel = 'first' "
-                            "in the root context. Answer with only the integer sum.",
+                            task="Use a nested dspy.RLM sub-agent exactly once to compute the CSV "
+                            "sum. Tell the child to read the file itself. Set a Python global "
+                            "phase2_sentinel = 'first' in the root context. Answer with only the "
+                            "integer sum.",
                         ),
+                        telemetry=first_telemetry,
                         **common,
                         sub_lm=llm.settings_lm(settings, settings.sub_llm_model),
                         root_lm=llm.settings_lm(settings, settings.llm_model),
@@ -602,14 +669,7 @@ async def test_live_two_turn_csv(tmp_path):
                     )
                 )
                 assert first.answer.strip() == "18" and second.answer.strip() == "18; fresh"
-                (child,) = [
-                    event.child
-                    for _, event in events
-                    if isinstance(event, SubagentStartedEvent) and event.child.kind == "subagent"
-                ]
-                assert child.parent_id == "first"
-                assert (child.id, RunStartedEvent("workspace")) in events
-                assert ("first", SubagentCompletedEvent(child.id)) in events
+                assert first_telemetry.child_rlms >= 1
                 assert second.history.messages and history.messages != second.history.messages
                 assert any("phase2_sentinel" in step["code"] for step in first.trajectory)
                 assert any("phase2_sentinel" in step["code"] for step in second.trajectory)
@@ -632,11 +692,28 @@ async def test_live_two_turn_csv(tmp_path):
 
 
 async def test_recursive_synthesis_can_recover_a_failed_batch_item(settings, tmp_path):
-    class PartiallyFailingLM(DummyLM):
-        def __call__(self, prompt=None, **kwargs):
+    class PartiallyFailingEngine:
+        def complete(self, request):
+            prompt = "".join(
+                part.text
+                for message in request.messages
+                for part in message.parts
+                if isinstance(part, TextPart)
+            )
             if prompt == "failed chunk":
                 raise dspy.LMError("Synthetic provider failure")
-            return ["12" if prompt == "first chunk" else "17"]
+            text = "12" if prompt == "first chunk" else "17"
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(text),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    sub_lm = dspy.BaseLM(
+        model="openai/stub-sub", model_type="chat", cache=False, engine=PartiallyFailingEngine()
+    )
 
     root_lm = DummyLM(
         [
@@ -671,7 +748,7 @@ async def test_recursive_synthesis_can_recover_a_failed_batch_item(settings, tmp
             selection=selection,
             telemetry=telemetry,
             root_lm=root_lm,
-            sub_lm=PartiallyFailingLM([]),
+            sub_lm=sub_lm,
         )
     )
     assert result.answer == "29"
@@ -766,9 +843,9 @@ async def test_turn_telemetry_detects_real_iteration_limit(settings, tmp_path):
 
 
 def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings):
-    def spawn_agent(task: str) -> dict:
-        """Delegate a workspace subtask."""
-        return {"answer": task, "artifact_paths": []}
+    def lookup_record(query: str) -> dict:
+        """Look up a workspace record."""
+        return {"query": query}
 
     def web_search(query: str) -> dict:
         """Search public web sources."""
@@ -811,12 +888,12 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings)
     assert all(predictor.lm is None for predictor in restored_no_tools.predictors())
 
     restored_with_tools = build_program(
-        settings, [spawn_agent, web_search], optimized_state=no_tools_state
+        settings, [lookup_record, web_search], optimized_state=no_tools_state
     )
     with_tools_instructions = restored_with_tools.generate_action.signature.instructions
     assert strip_dynamic_tool_docs(with_tools_instructions) == expected
     assert with_tools_instructions.count(_TOOL_DOCS_HEADER) == 1
-    assert "spawn_agent(task: string)" in with_tools_instructions
+    assert "lookup_record(query: string)" in with_tools_instructions
     assert "web_search(query: string)" in with_tools_instructions
     assert all(predictor.lm is None for predictor in restored_with_tools.predictors())
 
@@ -826,11 +903,11 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings)
     stale_base = strip_dynamic_tool_docs(stale_program.generate_action.signature.instructions)
     stale_state = stale_program.dump_state()
 
-    refreshed = build_program(settings, [spawn_agent], optimized_state=stale_state)
+    refreshed = build_program(settings, [lookup_record], optimized_state=stale_state)
     refreshed_instructions = refreshed.generate_action.signature.instructions
     assert refreshed_instructions.count(_TOOL_DOCS_HEADER) == 1
-    assert refreshed_instructions.count("spawn_agent(task: string)") == 1
-    assert set(refreshed.tools) == {"spawn_agent"}
+    assert refreshed_instructions.count("lookup_record(query: string)") == 1
+    assert set(refreshed.tools) == {"lookup_record"}
     assert all(predictor.lm is None for predictor in refreshed.predictors())
     assert "stale_tool" not in refreshed_instructions
     assert "web_search" not in refreshed_instructions
@@ -845,12 +922,12 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings)
         )
     )
     mid_block_state = mid_block_program.dump_state()
-    mid_restored = build_program(settings, [spawn_agent], optimized_state=mid_block_state)
+    mid_restored = build_program(settings, [lookup_record], optimized_state=mid_block_state)
     mid_instructions = mid_restored.generate_action.signature.instructions
     assert "stale_tool" not in mid_instructions
     assert _SUBMISSION_GUIDANCE.strip() in mid_instructions
     assert trailing_gepa in mid_instructions
-    assert "spawn_agent(task: string)" in mid_instructions
+    assert "lookup_record(query: string)" in mid_instructions
     assert mid_instructions.index(trailing_gepa) < mid_instructions.index(_TOOL_DOCS_HEADER)
 
     # With no tools, stale tool docs go completely.
@@ -859,9 +936,9 @@ def test_build_program_syncs_dynamic_tool_docs_on_optimized_state_load(settings)
 
 
 async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
-    def spawn_agent(task: str) -> dict:
-        """Delegate a workspace subtask."""
-        return {"answer": task, "artifact_paths": []}
+    def lookup_record(query: str) -> dict:
+        """Look up a workspace record."""
+        return {"query": query}
 
     program = build_program(settings, [])
     apply_submission_guidance(program)
@@ -876,7 +953,7 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
 
     # Canonical ordering when tools are present: _SUBMISSION_GUIDANCE comes before tool docs,
     # survives strip_dynamic_tool_docs(), and round-trips identically to unoptimized runtime.
-    with_tools = build_program(settings, [spawn_agent])
+    with_tools = build_program(settings, [lookup_record])
     apply_submission_guidance(with_tools)
     with_tools_instructions = with_tools.generate_action.signature.instructions
     assert with_tools_instructions.index(_SUBMISSION_GUIDANCE.strip()) < (
@@ -889,12 +966,12 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     assert _SUBMISSION_GUIDANCE.strip() in stripped_for_save
     assert _TOOL_DOCS_HEADER not in stripped_for_save
 
-    saved_for_runtime = build_program(settings, [spawn_agent])
+    saved_for_runtime = build_program(settings, [lookup_record])
     saved_for_runtime.generate_action.signature = (
         saved_for_runtime.generate_action.signature.with_instructions(stripped_for_save)
     )
     reloaded_with_tools = build_program(
-        settings, [spawn_agent], optimized_state=saved_for_runtime.dump_state()
+        settings, [lookup_record], optimized_state=saved_for_runtime.dump_state()
     )
     apply_submission_guidance(reloaded_with_tools)
     assert reloaded_with_tools.generate_action.signature.instructions == with_tools_instructions
@@ -943,7 +1020,7 @@ async def test_apply_submission_guidance_is_idempotent(settings, tmp_path):
     assert "resolve independent lookups together" in prompt
     assert "submit from computed variables" in prompt
     assert "applies to the answer string" in prompt
-    assert "spawn_agent(task: string)" in prompt
+    assert "dspy.RLM(" in prompt
 
 
 @pytest.mark.parametrize("case", ["single_cell", "disagreement", "xml_fallback", "file_backed"])
@@ -1085,84 +1162,104 @@ def test_adapter_fires_parse_callbacks_once_and_guards_non_code_signatures():
         WorkspaceAdapter().parse(answer_sig, FENCED)
 
 
-def test_sub_agent_instructions_advertise_spawn_agent_not_blocked_dspy_rlm(settings, tmp_path):
-    factory = make_interpreter_factory(LocalSandbox(tmp_path), settings, asyncio.new_event_loop())
+def test_program_keeps_stock_dspy_sub_agent_instructions_and_scoped_parity(settings, tmp_path):
+    loop = asyncio.new_event_loop()
+    factory = make_interpreter_factory(LocalSandbox(tmp_path), settings, loop)
     try:
         with dspy.context(interpreter_factory=factory):
             chat_program = build_program(settings, [])
         chat_instructions = chat_program.generate_action.signature.instructions
-        assert "dspy.RLM(" not in chat_instructions
-        assert "spawn_agent(task)" in chat_instructions
+        assert "dspy.RLM(" in chat_instructions
         assert "dspy.Predict(" in chat_instructions
         assert "dspy.ChainOfThought(" in chat_instructions
         assert "dspy.ReAct(" in chat_instructions
 
-        # Optimizer path: built outside dspy.context, then bound under Daytona factory.
+        # Optimizer path: built outside dspy.context, then scoped under Daytona factory.
         ready_program = build_program(settings, [])
-        bound = bind_program(ready_program, [])
-        resolved = bound._action_signature_for_current_factory(factory, SUB_AGENT_INSTRUCTIONS)
-        assert resolved.instructions == chat_instructions
-
-        # Legacy saved state still carrying stock SUB_AGENT_INSTRUCTIONS is upgraded on load.
-        legacy_program = build_program(settings, [])
-        legacy_state = legacy_program.dump_state()
-        legacy_state["generate_action"]["signature"]["instructions"] = (
-            legacy_state["generate_action"]["signature"]["instructions"].replace(
-                "spawn_agent(task)", "legacy"
-            )
-            + SUB_AGENT_INSTRUCTIONS
-        )
-        upgraded = build_program(settings, [], optimized_state=legacy_state)
-        assert "dspy.RLM(" not in upgraded.generate_action.signature.instructions
-        assert "spawn_agent(task)" in upgraded.generate_action.signature.instructions
+        with dspy.context(interpreter_factory=factory):
+            with scoped_program(ready_program, []) as scoped:
+                assert scoped.generate_action.signature.instructions == chat_instructions
+            assert scoped.generate_action.signature.equals(ready_program.generate_action.signature)
+            assert scoped.extract.signature.equals(ready_program.extract.signature)
     finally:
-        factory.args[1].close()
+        loop.close()
 
 
-async def test_wire_wrapped_empty_submit_triggers_recoverable_retry(settings, tmp_path):
-    sandbox = LocalSandbox(tmp_path)
-    write_skill(tmp_path, "report-skill")
-    selection = select_skills(settings, SkillRegistry.load(tmp_path), "Answer", ["report-skill"])
-    events = []
-    telemetry = TurnTelemetry()
+async def test_blank_submit_retries_plain_and_fails_cleanly_when_wired(settings, tmp_path):
+    # Plain (non-wired) blank SUBMIT retries in-loop and submits cleanly on step 2.
+    plain_sandbox = LocalSandbox(tmp_path)
+    plain_events = []
+    plain_telemetry = TurnTelemetry()
 
-    async def emit(_run_id, event):
-        events.append(event)
+    async def plain_emit(_run_id, event):
+        plain_events.append(event)
 
-    root_lm = DummyLM(
-        [
-            {"plan": "Accidentally submit blank answer", "code": "SUBMIT('   ', [])"},
-            {"plan": "Submit real answer", "code": "SUBMIT('verified answer', [])"},
-        ]
-    )
-    result = await run_workspace_task(
+    plain_result = await run_workspace_task(
         Workspace(
             settings,
             inputs=WorkspaceInputs(task="Answer", files_manifest=[], memories=[]),
             interpreter_factory=make_interpreter_factory(
-                sandbox, settings, asyncio.get_running_loop()
+                plain_sandbox, settings, asyncio.get_running_loop()
             ),
-            run_id="empty-submit",
-            emit=emit,
-            selection=selection,
-            telemetry=telemetry,
-            root_lm=root_lm,
+            run_id="plain-empty-submit",
+            emit=plain_emit,
+            telemetry=plain_telemetry,
+            root_lm=DummyLM(
+                [
+                    {"plan": "Accidentally submit blank answer", "code": "SUBMIT('   ', [])"},
+                    {"plan": "Submit real answer", "code": "SUBMIT('verified answer', [])"},
+                ]
+            ),
             sub_lm=DummyLM([]),
         )
     )
-    assert result.answer == "verified answer"
-    assert telemetry.completion == "submit"
-    assert telemetry.python_errors == 1
+    assert plain_result.answer == "verified answer"
+    assert plain_telemetry.completion == "submit"
+    assert plain_telemetry.python_errors == 1
     assert any(
         isinstance(event, PythonExecFailedEvent) and "nonempty answer" in event.error
-        for event in events
+        for event in plain_events
     )
-    submissions = [
-        event
-        for event in events
-        if isinstance(event, PythonExecCompletedEvent) and event.submission
-    ]
-    assert len(submissions) == 1
+
+    # Wired (skill turn) blank SUBMIT ends RLM.forward(), flushes PythonExecFailedEvent so UI
+    # never hangs in input-streaming, emits no submission frame, and raises CodeExecutionError.
+    wired_sandbox = LocalSandbox(tmp_path)
+    write_skill(tmp_path, "report-skill")
+    selection = select_skills(settings, SkillRegistry.load(tmp_path), "Answer", ["report-skill"])
+    frames: list[dict] = []
+
+    async def send(frame: dict) -> None:
+        frames.append(frame)
+
+    stream = UiStream("wired-empty-submit", send)
+    wired_events = []
+
+    async def wired_emit(run_id, event):
+        wired_events.append(event)
+        await stream.publish(run_id, event)
+
+    with pytest.raises(dspy.CodeExecutionError, match="final answer"):
+        await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Answer", files_manifest=[], memories=[]),
+                interpreter_factory=make_interpreter_factory(
+                    wired_sandbox, settings, asyncio.get_running_loop()
+                ),
+                run_id="wired-empty-submit",
+                emit=wired_emit,
+                selection=selection,
+                root_lm=DummyLM(
+                    [{"plan": "Accidentally submit blank answer", "code": "SUBMIT('   ', [])"}]
+                ),
+                sub_lm=DummyLM([]),
+            )
+        )
+    assert any(isinstance(event, PythonExecFailedEvent) for event in wired_events)
+    assert not any(
+        isinstance(event, PythonExecCompletedEvent) and event.submission for event in wired_events
+    )
+    assert not [frame for frame in frames if frame.get("type") == "data-python-submission"]
 
 
 async def test_rejected_submit_suppresses_submission_event_and_counts_python_errors(
@@ -1312,104 +1409,39 @@ async def test_multimodal_llm_query_sends_image_part_and_redacts_ui_prompt(
     assert "base64," not in started.child.prompt
 
 
-def test_summarize_query_argument_redacts_media_wire_objects_and_data_uris(tmp_path):
-    tiny_png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
-    (tmp_path / "a.png").write_bytes(tiny_png)
-    (tmp_path / "b.pdf").write_bytes(b"%PDF-1.4\n")
-    (tmp_path / "c.wav").write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
-    img = dspy.Image.from_path(tmp_path / "a.png")
-    fil = dspy.File.from_path(tmp_path / "b.pdf")
-    aud = dspy.Audio.from_path(tmp_path / "c.wav")
-    wire = Wire()
-
-    uri = "data:image/svg+xml;base64,QUJDRA=="
-    for label in (
-        {"__dspy__": uri},
-        {"__dspy__": "object", "import": uri},
-        {"__dspy__": "object", "fields": {"audio_format": uri}},
-    ):
-        assert "QUJDRA" not in _summarize_query_argument(label)
-    assert _summarize_query_argument("plain text") == "plain text"
+def test_prompt_preview_redacts_media_parts_and_data_uris():
+    assert _prompt_preview("plain text", 500) == "plain text"
     assert (
-        _summarize_query_argument("prefix data:image/jpeg;base64,/9j/4AAQ== suffix")
+        _prompt_preview("prefix data:image/jpeg;base64,/9j/4AAQ== suffix", 500)
         == "prefix [data:image/jpeg] suffix"
     )
     assert (
-        _summarize_query_argument("payload data:text/plain;charset=utf-8;base64,SGVsbG8-_w== end")
+        _prompt_preview("payload data:text/plain;charset=utf-8;base64,SGVsbG8-_w== end", 500)
         == "payload [data:text/plain] end"
     )
-    assert _summarize_query_argument([wire.encode(img), wire.encode(fil), wire.encode(aud)]) == [
-        "[dspy.Image (image/png)]",
-        "[dspy.File (application/pdf)]",
-        "[dspy.Audio (audio/wav)]",
-    ]
-    assert _summarize_query_argument([img, fil, aud, wire.encode(b"raw")]) == [
-        "[dspy.Image (image/png)]",
-        "[dspy.File (application/pdf)]",
-        "[dspy.Audio (audio/wav)]",
-        "[bytes]",
-    ]
-    tuple_summary = _summarize_query_argument(
-        ("Describe", img, b"raw-bytes", bytearray(b"more"), object())
-    )
-    assert tuple_summary[:4] == ["Describe", "[dspy.Image (image/png)]", "[bytes]", "[bytes]"]
-    assert "base64," not in json.dumps(tuple_summary)
-    assert _summarize_query_argument(wire.encode(("Describe", img))) == [
-        "Describe",
-        "[dspy.Image (image/png)]",
-    ]
-
-    # D2.1: Non-string dict keys and data-URI keys summarize cleanly for json.dumps.
     b64 = "A" * 128
-    non_str_keys = {
-        (1, 2): "tuple-val",
-        b"raw-key": "bytes-val",
-        frozenset({"k"}): "fset-val",
-        f"data:image/png;base64,{b64}": "uri-key-val",
-        object(): "obj-val",
-    }
-    summarized_map = _summarize_query_argument(non_str_keys)
-    dumped_map = json.dumps(summarized_map)
-    assert b64 not in dumped_map
-    assert summarized_map["[1, 2]"] == "tuple-val"
-    assert summarized_map["[bytes]"] == "bytes-val"
-    assert summarized_map['["k"]'] == "fset-val"
-    assert summarized_map["[data:image/png]"] == "uri-key-val"
-
-    # D2.2: Native sets/frozensets, uppercase BASE64, and quoted comma MIME params redact cleanly.
-    set_dumped = json.dumps(
-        _summarize_query_argument({f"data:image/png;base64,{b64}", b"secret-bytes"})
-    )
-    assert b64 not in set_dumped and "secret-bytes" not in set_dumped
-    fset_dumped = json.dumps(_summarize_query_argument(frozenset({f"data:image/png;BASE64,{b64}"})))
-    assert b64 not in fset_dumped and "[data:image/png]" in fset_dumped
     assert (
-        _summarize_query_argument(f'prefix data:text/plain;name="a,b.txt";BASE64,{b64} suffix')
+        _prompt_preview(f'prefix data:text/plain;name="a,b.txt";BASE64,{b64} suffix', 500)
         == "prefix [data:text/plain] suffix"
     )
-
-    # D2.3: Circular containers, DAGs, and deep nesting never crash with RecursionError.
-    shared = {"x": 1}
-    assert _summarize_query_argument([shared, shared]) == [{"x": 1}, {"x": 1}]
-
-    circular_dict: dict[str, typing.Any] = {}
-    circular_dict["self"] = circular_dict
-    assert _summarize_query_argument(circular_dict) == {"self": "[circular]"}
-    assert json.dumps(_summarize_query_argument(circular_dict)) == '{"self": "[circular]"}'
-
-    circular_list: list[typing.Any] = []
-    circular_list.append(circular_list)
-    assert _summarize_query_argument(circular_list) == ["[circular]"]
-
-    root: list[typing.Any] = []
-    cursor = root
-    for _ in range(100):
-        nxt: list[typing.Any] = []
-        cursor.append(nxt)
-        cursor = nxt
-    assert "[max-depth]" in json.dumps(_summarize_query_argument(root))
+    request = Request(
+        model="openai/vision",
+        messages=(
+            Message(
+                role="user",
+                parts=(
+                    TextPart("Inspect"),
+                    ImagePart(media_type="image/png", data="iVBORw0KGgo="),
+                    DocumentPart(media_type="application/pdf", data="JVBERi0="),
+                    AudioPart(media_type="audio/wav", data="UklGRg=="),
+                ),
+            ),
+        ),
+    )
+    assert (
+        _prompt_preview(request, 500)
+        == "Inspect [dspy.Image (image/png)] [dspy.File (application/pdf)] [dspy.Audio (audio/wav)]"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1520,9 +1552,9 @@ async def test_rejected_wire_submit_unwraps_top_level_values_without_mutating_fi
     completed = [event for event in events if isinstance(event, PythonExecCompletedEvent)]
     assert [event.submission for event in completed] == [False, False, False, True]
     assert [event.output for event in completed] == [
-        {"answer": "only"},
-        {"answer": "bad", "artifact_paths": "not-a-list"},
-        {"answer": "bad", "artifact_paths": [123]},
+        "SUBMIT rejected; retrying",
+        "SUBMIT rejected; retrying",
+        "SUBMIT rejected; retrying",
         {"answer": "recovered", "artifact_paths": ["a.csv"]},
     ]
     for event in completed:
@@ -1530,106 +1562,6 @@ async def test_rejected_wire_submit_unwraps_top_level_values_without_mutating_fi
 
     submission_frames = [frame for frame in frames if frame.get("type") == "data-python-submission"]
     assert len(submission_frames) == 1
-
-    # Also verify direct _parse_submission / _submission_event_output edge cases.
-    wire = Wire()
-
-    def envelope(value):
-        return {"__dspy__": "wire", "session": "s1", "value": wire.encode(value)}
-
-    assert _parse_submission(
-        {"answer": envelope(3.14), "artifact_paths": envelope(("a.csv",))}
-    ) == {
-        "answer": "3.14",
-        "artifact_paths": ["a.csv"],
-    }
-    assert _parse_submission({"answer": envelope("   "), "artifact_paths": envelope([])}) is None
-    assert _parse_submission({"answer": envelope("ok"), "artifact_paths": envelope(None)}) is None
-    assert _submission_event_output(
-        {"answer": envelope("ok"), "artifact_paths": envelope(None)}
-    ) == ({"answer": "ok", "artifact_paths": None}, False)
-
-    # D1.1: Wire-encoded non-JSON values (Decimal, UUID, date, StrEnum, media) match DSPy 3.5.1.
-    class _ArtifactPath(enum.StrEnum):
-        CSV = "artifacts/a.csv"
-
-    sample_uid = UUID("12345678-1234-5678-1234-567812345678")
-    assert _parse_submission(
-        {
-            "answer": envelope(decimal.Decimal("1.50")),
-            "artifact_paths": envelope([_ArtifactPath.CSV]),
-        }
-    ) == {"answer": "1.50", "artifact_paths": ["artifacts/a.csv"]}
-    assert _parse_submission(
-        {
-            "answer": envelope(sample_uid),
-            "artifact_paths": envelope((_ArtifactPath.CSV,)),
-        }
-    ) == {"answer": str(sample_uid), "artifact_paths": ["artifacts/a.csv"]}
-    assert _parse_submission(
-        {
-            "answer": envelope(datetime.date(2026, 1, 2)),
-            "artifact_paths": envelope([]),
-        }
-    ) == {"answer": "2026-01-02", "artifact_paths": []}
-
-    img = dspy.Image(url="data:image/png;base64,iVBORw0KGgo=")
-    aud = dspy.Audio(data="AAAA", audio_format="wav")
-    assert _parse_submission({"answer": envelope(img), "artifact_paths": envelope([])}) == {
-        "answer": "[dspy.Image (image/png)]",
-        "artifact_paths": [],
-    }
-    assert _parse_submission({"answer": envelope(aud), "artifact_paths": envelope([])}) == {
-        "answer": "[dspy.Audio (audio/wav)]",
-        "artifact_paths": [],
-    }
-
-    # D1.2 & D1.3: Non-Mapping wire envelopes, nested wire tags, and live media stay JSON-safe.
-    assert _submission_event_output(envelope("hello")) == ("hello", False)
-    assert _submission_event_output(envelope(img)) == ("[dspy.Image (image/png)]", False)
-
-    rejected_wire_media, sub = _submission_event_output(
-        {"answer": envelope(b"secret"), "artifact_paths": envelope([img, aud])}
-    )
-    assert sub is False
-    assert rejected_wire_media == {
-        "answer": "[bytes]",
-        "artifact_paths": ["[dspy.Image (image/png)]", "[dspy.Audio (audio/wav)]"],
-    }
-    dumped_rejected = json.dumps(rejected_wire_media)
-    assert "__dspy__" not in dumped_rejected and "iVBORw0KGgo=" not in dumped_rejected
-
-    for live_rejected in ({"answer": "ok", "artifact_paths": [img, aud]}, img, aud):
-        sanitized, sub = _submission_event_output(live_rejected)
-        assert sub is False
-        dumped_live = json.dumps(sanitized)
-        assert "iVBORw0KGgo=" not in dumped_live and "AAAA" not in dumped_live
-
-    malformed_wire, sub = _submission_event_output(
-        {
-            "answer": envelope("ok"),
-            "artifact_paths": {
-                "__dspy__": "wire",
-                "session": "s1",
-                "value": {"__dspy__": "unknown_tag", "blob": "data:image/png;base64,AAAA"},
-            },
-        }
-    )
-    assert sub is False
-    assert malformed_wire == {"answer": "ok", "artifact_paths": "[dspy.unknown_tag]"}
-    assert "__dspy__" not in json.dumps(malformed_wire)
-
-    # Non-string / unhashable __dspy__ tags never raise TypeError during event rendering.
-    unhashable_tag, sub = _submission_event_output(
-        {"answer": "ok", "artifact_paths": [{"__dspy__": []}]}
-    )
-    assert sub is False
-    assert unhashable_tag == {"answer": "ok", "artifact_paths": [{"__dspy__": []}]}
-    assert json.loads(json.dumps(unhashable_tag)) == unhashable_tag
-
-    dict_tag = _summarize_query_argument({"__dspy__": {"nested": 1}})
-    assert dict_tag == {"__dspy__": {"nested": 1}}
-    assert json.loads(json.dumps(dict_tag)) == dict_tag
 
 
 async def test_wired_submit_non_json_types_and_strenum_match_dspy_end_to_end(settings, tmp_path):
@@ -1685,163 +1617,6 @@ async def test_wired_submit_non_json_types_and_strenum_match_dspy_end_to_end(set
     assert len([f for f in frames if f.get("type") == "data-python-submission"]) == 1
 
 
-def test_delegation_budget_observe_counts_tuples_wire_tuples_and_empty_batches():
-    wire = Wire()
-
-    def envelope(value):
-        return {"__dspy__": "wire", "session": "s1", "value": wire.encode(value)}
-
-    budget = DelegationBudget(8)
-    telemetry = TurnTelemetry()
-
-    assert budget.observe("llm_query_batched", [("a", "b", "c")], {}, telemetry)[0] == 3
-    assert budget.observe("llm_query_batched", [envelope(("d", "e"))], {}, telemetry)[0] == 2
-    assert budget.observe("llm_query_batched", [wire.encode(("f", "g"))], {}, telemetry)[0] == 2
-    assert budget.observe("llm_query_batched", [[]], {}, telemetry)[0] == 0
-    assert budget.observe("llm_query_batched", [()], {}, telemetry)[0] == 0
-    assert budget.observe("llm_query_batched", [envelope(())], {}, telemetry)[0] == 0
-    assert telemetry.sub_lm_queries == 7
-
-    # Remaining budget is 1: empty batch still succeeds, 2-tuple raises budget limit.
-    assert budget.observe("llm_query_batched", [], {"prompts": []}, telemetry)[0] == 0
-    with pytest.raises(dspy.CodeExecutionError, match="Shared sub-LM call limit reached"):
-        budget.observe("llm_query_batched", [envelope(("x", "y"))], {}, telemetry)
-
-
-def test_submission_parity_with_dspy_for_host_tools_failed_wire_and_invalid_media():
-    class _BinaryCodec(dspy.SandboxSerializable):
-        def __init__(self, payload: bytes) -> None:
-            self.payload = payload
-
-        def sandbox_setup(self) -> str:
-            return "import base64"
-
-        def to_sandbox(self) -> bytes:
-            return self.payload
-
-        def sandbox_assignment(self, var_name: str, data_expr: str) -> str:
-            return f"{var_name} = base64.b64decode({data_expr})"
-
-        def rlm_preview(self, max_chars: int = 500) -> str:
-            return "_BinaryCodec"
-
-    def spawn_agent(task: str) -> dict:
-        """Delegate."""
-        return {}
-
-    host_tool = dspy.Tool(spawn_agent)
-    guest_wire = GuestValues()
-    guest_tool = HostTool(Wire().encode(host_tool), lambda **_kw: None, guest_wire)
-    secret_b64 = "U0VDUkVUUEFZTE9BRDEyMzQ1Njc4OTA="
-    aud = dspy.Audio(data=secret_b64, audio_format="wav")
-    rlm_prog = dspy.RLM(WorkspaceTask)
-
-    # Bug 1: [dspy.Audio, HostTool] wire payload matches DSPy acceptance without leaking wire/b64.
-    session = SandboxSession({"spawn_agent": host_tool})
-    raw_pair = {
-        "answer": {
-            "__dspy__": "wire",
-            "session": session.id,
-            "value": guest_wire.encode([aud, guest_tool]),
-        },
-        "artifact_paths": {"__dspy__": "wire", "session": session.id, "value": []},
-    }
-    tok = dspy_rlm._repl_session.set(session)
-    try:
-        dspy_parsed, dspy_err = rlm_prog._process_final_output(
-            dspy.FinalOutput(raw_pair), ["answer", "artifact_paths"]
-        )
-    finally:
-        dspy_rlm._repl_session.reset(tok)
-        session.close()
-
-    fleet_out, fleet_submitted = _submission_event_output(raw_pair)
-    assert dspy_parsed is not None and dspy_err is None
-    assert fleet_submitted is True
-    dumped_pair = json.dumps(fleet_out)
-    assert "__dspy__" not in dumped_pair
-    assert secret_b64 not in dumped_pair
-
-    # Failed wire envelopes (codec, [aud, codec], ref, nested wire, unknown tag, bad paths)
-    # must never be accepted as submissions and must strip wire tags and base64 payloads.
-    codec_bytes = b"\x80\xffTOP_SECRET_CODEC_PAYLOAD_12345"
-    codec_b64 = base64.b64encode(codec_bytes).decode()
-    codec_node = guest_wire.encode(_BinaryCodec(codec_bytes))
-
-    def envelope(inner):
-        return {"__dspy__": "wire", "session": "s1", "value": inner}
-
-    for raw_bad_wire in (
-        {"answer": envelope(codec_node), "artifact_paths": envelope([])},
-        {
-            "answer": envelope([guest_wire.encode(aud), codec_node]),
-            "artifact_paths": envelope([]),
-        },
-        {"answer": envelope({"__dspy__": "ref", "ref": 0}), "artifact_paths": envelope([])},
-        {
-            "answer": envelope(envelope(guest_wire.encode(aud))),
-            "artifact_paths": envelope([]),
-        },
-        {
-            "answer": envelope({"__dspy__": "future_tag", "base64": secret_b64}),
-            "artifact_paths": envelope([]),
-        },
-        {"answer": envelope("ok"), "artifact_paths": envelope(codec_node)},
-    ):
-        assert _parse_submission(raw_bad_wire) is None
-        sanitized, submitted = _submission_event_output(raw_bad_wire)
-        assert submitted is False
-        dumped = json.dumps(sanitized)
-        assert "__dspy__" not in dumped
-        assert secret_b64 not in dumped
-        assert codec_b64 not in dumped
-
-    # Bug 2: invalid media instances rejected by dspy.RLM._process_final_output stay unsubmitted.
-    for bad_media in (
-        dspy.File(filename="a.pdf"),
-        dspy.File(file_data="raw-not-data-uri", filename="a.pdf"),
-        dspy.Audio(data="", audio_format="wav"),
-    ):
-        for raw_bad in (
-            {"answer": bad_media, "artifact_paths": []},
-            {"answer": envelope(guest_wire.encode(bad_media)), "artifact_paths": envelope([])},
-        ):
-            if raw_bad["answer"] is bad_media:
-                dspy_parsed, dspy_err = rlm_prog._process_final_output(
-                    dspy.FinalOutput(raw_bad), ["answer", "artifact_paths"]
-                )
-                assert dspy_parsed is None and (dspy_err or "").startswith("[Type Error]")
-            assert _parse_submission(raw_bad) is None
-            sanitized, submitted = _submission_event_output(raw_bad)
-            assert submitted is False
-            assert "raw-not-data-uri" not in json.dumps(sanitized)
-
-    # Valid media instances remain accepted and redacted across live and wire forms.
-    for valid_media, expected_summary in (
-        (dspy.File(file_id="file-123"), "[dspy.File]"),
-        (
-            dspy.File(file_data=f"data:application/pdf;base64,{secret_b64}", filename="a.pdf"),
-            "[dspy.File (application/pdf)]",
-        ),
-        (dspy.Image(url=f"data:image/png;base64,{secret_b64}"), "[dspy.Image (image/png)]"),
-        (dspy.Image(url=f"data:;base64,{secret_b64}"), "[dspy.Image (text/plain)]"),
-        (aud, "[dspy.Audio (audio/wav)]"),
-    ):
-        dspy_parsed, dspy_err = rlm_prog._process_final_output(
-            dspy.FinalOutput({"answer": valid_media, "artifact_paths": []}),
-            ["answer", "artifact_paths"],
-        )
-        assert dspy_parsed is not None and dspy_err is None
-        for raw_good in (
-            {"answer": valid_media, "artifact_paths": []},
-            {"answer": envelope(guest_wire.encode(valid_media)), "artifact_paths": envelope([])},
-        ):
-            out, submitted = _submission_event_output(raw_good)
-            assert submitted is True
-            assert out == {"answer": expected_summary, "artifact_paths": []}
-            assert secret_b64 not in json.dumps(out)
-
-
 def test_data_uri_redaction_handles_rfc2397_multiline_and_preserves_prose():
     secret = base64.b64encode(b"TOP_SECRET_BINARY_PAYLOAD_" * 5).decode()
     multiline = base64.encodebytes(b"TOP_SECRET_BINARY_PAYLOAD_" * 5).decode()
@@ -1849,84 +1624,62 @@ def test_data_uri_redaction_handles_rfc2397_multiline_and_preserves_prose():
     multiline_crlf = multiline.replace("\n", "\r\n")
     pem64 = "\n".join(["A" * 64, "B" * 64, "C" * 12])
 
-    # RFC 2397 omitted media types (including charset params and live dspy.Image).
+    # RFC 2397 omitted media types (including charset params).
     for uri in (
         f"data:;base64,{secret}",
         f"data:;charset=utf-8;base64,{secret}",
         f"DATA:;CHARSET=UTF-8;BASE64,{secret}",
     ):
-        redacted = _summarize_query_argument(uri)
+        redacted = _redact_data_uris(uri)
         assert redacted == "[data:text/plain]"
         assert secret not in redacted
-    assert (
-        _summarize_query_argument(dspy.Image(url=f"data:;base64,{secret}"))
-        == "[dspy.Image (text/plain)]"
-    )
 
     # Standalone & embedded multi-line base64.encodebytes / CRLF / PEM data URIs.
-    standalone = _summarize_query_argument(f"data:image/png;base64,{multiline}")
+    standalone = _redact_data_uris(f"data:image/png;base64,{multiline}")
     assert "[data:image/png]" in standalone
     for line in multiline.splitlines():
         assert line not in standalone
 
+    assert _redact_data_uris(f"data:image/png;base64,{multiline_60}") == "[data:image/png]\n"
+    assert _redact_data_uris(f"data:image/png;base64,{multiline_crlf}") == "[data:image/png]\r\n"
     assert (
-        _summarize_query_argument(f"data:image/png;base64,{multiline_60}") == "[data:image/png]\n"
-    )
-    assert (
-        _summarize_query_argument(f"data:image/png;base64,{multiline_crlf}")
-        == "[data:image/png]\r\n"
-    )
-    assert (
-        _summarize_query_argument(f"Look:\ndata:image/png;base64,{multiline}Describe this chart.")
+        _redact_data_uris(f"Look:\ndata:image/png;base64,{multiline}Describe this chart.")
         == "Look:\n[data:image/png]\nDescribe this chart."
     )
     assert (
-        _summarize_query_argument(f"data:;base64,{multiline}Describe this.")
+        _redact_data_uris(f"data:;base64,{multiline}Describe this.")
         == "[data:text/plain]\nDescribe this."
     )
     assert (
-        _summarize_query_argument(f"data:image/png;base64,{pem64}\nDescribe this")
+        _redact_data_uris(f"data:image/png;base64,{pem64}\nDescribe this")
         == "[data:image/png]\nDescribe this"
     )
     assert (
-        _summarize_query_argument(f"![img](data:image/png;base64,{multiline.rstrip()})")
+        _redact_data_uris(f"![img](data:image/png;base64,{multiline.rstrip()})")
         == "![img]([data:image/png])"
     )
-    assert (
-        _summarize_query_argument(dspy.Image(url=f"data:image/png;base64,{multiline}"))
-        == "[dspy.Image (image/png)]"
-    )
-    # Escaped newlines in submitted list/dict string representations also redact all lines.
-    submitted_list, ok = _submission_event_output(
-        {"answer": [f"data:image/png;base64,{multiline}"], "artifact_paths": []}
-    )
-    assert ok is True
+    # Escaped newlines in repr strings also redact all lines.
+    redacted_repr = _redact_data_uris(repr([f"data:image/png;base64,{multiline}"]))
     for line in multiline.splitlines():
-        assert line not in submitted_list["answer"]
+        assert line not in redacted_repr
 
     # Normal prose on the following line is never swallowed.
     assert (
-        _summarize_query_argument("data:image/png;base64,AAAA\nDescribe this")
+        _redact_data_uris("data:image/png;base64,AAAA\nDescribe this")
         == "[data:image/png]\nDescribe this"
     )
+    assert _redact_data_uris("data:image/png;base64,AAAA\nDescribe") == "[data:image/png]\nDescribe"
     assert (
-        _summarize_query_argument("data:image/png;base64,AAAA\nDescribe")
-        == "[data:image/png]\nDescribe"
+        _redact_data_uris("data:image/png;base64,AAAA==\nDescribe") == "[data:image/png]\nDescribe"
     )
     assert (
-        _summarize_query_argument("data:image/png;base64,AAAA==\nDescribe")
-        == "[data:image/png]\nDescribe"
-    )
-    assert (
-        _summarize_query_argument(
+        _redact_data_uris(
             f"data:image/png;base64,{base64.encodebytes(b'A' * 57).decode()}Describe this"
         )
         == "[data:image/png]\nDescribe this"
     )
     assert (
-        _summarize_query_argument(
-            f"Use data:text/plain; it works with data:image/png;base64,{secret}"
-        )
+        _redact_data_uris(f"Use data:text/plain; it works with data:image/png;base64,{secret}")
         == "Use data:text/plain; it works with [data:image/png]"
     )
 
@@ -1944,7 +1697,7 @@ def test_data_uri_redaction_handles_rfc2397_multiline_and_preserves_prose():
         "data:image/png;base64," + ("A" * 76 + "\\n") * 1500 + "B" * 50_000 + "!",
     ):
         started = time.perf_counter()
-        _summarize_query_argument(pathological)
+        _redact_data_uris(pathological)
         assert (time.perf_counter() - started) < 0.1
 
 
@@ -1970,7 +1723,7 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
             "\npath/to/dir",
         ):
             assert (
-                _summarize_query_argument(f"data:image/png;base64,{payload}{suffix}")
+                _redact_data_uris(f"data:image/png;base64,{payload}{suffix}")
                 == f"[data:image/png]{suffix}"
             )
 
@@ -1988,7 +1741,7 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
             "\npath/to/dir",
         ):
             assert (
-                _summarize_query_argument(f"data:image/png;base64,{wrapped_width_single}{suffix}")
+                _redact_data_uris(f"data:image/png;base64,{wrapped_width_single}{suffix}")
                 == f"[data:image/png]{suffix}"
             )
 
@@ -2011,7 +1764,7 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
             (f"See data:image/png;base64,{ml}....", "See [data:image/png]...."),
             (f"See data:image/png;base64,{ml}; next", "See [data:image/png]; next"),
         ):
-            redacted = _summarize_query_argument(text)
+            redacted = _redact_data_uris(text)
             assert redacted == expected
             for line in ml.splitlines():
                 assert line not in redacted
@@ -2020,28 +1773,22 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
     ml_padded = multiline_cases[0]
     ml_full = multiline_cases[3]
     assert (
-        _summarize_query_argument(
-            f"data:image/png;base64,{b64_416}\ndata:image/jpeg;base64,{b64_416}"
-        )
+        _redact_data_uris(f"data:image/png;base64,{b64_416}\ndata:image/jpeg;base64,{b64_416}")
         == "[data:image/png]\n[data:image/jpeg]"
     )
     assert (
-        _summarize_query_argument(
-            f"data:image/png;base64,{ml_full}\ndata:image/jpeg;base64,{ml_full}"
-        )
+        _redact_data_uris(f"data:image/png;base64,{ml_full}\ndata:image/jpeg;base64,{ml_full}")
         == "[data:image/png]\n[data:image/jpeg]"
     )
     assert (
-        _summarize_query_argument(
-            f"data:image/png;base64,{ml_padded}, data:image/jpeg;base64,{ml_padded}"
-        )
+        _redact_data_uris(f"data:image/png;base64,{ml_padded}, data:image/jpeg;base64,{ml_padded}")
         == "[data:image/png], [data:image/jpeg]"
     )
 
     # Short unpadded final lines before inline prose, including the 1–3 quad tails.
     for short_quads in (1, 2, 3, 4, 14):
         short_wrapped = "QUFB" * 19 + "\n" + "QUFB" * short_quads
-        redacted = _summarize_query_argument(f"data:image/png;base64,{short_wrapped} please")
+        redacted = _redact_data_uris(f"data:image/png;base64,{short_wrapped} please")
         assert redacted == "[data:image/png] please"
         for line in short_wrapped.splitlines():
             assert line not in redacted
@@ -2051,7 +1798,7 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
         ml = base64.encodebytes((b"TOP_SECRET_BINARY_PAYLOAD_" * 10)[:nbytes]).decode()
         lines = ml.splitlines()
         for suffix in (" please", ", describe it", "."):
-            assert _summarize_query_argument(f"data:image/png;base64,{ml.rstrip()}{suffix}") == (
+            assert _redact_data_uris(f"data:image/png;base64,{ml.rstrip()}{suffix}") == (
                 f"[data:image/png]{suffix}"
             )
         for text in (
@@ -2060,6 +1807,6 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
             f"data:image/png;base64,{ml.replace('\n', '\r\n')}",
             repr([f"data:image/png;base64,{ml}"]),
         ):
-            redacted = _summarize_query_argument(text)
+            redacted = _redact_data_uris(text)
             for line in lines:
                 assert line not in redacted

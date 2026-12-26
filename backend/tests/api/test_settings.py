@@ -76,7 +76,7 @@ async def test_chat_model_reports_and_persists_model_bound_effort(offline, model
     model = (await offline.client.get(url)).json()
     assert model["id"] == original["model"]
     assert "Luna" in model["label"]
-    assert model["efforts"] == ["none", "low", "medium", "high", "xhigh", "max"]
+    assert model["efforts"] == ["low", "medium", "high"]
     assert model["effort"] is None
     assert (
         await offline.client.patch(offline.base, json={"reasoning_override": original})

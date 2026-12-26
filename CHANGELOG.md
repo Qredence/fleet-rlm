@@ -7,6 +7,17 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - Menus and popovers grow from their button, dialogs and sheets open softly and close faster, and sections open and close smoothly. Buttons shrink slightly when pressed, and focus rings appear at once. With reduced motion, only a short fade is left.
+- Nested recursive sub-agents now run through DSPy 3.5.1's native sandbox `dspy.RLM(...)` API instead of a custom `spawn_agent` tool, using DSPy's built-in `max_llm_calls` allowance, `rlm_max_depth` enforcement, and root-only isolation for session and project discovery tools. Updated the bundled `recursive-synthesis` skill and agent evaluation dataset to match.
+- Migrated the backend strictly onto public DSPy 3.5.1 APIs (`dspy.track_usage`, `dspy.lm15.LMRouter`, `lm.supports_reasoning`, `lm.supports_decision_requests`, and `BaseCallback`) and top-level `daytona.v2` imports, removing host-side wire decoding, prompt rewriting, and `dspy.Evaluate` monkey-patching.
+- Direct providers whose `/models` API does not publish thinking levels now fall back to the standard `low`, `medium`, and `high` levels whenever DSPy reports `supports_reasoning`; providers publishing levels in `/models` keep their reported lists unchanged.
+
+### Fixed
+
+- Cancelling or timing out a turn while nested `dspy.RLM(...)` sub-agents are active now aborts nested Daytona workers before the root worker and cancels pending cross-thread futures cleanly, avoiding disconnect and shutdown deadlocks.
+
+### Removed
+
+- The custom `spawn_agent` host tool and `fleet_rlm.dspy_internals`.
 
 ## [0.17.0](https://github.com/Qredence/fleet-rlm/compare/v0.16.0...v0.17.0)
 

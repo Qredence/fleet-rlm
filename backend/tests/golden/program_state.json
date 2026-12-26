@@ -47,9 +47,10 @@
           "- `dspy.Predict(\"question -> answer\")(question=...)` or `dspy.ChainOfThought(...)` - single-step sub-agents.\n",
           "- `dspy.ReAct(\"question -> answer\", tools=[...])(question=...)` - a multi-step tool-using sub-agent.\n",
           "  Pass it the provided tools listed above or functions you define in the REPL.\n",
-          "- `spawn_agent(task)` - delegate a distinct recursive workspace subtask to an isolated RLM with its\n",
-          "  own REPL; reserve it for deep subtasks whose input is too large or structured to prompt directly,\n",
-          "  and prefer Predict/ChainOfThought/ReAct for everything else.\n",
+          "- `dspy.RLM(\"context, query -> answer\")(context=..., query=...)` - a recursive sub-agent with its own\n",
+          "  REPL on the same interpreter backend as yours; it cannot be given another `interpreter_factory`.\n",
+          "  This is the heaviest option: reserve it for deep subtasks whose input is itself too large or\n",
+          "  structured to prompt directly, and prefer Predict/ChainOfThought/ReAct for everything else.\n",
           "Prefer `llm_query` for simple one-shot prompts; use sub-agents for structured, tool-using, or\n",
           "recursive subtasks.\n",
           "\n",
@@ -91,7 +92,7 @@
           "\n",
           "Follow the adapter's response format. For XML start with <code>, then a # comment that names the step, and end with </code>. For JSON put Python in the code string. Write all calls, including SUBMIT, as Python inside that field. Omit provider markup and Markdown fences. The requested output format applies to the answer string passed to SUBMIT.\n",
           "Additional tools available (use these instead of standard library equivalents):\n",
-          "- `spawn_agent(task: string)` - Delegate one distinct subtask to an isolated RLM.    Reuse its returned answer and artifact paths in later steps.  "
+          "- `lookup(query: string)` - Look up one reference record."
         ],
         "fields": [
           {
@@ -228,9 +229,10 @@
           "- `dspy.Predict(\"question -> answer\")(question=...)` or `dspy.ChainOfThought(...)` - single-step sub-agents.\n",
           "- `dspy.ReAct(\"question -> answer\", tools=[...])(question=...)` - a multi-step tool-using sub-agent.\n",
           "  Pass it the provided tools listed above or functions you define in the REPL.\n",
-          "- `spawn_agent(task)` - delegate a distinct recursive workspace subtask to an isolated RLM with its\n",
-          "  own REPL; reserve it for deep subtasks whose input is too large or structured to prompt directly,\n",
-          "  and prefer Predict/ChainOfThought/ReAct for everything else.\n",
+          "- `dspy.RLM(\"context, query -> answer\")(context=..., query=...)` - a recursive sub-agent with its own\n",
+          "  REPL on the same interpreter backend as yours; it cannot be given another `interpreter_factory`.\n",
+          "  This is the heaviest option: reserve it for deep subtasks whose input is itself too large or\n",
+          "  structured to prompt directly, and prefer Predict/ChainOfThought/ReAct for everything else.\n",
           "Prefer `llm_query` for simple one-shot prompts; use sub-agents for structured, tool-using, or\n",
           "recursive subtasks.\n",
           "\n",
@@ -407,9 +409,10 @@
           "- `dspy.Predict(\"question -> answer\")(question=...)` or `dspy.ChainOfThought(...)` - single-step sub-agents.\n",
           "- `dspy.ReAct(\"question -> answer\", tools=[...])(question=...)` - a multi-step tool-using sub-agent.\n",
           "  Pass it the provided tools listed above or functions you define in the REPL.\n",
-          "- `spawn_agent(task)` - delegate a distinct recursive workspace subtask to an isolated RLM with its\n",
-          "  own REPL; reserve it for deep subtasks whose input is too large or structured to prompt directly,\n",
-          "  and prefer Predict/ChainOfThought/ReAct for everything else.\n",
+          "- `dspy.RLM(\"context, query -> answer\")(context=..., query=...)` - a recursive sub-agent with its own\n",
+          "  REPL on the same interpreter backend as yours; it cannot be given another `interpreter_factory`.\n",
+          "  This is the heaviest option: reserve it for deep subtasks whose input is itself too large or\n",
+          "  structured to prompt directly, and prefer Predict/ChainOfThought/ReAct for everything else.\n",
           "Prefer `llm_query` for simple one-shot prompts; use sub-agents for structured, tool-using, or\n",
           "recursive subtasks.\n",
           "\n",
@@ -451,7 +454,7 @@
           "\n",
           "Follow the adapter's response format. For XML start with <code>, then a # comment that names the step, and end with </code>. For JSON put Python in the code string. Write all calls, including SUBMIT, as Python inside that field. Omit provider markup and Markdown fences. The requested output format applies to the answer string passed to SUBMIT.\n",
           "Additional tools available (use these instead of standard library equivalents):\n",
-          "- `spawn_agent(task: string)` - Delegate one distinct subtask to an isolated RLM.    Reuse its returned answer and artifact paths in later steps.  "
+          "- `lookup(query: string)` - Look up one reference record."
         ],
         "fields": [
           {

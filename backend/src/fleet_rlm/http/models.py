@@ -1,6 +1,7 @@
 """Resolve workspace model choices for chat, memory and evaluation."""
 
 import asyncio
+import os
 import re
 from typing import Annotated, Any, cast
 from urllib.parse import urlsplit
@@ -24,7 +25,6 @@ from ..config import (
     RlmMaxOutputChars,
     Settings,
 )
-from ..dspy_internals import select_backend
 from ..runtime import Runtime
 
 ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -196,16 +196,40 @@ def chat_model_label(name: str) -> str:
     return re.sub(r"-(luna|sol|astra|terra)$", lambda match: " " + match[1].title(), label)
 
 
-def _catalog_route(lm: dspy.LM, name: str) -> tuple[str, str | None]:
-    """The model name DSPy sends, and its catalog provider when it goes to that provider itself."""
-    selection = select_backend(lm)
-    if (route := selection.resolution) is None:
-        return name, None
+_STANDARD_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
+
+
+def _provider_base_url(lm: dspy.LM, provider: str) -> str:
+    explicit = lm.kwargs.get("api_base") or lm.kwargs.get("base_url")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    prefix = provider.upper()
+    for suffix in ("_API_BASE", "_BASE_URL"):
+        env_url = os.environ.get(f"{prefix}{suffix}", "").strip()
+        if env_url:
+            return env_url
+    return ""
+
+
+def _direct_route(lm: dspy.LM, fallback_name: str) -> tuple[str, bool]:
+    """Return DSPy's wire model name and whether the LM targets a direct provider endpoint."""
+    route = llm.resolve_lm15_route(lm.model)
+    if route is None:
+        return fallback_name, False
     provider = route.provider.removesuffix("-chat")
     spec = llm.PROVIDER_DIALECTS.get(cast(ProviderDialect, provider))
-    base = selection.clients.get("api_base") or selection.clients.get("base_url")
-    direct = spec and (not base or base.rstrip("/") == spec.default_base_url)
-    return route.model, provider if direct and selection.native else None
+    if spec is None or not isinstance(lm.engine, str) or lm.engine == "litellm":
+        return route.model, False
+    base = _provider_base_url(lm, provider)
+    direct = not base or base.rstrip("/") == spec.default_base_url
+    return route.model, direct
+
+
+def _supports_reasoning(lm: dspy.LM) -> bool:
+    try:
+        return bool(lm.supports_reasoning)
+    except (dspy.DSPyError, ImportError):
+        return False
 
 
 async def primary_chat_model(
@@ -228,9 +252,9 @@ async def primary_chat_model(
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
         lm = llm.settings_lm(effective, selected)
-    name, catalog = _catalog_route(lm, name)
-    if catalog and not efforts:
-        efforts = await asyncio.to_thread(llm.catalog_efforts, catalog, name)
+    name, direct = _direct_route(lm, name)
+    if direct and not efforts and await asyncio.to_thread(_supports_reasoning, lm):
+        efforts = _STANDARD_EFFORTS
     return ChatModel(id=selected, label=chat_model_label(name), efforts=efforts)
 
 

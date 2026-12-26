@@ -1,36 +1,10 @@
-"""Count a turn's model calls and share its budget with delegated runs."""
+"""Record a turn's RLM actions, completion mode, and Python error counts."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from threading import Lock
-from typing import Any, Literal
+from typing import Literal
 
 import dspy
-from dspy import CodeExecutionError
-
-from ..dspy_internals import (
-    LM_TOOL,
-    REPL_ENTRY_KEY,
-    TAG,
-    WIRE_COLLECTIONS,
-    ExtractFallbackMarker,
-    REPLEntry,
-    unwrap,
-)
-
-
-def _batched_call_count(argument: Any) -> int:
-    if isinstance(argument, (list, tuple, set, frozenset)):
-        return len(argument)
-    if (
-        isinstance(argument, Mapping)
-        and argument.keys() == {TAG, "items"}
-        and argument[TAG] in WIRE_COLLECTIONS
-        and isinstance(argument["items"], list)
-    ):
-        return len(argument["items"])
-    return 1
-
 
 _TRAJECTORY_ERROR_PREFIXES = (
     "[Error] SyntaxError",
@@ -48,7 +22,6 @@ class TurnTelemetry:
     started_at: float | None = None
     elapsed_ms: float | None = None
     completion: Literal["submit", "iteration_limit", "unknown"] = "unknown"
-    max_child_depth: int = 0
     python_errors: int = 0
     error_samples: list[str] = field(default_factory=list)
 
@@ -67,49 +40,10 @@ class TurnTelemetry:
             output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
             if output.startswith(prefixes):
                 self.python_error(output)
-        if not getattr(getattr(result, "history", None), "messages", None):
-            return
-        final = result.history.messages[-1]
-        entry = final.get(REPL_ENTRY_KEY)
-        if isinstance(entry, ExtractFallbackMarker):
+        if trajectory and isinstance(trajectory[-1], Mapping):
+            final_output = str(trajectory[-1].get("output", ""))
+            if final_output.startswith("FINAL: "):
+                self.completion = "submit"
+                return
+        if getattr(result, "final_reasoning", None) == "Extract forced final output":
             self.completion = "iteration_limit"
-        elif isinstance(entry, REPLEntry) and "answer" in final and "artifact_paths" in final:
-            self.completion = "submit"
-
-
-class DelegationBudget:
-    """Thread-safe shared sub-LM / child-agent call budget across a rollout tree."""
-
-    def __init__(self, remaining: int) -> None:
-        self._remaining = remaining
-        self._lock = Lock()
-
-    def reserve(self, count: int) -> None:
-        with self._lock:
-            if count > self._remaining:
-                raise CodeExecutionError("Shared sub-LM call limit reached")
-            self._remaining -= count
-
-    def child(self, depth: int, limit: int, telemetry: TurnTelemetry) -> None:
-        if depth >= limit:
-            raise CodeExecutionError("Maximum spawn_agent depth reached")
-        self.reserve(1)
-        telemetry.child_rlms += 1
-        telemetry.max_child_depth = max(telemetry.max_child_depth, depth + 1)
-
-    def observe(
-        self, name: str, args: list, kwargs: dict, telemetry: TurnTelemetry
-    ) -> tuple[int, Any]:
-        argument = None
-        if name == LM_TOOL and (args[0] if args else kwargs.get("op")) != "request":
-            options = args[2] if len(args) > 2 else kwargs.get("options")
-            calls = max(1, int((options or {}).get("n") or 1))
-        elif name in {"llm_query", "llm_query_batched"}:
-            batched = name == "llm_query_batched"
-            argument = unwrap(args[0] if args else kwargs.get("prompts" if batched else "prompt"))
-            calls = _batched_call_count(argument) if batched else 1
-        else:
-            return 0, None
-        self.reserve(calls)
-        telemetry.sub_lm_queries += calls
-        return calls, argument

@@ -1,19 +1,4 @@
 {
-  "agent": [
-    {
-      "name": "spawn_agent",
-      "desc": [
-        "Delegate one distinct subtask to an isolated RLM.\n",
-        "\n",
-        "Reuse its returned answer and artifact paths in later steps.\n"
-      ],
-      "args": {
-        "task": {
-          "type": "string"
-        }
-      }
-    }
-  ],
   "skills": [
     {
       "name": "list_skills",
