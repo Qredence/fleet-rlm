@@ -23,7 +23,7 @@ from mlflow.entities import LiveSpan
 from . import tools
 from .activity import RunActivity
 from .config import Settings
-from .interpreter import Execution, ensure_media_types
+from .interpreter import Execution, SandboxCleanupError, ensure_media_types
 from .rlm import (
     TurnTelemetry,
     WorkspaceAdapter,
@@ -160,8 +160,46 @@ def _observe_workspace(
         yield
 
 
+_RLM_ACTION_INPUTS = frozenset({"history", "variables_info", "iteration"})
+
+
+def _strip_action_fences(code: str) -> str:
+    stripped = code.strip()
+    if "```" not in stripped:
+        return stripped
+    lines = stripped.splitlines()
+    while len(lines) >= 2 and lines[0].strip() == "```" and lines[-1].strip() == "```":
+        lines.pop(0)
+        lines.pop()
+    stripped = "\n".join(lines).strip()
+    if "```" not in stripped:
+        return stripped
+    fence_start = stripped.find("```")
+    _, separator, remainder = stripped[fence_start + 3 :].partition("\n")
+    if not separator:
+        return stripped
+    block_end = remainder.find("```")
+    return remainder[:block_end].strip() if block_end != -1 else remainder.strip()
+
+
+def _matches_action_code(executed: str, action: str) -> bool:
+    exec_lines = executed.strip().splitlines()
+    action_lines = action.strip().splitlines()
+    if not action_lines:
+        return False
+    if exec_lines == action_lines:
+        return executed.strip() != "import dspy"
+    if len(exec_lines) != len(action_lines) + 1:
+        return False
+    # DSPy inserts a single rebind prelude line at the top or after __future__ imports.
+    for index, line in enumerate(action_lines):
+        if exec_lines[index] != line:
+            return exec_lines[index + 1 :] == action_lines[index:]
+    return True
+
+
 class _RunObserver(BaseCallback):
-    """Observe root RLM predictions and direct llm_query sub-LM calls via public callbacks."""
+    """Observe root RLM predictions, nested actions, and direct llm_query calls."""
 
     def __init__(self, run: "_Run", action_predictor: Any, extract_predictor: Any) -> None:
         self._run = run
@@ -169,6 +207,7 @@ class _RunObserver(BaseCallback):
         self._extract_predictor = extract_predictor
         self._lock = Lock()
         self._root_calls: dict[str, str] = {}
+        self._nested_action_parses: set[str] = set()
         self._llm_queries: dict[str, str] = {}
 
     def on_module_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
@@ -192,6 +231,32 @@ class _RunObserver(BaseCallback):
             kind = self._root_calls.pop(call_id, None)
         if kind == "action" and exception is None:
             self._run.set_action(outputs)
+
+    def on_adapter_parse_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
+        with self._lock:
+            if self._root_calls:
+                return
+        signature = inputs.get("signature")
+        if (
+            signature is not None
+            and _RLM_ACTION_INPUTS.issubset(signature.input_fields)
+            and "code" in signature.output_fields
+        ):
+            with self._lock:
+                self._nested_action_parses.add(call_id)
+
+    def on_adapter_parse_end(
+        self, call_id: str, outputs: Any | None, exception: BaseException | None = None
+    ) -> None:
+        with self._lock:
+            if call_id not in self._nested_action_parses:
+                return
+            self._nested_action_parses.discard(call_id)
+        if exception is not None or not isinstance(outputs, Mapping):
+            return
+        code = outputs.get("code")
+        if isinstance(code, str):
+            self._run.record_nested_action(code)
 
     def on_lm_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
         with self._lock:
@@ -277,6 +342,7 @@ class _Run:
         self._nested_interpreters: list[_AbortableInterpreter] = []
         self._pending_futures: set[Future[Any]] = set()
         self._current_action: dspy.Prediction | None = None
+        self._pending_nested_actions: list[str] = []
         self._pending_submission_exec_id: int | None = None
         self.executions = count(1)
         self.execution_instructions = getattr(
@@ -342,8 +408,31 @@ class _Run:
         )
         return [error for error in results if isinstance(error, Exception)]
 
+    def record_nested_action(self, code: str) -> None:
+        stripped = _strip_action_fences(code)
+        if not stripped:
+            return
+        with self.registration:
+            self._pending_nested_actions.append(stripped)
+
+    def _take_nested_action(self, code: str) -> bool:
+        with self.registration:
+            for index, pending in enumerate(self._pending_nested_actions):
+                if _matches_action_code(code, pending):
+                    self._pending_nested_actions.pop(index)
+                    return True
+            return False
+
     async def _abort_nested_on_timeout(self) -> None:
-        await self._abort_nested()
+        errors = await self._abort_nested()
+        if not errors:
+            return
+        cause = (
+            errors[0]
+            if len(errors) == 1
+            else ExceptionGroup("Nested worker cleanup failed", errors)
+        )
+        raise SandboxCleanupError("Nested worker cleanup failed") from cause
 
     async def observe_execution(self, _code: str, execute: Execution) -> str | FinalOutput:
         current = self._take_action()
@@ -376,10 +465,17 @@ class _Run:
         return output
 
     def _nested_observer(self, depth: int):
-        async def observe(_code: str, execute: Execution) -> str | FinalOutput:
+        action_started = False
+
+        async def observe(code: str, execute: Execution) -> str | FinalOutput:
+            nonlocal action_started
+            matched = self._take_nested_action(code)
+            if matched:
+                action_started = True
+            is_setup = not action_started
             token = tools.RUN_DEPTH.set(depth)
             try:
-                return await execute(None)
+                return await execute(None, setup=is_setup)
             finally:
                 tools.RUN_DEPTH.reset(token)
 

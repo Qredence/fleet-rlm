@@ -60,6 +60,7 @@ from fleet_rlm.rlm.adapter import _as_xml
 from fleet_rlm.rlm.program import (
     _ACTION_FORMAT_GUIDANCE,
     _ACTION_GUIDANCE,
+    _LEGACY_SUB_AGENT_INSTRUCTIONS,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
     apply_submission_guidance,
@@ -1810,3 +1811,137 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
             redacted = _redact_data_uris(text)
             for line in lines:
                 assert line not in redacted
+
+
+async def test_nested_rlm_timeout_recovers_wire_input_without_replaying_action(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 3})
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, configured, loop)
+    tiny_png = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Delegate image inspection to a nested RLM",
+                "code": (
+                    "import dspy\n"
+                    f"img = dspy.Image(url={tiny_png!r})\n"
+                    "res = dspy.RLM('img, task -> answer', max_iters=3)(img=img, task='recover')\n"
+                    "SUBMIT(res.answer, [])"
+                ),
+            }
+        ]
+    )
+    sub_lm = DummyLM(
+        [
+            {
+                "plan": "Record side effect and time out",
+                "code": (
+                    "import time\n"
+                    "assert type(img).__name__ == 'Image'\n"
+                    "with open('child-action-count.txt', 'a', encoding='utf-8') as f:\n"
+                    "    f.write('step1\\n')\n"
+                    "time.sleep(6)"
+                ),
+            },
+            {
+                "plan": "Verify wire input survived reset without replaying step1",
+                "code": (
+                    "with open('child-action-count.txt', encoding='utf-8') as f:\n"
+                    "    runs = len(f.read().splitlines())\n"
+                    "SUBMIT(f'{type(img).__name__}:{runs}:{task}:{img.url.startswith(\"data:image/png;base64,\")}')"
+                ),
+            },
+        ]
+    )
+
+    result = await run_workspace_task(
+        Workspace(
+            configured,
+            inputs=WorkspaceInputs(
+                task="Recover nested wire input", files_manifest=[], memories=[]
+            ),
+            interpreter_factory=factory,
+            run_id="nested-wire-recovery",
+            emit=AsyncMock(),
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+        )
+    )
+    assert result.answer == "Image:1:recover:True"
+    # Root worker + initial child worker + recovered child worker, all cleaned up.
+    assert len(sandbox.contexts) == 3 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
+def test_pre_migration_saved_state_replaces_spawn_agent_guidance(settings):
+    base = build_program(settings, [])
+    base_sig = base.generate_action.signature
+    assert base_sig is not None
+    stock_instructions = base_sig.instructions or ""
+    start = stock_instructions.index("\nSub-agents (dspy):\n")
+    end = stock_instructions.index("\nAvailable:\n", start)
+    legacy_instructions = (
+        "Optimized domain rule: always verify totals.\n\n"
+        + stock_instructions[:start]
+        + _LEGACY_SUB_AGENT_INSTRUCTIONS
+        + stock_instructions[end:]
+    )
+    base.generate_action.signature = base_sig.with_instructions(legacy_instructions)
+    legacy_state = base.dump_state()
+
+    restored = build_program(settings, [], optimized_state=legacy_state)
+    restored_instructions = restored.generate_action.signature.instructions or ""
+    assert "spawn_agent(task)" not in restored_instructions
+    assert 'dspy.RLM("context, query -> answer")' in restored_instructions
+    assert "Optimized domain rule: always verify totals." in restored_instructions
+
+    with scoped_program(base, []) as scoped:
+        scoped_instructions = scoped.generate_action.signature.instructions or ""
+        assert "spawn_agent(task)" not in scoped_instructions
+        assert 'dspy.RLM("context, query -> answer")' in scoped_instructions
+        assert "Optimized domain rule: always verify totals." in scoped_instructions
+
+    # Slightly edited GEPA wording inside the legacy sub-agent block still upgrades cleanly.
+    edited_legacy = legacy_instructions.replace(
+        "delegate a distinct recursive workspace subtask", "run a recursive subtask"
+    )
+    base.generate_action.signature = base_sig.with_instructions(edited_legacy)
+    upgraded = build_program(settings, [], optimized_state=base.dump_state())
+    upgraded_instructions = upgraded.generate_action.signature.instructions or ""
+    assert "spawn_agent(task)" not in upgraded_instructions
+    assert 'dspy.RLM("context, query -> answer")' in upgraded_instructions
+    assert "Optimized domain rule: always verify totals." in upgraded_instructions
+
+
+async def test_telemetry_records_iteration_limit_when_last_output_starts_with_final(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"rlm_max_iters": 1})
+    factory = make_interpreter_factory(sandbox, configured, asyncio.get_running_loop())
+    telemetry = TurnTelemetry()
+    root_lm = DummyLM(
+        [
+            {"plan": "Print a draft starting with FINAL:", "code": "print('FINAL: draft')"},
+            {"answer": "extracted at limit", "artifact_paths": []},
+        ]
+    )
+
+    result = await run_workspace_task(
+        Workspace(
+            configured,
+            inputs=WorkspaceInputs(task="Print FINAL draft", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="forced-final-prefix",
+            emit=AsyncMock(),
+            root_lm=root_lm,
+            sub_lm=DummyLM([]),
+            telemetry=telemetry,
+        )
+    )
+    assert result.answer == "extracted at limit"
+    assert result.trajectory[-1]["output"].startswith("FINAL: ")
+    assert telemetry.completion == "iteration_limit"

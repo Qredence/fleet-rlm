@@ -203,7 +203,11 @@ def _provider_base_url(lm: dspy.LM, provider: str) -> str:
     explicit = lm.kwargs.get("api_base") or lm.kwargs.get("base_url")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
-    prefix = provider.upper()
+    prefix = (
+        lm.model.split("/", 1)[0].split(":", 1)[0]
+        if "/" in lm.model or ":" in lm.model
+        else provider
+    ).upper()
     for suffix in ("_API_BASE", "_BASE_URL"):
         env_url = os.environ.get(f"{prefix}{suffix}", "").strip()
         if env_url:

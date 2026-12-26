@@ -23,7 +23,7 @@ from contextlib import (
 )
 from contextvars import Context, copy_context
 from functools import partial
-from typing import Any, Protocol, cast
+from typing import Any, NoReturn, Protocol, cast
 from uuid import uuid4
 
 import dspy
@@ -55,7 +55,8 @@ StdoutObserver = Callable[[str], Awaitable[None]]
 class Execution(Protocol):
     async def __call__(
         self, on_stdout: StdoutObserver | None = None, *, setup: bool = False
-    ) -> str | FinalOutput: ...
+    ) -> str | FinalOutput:
+        raise NotImplementedError
 
 
 ExecutionObserver = Callable[[str, Execution], Awaitable[str | FinalOutput]]
@@ -614,6 +615,31 @@ class DaytonaCodeInterpreter:
                     pending.cancel()
         return output
 
+    async def _handle_timeout(self) -> NoReturn:
+        timeout_error: Exception | None = None
+        try:
+            if self._on_timeout is not None:
+                await self._on_timeout()
+        except Exception as error:
+            timeout_error = error
+        finally:
+            try:
+                await self._reset()
+            except Exception as reset_error:
+                if timeout_error is not None:
+                    self._closed = True
+                    raise ExceptionGroup(
+                        "Daytona timeout cleanup failed", [timeout_error, reset_error]
+                    ) from None
+                raise
+        if timeout_error is not None:
+            self._closed = True
+            raise timeout_error
+        raise CodeExecutionError(
+            f"Python execution timed out after {self._timeout}s; interpreter context was "
+            "reset (in-memory variables cleared, /workspace files preserved)."
+        )
+
     async def _execute(
         self, code: str, variables: dict, on_stdout: StdoutObserver | None
     ) -> str | FinalOutput:
@@ -639,13 +665,7 @@ class DaytonaCodeInterpreter:
             raise CodeInterpreterError("Daytona execution transport failed or timed out") from error
 
         if cell.timed_out:
-            if self._on_timeout is not None:
-                await self._on_timeout()
-            await self._reset()
-            raise CodeExecutionError(
-                f"Python execution timed out after {self._timeout}s; interpreter context was "
-                "reset (in-memory variables cleared, /workspace files preserved)."
-            )
+            await self._handle_timeout()
         result = cell.done.result()
         if "error" in result:
             raise CodeExecutionError(json.dumps(result["error"]))

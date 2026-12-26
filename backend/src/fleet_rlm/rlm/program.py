@@ -83,11 +83,54 @@ class WorkspaceTask(dspy.Signature):
     )
 
 
+_SUB_AGENT_HEADER = "\nSub-agents (dspy):\n"
+_AVAILABLE_HEADER = "\nAvailable:\n"
+_LEGACY_SUB_AGENT_INSTRUCTIONS = (
+    "\nSub-agents (dspy):\n"
+    "You may `import dspy` and build sub-agents in the REPL for subtasks that need structured "
+    "inputs/outputs.\n"
+    '- `dspy.Predict("question -> answer")(question=...)` or `dspy.ChainOfThought(...)` - '
+    "single-step sub-agents.\n"
+    '- `dspy.ReAct("question -> answer", tools=[...])(question=...)` - '
+    "a multi-step tool-using sub-agent.\n"
+    "  Pass it the provided tools listed above or functions you define in the REPL.\n"
+    "- `spawn_agent(task)` - delegate a distinct recursive workspace subtask to an isolated "
+    "RLM with its\n"
+    "  own REPL; reserve it for deep subtasks whose input is too large or structured to "
+    "prompt directly,\n"
+    "  and prefer Predict/ChainOfThought/ReAct for everything else.\n"
+    "Prefer `llm_query` for simple one-shot prompts; use sub-agents for structured, "
+    "tool-using, or\n"
+    "recursive subtasks.\n"
+)
+
+
 def _format_env_block(instructions: str) -> str:
     return f"\nExecution environment:\n{instructions}\n" if instructions else ""
 
 
-def _refresh_loaded_instructions(program: dspy.RLM, fresh_tool_docs: str) -> None:
+def _extract_sub_agent_block(instructions: str) -> str:
+    start = instructions.find(_SUB_AGENT_HEADER)
+    if start == -1:
+        return ""
+    end = instructions.find(_AVAILABLE_HEADER, start)
+    return instructions[start:end] if end != -1 else instructions[start:]
+
+
+def _replace_legacy_sub_agent_block(instructions: str, fresh_block: str) -> str:
+    if not fresh_block:
+        return instructions
+    if _LEGACY_SUB_AGENT_INSTRUCTIONS in instructions:
+        return instructions.replace(_LEGACY_SUB_AGENT_INSTRUCTIONS, fresh_block, 1)
+    legacy = _extract_sub_agent_block(instructions)
+    if legacy and "spawn_agent(task)" in legacy:
+        return instructions.replace(legacy, fresh_block, 1)
+    return instructions
+
+
+def _refresh_loaded_instructions(
+    program: dspy.RLM, fresh_tool_docs: str, fresh_sub_agent_block: str
+) -> None:
     action_signature = program.generate_action.signature
     assert action_signature is not None
     current_instructions = action_signature.instructions or ""
@@ -97,7 +140,9 @@ def _refresh_loaded_instructions(program: dspy.RLM, fresh_tool_docs: str) -> Non
     runtime_rules = _format_env_block(
         active_instructions if isinstance(active_instructions, str) else ""
     )
-    instructions = base_instructions.replace(stock_rules, runtime_rules, 1) + fresh_tool_docs
+    instructions = base_instructions.replace(stock_rules, runtime_rules, 1)
+    instructions = _replace_legacy_sub_agent_block(instructions, fresh_sub_agent_block)
+    instructions += fresh_tool_docs
     if instructions != current_instructions:
         program.generate_action.signature = action_signature.with_instructions(instructions)
 
@@ -122,12 +167,14 @@ def build_program(
     )
     initial_signature = program.generate_action.signature
     assert initial_signature is not None
-    _, fresh_tool_docs = _split_dynamic_tool_docs(initial_signature.instructions or "")
+    initial_instructions = initial_signature.instructions or ""
+    _, fresh_tool_docs = _split_dynamic_tool_docs(initial_instructions)
+    fresh_sub_agent_block = _extract_sub_agent_block(initial_instructions)
     if optimized_state is not None:
         program.load_state(deepcopy(optimized_state))
         # Keep optimized prompt state, with request-local serving model and endpoint selection.
         program.set_lm(None)
-        _refresh_loaded_instructions(program, fresh_tool_docs)
+        _refresh_loaded_instructions(program, fresh_tool_docs, fresh_sub_agent_block)
     # DSPy's stock field requests a Markdown fence even on XML/JSON action turns.
     signature = program.generate_action.signature
     assert signature is not None
@@ -262,10 +309,12 @@ def scoped_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> Generator[d
     )
     initial_sig = scoped.generate_action.signature
     assert initial_sig is not None
-    _, fresh_tool_docs = _split_dynamic_tool_docs(initial_sig.instructions or "")
+    initial_instructions = initial_sig.instructions or ""
+    _, fresh_tool_docs = _split_dynamic_tool_docs(initial_instructions)
+    fresh_sub_agent_block = _extract_sub_agent_block(initial_instructions)
     scoped.load_state(program.dump_state())
     scoped.set_lm(None)
-    _refresh_loaded_instructions(scoped, fresh_tool_docs)
+    _refresh_loaded_instructions(scoped, fresh_tool_docs, fresh_sub_agent_block)
     try:
         yield scoped
     finally:

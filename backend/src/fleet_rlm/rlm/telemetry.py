@@ -40,10 +40,10 @@ class TurnTelemetry:
             output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
             if output.startswith(prefixes):
                 self.python_error(output)
+        if getattr(result, "final_reasoning", None) == "Extract forced final output":
+            self.completion = "iteration_limit"
+            return
         if trajectory and isinstance(trajectory[-1], Mapping):
             final_output = str(trajectory[-1].get("output", ""))
             if final_output.startswith("FINAL: "):
                 self.completion = "submit"
-                return
-        if getattr(result, "final_reasoning", None) == "Extract forced final output":
-            self.completion = "iteration_limit"

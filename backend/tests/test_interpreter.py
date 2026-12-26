@@ -31,7 +31,9 @@ from fleet_rlm.interpreter import (
     ephemeral_sandbox,
     make_daytona_client,
     make_interpreter_factory,
+    sandbox_cleanup_failed,
 )
+from fleet_rlm.interpreter import code as interpreter_code
 from fleet_rlm.skills import (
     SkillRegistry,
     select_skills,
@@ -842,6 +844,113 @@ async def test_call_tool_masks_unexpected_errors_with_inner_name_and_forwards_to
         assert messages["skill"] == "Use a permitted skill name and valid offset"
         assert messages["leaky"] == "Host tool 'leaky_tool' failed (ValueError)"
         assert "sk-live-do-not-expose" not in messages["leaky"]
+
+
+async def test_root_timeout_resets_root_and_propagates_nested_cleanup_failure(
+    settings, tmp_path, monkeypatch
+):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 10})
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, configured, loop)
+    child_entered = asyncio.Event()
+    killed_tags: list[str] = []
+    original_kill_all = sandbox.process.kill_all
+
+    class _TriggerTimeoutOnceChildRuns(interpreter_code._Cell):
+        async def watch(self, target: asyncio.Task, deadline: float):
+            if len(sandbox.contexts) == 1 and "hold_child" in self.tools:
+                await child_entered.wait()
+                self.timed_out = True
+                target.cancel()
+                return
+            await super().watch(target, deadline)
+
+    async def hold_child() -> str:
+        """Hold the nested worker open until root times out."""
+        child_entered.set()
+        await asyncio.Future()
+        return "never"
+
+    async def flaky_kill_all(*, tag: str, timeout: int = 10) -> None:
+        killed_tags.append(tag)
+        if len(sandbox.contexts) >= 2 and tag == sandbox.contexts[1].id:
+            raise DaytonaError("child kill failed")
+        await original_kill_all(tag=tag, timeout=timeout)
+
+    monkeypatch.setattr(interpreter_code, "_Cell", _TriggerTimeoutOnceChildRuns)
+    monkeypatch.setattr(sandbox.process, "kill_all", flaky_kill_all)
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Run blocking nested RLM until root times out",
+                "code": (
+                    "import dspy\n"
+                    "dspy.RLM('task -> answer', tools=[hold_child])(task='block')\n"
+                    "SUBMIT('unreachable', [])"
+                ),
+            }
+        ]
+    )
+    sub_lm = DummyLM([{"plan": "Block", "code": "hold_child()"}])
+    selection = SimpleNamespace(active_skills=(), allowed_tools=("hold_child",))
+
+    try:
+        with pytest.raises(SandboxCleanupError, match="Nested worker cleanup failed") as exc_info:
+            await run_workspace_task(
+                Workspace(
+                    configured,
+                    inputs=WorkspaceInputs(
+                        task="Timeout with stuck child", files_manifest=[], memories=[]
+                    ),
+                    interpreter_factory=factory,
+                    run_id="root-timeout-cleanup",
+                    emit=AsyncMock(),
+                    root_lm=root_lm,
+                    sub_lm=sub_lm,
+                    selection=selection,
+                    host_tools={"hold_child": hold_child},
+                )
+            )
+    finally:
+        for worker in sandbox.contexts:
+            await original_kill_all(tag=worker.id, timeout=10)
+
+    assert child_entered.is_set()
+    assert sandbox_cleanup_failed(exc_info.value)
+    assert len(sandbox.contexts) == 2
+    root_ctx, child_ctx = sandbox.contexts
+    assert child_ctx.id in killed_tags
+    assert root_ctx.id in killed_tags
+    assert root_ctx in sandbox.deleted
+
+
+async def test_timeout_preserves_both_errors_when_callback_and_root_reset_fail(
+    settings, tmp_path, monkeypatch
+):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 1})
+    loop = asyncio.get_running_loop()
+    original_kill_all = sandbox.process.kill_all
+
+    async def fail_callback() -> None:
+        raise SandboxCleanupError("nested cleanup failed")
+
+    async def fail_root_kill(*, tag: str, timeout: int = 10) -> None:
+        raise DaytonaError("root kill failed")
+
+    monkeypatch.setattr(sandbox.process, "kill_all", fail_root_kill)
+    interpreter = make_interpreter_factory(sandbox, configured, loop)(on_timeout=fail_callback)
+    try:
+        with pytest.raises(ExceptionGroup, match="Daytona timeout cleanup failed") as exc_info:
+            await asyncio.to_thread(interpreter.execute, "import time; time.sleep(5)")
+        assert sandbox_cleanup_failed(exc_info.value)
+        assert len(exc_info.value.exceptions) == 2
+        assert interpreter._closed is True
+    finally:
+        monkeypatch.setattr(sandbox.process, "kill_all", original_kill_all)
+        await interpreter.abort()
 
 
 @pytest.mark.skipif(
