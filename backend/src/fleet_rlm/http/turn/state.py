@@ -7,20 +7,15 @@ from typing import cast
 from uuid import UUID
 
 import dspy
-from dspy import CodeExecutionError
 from dspy.lm15 import BillingError
 
 from ... import db as store
 from ...interpreter import SandboxStartupError
 from ...runtime import Runtime
-from ...skills import SkillRegistry
+from ...skills import SkillRegistry, ToolGuidanceError
 from ...tracing import experiment_link
 from ...workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
 from ..dependencies import WORKSPACE_STARTUP_HELP
-
-
-class ToolGuidanceError(CodeExecutionError, ValueError):
-    """Model-facing tool guidance that preserves ValueError for direct callers."""
 
 
 def parse_tool_uuid(value: object, guidance: str) -> UUID:

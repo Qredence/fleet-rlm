@@ -86,7 +86,7 @@ class SkillRegistry:
         return skill
 
 
-class _ToolGuidanceError(CodeExecutionError, ValueError):
+class ToolGuidanceError(CodeExecutionError, ValueError):
     """Model-facing tool guidance that preserves ValueError for direct callers."""
 
 
@@ -99,7 +99,7 @@ def skill_read_tools(registry: SkillRegistry, settings: Settings, activity) -> l
     def list_skills(offset: int = 0) -> list[dict]:
         """List permitted skill instructions, 20 per page. Use read_skill for the body."""
         if offset < 0:
-            raise _ToolGuidanceError("Invalid offset")
+            raise ToolGuidanceError("Invalid offset")
         return [
             {"name": s.name, "description": s.description[:300], "revision": s.revision}
             for s in list(available.values())[offset : offset + 20]
@@ -109,7 +109,7 @@ def skill_read_tools(registry: SkillRegistry, settings: Settings, activity) -> l
         """Read instructions without enabling tools. Continue at next_offset if present."""
         skill = available.get(name)
         if skill is None or not 0 <= offset <= len(skill.body):
-            raise _ToolGuidanceError("Use a permitted skill name and valid offset")
+            raise ToolGuidanceError("Use a permitted skill name and valid offset")
         end = offset + 8000
         with activity.step("skill_context", skills=[name], tool="read_skill") as (row, _):
             activity.evidence(row, outputs={"Skill revision": skill.revision})

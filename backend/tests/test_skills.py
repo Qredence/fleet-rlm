@@ -7,7 +7,7 @@ import json
 import os
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 from xml.etree import ElementTree
 
@@ -1126,7 +1126,9 @@ async def test_skill_routing_computes_candidates_once_and_drops_legacy_deadline(
 
     # L2: obsolete deadline parameter is removed from SkillRouter.forward and select_skills.
     assert "deadline" not in inspect.signature(skills.SkillRouter.forward).parameters
-    assert "deadline" not in inspect.signature(select_skills).parameters
+    parameters = [*inspect.signature(select_skills).parameters]
+    assert "deadline" not in parameters
+    assert [*inspect.signature(select_skills_async).parameters] == [*parameters, "blocking"]
 
     # U5: select_skills and select_skills_async compute pins and available_skills once per call.
     available_calls = 0
@@ -1163,7 +1165,7 @@ async def test_skill_routing_computes_candidates_once_and_drops_legacy_deadline(
     async_sel = await select_skills_async(
         settings, registry, "Plot", ["data-analysis"], decision_lm=DummyLM([])
     )
-    assert [s.name for s in async_sel.active_skills] == ["data-analysis", "charts"]
+    assert async_sel == sync_sel
     assert (available_calls, pin_calls) == (1, 1)
 
     # L1: route_turn_skills all-pinned fast path uses build_selection directly.
@@ -1183,6 +1185,26 @@ async def test_skill_routing_computes_candidates_once_and_drops_legacy_deadline(
     assert [s.name for s in fast.active_skills] == ["data-analysis", "charts"]
     assert fast.pins == ("data-analysis", "charts")
     assert fast.automatic_available is True
+
+
+async def test_both_selectors_keep_only_the_pins_when_routing_fails(
+    settings, tmp_path, monkeypatch, caplog
+):
+    write_skill(tmp_path, "data-analysis")
+    write_skill(tmp_path, "charts")
+    registry = SkillRegistry.load(tmp_path)
+    failure = RuntimeError("provider failed")
+    monkeypatch.setattr(dspy.Predict, "forward", Mock(side_effect=failure))
+    monkeypatch.setattr(dspy.Predict, "aforward", AsyncMock(side_effect=failure))
+    lm = DummyLM([])
+    request = (settings, registry, "Plot", ["data-analysis"])
+    with caplog.at_level("INFO", logger=route.__name__):
+        blocking = select_skills(*request, decision_lm=lm)
+        awaited = await select_skills_async(*request, decision_lm=lm)
+    assert blocking == awaited
+    assert [skill.name for skill in blocking.active_skills] == ["data-analysis"]
+    assert blocking.automatic_available is False and blocking.decision_model == lm.model
+    assert caplog.messages == ["Automatic skill selection unavailable (RuntimeError)"] * 2
 
 
 async def test_select_skills_async_cancels_pending_batches_on_failure(

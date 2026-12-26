@@ -809,6 +809,8 @@ async def test_call_tool_masks_unexpected_errors_with_inner_name_and_forwards_to
         with pytest.raises(ValueError, match="Invalid offset") as skill_err:
             await next(t for t in read_tools if t.name == "list_skills").acall(offset=-1)
         assert isinstance(skill_err.value, CodeExecutionError)
+        # One class, so code that handles guidance handles it from every tool.
+        assert type(skill_err.value) is type(sess_err.value) is type(proj_err.value)
 
         # Inside a workspace turn (through HostTool -> CALL_TOOL), guidance reaches the model.
         root_lm = DummyLM(

@@ -348,50 +348,49 @@ def build_skill_selector(
     return SkillRouter(candidates, _tuned_thresholds(state, decision_model, candidates))
 
 
-def _selection_candidates(
+async def select_skills_async(
     settings: Settings,
     registry: SkillRegistry,
-    pinned_skills: Sequence[str] | None,
-) -> tuple[tuple[SkillDefinition, ...], tuple[SkillDefinition, ...]]:
+    task: str,
+    pinned_skills: Sequence[str] | None = None,
+    *,
+    prior_turns: Sequence[dict[str, str]] = (),
+    files: Sequence[Mapping[str, str]] = (),
+    project: bool = False,
+    decision_lm: dspy.BaseLM | None = None,
+    state: object = None,
+    blocking: bool = False,
+) -> SkillSelection:
+    """Add the Skills a task needs to the pinned ones, or keep only the pins if that fails.
+
+    With `blocking`, the model call blocks the thread and nothing is awaited.
+    """
     pins = pinned_skills_for_request(registry, pinned_skills or ())
     available = tuple(skill for skill in registry.available_skills(settings) if skill not in pins)
-    return pins, available
+    if not available:
+        return build_selection(pins, pins=pins)
 
-
-def _prepare_selection(
-    settings: Settings,
-    pins: tuple[SkillDefinition, ...],
-    available: tuple[SkillDefinition, ...],
-    task: str,
-    *,
-    prior_turns: Sequence[dict[str, str]],
-    files: Sequence[Mapping[str, str]],
-    project: bool,
-    decision_lm: dspy.BaseLM | None,
-    state: object,
-) -> tuple[dspy.BaseLM, SkillRouter, str]:
-    lm = resolve_decision_lm(settings, decision_lm)
-    router = build_skill_selector(available, state, decision_model=lm.model)
-    context = format_selector_task(
-        task,
-        prior_turns,
-        settings=settings,
-        files=files,
-        pins=tuple(skill.name for skill in pins),
-        project=project,
-    )
-    return lm, router, context
-
-
-def _finish_selection(
-    result: dspy.Prediction,
-    pins: tuple[SkillDefinition, ...],
-    available: tuple[SkillDefinition, ...],
-    model: str,
-) -> SkillSelection:
-    automatic = set(result.selected_skills)
-    active = pins + tuple(skill for skill in available if skill.name in automatic)
-    return build_selection(active, result.skill_scores, pins=pins, model=model)
+    model = settings.decision_model
+    try:
+        lm = resolve_decision_lm(settings, decision_lm)
+        model = lm.model
+        router = build_skill_selector(available, state, decision_model=model)
+        context = format_selector_task(
+            task,
+            prior_turns,
+            settings=settings,
+            files=files,
+            pins=tuple(skill.name for skill in pins),
+            project=project,
+        )
+        with dspy.context(lm=lm):
+            result = router(task=context) if blocking else await router.acall(task=context)
+        automatic = set(result.selected_skills)
+        active = pins + tuple(skill for skill in available if skill.name in automatic)
+        return build_selection(active, result.skill_scores, pins=pins, model=model)
+    except Exception as error:
+        _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
+        return build_selection(pins, pins=pins, model=model, automatic_available=False)
 
 
 def select_skills(
@@ -406,65 +405,21 @@ def select_skills(
     decision_lm: dspy.BaseLM | None = None,
     state: object = None,
 ) -> SkillSelection:
-    pins, available = _selection_candidates(settings, registry, pinned_skills)
-    if not available:
-        return build_selection(pins, pins=pins)
-
-    model = settings.decision_model
+    """`select_skills_async` for scripts and tests, with or without a running event loop."""
+    selecting = select_skills_async(
+        settings,
+        registry,
+        task,
+        pinned_skills,
+        prior_turns=prior_turns,
+        files=files,
+        project=project,
+        decision_lm=decision_lm,
+        state=state,
+        blocking=True,
+    )
     try:
-        lm, router, context = _prepare_selection(
-            settings,
-            pins,
-            available,
-            task,
-            prior_turns=prior_turns,
-            files=files,
-            project=project,
-            decision_lm=decision_lm,
-            state=state,
-        )
-        model = lm.model
-        with dspy.context(lm=lm):
-            result = router(task=context)
-        return _finish_selection(result, pins, available, model)
-    except Exception as error:
-        _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
-        return build_selection(pins, pins=pins, model=model, automatic_available=False)
-
-
-async def select_skills_async(
-    settings: Settings,
-    registry: SkillRegistry,
-    task: str,
-    pinned_skills: Sequence[str] | None = None,
-    *,
-    prior_turns: Sequence[dict[str, str]] = (),
-    files: Sequence[Mapping[str, str]] = (),
-    project: bool = False,
-    decision_lm: dspy.BaseLM | None = None,
-    state: object = None,
-) -> SkillSelection:
-    pins, available = _selection_candidates(settings, registry, pinned_skills)
-    if not available:
-        return build_selection(pins, pins=pins)
-
-    model = settings.decision_model
-    try:
-        lm, router, context = _prepare_selection(
-            settings,
-            pins,
-            available,
-            task,
-            prior_turns=prior_turns,
-            files=files,
-            project=project,
-            decision_lm=decision_lm,
-            state=state,
-        )
-        model = lm.model
-        with dspy.context(lm=lm):
-            result = await router.acall(task=context)
-        return _finish_selection(result, pins, available, model)
-    except Exception as error:
-        _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
-        return build_selection(pins, pins=pins, model=model, automatic_available=False)
+        selecting.send(None)
+    except StopIteration as done:  # Nothing is awaited, so the first step is also the last.
+        return done.value
+    raise RuntimeError("A blocking selection must not await anything")
