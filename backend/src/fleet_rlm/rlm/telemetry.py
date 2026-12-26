@@ -12,12 +12,11 @@ from ..dspy_internals import (
     LM_TOOL,
     REPL_ENTRY_KEY,
     TAG,
+    WIRE_COLLECTIONS,
     ExtractFallbackMarker,
     REPLEntry,
     unwrap,
 )
-
-_WIRE_BATCH_COLLECTIONS = frozenset({"tuple", "set", "frozenset"})
 
 
 def _batched_call_count(argument: Any) -> int:
@@ -26,7 +25,7 @@ def _batched_call_count(argument: Any) -> int:
     if (
         isinstance(argument, Mapping)
         and argument.keys() == {TAG, "items"}
-        and argument[TAG] in _WIRE_BATCH_COLLECTIONS
+        and argument[TAG] in WIRE_COLLECTIONS
         and isinstance(argument["items"], list)
     ):
         return len(argument["items"])

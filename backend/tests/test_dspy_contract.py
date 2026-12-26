@@ -5,6 +5,7 @@ import datetime
 import decimal
 import enum
 import importlib
+import json
 import subprocess
 import sys
 import uuid
@@ -20,7 +21,9 @@ from dspy.primitives.sandbox_guest import TAG, WIRE, GuestValues, HostTool, Wire
 from dspy.utils import DummyLM
 
 from fleet_rlm import dspy_internals
+from fleet_rlm.agent import _summarize_query_argument
 from fleet_rlm.resources import PACKAGE_ROOT
+from fleet_rlm.rlm.telemetry import _batched_call_count
 
 RUNTIME = "Files persist between cells."
 RLM_PRIVATE = {
@@ -206,6 +209,34 @@ def test_preload_wire_types_loads_media_classes_for_host_values():
     values = HostValues()
     for cls in (dspy.Image, dspy.File, dspy.Audio):
         assert values.find_class({"import": f"{cls.__module__}.{cls.__qualname__}"}) is cls
+
+
+@pytest.mark.parametrize("kind", [tuple, set, frozenset])
+def test_collections_on_the_wire_are_counted_and_shown_as_their_items(kind):
+    encoded = Wire().encode(kind(["a", "b"]))
+    assert encoded[TAG] in dspy_internals.WIRE_COLLECTIONS
+    assert _batched_call_count(encoded) == 2
+    assert sorted(_summarize_query_argument(encoded)) == ["a", "b"]
+
+
+def test_media_is_known_by_the_names_dspy_sends():
+    class Chart(dspy.Image):
+        """A user's own kind of image."""
+
+    data = "iVBORw0KGgo="
+    media = [
+        dspy.Image(url=f"data:image/png;base64,{data}"),
+        dspy.File(file_data=f"data:application/pdf;base64,{data}"),
+        dspy.Audio(data=data, audio_format="wav"),
+    ]
+    sent = {Wire().encode(value)["import"] for value in media}
+    assert sent == dspy_internals._MEDIA_IMPORTS.keys()
+    second_import = type("Image", (), {"__module__": dspy.Image.__module__})
+    for value in (*media, Chart(url=media[0].url), second_import()):
+        assert dspy_internals.is_media(value)
+        assert data not in json.dumps(_summarize_query_argument([value]))
+    for value in (None, "text", {"url": "x"}, dspy.Example(url="x"), dspy.Image):
+        assert not dspy_internals.is_media(value)
 
 
 def test_rewrite_sub_agent_instructions_keeps_factory_swap_aligned(program):

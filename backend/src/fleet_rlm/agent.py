@@ -28,7 +28,9 @@ from .config import Settings
 from .dspy_internals import (
     CALL_TOOL,
     TAG,
+    WIRE_COLLECTIONS,
     decode_wire,
+    is_media,
     is_wire_envelope,
     parse_value,
     preload_wire_types,
@@ -85,26 +87,7 @@ _DATA_URI_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
-_WIRE_COLLECTIONS = frozenset({"tuple", "set", "frozenset"})
-_DSPY_MEDIA_TYPES = frozenset(
-    {
-        ("dspy.adapters.types.image", "Image"),
-        ("dspy.adapters.types.file", "File"),
-        ("dspy.adapters.types.audio", "Audio"),
-    }
-)
 _MAX_SUMMARY_DEPTH = 32
-
-
-def _is_media_instance(value: Any) -> bool:
-    return (
-        isinstance(value, (dspy.Image, dspy.File, dspy.Audio))
-        or (
-            type(value).__module__,
-            type(value).__name__,
-        )
-        in _DSPY_MEDIA_TYPES
-    )
 
 
 def _redact_data_uris(text: str) -> str:
@@ -172,7 +155,7 @@ def _summarize_mapping(value: Mapping[str, Any], seen: set[int], depth: int) -> 
             return _summarize_wire_object(value)
         if tag == "bytes":
             return "[bytes]"
-        if tag in _WIRE_COLLECTIONS and isinstance(value.get("items"), list):
+        if tag in WIRE_COLLECTIONS and isinstance(value.get("items"), list):
             return [_summarize_value(item, seen, depth) for item in value["items"]]
         return f"[dspy.{tag}]"
     return {
@@ -205,7 +188,7 @@ def _summarize_value(value: Any, seen: set[int], depth: int) -> Any:
         return _redact_data_uris(value)
     if isinstance(value, (bytes, bytearray, memoryview)):
         return "[bytes]"
-    if _is_media_instance(value):
+    if is_media(value):
         return _summarize_media_instance(value)
     if isinstance(value, (list, tuple, set, frozenset, Mapping)):
         return _summarize_container(value, seen, depth)
@@ -231,9 +214,7 @@ def _parse_submission(output: Any) -> dict[str, Any] | None:
     except (ValueError, ValidationError):
         return None
     parsed_answer = (
-        _summarize_media_instance(answer)
-        if _is_media_instance(answer)
-        else _redact_data_uris(raw_answer)
+        _summarize_media_instance(answer) if is_media(answer) else _redact_data_uris(raw_answer)
     )
     return {
         "answer": parsed_answer,

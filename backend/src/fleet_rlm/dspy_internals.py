@@ -17,7 +17,15 @@ from dspy.clients.model_metadata import model_info
 from dspy.predict.rlm import SUB_AGENT_INSTRUCTIONS, parse_value
 from dspy.primitives.facade import BOOTSTRAP, HostValues
 from dspy.primitives.repl_types import REPL_ENTRY_KEY, ExtractFallbackMarker, REPLEntry
-from dspy.primitives.sandbox_guest import CALL_TOOL, INTERPRETER_TOOL, LM_TOOL, TAG, WIRE, Wire
+from dspy.primitives.sandbox_guest import (
+    _COLLECTIONS,
+    CALL_TOOL,
+    INTERPRETER_TOOL,
+    LM_TOOL,
+    TAG,
+    WIRE,
+    Wire,
+)
 from dspy.utils.usage_tracker import UsageTracker
 
 __all__ = [
@@ -28,12 +36,14 @@ __all__ = [
     "REPL_ENTRY_KEY",
     "SUB_AGENT_INSTRUCTIONS",
     "TAG",
+    "WIRE_COLLECTIONS",
     "ExtractFallbackMarker",
     "REPLEntry",
     "UsageTracker",
     "decode_wire",
     "disable_evaluate_straggler_retry",
     "interpreter_rules",
+    "is_media",
     "is_wire_envelope",
     "model_info",
     "parse_value",
@@ -46,6 +56,9 @@ __all__ = [
     "try_decode_wire",
     "unwrap",
 ]
+
+# The tags of the collections that cross the sandbox boundary as a list of items.
+WIRE_COLLECTIONS = frozenset(_COLLECTIONS)
 
 
 def preload_wire_types() -> None:
@@ -77,6 +90,13 @@ _MEDIA_IMPORTS = {
     "dspy.adapters.types.file.File": "File",
     "dspy.adapters.types.audio.Audio": "Audio",
 }
+
+
+def is_media(value: Any) -> bool:
+    """Whether a value is a DSPy image, file or audio, by name in case its module loaded twice."""
+    return any(
+        f"{base.__module__}.{base.__qualname__}" in _MEDIA_IMPORTS for base in type(value).__mro__
+    )
 
 
 class _StatelessHostValues(HostValues):
