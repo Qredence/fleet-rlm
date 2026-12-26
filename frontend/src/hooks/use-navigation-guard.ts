@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { EditorDraftStore } from '@/hooks/use-editor-drafts'
 
 export interface PendingNavigation {
@@ -12,6 +12,7 @@ export interface PendingNavigation {
 export function useNavigationGuard(editorDrafts: EditorDraftStore, activeEditKey: string | null) {
   const [pending, setPending] = useState<PendingNavigation | null>(null)
   const confirmed = useRef(false)
+  const settledRef = useRef<PendingNavigation | null>(null)
 
   const editSettled = Boolean(
     pending?.editKey
@@ -23,9 +24,19 @@ export function useNavigationGuard(editorDrafts: EditorDraftStore, activeEditKey
     ? (pending.replaceDraft ? { ...pending, leavingEdit: false, editKey: null } : null)
     : pending
 
-  if (editSettled && pending) {
+  if (editSettled && pending && pending.replaceDraft) {
     setPending(nextPending)
   }
+
+  useEffect(() => {
+    if (!editSettled || !pending || pending.replaceDraft) return
+    if (settledRef.current === pending) return
+    settledRef.current = pending
+    queueMicrotask(() => {
+      setPending((current) => (current === pending ? null : current))
+    })
+    pending.proceed()
+  }, [editSettled, pending])
 
   const saving = Boolean(nextPending?.editKey && editorDrafts.isSaving(nextPending.editKey))
 

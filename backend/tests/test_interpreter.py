@@ -601,6 +601,7 @@ async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatc
 async def test_guest_worker_supports_forward_refs_and_prunes_removed_tools(settings, tmp_path):
     sandbox = LocalSandbox(tmp_path)
     interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    interpreter.output_fields = [{"name": "answer"}]
     interpreter.tools["ephemeral"] = lambda: "present"
 
     async def execute(code: str) -> str | FinalOutput:
@@ -620,9 +621,14 @@ async def test_guest_worker_supports_forward_refs_and_prunes_removed_tools(setti
             "    nested: Item | None = None\n"
             "hints = typing.get_type_hints(Tree)\n"
             "item = Item(name='root', nested=Item(name='leaf'))\n"
-            "print(ephemeral(), 'child' in hints, item.nested.name)\n"
+            "assert __name__ == '__main__'\n"
+            "if __name__ == '__main__':\n"
+            "    print(ephemeral(), 'child' in hints, item.nested.name)\n"
         )
         assert out == "present True leaf\n"
+
+        submitted = await execute("if __name__ == '__main__':\n    SUBMIT('done')\n")
+        assert submitted == FinalOutput({"answer": "done"})
 
         del interpreter.tools["ephemeral"]
         pruned = await execute("print('ephemeral' in globals())")

@@ -894,6 +894,7 @@ describe('SessionWorkspace', () => {
 
       act(() => resolveSave(saved({ id: 'v4', path: 'results/total.md', revision: 4, source_kind: 'edit' })))
       await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(await screen.findByRole('button', { name: 'Preview results/total.md' })).toBeTruthy()
     })
 
     it('drops an older revision on Recompute and allows explicit reattachment', async () => {

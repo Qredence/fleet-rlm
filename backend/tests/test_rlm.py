@@ -1612,6 +1612,18 @@ async def test_rejected_wire_submit_unwraps_top_level_values_without_mutating_fi
     assert malformed_wire == {"answer": "ok", "artifact_paths": "[dspy.unknown_tag]"}
     assert "__dspy__" not in json.dumps(malformed_wire)
 
+    # Non-string / unhashable __dspy__ tags never raise TypeError during event rendering.
+    unhashable_tag, sub = _submission_event_output(
+        {"answer": "ok", "artifact_paths": [{"__dspy__": []}]}
+    )
+    assert sub is False
+    assert unhashable_tag == {"answer": "ok", "artifact_paths": [{"__dspy__": []}]}
+    assert json.loads(json.dumps(unhashable_tag)) == unhashable_tag
+
+    dict_tag = _summarize_query_argument({"__dspy__": {"nested": 1}})
+    assert dict_tag == {"__dspy__": {"nested": 1}}
+    assert json.loads(json.dumps(dict_tag)) == dict_tag
+
 
 async def test_wired_submit_non_json_types_and_strenum_match_dspy_end_to_end(settings, tmp_path):
     sandbox = LocalSandbox(tmp_path)
@@ -2017,6 +2029,14 @@ def test_data_uri_redaction_preserves_following_lines_and_redacts_inline_multili
         )
         == "[data:image/png], [data:image/jpeg]"
     )
+
+    # Stripped short, unpadded final lines (16-56 chars / 4-14 quads) before inline prose redact.
+    for short_quads in (4, 14):
+        short_wrapped = "QUFB" * 19 + "\n" + "QUFB" * short_quads
+        redacted = _summarize_query_argument(f"data:image/png;base64,{short_wrapped} please")
+        assert redacted == "[data:image/png] please"
+        for line in short_wrapped.splitlines():
+            assert line not in redacted
 
     # Full N = 1..200 sweep of base64.encodebytes across LF, stripped, CRLF, and repr() has 0 leaks.
     for nbytes in range(1, 201):

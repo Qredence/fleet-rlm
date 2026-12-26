@@ -47,14 +47,18 @@ async def _cancel_pending() -> None:
 def _run_case_loop(
     serve: Callable[[], Coroutine[Any, Any, None]],
     ready: Future[asyncio.AbstractEventLoop],
+    teardown_errors: list[Exception],
 ) -> None:
     try:
         asyncio.run(serve())
-    except BaseException as error:
+    except Exception as error:
         if not ready.done():
             ready.set_exception(error)
             return
-        raise
+        teardown_errors.append(error)
+    finally:
+        if not ready.done():
+            ready.set_exception(RuntimeError("Case loop exited before startup"))
 
 
 def _schedule_case(
@@ -68,6 +72,63 @@ def _schedule_case(
         raise
 
 
+class _CaseLoop:
+    """Thread-safe shared event loop and lazy Daytona client for dataset cases."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.ready: Future[asyncio.AbstractEventLoop] = Future()
+        self.release: Future[None] = Future()
+        self.submit_lock = Lock()
+        self.shared_daytona: interpreter.AsyncDaytona | None = None
+        self.daytona_lock: asyncio.Lock | None = None
+        self.client_stack: AsyncExitStack | None = None
+        self.stopping = False
+        self.teardown_errors: list[Exception] = []
+
+    def stop(self) -> None:
+        with self.submit_lock:
+            self.stopping = True
+            if not self.release.done():
+                self.release.set_result(None)
+
+    def _ensure_active(self) -> None:
+        if self.stopping or self.release.done():
+            raise RuntimeError("The run is stopping")
+
+    async def get_daytona(self) -> interpreter.AsyncDaytona:
+        assert self.daytona_lock is not None and self.client_stack is not None
+        async with self.daytona_lock:
+            self._ensure_active()
+            if self.shared_daytona is None:
+                self.shared_daytona = await self.client_stack.enter_async_context(
+                    interpreter.make_daytona_client(self.settings)
+                )
+            return self.shared_daytona
+
+    async def run_case(self, case: CaseRunner) -> dspy.Prediction:
+        self._ensure_active()
+        return await case(await self.get_daytona())
+
+    async def serve(self) -> None:
+        async with AsyncExitStack() as stack:
+            self.client_stack = stack
+            self.daytona_lock = asyncio.Lock()
+            self.ready.set_result(asyncio.get_running_loop())
+            try:
+                await asyncio.wrap_future(self.release)
+            finally:
+                self.stop()
+                await asyncio.sleep(0)
+                await _cancel_pending()
+
+    def submit(self, loop: asyncio.AbstractEventLoop, case: CaseRunner) -> dspy.Prediction:
+        with self.submit_lock:
+            self._ensure_active()
+            future = _schedule_case(loop, self.run_case(case))
+        return future.result()
+
+
 @contextmanager
 def case_loop(settings: Settings) -> Generator[Run]:
     """One event loop and shared Daytona client for the cases DSPy starts from its own threads.
@@ -75,64 +136,23 @@ def case_loop(settings: Settings) -> Generator[Run]:
     Leaving cancels the cases still running, waits until their sandboxes are gone, and closes
     the shared client.
     """
-    ready: Future[asyncio.AbstractEventLoop] = Future()
-    release: Future[None] = Future()
-    submit_lock = Lock()
-    shared_daytona: interpreter.AsyncDaytona | None = None
-    daytona_lock: asyncio.Lock | None = None
-    client_stack: AsyncExitStack | None = None
-    stopping = False
-
-    async def get_daytona() -> interpreter.AsyncDaytona:
-        nonlocal shared_daytona
-        assert daytona_lock is not None and client_stack is not None
-        async with daytona_lock:
-            if stopping or release.done():
-                raise RuntimeError("The run is stopping")
-            if shared_daytona is None:
-                shared_daytona = await client_stack.enter_async_context(
-                    interpreter.make_daytona_client(settings)
-                )
-            return shared_daytona
-
-    async def run_case(case: CaseRunner) -> dspy.Prediction:
-        if stopping or release.done():
-            raise RuntimeError("The run is stopping")
-        return await case(await get_daytona())
-
-    async def serve() -> None:
-        nonlocal client_stack, daytona_lock, stopping
-        async with AsyncExitStack() as stack:
-            client_stack = stack
-            daytona_lock = asyncio.Lock()
-            ready.set_result(asyncio.get_running_loop())
-            try:
-                await asyncio.wrap_future(release)
-            finally:
-                with submit_lock:
-                    stopping = True
-                await asyncio.sleep(0)
-                await _cancel_pending()
-
-    thread = Thread(target=_run_case_loop, args=(serve, ready), name="fleet-cases")
+    state = _CaseLoop(settings)
+    thread = Thread(
+        target=_run_case_loop,
+        args=(state.serve, state.ready, state.teardown_errors),
+        name="fleet-cases",
+    )
     thread.start()
+    completed = False
     try:
-        loop = ready.result()
-
-        def run(case: CaseRunner) -> dspy.Prediction:
-            with submit_lock:
-                if stopping or release.done():
-                    raise RuntimeError("The run is stopping")
-                future = _schedule_case(loop, run_case(case))
-            return future.result()
-
-        yield run
+        loop = state.ready.result()
+        yield lambda case: state.submit(loop, case)
+        completed = True
     finally:
-        with submit_lock:
-            stopping = True
-            if not release.done():
-                release.set_result(None)
+        state.stop()
         thread.join()
+        if completed and state.teardown_errors:
+            raise state.teardown_errors[0]
 
 
 class _ExecutionRules:

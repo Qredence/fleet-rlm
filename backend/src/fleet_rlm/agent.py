@@ -61,7 +61,8 @@ _DATA_URI_FINAL_LINE = (
     rf"{_DATA_URI_NL}(?:"
     rf"{_DATA_URI_PADDED_LINE}{_DATA_URI_INLINE_END}"
     rf"|{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{60,76}}+{_DATA_URI_INLINE_END}"
-    rf"|{_DATA_URI_NON_DIVIDER}(?:[a-z0-9+/_-]{{4}}){{1,14}}+{_DATA_URI_LINE_END}"
+    rf"|{_DATA_URI_NON_DIVIDER}(?:[a-z0-9+/_-]{{4}}){{4,14}}+{_DATA_URI_INLINE_END}"
+    rf"|{_DATA_URI_NON_DIVIDER}(?:[a-z0-9+/_-]{{4}}){{1,3}}+{_DATA_URI_LINE_END}"
     r")"
 )
 _DATA_URI_SHORT_WRAP = (
@@ -164,13 +165,13 @@ def _summarize_mapping(value: Mapping[str, Any], seen: set[int], depth: int) -> 
     if is_wire_envelope(value):
         return _summarize_value(value["value"], seen, depth)
     tag = value.get(TAG)
-    if tag == "object":
-        return _summarize_wire_object(value)
-    if tag == "bytes":
-        return "[bytes]"
-    if tag in _WIRE_COLLECTIONS and isinstance(value.get("items"), list):
-        return [_summarize_value(item, seen, depth) for item in value["items"]]
-    if tag is not None:
+    if isinstance(tag, str):
+        if tag == "object":
+            return _summarize_wire_object(value)
+        if tag == "bytes":
+            return "[bytes]"
+        if tag in _WIRE_COLLECTIONS and isinstance(value.get("items"), list):
+            return [_summarize_value(item, seen, depth) for item in value["items"]]
         return f"[dspy.{tag}]"
     return {
         _summarize_key(key, seen, depth): _summarize_value(item, seen, depth)

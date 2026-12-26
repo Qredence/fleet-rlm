@@ -161,30 +161,15 @@ async def delete_memory(memory_id: UUID, db: DbDep) -> None:
         await db.delete(memory)
 
 
-async def _resolve_decision_lm(
-    runtime: Runtime, effective: Settings
-) -> tuple[dspy.BaseLM | None, Exception | None]:
-    try:
-        return await request_decision_lm(runtime, effective), None
-    except Exception as error:
-        return None, error
-
-
 async def _suggest_procedure_scope(
+    runtime: Runtime,
+    effective: Settings,
     run_id: UUID,
     draft: memories_api.ProcedureDraft,
-    decision_lm: dspy.BaseLM | None,
-    decision_error: Exception | None,
 ) -> store.MemoryScope:
-    if decision_lm is None:
-        _LOG.warning(
-            "Procedure scope recommendation failed for %s (%s)",
-            run_id,
-            type(decision_error).__name__,
-        )
-        return "session"
     try:
         async with asyncio.timeout(5):
+            decision_lm = await request_decision_lm(runtime, effective)
             return await memories_api.recommend_procedure_scope(draft, lm=decision_lm)
     except Exception as error:
         _LOG.warning(
@@ -205,13 +190,11 @@ def _record_refinement_error(outcome: str, error: BaseException) -> None:
 
 async def _run_refinement(
     runtime: Runtime,
+    effective: Settings,
     turn: TurnSource,
     run: store.Run,
     skills: list[str],
     observations: dict[str, Any],
-    sub_lm: dspy.BaseLM,
-    decision_lm: dspy.BaseLM | None,
-    decision_error: Exception | None,
 ) -> tuple[memories_api.ProcedureDraft, store.MemoryScope] | None:
     tags = {"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "memory_refine"}
     with (
@@ -227,6 +210,7 @@ async def _run_refinement(
         try:
             try:
                 async with asyncio.timeout(60):
+                    sub_lm = await workspace_sub_lm(runtime, effective)
                     draft = await memories_api.refine_turn(
                         run.prompt, skills, observations, lm=sub_lm
                     )
@@ -237,9 +221,7 @@ async def _run_refinement(
                 if active_span() is not None:
                     record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
                 return None
-            suggested_scope = await _suggest_procedure_scope(
-                run.id, draft, decision_lm, decision_error
-            )
+            suggested_scope = await _suggest_procedure_scope(runtime, effective, run.id, draft)
         except asyncio.CancelledError as error:
             _record_refinement_error("cancelled", error)
             raise
@@ -270,11 +252,7 @@ async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
         raise HTTPException(409, "This turn has no saved steps to learn from")
     effective = await effective_settings(runtime)
     try:
-        sub_lm = await workspace_sub_lm(runtime, effective)
-        decision_lm, decision_error = await _resolve_decision_lm(runtime, effective)
-        refined = await _run_refinement(
-            runtime, turn, run, skills, observations, sub_lm, decision_lm, decision_error
-        )
+        refined = await _run_refinement(runtime, effective, turn, run, skills, observations)
     except TimeoutError as error:
         raise HTTPException(504, "Saving the procedure timed out. Try again.") from error
     except Exception as error:

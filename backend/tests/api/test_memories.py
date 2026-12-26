@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -700,3 +701,97 @@ async def test_refine_turn_records_cancelled_trace_outcome_and_propagates(
     assert root.name == "fleet.memory.refine"
     assert root.status.status_code.value == "ERROR"
     assert root.attributes["error.type"] == "CancelledError"
+
+
+async def test_refine_turn_bounds_model_resolution_and_skips_decision_lm_without_draft(
+    offline, monkeypatch, trace_uri
+):
+    from fleet_rlm.http import memories as memories_router
+
+    run_id = uuid4()
+    session_id = offline.store.session_id
+    run = db.Run(
+        id=run_id,
+        status="completed",
+        prompt="Summarize CSV",
+        ui_parts=[
+            {"type": "data-skills", "data": {"skills": [{"name": "table", "score": 1}]}},
+            {"type": "data-web-call", "data": {"tool": "web_open", "outcome": "truncated"}},
+            {
+                "type": "data-turn-details",
+                "data": {"runtime": "dspy.RLM", "completion": "submit", "root_actions": 1},
+            },
+        ],
+    )
+    monkeypatch.setattr(db, "get_turn_for_refinement", AsyncMock(return_value=(run, None)))
+    api.app.state.runtime = replace(
+        api.app.state.runtime,
+        settings=offline.settings.model_copy(update={"mlflow_tracking_uri": trace_uri}),
+    )
+
+    real_timeout = asyncio.timeout
+
+    def short_timeout(_delay):
+        return real_timeout(0.02)
+
+    monkeypatch.setattr(memories_router.asyncio, "timeout", short_timeout)
+
+    # (a) Slow workspace_sub_lm resolution hits the 60s refinement deadline -> 504 + timeout trace.
+    async def stalled_sub_lm(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(memories_router, "workspace_sub_lm", stalled_sub_lm)
+    decision_mock = AsyncMock()
+    monkeypatch.setattr(memories_router, "request_decision_lm", decision_mock)
+
+    resp_timeout = await offline.client.post(
+        "/api/memories", json={"session_id": str(session_id), "run_id": str(run_id)}
+    )
+    assert resp_timeout.status_code == 504
+    assert decision_mock.await_count == 0
+
+    mlflow.flush_trace_async_logging()
+    traces = mlflow.search_traces(locations=["0"], return_type="list")
+    assert len(traces) == 1
+    assert traces[0].info.tags["fleet.outcome"] == "timeout"
+
+    # (b) When refine_turn returns None, request_decision_lm is never awaited.
+    monkeypatch.setattr(memories_router, "workspace_sub_lm", AsyncMock(return_value=DummyLM([])))
+    monkeypatch.setattr(memories_api, "refine_turn", AsyncMock(return_value=None))
+    resp_empty = await offline.client.post(
+        "/api/memories", json={"session_id": str(session_id), "run_id": str(run_id)}
+    )
+    assert resp_empty.status_code == 200
+    assert resp_empty.json() == {"memory": None}
+    assert decision_mock.await_count == 0
+
+    # (c) Slow request_decision_lm hits the 5s scope deadline -> falls back to "session" (HTTP 200).
+    draft = memories_api.ProcedureDraft(
+        content="Filter rows before summing.", evidence_ref="web_open.truncated", skill_name="table"
+    )
+    monkeypatch.setattr(memories_api, "refine_turn", AsyncMock(return_value=draft))
+
+    async def stalled_decision_lm(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(memories_router, "request_decision_lm", stalled_decision_lm)
+    saved = db.Memory(
+        id=uuid4(),
+        kind="procedure",
+        scope="session",
+        suggested_scope="session",
+        origin_session_id=session_id,
+        origin_run_id=run_id,
+        skill_name="table",
+        content=draft.content,
+        approved=False,
+        created_at=datetime.now(UTC),
+    )
+    save_mock = AsyncMock(return_value=saved)
+    monkeypatch.setattr(db, "save_turn_memory", save_mock)
+
+    resp_fallback = await offline.client.post(
+        "/api/memories", json={"session_id": str(session_id), "run_id": str(run_id)}
+    )
+    assert resp_fallback.status_code == 200
+    assert save_mock.await_args.kwargs["suggested_scope"] == "session"

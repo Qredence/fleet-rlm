@@ -8,7 +8,7 @@ import json
 import signal
 import threading
 import warnings
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from importlib.metadata import version
 from threading import Thread
@@ -246,9 +246,9 @@ def test_case_loop_shares_one_daytona_client_and_closes_after_sandbox_cleanup(
 
     with cases.case_loop(settings) as run:
         seen_clients = [
-            run(lambda client: _return_client(client)),
-            run(lambda client: _return_client(client)),
-            run(lambda client: _return_client(client)),
+            run(_return_client),
+            run(_return_client),
+            run(_return_client),
         ]
     assert seen_clients == [client_token, client_token, client_token]
     assert events == ["client_enter", "client_exit"]
@@ -368,7 +368,7 @@ def test_case_loop_prevents_toctou_deadlock_on_loop_close(settings, monkeypatch)
             assert entered_close.wait(timeout=2.0)
             try:
                 run_ref[0](_return_client)
-            except BaseException as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 outcome["err"] = exc
             finally:
                 worker_done.set()
@@ -411,7 +411,7 @@ def test_case_loop_prevents_toctou_deadlock_on_loop_close(settings, monkeypatch)
             def worker():
                 try:
                     race_outcome["val"] = run(_return_client)
-                except BaseException as exc:
+                except (Exception, asyncio.CancelledError) as exc:
                     race_outcome["err"] = exc
 
             worker_thread = Thread(target=worker)
@@ -469,10 +469,30 @@ async def _return_client(client):
 
 
 def _swallow(fn):
-    try:
+    with suppress(Exception):
         fn()
-    except Exception:
-        pass
+
+
+def test_case_loop_propagates_teardown_error_without_masking_body_error(settings, monkeypatch):
+    @asynccontextmanager
+    async def failing_close_client(_settings):
+        yield object()
+        raise RuntimeError("close boom")
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", failing_close_client)
+
+    # Case 1: teardown error surfaces when the body completed normally.
+    with pytest.raises(RuntimeError, match="close boom"), cases.case_loop(settings) as run:
+        run(_return_client)
+
+    # Case 2: teardown error never masks an exception raised by the body.
+    def body_boom():
+        with cases.case_loop(settings) as run:
+            run(_return_client)
+            raise ValueError("body boom")
+
+    with pytest.raises(ValueError, match="body boom"):
+        body_boom()
 
 
 @pytest.mark.parametrize(

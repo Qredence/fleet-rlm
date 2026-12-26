@@ -306,10 +306,17 @@ class SkillRouter(dspy.Module):
     async def aforward(self, task: str) -> dspy.Prediction:
         lm = _no_retry_lm(dspy.settings.lm)
         kwargs = {"lm": lm} if lm is not None else {}
-        predictions = await asyncio.gather(
-            *(predictor.acall(task=task, **kwargs) for predictor in self.batches)
-        )
-        return self._collect(predictions)
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(predictor.acall(task=task, **kwargs))
+                    for predictor in self.batches
+                ]
+        except* Exception as group_error:
+            if len(group_error.exceptions) == 1:
+                raise group_error.exceptions[0] from None
+            raise
+        return self._collect([task_handle.result() for task_handle in tasks])
 
     def threshold_parameters(self) -> dict[str, dict[str, float]]:
         return {

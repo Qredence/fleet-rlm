@@ -1165,3 +1165,44 @@ async def test_skill_routing_computes_candidates_once_and_drops_legacy_deadline(
     assert [s.name for s in fast.active_skills] == ["data-analysis", "charts"]
     assert fast.pins == ("data-analysis", "charts")
     assert fast.automatic_available is True
+
+
+async def test_select_skills_async_cancels_pending_batches_on_failure(
+    settings, tmp_path, monkeypatch
+):
+    for index in range(65):
+        write_skill(
+            tmp_path,
+            f"skill-{index:02d}",
+            f"Workflow {index:02d} " + ("detail " * 80),
+        )
+    registry = SkillRegistry.load(tmp_path)
+    started_second = asyncio.Event()
+    cancelled_second = asyncio.Event()
+    cleanup_done = asyncio.Event()
+    batch_calls = 0
+
+    async def failing_first_cancelling_second(self, **_kwargs):
+        nonlocal batch_calls
+        batch_calls += 1
+        if batch_calls == 1:
+            await started_second.wait()
+            raise RuntimeError("provider failure")
+        started_second.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled_second.set()
+            await asyncio.sleep(0)
+            cleanup_done.set()
+            raise
+
+    monkeypatch.setattr(dspy.Predict, "aforward", failing_first_cancelling_second)
+    selection = await select_skills_async(
+        settings, registry, "Run workflow", ["skill-00"], decision_lm=DummyLM([])
+    )
+    assert batch_calls >= 2
+    assert cancelled_second.is_set()
+    assert cleanup_done.is_set()
+    assert [s.name for s in selection.active_skills] == ["skill-00"]
+    assert selection.automatic_available is False
