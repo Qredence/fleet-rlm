@@ -11,6 +11,7 @@ from .parse import MAX_SKILL_BYTES, load_skill, parse_installed_skill, parse_ski
 from .registry import (
     SkillLabelNames,
     SkillRegistry,
+    ToolGuidanceError,
     explicit_skill_pins,
     leading_skill_pins,
     pinned_skills_for_request,
@@ -27,5 +28,7 @@ from .route import (
     format_selector_task,
     load_host_tools,
     select_skills,
+    select_skills_async,
+    skill_calibration_applies,
     unavailable_skill_selection,
 )

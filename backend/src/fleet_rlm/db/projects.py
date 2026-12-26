@@ -481,10 +481,7 @@ async def pinned_versions(
     }
 
 
-async def pinned_heads(
-    db: AsyncSession, project_id: UUID, pin: int, query: str, after: str, limit: int
-) -> tuple[list[ProjectFile], dict[UUID, Freshness]]:
-    """Page the heads at a pin by path, optionally filtered by a case-insensitive substring."""
+def _pinned_heads(project_id: UUID, pin: int):
     heads = (
         select(ProjectFile)
         .where(ProjectFile.project_id == project_id, ProjectFile.revision <= pin)
@@ -492,7 +489,29 @@ async def pinned_heads(
         .order_by(ProjectFile.path, ProjectFile.revision.desc())
         .subquery()
     )
-    head = aliased(ProjectFile, heads)
+    return aliased(ProjectFile, heads)
+
+
+async def recent_sources(db: AsyncSession, project_id: UUID, pin: int) -> list[dict]:
+    """Apply the source verdict after resolving each path at the turn's revision."""
+    head = _pinned_heads(project_id, pin)
+    rows = await db.execute(
+        select(head.id, head.path, head.revision)
+        .where(head.source_kind.in_(("input", "edit")), head.dependency_ids == [])
+        .order_by(head.revision.desc())
+        .limit(5)
+    )
+    return [
+        dict(project_path=path, file_id=str(file_id), revision=revision, freshness="source")
+        for file_id, path, revision in rows
+    ]
+
+
+async def pinned_heads(
+    db: AsyncSession, project_id: UUID, pin: int, query: str, after: str, limit: int
+) -> tuple[list[ProjectFile], dict[UUID, Freshness]]:
+    """Page the heads at a pin by path, optionally filtered by a case-insensitive substring."""
+    head = _pinned_heads(project_id, pin)
     page = select(head).where(head.path > after)
     for term in query.split():
         escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

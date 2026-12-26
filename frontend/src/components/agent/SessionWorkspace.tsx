@@ -1,23 +1,15 @@
 import { lazy, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useLocation } from 'react-router'
+import { ConfirmNavigationDialog } from '@/components/ConfirmNavigationDialog'
 import { DeferredOverlay } from '@/components/Deferred'
 import { ProjectThreads } from '@/components/ProjectThreads'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { DeferredSheet } from '@/components/ui/deferred-sheet'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { useChatDraft } from '@/hooks/use-chat-draft'
 import { useChatModel } from '@/hooks/use-chat-model'
 import { useEditorDrafts } from '@/hooks/use-editor-drafts'
 import { chatMinSize, filesMinSize, useFilesPanel } from '@/hooks/use-files-panel'
+import { useNavigationGuard } from '@/hooks/use-navigation-guard'
 import { useProjectSharing } from '@/hooks/use-project-sharing'
 import { useProjectFiles } from '@/hooks/use-projects'
 import { useSessionChat } from '@/hooks/use-session-chat'
@@ -47,6 +39,11 @@ function lastAssistantId(messages: FleetMessage[]) {
 
 function matchedProject(activeProject: Project | undefined, sessionProjectId?: string | null) {
   return activeProject?.id === sessionProjectId ? activeProject : undefined
+}
+
+function selectionEditKey(selection: { projectFile?: ProjectFile; path?: string }) {
+  if (selection.projectFile) return `project:${selection.projectFile.id}`
+  return selection.path ? `thread:${selection.path}` : null
 }
 
 interface SessionWorkspaceProps {
@@ -102,7 +99,6 @@ export function SessionWorkspace({
   const launched = useRef(!launch)
   const [contextPlace, setContextPlace] = useState<ContextPlace>(contextRoot)
   const [completedTurns, setCompletedTurns] = useState(0)
-  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null)
   const editorDrafts = useEditorDrafts()
 
   const transcript = useTranscript(api, session.id)
@@ -111,6 +107,7 @@ export function SessionWorkspace({
     visible, preferDock: preferFilesDock, setPreferDock: setPreferFilesDock,
     listsThreads: Boolean(session.project_id && threadsTab), composer,
   })
+  const nav = useNavigationGuard(editorDrafts, selectionEditKey(panel.selection))
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
   const projectFiles = useProjectFiles(api, session.project_id, onPublished)
   const sharing = useProjectSharing({ api, session, projectId, files, projectFiles, onPublished })
@@ -183,18 +180,6 @@ export function SessionWorkspace({
       onShare={projectId ? shareUpload : undefined}
     />
   )
-  const activeEditKey = panel.selection.projectFile
-    ? `project:${panel.selection.projectFile.id}`
-    : panel.selection.path
-      ? `thread:${panel.selection.path}`
-      : null
-  function guardNavigation(action: () => void) {
-    if (editorDrafts.isDirty(activeEditKey) || editorDrafts.isSaving(activeEditKey)) {
-      setPendingNav(() => action)
-    } else {
-      action()
-    }
-  }
   const inspector = (
     <WorkspaceInspector
       api={api} session={session} project={project} panel={panel} files={files} projectFiles={projectFiles} threadTitles={threadTitles}
@@ -203,7 +188,11 @@ export function SessionWorkspace({
       threads={<ProjectThreads sessions={projectThreads ?? []} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />}
       attachments={attachments} canUpload={!busy} onUpload={upload} onReview={sharing.review} onSkillInstalled={onSkillInstalled}
       editorDrafts={editorDrafts}
-      guardNavigation={guardNavigation}
+      guardNavigation={nav.guardNavigation}
+      onRecompute={(file) => nav.guardNavigation(() => {
+        draft.recompute(file.path)
+        panel.leaveToComposer()
+      }, draft.fromSkill ? file.path : undefined)}
       onReplaceProjectChoice={(previous, next) => {
         if (draft.choice.has(previous.id)) {
           draft.toggleFile(previous)
@@ -228,9 +217,9 @@ export function SessionWorkspace({
               transcript={transcript} messages={messages} status={chat.status} linkedRun={linkedRun} hasSkills={skills.length > 0}
               context={{
                 api, session, projectId, download: files.download, review: sharing.review,
-                openInline: (inline, trigger) => guardNavigation(() => panel.openInline(inline, trigger)),
+                openInline: (inline, trigger) => nav.guardNavigation(() => panel.openInline(inline, trigger)),
                 openFile(path) {
-                  guardNavigation(() => {
+                  nav.guardNavigation(() => {
                     panel.openFromChat(path)
                     onThreadsTabChange?.(false)
                   })
@@ -257,7 +246,7 @@ export function SessionWorkspace({
         )}
       </ResizablePanelGroup>
       <DeferredSheet
-        open={panel.drawerOpen} onOpenChange={(open) => { if (!open) guardNavigation(panel.closeDrawer) }} title="Workspace"
+        open={panel.drawerOpen} onOpenChange={(open) => { if (!open) nav.guardNavigation(panel.closeDrawer) }} title="Workspace"
         headerClassName="sr-only"
         content={{
           ref: panel.drawer, side: 'right', initialFocus: panel.drawerInitialFocus, finalFocus: panel.drawerFinalFocus,
@@ -266,32 +255,7 @@ export function SessionWorkspace({
       >
         {panel.drawerOpen && inspector}
       </DeferredSheet>
-      <AlertDialog open={pendingNav !== null} onOpenChange={(open) => { if (!open) setPendingNav(null) }}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Leaving this file will discard your unsaved edits.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep editing</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={editorDrafts.isSaving()}
-              onClick={() => {
-                if (editorDrafts.isSaving()) return
-                const action = pendingNav
-                setPendingNav(null)
-                if (activeEditKey) editorDrafts.clearKey(activeEditKey)
-                action?.()
-              }}
-            >
-              Discard
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmNavigationDialog pending={nav.pending} saving={nav.saving} onClose={nav.close} />
       {projectId && (
         <DeferredOverlay open={Boolean(sharing.draft)}>
           <SaveToProjectDialog

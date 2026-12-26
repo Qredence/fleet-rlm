@@ -1,11 +1,17 @@
 """Evaluate and optimize Fleet's programs: the worker, the process around it and its saved run."""
 
 import asyncio
+import concurrent.futures
+import gc
 import io
 import json
 import signal
-from contextlib import asynccontextmanager
+import threading
+import warnings
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
+from importlib.metadata import version
+from threading import Thread
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -13,6 +19,7 @@ from uuid import uuid4
 
 import dspy
 import pytest
+from dspy.teleprompt.gepa import InstructionProposer
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 from sqlalchemy import delete, func, update
@@ -22,9 +29,15 @@ from support.sandbox import LocalSandbox
 
 from fleet_rlm import datasets, interpreter, llm, optimize_runs, skills, workspace_files
 from fleet_rlm import db as store
-from fleet_rlm.memory import MemoryGate
-from fleet_rlm.optimize import programs, worker
+from fleet_rlm.memory import (
+    MemoryCalibration,
+    MemoryGate,
+    memory_criteria_sha256,
+    memory_gate,
+)
+from fleet_rlm.optimize import cases, programs, worker
 from fleet_rlm.optimize_runs import Job, Request
+from fleet_rlm.rlm import WorkspaceAdapter
 
 EXACT_MODEL = "typesafe:jev-1.14.0"
 
@@ -131,10 +144,356 @@ def test_gepa_improves_the_agent_through_the_chat_code(settings, local_sandbox, 
     assert stages == ["Scoring the version in use", "Improving", "Scoring the new version"]
     assert progress[-1] == {"stage": stages[-1], "total": 2, "cases": 2}
 
-    # The saved version starts from its new score, and chat can load it.
+    # The saved version stamps DSPy version, starts from its new score, and chat can load it.
+    assert result["state"]["dspy_version"] == version("dspy")
     saved = json.loads(json.dumps(result["state"]))
     again, _ = _run(_job(settings, "agent", _agent_rows(), kind="evaluate", state=saved))
     assert again["scores"] == {"cases": 2, "before": 100.0} and again["state"] is None
+
+
+def test_agent_gepa_uses_truncating_instruction_proposer(settings, monkeypatch):
+    monkeypatch.setattr(llm, "settings_lm", lambda *_: PolicyLM())
+    job = _job(settings, "agent", _agent_rows(), budget="quick")
+    with programs.prepare(job, settings, lambda: None) as work:
+        proposer = work.optimizer.custom_instruction_proposer
+        assert isinstance(proposer, InstructionProposer)
+        assert proposer.truncate_history_outputs is True
+        assert proposer.max_chars is None
+
+
+def test_counted_metric_inspects_pred_name_positionally_and_by_keyword():
+    counted_calls = 0
+
+    def metric(gold, pred, trace=None, pred_name=None, pred_trace=None):
+        return (gold, pred, trace, pred_name, pred_trace)
+
+    wrapped = programs._counted(metric, lambda: _increment())
+
+    def _increment():
+        nonlocal counted_calls
+        counted_calls += 1
+
+    wrapped("g", "p")
+    wrapped("g", "p", "t")
+    wrapped("g", "p", "t", None, "pt")
+    wrapped("g", "p", "t", "rlm.generate_action", "pt")
+    wrapped("g", "p", trace="t", pred_name="rlm.generate_action", pred_trace="pt")
+    wrapped("g", "p", pred_name=None)
+    assert counted_calls == 4
+
+
+def test_worker_configures_memory_cache_workspace_adapter_and_straggler_guard(
+    settings, local_sandbox, monkeypatch
+):
+    cache_calls: list[dict[str, Any]] = []
+    real_configure_cache = dspy.configure_cache
+
+    def record_cache(**kwargs):
+        cache_calls.append(kwargs)
+        return real_configure_cache(**kwargs)
+
+    monkeypatch.setattr(dspy, "configure_cache", record_cache)
+
+    # Agent optimize job: WorkspaceAdapter active, straggler retry disabled during compile only.
+    lm = PolicyLM()
+    monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)
+    observed: dict[str, Any] = {}
+
+    class InspectingGEPA:
+        def __init__(self, **_kwargs):
+            pass
+
+        def compile(self, program, *, trainset, valset=None):
+            observed["agent_adapter"] = type(dspy.settings.adapter)
+            observed["compile_timeout"] = dspy.Evaluate(devset=[], metric=lambda *_: 1.0).timeout
+            return program
+
+    monkeypatch.setattr(dspy, "GEPA", InspectingGEPA)
+    _run(_job(settings, "agent", _agent_rows()))
+    assert cache_calls[-1] == {"enable_disk_cache": False, "enable_memory_cache": True}
+    assert observed == {"agent_adapter": WorkspaceAdapter, "compile_timeout": 0}
+    assert dspy.Evaluate(devset=[], metric=lambda *_: 1.0).timeout != 0
+
+    # Non-agent jobs do not install WorkspaceAdapter.
+    monkeypatch.setattr(dspy, "LM", lambda _model: FakeMemoryLM().copy(model=EXACT_MODEL))
+    memory_adapters: list[type[dspy.Adapter] | None] = []
+    real_evaluate = worker._evaluate
+
+    def capture_eval(work, program):
+        memory_adapters.append(type(dspy.settings.adapter) if dspy.settings.adapter else None)
+        return real_evaluate(work, program)
+
+    monkeypatch.setattr(worker, "_evaluate", capture_eval)
+    _run(_job(settings, "memory", _memory_rows(), kind="evaluate"))
+    assert memory_adapters and memory_adapters[-1] is not WorkspaceAdapter
+
+
+def test_case_loop_shares_one_daytona_client_and_closes_after_sandbox_cleanup(
+    settings, monkeypatch
+):
+    events: list[str] = []
+    client_token = object()
+
+    @asynccontextmanager
+    async def fake_client(_settings):
+        events.append("client_enter")
+        try:
+            yield client_token
+        finally:
+            events.append("client_exit")
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", fake_client)
+
+    with cases.case_loop(settings) as run:
+        seen_clients = [
+            run(_return_client),
+            run(_return_client),
+            run(_return_client),
+        ]
+    assert seen_clients == [client_token, client_token, client_token]
+    assert events == ["client_enter", "client_exit"]
+
+    # Cancelling while a case is mid-flight runs sandbox cleanup BEFORE closing the shared client.
+    events.clear()
+    started = asyncio.Event()
+
+    async def slow_case(_client):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            events.append("sandbox_cleanup")
+        return dspy.Prediction(answer="never")
+
+    async def wait_started(_client):
+        await started.wait()
+        return dspy.Prediction(answer="started")
+
+    with cases.case_loop(settings) as run:
+        worker_thread = Thread(target=lambda: _swallow(lambda: run(slow_case)))
+        worker_thread.start()
+        # Wait until the case has acquired the shared client and entered its try block.
+        run(wait_started)
+    worker_thread.join(timeout=5)
+    assert events == ["client_enter", "sandbox_cleanup", "client_exit"]
+
+
+def test_case_loop_rejects_post_shutdown_and_closing_runs_cleanly(settings, monkeypatch):
+    client_enters = 0
+    closing = threading.Event()
+    allow_close = threading.Event()
+
+    @asynccontextmanager
+    async def fake_client(_settings):
+        nonlocal client_enters
+        client_enters += 1
+        try:
+            yield object()
+        finally:
+            closing.set()
+            await asyncio.to_thread(allow_close.wait, 5)
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", fake_client)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        with cases.case_loop(settings) as run:
+            pass
+        with pytest.raises(RuntimeError, match="The run is stopping"):
+            run(_return_client)
+        gc.collect()
+    assert client_enters == 0
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+    # While shared_daytona.__aexit__ is still running on the loop, new calls fail cleanly without
+    # re-entering make_daytona_client or emitting unawaited-coroutine warnings.
+    run_ref: list[cases.Run] = []
+
+    def leave_loop():
+        with cases.case_loop(settings) as run:
+            run_ref.append(run)
+            run(_return_client)
+
+    owner = Thread(target=leave_loop)
+    owner.start()
+    try:
+        assert closing.wait(5)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", RuntimeWarning)
+            with pytest.raises(RuntimeError, match="The run is stopping"):
+                run_ref[0](_return_client)
+            gc.collect()
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    finally:
+        allow_close.set()
+        owner.join(timeout=5)
+    assert client_enters == 1
+
+    # _schedule_case closes the coroutine if run_coroutine_threadsafe fails on a closed loop.
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        with pytest.raises(RuntimeError):
+            cases._schedule_case(closed_loop, _return_client(None))
+        gc.collect()
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+def test_case_loop_prevents_toctou_deadlock_on_loop_close(settings, monkeypatch):
+    orig_close = asyncio.BaseEventLoop.close
+    orig_schedule = cases._schedule_case
+    entered_close = threading.Event()
+    worker_done = threading.Event()
+    outcome: dict[str, Any] = {}
+
+    def hooked_close(self):
+        entered_close.set()
+        worker_done.wait(timeout=2.0)
+        return orig_close(self)
+
+    # Ordering 1: worker calls run() while BaseEventLoop.close() is poised to close the loop.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        monkeypatch.setattr(asyncio.BaseEventLoop, "close", hooked_close)
+        run_ref: list[cases.Run] = []
+
+        def owner():
+            with cases.case_loop(settings) as run:
+                run_ref.append(run)
+
+        owner_thread = Thread(target=owner)
+        owner_thread.start()
+        try:
+            assert entered_close.wait(timeout=2.0)
+            try:
+                run_ref[0](_return_client)
+            except (Exception, asyncio.CancelledError) as exc:
+                outcome["err"] = exc
+            finally:
+                worker_done.set()
+        finally:
+            owner_thread.join(timeout=5.0)
+        gc.collect()
+    assert isinstance(outcome.get("err"), RuntimeError)
+    assert str(outcome["err"]) == "The run is stopping"
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+    # Ordering 2: worker acquires submit_lock just before shutdown and schedules right as
+    # case_loop's finally tries to stop; shutdown waits for submit_lock so loop.close() cannot
+    # drop the queued callback or deadlock future.result().
+    entered_schedule = threading.Event()
+    allow_schedule = threading.Event()
+    close_reached = threading.Event()
+    race_outcome: dict[str, Any] = {}
+
+    def delayed_schedule(loop, coro):
+        entered_schedule.set()
+        allow_schedule.wait(timeout=2.0)
+        return orig_schedule(loop, coro)
+
+    def tracking_close(self):
+        close_reached.set()
+        return orig_close(self)
+
+    @asynccontextmanager
+    async def noop_client(_settings):
+        yield object()
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", noop_client)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "close", tracking_close)
+    monkeypatch.setattr(cases, "_schedule_case", delayed_schedule)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        with cases.case_loop(settings) as run:
+
+            def worker():
+                try:
+                    race_outcome["val"] = run(_return_client)
+                except (Exception, asyncio.CancelledError) as exc:
+                    race_outcome["err"] = exc
+
+            worker_thread = Thread(target=worker)
+            worker_thread.start()
+            assert entered_schedule.wait(timeout=2.0)
+
+            def release_after_exit_starts():
+                # Give the main thread a moment to block on submit_lock in case_loop's finally.
+                threading.Event().wait(0.05)
+                race_outcome["closed_early"] = close_reached.is_set()
+                allow_schedule.set()
+
+            releaser = Thread(target=release_after_exit_starts)
+            releaser.start()
+        releaser.join(timeout=5.0)
+        assert race_outcome.get("closed_early") is False
+        worker_thread.join(timeout=5.0)
+        assert not worker_thread.is_alive()
+        gc.collect()
+    assert close_reached.is_set()
+    assert "val" in race_outcome or isinstance(
+        race_outcome.get("err"),
+        (RuntimeError, concurrent.futures.CancelledError, asyncio.CancelledError),
+    )
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+def test_case_loop_propagates_startup_error_and_joins_thread(settings, monkeypatch):
+    spawned: list[Thread] = []
+    real_thread = cases.Thread
+
+    def track_thread(*args, **kwargs):
+        thread = real_thread(*args, **kwargs)
+        spawned.append(thread)
+        return thread
+
+    class FailingStack:
+        async def __aenter__(self):
+            raise RuntimeError("startup boom")
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(cases, "Thread", track_thread)
+    monkeypatch.setattr(cases, "AsyncExitStack", FailingStack)
+
+    with pytest.raises(RuntimeError, match="startup boom"), cases.case_loop(settings):
+        pass
+
+    assert len(spawned) == 1
+    assert not spawned[0].is_alive()
+
+
+async def _return_client(client):
+    return client
+
+
+def _swallow(fn):
+    with suppress(Exception):
+        fn()
+
+
+def test_case_loop_propagates_teardown_error_without_masking_body_error(settings, monkeypatch):
+    @asynccontextmanager
+    async def failing_close_client(_settings):
+        yield object()
+        raise RuntimeError("close boom")
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", failing_close_client)
+
+    # Case 1: teardown error surfaces when the body completed normally.
+    with pytest.raises(RuntimeError, match="close boom"), cases.case_loop(settings) as run:
+        run(_return_client)
+
+    # Case 2: teardown error never masks an exception raised by the body.
+    def body_boom():
+        with cases.case_loop(settings) as run:
+            run(_return_client)
+            raise ValueError("body boom")
+
+    with pytest.raises(ValueError, match="body boom"):
+        body_boom()
 
 
 @pytest.mark.parametrize(
@@ -163,6 +522,16 @@ def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, mo
     assert result["cases"][1]["feedback"] != result["cases"][0]["feedback"]
 
 
+def test_the_report_names_a_check_that_an_upload_would_refuse(settings, local_sandbox, monkeypatch):
+    monkeypatch.setattr(llm, "settings_lm", lambda *_: PolicyLM())
+    rows = _agent_rows()
+    rows[4]["verifier"]["typo"] = 1
+    result, _ = _run(_job(settings, "agent", rows, kind="evaluate"))
+    outdated, valid = (case["feedback"] for case in result["cases"])
+    assert "Row:5: verifier.typo: Extra inputs are not permitted." in outdated
+    assert outdated.endswith(f" {valid}")  # The verdict on the answer is the same.
+
+
 def test_agent_rows_name_what_is_wrong(settings):
     registry = skills.SkillRegistry.load(settings.skills_dir)
     row = _agent_rows()[0]
@@ -182,17 +551,28 @@ def test_reanchor_tunes_the_memory_gate(settings, monkeypatch):
 
     assert result["scores"]["after"] > result["scores"]["before"]
     assert "worth_saving threshold" in [change["name"] for change in result["changes"]]
-    assert result["state"]["decision_model"] == EXACT_MODEL
-    dspy.Predict(MemoryGate).load_state(result["state"]["gate"])
+    calibration = MemoryCalibration.model_validate(result["state"])
+    assert calibration.version == 2
+    assert calibration.decision_model == EXACT_MODEL
+    assert calibration.criteria_sha256 == memory_criteria_sha256()
+    assert calibration.dspy_version == version("dspy")
+    assert "gate" not in result["state"]
+    restored = memory_gate(result["state"], EXACT_MODEL)
+    assert restored.fields == calibration.fields
+    assert restored.signature.instructions == MemoryGate.instructions
     assert result["cases"][0]["feedback"].startswith("Expected insert (global). Chose")
 
     rows, state = _memory_rows(), result["state"]
     kept, _ = _run(_job(settings, "memory", rows, kind="evaluate", state=state))
     assert kept["scores"]["before"] == result["scores"]["after"]
-    # Another model's confidence means something else, so its version does not apply.
-    other = state | {"decision_model": "typesafe:jev-1.13.0"}
-    default, _ = _run(_job(settings, "memory", rows, kind="evaluate", state=other))
-    assert default["scores"]["before"] == result["scores"]["before"]
+    # Another model, a stale criteria digest, or legacy v1 state falls back to defaults.
+    for ignored_state in (
+        state | {"decision_model": "typesafe:jev-1.13.0"},
+        state | {"criteria_sha256": "0" * 64},
+        {"decision_model": EXACT_MODEL, "gate": restored.dump_state()},
+    ):
+        default, _ = _run(_job(settings, "memory", rows, kind="evaluate", state=ignored_state))
+        assert default["scores"]["before"] == result["scores"]["before"]
 
 
 def test_reanchor_tunes_the_skill_selector(settings, monkeypatch):

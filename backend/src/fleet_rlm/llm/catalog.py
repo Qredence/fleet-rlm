@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+from typing import Annotated, Any, get_args
 
 from dspy.lm15 import AsyncLMRouter, LM15Error, RouterConfig
 from pydantic import AliasChoices, AliasPath, BaseModel, BeforeValidator, Field
 
-from ..config import ProviderDialect
+from ..config import ProviderDialect, ReasoningEffort
 from ..dspy_internals import model_info
 from .dialects import PROVIDER_DIALECTS, format_model_and_type
 from .factory import KEYLESS_API_KEY
 
-_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORTS: tuple[str, ...] = get_args(ReasoningEffort.__value__)
 _TIMEOUT_SECONDS = 8.0
 
 

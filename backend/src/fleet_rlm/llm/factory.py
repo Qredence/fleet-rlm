@@ -5,14 +5,17 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlsplit
 
 import dspy
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
-from ..config import ProviderApiMode, Settings
+from ..config import ProviderApiMode, ReasoningEffort, Settings
+from ..dspy_internals import select_backend
 from .dialects import format_model_and_type
+
+_PROMPT_CACHE = dspy.lm15.CacheConfig(mode="auto", prefix="history")
 
 
 class RoleModelConfig(BaseModel):
@@ -31,7 +34,7 @@ class RoleModelConfig(BaseModel):
         default=None, validation_alias=AliasChoices("provider_name", "name")
     )
     timeout: float | None = Field(default=None, strict=True, gt=0, allow_inf_nan=False)
-    reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
+    reasoning_effort: ReasoningEffort | None = None
 
     @field_validator("dialect", "api_mode", mode="before")
     @classmethod
@@ -89,6 +92,16 @@ def is_floating_decision_model(model: str | None) -> bool:
     return re.search(r"(^|[:/])\s*jev-(latest|preview)\s*$", (model or "").lower()) is not None
 
 
+def _with_native_prompt_cache(lm: dspy.LM) -> dspy.LM:
+    """Attach history-prefix prompt caching only to native non-decision lm15 routes."""
+    if lm.kwargs.get("prompt_cache") is not None or not isinstance(lm.engine, str):
+        return lm
+    selection = select_backend(lm)
+    if not selection.native or getattr(selection.resolution, "provider", None) == "typesafe":
+        return lm
+    return lm.copy(prompt_cache=_PROMPT_CACHE)
+
+
 def build_dspy_lm(
     dialect: str | None,
     api_mode: ProviderApiMode,
@@ -113,7 +126,8 @@ def build_dspy_lm(
     if resolved_base is not None:
         lm_kwargs["api_base"] = resolved_base
 
-    return dspy.LM(full_model, model_type=resolved_model_type, **lm_kwargs)
+    lm = dspy.LM(full_model, model_type=resolved_model_type, **lm_kwargs)
+    return lm if "prompt_cache" in kwargs else _with_native_prompt_cache(lm)
 
 
 def resolve_decision_lm(
@@ -140,7 +154,7 @@ def settings_lm(settings: Settings, name: str) -> dspy.LM:
             name, options["model_type"] = f"openai/{name[7:]}", "chat"
     if name.startswith("vllm/"):
         name = f"vllm:{name[5:]}"  # DSPy has no slash form for vLLM.
-    return dspy.LM(name, **options)
+    return _with_native_prompt_cache(dspy.LM(name, **options))
 
 
 def role_lm(spec: RoleModelConfig) -> dspy.LM:

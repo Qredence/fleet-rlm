@@ -26,6 +26,7 @@ from fleet_rlm.llm import (
     EndpointValidationError,
     ProviderModel,
     ProviderProbeError,
+    RoleModelConfig,
     build_dspy_lm,
     catalog_efforts,
     decrypt_secret,
@@ -34,6 +35,7 @@ from fleet_rlm.llm import (
     list_models,
     mask_secret_hint,
     resolve_decision_lm,
+    role_lm,
     settings_lm,
     validate_endpoint_url,
 )
@@ -656,3 +658,155 @@ def test_floating_decision_models() -> None:
         "   ",
     ):
         assert not is_floating_decision_model(model), model
+
+
+def test_configure_cache_disabled_skips_memory_and_disk_storage(tmp_path) -> None:
+    script = """
+import pathlib
+import dspy
+
+dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
+assert dspy.cache.enable_disk_cache is False
+assert dspy.cache.enable_memory_cache is False
+key = {"prompt": "unredacted serving content"}
+dspy.cache.put(key, {"output": "secret"})
+assert dspy.cache.get(key) is None
+assert list(pathlib.Path(dspy.cache.disk_cache_dir).iterdir()) == []
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "DSPY_CACHEDIR": str(tmp_path)},
+        check=True,
+        timeout=30,
+    )
+
+
+def test_native_prompt_cache_gated_to_non_decision_lm15_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = dspy.lm15.CacheConfig(mode="auto", prefix="history")
+    for dialect, api_mode, model, base_url in (
+        ("openai", "auto", "gpt-5.4", None),
+        ("openai_compatible", "chat", "meta-llama/Llama-3.3-70B", "https://gw.example.test/v1"),
+        ("anthropic", "auto", "claude-sonnet-4-6", None),
+        ("gemini", "auto", "gemini-2.5-pro", None),
+        ("openrouter", "auto", "openai/gpt-4o-mini", None),
+        ("xai", "auto", "grok-3", None),
+        ("groq", "auto", "llama-3.3-70b-versatile", None),
+        ("deepseek", "auto", "deepseek-chat", None),
+        ("ollama", "chat", "llama3.2", "http://127.0.0.1:11434/v1"),
+        ("vllm", "chat", "Qwen/Qwen2.5-7B", "http://127.0.0.1:8000/v1"),
+    ):
+        lm = build_dspy_lm(dialect, api_mode, model, api_key="test-key", base_url=base_url)
+        assert lm.kwargs.get("prompt_cache") == expected, dialect
+
+    # Explicit opt-out and typesafe decision LMs never receive prompt_cache.
+    assert "prompt_cache" not in build_dspy_lm("typesafe", "auto", "jev-latest", "test-key").kwargs
+    opted_out = build_dspy_lm(
+        "anthropic", "auto", "claude-sonnet-4-6", "test-key", prompt_cache=None
+    )
+    assert "prompt_cache" not in opted_out.kwargs
+
+    # settings_lm attaches prompt_cache to native routes and preserves it across effort copy.
+    settings = _make_settings(llm_model="anthropic/claude-sonnet-4-6")
+    anthropic_lm = settings_lm(settings, settings.llm_model)
+    assert anthropic_lm.kwargs.get("prompt_cache") == expected
+    assert anthropic_lm.copy(reasoning_effort="high").kwargs.get("prompt_cache") == expected
+    assert "prompt_cache" not in settings_lm(settings, "typesafe:jev-latest").kwargs
+
+    # Verify Anthropic wire payload actually emits cache_control breakpoint.
+    class _Captured(BaseException):
+        pass
+
+    def capture(_transport, request):
+        raise _Captured(json.loads(request.body))
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(StdlibTransport, "stream", capture)
+        with pytest.raises(_Captured) as sent:
+            anthropic_lm.copy(cache=False, num_retries=0)("cacheable prompt")
+    body = sent.value.args[0]
+    assert body["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+
+    # LiteLLM routes (e.g. bedrock/...) must omit prompt_cache so engine="auto" fallback works.
+    bedrock_model = "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"
+    bedrock_from_settings = settings_lm(settings, bedrock_model)
+    bedrock_from_builder = build_dspy_lm(None, "auto", bedrock_model, api_key="test-key")
+    for candidate in (bedrock_from_settings, bedrock_from_builder):
+        assert select_backend(candidate).native is False
+        assert "prompt_cache" not in candidate.kwargs
+
+    from dspy.clients.engines.litellm_engine import LiteLLMEngine
+
+    stub_response = dspy.lm15.Response(
+        id=None,
+        model=bedrock_model,
+        finish_reason="stop",
+        message=dspy.lm15.Message.assistant("ok"),
+        usage=dspy.lm15.Usage(input_tokens=3, output_tokens=1, total_tokens=4),
+    )
+    monkeypatch.setattr(LiteLLMEngine, "complete", lambda _self, _req: stub_response)
+    assert bedrock_from_settings.copy(cache=False, num_retries=0)("hello") == ["ok"]
+    with pytest.raises(dspy.LMUnsupportedFeatureError, match="prompt caching"):
+        bedrock_from_settings.copy(cache=False, num_retries=0, prompt_cache=expected)("hello")
+
+
+async def test_request_decision_lm_never_attaches_prompt_cache(monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from fleet_rlm import db
+    from fleet_rlm.http import models as http_models
+
+    settings = _make_settings(decision_model="typesafe:jev-1.14.0")
+    runtime = SimpleNamespace(
+        settings=settings,
+        sessionmaker=object(),
+        decision_lm=dspy.LM(settings.decision_model),
+    )
+    assert "prompt_cache" not in (await http_models.request_decision_lm(runtime, settings)).kwargs
+
+    overridden = settings.model_copy(update={"decision_model": "typesafe:jev-1.15.0"})
+    assert "prompt_cache" not in (await http_models.request_decision_lm(runtime, overridden)).kwargs
+
+    provider_id = uuid4()
+    provider = SimpleNamespace(
+        id=provider_id,
+        name="TypeSafe",
+        dialect="typesafe",
+        api_mode="auto",
+        base_url=None,
+        api_key_ciphertext=None,
+    )
+    monkeypatch.setattr(db, "get_llm_provider", AsyncMock(return_value=provider))
+    registered = settings.model_copy(
+        update={"decision_model": f"provider/{provider_id}/jev-1.15.0"}
+    )
+    decision_lm = await http_models.request_decision_lm(runtime, registered)
+    assert decision_lm.model == "typesafe:jev-1.15.0"
+    assert "prompt_cache" not in decision_lm.kwargs
+
+
+@pytest.mark.parametrize(
+    "effort",
+    [None, "none", "minimal", "low", "medium", "high", "xhigh", "max"],
+)
+def test_role_model_config_accepts_all_reasoning_effort_levels(effort: Any) -> None:
+    spec = RoleModelConfig(
+        model="gpt-5.4",
+        dialect="openai",
+        api_key="test-key",
+        reasoning_effort=effort,
+    )
+    assert spec.reasoning_effort == effort
+    lm = role_lm(spec)
+    assert lm.kwargs.get("reasoning_effort") == effort
+    assert lm.kwargs.get("prompt_cache") == dspy.lm15.CacheConfig(mode="auto", prefix="history")
+
+
+def test_role_model_config_rejects_unknown_reasoning_effort() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        RoleModelConfig(model="gpt-5.4", dialect="openai", reasoning_effort="ultra")

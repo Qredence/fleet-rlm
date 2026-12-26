@@ -14,9 +14,11 @@ from uuid import UUID, uuid4
 import dspy
 import httpx
 import pytest
+from dspy.clients.base_lm import GLOBAL_HISTORY
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 from support.api import OfflineStore
+from support.models import PromptCapture
 from support.sandbox import LocalSandbox
 from support.skills import skill_decisions
 
@@ -99,7 +101,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
         return_value=dspy.Prediction(answer="RC-29", history=dspy.History(messages=[]))
     )
 
-    def select_receipt(router, *, task, **_):
+    async def select_receipt(router, *, task, **_):
         state = json.loads(task)
         assert state["current_request"] == "Verify a receipt" and not state["pinned_skills"]
         assert {skill.name for skill in router.skills_by_field.values()} == {
@@ -110,7 +112,7 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
             selected_skills=["receipt-check"], skill_scores={"receipt-check": 0.9}
         )
 
-    monkeypatch.setattr(skills.SkillRouter, "forward", select_receipt)
+    monkeypatch.setattr(skills.SkillRouter, "aforward", select_receipt)
     monkeypatch.setattr(agent, "run_workspace_task", task)
     response = await offline.client.post(path, json={"messages": payload["messages"]})
     assert response.status_code == 200
@@ -284,12 +286,12 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     offline.remote_files.update(new_files)
 
     observed: dict[str, object] = {}
-    real_select_skills = turn_routing.select_skills
+    real_select_skills = turn_routing.select_skills_async
 
-    def spy_select_skills(settings, registry, task, pinned_skills=None, **kwargs):
+    async def spy_select_skills(settings, registry, task, pinned_skills=None, **kwargs):
         observed["select_decision_lm"] = kwargs.get("decision_lm")
         observed["pinned_skills"] = list(pinned_skills or [])
-        return real_select_skills(settings, registry, task, pinned_skills, **kwargs)
+        return await real_select_skills(settings, registry, task, pinned_skills, **kwargs)
 
     async def spy_list_artifacts(_sandbox, known, **_):
         observed["known_files"] = dict(known)
@@ -314,15 +316,15 @@ async def test_pinned_skills_merge_decision_lm_reuse_and_overwritten_artifacts(
     def fail_new_lm(*_args, **_kwargs):
         pytest.fail("Unchanged decision_model must reuse runtime.decision_lm without dspy.LM()")
 
-    def decide(self, *, task, lm):
-        assert lm.num_retries == 0 and 0 < lm.kwargs["timeout"] <= 12
+    async def decide(self, *, task, lm):
+        assert lm.num_retries == 0 and "timeout" not in lm.kwargs
         return skill_decisions(self, {"table": 0.85})
 
-    monkeypatch.setattr(turn_routing, "select_skills", spy_select_skills)
+    monkeypatch.setattr(turn_routing, "select_skills_async", spy_select_skills)
     monkeypatch.setattr(turn_workspace, "list_new_artifacts", spy_list_artifacts)
     monkeypatch.setattr(agent, "run_workspace_task", fake_turn)
     monkeypatch.setattr(dspy, "LM", fail_new_lm)
-    monkeypatch.setattr(dspy.Predict, "forward", decide)
+    monkeypatch.setattr(dspy.Predict, "aforward", decide)
 
     payload = {
         "messages": [
@@ -425,15 +427,15 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
     if disabled:
         scenario = "reuse"
 
-    predict = dspy.Predict.forward
+    predict = dspy.Predict.aforward
 
-    def predict_with_routing(self, **kwargs):
+    async def predict_with_routing(self, **kwargs):
         if all(name.startswith("skill_") for name in self.signature.output_fields):
             scores = {"web-research": 0.9} if scenario == "open" else {}
             return skill_decisions(self, scores)
-        return predict(self, **kwargs)
+        return await predict(self, **kwargs)
 
-    monkeypatch.setattr(dspy.Predict, "forward", predict_with_routing)
+    monkeypatch.setattr(dspy.Predict, "aforward", predict_with_routing)
 
     runtime = api.app.state.runtime
     registry = SkillRegistry.load(BACKEND_ROOT / "skills")
@@ -533,7 +535,10 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         )
     if scenario in {"ordinary", "installed"}:
         payload["pinned_skills"] = ["data-analysis" if scenario == "ordinary" else "other"]
+    prompt_capture = PromptCapture()
     model = DummyLM(steps)
+    model.callbacks.append(prompt_capture)
+    before_global_history = len(GLOBAL_HISTORY)
     api.app.state.runtime = replace(
         runtime,
         skills=registry,
@@ -614,7 +619,10 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         assert prior_spy.await_args.kwargs["max_turns"] == (
             0 if disabled else offline.settings.history_max_turns
         )
-        assert ("Prior turn sentinel" in json.dumps(model.get_convo(0)[0])) is (not disabled)
+        first_prompt = prompt_capture.first_text()
+        assert ("Prior turn sentinel" in first_prompt) is (not disabled)
+        assert model.history == []
+        assert len(GLOBAL_HISTORY) == before_global_history
         _, evidence = memories_api.refinement_evidence(saved)
         assert evidence["web_open.reused"] == evidence["web_open.repeated_displayed_targets"] == 1
         assert evidence["web_open.suppressed"] == 2

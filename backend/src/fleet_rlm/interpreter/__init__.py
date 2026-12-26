@@ -13,10 +13,6 @@ from daytona.v2.errors import ConnectionError as DaytonaConnectionError
 
 from .code import (
     DaytonaCodeInterpreter,
-    Execution,
-    ExecutionObserver,
-    StdoutObserver,
-    ToolObserver,
     make_interpreter_factory,
 )
 from .sandbox import (
@@ -33,6 +29,7 @@ from .sandbox import (
     get_running_sandbox,
     make_daytona_client,
     prepare_sandbox,
+    retire_session_sandbox,
     reusable_session_sandbox,
     run_script,
     safe_workspace_component,

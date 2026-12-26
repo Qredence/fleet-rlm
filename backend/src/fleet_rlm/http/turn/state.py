@@ -1,7 +1,9 @@
 """Turn state, finalization and failure reporting shared by chat turns."""
 
 import asyncio
+from collections.abc import Awaitable
 from dataclasses import dataclass
+from typing import cast
 from uuid import UUID
 
 import dspy
@@ -10,10 +12,26 @@ from dspy.lm15 import BillingError
 from ... import db as store
 from ...interpreter import SandboxStartupError
 from ...runtime import Runtime
-from ...skills import SkillRegistry
+from ...skills import SkillRegistry, ToolGuidanceError
 from ...tracing import experiment_link
 from ...workspace_files import ArtifactPublicationLimit, ArtifactScanLimit, ArtifactSizeMismatch
 from ..dependencies import WORKSPACE_STARTUP_HELP
+
+
+def parse_tool_uuid(value: object, guidance: str) -> UUID:
+    try:
+        return UUID(cast(str, value))
+    except (ValueError, AttributeError, TypeError) as error:
+        raise ToolGuidanceError(guidance) from error
+
+
+async def guided[T](operation: Awaitable[T]) -> T:
+    try:
+        return await operation
+    except ToolGuidanceError:
+        raise
+    except ValueError as error:
+        raise ToolGuidanceError(str(error)) from error
 
 
 class TurnPermit:

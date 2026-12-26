@@ -17,9 +17,9 @@ from ...interpreter import (
     SandboxStartupError,
     StaleImageError,
     allocate_session_sandbox,
-    delete_sandbox_by_id,
     discard_sandbox,
     prepare_sandbox,
+    retire_session_sandbox,
     reusable_session_sandbox,
 )
 from ...runtime import Runtime
@@ -38,7 +38,7 @@ from ...workspace_files import (
 )
 from ..dependencies import valid_file_path
 from ..stored_files import store_bytes, store_file
-from .state import Turn
+from .state import ToolGuidanceError, Turn, guided, parse_tool_uuid
 
 
 async def chat_sandbox(
@@ -52,7 +52,7 @@ async def chat_sandbox(
     if existing_sandbox_id:
         if session.sandbox_needs_cleanup:
             try:
-                await delete_sandbox_by_id(runtime.daytona, existing_sandbox_id)
+                await retire_session_sandbox(runtime.daytona, existing_sandbox_id)
             except DaytonaError as error:
                 raise SandboxStartupError(
                     "Could not retire the previous Daytona workspace"
@@ -176,13 +176,17 @@ def session_tools(
 ) -> list[dspy.Tool]:
     async def list_saved_results(before: str = "") -> list[dict[str, str]]:
         """List saved answers in this session. Pass the last run_id as before for older answers."""
-        return await store.list_saved_results(
-            sessionmaker, session_id, UUID(before) if before else None
+        cursor = (
+            parse_tool_uuid(before, "Use a run_id from list_saved_results or omit before")
+            if before
+            else None
         )
+        return await store.list_saved_results(sessionmaker, session_id, cursor)
 
     async def open_saved_result(run_id: str) -> str:
         """Get a Daytona file containing a saved answer from list_saved_results."""
-        answer = await store.get_saved_result(sessionmaker, session_id, UUID(run_id))
+        parsed = parse_tool_uuid(run_id, "Use a run_id from list_saved_results")
+        answer = await guided(store.get_saved_result(sessionmaker, session_id, parsed))
         return await history_files.enter_async_context(
             stage_prior_prompt(
                 sandbox, answer, run_id=run_id, timeout=timeout, source_kind="result"
@@ -200,11 +204,11 @@ def session_tools(
     async def open_prior_user_message(run_id: str) -> str:
         """Get a Daytona file with the full user message for a user_run_id from prior_turns."""
         if run_id not in allowed:
-            raise ValueError("Use a user_run_id from prior_turns")
+            raise ToolGuidanceError("Use a user_run_id from prior_turns")
         async with lock:
             if run_id not in paths:
-                prompt = await store.get_session_prior_prompt(
-                    sessionmaker, session_id, UUID(run_id)
+                prompt = await guided(
+                    store.get_session_prior_prompt(sessionmaker, session_id, UUID(run_id))
                 )
                 paths[run_id] = await history_files.enter_async_context(
                     stage_prior_prompt(sandbox, prompt, run_id=run_id, timeout=timeout)

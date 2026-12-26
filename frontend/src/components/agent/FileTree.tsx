@@ -37,7 +37,7 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
     return (
       <div className={cn('flex min-w-0 items-center gap-0.5 rounded-md', selected && 'bg-accent')}>
         <Button
-          className="min-w-0 flex-1 justify-start rounded-md text-left"
+          className="min-w-0 flex-1 justify-start rounded-md text-left [--press-scale:1]"
           variant="ghost"
           size={compact ? 'xs' : 'sm'}
           title={`${node.path} (${formatFileSize(node.sizeBytes)})`}
@@ -74,20 +74,20 @@ function FileTreeNode({ node, prefix, compact, selectedPath, reveal, preview, do
       onFolderChange?.(folderPath, open)
     }}>
       <CollapsibleTrigger
-        render={<Button variant="ghost" size={compact ? 'xs' : 'sm'} className="group w-full justify-start rounded-md" />}
+        render={<Button variant="ghost" size={compact ? 'xs' : 'sm'} className="group w-full justify-start rounded-md [--press-scale:1]" />}
         data-files-focus={`folder:${folderPath}`}
       >
-        <ChevronRight className="transition-transform group-aria-expanded:rotate-90" />
+        <ChevronRight className="transition-transform duration-(--motion-slow) ease-(--motion-ease) group-aria-expanded:rotate-90 motion-reduce:transition-none" />
         <Folder />
         <span className="truncate">{node.name}</span>
       </CollapsibleTrigger>
       <CollapsibleContent
         className={cn(
           compact ? 'ml-2.5 border-l pl-1' : 'ml-3 border-l pl-1.5',
-          toggling && 'motion-safe:overflow-hidden motion-safe:data-open:animate-collapsible-down motion-safe:data-closed:animate-collapsible-up',
+          !toggling && 'h-auto overflow-visible opacity-100 transition-none',
         )}
-        onAnimationEnd={(event) => {
-          if (expanded && event.target === event.currentTarget) setToggling(false)
+        onTransitionEnd={(event) => {
+          if (expanded && event.target === event.currentTarget && event.propertyName === 'height') setToggling(false)
         }}
       >
         {[...node.children].map(([name, child]) => (

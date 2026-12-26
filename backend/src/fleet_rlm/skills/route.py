@@ -1,14 +1,13 @@
 """Choose the Skills for one turn."""
 
+import asyncio
 import hashlib
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
-from math import ceil
 from pathlib import PurePosixPath
-from time import monotonic
 from types import MappingProxyType
 from typing import Literal
 
@@ -200,13 +199,27 @@ class SkillCalibration(BaseModel):
     thresholds: dict[str, SkillThreshold]
 
 
-def _calibration_for_model(state: object, model: str | None) -> dict[str, SkillThreshold]:
-    """The tuned thresholds, which belong to the exact model they were tuned with."""
+def _tuned_thresholds(
+    state: object, model: str | None, candidates: Iterable[SkillDefinition]
+) -> dict[str, float]:
+    """The saved thresholds that still hold: for this exact model and each skill's own criteria."""
     with suppress(ValueError):
         calibration = SkillCalibration.model_validate(state)
         if calibration.decision_model == model and not is_floating_decision_model(model):
-            return calibration.thresholds
+            return {
+                skill.name: saved.threshold
+                for skill in candidates
+                if (saved := calibration.thresholds.get(skill.name))
+                and saved.criteria_sha256 == _criteria_digest(skill)
+            }
     return {}
+
+
+def skill_calibration_applies(
+    state: object, model: str | None, candidates: Iterable[SkillDefinition]
+) -> bool:
+    """Whether choosing among these skills with `model` uses any threshold of a saved version."""
+    return bool(_tuned_thresholds(state, model, candidates))
 
 
 def _skill_batches(candidates: tuple[SkillDefinition, ...]):
@@ -224,7 +237,7 @@ def _skill_batches(candidates: tuple[SkillDefinition, ...]):
         yield batch
 
 
-def _skill_predictor(batch: list[SkillDefinition], thresholds: Mapping[str, SkillThreshold]):
+def _skill_predictor(batch: list[SkillDefinition], thresholds: Mapping[str, float]):
     fields: dict = {"task": (str, dspy.InputField(desc="Structured context for this turn."))}
     for skill in batch:
         question, yes, no = _skill_question(skill)
@@ -234,54 +247,75 @@ def _skill_predictor(batch: list[SkillDefinition], thresholds: Mapping[str, Skil
         )
     predict = dspy.Predict(dspy.make_signature(fields, _ROUTING_GUIDANCE))
     for skill in batch:
-        saved = thresholds.get(skill.name)
-        threshold = (
-            saved.threshold
-            if saved is not None and saved.criteria_sha256 == _criteria_digest(skill)
-            else DEFAULT_SELECTION_THRESHOLD
-        )
+        threshold = thresholds.get(skill.name, DEFAULT_SELECTION_THRESHOLD)
         predict.fields[_field_name(skill)] = {"threshold": threshold}
     return predict
+
+
+def _validated_decision(decision: object) -> tuple[bool, float]:
+    probability = getattr(decision, "probability", None)
+    if (
+        not isinstance(decision, Noul)
+        or not isinstance(decision.value, bool)
+        or not isinstance(probability, (int, float))
+        or isinstance(probability, bool)
+        or not 0 <= probability <= 1
+    ):
+        raise ValueError("Invalid skill routing evidence")
+    return decision.value, probability
+
+
+def _no_retry_lm(lm: dspy.BaseLM | None) -> dspy.BaseLM | None:
+    if lm is None:
+        return None
+    copy = getattr(lm, "copy", None)
+    if not callable(copy):
+        return lm
+    try:
+        return copy(num_retries=0)
+    except (TypeError, ValueError):
+        return lm
 
 
 class SkillRouter(dspy.Module):
     """Give ReAnchor and serving the same independent decisions, batched for transport."""
 
     def __init__(
-        self, candidates: tuple[SkillDefinition, ...], thresholds: Mapping[str, SkillThreshold]
+        self, candidates: tuple[SkillDefinition, ...], thresholds: Mapping[str, float]
     ) -> None:
         super().__init__()
         self.batches = [_skill_predictor(batch, thresholds) for batch in _skill_batches(candidates)]
         self.skills_by_field = {_field_name(skill): skill for skill in candidates}
 
-    def forward(self, task: str, *, deadline: float | None = None) -> dspy.Prediction:
+    def _collect(self, predictions: Sequence[dspy.Prediction]) -> dspy.Prediction:
         selected = []
         scores = {}
-        for predictor in self.batches:
-            if deadline is None:
-                prediction = predictor(task=task)
-            else:
-                seconds = ceil(deadline - monotonic())
-                if seconds <= 0:
-                    raise TimeoutError("Skill routing deadline reached")
-                lm = dspy.settings.lm.copy(timeout=seconds, num_retries=0)
-                prediction = predictor(task=task, lm=lm)
+        for predictor, prediction in zip(self.batches, predictions, strict=True):
             for field in predictor.signature.output_fields:
                 skill = self.skills_by_field[field]
-                decision = prediction[field]
-                probability = getattr(decision, "probability", None)
-                if (
-                    not isinstance(decision, Noul)
-                    or not isinstance(decision.value, bool)
-                    or not isinstance(probability, (int, float))
-                    or isinstance(probability, bool)
-                    or not 0 <= probability <= 1
-                ):
-                    raise ValueError("Invalid skill routing evidence")
+                chosen, probability = _validated_decision(prediction[field])
                 scores[skill.name] = probability
-                if decision.value:
+                if chosen:
                     selected.append(skill.name)
         return dspy.Prediction(selected_skills=selected, skill_scores=scores)
+
+    def forward(self, task: str) -> dspy.Prediction:
+        return self._collect([predictor(task=task) for predictor in self.batches])
+
+    async def aforward(self, task: str) -> dspy.Prediction:
+        lm = _no_retry_lm(dspy.settings.lm)
+        kwargs = {"lm": lm} if lm is not None else {}
+        try:
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(predictor.acall(task=task, **kwargs))
+                    for predictor in self.batches
+                ]
+        except* Exception as group_error:
+            if len(group_error.exceptions) == 1:
+                raise group_error.exceptions[0] from None
+            raise
+        return self._collect([task_handle.result() for task_handle in tasks])
 
     def threshold_parameters(self) -> dict[str, dict[str, float]]:
         return {
@@ -311,10 +345,10 @@ def build_skill_selector(
     *,
     decision_model: str | None = None,
 ) -> SkillRouter:
-    return SkillRouter(candidates, _calibration_for_model(state, decision_model))
+    return SkillRouter(candidates, _tuned_thresholds(state, decision_model, candidates))
 
 
-def select_skills(
+async def select_skills_async(
     settings: Settings,
     registry: SkillRegistry,
     task: str,
@@ -324,9 +358,13 @@ def select_skills(
     files: Sequence[Mapping[str, str]] = (),
     project: bool = False,
     decision_lm: dspy.BaseLM | None = None,
-    deadline: float | None = None,
     state: object = None,
+    blocking: bool = False,
 ) -> SkillSelection:
+    """Add the Skills a task needs to the pinned ones, or keep only the pins if that fails.
+
+    With `blocking`, the model call blocks the thread and nothing is awaited.
+    """
     pins = pinned_skills_for_request(registry, pinned_skills or ())
     available = tuple(skill for skill in registry.available_skills(settings) if skill not in pins)
     if not available:
@@ -346,10 +384,42 @@ def select_skills(
             project=project,
         )
         with dspy.context(lm=lm):
-            result = router(task=context, deadline=deadline)
+            result = router(task=context) if blocking else await router.acall(task=context)
         automatic = set(result.selected_skills)
         active = pins + tuple(skill for skill in available if skill.name in automatic)
         return build_selection(active, result.skill_scores, pins=pins, model=model)
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
         return build_selection(pins, pins=pins, model=model, automatic_available=False)
+
+
+def select_skills(
+    settings: Settings,
+    registry: SkillRegistry,
+    task: str,
+    pinned_skills: Sequence[str] | None = None,
+    *,
+    prior_turns: Sequence[dict[str, str]] = (),
+    files: Sequence[Mapping[str, str]] = (),
+    project: bool = False,
+    decision_lm: dspy.BaseLM | None = None,
+    state: object = None,
+) -> SkillSelection:
+    """`select_skills_async` for scripts and tests, with or without a running event loop."""
+    selecting = select_skills_async(
+        settings,
+        registry,
+        task,
+        pinned_skills,
+        prior_turns=prior_turns,
+        files=files,
+        project=project,
+        decision_lm=decision_lm,
+        state=state,
+        blocking=True,
+    )
+    try:
+        selecting.send(None)
+    except StopIteration as done:  # Nothing is awaited, so the first step is also the last.
+        return done.value
+    raise RuntimeError("A blocking selection must not await anything")

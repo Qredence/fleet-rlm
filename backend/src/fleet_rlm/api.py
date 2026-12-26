@@ -45,6 +45,16 @@ from .tracing import tracking_client
 _LOG = logging.getLogger(__name__)
 
 
+async def _close_lm(model: dspy.BaseLM) -> None:
+    aclose = getattr(model, "aclose", None)
+    if callable(aclose):
+        await aclose()
+        return
+    close = getattr(model, "close", None)
+    if callable(close):
+        close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = Settings()
@@ -52,34 +62,40 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     try:
         await store.check_schema_revision(engine)
         await store.reap_stale_runs(sessionmaker, settings.stale_run_timeout_seconds)
+        # Never call dspy.configure(...) here: locking the async task owner breaks
+        # mlflow.dspy.autolog()'s background initialization task.
+        dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         skills = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
-        lm = llm.settings_lm(settings, settings.llm_model)
-        sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
-        decision_lm = dspy.LM(settings.decision_model)
         turn_semaphore = asyncio.Semaphore(settings.max_concurrent_turns_per_worker)
-        with closing(ObjectStorage(settings)) as storage:
-            async with AsyncExitStack() as clients:
-                daytona = await clients.enter_async_context(make_daytona_client(settings))
-                runtime = Runtime(
-                    settings=settings,
-                    sessionmaker=sessionmaker,
-                    daytona=daytona,
-                    storage=storage,
-                    skills=skills,
-                    lm=lm,
-                    sub_lm=sub_lm,
-                    decision_lm=decision_lm,
-                    turn_semaphore=turn_semaphore,
-                    tracking_pending=bool(settings.mlflow_tracking_uri),
+        async with AsyncExitStack() as clients:
+            lm = llm.settings_lm(settings, settings.llm_model)
+            clients.push_async_callback(_close_lm, lm)
+            sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
+            clients.push_async_callback(_close_lm, sub_lm)
+            decision_lm = dspy.LM(settings.decision_model)
+            clients.push_async_callback(_close_lm, decision_lm)
+            storage = clients.enter_context(closing(ObjectStorage(settings)))
+            daytona = await clients.enter_async_context(make_daytona_client(settings))
+            runtime = Runtime(
+                settings=settings,
+                sessionmaker=sessionmaker,
+                daytona=daytona,
+                storage=storage,
+                skills=skills,
+                lm=lm,
+                sub_lm=sub_lm,
+                decision_lm=decision_lm,
+                turn_semaphore=turn_semaphore,
+                tracking_pending=bool(settings.mlflow_tracking_uri),
+            )
+            if runtime.tracking_pending:
+                await clients.enter_async_context(
+                    tracking_client(runtime, optimize_runs.experiment(settings))
                 )
-                if runtime.tracking_pending:
-                    await clients.enter_async_context(
-                        tracking_client(runtime, optimize_runs.experiment(settings))
-                    )
-                clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
-                app.state.runtime = runtime
-                await sweep_objects(runtime)
-                yield
+            clients.push_async_callback(optimize_runs.stop_all, runtime.optimizations)
+            app.state.runtime = runtime
+            await sweep_objects(runtime)
+            yield
     finally:
         app.state.runtime = None
         await engine.dispose()

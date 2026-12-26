@@ -354,6 +354,102 @@ def _view(t, root, selected=(), session_id=None, threads=()):
     )
 
 
+async def test_manifest_keeps_sources_beside_local_and_selected_files(monkeypatch):
+    source = dict(project_path="sources/a.csv", file_id="current", revision=3, freshness="source")
+    monkeypatch.setattr(
+        project_files.ProjectFiles, "catalog_preview", AsyncMock(return_value=[source])
+    )
+    turn = SimpleNamespace(selected_project_threads=[])
+    async with AsyncExitStack() as stack:
+        files = project_files.ProjectFiles(None, turn, MemorySandbox(), stack, 5)
+        local = {"path": "artifacts/old.csv"}
+        old = dict(source, file_id="old", revision=1, historical=True, path="/tmp/old")
+        assert await files.manifest([local, old]) == [local, old, source]
+        staged = dict(source, path="/tmp/current")
+        assert await files.manifest([staged]) == [staged]
+        assert not files.inputs() and not files.sandbox.files
+
+
+async def test_tool_uuid_and_guidance_errors_translate_invalid_inputs(monkeypatch):
+    valid = uuid4()
+    assert turn_state.parse_tool_uuid(str(valid), "bad") == valid
+    for invalid in (None, 123, "not-a-uuid"):
+        with pytest.raises(turn_state.ToolGuidanceError, match="Use a valid id") as raised:
+            turn_state.parse_tool_uuid(invalid, "Use a valid id")
+        assert isinstance(raised.value, ValueError)
+        assert isinstance(raised.value, dspy.CodeExecutionError)
+
+    turn_stub = SimpleNamespace(
+        project_id=uuid4(),
+        session_id=uuid4(),
+        project_revision=1,
+        selected_project_files=(),
+        selected_project_threads=(),
+    )
+    async with AsyncExitStack() as stack:
+        files = project_files.ProjectFiles(None, turn_stub, MemorySandbox(), stack, 5)
+        project_tools = {tool.name: tool.func for tool in files.tools()}
+        for invalid in (None, 123, "not-a-uuid"):
+            with pytest.raises(
+                turn_state.ToolGuidanceError, match="Use a file_id from list_project_files"
+            ) as open_err:
+                await project_tools["open_project_file"](invalid)
+            assert isinstance(open_err.value, ValueError)
+            assert isinstance(open_err.value, dspy.CodeExecutionError)
+
+            with pytest.raises(
+                turn_state.ToolGuidanceError, match="Use the id from an exchange search hit"
+            ) as excerpt_err:
+                await project_tools["open_project_excerpt"](invalid)
+            assert isinstance(excerpt_err.value, ValueError)
+            assert isinstance(excerpt_err.value, dspy.CodeExecutionError)
+
+        # Workspace session tools share ToolGuidanceError, parse_tool_uuid, and guided.
+        monkeypatch.setattr(
+            db, "get_saved_result", AsyncMock(side_effect=ValueError("Saved result missing"))
+        )
+        monkeypatch.setattr(
+            db,
+            "get_session_prior_prompt",
+            AsyncMock(side_effect=ValueError("Prior prompt missing")),
+        )
+        prior_id = str(uuid4())
+        ws_tools = {
+            tool.name: tool.func
+            for tool in turn_workspace.session_tools(
+                None,
+                turn_stub.session_id,
+                MemorySandbox(),
+                [{"user_run_id": prior_id}],
+                stack,
+                5,
+            )
+        }
+        for invalid in (123, "not-a-uuid"):
+            with pytest.raises(
+                turn_state.ToolGuidanceError,
+                match="Use a run_id from list_saved_results or omit before",
+            ) as list_err:
+                await ws_tools["list_saved_results"](invalid)
+            assert isinstance(list_err.value, ValueError)
+            assert isinstance(list_err.value, dspy.CodeExecutionError)
+        for invalid in (None, 123, "not-a-uuid"):
+            with pytest.raises(
+                turn_state.ToolGuidanceError, match="Use a run_id from list_saved_results"
+            ) as saved_err:
+                await ws_tools["open_saved_result"](invalid)
+            assert isinstance(saved_err.value, ValueError)
+            assert isinstance(saved_err.value, dspy.CodeExecutionError)
+        with pytest.raises(turn_state.ToolGuidanceError, match="Saved result missing"):
+            await ws_tools["open_saved_result"](str(valid))
+        with pytest.raises(
+            turn_state.ToolGuidanceError, match="Use a user_run_id from prior_turns"
+        ):
+            await ws_tools["open_prior_user_message"]("wrong")
+        with pytest.raises(turn_state.ToolGuidanceError, match="Prior prompt missing"):
+            await ws_tools["open_prior_user_message"](prior_id)
+
+
 async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     t = project
     c = t.client
@@ -376,9 +472,9 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
         files = view(stack, RunActivity())
         tools = {tool.name: tool.func for tool in files.tools()}
         assert await files.catalog_preview() == [
-            dict(project_path="sources/rows.csv", file_id=v1["id"], revision=1)
+            dict(project_path="sources/rows.csv", file_id=v1["id"], revision=1, freshness="source")
         ]
-        assert not sandbox.files
+        assert not sandbox.files and not files.inputs()
         listed = await tools["list_project_files"]()
         assert [row["file_id"] for row in listed["items"]] == [v1["id"]]
         assert listed["revision"] == 1 and listed["items"][0]["freshness"] == "source"
@@ -841,13 +937,26 @@ async def test_project_catalog_large_pages(project):
                 RETURNING key
             )
             INSERT INTO project_files(project_id,path,object_key,source_session_id,
-                source_kind,revision)
-            SELECT :pid,'sources/'||lpad(n,4,'0')||'.csv',key,CAST(:sid AS uuid),'input',n::int
-            FROM (SELECT key,split_part(key,'/',2) AS n FROM stored) s
+                source_kind,revision,dependency_ids)
+            SELECT :pid,CASE WHEN n<=30 THEN 'results/' ELSE 'sources/' END
+                ||lpad(n::text,4,'0')||'.csv',
+                key,CAST(:sid AS uuid),CASE WHEN n<=30 THEN 'artifact' ELSE 'input' END,n,'[]'
+            FROM (SELECT key,split_part(key,'/',2)::int AS n FROM stored) s
         """),
             dict(pid=pid, sid=str(t.a)),
         )
         await conn.execute(update(Project).where(Project.id == pid).values(revision=1000))
+    sandbox, view = _view(t, SimpleNamespace(project_revision=999))
+    async with AsyncExitStack() as stack:
+        files = view(stack)
+        local = {"path": "artifacts/old.csv"}
+        manifest = await files.manifest([local])
+        assert manifest[0] == local
+        assert [item["revision"] for item in manifest[1:]] == [999, 998, 997, 996, 995]
+        assert not files.inputs() and not sandbox.files
+        catalog = await files.tools()[0].func()
+        assert len(catalog["items"]) == 20
+        assert catalog["next_cursor"] == "results/0020.csv"
     last = await t.client.get(f"/api/sessions?project_id={pid}&offset=200")
     assert len(last.json()) == 6
     page = (await t.client.get(t.files + "?offset=900&limit=100&revision=1000")).json()
