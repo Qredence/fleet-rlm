@@ -1,7 +1,7 @@
 """The workspace DSPy program, its prompts and its saved state."""
 
-from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from copy import deepcopy
 from typing import Any, cast
 
@@ -10,13 +10,6 @@ from dspy import CodeExecutionError
 
 from .. import llm
 from ..config import Settings
-from ..dspy_internals import (
-    interpreter_rules,
-    replace_sub_agent_instructions,
-    replace_tools,
-    rewrite_sub_agent_instructions,
-    tool_docs,
-)
 
 
 class WorkspaceTask(dspy.Signature):
@@ -90,6 +83,70 @@ class WorkspaceTask(dspy.Signature):
     )
 
 
+_SUB_AGENT_HEADER = "\nSub-agents (dspy):\n"
+_AVAILABLE_HEADER = "\nAvailable:\n"
+_LEGACY_SUB_AGENT_INSTRUCTIONS = (
+    "\nSub-agents (dspy):\n"
+    "You may `import dspy` and build sub-agents in the REPL for subtasks that need structured "
+    "inputs/outputs.\n"
+    '- `dspy.Predict("question -> answer")(question=...)` or `dspy.ChainOfThought(...)` - '
+    "single-step sub-agents.\n"
+    '- `dspy.ReAct("question -> answer", tools=[...])(question=...)` - '
+    "a multi-step tool-using sub-agent.\n"
+    "  Pass it the provided tools listed above or functions you define in the REPL.\n"
+    "- `spawn_agent(task)` - delegate a distinct recursive workspace subtask to an isolated "
+    "RLM with its\n"
+    "  own REPL; reserve it for deep subtasks whose input is too large or structured to "
+    "prompt directly,\n"
+    "  and prefer Predict/ChainOfThought/ReAct for everything else.\n"
+    "Prefer `llm_query` for simple one-shot prompts; use sub-agents for structured, "
+    "tool-using, or\n"
+    "recursive subtasks.\n"
+)
+
+
+def _format_env_block(instructions: str) -> str:
+    return f"\nExecution environment:\n{instructions}\n" if instructions else ""
+
+
+def _extract_sub_agent_block(instructions: str) -> str:
+    start = instructions.find(_SUB_AGENT_HEADER)
+    if start == -1:
+        return ""
+    end = instructions.find(_AVAILABLE_HEADER, start)
+    return instructions[start:end] if end != -1 else instructions[start:]
+
+
+def _replace_legacy_sub_agent_block(instructions: str, fresh_block: str) -> str:
+    if not fresh_block:
+        return instructions
+    if _LEGACY_SUB_AGENT_INSTRUCTIONS in instructions:
+        return instructions.replace(_LEGACY_SUB_AGENT_INSTRUCTIONS, fresh_block, 1)
+    legacy = _extract_sub_agent_block(instructions)
+    if legacy and "spawn_agent(task)" in legacy:
+        return instructions.replace(legacy, fresh_block, 1)
+    return instructions
+
+
+def _refresh_loaded_instructions(
+    program: dspy.RLM, fresh_tool_docs: str, fresh_sub_agent_block: str
+) -> None:
+    action_signature = program.generate_action.signature
+    assert action_signature is not None
+    current_instructions = action_signature.instructions or ""
+    base_instructions = strip_dynamic_tool_docs(current_instructions)
+    stock_rules = _format_env_block(dspy.PythonInterpreter.execution_instructions)
+    active_instructions = getattr(dspy.resolve_interpreter_factory(), "execution_instructions", "")
+    runtime_rules = _format_env_block(
+        active_instructions if isinstance(active_instructions, str) else ""
+    )
+    instructions = base_instructions.replace(stock_rules, runtime_rules, 1)
+    instructions = _replace_legacy_sub_agent_block(instructions, fresh_sub_agent_block)
+    instructions += fresh_tool_docs
+    if instructions != current_instructions:
+        program.generate_action.signature = action_signature.with_instructions(instructions)
+
+
 def build_program(
     settings: Settings,
     tools: Sequence[Callable | dspy.Tool],
@@ -108,21 +165,16 @@ def build_program(
         sub_lm=cast(dspy.LM, resolved_sub_lm),
         tools=list(tools),
     )
+    initial_signature = program.generate_action.signature
+    assert initial_signature is not None
+    initial_instructions = initial_signature.instructions or ""
+    _, fresh_tool_docs = _split_dynamic_tool_docs(initial_instructions)
+    fresh_sub_agent_block = _extract_sub_agent_block(initial_instructions)
     if optimized_state is not None:
         program.load_state(deepcopy(optimized_state))
         # Keep optimized prompt state, with request-local serving model and endpoint selection.
         program.set_lm(None)
-        action_signature = program.generate_action.signature
-        assert action_signature is not None
-        current_instructions = action_signature.instructions or ""
-        base_instructions = strip_dynamic_tool_docs(current_instructions)
-        default_rules, runtime_rules = interpreter_rules(program)
-        # A stock snapshot carries the native Python environment until bound to a runtime.
-        instructions = base_instructions.replace(default_rules, runtime_rules, 1) + tool_docs(
-            program, program.tools
-        )
-        if instructions != current_instructions:
-            program.generate_action.signature = action_signature.with_instructions(instructions)
+        _refresh_loaded_instructions(program, fresh_tool_docs, fresh_sub_agent_block)
     # DSPy's stock field requests a Markdown fence even on XML/JSON action turns.
     signature = program.generate_action.signature
     assert signature is not None
@@ -134,29 +186,8 @@ def build_program(
         )
     }
     program.generate_action.signature = signature.with_updated_fields("code", **code_field)
-    rewrite_sub_agent_instructions(program, _FLEET_SUB_AGENT_INSTRUCTIONS)
     apply_submission_guidance(program)
     return program
-
-
-_FLEET_SUB_AGENT_INSTRUCTIONS = (
-    "\nSub-agents (dspy):\n"
-    "You may `import dspy` and build sub-agents in the REPL for subtasks that need structured "
-    "inputs/outputs.\n"
-    '- `dspy.Predict("question -> answer")(question=...)` or `dspy.ChainOfThought(...)` - '
-    "single-step sub-agents.\n"
-    '- `dspy.ReAct("question -> answer", tools=[...])(question=...)` - '
-    "a multi-step tool-using sub-agent.\n"
-    "  Pass it the provided tools listed above or functions you define in the REPL.\n"
-    "- `spawn_agent(task)` - delegate a distinct recursive workspace subtask to an isolated "
-    "RLM with its\n"
-    "  own REPL; reserve it for deep subtasks whose input is too large or structured to "
-    "prompt directly,\n"
-    "  and prefer Predict/ChainOfThought/ReAct for everything else.\n"
-    "Prefer `llm_query` for simple one-shot prompts; use sub-agents for structured, "
-    "tool-using, or\n"
-    "recursive subtasks.\n"
-)
 
 
 _TOOL_DOCS_HEADER = (
@@ -195,35 +226,6 @@ _ACTION_FORMAT_GUIDANCE = (
     "including SUBMIT, as Python inside that field. Omit provider markup and Markdown fences. "
     "The requested output format applies to the answer string passed to SUBMIT."
 )
-
-
-def invoke_workspace(
-    program: dspy.RLM,
-    task: str,
-    *,
-    child_lm: dspy.BaseLM | None = None,
-    prior_turns: Sequence[dict[str, str]] = (),
-    project_instructions: str = "",
-    **inputs: Any,
-) -> dspy.Prediction:
-    """A child inherits the workspace but starts its own conversation on the submodel.
-
-    The parent delegates only the context a child needs, so children get neither the saved
-    conversation nor the project's instructions.
-    """
-    child = child_lm is not None
-    with dspy.context(lm=child_lm) if child else nullcontext():
-        return program(
-            task=task,
-            prior_turns=[] if child else list(prior_turns),
-            project_instructions="" if child else project_instructions,
-            **inputs,
-        )
-
-
-def child_output(result: dspy.Prediction) -> dict:
-    require_answer(result.answer)
-    return {"answer": result.answer, "artifact_paths": result.artifact_paths}
 
 
 def require_answer(answer: str) -> None:
@@ -294,19 +296,27 @@ def apply_submission_guidance(program: dspy.RLM) -> None:
     program.generate_action.signature = updated
 
 
-def bind_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> dspy.RLM:
-    """Copy a program for one run. The copy keeps its prompts and gets that run's tools."""
-    named = {str(tool.name): tool for tool in tools}
-    docs = tool_docs(program, named)
-    copy = program.deepcopy()
-    copy.sub_lm = program.sub_lm  # As in chat, every query counts on the model itself.
-    return replace_tools(
-        copy,
-        named,
-        lambda text: (
-            replace_sub_agent_instructions(
-                strip_dynamic_tool_docs(text), _FLEET_SUB_AGENT_INSTRUCTIONS
-            )
-            + docs
-        ),
+@contextmanager
+def scoped_program(program: dspy.RLM, tools: Sequence[dspy.Tool]) -> Generator[dspy.RLM]:
+    """Run one evaluation case with per-case tools while keeping GEPA's traced signature equal."""
+    scoped = dspy.RLM(
+        WorkspaceTask,
+        max_iters=program.max_iters,
+        max_llm_calls=program.max_llm_calls,
+        max_output_chars=program.max_output_chars,
+        sub_lm=program.sub_lm,
+        tools=list(tools),
     )
+    initial_sig = scoped.generate_action.signature
+    assert initial_sig is not None
+    initial_instructions = initial_sig.instructions or ""
+    _, fresh_tool_docs = _split_dynamic_tool_docs(initial_instructions)
+    fresh_sub_agent_block = _extract_sub_agent_block(initial_instructions)
+    scoped.load_state(program.dump_state())
+    scoped.set_lm(None)
+    _refresh_loaded_instructions(scoped, fresh_tool_docs, fresh_sub_agent_block)
+    try:
+        yield scoped
+    finally:
+        scoped.generate_action.signature = program.generate_action.signature
+        scoped.extract.signature = program.extract.signature

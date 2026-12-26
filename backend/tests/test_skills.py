@@ -616,7 +616,8 @@ async def test_live_skill_selection_and_ab_results():
             "recursive-synthesis",
             (
                 "Decompose this multi-file investigation by delegating isolated workspace "
-                "subtasks with spawn_agent and map-reduce chunks with llm_query_batched."
+                "subtasks with nested dspy.RLM sub-agents and map-reduce chunks with "
+                "llm_query_batched."
             ),
         ),
         (

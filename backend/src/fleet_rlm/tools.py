@@ -1,6 +1,9 @@
 """Tools for workspace turns."""
 
+import functools
+import inspect
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from time import monotonic
 from typing import Any, Literal
@@ -8,6 +11,9 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import dspy
+from dspy import CodeExecutionError
+
+RUN_DEPTH: ContextVar[int] = ContextVar("fleet_rlm_run_depth", default=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +110,8 @@ type RunEvent = (
     | RunResultEvent
 )
 type EventSink = Callable[[str, RunEvent], Awaitable[None]]
+type LoopCaller = Callable[[Awaitable[Any]], Any]
+type SyncEmitter = Callable[[str, RunEvent], None]
 
 
 def web_target(tool: str, value: Any) -> str:
@@ -147,36 +155,75 @@ def _web_outcome(call: WebCallEvent, started: float, value: Any) -> WebCallEvent
     )
 
 
-async def observe_web_call(
-    emit: EventSink,
+def _observe_sync_web_call(
+    emit_sync: SyncEmitter,
     run_id: str,
     tool_name: Literal["web_search", "web_open"],
     target: object,
-    invoke: Callable,
-):
-    """Show a web call and its outcome in the thread."""
+    invoke: Callable[[], Any],
+) -> Any:
     call = WebCallEvent(str(uuid4()), tool_name, web_target(tool_name, target))
     started = monotonic()
-    await emit(run_id, call)
+    emit_sync(run_id, call)
     try:
-        value = await invoke()
+        value = invoke()
     except Exception:
-        await emit(run_id, _web_outcome(call, started, None))
+        emit_sync(run_id, _web_outcome(call, started, None))
         raise
-    await emit(run_id, _web_outcome(call, started, value))
+    emit_sync(run_id, _web_outcome(call, started, value))
     return value
 
 
-def delegation_tool(delegate: Callable[[str], Awaitable[dict]]) -> dspy.Tool:
-    # DSPy deep-copies tools to validate saved state. Keep live run locks outside that copy.
-    async def spawn_agent(task: str) -> dict:
-        """Delegate one distinct subtask to an isolated RLM.
+def _web_call_target(tool_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> object:
+    parameter = "query" if tool_name == "web_search" else "url"
+    return kwargs.get(parameter, args[0] if args else None)
 
-        Reuse its returned answer and artifact paths in later steps.
-        """
-        return await delegate(task)
 
-    return dspy.Tool(spawn_agent)
+def wrap_host_tool(
+    tool: dspy.Tool,
+    *,
+    call_on_loop: LoopCaller,
+    emit_sync: SyncEmitter,
+    run_id: str,
+    root_only: bool = False,
+    is_nested: Callable[[], bool] | None = None,
+) -> dspy.Tool:
+    """Adapt a host tool for DSPy's sandbox bridge without blocking the caller loop.
+
+    Async tools execute on the caller's event loop via ``call_on_loop`` (which cancels them on
+    turn abort). Sync tools stay synchronous so the interpreter runs them off-loop.
+    """
+    func = tool.func
+    name = str(tool.name)
+    is_async = inspect.iscoroutinefunction(func)
+    web_tool: Literal["web_search", "web_open"] | None = (
+        name if name in {"web_search", "web_open"} else None
+    )
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        if root_only and (RUN_DEPTH.get() > 0 or (is_nested is not None and is_nested())):
+            raise CodeExecutionError(f"Tool {name!r} is only available in the root workspace")
+
+        def run() -> Any:
+            return call_on_loop(func(*args, **kwargs)) if is_async else func(*args, **kwargs)
+
+        if web_tool is not None:
+            return _observe_sync_web_call(
+                emit_sync, run_id, web_tool, _web_call_target(web_tool, args, kwargs), run
+            )
+        return run()
+
+    wrapped = dspy.Tool(
+        wrapper,
+        name=name,
+        desc=tool.desc,
+        args=tool.args,
+        arg_types=tool.arg_types,
+        arg_desc=tool.arg_desc,
+    )
+    wrapped.has_kwargs = tool.has_kwargs
+    return wrapped
 
 
 def bind(names: Sequence[str], host: Mapping[str, Callable | dspy.Tool]) -> list[dspy.Tool]:

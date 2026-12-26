@@ -1,12 +1,14 @@
-"""Daytona code interpreter: guest worker, cells and host tool transport."""
+"""Daytona v2 code interpreter: guest worker, cells and host tool transport."""
 
 import asyncio
 import base64
 import codecs
+import importlib
 import inspect
 import json
 import logging
 import re
+import sys
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
@@ -21,22 +23,22 @@ from contextlib import (
 )
 from contextvars import Context, copy_context
 from functools import partial
-from typing import Any, cast
+from typing import Any, NoReturn, Protocol, cast
 from uuid import uuid4
 
-from daytona.v2 import AsyncSandbox
-from daytona.v2.errors import (
+import dspy
+from daytona.v2 import (
+    AsyncProcessHandle,
+    AsyncSandbox,
     ClientTimeoutError,
     DaytonaError,
     NotFoundError,
+    StreamLogEvent,
 )
-from daytona.v2.errors import ConnectionError as DaytonaConnectionError
-from daytona.v2.process import AsyncProcessHandle
-from daytona.v2.types import StreamLogEvent
+from daytona.v2 import ConnectionError as DaytonaConnectionError
 from dspy import CodeExecutionError, CodeInterpreterError, FinalOutput
 
 from ..config import Settings
-from ..dspy_internals import BOOTSTRAP, CALL_TOOL, INTERPRETER_TOOL, preload_wire_types, unwrap
 from ..resources import guest_script
 from ..tracing import active_span, record
 from ..tracing import payload as trace_payload
@@ -46,14 +48,25 @@ from .sandbox import WORKSPACE, SandboxCleanupError, sandbox_cleanup_failed
 _LOG = logging.getLogger(__name__)
 _MAX_FRAME = 4 * 1024 * 1024
 _MAX_REQUEST_FRAME = 4 * 1024 * 1024
-_WIRE_INJECT_RE = re.compile(
-    r'([A-Za-z_]\w*) = __dspy_values\.decode\(__import__\("json"\)\.loads\(_raw_\1\)\)'
-)
 
 StdoutObserver = Callable[[str], Awaitable[None]]
-Execution = Callable[[StdoutObserver | None], Awaitable[str | FinalOutput]]
+
+
+class Execution(Protocol):
+    async def __call__(
+        self, on_stdout: StdoutObserver | None = None, *, setup: bool = False
+    ) -> str | FinalOutput:
+        raise NotImplementedError
+
+
 ExecutionObserver = Callable[[str, Execution], Awaitable[str | FinalOutput]]
-ToolObserver = Callable[[str, list, dict, Callable[[], Awaitable[Any]]], Awaitable[Any]]
+
+
+def ensure_media_types() -> None:
+    """Ensure DSPy's public media types are loaded in sys.modules for sandbox deserialization."""
+    for cls in (dspy.Image, dspy.File, dspy.Audio):
+        if cls.__module__ not in sys.modules:
+            importlib.import_module(cls.__module__)
 
 
 class _Output:
@@ -130,16 +143,36 @@ class _Output:
 
 
 def _final_output(submission: dict[str, Any]) -> FinalOutput:
-    answer = unwrap(submission.get("answer"))
+    answer = submission.get("answer")
     if isinstance(answer, str) and not answer.strip():
         raise CodeExecutionError("SUBMIT requires a nonempty answer. Submit the answer text.")
     return FinalOutput(submission)
 
 
 def _display_tool_name(name: str, kwargs: dict[str, Any]) -> str:
-    if name == CALL_TOOL and isinstance(kwargs.get("tool"), str):
+    if name.startswith("__") and isinstance(kwargs.get("tool"), str):
         return kwargs["tool"]
     return name
+
+
+def _format_tool_error(tool_name: str, error: Exception) -> str:
+    text = str(error)
+    if isinstance(error, CodeExecutionError) and text:
+        return text[:512]
+    if isinstance(error, RuntimeError) and text.startswith("LLM call limit exceeded"):
+        return text[:512]
+    return f"Host tool {tool_name!r} failed ({type(error).__name__})"
+
+
+def _sanitize_tool_result(name: str, value: Any) -> Any:
+    if name == "llm_query_batched" and isinstance(value, list):
+        return [
+            "[ERROR] Model query failed"
+            if isinstance(item, str) and item.startswith("[ERROR] ")
+            else item
+            for item in value
+        ]
+    return value
 
 
 class _Cell:
@@ -212,8 +245,33 @@ class _Cell:
                 await asyncio.wait_for(self.changed.wait(), end - now)
 
 
+def _accepts_positional(function: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(function, follow_wrapped=False).parameters.values()
+    except (TypeError, ValueError):
+        return True
+    return any(
+        param.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        )
+        for param in params
+    )
+
+
+def _bind_tool_arguments(
+    function: Callable[..., Any], args: list[Any], kwargs: dict[str, Any]
+) -> tuple[list[Any], dict[str, Any]]:
+    if args and not _accepts_positional(function):
+        bound = inspect.signature(function).bind(*args, **kwargs)
+        return [], dict(bound.arguments)
+    return args, kwargs
+
+
 class DaytonaCodeInterpreter:
-    """One isolated Daytona context, driven by a DSPy worker thread."""
+    """One isolated Daytona v2 worker process, driven by a DSPy worker thread."""
 
     execution_instructions = (
         "Execute Python in /workspace. Inputs are under /workspace/files. "
@@ -236,10 +294,11 @@ class DaytonaCodeInterpreter:
         max_output_chars: int,
         turn_deadline: float | None = None,
         on_execution: ExecutionObserver | None = None,
-        on_tool: ToolObserver | None = None,
+        on_timeout: Callable[[], Awaitable[None]] | None = None,
+        on_close: Callable[[], None] | None = None,
         observe_startup: Callable[[], AbstractContextManager[None]] = nullcontext,
     ):
-        preload_wire_types()
+        ensure_media_types()
         self.tools: dict[str, Callable] = {}
         self.output_fields: list[dict] = []
         self._sandbox = sandbox
@@ -248,7 +307,8 @@ class DaytonaCodeInterpreter:
         self._turn_deadline = turn_deadline
         self._limit = max(0, max_output_chars)
         self._on_execution = on_execution
-        self._on_tool = on_tool
+        self._on_timeout = on_timeout
+        self._on_close = on_close
         self._observe_startup = observe_startup
         self._tag: str | None = None
         self._cursor: str | None = None
@@ -259,7 +319,6 @@ class DaytonaCodeInterpreter:
         self._closing = asyncio.Lock()
         self._closed = False
         self._setup_cells: list[tuple[str, dict[str, Any]]] = []
-        self._setup_complete = False
 
     def _bridge[T](self, operation: Coroutine[Any, Any, T]) -> T:
         try:
@@ -273,16 +332,6 @@ class DaytonaCodeInterpreter:
 
     def start(self) -> None:
         self._bridge(self._perform(self._start))
-
-    def _is_setup_cell(self, code: str, variables: dict[str, Any]) -> bool:
-        if code == BOOTSTRAP and "__dspy_spec" in variables:
-            return True
-        if not self._setup_cells:
-            return False
-        if code == "import dspy" and not variables:
-            return True
-        match = _WIRE_INJECT_RE.fullmatch(code)
-        return match is not None and variables.keys() == {f"_raw_{match.group(1)}"}
 
     async def _replay_setup_cells(self) -> None:
         for setup_code, setup_variables in self._setup_cells:
@@ -322,13 +371,12 @@ class DaytonaCodeInterpreter:
         async def run() -> str | FinalOutput:
             await self._start()
             values = variables or {}
-            is_setup = not self._setup_complete and self._is_setup_cell(code, values)
-            if not is_setup:
-                self._setup_complete = True
 
-            async def cell(on_stdout: StdoutObserver | None = None) -> str | FinalOutput:
+            async def cell(
+                on_stdout: StdoutObserver | None = None, *, setup: bool = False
+            ) -> str | FinalOutput:
                 output = await self._execute_traced(code, values, on_stdout)
-                if is_setup:
+                if setup:
                     self._setup_cells.append((code, dict(values)))
                 return output
 
@@ -421,7 +469,11 @@ class DaytonaCodeInterpreter:
                 except Exception as error:
                     if sandbox_cleanup_failed(error):
                         cleanup_error = error
-            await self._reset()
+            try:
+                await self._reset()
+            finally:
+                if self._on_close is not None:
+                    self._on_close()
             if cleanup_error is not None:
                 raise SandboxCleanupError("A child worker could not be stopped") from cleanup_error
 
@@ -498,24 +550,18 @@ class DaytonaCodeInterpreter:
 
     async def _tool_reply(self, tools, token, request):
         name, args, kwargs = request["name"], request["args"], request["kwargs"]
-
-        async def invoke() -> Any:
-            if name == INTERPRETER_TOOL:
-                raise CodeExecutionError(
-                    "Nested interpreters are unavailable. Use only listed tools."
-                )
-            function = tools[name]
-            if inspect.iscoroutinefunction(function):
-                return await function(*args, **kwargs)
-            value = await asyncio.to_thread(function, *args, **kwargs)
-            return await value if inspect.isawaitable(value) else value
-
         frame = {"kind": "reply", "token": token, "id": request["id"]}
         tool_name = _display_tool_name(name, kwargs)
         try:
-            value = (
-                await self._on_tool(name, args, kwargs, invoke) if self._on_tool else await invoke()
-            )
+            function = tools[name]
+            call_args, call_kwargs = _bind_tool_arguments(function, args, kwargs)
+            if inspect.iscoroutinefunction(function):
+                value = await function(*call_args, **call_kwargs)
+            else:
+                value = await asyncio.to_thread(function, *call_args, **call_kwargs)
+                if inspect.isawaitable(value):
+                    value = await value
+            value = _sanitize_tool_result(name, value)
             frame["value"] = value
             encoded = json.dumps(
                 frame, allow_nan=False, ensure_ascii=False, separators=(",", ":")
@@ -523,16 +569,10 @@ class DaytonaCodeInterpreter:
             if len(encoded) + 1 > _MAX_REQUEST_FRAME:
                 raise ValueError("Host tool response exceeds the size limit")
         except Exception as error:
-            if isinstance(error, CodeInterpreterError) and not isinstance(
-                error, CodeExecutionError
-            ):
+            if sandbox_cleanup_failed(error):
                 raise
             frame.pop("value", None)
-            frame["error"] = (
-                str(error)[:512]
-                if isinstance(error, CodeExecutionError) and str(error)
-                else f"Host tool {tool_name!r} failed ({type(error).__name__})"
-            )
+            frame["error"] = _format_tool_error(tool_name, error)
         return frame
 
     async def _run_cell(
@@ -575,6 +615,31 @@ class DaytonaCodeInterpreter:
                     pending.cancel()
         return output
 
+    async def _handle_timeout(self) -> NoReturn:
+        timeout_error: Exception | None = None
+        try:
+            if self._on_timeout is not None:
+                await self._on_timeout()
+        except Exception as error:
+            timeout_error = error
+        finally:
+            try:
+                await self._reset()
+            except Exception as reset_error:
+                if timeout_error is not None:
+                    self._closed = True
+                    raise ExceptionGroup(
+                        "Daytona timeout cleanup failed", [timeout_error, reset_error]
+                    ) from None
+                raise
+        if timeout_error is not None:
+            self._closed = True
+            raise timeout_error
+        raise CodeExecutionError(
+            f"Python execution timed out after {self._timeout}s; interpreter context was "
+            "reset (in-memory variables cleared, /workspace files preserved)."
+        )
+
     async def _execute(
         self, code: str, variables: dict, on_stdout: StdoutObserver | None
     ) -> str | FinalOutput:
@@ -600,11 +665,7 @@ class DaytonaCodeInterpreter:
             raise CodeInterpreterError("Daytona execution transport failed or timed out") from error
 
         if cell.timed_out:
-            await self._reset()
-            raise CodeExecutionError(
-                f"Python execution timed out after {self._timeout}s; interpreter context was "
-                "reset (in-memory variables cleared, /workspace files preserved)."
-            )
+            await self._handle_timeout()
         result = cell.done.result()
         if "error" in result:
             raise CodeExecutionError(json.dumps(result["error"]))

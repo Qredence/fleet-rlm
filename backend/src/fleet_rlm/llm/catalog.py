@@ -9,7 +9,6 @@ from dspy.lm15 import AsyncLMRouter, LM15Error, RouterConfig
 from pydantic import AliasChoices, AliasPath, BaseModel, BeforeValidator, Field
 
 from ..config import ProviderDialect, ReasoningEffort
-from ..dspy_internals import model_info
 from .dialects import PROVIDER_DIALECTS, format_model_and_type
 from .factory import KEYLESS_API_KEY
 
@@ -121,14 +120,3 @@ async def list_models(
         if entry.answers_in_text()
     }
     return sorted(models.values(), key=lambda model: (model.id.casefold(), model.id))
-
-
-def catalog_efforts(provider: str, model: str) -> tuple[str, ...]:
-    """The levels DSPy's catalog lists for a model. The first call may download the catalog."""
-    info = model_info(provider, model)
-    levels = {level: info.get(f"supports_{level}_reasoning_effort") for level in _EFFORTS}
-    if not info.get("supports_reasoning") or set(levels.values()) == {None}:
-        return ()
-    # The catalog names only the levels that differ from the usual three.
-    usual = {"low", "medium", "high"}
-    return tuple(e for e, known in levels.items() if (e in usual if known is None else known))

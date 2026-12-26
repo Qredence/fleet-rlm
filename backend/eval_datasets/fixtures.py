@@ -568,7 +568,7 @@ def _fixture_chart_svg_retention() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Category 4: Recursive synthesis with spawn_agent
+# Category 4: Recursive synthesis with nested dspy.RLM sub-agents
 # ---------------------------------------------------------------------------
 
 

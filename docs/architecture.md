@@ -29,7 +29,7 @@ Installed Skills are validated SKILL.md documents from a thread artifact, kept i
 The [React chat hook](../frontend/src/hooks/use-session-chat.ts) posts through DefaultChatTransport. The [chat router](../backend/src/fleet_rlm/http/chat.py) admits one root per session and sends AI SDK frames followed by raw `[DONE]`. When the browser leaves, FastAPI stops the stream and the turn is cancelled.
 
 1. [TurnExecution](../backend/src/fleet_rlm/http/turn/execution.py) prepares workspace files and history, selects skills and retrieves memories. [Model selection](../backend/src/fleet_rlm/http/models.py) resolves the primary model and submodel through the [LM factory](../backend/src/fleet_rlm/llm/factory.py).
-2. The [agent](../backend/src/fleet_rlm/agent.py) runs the [native DSPy program](../backend/src/fleet_rlm/rlm/program.py) on a dedicated worker. Each delegated run gets a fresh interpreter. [Tool bindings](../backend/src/fleet_rlm/tools.py) enforce skill selection and report web calls. Only the root can read prior messages and saved results.
+2. The [agent](../backend/src/fleet_rlm/agent.py) runs the [native DSPy program](../backend/src/fleet_rlm/rlm/program.py) on a dedicated worker. Nested `dspy.RLM(...)` sub-agents each get a fresh Daytona interpreter bounded by `rlm_max_depth`. [Tool bindings](../backend/src/fleet_rlm/tools.py) enforce root-only access for session/project tools and report web calls. Only the root can read prior messages and saved results.
 3. The [stream mapper](../backend/src/fleet_rlm/ui_stream.py) maintains replayable snapshots. The turn stages artifacts and buffers terminal frames until Postgres confirms publication. A rejected publication discards the uncommitted answer. A successful turn schedules [memory consolidation](../backend/src/fleet_rlm/memory.py).
 
 Within a turn, every step sees all earlier steps. DSPy keeps the run's history, cuts each output to `rlm_max_output_chars` and stops after `rlm_max_iters` steps. Python variables stay in the same interpreter. `history_max_turns` and `history_max_chars` limit only the earlier conversation turns that a request and skill routing include.
@@ -53,11 +53,12 @@ from `WorkspaceTask` for serving and evaluation. It restores optimized instructi
 refreshes the interpreter rules and tool descriptions, and applies missing submission
 guidance once. The saved program contains the `generate_action` and `extract`
 predictors without per-request tools or bound LMs. Both paths share action and Python error accounting,
-completion detection, depth limits and a thread-safe delegation allowance.
-Children inherit the workspace and submodel with empty history and a fresh
-interpreter. Provider requests, delegations and GEPA metric calls have
-separate limits. Evaluation scopes tools per example and preserves predictor
-identity. Serving owns session history, cancellation and publication.
+completion detection, recursion depth limits, and DSPy's native `max_llm_calls` allowance.
+Nested `dspy.RLM(...)` sub-agents run inside the shared workspace with the submodel,
+a fresh Daytona interpreter, and depth-0 isolation for session/project tools. Provider
+requests and GEPA metric calls have separate limits. Evaluation scopes tools per example
+while restoring predictor signatures for GEPA trace matching. Serving owns session history,
+cancellation and publication.
 
 The workspace uses DSPy’s XML adapter for every model, with DSPy’s own JSON fallback as the only
 retry. Some replies hold the right Python in the wrong wrapper, so Fleet’s adapter also reads
@@ -69,9 +70,10 @@ the failed predictor identity for GEPA. Keep the interpreter bridge because
 still executes synchronous interpreter calls in the async loop. Calling
 `aforward()` directly would block the event loop.
 
-Fleet reaches the DSPy names that have no public export only through
-[one module](../backend/src/fleet_rlm/dspy_internals.py). When you upgrade DSPy, start with
-`backend/tests/test_dspy_contract.py`.
+Fleet relies strictly on DSPy's public API surface (`dspy`, `dspy.lm15`, `dspy.utils`,
+`dspy.evaluate`, `dspy.experimental`, `dspy.teleprompt.gepa`). When you upgrade DSPy,
+start with `backend/tests/test_dspy_contract.py`, which enforces zero private DSPy
+imports across `backend/src/fleet_rlm/`.
 
 The workspace file scanner filters eligible artifact paths and checks the whole changed
 batch before either chat or evaluation starts downloads. Both paths verify
