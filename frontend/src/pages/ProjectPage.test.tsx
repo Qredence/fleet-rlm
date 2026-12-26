@@ -3,13 +3,34 @@ import '@/test/dom'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { ApiError } from '@/lib/api'
 import type { ChatModel, FleetApi, Project, ProjectFile, Session, Skill } from '@/lib/api'
 import { ProjectPage } from './ProjectPage'
 
 Element.prototype.getAnimations ??= () => []
+
+const editorDraftsMock = vi.hoisted(() => ({ externalSavingKey: null as string | null }))
+vi.mock('@/hooks/use-editor-drafts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-editor-drafts')>()
+  return {
+    ...actual,
+    useEditorDrafts() {
+      const store = actual.useEditorDrafts()
+      const externalKey = editorDraftsMock.externalSavingKey
+      if (!externalKey) return store
+      return {
+        ...store,
+        savingKey: store.savingKey ?? externalKey,
+        isSaving(key?: string | null) {
+          const active = store.savingKey ?? externalKey
+          return key ? active === key : active !== null
+        },
+      }
+    },
+  }
+})
 
 const project: Project = { id: 'p1', name: 'Quarterly', revision: 1, archived_at: null, created_at: '2026-12-01T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 }
 const file: ProjectFile = {
@@ -64,6 +85,10 @@ function renderPage(onStart = vi.fn(async () => {}), running: string | null = nu
 const task = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Task for the new thread' })
 
 describe('ProjectPage', () => {
+  beforeEach(() => {
+    editorDraftsMock.externalSavingKey = null
+  })
+
   it('groups this project\'s threads by what they need', () => {
     renderPage(undefined, 's3')
 
@@ -97,6 +122,25 @@ describe('ProjectPage', () => {
     expect(screen.queryByRole('searchbox', { name: 'Search threads' })).toBeNull()
     expect(document.activeElement).toBe(toggle)
     expect(links()).toHaveLength(3)
+  })
+
+  it.each([false, true])('Recompute keeps only unrelated choices (selected: %s)', async (selected) => {
+    const report = { ...file, id: 'v2', path: 'results/data.csv', freshness: 'stale' as const }
+    const { user, onStart } = renderPage(undefined, null, undefined, {
+      listProjectFiles: async () => ({ revision: 2, files: [file, report] }),
+    })
+    await user.type(task(), '@data')
+    await user.click(await screen.findByRole('option', { name: /sources\/data\.csv/ }))
+    await user.click(screen.getByRole('tab', { name: 'Context' }))
+    await user.click(await screen.findByRole('button', { name: 'results' }))
+    if (selected) await user.click(screen.getByRole('button', { name: 'Use results/data.csv in the next message' }))
+    await user.click(screen.getByRole('button', { name: 'More options for results/data.csv' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Recompute' }))
+    await waitFor(() => expect(document.activeElement).toBe(task()))
+    expect(onStart).not.toHaveBeenCalled()
+    expect(within(screen.getByRole('list', { name: 'Project files for the new thread' })).queryByText(report.path)).toBeNull()
+    await user.keyboard('{Enter}')
+    expect(onStart).toHaveBeenCalledWith(expect.stringContaining(report.path), [file], expect.anything())
   })
 
   it('starts a thread with the task and the files chosen from Context', async () => {
@@ -284,5 +328,53 @@ describe('ProjectPage', () => {
     expect(await screen.findByText('Could not load projects')).toBeTruthy()
     await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Start thread' }).disabled).toBe(false))
     expect(task().value).toBe('Total the rows')
+  })
+
+  it('guards leaving a dirty edit and keeps Discard enabled while another file saves', async () => {
+    editorDraftsMock.externalSavingKey = 'project:other-file'
+    try {
+      const report: ProjectFile = { ...file, id: 'v2', path: 'results/report.md', revision: 2 }
+      const { user } = renderPage(undefined, null, undefined, {
+        listProjectFiles: async () => ({ revision: 2, files: [file, report] }),
+        getProjectFile: vi.fn(async () => new Response('# Report\n')),
+      })
+
+      await user.click(screen.getByRole('tab', { name: 'Context' }))
+      await user.click(await screen.findByRole('button', { name: 'results' }))
+      await user.click(await screen.findByRole('button', { name: 'Preview results/report.md' }))
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      await user.click(await screen.findByRole('button', { name: 'Source' }))
+      const sourceBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Markdown source editor' })
+      await user.type(sourceBox, '\nUnsaved edit')
+      expect(await screen.findByText('Unsaved')).toBeTruthy()
+
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const tabDialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      expect(within(tabDialog).getByRole<HTMLButtonElement>('button', { name: 'Discard' }).disabled).toBe(false)
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(screen.getByText('Unsaved')).toBeTruthy()
+
+      // Breadcrumb navigation (nested ProjectContext.go -> onCloseFile) closes after one confirmation.
+      await user.click(screen.getByRole('button', { name: 'results' }))
+      const crumbDialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      await user.click(within(crumbDialog).getByRole('button', { name: 'Discard' }))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(await screen.findByRole('button', { name: 'Preview results/report.md' })).toBeTruthy()
+
+      // Switching tabs after discarding switches cleanly to Threads.
+      await user.click(screen.getByRole('button', { name: 'Preview results/report.md' }))
+      await user.click(await screen.findByRole('button', { name: 'Edit' }))
+      await user.click(await screen.findByRole('button', { name: 'Source' }))
+      await user.type(await screen.findByRole('textbox', { name: 'Markdown source editor' }), '\nAnother edit')
+      expect(await screen.findByText('Unsaved')).toBeTruthy()
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const confirmTab = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      await user.click(within(confirmTab).getByRole('button', { name: 'Discard' }))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(await screen.findByRole('region', { name: 'Needs you' })).toBeTruthy()
+    } finally {
+      editorDraftsMock.externalSavingKey = null
+    }
   })
 })

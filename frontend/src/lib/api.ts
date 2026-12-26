@@ -231,8 +231,9 @@ export interface OptimizationDataset {
 export interface OptimizationOverview {
   /** The model chats run each program on. */
   models: Record<Program, string>
-  /** Programs whose version in use was tuned for another model, so chats leave it out. */
+  /** Versions in use that chats do not apply. */
   ignored: Program[]
+  ignored_reasons?: Partial<Record<Program, 'model_mismatch' | 'invalid_calibration' | 'model_unavailable'>>
   datasets: OptimizationDataset[]
   runs: OptimizationRun[]
 }

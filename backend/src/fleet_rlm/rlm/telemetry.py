@@ -8,7 +8,36 @@ from typing import Any, Literal
 import dspy
 from dspy import CodeExecutionError
 
-from ..dspy_internals import LM_TOOL, REPL_ENTRY_KEY, ExtractFallbackMarker, REPLEntry, unwrap
+from ..dspy_internals import (
+    LM_TOOL,
+    REPL_ENTRY_KEY,
+    TAG,
+    WIRE_COLLECTIONS,
+    ExtractFallbackMarker,
+    REPLEntry,
+    unwrap,
+)
+
+
+def _batched_call_count(argument: Any) -> int:
+    if isinstance(argument, (list, tuple, set, frozenset)):
+        return len(argument)
+    if (
+        isinstance(argument, Mapping)
+        and argument.keys() == {TAG, "items"}
+        and argument[TAG] in WIRE_COLLECTIONS
+        and isinstance(argument["items"], list)
+    ):
+        return len(argument["items"])
+    return 1
+
+
+_TRAJECTORY_ERROR_PREFIXES = (
+    "[Error] SyntaxError",
+    "[Error] Missing output fields",
+    "[Error] FINAL returned",
+    "[Type Error]",
+)
 
 
 @dataclass
@@ -18,7 +47,7 @@ class TurnTelemetry:
     sub_lm_queries: int = 0
     started_at: float | None = None
     elapsed_ms: float | None = None
-    completion: Literal["submit", "iteration_limit", "action_format_error", "unknown"] = "unknown"
+    completion: Literal["submit", "iteration_limit", "unknown"] = "unknown"
     max_child_depth: int = 0
     python_errors: int = 0
     error_samples: list[str] = field(default_factory=list)
@@ -31,10 +60,12 @@ class TurnTelemetry:
     def record_completion(self, result: dspy.Prediction, *, local: bool = False) -> None:
         trajectory = getattr(result, "trajectory", []) or []
         self.root_actions = len(trajectory)
-        # Syntax errors occur before the interpreter callback. Local runs have no callback.
+        # Syntax errors and rejected SUBMITs occur outside the interpreter callback.
+        # Local runs have no callback, so all [Error] and [Type Error] steps are counted here.
+        prefixes = ("[Error]", "[Type Error]") if local else _TRAJECTORY_ERROR_PREFIXES
         for step in trajectory:
             output = str(step.get("output", "")) if isinstance(step, Mapping) else ""
-            if output.startswith("[Error]" if local else "[Error] SyntaxError"):
+            if output.startswith(prefixes):
                 self.python_error(output)
         if not getattr(getattr(result, "history", None), "messages", None):
             return
@@ -76,7 +107,7 @@ class DelegationBudget:
         elif name in {"llm_query", "llm_query_batched"}:
             batched = name == "llm_query_batched"
             argument = unwrap(args[0] if args else kwargs.get("prompts" if batched else "prompt"))
-            calls = len(argument) if batched and isinstance(argument, list) else 1
+            calls = _batched_call_count(argument) if batched else 1
         else:
             return 0, None
         self.reserve(calls)

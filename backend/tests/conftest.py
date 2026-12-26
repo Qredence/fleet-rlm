@@ -8,6 +8,7 @@ import os
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
+import dspy
 import pytest
 
 from fleet_rlm.config import Settings
@@ -29,6 +30,22 @@ def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
 def bundled_model_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     """DSPy downloads its model catalog on first use. Tests read the copy it ships with."""
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+
+_CACHE_UNSET = object()
+
+
+@pytest.fixture(autouse=True)
+def restore_dspy_cache() -> Iterator[None]:
+    """Keep dspy.configure_cache mutations isolated without triggering lazy cache creation."""
+    previous = dspy.__dict__.get("cache", _CACHE_UNSET)
+    yield
+    if dspy.__dict__.get("cache", _CACHE_UNSET) is not previous:
+        with dspy._cache_lock:
+            if previous is _CACHE_UNSET:
+                dspy.__dict__.pop("cache", None)
+            else:
+                dspy.__dict__["cache"] = previous
 
 
 @pytest.fixture

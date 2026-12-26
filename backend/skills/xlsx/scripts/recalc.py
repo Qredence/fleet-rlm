@@ -3,8 +3,8 @@
 Adapted for Fleet-RLM from `anthropics/skills/skills/xlsx/scripts/recalc.py`
 (Apache-2.0 License, Copyright Anthropic). Modified to remove external helper
 dependencies, enforce isolated LibreOffice user profiles inline, use the Python
-standard library XML parser with DTD guards, and add a `--convert-to xlsx`
-fallback when headless macro execution does not rewrite the working copy.
+standard library XML parser with DTD guards, and force recalculation on load
+during headless `--convert-to xlsx` conversion.
 
 LibreOffice recalculates a copy of the workbook; only computed cached values are
 spliced back into the original workbook XML so formatting, styles, merged cells,
@@ -19,7 +19,6 @@ import html
 import io
 import json
 import os
-import platform
 import posixpath
 import re
 import shutil
@@ -27,7 +26,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 import zipfile
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
@@ -35,22 +33,15 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from xml.parsers import expat
 
-MACRO_FILENAME = "Module1.xba"
 SOFFICE_MISSING = "soffice not found on PATH; LibreOffice is required to recalculate"
 MAX_LOCATIONS = 100
 
-RECALCULATE_MACRO = (
-    '<?xml version="1.0" encoding="UTF-8"?>\n'
-    '<!DOCTYPE script:module PUBLIC "-//OpenOffice.org//DTD OfficeDocument 1.0//EN" "module.dtd">\n'
-    '<script:module xmlns:script="http://openoffice.org/2000/script" '
-    'script:name="Module1" script:language="StarBasic">\n'
-    "    Sub RecalculateAndSave()\n"
-    "      ThisComponent.calculateAll()\n"
-    "      ThisComponent.store()\n"
-    "      ThisComponent.close(True)\n"
-    "    End Sub\n"
-    "</script:module>"
-)
+# Calc otherwise trusts cached results from Excel, including stale ones.
+RECALC_PROFILE = """<oor:items xmlns:oor="http://openoffice.org/2001/registry">
+  <item oor:path="/org.openoffice.Office.Calc/Formula/Load">
+    <prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop>
+  </item>
+</oor:items>"""
 
 EXCEL_ERRORS = ["#VALUE!", "#DIV/0!", "#REF!", "#NAME?", "#NULL!", "#NUM!", "#N/A"]
 
@@ -113,54 +104,6 @@ def _get_soffice_env() -> dict[str, str]:
     env = os.environ.copy()
     env.setdefault("SAL_USE_VCLPLUGIN", "svp")
     return env
-
-
-def _run_soffice(args: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["soffice", *args],
-        capture_output=True,
-        text=True,
-        env=_get_soffice_env(),
-        timeout=timeout,
-        check=False,
-    )
-
-
-def has_gtimeout() -> bool:
-    try:
-        subprocess.run(["gtimeout", "--version"], capture_output=True, timeout=1, check=False)
-        return True
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
-
-
-def _stamp(path: str | Path) -> tuple[int, int]:
-    st = os.stat(path)
-    return st.st_mtime_ns, st.st_size
-
-
-def setup_libreoffice_macro(profile_dir: Path, timeout: int = 30) -> tuple[str | None, str | None]:
-    url = profile_dir.as_uri()
-    try:
-        _run_soffice(
-            ["--headless", "--terminate_after_init", f"-env:UserInstallation={url}"],
-            timeout=timeout,
-        )
-    except FileNotFoundError:
-        return None, SOFFICE_MISSING
-    except subprocess.TimeoutExpired:
-        return None, "LibreOffice timed out creating its profile; formulas were NOT recalculated"
-
-    macro_dir = profile_dir / "user" / "basic" / "Standard"
-    if not macro_dir.exists():
-        return None, "LibreOffice did not create a usable profile; formulas were NOT recalculated"
-
-    try:
-        (macro_dir / MACRO_FILENAME).write_text(RECALCULATE_MACRO, encoding="utf-8")
-    except OSError as exc:
-        return None, f"Could not install the recalculation macro: {exc}"
-
-    return url, None
 
 
 def _existing_cells(ws) -> list:
@@ -232,7 +175,7 @@ def _convert_copy_to_xlsx(
     out_dir: Path,
     timeout: int,
 ) -> tuple[str | None, str | None]:
-    """Fallback recalculation using headless LibreOffice `--convert-to xlsx`."""
+    """Recalculate using headless LibreOffice `--convert-to xlsx`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         "soffice",
@@ -251,7 +194,7 @@ def _convert_copy_to_xlsx(
             capture_output=True,
             text=True,
             env=_get_soffice_env(),
-            timeout=timeout + 15,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -305,89 +248,24 @@ def recalc(filename: str | Path, timeout: int = 30) -> dict:
         try:
             copy_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(abs_path, copy_file)
-            profile_dir.mkdir()
-        except OSError as exc:
-            return {"error": f"Could not copy {filename} for LibreOffice to work on: {exc}"}
-        return _recalc_with_profile(
-            str(filename), abs_path, str(copy_file), timeout, profile_dir, work_path / "converted"
-        )
-
-
-def _recalc_with_profile(
-    filename: str,
-    abs_path: str,
-    copy_path: str,
-    timeout: int,
-    profile_dir: Path,
-    convert_dir: Path,
-) -> dict:
-    started = time.monotonic()
-    profile_url, err = setup_libreoffice_macro(profile_dir, timeout=timeout)
-    remaining = max(5, int(timeout - (time.monotonic() - started)))
-
-    recalculated_source: str | None = None
-    if err is None and profile_url is not None:
-        before = _stamp(copy_path)
-        cmd = [
-            "soffice",
-            "--headless",
-            "--norestore",
-            f"-env:UserInstallation={profile_url}",
-            "vnd.sun.star.script:Standard.Module1.RecalculateAndSave?language=Basic&location=application",
-            copy_path,
-        ]
-        if platform.system() == "Linux" and shutil.which("timeout"):
-            cmd = ["timeout", str(remaining), *cmd]
-        elif platform.system() == "Darwin" and has_gtimeout():
-            cmd = ["gtimeout", str(remaining), *cmd]
-
-        timed_out = (
-            f"LibreOffice timed out after {remaining}s; formulas were NOT recalculated. "
-            "Re-run with a longer timeout."
-        )
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                env=_get_soffice_env(),
-                timeout=remaining + 15,
-                check=False,
+            user = profile_dir / "user"
+            user.mkdir(parents=True)
+            (user / "registrymodifications.xcu").write_text(RECALC_PROFILE, encoding="utf-8")
+            converted, error = _convert_copy_to_xlsx(
+                str(copy_file), profile_dir.as_uri(), work_path / "converted", timeout
             )
-        except subprocess.TimeoutExpired:
-            return {"error": timed_out}
-        except FileNotFoundError:
-            return {"error": SOFFICE_MISSING}
-
-        if result.returncode == 124:
-            return {"error": timed_out}
+        except OSError as exc:
+            return {"error": f"Could not prepare or run LibreOffice for {filename}: {exc}"}
+        if converted is None:
+            return {"error": error}
 
         try:
-            rewritten = result.returncode == 0 and _stamp(copy_path) != before
-        except OSError:
-            rewritten = False
-        if rewritten:
-            recalculated_source = copy_path
+            found = _write_values(abs_path, converted)
+        except Exception as exc:
+            why = f"which is unchanged: {str(exc) or type(exc).__name__}"
+            return {"error": f"Could not write the new values into {filename}, {why}"}
 
-    if recalculated_source is None:
-        if err == SOFFICE_MISSING:
-            return {"error": SOFFICE_MISSING}
-        fallback_profile = profile_dir.parent / "profile-convert"
-        fallback_profile.mkdir(exist_ok=True)
-        converted, conv_err = _convert_copy_to_xlsx(
-            copy_path, fallback_profile.as_uri(), convert_dir, remaining
-        )
-        if conv_err is not None or converted is None:
-            return {"error": conv_err or err or "LibreOffice recalculation failed"}
-        recalculated_source = converted
-
-    try:
-        found = _write_values(abs_path, recalculated_source)
-    except Exception as exc:
-        why = f"which is unchanged: {str(exc) or type(exc).__name__}"
-        return {"error": f"Could not write the new values into {filename}, {why}"}
-
-    return _report(filename, found)
+    return _report(str(filename), found)
 
 
 def _error_in(text: str) -> str | None:

@@ -11,6 +11,7 @@ import queue
 import sys
 import threading
 import traceback
+import types
 import uuid
 
 # Cells may import the files beside them. This comes after the imports above, so that a json.py in
@@ -22,7 +23,10 @@ cells = queue.Queue()
 pending = {}
 pending_lock = threading.Lock()
 output_lock = threading.Lock()
-namespace: dict = {"__name__": "__main__"}
+workspace = types.ModuleType("__main__")
+sys.modules["__main__"] = workspace
+namespace: dict = workspace.__dict__
+installed_tools: dict = {}
 running = None
 
 
@@ -126,11 +130,15 @@ def host_tool(name):
 
 
 def run(request):
-    global running
+    global running, installed_tools
     cell = running = Cell(request)
     limit = request["limit"]
+    for name, wrapper in installed_tools.items():
+        if namespace.get(name) is wrapper:
+            del namespace[name]
+    installed_tools = {name: host_tool(name) for name in request["tools"]}
     namespace.update(request["variables"])
-    namespace.update({name: host_tool(name) for name in request["tools"]})
+    namespace.update(installed_tools)
     namespace["SUBMIT"] = cell.submit
     terminal = {"kind": "done"}
     try:

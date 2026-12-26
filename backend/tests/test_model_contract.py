@@ -87,7 +87,12 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
             task="Compare the two files.",
             files_manifest=[
                 {"path": "/workspace/files/a.csv", "kind": "input"},
-                {"file_id": RUN_ID, "project_path": "sources/b.csv", "revision": 3},
+                {
+                    "file_id": RUN_ID,
+                    "project_path": "sources/b.csv",
+                    "revision": 3,
+                    "freshness": "source",
+                },
             ],
             memories=["Amounts are in euros."],
             prior_turns=[{"user": "Hello", "assistant": "Hi", "user_run_id": RUN_ID}],
