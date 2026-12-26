@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Menus and popovers grow from their button, dialogs and sheets open softly and close faster, and sections open and close smoothly. Buttons shrink slightly when pressed, and focus rings appear at once. With reduced motion, only a short fade is left.
+
 ## [0.17.0](https://github.com/Qredence/fleet-rlm/compare/v0.16.0...v0.17.0)
 
 ### Upgrade from 0.16.0

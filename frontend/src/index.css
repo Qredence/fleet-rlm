@@ -101,6 +101,9 @@
     --color-tint-hover: var(--tint-hover);
     --color-tint: var(--tint);
     --color-brand: var(--brand);
+    --color-accent-brand: var(--accent-brand);
+    --color-accent-brand-hover: var(--accent-brand-hover);
+    --color-accent-brand-foreground: var(--accent-brand-foreground);
 
     @keyframes reveal-preset {
         from {
@@ -244,6 +247,23 @@
     --success: #15803D;
     --warning: #B45309;
     --brand: #2867E4;
+    --accent-brand: #0088FF;
+    --accent-brand-hover: #0073E0;
+    --accent-brand-foreground: #FFFFFF;
+
+    /* Motion: arriving, then leaving. lib/springs.ts holds the same times for Motion. */
+    --motion-fast: 80ms;
+    --motion-fast-exit: 60ms;
+    --motion-moderate: 160ms;
+    --motion-moderate-exit: 120ms;
+    --motion-slow: 240ms;
+    --motion-slow-exit: 160ms;
+    --motion-ease: cubic-bezier(0.23, 1, 0.32, 1);
+    --motion-press-scale: 0.97;
+    --motion-press-scale-icon: 0.95;
+    --motion-scale-menu: 0.97;
+    --motion-scale-tooltip: 0.98;
+    --motion-scale-dialog: 0.96;
 }
 
 .dark {
@@ -409,6 +429,120 @@
 
         ::-webkit-scrollbar-thumb:active {
             background-color: rgb(var(--overlay) / 0.16);
+        }
+    }
+}
+
+/* Shared motion, adapted from the transitions-ds recipes of transitions.dev by Jakub Antalik.
+   In the components layer, so a utility on the same element wins. */
+@layer components {
+    /* Colors ease in fast and fade out slower. Focus rings, borders and the disabled look change at once. */
+    .motion-colors {
+        transition: color var(--motion-moderate) ease, background-color var(--motion-moderate) ease, text-decoration-color var(--motion-moderate) ease;
+    }
+
+    .motion-button {
+        transition: scale var(--motion-moderate) var(--motion-ease), color var(--motion-moderate) ease, background-color var(--motion-moderate) ease, text-decoration-color var(--motion-moderate) ease;
+    }
+
+    @media (hover: hover) {
+        .motion-colors:hover {
+            transition-duration: var(--motion-fast);
+        }
+
+        .motion-button:hover {
+            transition-duration: var(--motion-moderate), var(--motion-fast), var(--motion-fast), var(--motion-fast);
+        }
+    }
+
+    .motion-button:active {
+        transition-duration: var(--motion-fast);
+    }
+
+    /* Menus, popovers and tooltips grow from their trigger, dialogs from the center. */
+    .motion-popup,
+    .motion-tooltip,
+    .motion-dialog {
+        --motion-from: var(--motion-scale-menu);
+        --motion-in: var(--motion-moderate);
+        --motion-out: var(--motion-moderate-exit);
+        transition: opacity var(--motion-in) var(--motion-ease), scale var(--motion-in) var(--motion-ease);
+
+        &:is([data-starting-style], [data-ending-style]) {
+            opacity: 0;
+            scale: var(--motion-from);
+        }
+
+        &[data-ending-style] {
+            transition-duration: var(--motion-out);
+        }
+    }
+
+    .motion-tooltip {
+        --motion-from: var(--motion-scale-tooltip);
+        --motion-out: var(--motion-fast-exit);
+
+        /* Moving along a toolbar: the next tooltip is there at once. */
+        &[data-instant="delay"] {
+            transition: none;
+        }
+    }
+
+    .motion-dialog {
+        --motion-from: var(--motion-scale-dialog);
+        --motion-in: var(--motion-slow);
+        --motion-out: var(--motion-slow-exit);
+    }
+
+    .motion-backdrop {
+        transition: opacity var(--motion-slow) var(--motion-ease);
+
+        &:is([data-starting-style], [data-ending-style]) {
+            opacity: 0;
+        }
+
+        &[data-ending-style] {
+            transition-duration: var(--motion-slow-exit);
+        }
+    }
+
+    /* The side classes in sheet.tsx say which edge a sheet slides from. */
+    .motion-sheet {
+        transition: translate var(--motion-slow) var(--motion-ease);
+
+        &[data-ending-style] {
+            transition-duration: var(--motion-slow-exit);
+        }
+    }
+
+    /* Sections open and close at one speed. The clip margin keeps focus rings whole,
+       and the flow root counts the content's margins in the measured height. */
+    .motion-section {
+        display: flow-root;
+        height: var(--collapsible-panel-height);
+        overflow: clip;
+        overflow-clip-margin: 4px;
+        transition: height var(--motion-slow) var(--motion-ease), opacity var(--motion-slow) var(--motion-ease);
+
+        &:is([data-starting-style], [data-ending-style]) {
+            height: 0;
+            opacity: 0;
+        }
+    }
+
+    /* Nothing travels or scales. A short fade still shows the change. */
+    @media (prefers-reduced-motion: reduce) {
+        .motion-sheet {
+            transition: opacity var(--motion-fast) ease;
+
+            &:is([data-starting-style], [data-ending-style]) {
+                opacity: 0;
+            }
+        }
+
+        .motion-section {
+            overflow: visible;
+            transition: none;
         }
     }
 }
@@ -737,11 +871,17 @@ html.transitioning *::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
+    :root {
+        --motion-press-scale: 1;
+        --motion-press-scale-icon: 1;
+        --motion-scale-menu: 1;
+        --motion-scale-tooltip: 1;
+        --motion-scale-dialog: 1;
+    }
+
     [data-slot="sidebar-gap"],
     [data-slot="sidebar-container"],
-    [data-mobile="true"][data-sidebar="sidebar"],
-    [data-surface] {
-        animation: none;
+    [data-slot="sidebar-group-label"] {
         transition: none;
     }
 
