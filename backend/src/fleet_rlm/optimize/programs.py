@@ -4,11 +4,13 @@ from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache, partial, wraps
+from importlib.metadata import version
 from runpy import run_path
 from typing import Any
 
 import dspy
 from dspy.experimental import ReAnchor
+from dspy.teleprompt.gepa import InstructionProposer
 
 from .. import datasets, llm, memory, skills
 from ..config import Settings
@@ -41,7 +43,7 @@ class Work:
 @contextmanager
 def prepare(job: Job, settings: Settings, on_case: Callable[[], object]) -> Generator[Work]:
     if job.program == "agent":
-        with case_loop() as run:
+        with case_loop(settings) as run:
             yield _agent(job, settings, on_case, run)
     elif job.program == "skills":
         yield _skill_selector(job, settings, on_case)
@@ -51,10 +53,11 @@ def prepare(job: Job, settings: Settings, on_case: Callable[[], object]) -> Gene
 
 def _counted(metric: Callable[..., Any], on_case: Callable[[], object]) -> Callable[..., Any]:
     @wraps(metric)
-    def score(*args: Any) -> Any:
-        if len(args) < 4:  # GEPA asks again for feedback on a predictor, after the case itself.
+    def score(*args: Any, **kwargs: Any) -> Any:
+        pred_name = args[3] if len(args) > 3 else kwargs.get("pred_name")
+        if pred_name is None:  # GEPA asks again for feedback on a predictor, after the case itself.
             on_case()
-        return metric(*args)
+        return metric(*args, **kwargs)
 
     return score
 
@@ -93,6 +96,7 @@ def _agent(job: Job, settings: Settings, on_case: Callable[[], object], run: Run
             metric=metric,
             **budget,
             reflection_lm=lm,
+            instruction_proposer=InstructionProposer(truncate_history_outputs=True),
             num_threads=THREADS,
             # Most cases never reach the fallback prompt. "all" skips a prompt that did not run,
             # while the default would spend every other round on it.
@@ -107,14 +111,23 @@ def _agent(job: Job, settings: Settings, on_case: Callable[[], object], run: Run
             for name, predictor in program.named_predictors()
         },
         state=_agent_state,
-        explain=lambda _example, _prediction, score: score.feedback,
+        explain=_explain_agent,
+    )
+
+
+def _explain_agent(example: dspy.Example, _prediction: Any, score: Any) -> str:
+    if example.refused_check is None:
+        return score.feedback
+    return (
+        "A check in this case is not valid and may not do what it says. "
+        f"{example.refused_check}. Correct the file and upload it again. {score.feedback}"
     )
 
 
 def _agent_state(program: AgentCases) -> dict[str, Any]:
     copy = program.rlm.deepcopy()
     copy.set_lm(None)  # type: ignore[arg-type]
-    return copy.dump_state()
+    return {**copy.dump_state(), "dspy_version": version("dspy")}
 
 
 def agent_cases(
@@ -126,7 +139,7 @@ def agent_cases(
     cases: dict[str, AgentCase] = {}
     for index, raw in enumerate(rows, 1):
         place = f"Row:{index}"
-        row = datasets.checked(datasets.RlmRow.model_validate, raw, location=place)
+        row, refused_check = datasets.read_saved_case(raw, location=place)
         case_id = row.id or f"row-{index}"
         if case_id in cases:
             raise ValueError(f"{place}: the ID {case_id!r} is used twice")
@@ -147,6 +160,7 @@ def agent_cases(
                 case_id=case_id,
                 answer=row.answer or "",
                 verifier=row.verifier,
+                refused_check=refused_check,
                 max_expected_actions=row.max_expected_actions,
                 lineage=row.lineage,
                 split=row.split,
@@ -317,7 +331,9 @@ def _memory_gate(job: Job, settings: Settings, on_case: Callable[[], object]) ->
         strata=("worth_saving", "action", "scope"),
         program=memory.memory_gate(job.state, lm.model),
         parameters=lambda predictor: _numbers(predictor.fields),
-        state=lambda predictor: {"decision_model": lm.model, "gate": predictor.dump_state()},
+        state=lambda predictor: memory.memory_calibration(predictor, lm.model).model_dump(
+            mode="json"
+        ),
         explain=_explain_memory,
     )
 

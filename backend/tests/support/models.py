@@ -1,10 +1,13 @@
-"""A local stand-in for a provider's model list."""
+"""Local stand-ins and callbacks for model requests in tests."""
 
 import json
 import threading
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+
+import dspy
+from dspy.utils import BaseCallback
 
 
 class ModelServer:
@@ -43,3 +46,32 @@ class ModelServer:
     def __exit__(self, *_error: Any) -> None:
         self._http.shutdown()
         self._http.server_close()
+
+
+class PromptCapture(BaseCallback):
+    """Collect typed LM15 requests sent through a DSPy LM during tests."""
+
+    def __init__(self) -> None:
+        self.requests: list[dspy.lm15.Request] = []
+
+    def on_lm_start(self, call_id: str, instance: Any, inputs: dict[str, Any]) -> None:
+        del call_id, instance
+        prompt = inputs.get("prompt")
+        if isinstance(prompt, dspy.lm15.Request):
+            self.requests.append(prompt)
+
+    def last_user_text(self) -> str:
+        return "".join(
+            part.text
+            for part in self.requests[-1].messages[-1].parts
+            if isinstance(part, dspy.lm15.TextPart)
+        )
+
+    def first_text(self) -> str:
+        request = self.requests[0]
+        return (request.system or "") + "".join(
+            part.text
+            for message in request.messages
+            for part in message.parts
+            if isinstance(part, dspy.lm15.TextPart)
+        )

@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ConfirmNavigationDialog } from '@/components/ConfirmNavigationDialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { ApiError, type ChatModel, type FleetApi, type Project, type ProjectFile, type Session, type Skill, type WorkspaceFile } from '@/lib/api'
 import type { ChatSnapshot, createStreamingChat } from '@/lib/chat-stream'
@@ -22,6 +23,7 @@ type FakeChat = ChatSnapshot & {
 Element.prototype.getAnimations ??= () => []
 
 const stream = vi.hoisted(() => ({ createStreamingChat: vi.fn() }))
+const editorDraftsMock = vi.hoisted(() => ({ externalSavingKey: null as string | null }))
 vi.mock('@/lib/chat-stream', async () => {
   const { useLayoutEffect } = await import('react')
   return {
@@ -29,6 +31,25 @@ vi.mock('@/lib/chat-stream', async () => {
     ChatObserver({ chat, onChange }: { chat: FakeChat; onChange: (snapshot: ChatSnapshot) => void }) {
       useLayoutEffect(() => chat.subscribe(onChange), [chat, onChange])
       return null
+    },
+  }
+})
+vi.mock('@/hooks/use-editor-drafts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/hooks/use-editor-drafts')>()
+  return {
+    ...actual,
+    useEditorDrafts() {
+      const store = actual.useEditorDrafts()
+      const externalKey = editorDraftsMock.externalSavingKey
+      if (!externalKey) return store
+      return {
+        ...store,
+        savingKey: store.savingKey ?? externalKey,
+        isSaving(key?: string | null) {
+          const active = store.savingKey ?? externalKey
+          return key ? active === key : active !== null
+        },
+      }
     },
   }
 })
@@ -111,7 +132,7 @@ function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
 }
 
 function renderWorkspace(api = fakeApi(), scope: {
-  session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void; search?: string
+  skillDraft?: string; session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void; search?: string
   onChatSettingsChange?: ComponentProps<typeof SessionWorkspace>['onChatSettingsChange']
 } = {}) {
   const user = userEvent.setup()
@@ -121,7 +142,7 @@ function renderWorkspace(api = fakeApi(), scope: {
   // Stable across renders, as in the app. A new ref would stop the run.
   const recentStops = { current: new Map<string, number>() }
   const view = (visible: boolean) => (
-    <MemoryRouter initialEntries={[`/sessions/${(scope.session ?? session).id}${scope.search ?? ''}`]}>
+    <MemoryRouter initialEntries={[{ pathname: `/sessions/${(scope.session ?? session).id}`, search: scope.search, state: { skillDraft: scope.skillDraft } }]}>
       <SidebarProvider>
         <Workspace
           api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible={visible}
@@ -144,6 +165,7 @@ describe('SessionWorkspace', () => {
   let chat: FakeChat
 
   beforeEach(() => {
+    editorDraftsMock.externalSavingKey = null
     stream.createStreamingChat.mockImplementation((options: Parameters<typeof createStreamingChat>[0]) => {
       chat = fakeChat(options.messages, options.onRequestAccepted)
       return chat
@@ -493,6 +515,40 @@ describe('SessionWorkspace', () => {
       const drawer = await screen.findByRole('dialog', { name: 'Workspace' })
       await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByRole('tab', { name: 'Artifacts' })))
     })
+
+    it('closes a dirty docked thread file after one discard prompt and clears clean edit mode on close', async () => {
+      const note = uploadedFile('note.md')
+      const api = fakeApi({
+        listFiles: vi.fn(async () => [note]),
+        getFile: vi.fn(async () => new Response('# Notes\n')),
+      })
+      const { user } = renderWorkspace(api, { dock: true })
+      await press(user, await screen.findByRole('button', { name: /^Preview files\/note\.md/ }))
+      await screen.findByRole('region', { name: 'File preview' })
+
+      // Closing a clean file in edit mode exits edit mode cleanly on reopen.
+      await press(user, await screen.findByRole('button', { name: 'Edit' }))
+      await screen.findByRole('textbox', { name: 'Markdown document editor' })
+      await press(user, screen.getByRole('button', { name: 'Close file preview' }))
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull())
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+
+      await press(user, await screen.findByRole('button', { name: /^Preview files\/note\.md/ }))
+      await press(user, await screen.findByRole('button', { name: 'Edit' }))
+      await press(user, await screen.findByRole('button', { name: 'Source' }))
+      const sourceBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Markdown source editor' })
+      sourceBox.focus()
+      await user.type(sourceBox, '\nUnsaved draft', { skipClick: true })
+      expect(await screen.findByText('Unsaved')).toBeTruthy()
+
+      await press(user, screen.getByRole('button', { name: 'Close file preview' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      expect(dialog.textContent).toContain('Your edits to note.md have not been saved yet.')
+      await press(user, within(dialog).getByRole('button', { name: 'Discard' }))
+
+      await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull())
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    })
   })
 
   describe('in a project', () => {
@@ -690,6 +746,179 @@ describe('SessionWorkspace', () => {
       expect(await screen.findByRole('heading', { name: 'Revision 4 · 12 B' })).toBeTruthy()
       expect(screen.queryByText('Revision 4 is available')).toBeNull()
       expect(document.activeElement?.textContent).toBe('data.csv')
+    })
+
+    it('confirms Recompute before replacing a Skill draft and removing the report', async () => {
+      const { user } = renderWorkspace(projectApi(), { session: projectSession, project, dock: true, skillDraft: 'Write a skill' })
+      await openRow(user, 'results')
+      await openRow(user, 'Use results/total.md in the next message')
+      await openRow(user, 'Preview results/total.md')
+      await openRow(user, 'Recompute')
+      await screen.findByRole('alertdialog', { name: 'Replace skill draft?' })
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(composer().value).toBe('Write a skill')
+      expect(screen.getByRole('list', { name: 'Project files for the next message' })).toBeTruthy()
+      await openRow(user, 'Recompute')
+      await openRow(user, 'Replace draft')
+      await waitFor(() => expect(document.activeElement).toBe(composer()))
+      expect(composer().value).toContain('Recompute results/total.md')
+      expect(screen.queryByRole('list', { name: 'Project files for the next message' })).toBeNull()
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        expect.anything(), { body: { pinned_skills: [], selected_project_file_ids: [], selected_project_thread_ids: [] } },
+      ))
+    })
+
+    it('keeps skill-draft replacement enabled when not leaving an active edit even while another edit saves', async () => {
+      editorDraftsMock.externalSavingKey = 'project:other'
+      try {
+        const { user } = renderWorkspace(projectApi(), { session: projectSession, project, dock: true, skillDraft: 'Write a skill' })
+        await openRow(user, 'results')
+        await openRow(user, 'More options for results/total.md')
+        ;(await screen.findByRole('menuitem', { name: 'Recompute' })).focus()
+        await user.keyboard('{Enter}')
+        const rowDialog = await screen.findByRole('alertdialog', { name: 'Replace skill draft?' })
+        expect(rowDialog.textContent).not.toContain('Leaving this file will discard your unsaved edits.')
+        expect(within(rowDialog).getByRole<HTMLButtonElement>('button', { name: 'Replace draft' }).disabled).toBe(false)
+        await user.keyboard('{Escape}')
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+
+        await openRow(user, 'Preview results/total.md')
+        await openRow(user, 'Recompute')
+        const dialog = await screen.findByRole('alertdialog', { name: 'Replace skill draft?' })
+        const replaceButton = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Replace draft' })
+        expect(replaceButton.disabled).toBe(false)
+        await openRow(user, 'Replace draft')
+        await waitFor(() => expect(document.activeElement).toBe(composer()))
+        expect(composer().value).toContain('Recompute results/total.md')
+      } finally {
+        editorDraftsMock.externalSavingKey = null
+      }
+    })
+
+    it('confirms leaving a dirty edit and disables Discard while the active edit is saving', async () => {
+      let rejectSave!: (reason: Error) => void
+      const saveProjectFileVersion = vi.fn(() => new Promise<ProjectFile>((_resolve, reject) => {
+        rejectSave = reject
+      }))
+      const api = projectApi({
+        getProjectFile: vi.fn(async () => new Response('# Total\n')),
+        saveProjectFileVersion,
+      })
+      const { user } = renderWorkspace(api, { session: projectSession, project, dock: true })
+      await openRow(user, 'results')
+      await openRow(user, 'Preview results/total.md')
+      await openRow(user, 'Edit')
+      await openRow(user, 'Source')
+      const sourceBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Markdown source editor' })
+      sourceBox.focus()
+      await user.type(sourceBox, '\nUpdated line', { skipClick: true })
+      expect(await screen.findByText('Unsaved')).toBeTruthy()
+
+      await openRow(user, 'results')
+      const dirtyDialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      expect(within(dirtyDialog).getByRole<HTMLButtonElement>('button', { name: 'Discard' }).disabled).toBe(false)
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(screen.getByText('Unsaved')).toBeTruthy()
+
+      await openRow(user, 'Save')
+      await waitFor(() => expect(saveProjectFileVersion).toHaveBeenCalledOnce())
+      await openRow(user, 'results')
+      const savingDialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      expect(within(savingDialog).getByRole<HTMLButtonElement>('button', { name: 'Discard' }).disabled).toBe(true)
+      await openRow(user, 'Keep editing')
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+
+      act(() => rejectSave(new Error('Save failed')))
+      expect(await screen.findByText('Save failed')).toBeTruthy()
+
+      await openRow(user, 'results')
+      const afterDialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      expect(within(afterDialog).getByRole<HTMLButtonElement>('button', { name: 'Discard' }).disabled).toBe(false)
+      await openRow(user, 'Discard')
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(await screen.findByRole('button', { name: 'Preview results/total.md' })).toBeTruthy()
+    })
+
+    it('keeps Discard enabled when leaving a dirty edit while another file is saving', async () => {
+      editorDraftsMock.externalSavingKey = 'project:other-file'
+      try {
+        const api = projectApi({ getProjectFile: vi.fn(async () => new Response('# Total\n')) })
+        const { user } = renderWorkspace(api, { session: projectSession, project, dock: true })
+        await openRow(user, 'results')
+        await openRow(user, 'Preview results/total.md')
+        await openRow(user, 'Edit')
+        await openRow(user, 'Source')
+        const sourceBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Markdown source editor' })
+        sourceBox.focus()
+        await user.type(sourceBox, '\nUnsaved edit', { skipClick: true })
+        expect(await screen.findByText('Unsaved')).toBeTruthy()
+
+        await openRow(user, 'results')
+        const dialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+        expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Discard' }).disabled).toBe(false)
+        await openRow(user, 'Discard')
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+        expect(await screen.findByRole('button', { name: 'Preview results/total.md' })).toBeTruthy()
+      } finally {
+        editorDraftsMock.externalSavingKey = null
+      }
+    })
+
+    it('auto-dismisses the discard dialog when an in-flight save finishes cleanly', async () => {
+      let resolveSave!: (file: ProjectFile) => void
+      const saveProjectFileVersion = vi.fn(() => new Promise<ProjectFile>((resolve) => {
+        resolveSave = resolve
+      }))
+      const api = projectApi({
+        getProjectFile: vi.fn(async () => new Response('# Total\n')),
+        saveProjectFileVersion,
+      })
+      const { user } = renderWorkspace(api, { session: projectSession, project, dock: true })
+      await openRow(user, 'results')
+      await openRow(user, 'Preview results/total.md')
+      await openRow(user, 'Edit')
+      await openRow(user, 'Source')
+      const sourceBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Markdown source editor' })
+      sourceBox.focus()
+      await user.type(sourceBox, '\nSaved edit', { skipClick: true })
+      expect(await screen.findByText('Unsaved')).toBeTruthy()
+
+      await openRow(user, 'Save')
+      await waitFor(() => expect(saveProjectFileVersion).toHaveBeenCalledOnce())
+      await openRow(user, 'results')
+      const dialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+      expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Discard' }).disabled).toBe(true)
+
+      act(() => resolveSave(saved({ id: 'v4', path: 'results/total.md', revision: 4, source_kind: 'edit' })))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(await screen.findByRole('button', { name: 'Preview results/total.md' })).toBeTruthy()
+    })
+
+    it('drops an older revision on Recompute and allows explicit reattachment', async () => {
+      const older = { ...heads[1], id: 'old', revision: 1 }
+      const api = projectApi({
+        listProjectFiles: async (_, options) => ({ revision: 3, files: options?.path ? [heads[1], older] : heads }),
+      })
+      const { user } = renderWorkspace(api, { session: projectSession, project, dock: true })
+      await openRow(user, 'results')
+      async function pickOlder() {
+        await openRow(user, 'Preview results/total.md')
+        await openRow(user, 'Show versions of results/total.md')
+        await openRow(user, 'Use revision 1 of results/total.md in the next message')
+      }
+      await pickOlder()
+      await openRow(user, 'Recompute')
+      await waitFor(() => expect(document.activeElement).toBe(composer()))
+      expect(screen.queryByRole('list', { name: 'Project files for the next message' })).toBeNull()
+      await pickOlder()
+      composer().focus()
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith(
+        expect.anything(), { body: { pinned_skills: [], selected_project_file_ids: ['old'], selected_project_thread_ids: [] } },
+      ))
     })
 
     it('moves to the composer after Recompute from a row menu', async () => {
@@ -958,5 +1187,20 @@ describe('SessionWorkspace', () => {
         path: 'sources/a.csv', source: { kind: 'file', session_id: 's1', file_id: 'a.csv', sha256: 'abc' },
       }))
     })
+  })
+})
+
+describe('ConfirmNavigationDialog', () => {
+  it('runs proceed only once on synchronous double-clicks', () => {
+    const proceed = vi.fn()
+    const onClose = vi.fn()
+    render(<ConfirmNavigationDialog pending={{ leavingEdit: true, editKey: 'project:v1', proceed }} saving={false} onClose={onClose} />)
+
+    const discard = screen.getByRole('button', { name: 'Discard' })
+    fireEvent.click(discard)
+    fireEvent.click(discard)
+
+    expect(proceed).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

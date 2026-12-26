@@ -8,7 +8,7 @@ Fleet-RLM's bundled skills incorporate adapted code and workflow patterns from t
 - **Repository:** https://github.com/anthropics/skills
 - **License:** Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
 - **Adapted components:**
-  - `xlsx/scripts/recalc.py` — Adapted from `skills/xlsx/scripts/recalc.py` (Copyright Anthropic). Modified for Fleet-RLM to remove external helper imports, inline isolated LibreOffice user-profile execution (`-env:UserInstallation=file://...`), use Python's standard library XML parser with UTF-8 and DTD checks, and provide a `--convert-to xlsx` recalculation fallback.
+  - `xlsx/scripts/recalc.py` — Adapted from `skills/xlsx/scripts/recalc.py` (Copyright Anthropic). Modified for Fleet-RLM to remove external helper imports, inline isolated LibreOffice user-profile execution (`-env:UserInstallation=file://...`), use Python's standard library XML parser with UTF-8 and DTD checks, and force recalculation on load during `--convert-to xlsx` conversion.
   - Workflow conventions and reference patterns in `pdf`, `xlsx`, `docx`, `pptx`, and `skill-creator`.
 
 ### `anthropics/knowledge-work-plugins`

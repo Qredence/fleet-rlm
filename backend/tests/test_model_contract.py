@@ -70,15 +70,22 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
     root = DummyLM(
         [
             {"plan": "Read the inputs", "code": "print(task, files_manifest)"},
-            {"plan": "Delegate", "code": "r = spawn_agent('Add 2 and 5')\nprint(r)"},
-            {"plan": "Finish", "code": "SUBMIT(r['answer'], r['artifact_paths'])"},
+            {
+                "plan": "Delegate",
+                "code": (
+                    "import dspy\n"
+                    "r = dspy.RLM('task -> answer')(task='Add 2 and 5')\n"
+                    "print(r.answer)"
+                ),
+            },
+            {"plan": "Finish", "code": "SUBMIT(r.answer, [])"},
         ]
     )
     child = DummyLM(
         [
             {"plan": "Check", "code": "print(llm_query('Is 2 + 5 = 7?'))"},
             {"text": "yes"},
-            {"plan": "Finish", "code": "SUBMIT(str(2 + 5), [])"},
+            {"plan": "Finish", "code": "SUBMIT(str(2 + 5))"},
         ]
     )
     workspace = Workspace(
@@ -87,7 +94,12 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
             task="Compare the two files.",
             files_manifest=[
                 {"path": "/workspace/files/a.csv", "kind": "input"},
-                {"file_id": RUN_ID, "project_path": "sources/b.csv", "revision": 3},
+                {
+                    "file_id": RUN_ID,
+                    "project_path": "sources/b.csv",
+                    "revision": 3,
+                    "freshness": "source",
+                },
             ],
             memories=["Amounts are in euros."],
             prior_turns=[{"user": "Hello", "assistant": "Hi", "user_run_id": RUN_ID}],
@@ -124,14 +136,17 @@ async def test_turn_messages(web_settings, registry, selection, tmp_path, golden
 
 def test_program_state(settings, golden):
     """A fresh program, a state the optimizer saves, and the program that state loads into."""
+
+    def lookup(query: str) -> str:
+        """Look up one reference record."""
+        return query
+
     lm = DummyLM([])
-    fresh = rlm.build_program(settings, [tools.delegation_tool(_unused)], sub_lm=lm)
+    fresh = rlm.build_program(settings, [dspy.Tool(lookup)], sub_lm=lm)
     saved = rlm.build_program(settings, [], sub_lm=lm).dump_state()
     action = saved["generate_action"]["signature"]
     action["instructions"] = "Prefer primary sources.\n" + action["instructions"]
-    loaded = rlm.build_program(
-        settings, [tools.delegation_tool(_unused)], sub_lm=lm, optimized_state=saved
-    )
+    loaded = rlm.build_program(settings, [dspy.Tool(lookup)], sub_lm=lm, optimized_state=saved)
     golden(
         "program_state",
         {"fresh": fresh.dump_state(), "saved": saved, "loaded": loaded.dump_state()},
@@ -184,7 +199,6 @@ def test_skill_routing(registry, settings, golden):
 async def test_host_tools(web_settings, registry, selection, golden):
     host = skills.load_host_tools(registry, selection, web_settings)
     groups = {
-        "agent": [tools.delegation_tool(_unused)],
         "skills": skills.skill_read_tools(registry, web_settings, RunActivity()),
         "web": tools.bind(tuple(host), host),
         "session": _session_and_project_tools(),

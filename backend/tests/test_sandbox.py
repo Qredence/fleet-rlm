@@ -24,6 +24,7 @@ from fleet_rlm.interpreter import (
     ephemeral_sandbox,
     make_daytona_client,
     prepare_sandbox,
+    retire_session_sandbox,
     reusable_session_sandbox,
 )
 
@@ -82,9 +83,91 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     assert await reusable_session_sandbox(daytona, sandbox.id) is None
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
     daytona.v2.delete.reset_mock()
-    sandbox.state = "destroyed"
+    for state in ("destroying", "destroyed"):
+        sandbox.state = state
+        assert await reusable_session_sandbox(daytona, sandbox.id) is None
+        daytona.v2.delete.assert_not_awaited()
+    sandbox.state = "error"
     assert await reusable_session_sandbox(daytona, sandbox.id) is None
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+
+async def test_reusable_session_sandbox_skips_delete_for_gone_vms_and_discards_broken_ones(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            get=AsyncMock(return_value=sandbox),
+            delete=AsyncMock(side_effect=DaytonaError("delete timed out")),
+        )
+    )
+
+    # Dying or already-deleted VMs during wait skip discard_sandbox (no 30s delete stall).
+    for wait_error in (
+        SandboxTerminalStateError(sandbox.id, "destroying", operation="wait"),
+        SandboxTerminalStateError(sandbox.id, "destroyed", operation="wait"),
+        NotFoundError("Gone"),
+    ):
+        daytona.v2.delete.reset_mock()
+        sandbox.state = "starting"
+        sandbox.labels = None
+        sandbox.wait = AsyncMock(side_effect=wait_error)
+        assert await reusable_session_sandbox(daytona, sandbox.id) is None
+        daytona.v2.delete.assert_not_awaited()
+
+    # An errored VM during wait is discarded (and delete timeouts still allow a fresh workspace).
+    daytona.v2.delete.reset_mock()
+    sandbox.state = "starting"
+    sandbox.labels = None
+    sandbox.wait = AsyncMock(
+        side_effect=SandboxTerminalStateError(sandbox.id, "error", operation="wait")
+    )
+    assert await reusable_session_sandbox(daytona, sandbox.id) is None
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+    # A stale image probe (exit code 42 -> StaleImageError) discards the VM.
+    daytona.v2.delete.reset_mock()
+    sandbox.state = "started"
+    sandbox.labels = None
+    sandbox.process = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=42)))
+    assert await reusable_session_sandbox(daytona, sandbox.id) is None
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+    # A stale labeled VM whose teardown times out must still allow a fresh workspace.
+    daytona.v2.delete.reset_mock()
+    sandbox.state = "started"
+    sandbox.labels = {"fleet-dspy": "3.5.0"}
+    assert await reusable_session_sandbox(daytona, sandbox.id) is None
+    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+
+
+async def test_retire_session_sandbox_skips_deleting_and_guards_live_failures(tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    sandbox.state = "destroying"
+    daytona = SimpleNamespace(
+        v2=SimpleNamespace(
+            get=AsyncMock(return_value=sandbox),
+            delete=AsyncMock(),
+        )
+    )
+    await retire_session_sandbox(daytona, sandbox.id)
+    daytona.v2.delete.assert_not_awaited()
+
+    # If delete times out waiting for destroyed, accept once Daytona confirms deleting.
+    started = LocalSandbox(tmp_path)
+    started.state = "started"
+    deleting = LocalSandbox(tmp_path)
+    deleting.state = "destroying"
+    daytona.v2.get = AsyncMock(side_effect=[started, deleting])
+    daytona.v2.delete = AsyncMock(side_effect=DaytonaError("wait timed out"))
+    await retire_session_sandbox(daytona, started.id)
+    daytona.v2.delete.assert_awaited_once_with(started.id, timeout=30)
+
+    # If delete failed and the VM is still running, propagate so callers refuse to leak it.
+    daytona.v2.get = AsyncMock(side_effect=[started, started])
+    with pytest.raises(DaytonaError, match="wait timed out"):
+        await retire_session_sandbox(daytona, started.id)
 
 
 async def test_prepare_sandbox_missing_dspy_raises_stale_and_provision_cleans_up(

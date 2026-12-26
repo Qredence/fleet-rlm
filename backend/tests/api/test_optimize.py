@@ -7,12 +7,15 @@ from uuid import UUID, uuid4
 
 import dspy
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import delete
 from support.api import PAYLOAD
 
-from fleet_rlm import agent, db, optimize_runs, tools
+from fleet_rlm import agent, db, llm, optimize_runs, skills, tools
+from fleet_rlm.http import optimize as http_optimize
 from fleet_rlm.http.turn import memories, routing
-from fleet_rlm.skills import unavailable_skill_selection
+from fleet_rlm.memory import memory_criteria_sha256
+from fleet_rlm.skills import SkillRegistry, build_skill_selector, unavailable_skill_selection
 
 URL = "/api/optimize"
 MODEL = "typesafe:jev-1.14.0"
@@ -81,11 +84,17 @@ async def test_a_run_becomes_the_version_chats_use(optimize):
     choice = {"run_id": run_id}
     assert (await client.put(f"{URL}/versions/memory", json=choice)).status_code == 409
 
+    v2_state = {
+        "version": 2,
+        "decision_model": MODEL,
+        "criteria_sha256": memory_criteria_sha256(),
+        "fields": {},
+    }
     page.result = {
         "scores": {"cases": 1, "before": 0.0, "after": 100.0},
         "cases": [{"id": "case-1", "task": "Remember", "before": 0.0, "after": 100.0}],
         "changes": [{"name": "worth_saving", "before": 0.5, "after": 0.4}],
-        "state": {"decision_model": MODEL, "gate": {}},
+        "state": v2_state,
         "mlflow_run_id": "abc",
     }
     await page.finish()
@@ -108,7 +117,7 @@ async def test_a_run_becomes_the_version_chats_use(optimize):
     page.result = {"scores": {"cases": 1, "before": 100.0}}
     scored = (await page.start(kind="evaluate")).json()
     await page.finish()
-    assert [job.state for job in page.jobs] == [None, {"decision_model": MODEL, "gate": {}}]
+    assert [job.state for job in page.jobs] == [None, v2_state]
     refused = await client.put(f"{URL}/versions/memory", json={"run_id": scored})
     newest, first = (await client.get(URL)).json()["runs"]
     assert refused.status_code == 409 and first["active"]
@@ -171,7 +180,7 @@ async def test_chats_use_the_chosen_versions(offline, monkeypatch):
     async def active(_session, *programs):
         return {program: versions[program] for program in programs}
 
-    def select(_settings, registry, _task, pins, *, state=None, **_options):
+    async def select(_settings, registry, _task, pins, *, state=None, **_options):
         seen["skills"] = state
         return unavailable_skill_selection(registry, pins, MODEL)
 
@@ -184,7 +193,7 @@ async def test_chats_use_the_chosen_versions(offline, monkeypatch):
         seen["memory"] = state
 
     monkeypatch.setattr(db, "active_versions", active)
-    monkeypatch.setattr(routing, "select_skills", select)
+    monkeypatch.setattr(routing, "select_skills_async", select)
     monkeypatch.setattr(agent, "run_workspace_task", run)
     monkeypatch.setattr(memories.memory, "consolidate_memory", consolidate)
     payload = {**PAYLOAD, "pinned_skills": []}
@@ -194,3 +203,172 @@ async def test_chats_use_the_chosen_versions(offline, monkeypatch):
         while "memory" not in seen:
             await asyncio.sleep(0.01)
     assert seen == versions
+
+
+@pytest.fixture
+def skill_version(settings, monkeypatch):
+    """A Skill selector version that was tuned for the bundled skills."""
+    registry = SkillRegistry.load(skills.bundled_skills_dir())
+
+    async def installed(_runtime):
+        return registry
+
+    monkeypatch.setattr(http_optimize, "skill_registry", installed)
+    router = build_skill_selector(registry.available_skills(settings))
+    return router.calibration(MODEL).model_dump()
+
+
+def _with_other_criteria(version, *names):
+    """The version as it is after an edit to these skills, or to all of them."""
+    stale = {
+        name: threshold | {"criteria_sha256": "0" * 64}
+        for name, threshold in version["thresholds"].items()
+        if name in names or not names
+    }
+    return version | {"thresholds": version["thresholds"] | stale}
+
+
+async def test_ignored_handles_provider_errors_and_floating_models(
+    settings, monkeypatch, skill_version
+):
+    runtime = SimpleNamespace(settings=settings, decision_lm=dspy.LM(MODEL))
+    valid_memory = {
+        "version": 2,
+        "decision_model": MODEL,
+        "criteria_sha256": memory_criteria_sha256(),
+        "fields": {},
+    }
+    valid_skills = skill_version
+    mismatched_skills = valid_skills | {"decision_model": "typesafe:jev-1.13.0"}
+    states: dict[db.ProgramName, db.JsonObject | None] = {
+        "memory": valid_memory,
+        "skills": mismatched_skills,
+    }
+
+    async def resolve_model(model: str):
+        async def fake(_runtime, _effective):
+            return dspy.LM(model)
+
+        monkeypatch.setattr(http_optimize, "request_decision_lm", fake)
+
+    assert await http_optimize._ignored(runtime, settings, {}) == {}  # type: ignore[arg-type]
+
+    await resolve_model(MODEL)
+    assert (
+        await http_optimize._ignored(
+            runtime,
+            settings,
+            {"memory": valid_memory, "skills": valid_skills},  # type: ignore[arg-type]
+        )
+        == {}
+    )
+    assert await http_optimize._ignored(runtime, settings, states) == {"skills": "model_mismatch"}  # type: ignore[arg-type]
+
+    # Legacy v1 memory, stale criteria digest, and invalid/legacy skills are ignored even when
+    # decision_model matches the current model.
+    legacy_memory = {"decision_model": MODEL, "gate": {"signature": {"instructions": "old"}}}
+    stale_memory = valid_memory | {"criteria_sha256": "0" * 64}
+    legacy_skills = {"fields": {"needs_skill": {"threshold": 0.9}}}
+    v1_skills = valid_skills | {"version": 1}
+    stale_skills = _with_other_criteria(valid_skills)
+    for bad_states in (
+        {"memory": legacy_memory, "skills": valid_skills},
+        {"memory": stale_memory, "skills": valid_skills},
+    ):
+        assert await http_optimize._ignored(runtime, settings, bad_states) == {
+            "memory": "invalid_calibration"
+        }  # type: ignore[arg-type]
+    for bad_skills in (legacy_skills, v1_skills, stale_skills, None):
+        assert await http_optimize._ignored(
+            runtime,
+            settings,
+            {"memory": valid_memory, "skills": bad_skills},  # type: ignore[arg-type]
+        ) == {"skills": "invalid_calibration"}
+    # One edited skill goes back to its default. Chats still use the rest of the version.
+    one_edited = _with_other_criteria(valid_skills, "web-research", "data-analysis")
+    assert await http_optimize._ignored(runtime, settings, {"skills": one_edited}) == {}  # type: ignore[arg-type]
+
+    # Floating decision models ignore every tuned gate, even when names match.
+    for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
+        await resolve_model(floating)
+        floating_states: dict[db.ProgramName, db.JsonObject | None] = {
+            "memory": valid_memory | {"decision_model": floating},
+            "skills": valid_skills | {"decision_model": floating},
+        }
+        assert await http_optimize._ignored(runtime, settings, floating_states) == {  # type: ignore[arg-type]
+            "memory": "model_unavailable",
+            "skills": "model_unavailable",
+        }
+
+    # Deleted providers, blocked endpoints, decrypt failures, and HTTP errors never 500.
+    for error in (
+        ValueError("Selected provider or model is unavailable"),
+        llm.EndpointValidationError("Blocked endpoint"),
+        llm.CredentialEncryptionError("Cannot decrypt key"),
+        HTTPException(409, "Provider missing"),
+    ):
+
+        async def fail(_runtime, _effective, err=error):
+            raise err
+
+        monkeypatch.setattr(http_optimize, "request_decision_lm", fail)
+        assert await http_optimize._ignored(runtime, settings, states) == {  # type: ignore[arg-type]
+            "memory": "model_unavailable",
+            "skills": "model_unavailable",
+        }
+
+
+async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibrations(
+    settings, monkeypatch, skill_version
+):
+    effective = settings.model_copy(update={"decision_model": MODEL})
+    runtime = SimpleNamespace(settings=effective, decision_lm=dspy.LM(MODEL))
+    seen_programs: list[tuple[db.ProgramName, ...]] = []
+    active: dict[str, dict] = {
+        "memory": {"decision_model": MODEL, "gate": {}},
+        "skills": skill_version,
+    }
+
+    async def fake_fail_silent(_db):
+        return None
+
+    async def fake_active_versions(_db, *programs):
+        seen_programs.append(programs)
+        return active
+
+    class FakeDb:
+        connected = False
+
+        async def commit(self):
+            self.connected = False
+
+        async def scalars(self, _stmt):
+            self.connected = True
+            return []
+
+    session = FakeDb()
+
+    async def fake_effective(_runtime):
+        return effective
+
+    async def fake_decision_lm(_runtime, _effective):
+        # This and the Skills need sessions of their own. Holding one meanwhile can empty the pool.
+        assert not session.connected
+        return dspy.LM(MODEL)
+
+    monkeypatch.setattr(http_optimize, "effective_settings", fake_effective)
+    monkeypatch.setattr(http_optimize, "request_decision_lm", fake_decision_lm)
+    monkeypatch.setattr(db, "fail_silent_optimizations", fake_fail_silent)
+    monkeypatch.setattr(db, "active_versions", fake_active_versions)
+
+    result = await http_optimize.overview(runtime, session)  # type: ignore[arg-type]
+    assert seen_programs == [("skills", "memory")]
+    assert result.ignored == ["memory"]
+
+    active["skills"] = _with_other_criteria(skill_version)
+    result = await http_optimize.overview(runtime, session)  # type: ignore[arg-type]
+    assert result.ignored == ["memory", "skills"]
+    assert result.ignored_reasons == {
+        "memory": "invalid_calibration",
+        "skills": "invalid_calibration",
+    }

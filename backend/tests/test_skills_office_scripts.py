@@ -607,7 +607,8 @@ def test_recalc_xml_injection_and_error_reporting(tmp_path):
     shutil.which("soffice") is None,
     reason="LibreOffice soffice is required for live workbook recalculation",
 )
-def test_recalc_live_soffice(tmp_path):
+@pytest.mark.parametrize("cached", [None, 999], ids=["missing", "stale"])
+def test_recalc_live_soffice(tmp_path, cached):
     recalc_mod = _load_module("recalc", SKILLS_DIR / "xlsx/scripts/recalc.py")
     audit_mod = _load_module("audit_workbook", SKILLS_DIR / "xlsx/scripts/audit_workbook.py")
     fixtures = _load_fixtures()
@@ -622,7 +623,7 @@ def test_recalc_live_soffice(tmp_path):
                         ("Amount",),
                         (12,),
                         (8,),
-                        (fixtures.FormulaCell("=SUM(A2:A3)", cached=None),),
+                        (fixtures.FormulaCell("=SUM(A2:A3)", cached=cached),),
                     ),
                     hidden_rows=(3,),
                 )
@@ -630,7 +631,7 @@ def test_recalc_live_soffice(tmp_path):
         )
     )
     res = recalc_mod.recalc(wb_path, timeout=45)
-    assert res["status"] == "success"
+    assert res.get("status") == "success", res
     assert res["total_errors"] == 0
     assert res["total_formulas"] == 1
     audited = audit_mod.audit_workbook(wb_path)

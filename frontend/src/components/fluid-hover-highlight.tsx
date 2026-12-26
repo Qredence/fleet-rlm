@@ -60,7 +60,7 @@ export function FluidHoverHighlight({
       data-visible={visible || undefined}
       className={cn(
         'pointer-events-none absolute top-0 left-0 bg-hover opacity-0 starting:opacity-0 data-visible:opacity-100 motion-reduce:transition-none',
-        transition === false ? 'transition-none' : 'transition-[transform,width,height,opacity] duration-150 ease-out',
+        transition === false ? 'transition-none' : 'transition-[transform,width,height,opacity] duration-(--motion-moderate) ease-(--motion-ease)',
         className,
       )}
     >

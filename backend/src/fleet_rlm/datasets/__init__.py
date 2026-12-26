@@ -8,6 +8,7 @@ from .rows import (
     SkillRow,
     checked,
     read_dataset,
+    read_saved_case,
 )
 from .splits import split_cases
 from .verifiers import (

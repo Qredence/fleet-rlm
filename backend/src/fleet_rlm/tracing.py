@@ -28,62 +28,87 @@ from mlflow.tracing.provider import detach_span_from_context
 from pydantic import BaseModel
 
 from .config import Settings, scrub_secrets
-from .dspy_internals import UsageTracker
+
+
+def _usage_item(source: Any, name: str) -> Any:
+    if source is None:
+        return None
+    if isinstance(source, Mapping):
+        return source.get(name)
+    return getattr(source, name, None)
+
+
+def _usage_value(sources: tuple[tuple[Any, str], ...]) -> int | None:
+    for source, key in sources:
+        value = _usage_item(source, key)
+        if type(value) is int and value >= 0:
+            return value
+    return None
 
 
 def _reported_usage(response: Any) -> dict[str, int]:
-    usage = (
-        response.get("usage") if isinstance(response, Mapping) else getattr(response, "usage", None)
-    )
+    usage = _usage_item(response, "usage")
+    prompt_details = _usage_item(usage, "prompt_tokens_details")
+    completion_details = _usage_item(usage, "completion_tokens_details")
     fields = {
-        "input_tokens": "prompt_tokens",
-        "output_tokens": "completion_tokens",
-        "total_tokens": "total_tokens",
-        "cache_read_input_tokens": "cache_read_tokens",
-        "cache_creation_input_tokens": "cache_write_tokens",
+        "input_tokens": ((usage, "input_tokens"), (usage, "prompt_tokens")),
+        "output_tokens": ((usage, "output_tokens"), (usage, "completion_tokens")),
+        "total_tokens": ((usage, "total_tokens"),),
+        "cache_read_input_tokens": (
+            (usage, "cache_read_input_tokens"),
+            (usage, "cache_read_tokens"),
+            (prompt_details, "cached_tokens"),
+        ),
+        "cache_creation_input_tokens": (
+            (usage, "cache_creation_input_tokens"),
+            (usage, "cache_write_tokens"),
+            (prompt_details, "cache_creation_tokens"),
+        ),
+        "reasoning_tokens": (
+            (usage, "reasoning_tokens"),
+            (completion_details, "reasoning_tokens"),
+        ),
     }
-    totals = {}
-    for name, alias in fields.items():
-        value = (
-            usage.get(name, usage.get(alias))
-            if isinstance(usage, Mapping)
-            else getattr(usage, name, getattr(usage, alias, None))
-        )
-        if type(value) is int and value >= 0:
-            totals[name] = value
+    totals = {
+        name: value
+        for name, sources in fields.items()
+        if (value := _usage_value(sources)) is not None
+    }
     if "total_tokens" not in totals and {"input_tokens", "output_tokens"} <= totals.keys():
         totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
     return totals
 
 
-class _ModelUsage(UsageTracker):
-    def __init__(self, parent: UsageTracker | None):
-        super().__init__()
-        self.parent = parent
-        self.provider_called = False
-
-    def add_usage(self, lm: str, usage_entry: dict[str, Any]) -> None:
-        self.provider_called = True
-        super().add_usage(lm, usage_entry)
-        if self.parent is not None:
-            self.parent.add_usage(lm, usage_entry)
-
-
 class ModelCallUsage:
     def __init__(self, instance: dspy.BaseLM, cache: bool | None):
         self.model = instance.model
-        self.tracker = _ModelUsage(dspy.settings.usage_tracker)
-        self.context = dspy.context(usage_tracker=self.tracker)
+        self._scope = dspy.track_usage()
+        self.tracker: Any = None
+        self.provider_called = False
         self.uses_dspy_cache = type(instance) is dspy.LM and (
             instance.cache if cache is None else cache
         )
 
+    def __enter__(self) -> None:
+        tracker = self._scope.__enter__()
+        self.tracker = tracker
+        add_usage = tracker.add_usage
+
+        def record_usage(lm: str, usage_entry: dict[str, Any]) -> None:
+            self.provider_called = True
+            add_usage(lm, usage_entry)
+
+        tracker.add_usage = record_usage
+
+    def __exit__(self, *exc: Any) -> None:
+        self._scope.__exit__(*exc)
+
     def result(self, outputs: Any, exception: BaseException | None) -> tuple[dict[str, int], bool]:
         response = outputs if outputs is not None else getattr(exception, "partial", None)
-        recorded = self.tracker.get_total_tokens().get(self.model)
+        recorded = self.tracker.get_total_tokens().get(self.model) if self.tracker else None
         usage = _reported_usage({"usage": recorded}) if recorded else _reported_usage(response)
         cached = getattr(response, "cache_hit", False) is True or (
-            self.uses_dspy_cache and exception is None and not self.tracker.provider_called
+            self.uses_dspy_cache and exception is None and not self.provider_called
         )
         return usage, cached
 
@@ -400,7 +425,7 @@ class FleetMlflowCallback(MlflowCallback):
         super().on_lm_start(call_id, instance, inputs)
         if call_id in self._call_id_to_span:
             if owns_usage:
-                usage.context.__enter__()
+                usage.__enter__()
         else:
             self._model_calls.pop(call_id, None)
 
@@ -471,7 +496,7 @@ class FleetMlflowCallback(MlflowCallback):
             )
         finally:
             if model is not None and model.owns_usage:
-                model.usage.context.__exit__(None, None, None)
+                model.usage.__exit__(None, None, None)
             if state.token is not None:
                 detach_span_from_context(state.token)
 

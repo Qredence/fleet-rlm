@@ -4,11 +4,12 @@ import asyncio
 import hashlib
 import json
 import os
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import dspy
 import mlflow
 import pytest
 from dspy.primitives.code_interpreter import CodeExecutionError, CodeInterpreterError, FinalOutput
@@ -17,8 +18,11 @@ from mlflow.entities import SpanStatusCode
 from support.sandbox import LocalSandbox
 from support.skills import write_skill
 
+from fleet_rlm.activity import RunActivity
 from fleet_rlm.agent import Workspace, WorkspaceInputs, run_workspace_task
 from fleet_rlm.config import Settings
+from fleet_rlm.http.turn.project_files import ProjectFiles
+from fleet_rlm.http.turn.workspace import session_tools
 from fleet_rlm.interpreter import (
     ClientTimeoutError,
     DaytonaConnectionError,
@@ -27,17 +31,19 @@ from fleet_rlm.interpreter import (
     ephemeral_sandbox,
     make_daytona_client,
     make_interpreter_factory,
+    sandbox_cleanup_failed,
 )
+from fleet_rlm.interpreter import code as interpreter_code
 from fleet_rlm.skills import (
     SkillRegistry,
     select_skills,
+    skill_read_tools,
 )
 from fleet_rlm.tools import (
     PythonExecCompletedEvent,
     PythonExecProgressEvent,
     SubagentCompletedEvent,
     SubagentFailedEvent,
-    SubagentStartedEvent,
 )
 from fleet_rlm.workspace_files import (
     list_new_artifacts,
@@ -455,13 +461,17 @@ async def test_cell_timer_pauses_during_slow_host_rpc_and_times_out_pure_python(
         await asyncio.to_thread(interpreter.shutdown)
     assert set(sandbox.contexts) == set(sandbox.deleted)
 
-    # Also verify a multi-step spawn_agent tree whose total wall time exceeds the 1s parent
+    # Also verify a multi-step nested dspy.RLM tree whose total wall time exceeds the 1s parent
     # cell timeout completes cleanly while each child cell stays under 1s.
     root_lm = DummyLM(
         [
             {
                 "plan": "Delegate to multi-step child",
-                "code": "child = spawn_agent('run two steps')\nSUBMIT(child['answer'], [])",
+                "code": (
+                    "import dspy\n"
+                    "child = dspy.RLM('task -> answer')(task='run two steps')\n"
+                    "SUBMIT(child.answer, [])"
+                ),
             }
         ]
     )
@@ -470,7 +480,7 @@ async def test_cell_timer_pauses_during_slow_host_rpc_and_times_out_pure_python(
             {"plan": "First half", "code": "import time\ntime.sleep(0.6)\nprint('step-1')"},
             {
                 "plan": "Second half",
-                "code": "import time\ntime.sleep(0.6)\nSUBMIT('nested-ok', [])",
+                "code": "import time\ntime.sleep(0.6)\nSUBMIT('nested-ok')",
             },
         ]
     )
@@ -499,7 +509,7 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
     interpreter = factory()
 
     def hit_depth_limit() -> None:
-        raise CodeExecutionError("Maximum spawn_agent depth reached")
+        raise CodeExecutionError("Maximum nested RLM depth reached")
 
     def long_safe_error() -> None:
         raise CodeExecutionError("A" * 700)
@@ -507,9 +517,13 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
     def leaky_failure() -> None:
         raise ValueError("secret_api_key=sk-live-99999")
 
+    def unknown_tool_failure() -> None:
+        raise CodeInterpreterError("Unknown tool 'secret_internal'")
+
     interpreter.tools["hit_depth_limit"] = hit_depth_limit
     interpreter.tools["long_safe_error"] = long_safe_error
     interpreter.tools["leaky_failure"] = leaky_failure
+    interpreter.tools["unknown_tool_failure"] = unknown_tool_failure
 
     async def execute(code: str) -> str | FinalOutput:
         return await asyncio.to_thread(interpreter.execute, code)
@@ -517,7 +531,7 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
     try:
         out = await execute(
             "msgs = []\n"
-            "for fn in (hit_depth_limit, long_safe_error, leaky_failure):\n"
+            "for fn in (hit_depth_limit, long_safe_error, leaky_failure, unknown_tool_failure):\n"
             "    try:\n"
             "        fn()\n"
             "    except RuntimeError as exc:\n"
@@ -527,10 +541,13 @@ async def test_host_tool_code_execution_error_forwarded_and_other_errors_masked(
         )
         assert isinstance(out, str)
         messages = json.loads(out)
-        assert messages[0] == "Maximum spawn_agent depth reached"
+        assert messages[0] == "Maximum nested RLM depth reached"
         assert messages[1] == "A" * 512
         assert messages[2] == "Host tool 'leaky_failure' failed (ValueError)"
         assert "sk-live-99999" not in messages[2]
+        assert messages[3] == "Host tool 'unknown_tool_failure' failed (CodeInterpreterError)"
+        assert "secret_internal" not in messages[3]
+        assert await execute("print('worker-still-alive')") == "worker-still-alive\n"
     finally:
         await asyncio.to_thread(interpreter.shutdown)
 
@@ -589,6 +606,351 @@ async def test_a_workspace_module_cannot_replace_fleets_own(tmp_path, monkeypatc
 
     known = {"artifacts/report.txt": saved}
     assert await reconcile_managed_workspace(sandbox, known, timeout=10) == set(known)
+
+
+async def test_guest_worker_supports_forward_refs_and_prunes_removed_tools(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    interpreter.output_fields = [{"name": "answer"}]
+    interpreter.tools["ephemeral"] = lambda: "present"
+
+    async def execute(code: str) -> str | FinalOutput:
+        return await asyncio.to_thread(interpreter.execute, code)
+
+    try:
+        out = await execute(
+            "from __future__ import annotations\n"
+            "import dataclasses, typing\n"
+            "import pydantic\n"
+            "@dataclasses.dataclass\n"
+            "class Tree:\n"
+            "    value: int\n"
+            "    child: Tree | None = None\n"
+            "class Item(pydantic.BaseModel):\n"
+            "    name: str\n"
+            "    nested: Item | None = None\n"
+            "hints = typing.get_type_hints(Tree)\n"
+            "item = Item(name='root', nested=Item(name='leaf'))\n"
+            "assert __name__ == '__main__'\n"
+            "if __name__ == '__main__':\n"
+            "    print(ephemeral(), 'child' in hints, item.nested.name)\n"
+        )
+        assert out == "present True leaf\n"
+
+        submitted = await execute("if __name__ == '__main__':\n    SUBMIT('done')\n")
+        assert submitted == FinalOutput({"answer": "done"})
+
+        del interpreter.tools["ephemeral"]
+        pruned = await execute("print('ephemeral' in globals())")
+        assert pruned == "False\n"
+
+        interpreter.tools["ephemeral"] = lambda: "present"
+        await execute("ephemeral = 42")
+        del interpreter.tools["ephemeral"]
+        assert await execute("print(ephemeral)") == "42\n"
+    finally:
+        await asyncio.to_thread(interpreter.shutdown)
+
+
+async def test_rpc_frame_limit_allows_multimegabyte_media_and_rejects_oversized(settings, tmp_path):
+    sandbox = LocalSandbox(tmp_path)
+    interpreter = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())()
+    received_lengths: list[int] = []
+    interpreter.tools["upload_blob"] = lambda payload: received_lengths.append(len(payload)) or "ok"
+
+    async def execute(code: str) -> str | FinalOutput:
+        return await asyncio.to_thread(interpreter.execute, code)
+
+    try:
+        # >1 MiB payload (would fail under the old 1 MiB ceiling) succeeds under 4 MiB.
+        assert await execute("print(upload_blob('x' * 1_600_000))") == "ok\n"
+        assert received_lengths == [1_600_000]
+
+        # >4 MiB payload still fails cleanly inside the guest.
+        with pytest.raises(CodeExecutionError, match="exceeds the size limit"):
+            await execute("upload_blob('x' * 4_500_000)")
+    finally:
+        await asyncio.to_thread(interpreter.shutdown)
+
+
+async def test_timeout_reset_replays_dspy_setup_and_active_skills_while_clearing_user_vars(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    short_settings = settings.model_copy(update={"daytona_exec_timeout_seconds": 1})
+    factory = make_interpreter_factory(sandbox, short_settings, asyncio.get_running_loop())
+    write_skill(tmp_path, "audit-check")
+    selection = select_skills(
+        short_settings, SkillRegistry.load(tmp_path), "Check", ["audit-check"]
+    )
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Set a user variable, verify active_skills and dspy.Predict",
+                "code": (
+                    "ephemeral_var = 99\n"
+                    "assert 'audit-check' in active_skills\n"
+                    "print(dspy.Predict('question -> answer')(question='before').answer)"
+                ),
+            },
+            {"plan": "Trigger timeout reset", "code": "import time\ntime.sleep(3)"},
+            {
+                "plan": "Verify user var cleared while active_skills and dspy bridge survive",
+                "code": (
+                    "assert 'ephemeral_var' not in globals()\n"
+                    "assert 'audit-check' in active_skills\n"
+                    "reply = dspy.Predict('question -> answer')(question='after').answer\n"
+                    "SUBMIT(reply, [])"
+                ),
+            },
+        ]
+    )
+    sub_lm = DummyLM([{"answer": "before-ok"}, {"answer": "after-ok"}])
+
+    result = await run_workspace_task(
+        Workspace(
+            short_settings,
+            inputs=WorkspaceInputs(task="Recover from timeout", files_manifest=[], memories=[]),
+            interpreter_factory=factory,
+            run_id="timeout-replay",
+            emit=AsyncMock(),
+            selection=selection,
+            root_lm=root_lm,
+            sub_lm=sub_lm,
+        )
+    )
+    assert result.answer == "after-ok"
+    assert len(sandbox.contexts) == 2 and set(sandbox.contexts) == set(sandbox.deleted)
+
+
+async def test_call_tool_masks_unexpected_errors_with_inner_name_and_forwards_tool_guidance(
+    settings, tmp_path
+):
+    sandbox = LocalSandbox(tmp_path)
+    factory = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())
+
+    # 1. Unexpected ValueError through a dunder dispatch reports inner tool name, not the dunder.
+    interpreter = factory()
+
+    def serve_call_tool(*, tool: str, arguments: dict) -> None:
+        raise ValueError(f"secret_key=sk-live-secret for {tool} {arguments}")
+
+    dispatcher_name = "__dspy_tool_call__"
+    interpreter.tools[dispatcher_name] = serve_call_tool
+    try:
+        out = await asyncio.to_thread(
+            interpreter.execute,
+            "try:\n"
+            f"    {dispatcher_name}(tool='leaky_inner', arguments={{}})\n"
+            "except RuntimeError as exc:\n"
+            "    print(str(exc))",
+        )
+        assert out == "Host tool 'leaky_inner' failed (ValueError)\n"
+        assert "sk-live-secret" not in out
+        assert dispatcher_name not in out
+    finally:
+        await asyncio.to_thread(interpreter.shutdown)
+
+    # 2. Safe guidance errors from project_files, session_tools, and skill_read_tools reach the
+    #    REPL verbatim while still satisfying ValueError for direct callers.
+    write_skill(tmp_path, "allowed-skill")
+    registry = SkillRegistry.load(tmp_path)
+    read_tools = skill_read_tools(registry, settings, RunActivity())
+    run_uid = str(uuid4())
+    async with AsyncExitStack() as stack:
+        sess_tools = session_tools(
+            None,  # type: ignore[arg-type]
+            UUID(run_uid),
+            None,  # type: ignore[arg-type]
+            [{"user_run_id": run_uid}],
+            stack,
+            5,
+        )
+        project_files = ProjectFiles(None, None, None, stack, 5)  # type: ignore[arg-type]
+        proj_tools = project_files.tools()
+
+        # Direct callers still observe ValueError (and CodeExecutionError).
+        with pytest.raises(ValueError, match="Use a file_id from list_project_files") as proj_err:
+            await next(t for t in proj_tools if t.name == "open_project_file").acall(
+                file_id="not-a-uuid"
+            )
+        assert isinstance(proj_err.value, CodeExecutionError)
+
+        with pytest.raises(ValueError, match="Use a user_run_id from prior_turns") as sess_err:
+            await next(t for t in sess_tools if t.name == "open_prior_user_message").acall(
+                run_id="wrong-id"
+            )
+        assert isinstance(sess_err.value, CodeExecutionError)
+
+        with pytest.raises(ValueError, match="Invalid offset") as skill_err:
+            await next(t for t in read_tools if t.name == "list_skills").acall(offset=-1)
+        assert isinstance(skill_err.value, CodeExecutionError)
+        # One class, so code that handles guidance handles it from every tool.
+        assert type(skill_err.value) is type(sess_err.value) is type(proj_err.value)
+
+        # Inside a workspace turn (through HostTool -> CALL_TOOL), guidance reaches the model.
+        root_lm = DummyLM(
+            [
+                {
+                    "plan": "Exercise safe tool guidance and an unexpected leaky tool",
+                    "code": (
+                        "import json\n"
+                        "messages = {}\n"
+                        "for label, fn in [\n"
+                        "    ('project', lambda: open_project_file('not-a-uuid')),\n"
+                        "    ('cursor', lambda: search_project_context('q', 'bad')),\n"
+                        "    ('excerpt', lambda: open_project_excerpt('not-a-uuid')),\n"
+                        "    ('prior', lambda: open_prior_user_message('wrong-id')),\n"
+                        "    ('saved', lambda: open_saved_result('not-a-uuid')),\n"
+                        "    ('skill', lambda: read_skill('missing-skill')),\n"
+                        "    ('leaky', lambda: leaky_tool()),\n"
+                        "]:\n"
+                        "    try:\n"
+                        "        fn()\n"
+                        "    except RuntimeError as exc:\n"
+                        "        messages[label] = str(exc)\n"
+                        "SUBMIT(json.dumps(messages), [])"
+                    ),
+                }
+            ]
+        )
+
+        def leaky_tool() -> str:
+            """Raise an unexpected ValueError with a secret."""
+            raise ValueError("secret=sk-live-do-not-expose")
+
+        selection = select_skills(settings, registry, "Check tools", ["allowed-skill"])
+        result = await run_workspace_task(
+            Workspace(
+                settings,
+                inputs=WorkspaceInputs(task="Check tools", files_manifest=[], memories=[]),
+                interpreter_factory=factory,
+                run_id="tool-guidance",
+                emit=AsyncMock(),
+                selection=selection,
+                host_tools={"leaky_tool": leaky_tool},
+                session_tools=[*proj_tools, *sess_tools, *read_tools, dspy.Tool(leaky_tool)],
+                root_lm=root_lm,
+                sub_lm=DummyLM([]),
+            )
+        )
+        messages = json.loads(result.answer)
+        assert messages["project"] == "Use a file_id from list_project_files"
+        assert "next_cursor" in messages["cursor"]
+        assert messages["excerpt"] == "Use the id from an exchange search hit"
+        assert messages["prior"] == "Use a user_run_id from prior_turns"
+        assert messages["saved"] == "Use a run_id from list_saved_results"
+        assert messages["skill"] == "Use a permitted skill name and valid offset"
+        assert messages["leaky"] == "Host tool 'leaky_tool' failed (ValueError)"
+        assert "sk-live-do-not-expose" not in messages["leaky"]
+
+
+async def test_root_timeout_resets_root_and_propagates_nested_cleanup_failure(
+    settings, tmp_path, monkeypatch
+):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 10})
+    loop = asyncio.get_running_loop()
+    factory = make_interpreter_factory(sandbox, configured, loop)
+    child_entered = asyncio.Event()
+    killed_tags: list[str] = []
+    original_kill_all = sandbox.process.kill_all
+
+    class _TriggerTimeoutOnceChildRuns(interpreter_code._Cell):
+        async def watch(self, target: asyncio.Task, deadline: float):
+            if len(sandbox.contexts) == 1 and "hold_child" in self.tools:
+                await child_entered.wait()
+                self.timed_out = True
+                target.cancel()
+                return
+            await super().watch(target, deadline)
+
+    async def hold_child() -> str:
+        """Hold the nested worker open until root times out."""
+        child_entered.set()
+        await asyncio.Future()
+        return "never"
+
+    async def flaky_kill_all(*, tag: str, timeout: int = 10) -> None:
+        killed_tags.append(tag)
+        if len(sandbox.contexts) >= 2 and tag == sandbox.contexts[1].id:
+            raise DaytonaError("child kill failed")
+        await original_kill_all(tag=tag, timeout=timeout)
+
+    monkeypatch.setattr(interpreter_code, "_Cell", _TriggerTimeoutOnceChildRuns)
+    monkeypatch.setattr(sandbox.process, "kill_all", flaky_kill_all)
+
+    root_lm = DummyLM(
+        [
+            {
+                "plan": "Run blocking nested RLM until root times out",
+                "code": (
+                    "import dspy\n"
+                    "dspy.RLM('task -> answer', tools=[hold_child])(task='block')\n"
+                    "SUBMIT('unreachable', [])"
+                ),
+            }
+        ]
+    )
+    sub_lm = DummyLM([{"plan": "Block", "code": "hold_child()"}])
+    selection = SimpleNamespace(active_skills=(), allowed_tools=("hold_child",))
+
+    try:
+        with pytest.raises(SandboxCleanupError, match="Nested worker cleanup failed") as exc_info:
+            await run_workspace_task(
+                Workspace(
+                    configured,
+                    inputs=WorkspaceInputs(
+                        task="Timeout with stuck child", files_manifest=[], memories=[]
+                    ),
+                    interpreter_factory=factory,
+                    run_id="root-timeout-cleanup",
+                    emit=AsyncMock(),
+                    root_lm=root_lm,
+                    sub_lm=sub_lm,
+                    selection=selection,
+                    host_tools={"hold_child": hold_child},
+                )
+            )
+    finally:
+        for worker in sandbox.contexts:
+            await original_kill_all(tag=worker.id, timeout=10)
+
+    assert child_entered.is_set()
+    assert sandbox_cleanup_failed(exc_info.value)
+    assert len(sandbox.contexts) == 2
+    root_ctx, child_ctx = sandbox.contexts
+    assert child_ctx.id in killed_tags
+    assert root_ctx.id in killed_tags
+    assert root_ctx in sandbox.deleted
+
+
+async def test_timeout_preserves_both_errors_when_callback_and_root_reset_fail(
+    settings, tmp_path, monkeypatch
+):
+    sandbox = LocalSandbox(tmp_path)
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 1})
+    loop = asyncio.get_running_loop()
+    original_kill_all = sandbox.process.kill_all
+
+    async def fail_callback() -> None:
+        raise SandboxCleanupError("nested cleanup failed")
+
+    async def fail_root_kill(*, tag: str, timeout: int = 10) -> None:
+        raise DaytonaError("root kill failed")
+
+    monkeypatch.setattr(sandbox.process, "kill_all", fail_root_kill)
+    interpreter = make_interpreter_factory(sandbox, configured, loop)(on_timeout=fail_callback)
+    try:
+        with pytest.raises(ExceptionGroup, match="Daytona timeout cleanup failed") as exc_info:
+            await asyncio.to_thread(interpreter.execute, "import time; time.sleep(5)")
+        assert sandbox_cleanup_failed(exc_info.value)
+        assert len(exc_info.value.exceptions) == 2
+        assert interpreter._closed is True
+    finally:
+        monkeypatch.setattr(sandbox.process, "kill_all", original_kill_all)
+        await interpreter.abort()
 
 
 @pytest.mark.skipif(
@@ -708,7 +1070,18 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
             child_running.set()
             await asyncio.Future()
 
-        root_lm = DummyLM([{"plan": "Run the child", "code": "spawn_agent('Wait in the child')"}])
+        root_lm = DummyLM(
+            [
+                {
+                    "plan": "Run the child",
+                    "code": (
+                        "import dspy\n"
+                        "dspy.RLM('task -> answer', tools=[wait_in_child])("
+                        "task='Wait in the child')"
+                    ),
+                }
+            ]
+        )
         sub_lm = DummyLM(
             [
                 {
@@ -747,7 +1120,6 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
                     await executing
                 elapsed = asyncio.get_running_loop().time() - stopping
                 span.set_attribute("fleet.acceptance.stop_seconds", elapsed)
-            assert SubagentStartedEvent in events
             assert not {SubagentCompletedEvent, SubagentFailedEvent} & set(events)
         mlflow.flush_trace_async_logging()
         trace = mlflow.get_trace(span.trace_id)

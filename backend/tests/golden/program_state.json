@@ -92,7 +92,7 @@
           "\n",
           "Follow the adapter's response format. For XML start with <code>, then a # comment that names the step, and end with </code>. For JSON put Python in the code string. Write all calls, including SUBMIT, as Python inside that field. Omit provider markup and Markdown fences. The requested output format applies to the answer string passed to SUBMIT.\n",
           "Additional tools available (use these instead of standard library equivalents):\n",
-          "- `spawn_agent(task: string)` - Delegate one distinct subtask to an isolated RLM.    Reuse its returned answer and artifact paths in later steps.  "
+          "- `lookup(query: string)` - Look up one reference record."
         ],
         "fields": [
           {
@@ -454,7 +454,7 @@
           "\n",
           "Follow the adapter's response format. For XML start with <code>, then a # comment that names the step, and end with </code>. For JSON put Python in the code string. Write all calls, including SUBMIT, as Python inside that field. Omit provider markup and Markdown fences. The requested output format applies to the answer string passed to SUBMIT.\n",
           "Additional tools available (use these instead of standard library equivalents):\n",
-          "- `spawn_agent(task: string)` - Delegate one distinct subtask to an isolated RLM.    Reuse its returned answer and artifact paths in later steps.  "
+          "- `lookup(query: string)` - Look up one reference record."
         ],
         "fields": [
           {

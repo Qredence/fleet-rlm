@@ -140,7 +140,7 @@ export function ChatComposer({
           onSubmit={submit}
           {...drop.handlers}
           className={cn(
-            'relative isolate grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-end gap-x-1 rounded-full border p-1.5 transition-colors duration-80 focus-within:border-brand has-[>[data-files]:not(:empty)]:rounded-3xl motion-reduce:transition-none',
+            'relative isolate grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto_auto] items-end gap-x-1 rounded-full border p-1.5 focus-within:border-brand has-[>[data-files]:not(:empty)]:rounded-3xl',
             wide && 'grid-cols-[auto_minmax(0,1fr)_auto] gap-y-1 rounded-3xl',
             surfaceClass,
             drop.dragging && 'border-brand',

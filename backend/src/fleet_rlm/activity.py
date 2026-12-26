@@ -267,16 +267,6 @@ class RunActivity:
         with self.step("worker") if self._role.get() == "primary" else nullcontext():
             yield
 
-    @contextmanager
-    def without_models(self) -> Generator[None]:
-        token = self._role.set(None)
-        try:
-            callbacks = [c for c in dspy.settings.callbacks if not isinstance(c, _ModelActivity)]
-            with dspy.context(callbacks=callbacks):
-                yield
-        finally:
-            self._role.reset(token)
-
 
 @dataclass
 class _Predict:
@@ -319,13 +309,19 @@ class _ModelActivity(BaseCallback):
                 self._activity.finish(row_id, "recovered")
 
     def on_lm_start(self, call_id, instance, inputs):
+        if (
+            self._submodel is not None
+            and instance is self._submodel
+            and self._predict.get() is None
+        ):
+            return
         role = "submodel" if instance is self._submodel else self._role
         model = _display_name(instance.model) if isinstance(instance.model, str) else ""
         row_id = self._activity.start("model", parent_id=self._parent(), role=role, model=model)
         if row_id is not None:
             usage = ModelCallUsage(instance, inputs.get("cache"))
             self._calls[call_id] = row_id, usage, model_call_usage.set((call_id, usage))
-            usage.context.__enter__()
+            usage.__enter__()
 
     def on_lm_end(self, call_id, outputs, exception=None):
         if (call := self._calls.pop(call_id, None)) is None:
@@ -341,7 +337,7 @@ class _ModelActivity(BaseCallback):
                     fields["output_tokens"] = tokens["output_tokens"]
             self._end(row_id, exception, **fields)
         finally:
-            usage.context.__exit__(None, None, None)
+            usage.__exit__(None, None, None)
             model_call_usage.reset(token)
 
     def on_adapter_parse_start(self, call_id, instance, inputs):

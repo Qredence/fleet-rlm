@@ -1,13 +1,13 @@
 import { ChevronRight } from 'lucide-react'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SidebarGroup, SidebarGroupLabel } from '@/components/ui/sidebar'
-import { spring } from '@/lib/springs'
+import { section } from '@/lib/springs'
 import { cn } from '@/lib/utils'
 
 /**
  * Measured-height collapse for sidebar sections and project sub-lists. It animates to the content's
- * offsetHeight, never "auto", and springs only when it toggles itself: a height change from a nested
+ * offsetHeight, never "auto", and animates only when it toggles itself: a height change from a nested
  * collapse snaps, so an outer section never chases an inner one. Closed content stays mounted, so
  * the rows keep their place in the list's shared hover highlight, but it is inert and hidden.
  */
@@ -16,6 +16,7 @@ export function SidebarCollapse({ open, id, children }: { open: boolean; id?: st
   const [height, setHeight] = useState<number | null>(null)
   const [previous, setPrevious] = useState(open)
   const [toggling, setToggling] = useState(false)
+  const reduced = useReducedMotion()
   // Clipping hides focus rings on the first and last rows, so an open section stops clipping once settled.
   const [settled, setSettled] = useState(open)
   if (previous !== open) {
@@ -40,7 +41,7 @@ export function SidebarCollapse({ open, id, children }: { open: boolean; id?: st
       className={cn(open && settled ? 'overflow-visible' : 'overflow-hidden', height === null && !open && 'h-0')}
       initial={false}
       animate={height === null ? { opacity: open ? 1 : 0 } : { height: open ? height : 0, opacity: open ? 1 : 0 }}
-      transition={toggling ? (open ? spring.moderate : spring.moderate.exit) : { duration: 0 }}
+      transition={toggling && !reduced ? section : { duration: 0 }}
       onAnimationComplete={() => {
         setToggling(false)
         if (open) setSettled(true)
@@ -51,7 +52,7 @@ export function SidebarCollapse({ open, id, children }: { open: boolean; id?: st
   )
 }
 
-/** One chevron for both states, sprung a quarter turn. Open, it waits for the header's hover or focus. */
+/** One chevron for both states, turned a quarter with its section. Open, it waits for the header's hover or focus. */
 function SectionChevron({ open }: { open: boolean }) {
   return (
     <span
@@ -61,7 +62,7 @@ function SectionChevron({ open }: { open: boolean }) {
         open && 'opacity-0 pointer-coarse:opacity-100 group-hover/section-header:opacity-100 group-focus-within/section-header:opacity-100',
       )}
     >
-      <motion.span className="inline-flex" initial={false} animate={{ rotate: open ? 90 : 0 }} transition={spring.fast}>
+      <motion.span className="inline-flex" initial={false} animate={{ rotate: open ? 90 : 0 }} transition={section}>
         <ChevronRight className="size-4" />
       </motion.span>
     </span>

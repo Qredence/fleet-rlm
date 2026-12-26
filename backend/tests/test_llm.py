@@ -12,10 +12,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import dspy
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from dspy._vendor.lm15.transports import StdlibTransport
-from dspy.clients.backend_selection import select_backend
 from pydantic import SecretStr
 
 from fleet_rlm.config import Settings
@@ -26,17 +26,20 @@ from fleet_rlm.llm import (
     EndpointValidationError,
     ProviderModel,
     ProviderProbeError,
+    RoleModelConfig,
     build_dspy_lm,
-    catalog_efforts,
     decrypt_secret,
     encrypt_secret,
     encryption_configured,
     list_models,
     mask_secret_hint,
     resolve_decision_lm,
+    resolve_lm15_route,
+    role_lm,
     settings_lm,
     validate_endpoint_url,
 )
+from fleet_rlm.llm.factory import _is_native_lm15_route
 
 
 @pytest.mark.parametrize(
@@ -469,24 +472,40 @@ async def test_model_list_stops_waiting(monkeypatch, model_server) -> None:
         await list_models("openai", model_server.url, "k")
 
 
-def test_catalog_efforts() -> None:
-    assert catalog_efforts("openai", "gpt-6-luna") == (
-        "none",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
+def test_resolve_lm15_route_and_native_route_detection() -> None:
+    assert resolve_lm15_route("openai/gpt-6-luna").model == "gpt-6-luna"
+    assert resolve_lm15_route("gpt-6-luna").provider == "openai-chat"
+    assert resolve_lm15_route("openai:gpt-5.4").provider == "openai"
+    assert resolve_lm15_route("ollama_chat/qwen3").provider == "ollama"
+    assert resolve_lm15_route("hosted_vllm/local").provider == "vllm"
+    assert resolve_lm15_route("typesafe:jev-latest").provider == "typesafe"
+    assert resolve_lm15_route("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0") is None
+
+    assert _is_native_lm15_route(dspy.LM("openai/gpt-5.4", api_key="k")) is True
+    assert _is_native_lm15_route(dspy.LM("bedrock/anthropic.claude", api_key="k")) is False
+    assert _is_native_lm15_route(dspy.LM("openai/gpt-5.4", engine="litellm")) is False
+    assert _is_native_lm15_route(dspy.LM("openai/gpt-5.4", model_type="text")) is False
+    assert _is_native_lm15_route(dspy.LM("openai/gpt-5.4", extra_headers={"x": "1"})) is False
+    assert _is_native_lm15_route(dspy.LM("openai/gpt-5.4", organization="org")) is False
+    assert (
+        _is_native_lm15_route(dspy.LM("openai/gpt-5.4", timeout=httpx.Timeout(10.0, read=None)))
+        is False
     )
-    assert catalog_efforts("anthropic", "claude-opus-4-8")[:3] == ("low", "medium", "high")
-    assert catalog_efforts("openai", "gpt-4.1") == ()
-    assert catalog_efforts("openai", "unknown") == ()
+    assert (
+        _is_native_lm15_route(dspy.LM("anthropic/claude-sonnet-4-6", model_type="responses"))
+        is False
+    )
+
+    assert dspy.LM("openai/gpt-6-luna").supports_reasoning is True
+    assert dspy.LM("anthropic/claude-opus-4-8").supports_reasoning is True
+    assert dspy.LM("openai/gpt-4.1").supports_reasoning is False
+    assert dspy.LM("openai/unknown").supports_reasoning is False
 
 
 @pytest.mark.parametrize(
     ("dialect", "api_mode", "model", "base_url", "expected_provider", "expected_model_type"),
     [
-        ("openai", "auto", "gpt-4o-mini", None, "openai", "responses"),
+        ("openai", "auto", "gpt-4o-mini", None, "openai", "auto"),
         ("openai", "chat", "gpt-4o-mini", None, "openai-chat", "chat"),
         ("openai", "responses", "gpt-4o-mini", None, "openai", "responses"),
         (
@@ -505,15 +524,15 @@ def test_catalog_efforts() -> None:
             "openai",
             "responses",
         ),
-        ("anthropic", "auto", "claude-sonnet-4-5", None, "anthropic", "chat"),
-        ("gemini", "auto", "models/gemini-2.5-pro", None, "gemini", "chat"),
-        ("openrouter", "auto", "openai/gpt-4o-mini", None, "openrouter", "chat"),
-        ("xai", "auto", "grok-3", None, "xai", "chat"),
-        ("groq", "auto", "llama-3.3-70b-versatile", None, "groq", "chat"),
-        ("deepseek", "auto", "deepseek-chat", None, "deepseek", "chat"),
+        ("anthropic", "auto", "claude-sonnet-4-5", None, "anthropic", "auto"),
+        ("gemini", "auto", "models/gemini-2.5-pro", None, "gemini", "auto"),
+        ("openrouter", "auto", "openai/gpt-4o-mini", None, "openrouter", "auto"),
+        ("xai", "auto", "grok-3", None, "xai", "auto"),
+        ("groq", "auto", "llama-3.3-70b-versatile", None, "groq", "auto"),
+        ("deepseek", "auto", "deepseek-chat", None, "deepseek", "auto"),
         ("ollama", "chat", "llama3.2", "http://127.0.0.1:11434/v1", "ollama", "chat"),
         ("vllm", "chat", "Qwen/Qwen2.5-7B", "http://127.0.0.1:8000/v1", "vllm", "chat"),
-        ("typesafe", "auto", "jev-latest", None, "typesafe", "chat"),
+        ("typesafe", "auto", "jev-latest", None, "typesafe", "auto"),
     ],
 )
 def test_build_dspy_lm_routes_every_dialect_natively(
@@ -532,12 +551,12 @@ def test_build_dspy_lm_routes_every_dialect_natively(
         base_url=base_url,
         timeout=30,
     )
-    selection = select_backend(lm)
-    assert selection.native is True
-    assert selection.resolution is not None
-    assert selection.resolution.provider == expected_provider
-    assert selection.model_type == expected_model_type
-    assert selection.clients["api_key"] == "test-key"
+    assert _is_native_lm15_route(lm) is True
+    route = resolve_lm15_route(lm.model)
+    assert route is not None
+    assert route.provider == expected_provider
+    assert lm.model_type == expected_model_type
+    assert lm.kwargs["api_key"] == "test-key"
     assert lm.kwargs["timeout"] == 30
 
 
@@ -550,10 +569,10 @@ def test_settings_lm_without_a_key_ignores_the_host_environment(
     monkeypatch.setenv("XAI_API_KEY", "ambient-test-key")
     settings = _make_settings(llm_model="xai/grok-4.3", llm_api_key="", llm_base_url=base_url)
 
-    selection = select_backend(settings_lm(settings, settings.llm_model))
+    lm = settings_lm(settings, settings.llm_model)
 
-    assert selection.clients.get("api_base", "") == base_url
-    assert selection.clients["api_key"] == key
+    assert lm.kwargs.get("api_base", "") == base_url
+    assert lm.kwargs["api_key"] == key
 
 
 def test_settings_lm_uses_chat_for_openai_compatible_gateways() -> None:
@@ -656,3 +675,155 @@ def test_floating_decision_models() -> None:
         "   ",
     ):
         assert not is_floating_decision_model(model), model
+
+
+def test_configure_cache_disabled_skips_memory_and_disk_storage(tmp_path) -> None:
+    script = """
+import pathlib
+import dspy
+
+dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
+assert dspy.cache.enable_disk_cache is False
+assert dspy.cache.enable_memory_cache is False
+key = {"prompt": "unredacted serving content"}
+dspy.cache.put(key, {"output": "secret"})
+assert dspy.cache.get(key) is None
+assert list(pathlib.Path(dspy.cache.disk_cache_dir).iterdir()) == []
+"""
+    subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "DSPY_CACHEDIR": str(tmp_path)},
+        check=True,
+        timeout=30,
+    )
+
+
+def test_native_prompt_cache_gated_to_non_decision_lm15_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = dspy.lm15.CacheConfig(mode="auto", prefix="history")
+    for dialect, api_mode, model, base_url in (
+        ("openai", "auto", "gpt-5.4", None),
+        ("openai_compatible", "chat", "meta-llama/Llama-3.3-70B", "https://gw.example.test/v1"),
+        ("anthropic", "auto", "claude-sonnet-4-6", None),
+        ("gemini", "auto", "gemini-2.5-pro", None),
+        ("openrouter", "auto", "openai/gpt-4o-mini", None),
+        ("xai", "auto", "grok-3", None),
+        ("groq", "auto", "llama-3.3-70b-versatile", None),
+        ("deepseek", "auto", "deepseek-chat", None),
+        ("ollama", "chat", "llama3.2", "http://127.0.0.1:11434/v1"),
+        ("vllm", "chat", "Qwen/Qwen2.5-7B", "http://127.0.0.1:8000/v1"),
+    ):
+        lm = build_dspy_lm(dialect, api_mode, model, api_key="test-key", base_url=base_url)
+        assert lm.kwargs.get("prompt_cache") == expected, dialect
+
+    # Explicit opt-out and typesafe decision LMs never receive prompt_cache.
+    assert "prompt_cache" not in build_dspy_lm("typesafe", "auto", "jev-latest", "test-key").kwargs
+    opted_out = build_dspy_lm(
+        "anthropic", "auto", "claude-sonnet-4-6", "test-key", prompt_cache=None
+    )
+    assert "prompt_cache" not in opted_out.kwargs
+
+    # settings_lm attaches prompt_cache to native routes and preserves it across effort copy.
+    settings = _make_settings(llm_model="anthropic/claude-sonnet-4-6")
+    anthropic_lm = settings_lm(settings, settings.llm_model)
+    assert anthropic_lm.kwargs.get("prompt_cache") == expected
+    assert anthropic_lm.copy(reasoning_effort="high").kwargs.get("prompt_cache") == expected
+    assert "prompt_cache" not in settings_lm(settings, "typesafe:jev-latest").kwargs
+
+    # Verify Anthropic wire payload actually emits cache_control breakpoint.
+    class _Captured(BaseException):
+        pass
+
+    def capture(_transport, request):
+        raise _Captured(json.loads(request.body))
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(StdlibTransport, "stream", capture)
+        with pytest.raises(_Captured) as sent:
+            anthropic_lm.copy(cache=False, num_retries=0)("cacheable prompt")
+    body = sent.value.args[0]
+    assert body["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+
+    # LiteLLM routes (e.g. bedrock/...) must omit prompt_cache so engine="auto" fallback works.
+    bedrock_model = "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0"
+    bedrock_from_settings = settings_lm(settings, bedrock_model)
+    bedrock_from_builder = build_dspy_lm(None, "auto", bedrock_model, api_key="test-key")
+    for candidate in (bedrock_from_settings, bedrock_from_builder):
+        assert _is_native_lm15_route(candidate) is False
+        assert "prompt_cache" not in candidate.kwargs
+
+    from dspy.clients.engines.litellm_engine import LiteLLMEngine
+
+    stub_response = dspy.lm15.Response(
+        id=None,
+        model=bedrock_model,
+        finish_reason="stop",
+        message=dspy.lm15.Message.assistant("ok"),
+        usage=dspy.lm15.Usage(input_tokens=3, output_tokens=1, total_tokens=4),
+    )
+    monkeypatch.setattr(LiteLLMEngine, "complete", lambda _self, _req: stub_response)
+    assert bedrock_from_settings.copy(cache=False, num_retries=0)("hello") == ["ok"]
+    with pytest.raises(dspy.LMUnsupportedFeatureError, match="prompt caching"):
+        bedrock_from_settings.copy(cache=False, num_retries=0, prompt_cache=expected)("hello")
+
+
+async def test_request_decision_lm_never_attaches_prompt_cache(monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from fleet_rlm import db
+    from fleet_rlm.http import models as http_models
+
+    settings = _make_settings(decision_model="typesafe:jev-1.14.0")
+    runtime = SimpleNamespace(
+        settings=settings,
+        sessionmaker=object(),
+        decision_lm=dspy.LM(settings.decision_model),
+    )
+    assert "prompt_cache" not in (await http_models.request_decision_lm(runtime, settings)).kwargs
+
+    overridden = settings.model_copy(update={"decision_model": "typesafe:jev-1.15.0"})
+    assert "prompt_cache" not in (await http_models.request_decision_lm(runtime, overridden)).kwargs
+
+    provider_id = uuid4()
+    provider = SimpleNamespace(
+        id=provider_id,
+        name="TypeSafe",
+        dialect="typesafe",
+        api_mode="auto",
+        base_url=None,
+        api_key_ciphertext=None,
+    )
+    monkeypatch.setattr(db, "get_llm_provider", AsyncMock(return_value=provider))
+    registered = settings.model_copy(
+        update={"decision_model": f"provider/{provider_id}/jev-1.15.0"}
+    )
+    decision_lm = await http_models.request_decision_lm(runtime, registered)
+    assert decision_lm.model == "typesafe:jev-1.15.0"
+    assert "prompt_cache" not in decision_lm.kwargs
+
+
+@pytest.mark.parametrize(
+    "effort",
+    [None, "none", "minimal", "low", "medium", "high", "xhigh", "max"],
+)
+def test_role_model_config_accepts_all_reasoning_effort_levels(effort: Any) -> None:
+    spec = RoleModelConfig(
+        model="gpt-5.4",
+        dialect="openai",
+        api_key="test-key",
+        reasoning_effort=effort,
+    )
+    assert spec.reasoning_effort == effort
+    lm = role_lm(spec)
+    assert lm.kwargs.get("reasoning_effort") == effort
+    assert lm.kwargs.get("prompt_cache") == dspy.lm15.CacheConfig(mode="auto", prefix="history")
+
+
+def test_role_model_config_rejects_unknown_reasoning_effort() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        RoleModelConfig(model="gpt-5.4", dialect="openai", reasoning_effort="ultra")

@@ -234,7 +234,7 @@ const triggerVariants = cva(
     "group inline-flex items-center justify-between outline-none cursor-pointer",
     // Listed, never `all`: a size change snaps instead of easing the
     // trigger's height and padding.
-    "transition-[color,background-color,border-radius,box-shadow,opacity] duration-80",
+    "transition-[color,background-color,border-radius] duration-80",
     "disabled:opacity-50 disabled:pointer-events-none",
     "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
   ],

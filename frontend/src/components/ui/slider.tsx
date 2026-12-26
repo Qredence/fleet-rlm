@@ -382,7 +382,7 @@ export const Slider = forwardRef<HTMLDivElement, SliderProps>(
       <motion.div
         ref={mergedRef}
         className={cn(
-          "relative w-full h-8 select-none touch-none border overflow-hidden transition-[border-color,box-shadow] duration-80",
+          "relative w-full h-8 select-none touch-none border overflow-hidden",
           // The transparent outline only shows in forced colors, which drop the
           // box shadow.
           isFocused ? "border-ring ring-3 ring-ring/50 outline-hidden" : "border-border",

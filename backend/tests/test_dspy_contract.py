@@ -1,25 +1,27 @@
-"""A DSPy upgrade that moves a private name fails here, in one place."""
+"""Public DSPy 3.5.1 contract checks and zero-private-import guardrails."""
 
 import ast
 import importlib
 from pathlib import Path
 
 import dspy
-import pytest
-from dspy.primitives.sandbox_guest import Wire, bind
+from dspy.lm15 import LMRouter, Message, Response, RouterConfig, Usage, registered_providers
 from dspy.utils import DummyLM
 
-from fleet_rlm import dspy_internals
 from fleet_rlm.resources import PACKAGE_ROOT
+from fleet_rlm.rlm import build_program, scoped_program
 
 RUNTIME = "Files persist between cells."
-RLM_PRIVATE = {
-    "_action_signature_for_current_factory",
-    "_format_interpreter_rules",
-    "_format_tool_docs",
-    "_initial_execution_instructions",
-    "_user_tools",
-}
+RLM_PRIVATE = frozenset(
+    {
+        "_action_signature_for_current_factory",
+        "_format_interpreter_rules",
+        "_format_tool_docs",
+        "_initial_execution_instructions",
+        "_initial_interpreter_rules",
+        "_user_tools",
+    }
+)
 
 
 class _Submits:
@@ -27,16 +29,16 @@ class _Submits:
 
     execution_instructions = RUNTIME
 
-    def __init__(self):
-        self.tools = {}
+    def __init__(self) -> None:
+        self.tools: dict = {}
 
-    def start(self):
+    def start(self) -> None:
         pass
 
     def execute(self, code, variables=None):
-        return dspy.FinalOutput({"answer": "7"})
+        return dspy.FinalOutput({"answer": "7", "artifact_paths": []})
 
-    def shutdown(self):
+    def shutdown(self) -> None:
         pass
 
 
@@ -50,89 +52,118 @@ def remove(name: str) -> str:
     return name
 
 
-@pytest.fixture
-def program():
+def _private_dspy_uses(path: Path):
+    """Yield any private DSPy import or private RLM attribute access in a source file."""
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith("dspy."):
+                    yield f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} import {alias.name}"
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "dspy":
+            assert node.module is not None
+            module = importlib.import_module(node.module)
+            exported = getattr(module, "__all__", None)
+            if exported is None:
+                yield f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} {node.module} (no __all__)"
+                continue
+            for alias in node.names:
+                if alias.name not in exported:
+                    yield (
+                        f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} {node.module}.{alias.name}"
+                    )
+        elif isinstance(node, ast.Attribute) and node.attr in RLM_PRIVATE:
+            yield f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} .{node.attr}"
+
+
+def test_no_private_dspy_imports_or_rlm_private_accesses():
+    assert not (PACKAGE_ROOT / "dspy_internals.py").exists()
+    uses = [use for path in sorted(PACKAGE_ROOT.rglob("*.py")) for use in _private_dspy_uses(path)]
+    assert uses == []
+
+
+def test_public_rlm_and_scoped_program_contract(settings):
     with dspy.context(interpreter_factory=_Submits):
-        yield dspy.RLM("task -> answer", tools=[lookup, remove], sub_lm=DummyLM([]))
-
-
-def test_prompt_fragments_match_what_dspy_writes(program):
-    stock, current = dspy_internals.interpreter_rules(program)
+        program = build_program(settings, [lookup, remove], sub_lm=DummyLM([]))
     instructions = program.generate_action.signature.instructions
-    assert RUNTIME in current
-    assert current in instructions
-    assert stock != current
-    assert stock not in instructions
-    assert instructions.endswith(dspy_internals.tool_docs(program, program.tools))
+    assert RUNTIME in instructions
+    assert dspy.PythonInterpreter.execution_instructions not in instructions
+    assert "lookup(name: string)" in instructions and "remove(name: string)" in instructions
 
-
-def test_replaced_tools_reach_the_run(program):
-    kept = {"lookup": program.tools["lookup"]}
-    scoped = dspy_internals.replace_tools(program, kept, lambda text: f"{text}\nREWRITTEN")
-    lm = DummyLM([{"plan": "Answer", "code": "SUBMIT('7')"}])
-    with dspy.context(lm=lm, adapter=dspy.XMLAdapter()):
-        result = scoped(task="Add 2 and 5")
+    lm = DummyLM([{"plan": "Answer", "code": "SUBMIT('7', [])"}])
+    with dspy.context(lm=lm, adapter=dspy.XMLAdapter(), interpreter_factory=_Submits):
+        with scoped_program(program, [dspy.Tool(lookup)]) as scoped:
+            result = scoped(
+                task="Add 2 and 5",
+                files_manifest=[],
+                memories=[],
+                active_skills="",
+                prior_turns=[],
+                project_instructions="",
+            )
+            assert set(scoped.tools) == {"lookup"}
+        assert scoped.generate_action.signature.equals(program.generate_action.signature)
+        assert scoped.extract.signature.equals(program.extract.signature)
 
     assert result.answer == "7"
-    assert "REWRITTEN" in lm.history[-1]["messages"][0]["content"]
-    entry = result.history.messages[-1][dspy_internals.REPL_ENTRY_KEY]
-    assert isinstance(entry, dspy_internals.REPLEntry)
-    assert entry.code == "SUBMIT('7')"
-    assert set(scoped.tools) == {"lookup"}
+    assert result.trajectory[-1]["output"].startswith("FINAL: ")
     assert set(program.tools) == {"lookup", "remove"}
-    assert scoped.generate_action is program.generate_action
 
 
-def test_unwrap_reads_what_sandbox_code_sends():
-    sent = []
-    namespace = {
-        "__dspy_guest_spec": {"tools": {}, "session": "session"},
-        "__dspy_values": Wire(),
-        "__dspy_types": {},
-        "llm_query": lambda prompt: sent.append(prompt),
-    }
-    bind(namespace)
-    namespace["llm_query"]("Summarize")
-    assert sent != ["Summarize"]
-    assert dspy_internals.unwrap(sent[0]) == "Summarize"
-    for plain in ("Summarize", {"value": 1}, {**sent[0], "extra": 1}):
-        assert dspy_internals.unwrap(plain) is plain
+def test_public_track_usage_rolls_up_and_wraps_add_usage():
+    with dspy.track_usage() as outer, dspy.track_usage() as inner:
+        called = False
+        orig_add = inner.add_usage
+
+        def wrapped_add(lm: str, entry: dict) -> None:
+            nonlocal called
+            called = True
+            orig_add(lm, entry)
+
+        inner.add_usage = wrapped_add
+        with dspy.context(lm=DummyLM([{"answer": "7"}])):
+            dspy.Predict("task -> answer")(task="Add 2 and 5")
+
+    assert called is True
+    assert outer.get_total_tokens()["dummy"]["total_tokens"] == 0
 
 
-def test_backend_selection_reports_the_route():
-    base = "https://models.example/v1"
-    lm = dspy.LM("openai/gpt-test", api_key="offline", api_base=base)
-    selection = dspy_internals.select_backend(lm)
-    assert selection.native
-    assert selection.resolution.model == "gpt-test"
-    assert selection.resolution.provider.removesuffix("-chat") == "openai"
-    assert selection.clients["api_base"] == base
+def test_public_lm15_router_and_lm_capabilities():
+    providers = tuple(provider.definition for provider in registered_providers())
+    router = LMRouter(RouterConfig(env={}, providers=providers))
+    route = router.resolve_openai_chat("openai/gpt-6-luna")
+    assert route.provider == "openai-chat" and route.model == "gpt-6-luna"
+    assert router.resolve_openai_chat("gpt-6-luna").model == "gpt-6-luna"
+    assert dspy.LM("openai/gpt-6-luna").supports_reasoning is True
+    assert dspy.LM("openai/gpt-4.1").supports_reasoning is False
+    assert dspy.LM("typesafe:jev-latest").supports_decision_requests is True
+    assert dspy.LM("openai/gpt-5.4").supports_decision_requests is False
 
 
-def test_model_calls_report_usage_to_the_tracker():
-    tracker = dspy_internals.UsageTracker()
-    with dspy.context(lm=DummyLM([{"answer": "7"}]), usage_tracker=tracker):
-        dspy.Predict("task -> answer")(task="Add 2 and 5")
-    assert tracker.get_total_tokens()["dummy"]["total_tokens"] == 0
+def test_xml_adapter_uses_make_json_adapter_fallback():
+    called = []
 
+    class CustomFallback(dspy.JSONAdapter):
+        def __call__(self, *args, **kwargs):
+            called.append(True)
+            return super().__call__(*args, **kwargs)
 
-def _private_uses(path: Path):
-    """DSPy names a module takes that DSPy does not export."""
-    for node in ast.walk(ast.parse(path.read_text())):
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names if alias.name.startswith("dspy.")]
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "dspy":
-            exported = getattr(importlib.import_module(node.module), "__all__", ())
-            names = [alias.name for alias in node.names if alias.name not in exported]
-        elif isinstance(node, ast.Attribute) and node.attr in RLM_PRIVATE:
-            names = [node.attr]
-        else:
-            continue
-        yield from (f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} {name}" for name in names)
+    class CustomXML(dspy.XMLAdapter):
+        def _make_json_adapter_fallback(self):
+            return CustomFallback()
 
+    replies = iter(["not xml", '{"answer": "7"}'])
 
-def test_only_dspy_internals_uses_private_names():
-    owner = PACKAGE_ROOT / "dspy_internals.py"
-    assert list(_private_uses(owner))
-    others = [path for path in sorted(PACKAGE_ROOT.rglob("*.py")) if path != owner]
-    assert [use for path in others for use in _private_uses(path)] == []
+    class StubEngine:
+        def complete(self, request):
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message.assistant(next(replies)),
+                finish_reason="stop",
+                usage=Usage(),
+            )
+
+    lm = dspy.BaseLM(model="openai/stub", model_type="chat", cache=False, engine=StubEngine())
+    out = CustomXML()(lm, {}, dspy.Signature("task -> answer"), [], {"task": "Add"})
+    assert called == [True]
+    assert out == [{"answer": "7"}]

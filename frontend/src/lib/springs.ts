@@ -22,6 +22,10 @@ export const spring = {
   },
 } as const;
 
+// Sections open and close at one speed. Same time and curve as `--motion-slow`
+// and `--motion-ease` in index.css.
+export const section = { type: "tween", duration: 0.24, ease: [0.23, 1, 0.32, 1] } as const;
+
 // Fallback delay (ms) for deferred-unmount timers that guard an exit tween:
 // popups keep their portal mounted until onAnimationComplete fires, but a
 // throttled/background tab can stall the animation, so a timer force-unmounts

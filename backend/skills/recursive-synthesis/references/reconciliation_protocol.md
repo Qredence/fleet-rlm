@@ -60,11 +60,11 @@ for i, raw in enumerate(responses):
 # Retry only failed items once with a stricter formatting prompt; record remaining gaps.
 ```
 
-## 3. Child-Agent Delegation (`spawn_agent`) & Parent Verification Gate
+## 3. Child-Agent Delegation (`dspy.RLM`) & Parent Verification Gate
 
-When subtasks require independent multi-step file reading or policy checks:
+When subtasks require independent multi-step file reading or policy checks, delegate them with `dspy.RLM("task -> summary", max_iters=6)(task=...)`:
 1. Assign each child a **unique output path** under `/workspace/artifacts` (e.g. `artifacts/east_summary.json`, `artifacts/west_summary.json`) and exact JSON schema so children never overwrite each other.
-2. Remember children share workspace files and the turn call budget — keep child prompts concise and scoped to their own input files.
+2. Remember children share workspace files and the turn's LLM call budget — keep child prompts concise and scoped to their own input files.
 3. **Always verify every child artifact in the parent before merging**:
 
 ```python

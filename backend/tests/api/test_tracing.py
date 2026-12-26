@@ -17,6 +17,9 @@ from support.api import PAYLOAD
 from fleet_rlm import (
     agent,
     api,
+    db,
+    llm,
+    tracing,
 )
 from fleet_rlm import tools as tool_api
 from fleet_rlm.http.turn import state as turn_state
@@ -428,3 +431,208 @@ async def test_optimizer_lookup_retries_after_chat_is_ready(offline, monkeypatch
         await telemetry._initialize(runtime, "optimizer")
     assert calls == [runtime.settings.mlflow_experiment, "optimizer", "optimizer"]
     assert runtime.mlflow_optimization_experiment_id == "1"
+
+
+def test_reported_usage_reads_nested_cache_and_reasoning_details():
+    nested_dict = {
+        "usage": {
+            "prompt_tokens": 120,
+            "completion_tokens": 45,
+            "total_tokens": 165,
+            "prompt_tokens_details": {
+                "cached_tokens": 80,
+                "cache_creation_tokens": 20,
+            },
+            "completion_tokens_details": {
+                "reasoning_tokens": 15,
+            },
+        }
+    }
+    assert tracing._reported_usage(nested_dict) == {
+        "input_tokens": 120,
+        "output_tokens": 45,
+        "total_tokens": 165,
+        "cache_read_input_tokens": 80,
+        "cache_creation_input_tokens": 20,
+        "reasoning_tokens": 15,
+    }
+
+    object_usage = SimpleNamespace(
+        usage=SimpleNamespace(
+            input_tokens=50,
+            output_tokens=10,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=0, cache_creation_tokens=12),
+            completion_tokens_details=SimpleNamespace(reasoning_tokens=4),
+        )
+    )
+    assert tracing._reported_usage(object_usage) == {
+        "input_tokens": 50,
+        "output_tokens": 10,
+        "total_tokens": 60,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 12,
+        "reasoning_tokens": 4,
+    }
+
+    # Top-level keys/aliases take precedence and invalid values (bool/negative/None) are ignored.
+    precedence = {
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cache_read_tokens": 7,
+            "cache_write_tokens": 3,
+            "reasoning_tokens": True,
+            "prompt_tokens_details": {"cached_tokens": 99, "cache_creation_tokens": -1},
+            "completion_tokens_details": {"reasoning_tokens": 2},
+        }
+    }
+    assert tracing._reported_usage(precedence) == {
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "total_tokens": 15,
+        "cache_read_input_tokens": 7,
+        "cache_creation_input_tokens": 3,
+        "reasoning_tokens": 2,
+    }
+
+    assert tracing._reported_usage(
+        {
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "prompt_tokens_details": None,
+                "completion_tokens_details": None,
+            }
+        }
+    ) == {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+
+
+async def test_mlflow_capture_exports_nested_cache_and_reasoning_tokens(
+    settings, monkeypatch, trace_uri
+):
+    monkeypatch.setattr(
+        "mlflow.dspy.callback.get_autologging_config",
+        lambda _flavor, key: key == "log_traces",
+    )
+
+    class Engine:
+        def complete(self, request):
+            label = request.messages[0].parts[0].text
+            if label == "cached":
+                usage = dspy.lm15.Usage(
+                    input_tokens=120,
+                    output_tokens=45,
+                    total_tokens=165,
+                    cache_read_tokens=80,
+                    cache_write_tokens=20,
+                    reasoning_tokens=15,
+                )
+            else:
+                usage = dspy.lm15.Usage(input_tokens=10, output_tokens=5, total_tokens=15)
+            return dspy.lm15.Response(
+                id=None,
+                model="anthropic/claude-sonnet-4-6",
+                finish_reason="stop",
+                message=dspy.lm15.Message.assistant("ok"),
+                usage=usage,
+            )
+
+    lm = dspy.LM("anthropic/claude-sonnet-4-6", engine=Engine(), cache=False)
+    with tracing.capture(settings), tracing.span("fleet.usage.test", root=True) as root:
+        lm(dspy.lm15.Request(lm.model, (dspy.lm15.Message.user("cached"),)))
+        lm(dspy.lm15.Request(lm.model, (dspy.lm15.Message.user("plain"),)))
+
+    mlflow.flush_trace_async_logging()
+    trace = mlflow.get_trace(root.trace_id)
+    assert trace is not None
+    cached_span, plain_span = [span for span in trace.data.spans if span.name == "LM.__call__"]
+    assert cached_span.attributes["mlflow.chat.tokenUsage"] == {
+        "input_tokens": 120,
+        "output_tokens": 45,
+        "total_tokens": 165,
+        "cache_read_input_tokens": 80,
+        "cache_creation_input_tokens": 20,
+        "reasoning_tokens": 15,
+    }
+    assert plain_span.attributes["mlflow.chat.tokenUsage"] == {
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "total_tokens": 15,
+    }
+
+
+async def test_lifespan_disables_dspy_cache_closes_lms_and_keeps_autolog_task_safe(
+    monkeypatch, settings, tmp_path
+):
+    from contextlib import asynccontextmanager
+
+    from support.api import OfflineStorage, OfflineStore
+
+    store = OfflineStore()
+    engine = SimpleNamespace(dispose=AsyncMock())
+    daytona = SimpleNamespace(v2=SimpleNamespace())
+
+    @asynccontextmanager
+    async def daytona_client(_settings):
+        yield daytona
+
+    closed: list[str] = []
+
+    def fake_async_lm(label: str):
+        async def aclose():
+            closed.append(f"aclose:{label}")
+
+        return SimpleNamespace(model=label, aclose=aclose)
+
+    def fake_sync_lm(label: str):
+        return SimpleNamespace(model=label, close=lambda: closed.append(f"close:{label}"))
+
+    created = iter([fake_async_lm("root"), fake_sync_lm("sub")])
+    lifespan_settings = settings.model_copy(
+        update={"mlflow_tracking_uri": None, "skills_dir": tmp_path}
+    )
+    monkeypatch.setattr(api, "Settings", lambda: lifespan_settings)
+    monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
+    monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
+    monkeypatch.setattr(db, "reap_stale_runs", AsyncMock(return_value=0))
+    monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
+    monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
+    monkeypatch.setattr(api, "make_daytona_client", daytona_client)
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args: next(created))
+    monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: fake_async_lm("decision"))
+
+    import sys
+
+    settings_mod = sys.modules["dspy.dsp.utils.settings"]
+    original_owner = settings_mod.config_owner_async_task
+    configure = Mock(side_effect=AssertionError("lifespan must not call dspy.configure"))
+    monkeypatch.setattr(dspy, "configure", configure)
+    async with api.lifespan(api.app):
+        assert dspy.cache.enable_disk_cache is False
+        assert dspy.cache.enable_memory_cache is False
+        # lifespan must not call dspy.configure(...), which would lock the async task owner.
+        assert settings_mod.config_owner_async_task is original_owner
+        assert dspy.settings.disable_history is False
+        assert closed == []
+
+    configure.assert_not_called()
+    assert set(closed) == {"aclose:root", "close:sub", "aclose:decision"}
+    engine.dispose.assert_awaited_once()
+
+
+def test_dspy_cache_is_restored_without_lazy_initialization():
+    # Runs immediately after test_lifespan_* which mutates dspy.cache via dspy.configure_cache.
+    assert "cache" not in dspy.__dict__
+
+
+def test_dspy_cache_fixture_preserves_explicit_none(request: pytest.FixtureRequest):
+    (fixture_def,) = request._fixturemanager.getfixturedefs("restore_dspy_cache", request.node)
+    # Outer autouse fixture snapshots unset before this test and restores it afterward.
+    dspy.cache = None
+    gen = fixture_def.func()
+    next(gen)
+    dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=True)
+    with pytest.raises(StopIteration):
+        next(gen)
+    assert "cache" in dspy.__dict__
+    assert dspy.__dict__["cache"] is None

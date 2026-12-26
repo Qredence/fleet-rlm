@@ -1,19 +1,28 @@
 """Memory for workspace turns."""
 
+import copy
+import hashlib
+import json
+import math
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
-from typing import Literal
+from importlib.metadata import version
+from typing import Any, Literal, cast
 
 import dspy
 from dspy import AdapterParseError
 from dspy.experimental import Choice, Noul
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings
-from .llm import resolve_decision_lm, settings_lm
+from .llm import is_floating_decision_model, resolve_decision_lm, settings_lm
+
+_MEMORY_ACTIONS: tuple[Literal["insert", "update", "skip"], ...] = ("insert", "update", "skip")
+_MEMORY_SCOPES: tuple[Literal["global", "session"], ...] = ("global", "session")
 
 _WorthSaving = Noul[
     (True, "Contains durable, grounded information useful in future turns."),
@@ -55,8 +64,8 @@ class DistillMemory(dspy.Signature):
     task: str = dspy.InputField()
     answer: str = dspy.InputField()
     existing_memories: list[dict] = dspy.InputField()
-    action: str = dspy.InputField()
-    scope: str = dspy.InputField()
+    action: Literal["insert", "update", "skip"] = dspy.InputField()
+    scope: Literal["global", "session"] = dspy.InputField()
     content: str = dspy.OutputField()
     supersedes_id: str | None = dspy.OutputField(desc="Existing ID to update, when justified.")
 
@@ -242,12 +251,152 @@ async def refine_turn(
     return memory.model_copy(update={"content": content})
 
 
+def _is_finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _validate_choice_weights(weights: Any, allowed: tuple[str, ...]) -> None:
+    if (
+        not isinstance(weights, dict)
+        or not set(weights) <= set(allowed)
+        or any(not _is_finite_number(w) or w < 0 for w in weights.values())
+        or not any(weights.get(label, 1.0) > 0 for label in allowed)
+    ):
+        raise ValueError("Invalid choice weights in MemoryCalibration")
+
+
+def _validate_gate_field(name: str, config: Any) -> None:
+    if not isinstance(config, dict):
+        raise ValueError(f"Invalid MemoryGate field config for {name!r}")
+    if name == "worth_saving":
+        if (
+            set(config) != {"threshold"}
+            or not _is_finite_number(config["threshold"])
+            or not 0 <= config["threshold"] <= 1
+        ):
+            raise ValueError("Invalid worth_saving threshold in MemoryCalibration")
+        return
+    if name == "action" and set(config) == {"weights"}:
+        _validate_choice_weights(config["weights"], _MEMORY_ACTIONS)
+        return
+    if name == "scope" and set(config) == {"weights"}:
+        _validate_choice_weights(config["weights"], _MEMORY_SCOPES)
+        return
+    raise ValueError(f"Unsupported MemoryGate field config for {name!r}")
+
+
+def memory_criteria_sha256() -> str:
+    """Digest of MemoryGate instructions and field descriptions/criteria."""
+    fields: dict[str, Any] = {}
+    for name, field in MemoryGate.fields.items():
+        extra = field.json_schema_extra if isinstance(field.json_schema_extra, Mapping) else {}
+        criteria_fn = getattr(field.annotation, "criteria", None)
+        fields[name] = {
+            "desc": extra.get("desc", ""),
+            "criteria": criteria_fn() if callable(criteria_fn) else None,
+        }
+    payload = {"instructions": MemoryGate.instructions, "fields": fields}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+class MemoryCalibration(BaseModel):
+    version: Literal[2]
+    decision_model: str = Field(min_length=1)
+    criteria_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    fields: dict[str, dict[str, Any]]
+    dspy_version: str = Field(default_factory=lambda: version("dspy"))
+
+    @field_validator("fields")
+    @classmethod
+    def _validate_fields(cls, value: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        for name, config in value.items():
+            _validate_gate_field(name, config)
+        return value
+
+
+def memory_calibration(predictor: dspy.Predict, model: str) -> MemoryCalibration:
+    return MemoryCalibration(
+        version=2,
+        decision_model=model,
+        criteria_sha256=memory_criteria_sha256(),
+        fields=copy.deepcopy(predictor.fields),
+        dspy_version=version("dspy"),
+    )
+
+
+def _validated_memory_calibration(
+    state: Mapping | None, model: str | None
+) -> MemoryCalibration | None:
+    with suppress(ValueError):
+        calibration = MemoryCalibration.model_validate(state)
+        if (
+            calibration.decision_model == model
+            and not is_floating_decision_model(model)
+            and calibration.criteria_sha256 == memory_criteria_sha256()
+        ):
+            return calibration
+    return None
+
+
+def memory_calibration_applies(state: Mapping | None, model: str | None) -> bool:
+    """Whether saved memory calibration state will be applied for `model`."""
+    return _validated_memory_calibration(state, model) is not None
+
+
 def memory_gate(state: Mapping | None, model: str | None) -> dspy.Predict:
     """The gate with its tuned numbers, which belong to the exact model they were tuned with."""
     gate = dspy.Predict(MemoryGate)
-    if state and state["decision_model"] == model:
-        gate.load_state(state["gate"])
+    if calibration := _validated_memory_calibration(state, model):
+        gate.fields = copy.deepcopy(calibration.fields)
     return gate
+
+
+def _memory_decision(
+    decision: Any,
+) -> tuple[bool, float | None, Literal["insert", "update", "skip"], Literal["global", "session"]]:
+    worth_field = getattr(decision, "worth_saving", None)
+    worth_saving = getattr(worth_field, "value", None)
+    probability = getattr(worth_field, "probability", None)
+    action = getattr(getattr(decision, "action", None), "value", None)
+    scope = getattr(getattr(decision, "scope", None), "value", None)
+    valid_probability = probability is None or (
+        _is_finite_number(probability) and 0 <= probability <= 1
+    )
+    if (
+        not isinstance(worth_saving, bool)
+        or not valid_probability
+        or action not in _MEMORY_ACTIONS
+        or scope not in _MEMORY_SCOPES
+    ):
+        raise ValueError("Invalid memory gate decision")
+    return (
+        worth_saving,
+        float(probability) if probability is not None else None,
+        cast(Literal["insert", "update", "skip"], action),
+        cast(Literal["global", "session"], scope),
+    )
+
+
+async def _distill_memory(
+    inputs: Mapping[str, Any],
+    action: Literal["insert", "update", "skip"],
+    scope: Literal["global", "session"],
+    *,
+    lm: dspy.BaseLM,
+) -> Any:
+    distill = partial(
+        dspy.Predict(DistillMemory).acall,
+        **inputs,
+        action=action,
+        scope=scope,
+        config={"cache": False},
+    )
+    with dspy.context(lm=lm, adapter=dspy.JSONAdapter()):
+        try:
+            return await distill()
+        except AdapterParseError:
+            return await distill()
 
 
 async def consolidate_memory(
@@ -276,18 +425,15 @@ async def consolidate_memory(
     gate = memory_gate(state, lm.model)
     with dspy.context(lm=lm):
         decision = await gate.acall(**inputs, lm=lm)
-    worth_saving = decision.worth_saving.value
-    probability = decision.worth_saving.probability
-    action, scope = decision.action.value, decision.scope.value
+    worth_saving, probability, action, scope = _memory_decision(decision)
     if not worth_saving or action == "skip":
         return MemoryCandidate("skip", scope, worth_saving, probability)
 
     distillation_lm = (
         sub_lm if sub_lm is not None else settings_lm(settings, settings.sub_llm_model)
     )
-    with dspy.context(lm=distillation_lm):
-        distilled = await dspy.Predict(DistillMemory).acall(**inputs, action=action, scope=scope)
-    content = memory_fact(distilled.content)
+    distilled = await _distill_memory(inputs, action, scope, lm=distillation_lm)
+    content = memory_fact(distilled.content if isinstance(distilled.content, str) else "")
     if not content:
         return MemoryCandidate("skip", scope, worth_saving, probability)
     approved = probability is not None and probability >= 0.90

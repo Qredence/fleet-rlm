@@ -371,11 +371,12 @@ class TurnExecution:
         return artifacts
 
     async def respond(self) -> _Answer:
-        async with asyncio.timeout_at(self.turn.deadline), AsyncExitStack() as staged:
-            prepared = await self.prepare()
-            routed = await self.route(prepared, staged)
-            result = await self.invoke(prepared, routed, staged)
-            artifacts = await self.publish(prepared)
+        with dspy.context(disable_history=True):
+            async with asyncio.timeout_at(self.turn.deadline), AsyncExitStack() as staged:
+                prepared = await self.prepare()
+                routed = await self.route(prepared, staged)
+                result = await self.invoke(prepared, routed, staged)
+                artifacts = await self.publish(prepared)
         frames = self.activity_stream.close()
         draft = self.stream.snapshot(self.root_id)
         if artifacts:

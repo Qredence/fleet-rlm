@@ -164,6 +164,11 @@
       "action": {
         "desc": "${action}",
         "type": {
+          "enum": [
+            "insert",
+            "update",
+            "skip"
+          ],
           "type": "string"
         },
         "criteria": {}
@@ -171,6 +176,10 @@
       "scope": {
         "desc": "${scope}",
         "type": {
+          "enum": [
+            "global",
+            "session"
+          ],
           "type": "string"
         },
         "criteria": {}
@@ -402,17 +411,17 @@
         },
         "criteria": {}
       },
-      "score": {
-        "desc": "Numeric quality score between 0.0 and 1.0.",
-        "type": {
-          "type": "number"
-        },
-        "criteria": {}
-      },
       "critique": {
         "desc": "Concise diagnostic critique naming strengths and gaps.",
         "type": {
           "type": "string"
+        },
+        "criteria": {}
+      },
+      "score": {
+        "desc": "Numeric quality score between 0.0 and 1.0.",
+        "type": {
+          "type": "number"
         },
         "criteria": {}
       }

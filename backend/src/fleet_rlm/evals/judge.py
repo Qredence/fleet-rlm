@@ -1,8 +1,11 @@
 """Score an answer against a rubric with a model."""
 
 import math
+from functools import partial
+from typing import Any
 
 import dspy
+from dspy import AdapterParseError
 
 from ..datasets import RubricVerifier
 
@@ -17,8 +20,20 @@ class _RubricJudge(dspy.Signature):
     reference_answer: str = dspy.InputField()
     criteria: list[str] = dspy.InputField()
     candidate_answer: str = dspy.InputField()
-    score: float = dspy.OutputField(desc="Numeric quality score between 0.0 and 1.0.")
     critique: str = dspy.OutputField(desc="Concise diagnostic critique naming strengths and gaps.")
+    score: float = dspy.OutputField(desc="Numeric quality score between 0.0 and 1.0.")
+
+
+def _clamp_score(raw_score: Any) -> float:
+    if isinstance(raw_score, bool):
+        return 0.0
+    try:
+        judge_score = float(raw_score)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(judge_score):
+        return 0.0
+    return max(0.0, min(1.0, judge_score))
 
 
 def _judge_rubric(
@@ -34,24 +49,24 @@ def _judge_rubric(
             "Rubric verifier requires a configured judge_lm or active dspy.settings.lm"
         )
 
-    judge = dspy.Predict(_RubricJudge)
-    with dspy.context(lm=resolved_judge):
-        judged = judge(
-            task=task,
-            reference_answer=expected_raw,
-            criteria=criteria or ["Groundedness, completeness, citation fidelity, and caveats."],
-            candidate_answer=actual_raw,
-            lm=resolved_judge,
-            config={"cache": False},
-        )
-    raw_score = getattr(judged, "score", 0.0)
-    try:
-        judge_score = float(raw_score)
-    except (TypeError, ValueError):
-        judge_score = 0.0
-    if not math.isfinite(judge_score):
-        judge_score = 0.0
-    judge_score = max(0.0, min(1.0, judge_score))
+    call = partial(
+        dspy.Predict(_RubricJudge),
+        task=task,
+        reference_answer=expected_raw,
+        criteria=criteria or ["Groundedness, completeness, citation fidelity, and caveats."],
+        candidate_answer=actual_raw,
+        lm=resolved_judge,
+        config={"cache": False},
+    )
+    with dspy.context(lm=resolved_judge, adapter=dspy.JSONAdapter()):
+        try:
+            judged = call()
+        except AdapterParseError:
+            try:
+                judged = call()
+            except AdapterParseError:
+                return 0.0, "Judge output could not be parsed"
+    judge_score = _clamp_score(getattr(judged, "score", 0.0))
     critique = str(getattr(judged, "critique", "") or "").strip()
     return judge_score, critique
 

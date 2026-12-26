@@ -3,9 +3,7 @@
 from .catalog import (
     ProviderModel,
     ProviderProbeError,
-    catalog_efforts,
     list_models,
-    listed_models,
 )
 from .credentials import (
     CredentialEncryptionError,
@@ -23,6 +21,7 @@ from .factory import (
     is_floating_decision_model,
     optimizer_secrets,
     resolve_decision_lm,
+    resolve_lm15_route,
     role_lm,
     settings_lm,
 )

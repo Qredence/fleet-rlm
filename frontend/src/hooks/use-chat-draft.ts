@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import type { ProjectFile, Session } from '@/lib/api'
-import { toggleProjectChoice, withoutChoice, withThread, type ProjectChoice, type ThreadChoice } from '@/lib/project-choice'
+import { recomputePrompt, toggleProjectChoice, withoutChoice, withoutProjectPath, withThread, type ProjectChoice, type ThreadChoice } from '@/lib/project-choice'
 
 /** The next message: its text and chosen project files and threads. A Skill draft covers the text until sent or cancelled. */
 export function useChatDraft({ launch, visible }: {
@@ -43,7 +43,12 @@ export function useChatDraft({ launch, visible }: {
   return {
     text: skillDraft ?? prompt,
     setText: skillDraft === null ? setPrompt : setSkillDraft,
-    setPrompt, choice, threads, accepted,
+    choice, threads, accepted,
+    recompute(path: string) {
+      setSkillDraft(null)
+      setPrompt(recomputePrompt(path))
+      setChoice((current) => withoutProjectPath(current, path))
+    },
     fromSkill: skillDraft !== null,
     cancelSkillDraft: () => setSkillDraft(null),
     toggleFile: (file: ProjectFile) => setChoice((current) => toggleProjectChoice(current, file)),

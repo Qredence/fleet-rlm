@@ -38,7 +38,7 @@ export function ComposerMenu({ id, label, rows, active, query, anchor, onActive,
   return (
     <PopoverContent
       aria-label={label} anchor={anchor} side="top" align="start" sideOffset={8} initialFocus={false} finalFocus={false}
-      className="max-h-[min(20rem,var(--available-height))] w-(--anchor-width) animate-in overflow-y-auto overscroll-contain p-1 duration-150 fade-in-0 motion-reduce:animate-none"
+      className="max-h-[min(20rem,var(--available-height))] w-(--anchor-width) overflow-y-auto overscroll-contain p-1 [--motion-from:1]"
     >
       <RowHighlight rows={['[data-active]']}>
         <div id={id} role="listbox" aria-label={label}>

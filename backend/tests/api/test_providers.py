@@ -383,3 +383,29 @@ async def test_provider_edits_keep_replace_or_clear_the_saved_key(providers) -> 
     assert await edit(clear_api_key=True, api_key=first) == (200, None)
     assert await edit(api_key=first) == (200, first)
     assert await edit(base_url="https://three.example/v1", api_key=None) == (200, None)
+
+
+async def test_primary_chat_model_uses_dspy_model_prefix_env_base_url(
+    monkeypatch, settings
+) -> None:
+    for var in (
+        "OPENAI_API_BASE",
+        "OPENAI_BASE_URL",
+        "OPENAI_CHAT_API_BASE",
+        "OPENAI_CHAT_BASE_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    base_settings = settings.model_copy(
+        update={"llm_model": "openai_chat:gpt-6-luna", "llm_base_url": None}
+    )
+    direct = await http_models.primary_chat_model(None, base_settings, None)  # type: ignore[arg-type]
+    assert direct.efforts == ("low", "medium", "high")
+
+    monkeypatch.setenv("OPENAI_CHAT_API_BASE", "https://gateway.example/v1")
+    gateway = await http_models.primary_chat_model(None, base_settings, None)  # type: ignore[arg-type]
+    assert gateway.efforts == ()
+
+    explicit = base_settings.model_copy(update={"llm_base_url": "https://api.openai.com/v1"})
+    explicit_direct = await http_models.primary_chat_model(None, explicit, None)  # type: ignore[arg-type]
+    assert explicit_direct.efforts == ("low", "medium", "high")

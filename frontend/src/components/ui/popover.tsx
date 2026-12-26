@@ -16,7 +16,7 @@ function PopoverContent({
         <PopoverPrimitive.Popup
           data-slot="popover-content"
           data-surface={level}
-          className={cn('max-w-(--available-width) rounded-xl text-popover-foreground ring-1 ring-foreground/10 outline-none', surfaceClass, className)}
+          className={cn('motion-popup max-w-(--available-width) origin-(--transform-origin) rounded-xl text-popover-foreground ring-1 ring-foreground/10 outline-none', surfaceClass, className)}
           {...props}
         >
           <SurfaceProvider value={level}>{children}</SurfaceProvider>

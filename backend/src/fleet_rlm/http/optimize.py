@@ -1,8 +1,9 @@
 """Score or improve one of Fleet's programs, and choose the version chats use."""
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
@@ -14,9 +15,11 @@ from sqlalchemy.orm import undefer, undefer_group
 from .. import datasets, llm, optimize_runs
 from .. import db as store
 from ..config import Settings
+from ..memory import memory_calibration_applies
 from ..runtime import Runtime
+from ..skills import skill_calibration_applies
 from ..tracing import experiment_link
-from .dependencies import DbDep, DisplayName, RuntimeDep
+from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
 from .models import effective_settings, request_decision_lm
 
 router = APIRouter(prefix="/optimize", tags=["optimize"])
@@ -56,9 +59,13 @@ class RunReport(RunView):
     mlflow_url: str | None
 
 
+type IgnoreReason = Literal["model_mismatch", "invalid_calibration", "model_unavailable"]
+
+
 class Overview(BaseModel):
     models: dict[store.ProgramName, str]  # What chats run each program on.
-    ignored: list[store.ProgramName]  # Versions in use that were tuned for another model.
+    ignored: list[store.ProgramName]  # Versions in use that chats do not apply.
+    ignored_reasons: dict[store.ProgramName, IgnoreReason]
     datasets: list[DatasetView]
     runs: list[RunView]
 
@@ -88,34 +95,66 @@ async def overview(runtime: RuntimeDep, db: DbDep) -> Overview:
     recent = await db.scalars(
         select(run).order_by(run.active.desc(), run.created_at.desc()).limit(_RUNS)
     )
-    tuned = await db.execute(
-        select(run.program, run.state["decision_model"].astext.label("model")).where(
-            run.active, run.program != "agent"
-        )
-    )
+    runs = sorted(map(RunView.model_validate, recent), key=lambda row: row.id, reverse=True)
+    datasets = [
+        DatasetView.model_validate(row)
+        for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
+    ]
+    states = await store.active_versions(db, "skills", "memory")
+    await db.commit()  # Give the connection back first, because `_ignored` opens its own sessions.
+    reasons = await _ignored(runtime, effective, states)
     return Overview(
         models={
             program: getattr(effective, optimize_runs.model_role(program)) for program in _PROGRAMS
         },
-        ignored=await _ignored(runtime, effective, {row.program: row.model for row in tuned}),
-        datasets=[
-            DatasetView.model_validate(row)
-            for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
-        ],
-        runs=sorted(map(RunView.model_validate, recent), key=lambda row: row.id, reverse=True),
+        ignored=list(reasons),
+        ignored_reasons=reasons,
+        datasets=datasets,
+        runs=runs,
     )
 
 
+async def _calibration_applies(
+    runtime: Runtime,
+    effective: Settings,
+    program: store.ProgramName,
+    state: store.JsonObject | None,
+    model: str,
+) -> bool:
+    if program == "memory":
+        return memory_calibration_applies(state, model)
+    if program == "skills":
+        registry = await skill_registry(runtime)
+        return skill_calibration_applies(state, model, registry.available_skills(effective))
+    return True
+
+
 async def _ignored(
-    runtime: Runtime, effective: Settings, tuned: dict[store.ProgramName, str]
-) -> list[store.ProgramName]:
-    if not tuned:
-        return []
+    runtime: Runtime,
+    effective: Settings,
+    states: Mapping[store.ProgramName, store.JsonObject | None],
+) -> dict[store.ProgramName, IgnoreReason]:
+    if not states:
+        return {}
     try:
         model = (await request_decision_lm(runtime, effective)).model
-    except HTTPException:  # The provider is gone, so chats have no decision model.
+    except (
+        HTTPException,
+        ValueError,
+        llm.EndpointValidationError,
+        llm.CredentialEncryptionError,
+    ):  # The provider is unavailable, so chats have no usable decision model.
         model = None
-    return [program for program, tuned_for in tuned.items() if tuned_for != model]
+    if model is None or llm.is_floating_decision_model(model):
+        return {program: "model_unavailable" for program in states}
+    reasons: dict[store.ProgramName, IgnoreReason] = {}
+    for program, state in states.items():
+        tuned_model = state.get("decision_model") if state else None
+        if isinstance(tuned_model, str) and tuned_model and tuned_model != model:
+            reasons[program] = "model_mismatch"
+        elif not await _calibration_applies(runtime, effective, program, state, model):
+            reasons[program] = "invalid_calibration"
+    return reasons
 
 
 @router.get("/runs/{run_id}")
