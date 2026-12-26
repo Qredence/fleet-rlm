@@ -1,0 +1,78 @@
+CHANGELOG.md
+  h_f276322eb5eb9f 10-20
+backend/eval_datasets/agent.jsonl
+  h_f276322eb5eb9f 7-8,20,30
+backend/eval_datasets/fixtures.py
+  h_f276322eb5eb9f 571
+backend/pyproject.toml
+  h_f276322eb5eb9f 163
+backend/skills/recursive-synthesis/SKILL.md
+  h_f276322eb5eb9f 12-13
+backend/skills/recursive-synthesis/references/reconciliation_protocol.md
+  h_f276322eb5eb9f 63,65,67
+backend/src/fleet_rlm/activity.py
+  h_f276322eb5eb9f 312-317,324,340
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 1,5-6,13,19,26,32,80-89,92-98,101-109,112-117,120-131,139,142,149,151,163-227,260,270,272-273,276-280,286-288,290-293,295-298,300-302,304-312,314-341,343-346,349,351-352,370-372,374,378-391,396-414,416-417,419-420,423-446,451-461,468-471,473-479,482-495,500-540,543,546,550-555,560,564-565,571
+backend/src/fleet_rlm/http/models.py
+  h_f276322eb5eb9f 4,199-218,221-232,255-257
+backend/src/fleet_rlm/interpreter/__init__.py
+  h_f276322eb5eb9f 4-5,12,16-17
+backend/src/fleet_rlm/interpreter/code.py
+  h_f276322eb5eb9f 1,6,11,26,29-32,36,38,53-60,62-68,145,152,157-176,247-271,273,296-297,300,309-310,374-376,378,471-475,555-563,571,574,642-643
+backend/src/fleet_rlm/interpreter/sandbox.py
+  h_f276322eb5eb9f 16-17,20
+backend/src/fleet_rlm/llm/__init__.py
+  h_f276322eb5eb9f 24
+backend/src/fleet_rlm/llm/factory.py
+  h_f276322eb5eb9f 12,19-31,108-139,142-146
+backend/src/fleet_rlm/optimize/worker.py
+  h_f276322eb5eb9f 90-92
+backend/src/fleet_rlm/rlm/__init__.py
+  h_f276322eb5eb9f 8,11
+backend/src/fleet_rlm/rlm/program.py
+  h_f276322eb5eb9f 3-4,86-104,123-125,130,252-261,263-273
+backend/src/fleet_rlm/rlm/telemetry.py
+  h_f276322eb5eb9f 1,5,43-48
+backend/src/fleet_rlm/tools.py
+  h_f276322eb5eb9f 3-4,6,14-16,113-114,158-159,163-164,167,169,171,173,177-179,182-226
+backend/src/fleet_rlm/tracing.py
+  h_f276322eb5eb9f 85-87,92-105,108,111,428,499
+backend/tests/api/test_chat_skills.py
+  h_f276322eb5eb9f 492,494-496,534
+backend/tests/api/test_projects.py
+  h_f276322eb5eb9f 9,19,730,739-740,742,745-746,748,750-759
+backend/tests/api/test_settings.py
+  h_f276322eb5eb9f 79
+backend/tests/golden/program_state.json
+  h_f276322eb5eb9f 50-53,95,232-235,412-415,457
+backend/tests/golden/turn_messages.json
+  h_f276322eb5eb9f 63-66,156,168,180-205,280,292,304-329,356-358,366,406,418,430-455,485,495,497,510-513,518,522,533,540,594
+backend/tests/optimization/test_optimize_runs.py
+  h_f276322eb5eb9f 185,195-196,212
+backend/tests/test_dspy_contract.py
+  h_f276322eb5eb9f 1,8,12,15-24,32-33,35,39,41,55-75,78-81,84-105,108,112-115,117-120,122-139
+backend/tests/test_interpreter.py
+  h_f276322eb5eb9f 462,468-472,481,510,518-520,524,532,542,546-548,731,737-738,743,749,964-975
+backend/tests/test_llm.py
+  h_f276322eb5eb9f 15,37,42,475-496,498-502,508,527-532,535,554-559,572,574-575,753
+backend/tests/test_model_contract.py
+  h_f276322eb5eb9f 73-81,88,139-143,145,149
+backend/tests/test_rlm.py
+  h_f276322eb5eb9f 12,17-26,38-39,56,282,285-286,296-298,326,328,348-351,355,360-364,377,379-384,387-393,395,401,404,412,420,431,450-453,456-457,464-465,471-520,634,642-645,647,672,695-702,705-716,751,846-848,891,896,906,909-910,925,930,939-941,956,969,974,1023,1165-1167,1172,1177,1179-1183,1185,1188-1192,1194-1195,1197,1202-1211,1216-1218,1221,1223-1262,1412-1413,1415,1419,1424,1427-1444,1555-1557,1627,1633,1638,1643-1644,1646,1650,1654,1658,1661-1662,1664,1668,1671,1673,1676,1682,1700,1726,1744,1767,1776,1780,1784,1791,1801,1810
+backend/tests/test_skills.py
+  h_f276322eb5eb9f 619-620
+docs/architecture.md
+  h_f276322eb5eb9f 32,56-61,73-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8a37db9ba21efeafb745521c10e4d58a07d44c57",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
