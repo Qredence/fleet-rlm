@@ -160,7 +160,7 @@ layers = [
     "activity",
     "tracing",
     "llm",
-    "config | dspy_internals | resources",
+    "config | resources",
 ]
 
 [[tool.importlinter.contracts]]

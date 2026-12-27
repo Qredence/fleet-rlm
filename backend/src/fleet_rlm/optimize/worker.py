@@ -24,7 +24,6 @@ from mlflow.environment_variables import (
 )
 
 from ..config import Settings
-from ..dspy_internals import disable_evaluate_straggler_retry
 from ..optimize_runs import Job
 from ..rlm import WorkspaceAdapter
 from ..tracing import capture, record, telemetry_operation, without_tracing
@@ -88,10 +87,9 @@ def run_job(job: Job, reporter: Reporter) -> dict[str, Any]:
         after, state, changes = None, None, []
         if job.kind == "optimize":
             reporter.stage("Improving")
-            with disable_evaluate_straggler_retry():
-                improved = work.optimizer.compile(
-                    work.program, trainset=work.train, valset=work.validation or None
-                )
+            improved = work.optimizer.compile(
+                work.program, trainset=work.train, valset=work.validation or None
+            )
             changes = _changes(work.parameters(work.program), work.parameters(improved))
             if changes:
                 state = work.state(improved)

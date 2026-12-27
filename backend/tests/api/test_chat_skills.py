@@ -489,10 +489,11 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
         "search": "hit = web_search('public figures')['results'][0]\npage = web_open(hit['url'])",
         "open": "page = " + open_call,
         "reuse": f"assert {open_call}['truncated']",
-        "cap": f"assert {open_call}['truncated']\n"
+        "cap": f"import dspy\nassert {open_call}['truncated']\n"
         "for _ in range(7): web_search('sample')\n"
-        "result = spawn_agent('read the cached extract')\n"
-        "assert result['answer'] == 'budget verified'\n"
+        "result = dspy.RLM('task -> answer', tools=[web_open, web_search])("
+        "task='read the cached extract')\n"
+        "assert result.answer == 'budget verified'\n"
         f"assert {open_call}['error_code'] == 'repeat_open_suppressed'",
         "failure": f"assert 'error' in {open_call}\nassert 'error' in {open_call}\n"
         f"assert '429' in {open_call}['error']",
@@ -530,7 +531,7 @@ async def test_web_research_through_chat(offline, monkeypatch, tmp_path, scenari
                 "plan": "Check shared allowance",
                 "code": f"assert {open_call}['reused']\n"
                 "assert 'eight-call' in web_search('no allowance')['error']\n"
-                "SUBMIT('budget verified', [])",
+                "SUBMIT('budget verified')",
             }
         )
     if scenario in {"ordinary", "installed"}:

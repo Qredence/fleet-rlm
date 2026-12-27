@@ -13,15 +13,15 @@ from typing import Literal
 from uuid import uuid4
 
 from daytona import AsyncDaytona, DaytonaConfig
-from daytona.v2 import AsyncSandbox
-from daytona.v2.errors import (
+from daytona.v2 import (
+    AsyncSandbox,
     DaytonaError,
     NotFoundError,
+    ProcessResult,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
 )
-from daytona.v2.types import ProcessResult
 from dspy import CodeInterpreterError
 from mlflow.environment_variables import MLFLOW_USE_DEFAULT_TRACER_PROVIDER
 

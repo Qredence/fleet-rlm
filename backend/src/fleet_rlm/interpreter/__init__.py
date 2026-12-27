@@ -1,18 +1,20 @@
 """Daytona workspace and the synchronous DSPy interpreter boundary."""
 
 from daytona import AsyncDaytona
-from daytona.v2 import AsyncSandbox
-from daytona.v2.errors import (
+from daytona.v2 import (
+    AsyncSandbox,
     ClientTimeoutError,
     DaytonaError,
     NotFoundError,
     NotSupportedError,
     TransferCancelledError,
 )
-from daytona.v2.errors import ConnectionError as DaytonaConnectionError
+from daytona.v2 import ConnectionError as DaytonaConnectionError
 
 from .code import (
     DaytonaCodeInterpreter,
+    Execution,
+    ensure_media_types,
     make_interpreter_factory,
 )
 from .sandbox import (

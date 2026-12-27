@@ -182,9 +182,7 @@ def test_counted_metric_inspects_pred_name_positionally_and_by_keyword():
     assert counted_calls == 4
 
 
-def test_worker_configures_memory_cache_workspace_adapter_and_straggler_guard(
-    settings, local_sandbox, monkeypatch
-):
+def test_worker_configures_memory_cache_and_workspace_adapter(settings, local_sandbox, monkeypatch):
     cache_calls: list[dict[str, Any]] = []
     real_configure_cache = dspy.configure_cache
 
@@ -194,7 +192,8 @@ def test_worker_configures_memory_cache_workspace_adapter_and_straggler_guard(
 
     monkeypatch.setattr(dspy, "configure_cache", record_cache)
 
-    # Agent optimize job: WorkspaceAdapter active, straggler retry disabled during compile only.
+    # Agent optimize job: WorkspaceAdapter active; Fleet's own Evaluate keeps timeout=0 while
+    # GEPA relies on DSPy's default Evaluate behavior without monkey-patching.
     lm = PolicyLM()
     monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)
     observed: dict[str, Any] = {}
@@ -205,14 +204,12 @@ def test_worker_configures_memory_cache_workspace_adapter_and_straggler_guard(
 
         def compile(self, program, *, trainset, valset=None):
             observed["agent_adapter"] = type(dspy.settings.adapter)
-            observed["compile_timeout"] = dspy.Evaluate(devset=[], metric=lambda *_: 1.0).timeout
             return program
 
     monkeypatch.setattr(dspy, "GEPA", InspectingGEPA)
     _run(_job(settings, "agent", _agent_rows()))
     assert cache_calls[-1] == {"enable_disk_cache": False, "enable_memory_cache": True}
-    assert observed == {"agent_adapter": WorkspaceAdapter, "compile_timeout": 0}
-    assert dspy.Evaluate(devset=[], metric=lambda *_: 1.0).timeout != 0
+    assert observed == {"agent_adapter": WorkspaceAdapter}
 
     # Non-agent jobs do not install WorkspaceAdapter.
     monkeypatch.setattr(dspy, "LM", lambda _model: FakeMemoryLM().copy(model=EXACT_MODEL))

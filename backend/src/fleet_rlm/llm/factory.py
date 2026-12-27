@@ -9,13 +9,26 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import dspy
+import httpx
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from ..config import ProviderApiMode, ReasoningEffort, Settings
-from ..dspy_internals import select_backend
 from .dialects import format_model_and_type
 
 _PROMPT_CACHE = dspy.lm15.CacheConfig(mode="auto", prefix="history")
+_NON_NATIVE_LM_KWARGS = frozenset(
+    {
+        "headers",
+        "extra_headers",
+        "organization",
+        "project",
+        "api_version",
+        "extra_query",
+        "custom_llm_provider",
+        "azure_ad_token_provider",
+    }
+)
+_RESPONSES_PROVIDERS = frozenset({"openai", "azure", "moonshotai"})
 
 
 class RoleModelConfig(BaseModel):
@@ -92,12 +105,45 @@ def is_floating_decision_model(model: str | None) -> bool:
     return re.search(r"(^|[:/])\s*jev-(latest|preview)\s*$", (model or "").lower()) is not None
 
 
+def resolve_lm15_route(model: str) -> dspy.lm15.Resolution | None:
+    """Resolve a DSPy model string using the public lm15 provider registry."""
+    providers = tuple(provider.definition for provider in dspy.lm15.registered_providers())
+    router = dspy.lm15.LMRouter(dspy.lm15.RouterConfig(env={}, providers=providers))
+    try:
+        return router.resolve_openai_chat(model)
+    except dspy.lm15.LM15Error:
+        return None
+
+
+def _has_unsupported_timeout(timeout: Any) -> bool:
+    return isinstance(timeout, httpx.Timeout) and any(
+        getattr(timeout, part) is None for part in ("connect", "read", "write", "pool")
+    )
+
+
+def _is_native_lm15_route(lm: dspy.LM) -> bool:
+    if not isinstance(lm.engine, str) or lm.engine == "litellm" or lm.model_type == "text":
+        return False
+    if any(lm.kwargs.get(key) is not None for key in _NON_NATIVE_LM_KWARGS):
+        return False
+    if _has_unsupported_timeout(lm.kwargs.get("timeout")):
+        return False
+    resolution = resolve_lm15_route(lm.model)
+    if resolution is None:
+        return False
+    return (
+        lm.model_type != "responses"
+        or resolution.provider.removesuffix("-chat") in _RESPONSES_PROVIDERS
+    )
+
+
 def _with_native_prompt_cache(lm: dspy.LM) -> dspy.LM:
     """Attach history-prefix prompt caching only to native non-decision lm15 routes."""
-    if lm.kwargs.get("prompt_cache") is not None or not isinstance(lm.engine, str):
-        return lm
-    selection = select_backend(lm)
-    if not selection.native or getattr(selection.resolution, "provider", None) == "typesafe":
+    if (
+        lm.kwargs.get("prompt_cache") is not None
+        or lm.supports_decision_requests
+        or not _is_native_lm15_route(lm)
+    ):
         return lm
     return lm.copy(prompt_cache=_PROMPT_CACHE)
 
