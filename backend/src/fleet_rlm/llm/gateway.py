@@ -148,7 +148,7 @@ def _format_billing_message(reason: str, recovery_url: str | None) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _HostCacheEntry:
-    expires_at: float
+    decision_expires_at: float
     endpoints_by_model: dict[str, tuple[str, ...]]
     default_decision_model: str | None
 
@@ -247,28 +247,21 @@ def _select_default_decision_model(
     return max(candidates, key=lambda model_id: _decision_model_rank(model_id, expiring))
 
 
-def _evict_expired_cache(now: float) -> None:
-    expired = [key for key, entry in _HOST_CACHE.items() if entry.expires_at < now]
-    for key in expired:
-        _HOST_CACHE.pop(key, None)
-
-
 def record_gateway_models(
     host: str,
     entries: Sequence[tuple[str, Sequence[str]]],
     *,
     expiring: Collection[str] = (),
 ) -> None:
-    """Store discovered Neon AI Gateway model endpoints in the bounded per-host TTL cache."""
+    """Keep routes until discovery replaces them. Only the floating decision alias expires."""
     normalized = normalize_neon_ai_gateway_base_url(host)
     by_model = {model_id: tuple(endpoints) for model_id, endpoints in entries}
     default_decision = _select_default_decision_model(by_model, frozenset(expiring))
     now = time.monotonic()
     with _CACHE_LOCK:
-        _evict_expired_cache(now)
         _HOST_CACHE.pop(normalized, None)
         _HOST_CACHE[normalized] = _HostCacheEntry(
-            expires_at=now + _CACHE_TTL_SECONDS,
+            decision_expires_at=now + _CACHE_TTL_SECONDS,
             endpoints_by_model=by_model,
             default_decision_model=default_decision,
         )
@@ -285,28 +278,13 @@ def invalidate_gateway_cache(host: str | None = None) -> None:
             _HOST_CACHE.pop(normalize_neon_ai_gateway_base_url(host), None)
 
 
-def _get_fresh_cache_entry(host: str) -> _HostCacheEntry | None:
+def cached_gateway_decision_model(host: str) -> str | None:
     normalized = normalize_neon_ai_gateway_base_url(host)
-    now = time.monotonic()
     with _CACHE_LOCK:
         entry = _HOST_CACHE.get(normalized)
-        if entry is None:
+        if entry is None or entry.decision_expires_at <= time.monotonic():
             return None
-        if entry.expires_at < now:
-            _HOST_CACHE.pop(normalized, None)
-            return None
-        return entry
-
-
-def cached_gateway_decision_model(host: str) -> str | None:
-    """Return the cached TypeSafe decision model ID for a gateway host, if fresh."""
-    entry = _get_fresh_cache_entry(host)
-    return entry.default_decision_model if entry is not None else None
-
-
-def _lookup_cached_endpoints(host: str, model: str) -> tuple[str, ...]:
-    entry = _get_fresh_cache_entry(host)
-    return entry.endpoints_by_model.get(model, ()) if entry is not None else ()
+        return entry.default_decision_model
 
 
 def is_neon_jev_model(model: str) -> bool:
@@ -368,11 +346,14 @@ def compile_gateway_route(
     """Compile a Neon AI Gateway model into a native DSPy route, api_mode, and suffixed base URL."""
     normalized_host = normalize_neon_ai_gateway_base_url(host)
     clean_model, prefix_hint = _strip_prefix(model.strip(), _COLON_ROUTE_PREFIXES)
-    known_endpoints = tuple(endpoints) or _lookup_cached_endpoints(normalized_host, clean_model)
+    with _CACHE_LOCK:
+        entry = _HOST_CACHE.get(normalized_host)
+    routes = entry.endpoints_by_model if entry else {}
+    known_endpoints = tuple(endpoints) or routes.get(clean_model, ())
     if not known_endpoints and prefix_hint is None:
         stripped, slash_hint = _strip_prefix(clean_model, _SLASH_ROUTE_PREFIXES)
         if slash_hint is not None:
-            stripped_endpoints = _lookup_cached_endpoints(normalized_host, stripped)
+            stripped_endpoints = routes.get(stripped, ())
             if stripped_endpoints or slash_hint == "typesafe":
                 clean_model, prefix_hint, known_endpoints = (
                     stripped,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from unittest.mock import Mock
 
 import dspy
 import httpx
@@ -402,6 +403,20 @@ def test_gateway_route_preserves_slash_catalog_ids_and_prefix_hints() -> None:
     )
 
 
+def test_gateway_routes_survive_decision_cache_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_gateway.time, "monotonic", lambda: 0.0)
+    llm.record_gateway_models(
+        GATEWAY_HOST,
+        [("claude-sonnet-4-6", ["/anthropic/v1/messages"]), ("custom", ["/openai/v1/responses"])],
+    )
+    models = ("anthropic/claude-sonnet-4-6", "custom")
+    before = [llm.compile_gateway_route(GATEWAY_HOST, model) for model in models]
+    monkeypatch.setattr(llm_gateway.time, "monotonic", lambda: llm_gateway._CACHE_TTL_SECONDS + 1)
+    llm.cached_gateway_decision_model(GATEWAY_HOST)
+    llm.record_gateway_models("https://other.example", [])
+    assert [llm.compile_gateway_route(GATEWAY_HOST, model) for model in models] == before
+
+
 def test_gateway_decision_model_ranking_and_bounded_host_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -430,7 +445,7 @@ def test_gateway_decision_model_ranking_and_bounded_host_cache(
     )
     assert llm.cached_gateway_decision_model(GATEWAY_HOST) == "openjev-qwen35-4b"
 
-    # Cache bounds host count and evicts expired entries.
+    # Bound the host count and expire floating decision model choices.
     now = [1000.0]
     monkeypatch.setattr(llm_gateway.time, "monotonic", lambda: now[0])
     llm.invalidate_gateway_cache()
@@ -474,28 +489,23 @@ async def test_auto_bind_floating_decision_model_cold_warm_and_startup_warm(
             },
         ]
     }
-    sync_calls = 0
-
-    def fake_sync_get(self: Any, url: str, headers: dict[str, str] | None = None):
-        nonlocal sync_calls
-        sync_calls += 1
-        assert url == f"{GATEWAY_HOST}/v1/models"
-        assert headers == {"Authorization": f"Bearer {GATEWAY_TOKEN}"}
-        return httpx.Response(200, json=catalog_payload)
-
-    monkeypatch.setattr(httpx.Client, "get", fake_sync_get)
+    get = Mock(return_value=httpx.Response(200, json=catalog_payload))
+    monkeypatch.setattr(httpx.Client, "get", get)
     settings = _gateway_settings()  # default decision_model == "typesafe:jev-latest"
 
     # Cold cache discovers concrete gateway decision model synchronously.
     dlm = llm.resolve_decision_lm(settings)
     assert dlm.model == "typesafe:typesafeai-jev-1-16-0"
     assert dlm.kwargs["api_base"] == f"{GATEWAY_HOST}/typesafe"
-    assert sync_calls == 1
+    get.assert_called_once_with(
+        f"{GATEWAY_HOST}/v1/models", headers={"Authorization": f"Bearer {GATEWAY_TOKEN}"}
+    )
+    get.reset_mock()
 
     # Warm cache reuses discovered model without hitting network again.
     dlm_warm = llm.resolve_decision_lm(settings)
     assert dlm_warm.model == "typesafe:typesafeai-jev-1-16-0"
-    assert sync_calls == 1
+    get.assert_not_called()
 
     # Cold cache network failure safely returns None from helper.
     llm.invalidate_gateway_cache()
