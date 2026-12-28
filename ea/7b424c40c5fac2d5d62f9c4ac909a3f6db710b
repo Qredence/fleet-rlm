@@ -1,0 +1,55 @@
+backend/src/fleet_rlm/activity.py
+  s_15b824db7842eb::t_3b9d588ba17fe0 19,21-22,26-47,54-57,59
+backend/src/fleet_rlm/config.py
+  s_15b824db7842eb::t_babdd938fc10f3 107-110
+backend/src/fleet_rlm/db/auth.py
+  s_15b824db7842eb::t_c75d0ba2922c58 46-47
+backend/src/fleet_rlm/db/memories.py
+  s_15b824db7842eb::t_048b5090018040 304-313
+backend/src/fleet_rlm/db/projects.py
+  s_15b824db7842eb::t_bbb23b4f39e58a 57-58
+backend/src/fleet_rlm/db/skills.py
+  s_15b824db7842eb::t_d40443587036c3 49-55
+backend/src/fleet_rlm/http/memories.py
+  s_15b824db7842eb::t_10fdee505eb6fe 438-447,463,488
+backend/src/fleet_rlm/http/sessions.py
+  s_15b824db7842eb::t_27130426d3d049 266-267
+backend/tests/api/test_multi_user_isolation.py
+  s_15b824db7842eb::t_6975649d06ff22 96-139,289-298
+backend/tests/api/test_projects.py
+  s_15b824db7842eb::t_cd2d5a17c6d133 964-971
+backend/tests/support/api.py
+  s_15b824db7842eb::t_3fa20efaae1901 91-92
+backend/tests/test_activity.py
+  s_15b824db7842eb::t_b895d6352672b9 256,263-285
+backend/tests/test_auth.py
+  s_15b824db7842eb::t_fab4272c31302e 101-111,118
+backend/tests/test_db_schema.py
+  s_15b824db7842eb::t_f261e96642efa0 3,22,269-343
+docs/designs/neon-auth-multi-user.md
+  s_15b824db7842eb::t_5209528e848e89 224
+docs/runbooks/operating-fleet-rlm.md
+  s_15b824db7842eb::t_e32d84a8087968 98
+frontend/src/App.test.tsx
+  s_15b824db7842eb::t_41983d8557823c 11,77,613
+frontend/src/lib/auth.test.ts
+  s_15b824db7842eb::t_b7f18e18eda6f2 295-296,300-329
+frontend/src/lib/auth.ts
+  s_15b824db7842eb::t_445c30a1198a66 231-240,377,393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ea7b424c40c5fac2d5d62f9c4ac909a3f6db710b",
+  "prompts": {},
+  "sessions": {
+    "s_15b824db7842eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "700043b7-1ead-43bd-989e-cef9a27daf0f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
