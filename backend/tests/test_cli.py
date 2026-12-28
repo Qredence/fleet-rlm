@@ -317,6 +317,15 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
     assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == name
 
 
+@pytest.mark.parametrize("name", ["NEON_AI_GATEWAY_BASE_URL", "FLEET_NEON_AI_GATEWAY_BASE_URL"])
+def test_invalid_gateway_url_reports_accepted_names(workdir: Path, name: str) -> None:
+    _configure(**{name: "invalid-url"})
+    result = runner.invoke(cli.app, ["sandbox"])
+    assert result.exit_code == 1
+    assert name in result.output
+    assert "FLEET_FLEET_" not in result.output
+
+
 def test_commands_without_configuration_point_to_init(workdir: Path) -> None:
     result = runner.invoke(cli.app, ["sandbox"])
     assert result.exit_code == 1

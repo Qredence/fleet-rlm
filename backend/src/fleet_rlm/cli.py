@@ -67,12 +67,11 @@ def _fail(tk: RichToolkit, message: str, hint: str = "") -> typer.Exit:
 
 
 def _setting_env_label(field_name: str) -> str:
-    aliases = {
-        "neon_ai_gateway_base_url": "NEON_AI_GATEWAY_BASE_URL",
-        "neon_ai_gateway_token": "NEON_AI_GATEWAY_TOKEN",
-        "tavily_api_key": "TAVILY_API_KEY",
-    }
-    return aliases.get(field_name, f"FLEET_{field_name.upper()}")
+    name = field_name.upper().removeprefix("FLEET_")
+    if name.startswith("NEON_AI_GATEWAY_"):
+        # Pydantic reports the first alias even when the other spelling was used.
+        return f"{name} or FLEET_{name}"
+    return name if name == "TAVILY_API_KEY" else f"FLEET_{name}"
 
 
 def _settings(tk: RichToolkit) -> Settings:
