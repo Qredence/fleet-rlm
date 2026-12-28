@@ -10,7 +10,7 @@ from .. import db as store
 from ..db.projects import assert_project_member, lock_member
 from ..skills import MAX_SKILL_BYTES
 from ..storage import StorageIntegrityError
-from .access import AdminDep, PrincipalDep
+from .access import AccountDep, AdminDep, PrincipalDep
 from .dependencies import RuntimeDep, skill_registry
 from .stored_files import read_workspace_file, workspace_file
 
@@ -37,15 +37,17 @@ class SkillInstall(BaseModel, extra="forbid"):
 
 @router.get("")
 async def list_skills(
-    runtime: RuntimeDep, principal: PrincipalDep, project_id: UUID | None = None
+    runtime: RuntimeDep,
+    principal: PrincipalDep,
+    account: AccountDep,
+    project_id: UUID | None = None,
 ) -> list[SkillView]:
     if project_id is not None:
         async with runtime.sessionmaker() as db:
             await assert_project_member(db, project_id, principal.user_id)
     registry = await skill_registry(runtime, project_id)
-    return [
-        SkillView.model_validate(skill) for skill in registry.available_skills(runtime.settings)
-    ]
+    settings = account.scope(runtime.settings)
+    return [SkillView.model_validate(skill) for skill in registry.available_skills(settings)]
 
 
 @router.get("/{name}")
@@ -53,6 +55,7 @@ async def get_skill(
     name: str,
     runtime: RuntimeDep,
     principal: PrincipalDep,
+    account: AccountDep,
     project_id: UUID | None = None,
 ) -> SkillDetail:
     if project_id is not None:
@@ -60,7 +63,7 @@ async def get_skill(
             await assert_project_member(db, project_id, principal.user_id)
     registry = await skill_registry(runtime, project_id)
     skill = registry.pin_names().get(name)
-    if skill and not skill.unavailable_reason(runtime.settings):
+    if skill and not skill.unavailable_reason(account.scope(runtime.settings)):
         return SkillDetail.model_validate(skill)
     raise HTTPException(404, "Skill not found")
 

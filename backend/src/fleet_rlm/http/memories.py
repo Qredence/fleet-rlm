@@ -15,13 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db as store
 from .. import memory as memories_api
+from ..accounts import Account, require_account_keys
 from ..auth import Principal
 from ..config import Settings
 from ..db.core import lock_session
 from ..db.projects import assert_project_member, lock_active_project
 from ..runtime import Runtime
 from ..tracing import active_span, record, root_trace
-from .access import PrincipalDep
+from .access import AccountDep, PrincipalDep
 from .dependencies import DbDep, RuntimeDep
 from .models import effective_settings, open_decision_lm, open_sub_lm
 
@@ -365,12 +366,13 @@ async def delete_memory(memory_id: UUID, db: DbDep, principal: PrincipalDep) -> 
 
 async def _suggest_procedure_scope(
     runtime: Runtime,
+    account: Account,
     effective: Settings,
     run_id: UUID,
     draft: memories_api.ProcedureDraft,
 ) -> store.MemoryScope:
     try:
-        async with asyncio.timeout(5), open_decision_lm(runtime, effective) as decision_lm:
+        async with asyncio.timeout(5), open_decision_lm(runtime, account, effective) as decision_lm:
             return await memories_api.recommend_procedure_scope(draft, lm=decision_lm)
     except Exception as error:
         _LOG.warning(
@@ -391,6 +393,8 @@ def _record_refinement_error(outcome: str, error: BaseException) -> None:
 
 async def _run_refinement(
     runtime: Runtime,
+    account: Account,
+    keys: tuple[str, ...],
     effective: Settings,
     turn: TurnSource,
     run: store.Run,
@@ -405,12 +409,13 @@ async def _run_refinement(
             enabled=runtime.tracing_enabled,
             session_id=str(turn.session_id),
             tags=tags,
+            secrets=keys,
         ),
         dspy.context(disable_history=True),
     ):
         try:
             try:
-                async with asyncio.timeout(60), open_sub_lm(runtime, effective) as sub_lm:
+                async with asyncio.timeout(60), open_sub_lm(runtime, account, effective) as sub_lm:
                     draft = await memories_api.refine_turn(
                         run.prompt, skills, observations, lm=sub_lm
                     )
@@ -421,7 +426,9 @@ async def _run_refinement(
                 if active_span() is not None:
                     record(mlflow.update_current_trace, tags={"fleet.outcome": "completed"})
                 return None
-            suggested_scope = await _suggest_procedure_scope(runtime, effective, run.id, draft)
+            suggested_scope = await _suggest_procedure_scope(
+                runtime, account, effective, run.id, draft
+            )
         except asyncio.CancelledError as error:
             _record_refinement_error("cancelled", error)
             raise
@@ -447,7 +454,7 @@ async def _refined_view(
 
 @router.post("")
 async def refine_turn(
-    turn: TurnSource, runtime: RuntimeDep, principal: PrincipalDep
+    turn: TurnSource, runtime: RuntimeDep, principal: PrincipalDep, account: AccountDep
 ) -> RefineTurnView:
     """Learn a procedure from a completed turn."""
     async with runtime.sessionmaker() as db:
@@ -464,9 +471,12 @@ async def refine_turn(
     skills, observations = memories_api.refinement_evidence(run.ui_parts)
     if not observations:
         raise HTTPException(409, "This turn has no saved steps to learn from")
-    effective = await effective_settings(runtime)
+    keys = await require_account_keys(runtime.sessionmaker, runtime.settings, account)
+    effective = await effective_settings(runtime, account)
     try:
-        refined = await _run_refinement(runtime, effective, turn, run, skills, observations)
+        refined = await _run_refinement(
+            runtime, account, keys, effective, turn, run, skills, observations
+        )
     except TimeoutError as error:
         raise HTTPException(504, "Saving the procedure timed out. Try again.") from error
     except Exception as error:

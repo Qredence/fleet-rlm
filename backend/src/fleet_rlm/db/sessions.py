@@ -1,6 +1,6 @@
 """Sessions, their runs, and turn history."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any
 from uuid import UUID
@@ -45,7 +45,7 @@ async def insert_session(
     model_override: str | None = None,
 ) -> Session:
     await lock_active_project(connection, project_id, user_id=user_id)
-    await lock_model_providers(connection, (model_override,))
+    await lock_model_providers(connection, (model_override,), owner=None)
     session = Session(title=title, model_override=model_override, project_id=project_id)
     connection.add(session)
     return session
@@ -135,8 +135,12 @@ async def start_run(
     *,
     user_id: str,
     max_concurrent_turns_per_user: int = 0,
+    models: Mapping[str, str] | None = None,
 ) -> Run:
-    """Admit a turn. `admit` checks the frozen project policy and may reject it."""
+    """Admit a turn. `admit` checks the frozen project policy and may reject it.
+
+    `models` are the choices of a user with their own keys. They replace the workspace's.
+    """
     busy = TurnConflictError(f"Session {session_id} already has a running turn")
     with on_conflict(RUNNING_INDEX, busy):
         async with db.begin() as connection:
@@ -179,8 +183,10 @@ async def start_run(
                 session_id=session_id,
                 prompt=prompt,
                 project_revision=project.revision,
-                # Freeze the nonsecret workspace overrides this turn runs with.
-                settings_snapshot=func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
+                # Freeze the nonsecret settings this turn runs with.
+                settings_snapshot=func.coalesce(
+                    overrides.scalar_subquery(), literal({}, JSONB)
+                ).concat(literal(dict(models or {}), JSONB)),
                 project_policy=policy,
             )
             return (await connection.scalars(run.returning(Run))).one()

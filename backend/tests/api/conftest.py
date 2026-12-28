@@ -141,6 +141,8 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "publish_turn_inputs", store.publish_turn_inputs)
     monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "start_run", store.start_run)
+    for name in ("get_user_account", "update_user_models", "set_tavily_key"):
+        monkeypatch.setattr(db, name, getattr(store, name))
     monkeypatch.setattr(db, "finish_run", finish)
     monkeypatch.setattr(db, "list_session_files", list_files)
     monkeypatch.setattr(db, "get_session_ui_message_page", ui_messages)

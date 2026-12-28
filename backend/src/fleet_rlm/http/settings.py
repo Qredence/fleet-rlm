@@ -7,9 +7,10 @@ from pydantic import BaseModel
 
 from .. import db as store
 from .. import llm
+from ..accounts import SERVER_ACCOUNT, Account
 from ..config import ProviderDialect, Settings
 from ..runtime import Runtime
-from .access import AdminDep, PrincipalDep
+from .access import AccountDep, AdminDep, PrincipalDep
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
     CatalogModel,
@@ -78,10 +79,14 @@ def _llm_credential_source(base: Settings) -> LlmCredentialSource:
 
 
 async def _workspace_settings_view(
-    runtime: Runtime, raw_overrides: dict[str, Any], *, include_status: bool
+    runtime: Runtime, account: Account, raw_overrides: dict[str, Any], *, include_status: bool
 ) -> WorkspaceSettingsView:
     overrides = llm.sanitize_overrides(raw_overrides)
     base = runtime.settings
+    if account.owner is not None:
+        # A user sees the workspace's limits with their own models.
+        base = llm.merge_settings(account.scope(base), dict.fromkeys(account.models, ""))
+        overrides |= account.models
     effective = llm.merge_settings(base, overrides)
     status = None
     if include_status:
@@ -120,12 +125,12 @@ async def _workspace_settings_view(
 
 
 @router.get("/models")
-async def list_models(runtime: RuntimeDep, response: Response) -> ModelCatalog:
+async def list_models(runtime: RuntimeDep, response: Response, account: AccountDep) -> ModelCatalog:
     """The models of the providers added in Settings."""
-    effective = await effective_settings(runtime)
+    effective = await effective_settings(runtime, account)
     response.headers["Cache-Control"] = "private, no-store"
     models = []
-    for provider in await store.list_llm_providers(runtime.sessionmaker):
+    for provider in await store.list_llm_providers(runtime.sessionmaker, owner=account.owner):
         roles: dict[str, llm.ModelRoleKind] = {
             model.id: ("decision" if provider.dialect == "typesafe" else model.role)
             for model in cached_models(provider)
@@ -155,17 +160,23 @@ async def list_models(runtime: RuntimeDep, response: Response) -> ModelCatalog:
 
 @router.get("/chat-model")
 async def preview_chat_model(
-    response: Response, runtime: RuntimeDep, model: str | None = None
+    response: Response, runtime: RuntimeDep, account: AccountDep, model: str | None = None
 ) -> ChatModel:
     """Resolve supported effort choices before creating a thread."""
     response.headers["Cache-Control"] = "private, no-store"
-    return await primary_chat_model(runtime, await effective_settings(runtime), model)
+    return await primary_chat_model(
+        runtime, account, await effective_settings(runtime, account), model
+    )
 
 
 @router.get("")
-async def get_settings(runtime: RuntimeDep, principal: PrincipalDep) -> WorkspaceSettingsView:
+async def get_settings(
+    runtime: RuntimeDep, principal: PrincipalDep, account: AccountDep
+) -> WorkspaceSettingsView:
     overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, overrides, include_status=principal.is_admin)
+    return await _workspace_settings_view(
+        runtime, account, overrides, include_status=principal.is_admin
+    )
 
 
 @router.patch("")
@@ -175,17 +186,17 @@ async def patch_settings(
     changes = payload.model_dump(exclude_unset=True)
     if payload.decision_model is not None:
         try:
-            await validate_decision_model(runtime, payload.decision_model)
+            await validate_decision_model(runtime, SERVER_ACCOUNT, payload.decision_model)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
     if changes:
         overrides = await store.update_workspace_settings_overrides(runtime.sessionmaker, changes)
     else:
         overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, overrides, include_status=True)
+    return await _workspace_settings_view(runtime, SERVER_ACCOUNT, overrides, include_status=True)
 
 
 @router.delete("")
 async def reset_settings(runtime: RuntimeDep, _admin: AdminDep) -> WorkspaceSettingsView:
     overrides = await store.reset_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, overrides, include_status=True)
+    return await _workspace_settings_view(runtime, SERVER_ACCOUNT, overrides, include_status=True)

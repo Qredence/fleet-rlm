@@ -34,7 +34,10 @@ class SkillDefinition:
         if host_tools_path(self) is None:
             return "Fleet's host web tools require the bundled web-research skill."
         if not settings.tavily_api_key:
-            return "Configure TAVILY_API_KEY on the Fleet host to use web-research."
+            return (
+                "web-research needs a Tavily API key. Add yours in Settings, "
+                "or configure TAVILY_API_KEY on the Fleet host."
+            )
         return None
 
 

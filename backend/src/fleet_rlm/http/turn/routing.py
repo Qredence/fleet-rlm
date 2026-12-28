@@ -85,7 +85,10 @@ async def route_turn_skills(
     model_name = effective.decision_model
     try:
         with dspy.context(disable_history=True):
-            async with asyncio.timeout(seconds), open_decision_lm(runtime, effective) as lm:
+            async with (
+                asyncio.timeout(seconds),
+                open_decision_lm(runtime, turn.account, effective) as lm,
+            ):
                 model_name = lm.model
                 return await select_skills_async(
                     effective,

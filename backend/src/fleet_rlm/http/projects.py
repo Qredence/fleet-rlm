@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth import ADMIN_TOKEN_USER_ID
 from ..db import projects as catalog
 from ..db.models import Project, ProjectMember, Skill
-from .access import PrincipalDep
+from .access import AccountDep, PrincipalDep
 from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry, stream_temp_download
 from .publication import (
     Version,
@@ -143,6 +143,7 @@ async def edit_policy(
     db: DbDep,
     runtime: RuntimeDep,
     principal: PrincipalDep,
+    account: AccountDep,
 ) -> ProjectView:
     """Replace the reviewed instructions and Skill policy. Names resolve to installed Skills."""
     async with runtime.sessionmaker() as check_db:
@@ -181,8 +182,9 @@ async def edit_policy(
     except ValidationError as error:
         raise HTTPException(422, "Default Skills must be allowed in the project") from error
     # Admission refuses turns whose default Skill cannot run, so never save one.
+    settings = account.scope(runtime.settings)
     for name in policy.default_pins:
-        if reason := known[name].unavailable_reason(runtime.settings):
+        if reason := known[name].unavailable_reason(settings):
             raise HTTPException(422, f"Default Skill {name} is unavailable. {reason}")
     bundled = {skill.name for skill in runtime.skills.skills}
     referenced_installed = (set(policy.default_pins) | set(policy.skill_allowlist or ())) - bundled

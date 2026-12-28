@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db as store
+from ..accounts import Account
 from ..db.projects import MAX_EDIT_BYTES, lock_member
 from ..interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
 from ..runtime import Runtime
@@ -22,7 +23,7 @@ from ..workspace_files import (
     list_workspace_files,
     read_browsable_workspace_file,
 )
-from .access import PrincipalDep
+from .access import AccountDep, PrincipalDep
 from .dependencies import (
     DbDep,
     RuntimeDep,
@@ -182,14 +183,14 @@ def _browsable_workspace_path(path: str) -> bool:
 
 
 async def _browse_sandbox(
-    runtime: Runtime, session_id: UUID, *, user_id: str
+    runtime: Runtime, account: Account, session_id: UUID, *, user_id: str
 ) -> tuple[AsyncSandbox | None, int]:
     async with runtime.sessionmaker() as db:
         session = await require_session(db, session_id, user_id)
         sandbox_id = session.daytona_sandbox_id
     if sandbox_id is None or session.sandbox_needs_cleanup:
         return None, 0
-    effective = await effective_settings(runtime)
+    effective = await effective_settings(runtime, account)
     try:
         sandbox = await get_running_sandbox(runtime.daytona, sandbox_id)
     except DaytonaError:
@@ -199,9 +200,11 @@ async def _browse_sandbox(
 
 @router.get("/workspace")
 async def browse_workspace(
-    session_id: UUID, runtime: RuntimeDep, principal: PrincipalDep
+    session_id: UUID, runtime: RuntimeDep, principal: PrincipalDep, account: AccountDep
 ) -> list[WorkspaceEntry]:
-    sandbox, timeout = await _browse_sandbox(runtime, session_id, user_id=principal.user_id)
+    sandbox, timeout = await _browse_sandbox(
+        runtime, account, session_id, user_id=principal.user_id
+    )
     async with runtime.sessionmaker() as db:
         records = await store.list_session_files(db, session_id)
     entries = {
@@ -227,7 +230,11 @@ async def browse_workspace(
 
 @router.get("/workspace/{file_path:path}")
 async def download_workspace_entry(
-    session_id: UUID, file_path: str, runtime: RuntimeDep, principal: PrincipalDep
+    session_id: UUID,
+    file_path: str,
+    runtime: RuntimeDep,
+    principal: PrincipalDep,
+    account: AccountDep,
 ) -> Response:
     if not _browsable_workspace_path(file_path):
         raise HTTPException(400, "Invalid workspace path")
@@ -244,7 +251,9 @@ async def download_workspace_entry(
                 runtime, stored, user_id=principal.user_id, max_bytes=1024 * 1024
             )
             return _workspace_response(file_path, content)
-    sandbox, timeout = await _browse_sandbox(runtime, session_id, user_id=principal.user_id)
+    sandbox, timeout = await _browse_sandbox(
+        runtime, account, session_id, user_id=principal.user_id
+    )
     if sandbox is None:
         raise HTTPException(404, "File not found")
     try:

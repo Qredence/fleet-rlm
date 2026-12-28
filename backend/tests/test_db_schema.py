@@ -57,6 +57,7 @@ async def test_schema_revision_check():
 async def test_partial_provider_update_preserves_credentials_and_fences_old_versions(postgres):
     provider = await db.create_llm_provider(
         postgres,
+        owner=None,
         name=str(uuid4()),
         dialect="openai",
         api_key_ciphertext="stored",
@@ -64,26 +65,32 @@ async def test_partial_provider_update_preserves_credentials_and_fences_old_vers
     )
     try:
         updated = await db.update_llm_provider(
-            postgres, provider.id, expected_updated_at=provider.updated_at, default_model=None
+            postgres,
+            provider.id,
+            owner=None,
+            expected_updated_at=provider.updated_at,
+            default_model=None,
         )
         assert updated is not None and updated.default_model is None
         assert updated.api_key_ciphertext == "stored"
         with pytest.raises(db.ProviderConflictError, match="already exists"):
-            await db.create_llm_provider(postgres, name=provider.name, dialect="openai")
+            await db.create_llm_provider(postgres, owner=None, name=provider.name, dialect="openai")
         with pytest.raises(db.ProviderConflictError, match="Provider changed"):
             await db.update_llm_provider(
                 postgres,
                 provider.id,
+                owner=None,
                 expected_updated_at=provider.updated_at,
                 api_key_ciphertext=None,
             )
     finally:
-        await db.delete_llm_provider(postgres, provider.id)
+        await db.delete_llm_provider(postgres, provider.id, owner=None)
 
 
 async def test_llm_provider_branch_env_shape_constraint(postgres):
     valid = await db.create_llm_provider(
         postgres,
+        owner=None,
         name=str(uuid4()),
         dialect="neon_ai_gateway",
         credential_source="branch_env",
@@ -112,7 +119,9 @@ async def test_llm_provider_branch_env_shape_constraint(postgres):
             },
         ):
             with pytest.raises(IntegrityError, match="ck_llm_providers_branch_env_shape"):
-                await db.create_llm_provider(postgres, name=str(uuid4()), **invalid_kwargs)
+                await db.create_llm_provider(
+                    postgres, owner=None, name=str(uuid4()), **invalid_kwargs
+                )
         for missing in (
             {"base_url": None},
             {"api_key_ciphertext": None},
@@ -122,12 +131,13 @@ async def test_llm_provider_branch_env_shape_constraint(postgres):
             with pytest.raises(IntegrityError, match="ck_llm_providers_explicit_gateway"):
                 await db.create_llm_provider(
                     postgres,
+                    owner=None,
                     name=str(uuid4()),
                     dialect="neon_ai_gateway",
                     **(credentials | missing),
                 )
     finally:
-        await db.delete_llm_provider(postgres, valid.id)
+        await db.delete_llm_provider(postgres, valid.id, owner=None)
 
 
 async def test_migration_0033_backfills_existing_projects(isolated_settings):

@@ -1,4 +1,4 @@
-"""Provider registry routes."""
+"""Provider registry routes: the server's for administrators, their own for other users."""
 
 import asyncio
 from datetime import UTC, datetime
@@ -17,11 +17,20 @@ from ..config import (
     scrub_secrets,
 )
 from ..runtime import Runtime
-from .access import require_admin
-from .dependencies import DisplayName, OptionalText, RuntimeDep, display_endpoint_url, refuse_null
+from .access import PrincipalDep, require_key_manager
+from .dependencies import (
+    DisplayName,
+    OptionalText,
+    RuntimeDep,
+    display_endpoint_url,
+    protect_key,
+    refuse_null,
+)
 from .models import cached_models
 
-router = APIRouter(prefix="/providers", tags=["providers"], dependencies=[Depends(require_admin)])
+router = APIRouter(
+    prefix="/providers", tags=["providers"], dependencies=[Depends(require_key_manager)]
+)
 
 
 class LLMProviderView(BaseModel):
@@ -132,27 +141,42 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
 
 
 @router.get("")
-async def list_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
-    providers = await store.list_llm_providers(runtime.sessionmaker)
+async def list_providers(runtime: RuntimeDep, principal: PrincipalDep) -> LLMProviderListResponse:
+    owner = principal.key_owner
+    providers = await store.list_llm_providers(runtime.sessionmaker, owner=owner)
     base = runtime.settings
+    uses_server = owner is None
     return LLMProviderListResponse(
         providers=[_provider_view(provider) for provider in providers],
         dialects=[
             ProviderDialectView.model_validate(spec, from_attributes=True)
             for spec in llm.PROVIDER_DIALECTS.values()
+            if uses_server or spec.hosted
         ],
         encryption_configured=llm.encryption_configured(base),
-        allow_private_endpoints=base.allow_private_llm_endpoints,
-        neon_ai_gateway_configured=base.has_neon_ai_gateway,
-        neon_ai_gateway_host=display_endpoint_url(base.neon_ai_gateway_base_url),
+        allow_private_endpoints=uses_server and base.allow_private_llm_endpoints,
+        neon_ai_gateway_configured=uses_server and base.has_neon_ai_gateway,
+        neon_ai_gateway_host=(
+            display_endpoint_url(base.neon_ai_gateway_base_url) if uses_server else None
+        ),
     )
 
 
-async def _get_provider(runtime: Runtime, provider_id: UUID) -> store.LLMProvider:
-    provider = await store.get_llm_provider(runtime.sessionmaker, provider_id)
+async def _get_provider(
+    runtime: Runtime, provider_id: UUID, owner: str | None
+) -> store.LLMProvider:
+    provider = await store.get_llm_provider(runtime.sessionmaker, provider_id, owner=owner)
     if provider is None:
         raise HTTPException(404, "LLM provider not found")
     return provider
+
+
+def _check_user_endpoint(dialect: ProviderDialect, payload: _ProviderEndpoint) -> None:
+    """Keep users to official addresses, so nobody can point the server at a host of theirs."""
+    if not llm.PROVIDER_DIALECTS[dialect].hosted:
+        raise HTTPException(403, "Only an administrator can add this kind of provider")
+    if payload.base_url is not None or payload.credential_source == "branch_env":
+        raise HTTPException(403, "Only an administrator can set a custom provider address")
 
 
 async def _validated_base(
@@ -208,38 +232,29 @@ def _require_gateway_key(dialect: ProviderDialect, key: str | None) -> None:
         raise HTTPException(422, "Explicit Neon AI Gateway credentials require an API key")
 
 
-def _protected_key(runtime: Runtime, key: str | None) -> tuple[str | None, str | None]:
-    """Encrypt a key and return it with the hint that Settings shows."""
-    if key is None:
-        return None, None
-    if not llm.encryption_configured(runtime.settings):
-        raise HTTPException(
-            400,
-            "FLEET_CREDENTIALS_ENCRYPTION_KEY must be configured on the server to save API "
-            "keys (keyless local endpoints like Ollama/vLLM work without an API key).",
-        )
-    try:
-        ciphertext = llm.encrypt_secret(key, runtime.settings)
-    except llm.CredentialEncryptionError as error:
-        raise HTTPException(400, str(error)) from error
-    return ciphertext, llm.mask_secret_hint(key)
-
-
 @router.post("", status_code=201)
 async def create_provider(
-    payload: LLMProviderCreate,
-    runtime: RuntimeDep,
+    payload: LLMProviderCreate, runtime: RuntimeDep, principal: PrincipalDep
 ) -> LLMProviderView:
     spec = llm.PROVIDER_DIALECTS[payload.dialect]
+    if principal.key_owner is not None:
+        _check_user_endpoint(payload.dialect, payload)
+        if payload.submitted_key is None:
+            raise HTTPException(422, "Enter an API key for this provider")
     source = _resolve_create_credential_source(payload)
     if source == "branch_env":
         base_url, ciphertext, hint = None, None, None
     else:
         base_url = await _validated_base(runtime, payload.dialect, payload.base_url)
         _require_gateway_key(payload.dialect, payload.submitted_key)
-        ciphertext, hint = _protected_key(runtime, payload.submitted_key)
+        ciphertext, hint = (
+            protect_key(runtime.settings, payload.submitted_key)
+            if payload.submitted_key
+            else (None, None)
+        )
     created = await store.create_llm_provider(
         runtime.sessionmaker,
+        owner=principal.key_owner,
         name=payload.name,
         dialect=payload.dialect,
         credential_source=source,
@@ -297,8 +312,8 @@ async def _apply_explicit_update(
     if payload.clears_key:
         changes |= {"api_key_ciphertext": None, "api_key_hint": None}
     elif payload.submitted_key:
-        changes["api_key_ciphertext"], changes["api_key_hint"] = _protected_key(
-            runtime, payload.submitted_key
+        changes["api_key_ciphertext"], changes["api_key_hint"] = protect_key(
+            runtime.settings, payload.submitted_key
         )
     elif endpoint_changed and existing.api_key_ciphertext:
         raise HTTPException(422, "Replace or clear the saved API key when changing the endpoint")
@@ -311,10 +326,16 @@ async def update_provider(
     provider_id: UUID,
     payload: LLMProviderUpdate,
     runtime: RuntimeDep,
+    principal: PrincipalDep,
 ) -> LLMProviderView:
-    existing = await _get_provider(runtime, provider_id)
+    owner = principal.key_owner
+    existing = await _get_provider(runtime, provider_id, owner)
     changes = payload.model_dump(exclude_unset=True, exclude={"api_key", "clear_api_key"})
     dialect = payload.dialect or existing.dialect
+    if owner is not None:
+        _check_user_endpoint(dialect, payload)
+        if payload.clears_key:
+            raise HTTPException(422, "Replace the API key, or delete the provider")
     source = payload.credential_source or existing.credential_source
     if source == "branch_env":
         endpoint_changed = _apply_branch_env_update(existing, payload, dialect, changes)
@@ -325,7 +346,11 @@ async def update_provider(
     if endpoint_changed or "api_key_ciphertext" in changes:
         changes |= {"cached_models_json": [], "last_tested_at": None}
     updated = await store.update_llm_provider(
-        runtime.sessionmaker, provider_id, expected_updated_at=existing.updated_at, **changes
+        runtime.sessionmaker,
+        provider_id,
+        owner=owner,
+        expected_updated_at=existing.updated_at,
+        **changes,
     )
     if updated is None:
         raise HTTPException(404, "LLM provider not found")
@@ -333,8 +358,10 @@ async def update_provider(
 
 
 @router.delete("/{provider_id}", status_code=204)
-async def delete_provider(provider_id: UUID, runtime: RuntimeDep) -> None:
-    deleted = await store.delete_llm_provider(runtime.sessionmaker, provider_id)
+async def delete_provider(provider_id: UUID, runtime: RuntimeDep, principal: PrincipalDep) -> None:
+    deleted = await store.delete_llm_provider(
+        runtime.sessionmaker, provider_id, owner=principal.key_owner
+    )
     if deleted is None:
         raise HTTPException(404, "LLM provider not found")
 
@@ -384,13 +411,17 @@ def _resolve_probe_credentials(
 
 @router.post("/probe")
 async def probe_provider(
-    payload: LLMProviderProbeRequest,
-    runtime: RuntimeDep,
+    payload: LLMProviderProbeRequest, runtime: RuntimeDep, principal: PrincipalDep
 ) -> LLMProviderProbeResponse:
-    stored = await _get_provider(runtime, payload.provider_id) if payload.provider_id else None
+    owner = principal.key_owner
+    stored = (
+        await _get_provider(runtime, payload.provider_id, owner) if payload.provider_id else None
+    )
     dialect = payload.dialect or (stored.dialect if stored else None)
     if dialect is None:
         raise HTTPException(422, "Provide dialect or an existing provider_id to probe")
+    if owner is not None:
+        _check_user_endpoint(dialect, payload)
     try:
         base_url, key = _resolve_probe_credentials(runtime, payload, stored, dialect)
     except (llm.CredentialEncryptionError, ValueError) as error:
@@ -424,8 +455,9 @@ def _resolve_stored_credentials(
 async def refresh_provider_models(
     provider_id: UUID,
     runtime: RuntimeDep,
+    principal: PrincipalDep,
 ) -> LLMProviderModelsResponse:
-    provider = await _get_provider(runtime, provider_id)
+    provider = await _get_provider(runtime, provider_id, principal.key_owner)
     version = provider.updated_at
     try:
         base_url, key = _resolve_stored_credentials(runtime, provider)
@@ -441,6 +473,7 @@ async def refresh_provider_models(
     updated = await store.update_llm_provider(
         runtime.sessionmaker,
         provider_id,
+        owner=principal.key_owner,
         expected_updated_at=version,
         cached_models_json=[model.model_dump(exclude_none=True) for model in models],
         last_tested_at=datetime.now(UTC),

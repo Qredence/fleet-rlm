@@ -1,5 +1,6 @@
 """Postgres models and short, session-scoped repository operations."""
 
+from .accounts import get_user_account, set_tavily_key, update_user_models
 from .auth import count_unclaimed_workspace_projects, transfer_projects
 from .core import alembic_config_path, check_schema_revision, create_db
 from .files import (
@@ -54,6 +55,7 @@ from .models import (
     StoredObject,
     TerminalStatus,
     TurnConflictError,
+    UserAccount,
     WorkspaceSettings,
 )
 from .optimization_runs import (
@@ -65,6 +67,7 @@ from .optimization_runs import (
     use_version,
 )
 from .providers import (
+    MODEL_ROLES,
     create_llm_provider,
     delete_llm_provider,
     get_llm_provider,

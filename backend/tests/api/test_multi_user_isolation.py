@@ -9,9 +9,8 @@ advisory-locked per-user turn cap when `FLEET_TEST_ISOLATED_DB=1`.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import is_dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -19,64 +18,28 @@ import pytest
 from cryptography.fernet import Fernet
 from dspy.lm15 import BillingError
 from pydantic import SecretStr
+from support.accounts import (
+    ADMIN_TOKEN_AUTH,
+    ALICE,
+    ALICE_AUTH,
+    BOB,
+    BOB_AUTH,
+    CAROL,
+    CAROL_AUTH,
+    enable_neon_auth,
+)
 
 from fleet_rlm import api, db, llm
-from fleet_rlm.auth import ADMIN_TOKEN_USER_ID, AuthError, Principal
+from fleet_rlm.accounts import SERVER_ACCOUNT
+from fleet_rlm.auth import ADMIN_TOKEN_USER_ID
 from fleet_rlm.http import chat as http_chat
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http.turn import memories as turn_memories
 from fleet_rlm.http.turn import state as turn_state
 
-ALICE = Principal(user_id="neon:alice", is_admin=False, auth_kind="neon_jwt", email="a@test")
-BOB = Principal(user_id="neon:bob", is_admin=False, auth_kind="neon_jwt", email="b@test")
-CAROL = Principal(user_id="neon:carol", is_admin=True, auth_kind="neon_jwt", email="c@test")
-
-ALICE_AUTH = {"Authorization": "Bearer jwt-alice"}
-BOB_AUTH = {"Authorization": "Bearer jwt-bob"}
-CAROL_AUTH = {"Authorization": "Bearer jwt-carol"}
-ADMIN_TOKEN = "break-glass-admin"
-ADMIN_TOKEN_AUTH = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
-
-
-class _FakeVerifier:
-    def __init__(self, mapping: dict[str, Principal]) -> None:
-        self._mapping = mapping
-
-    async def verify(self, token: str) -> Principal:
-        if token in self._mapping:
-            return self._mapping[token]
-        raise AuthError(401, "Invalid bearer token")
-
-
-def _enable_neon_auth(runtime, *, admin_token: str | None = ADMIN_TOKEN) -> None:
-    neon_settings = runtime.settings.model_copy(
-        update={
-            "api_bearer_token": None,
-            "provider_admin_token": SecretStr(admin_token) if admin_token else None,
-            "neon_auth_base_url": "https://auth.example.neon.tech/neondb/auth",
-            "neon_auth_jwks_url": "https://auth.example.neon.tech/neondb/auth/.well-known/jwks.json",
-            "admin_user_ids": frozenset({CAROL.user_id}),
-        }
-    )
-    updates = {
-        "settings": neon_settings,
-        "auth_verifier": _FakeVerifier(
-            {
-                "jwt-alice": ALICE,
-                "jwt-bob": BOB,
-                "jwt-carol": CAROL,
-            }
-        ),
-    }
-    api.app.state.runtime = (
-        replace(runtime, **updates)
-        if is_dataclass(runtime) and not isinstance(runtime, type)
-        else SimpleNamespace(**(vars(runtime) | updates))
-    )
-
 
 async def test_offline_admin_token_cannot_create_or_see_projects(offline):
-    _enable_neon_auth(api.app.state.runtime)
+    enable_neon_auth(api.app.state.runtime)
     client = offline.client
 
     listed = await client.get("/api/projects", headers=ADMIN_TOKEN_AUTH)
@@ -94,7 +57,7 @@ async def test_offline_admin_token_cannot_create_or_see_projects(offline):
 
 
 async def test_offline_saved_trace_links_follow_the_current_role(offline):
-    _enable_neon_auth(api.app.state.runtime)
+    enable_neon_auth(api.app.state.runtime)
     for member in (ALICE, CAROL):
         offline.store.add(
             db.ProjectMember(
@@ -113,7 +76,7 @@ async def test_offline_saved_trace_links_follow_the_current_role(offline):
 async def test_offline_revoked_global_memory_is_hidden_when_its_turn_is_refined(
     offline, monkeypatch
 ):
-    _enable_neon_auth(api.app.state.runtime)
+    enable_neon_auth(api.app.state.runtime)
     run = db.Run(id=uuid4(), status="completed", prompt="Reconcile", ui_parts=[])
     memory = db.Memory(
         id=uuid4(),
@@ -140,14 +103,15 @@ async def test_offline_revoked_global_memory_is_hidden_when_its_turn_is_refined(
 async def test_offline_non_admin_gates_on_providers_optimize_settings_and_skills(
     offline, monkeypatch
 ):
-    _enable_neon_auth(api.app.state.runtime)
+    enable_neon_auth(api.app.state.runtime)
     monkeypatch.setattr(db, "fail_silent_optimizations", AsyncMock(return_value=0))
     client = offline.client
 
-    # Providers & Optimize are admin-only across all methods.
-    for path in ("/api/providers", "/api/optimize"):
-        assert (await client.get(path, headers=ALICE_AUTH)).status_code == 403
-        assert (await client.get(path, headers=CAROL_AUTH)).status_code == 200
+    # Optimize is admin-only across all methods. Users manage only their own providers.
+    assert (await client.get("/api/optimize", headers=ALICE_AUTH)).status_code == 403
+    assert (await client.get("/api/optimize", headers=CAROL_AUTH)).status_code == 200
+    for auth in (ALICE_AUTH, CAROL_AUTH):
+        assert (await client.get("/api/providers", headers=auth)).status_code == 200
 
     # Settings GET returns status=None for non-admins; PATCH/DELETE return 403.
     alice_settings = await client.get("/api/settings", headers=ALICE_AUTH)
@@ -176,7 +140,7 @@ async def test_offline_non_admin_gates_on_providers_optimize_settings_and_skills
 
 
 async def test_offline_skills_no_squatting_and_single_row_global_delete(offline):
-    _enable_neon_auth(api.app.state.runtime)
+    enable_neon_auth(api.app.state.runtime)
     # Seed Alice's project + session + skill artifact.
     alice_project = db.Project(
         id=uuid4(),
@@ -306,7 +270,7 @@ async def test_offline_skills_no_squatting_and_single_row_global_delete(offline)
 
 
 async def test_offline_edit_policy_precheck_and_pruning(offline, monkeypatch):
-    _enable_neon_auth(api.app.state.runtime)
+    enable_neon_auth(api.app.state.runtime)
     alice_project = db.Project(
         id=uuid4(),
         name="Alice policy",
@@ -405,7 +369,7 @@ async def test_offline_edit_policy_precheck_and_pruning(offline, monkeypatch):
 
 
 async def test_offline_chat_semaphore_checked_after_membership(offline, monkeypatch):
-    _enable_neon_auth(api.app.state.runtime)
+    enable_neon_auth(api.app.state.runtime)
     alice_project = db.Project(
         id=uuid4(), name="Alice", revision=0, instructions="", default_pins=[], policy_version=0
     )
@@ -443,7 +407,8 @@ async def test_offline_models_deleted_provider_fallback_and_errors(offline, monk
         settings=runtime.settings.model_copy(update={"credentials_encryption_key": SecretStr(key)}),
     )
 
-    async def fake_get_provider(_db, pid: UUID):
+    async def fake_get_provider(_db, pid: UUID, *, owner):
+        assert owner is None
         if pid == ssrf_id:
             return db.LLMProvider(
                 id=ssrf_id,
@@ -470,12 +435,14 @@ async def test_offline_models_deleted_provider_fallback_and_errors(offline, monk
 
     # Deleted provider session override falls back to effective.llm_model in primary_chat_model.
     fallback_model = await http_models.primary_chat_model(
-        runtime, runtime.settings, deleted_ref, fallback_deleted_provider=True
+        runtime, SERVER_ACCOUNT, runtime.settings, deleted_ref, fallback_deleted_provider=True
     )
     assert fallback_model.id == runtime.settings.llm_model
 
     # _resolve_chat_model clears override before llm.settings_lm branch.
-    lm, label, owned = await http_models._resolve_chat_model(runtime, runtime.settings, deleted_ref)
+    lm, label, owned = await http_models._resolve_chat_model(
+        runtime, SERVER_ACCOUNT, runtime.settings, deleted_ref
+    )
     assert lm is runtime.lm and owned is False and runtime.settings.llm_model in label
 
     # Direct preview endpoint GET /api/settings/chat-model?model=provider/<deleted>/x stays 409.
@@ -486,14 +453,16 @@ async def test_offline_models_deleted_provider_fallback_and_errors(offline, monk
     # Malformed provider/ string still raises ValueError (never falls back).
     with pytest.raises(ValueError, match="provider"):
         await http_models._resolve_chat_model(
-            runtime, runtime.settings, "provider/not-a-uuid/gpt-4.1"
+            runtime, SERVER_ACCOUNT, runtime.settings, "provider/not-a-uuid/gpt-4.1"
         )
 
     # Existing provider with SSRF URL error or decrypt error does NOT fall back.
     with pytest.raises(llm.EndpointValidationError):
-        await http_models._resolve_chat_model(runtime, runtime.settings, ssrf_ref)
+        await http_models._resolve_chat_model(runtime, SERVER_ACCOUNT, runtime.settings, ssrf_ref)
     with pytest.raises(llm.CredentialEncryptionError):
-        await http_models._resolve_chat_model(runtime, runtime.settings, decrypt_ref)
+        await http_models._resolve_chat_model(
+            runtime, SERVER_ACCOUNT, runtime.settings, decrypt_ref
+        )
 
 
 async def test_offline_turn_redaction_and_memory_evidence(offline):
@@ -570,7 +539,7 @@ async def _make_user_project_and_session(postgres, user_id: str, name: str) -> t
 
 async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeypatch):
     client, runtime = workspace_api
-    _enable_neon_auth(runtime)
+    enable_neon_auth(runtime)
 
     alice_pid, alice_sid = await _make_user_project_and_session(postgres, ALICE.user_id, "Alice P")
     bob_pid, bob_sid = await _make_user_project_and_session(postgres, BOB.user_id, "Bob P")
@@ -785,16 +754,16 @@ async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeyp
 
         # Single-row provider delete ignores Bob's session model_override.
         provider = await db.create_llm_provider(
-            postgres, name=f"P-{uuid4().hex[:8]}", dialect="openai"
+            postgres, owner=None, name=f"P-{uuid4().hex[:8]}", dialect="openai"
         )
         try:
             async with postgres.begin() as conn:
                 bob_sess = await conn.get(db.Session, bob_sid)
                 assert bob_sess is not None
                 bob_sess.model_override = f"provider/{provider.id}/gpt-4.1"
-            assert await db.delete_llm_provider(postgres, provider.id) is not None
+            assert await db.delete_llm_provider(postgres, provider.id, owner=None) is not None
         finally:
-            await db.delete_llm_provider(postgres, provider.id)
+            await db.delete_llm_provider(postgres, provider.id, owner=None)
 
         # Non-admin self-promotion to global -> 403; non-member promotion -> 404.
         assert (

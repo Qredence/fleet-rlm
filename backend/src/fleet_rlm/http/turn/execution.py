@@ -25,7 +25,7 @@ from ...interpreter import (
 from ...runtime import Runtime
 from ...session_cleanup import sweep_objects
 from ...skills import SkillSelection, load_host_tools, skill_read_tools
-from ...tracing import preview, record
+from ...tracing import model_option_secrets, preview, record
 from ...tracing import span as workspace_span
 from ..models import effective_settings, open_chat_model, open_sub_lm
 from ..publication import result_path
@@ -131,7 +131,7 @@ class TurnExecution:
         self.trace = trace
         self.root_id = str(turn.run_id)
         self.telemetry = rlm.TurnTelemetry()
-        self.activity = RunActivity(secrets=runtime.settings.secrets())
+        self.activity = RunActivity(secrets=(*runtime.settings.secrets(), *turn.account_keys))
         self.stream = ui_stream.UiStream(self.root_id, queue.put)
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
         # How far the turn got. Only a turn that fails or stops reads these back.
@@ -165,7 +165,7 @@ class TurnExecution:
     async def prepare(self) -> _Prepared:
         await self.queue.put(self.stream.start())
         sessionmaker, turn = self.runtime.sessionmaker, self.turn
-        effective = await effective_settings(self.runtime, turn.settings_snapshot)
+        effective = await effective_settings(self.runtime, turn.account, turn.settings_snapshot)
         # Read history after starting the run so it includes the previous completed turn.
         async with sessionmaker() as db:
             session = await db.get(store.Session, turn.session_id)
@@ -303,10 +303,19 @@ class TurnExecution:
         self.stage = "rlm"
         root_lm, self.primary_model = await staged.enter_async_context(
             open_chat_model(
-                self.runtime, settings, session.model_override, session.reasoning_override
+                self.runtime,
+                self.turn.account,
+                settings,
+                session.model_override,
+                session.reasoning_override,
             )
         )
-        sub_lm = await staged.enter_async_context(open_sub_lm(self.runtime, settings))
+        sub_lm = await staged.enter_async_context(
+            open_sub_lm(self.runtime, self.turn.account, settings)
+        )
+        # A key replaced since admission is not among the turn's `account_keys`.
+        for lm in (root_lm, sub_lm):
+            self.activity.protect(*model_option_secrets(lm, None))
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,
@@ -420,7 +429,12 @@ class TurnExecution:
             error_type=type(cause).__name__,
             message=None
             if cancelled
-            else turn_failure_message(error, self.primary_model, is_admin=self.turn.is_admin),
+            else turn_failure_message(
+                error,
+                self.primary_model,
+                is_admin=self.turn.is_admin,
+                own_keys=self.turn.account.owner is not None,
+            ),
             timed_out=timed_out,
         )
 

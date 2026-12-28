@@ -1,72 +1,19 @@
 """Registered model providers and their keys."""
 
 import json
-import socket
 from dataclasses import replace
-from datetime import UTC, datetime
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from support.accounts import MemoryProviders, public_address
 
 from fleet_rlm import api, db, llm
+from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.config import Settings
 from fleet_rlm.http import models as http_models
-
-
-class MemoryProviders:
-    """The provider and settings tables, kept in memory."""
-
-    def __init__(self) -> None:
-        self.rows: dict[UUID, db.LLMProvider] = {}
-        self.overrides: dict[str, object] = {}
-
-    async def get_overrides(self, _sessionmaker) -> dict[str, object]:
-        return dict(self.overrides)
-
-    async def update_overrides(self, _sessionmaker, changes) -> dict[str, object]:
-        for value in changes.values():
-            provider_id = db.model_provider_id(value)
-            if provider_id is not None and provider_id not in self.rows:
-                raise db.ProviderConflictError("The selected provider no longer exists")
-        merged = self.overrides | changes
-        self.overrides = {name: value for name, value in merged.items() if value is not None}
-        return dict(self.overrides)
-
-    async def list(self, _sessionmaker) -> list[db.LLMProvider]:
-        return sorted(self.rows.values(), key=lambda row: (row.name, row.id))
-
-    async def get(self, _sessionmaker, provider_id) -> db.LLMProvider | None:
-        return self.rows.get(provider_id)
-
-    async def create(self, _sessionmaker, **values) -> db.LLMProvider:
-        now = datetime.now(UTC)
-        row = db.LLMProvider(id=uuid4(), created_at=now, updated_at=now, **values)
-        self.rows[row.id] = row
-        return row
-
-    async def update(self, _sessionmaker, provider_id, *, expected_updated_at=None, **values):
-        row = self.rows.get(provider_id)
-        if row is not None:
-            if expected_updated_at not in (None, row.updated_at):
-                raise db.ProviderConflictError("Provider changed during the request; retry")
-            for key, value in values.items():
-                setattr(row, key, value)
-            row.updated_at = datetime.now(UTC)
-        return row
-
-    async def delete(self, _sessionmaker, provider_id) -> db.LLMProvider | None:
-        db.providers._guard_workspace_provider_removal(self.overrides, provider_id)
-        return self.rows.pop(provider_id, None)
-
-
-def _public_address(host: str, port: int, **_kwargs):
-    """Resolve test names to a public address without a network."""
-    address = "127.0.0.1" if host == "localhost" else host
-    address = address if address[0].isdigit() else "93.184.216.34"
-    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
 
 
 @pytest.fixture
@@ -82,7 +29,7 @@ def providers(offline, monkeypatch):
         "update_workspace_settings_overrides": store.update_overrides,
     }.items():
         monkeypatch.setattr(db, name, method)
-    monkeypatch.setattr(llm.endpoints.socket, "getaddrinfo", _public_address)
+    monkeypatch.setattr(llm.endpoints.socket, "getaddrinfo", public_address)
     key = SecretStr(Fernet.generate_key().decode("ascii"))
     settings = offline.settings.model_copy(
         update={
@@ -137,8 +84,8 @@ async def test_registered_typesafe_workspace_decision_model(providers):
     assert loaded.json()["effective"]["decision_model"] == qualified
 
     runtime = api.app.state.runtime
-    effective = await http_models.effective_settings(runtime)
-    async with http_models.open_decision_lm(runtime, effective) as lm:
+    effective = await http_models.effective_settings(runtime, SERVER_ACCOUNT)
+    async with http_models.open_decision_lm(runtime, SERVER_ACCOUNT, effective) as lm:
         assert lm.model == "typesafe:jev-preview"
         assert lm.kwargs["api_key"] == "test-typesafe-key"
 
@@ -272,7 +219,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     qualified = f"provider/{provider_id}/gpt-4.1"
     async with http_models.open_chat_model(
-        api.app.state.runtime, providers.settings, qualified
+        api.app.state.runtime, SERVER_ACCOUNT, providers.settings, qualified
     ) as (lm, label):
         assert label == "Primary Gateway · gpt-4.1"
         assert lm.kwargs["api_base"] == "https://gateway.example.com/v1"
@@ -282,11 +229,11 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
         update={"llm_model": qualified, "sub_llm_model": qualified}
     )
     async with (
-        http_models.open_chat_model(api.app.state.runtime, defaults, None) as (
+        http_models.open_chat_model(api.app.state.runtime, SERVER_ACCOUNT, defaults, None) as (
             primary,
             inherited_label,
         ),
-        http_models.open_sub_lm(api.app.state.runtime, defaults) as sub,
+        http_models.open_sub_lm(api.app.state.runtime, SERVER_ACCOUNT, defaults) as sub,
     ):
         assert inherited_label == label
         assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == expected_base
@@ -349,11 +296,13 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert len(refreshed["provider"]["cached_models"]) == 2
     assert refreshed["provider"]["last_tested_at"] is not None
     runtime = api.app.state.runtime
-    model = await http_models.primary_chat_model(runtime, providers.settings, qualified)
+    model = await http_models.primary_chat_model(
+        runtime, SERVER_ACCOUNT, providers.settings, qualified
+    )
     assert model.efforts == ("low", "max")
 
     async def rotate_during_fetch(*args, **kwargs):
-        await providers.store.update(None, UUID(provider_id), default_model="updated")
+        await providers.store.update(None, UUID(provider_id), owner=None, default_model="updated")
         return []
 
     with monkeypatch.context() as racing:
@@ -444,13 +393,13 @@ async def test_primary_chat_model_uses_dspy_model_prefix_env_base_url(
     base_settings = settings.model_copy(
         update={"llm_model": "openai_chat:gpt-6-luna", "llm_base_url": None}
     )
-    direct = await http_models.primary_chat_model(None, base_settings, None)  # type: ignore[arg-type]
+    direct = await http_models.primary_chat_model(None, SERVER_ACCOUNT, base_settings, None)  # type: ignore[arg-type]
     assert direct.efforts == ("low", "medium", "high")
 
     monkeypatch.setenv("OPENAI_CHAT_API_BASE", "https://gateway.example/v1")
-    gateway = await http_models.primary_chat_model(None, base_settings, None)  # type: ignore[arg-type]
+    gateway = await http_models.primary_chat_model(None, SERVER_ACCOUNT, base_settings, None)  # type: ignore[arg-type]
     assert gateway.efforts == ()
 
     explicit = base_settings.model_copy(update={"llm_base_url": "https://api.openai.com/v1"})
-    explicit_direct = await http_models.primary_chat_model(None, explicit, None)  # type: ignore[arg-type]
+    explicit_direct = await http_models.primary_chat_model(None, SERVER_ACCOUNT, explicit, None)  # type: ignore[arg-type]
     assert explicit_direct.efforts == ("low", "medium", "high")

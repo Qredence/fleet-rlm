@@ -150,14 +150,16 @@ async def test_models_match_the_migrated_schema(db: SessionFactory) -> None:
 
 async def test_session_override_does_not_block_provider_deletion(db: SessionFactory) -> None:
     project = await _make_project(db, "Provider override")
-    provider = await create_llm_provider(db, name=f"Session provider {uuid4()}", dialect="openai")
+    provider = await create_llm_provider(
+        db, owner=None, name=f"Session provider {uuid4()}", dialect="openai"
+    )
     try:
         model = f"provider/{provider.id.hex.upper()}/gpt-4.1"
         session = await create_session(
             db, project_id=project.id, user_id=WORKSPACE_USER_ID, model_override=model
         )
         try:
-            assert await delete_llm_provider(db, provider.id) is not None
+            assert await delete_llm_provider(db, provider.id, owner=None) is not None
             assert (
                 await get_session_or_raise(db, session.id, user_id=WORKSPACE_USER_ID)
             ).model_override == model
@@ -168,7 +170,7 @@ async def test_session_override_does_not_block_provider_deletion(db: SessionFact
         finally:
             await _delete_projects(db, project.id)
     finally:
-        await delete_llm_provider(db, provider.id)
+        await delete_llm_provider(db, provider.id, owner=None)
 
 
 async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> None:
