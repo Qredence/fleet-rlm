@@ -9,7 +9,7 @@ license-files = ["LICENSE", "skills/THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Qredence" }]
 keywords = [
     "dspy",
-    "llm",
+    "llm | auth",
     "daytona",
     "recursive-language-model",
     "rlm",
@@ -51,6 +51,7 @@ dependencies = [
     "pyyaml>=6.0.2,<7",
     "mlflow-skinny>=3.18.0,<3.20",
     "cryptography>=50.0.2,<52",
+    "pyjwt>=2.10,<3",
 ]
 
 [project.scripts]
@@ -163,7 +164,7 @@ layers = [
     "tools | memory | rlm | skills | interpreter | db | storage",
     "activity",
     "tracing",
-    "llm",
+    "llm | auth",
     "config | resources",
 ]
 
@@ -197,6 +198,12 @@ name = "Only storage imports the S3 SDK"
 type = "protected"
 protected_modules = ["boto3", "botocore"]
 allowed_importers = ["fleet_rlm.storage"]
+
+[[tool.importlinter.contracts]]
+name = "Only auth imports jwt"
+type = "protected"
+protected_modules = ["jwt"]
+allowed_importers = ["fleet_rlm.auth"]
 
 # `pnpm build` writes the web app to web/, which Git ignores.
 [tool.hatch.build]

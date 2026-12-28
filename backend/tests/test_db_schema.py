@@ -1,5 +1,6 @@
 """The schema revision that startup requires, and saved model providers."""
 
+import importlib.util
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,11 +9,14 @@ from uuid import uuid4
 
 import pytest
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.exc import IntegrityError
 
 from fleet_rlm import db
+from fleet_rlm.config import WORKSPACE_USER_ID
 
 
 async def test_schema_revision_check():
@@ -121,3 +125,140 @@ async def test_llm_provider_branch_env_shape_constraint(postgres):
                 )
     finally:
         await db.delete_llm_provider(postgres, valid.id)
+
+
+async def test_migration_0033_backfills_existing_projects(postgres):
+    migration_path = (
+        Path(__file__).resolve().parents[1] / "alembic/versions/0033_neon_auth_tenancy.py"
+    )
+    spec = importlib.util.spec_from_file_location("migration_0033", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    schema = f"tmp_0033_{uuid4().hex[:12]}"
+    project_id = uuid4()
+    try:
+        async with postgres.begin() as connection:
+            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            await connection.execute(text("CREATE TABLE projects (id UUID PRIMARY KEY)"))
+            await connection.execute(
+                text("INSERT INTO projects (id) VALUES (:pid)"), {"pid": project_id}
+            )
+            sync_conn = await connection.connection()
+
+            def run_upgrade(conn):
+                with Operations.context(MigrationContext.configure(conn)):
+                    migration.upgrade()
+
+            await sync_conn.run_sync(run_upgrade)
+            rows = (
+                await connection.execute(
+                    text("SELECT project_id, user_id, role FROM project_members")
+                )
+            ).all()
+            assert rows == [(project_id, WORKSPACE_USER_ID, "owner")]
+            with pytest.raises(IntegrityError, match="ck_project_members_user_id"):
+                async with connection.begin_nested():
+                    await connection.execute(
+                        text(
+                            "INSERT INTO project_members (project_id, user_id, role) "
+                            "VALUES (:pid, 'fleet:admin-token', 'owner')"
+                        ),
+                        {"pid": project_id},
+                    )
+            with pytest.raises(IntegrityError, match="ck_project_members_role"):
+                async with connection.begin_nested():
+                    await connection.execute(
+                        text(
+                            "INSERT INTO project_members (project_id, user_id, role) "
+                            "VALUES (:pid, 'neon:usr_1', 'viewer')"
+                        ),
+                        {"pid": project_id},
+                    )
+    finally:
+        async with postgres.begin() as connection:
+            await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+
+
+async def test_transfer_projects_and_unclaimed_count(postgres):
+    active_id = uuid4()
+    archived_id = uuid4()
+    running_id = uuid4()
+    session_id = uuid4()
+    target_user = f"neon:usr_{uuid4().hex[:8]}"
+
+    async with postgres.begin() as connection:
+        connection.add_all(
+            [
+                db.Project(id=active_id, name="Active"),
+                db.Project(
+                    id=archived_id,
+                    name="Archived",
+                    archived_at=await connection.scalar(text("SELECT now()")),
+                ),
+                db.Project(id=running_id, name="Running"),
+            ]
+        )
+        await connection.flush()
+        connection.add_all(
+            [
+                db.ProjectMember(project_id=active_id, user_id=WORKSPACE_USER_ID, role="owner"),
+                db.ProjectMember(project_id=archived_id, user_id=WORKSPACE_USER_ID, role="owner"),
+                db.ProjectMember(project_id=running_id, user_id=WORKSPACE_USER_ID, role="owner"),
+                db.Session(id=session_id, project_id=running_id, title="Busy"),
+            ]
+        )
+        await connection.flush()
+        connection.add(
+            db.Run(
+                session_id=session_id,
+                prompt="hi",
+                status="running",
+                project_revision=0,
+                project_policy={},
+            )
+        )
+    try:
+        assert await db.count_unclaimed_workspace_projects(postgres) >= 2
+        with pytest.raises(ValueError, match="must differ"):
+            await db.transfer_projects(postgres, WORKSPACE_USER_ID, WORKSPACE_USER_ID)
+        with pytest.raises(Exception, match="not found"):
+            await db.transfer_projects(postgres, WORKSPACE_USER_ID, target_user, project_id=uuid4())
+        with pytest.raises(Exception, match="active work"):
+            await db.transfer_projects(
+                postgres, WORKSPACE_USER_ID, target_user, project_id=running_id
+            )
+        # Active and archived projects transfer cleanly by ID.
+        assert (
+            await db.transfer_projects(
+                postgres, WORKSPACE_USER_ID, target_user, project_id=active_id
+            )
+            == 1
+        )
+        assert (
+            await db.transfer_projects(
+                postgres, WORKSPACE_USER_ID, target_user, project_id=archived_id
+            )
+            == 1
+        )
+        async with postgres() as connection:
+            owners = set(
+                await connection.scalars(
+                    select(db.ProjectMember.user_id).where(
+                        db.ProjectMember.project_id.in_([active_id, archived_id])
+                    )
+                )
+            )
+            assert owners == {target_user}
+        # Zero owned projects returns 0 without error.
+        assert (
+            await db.transfer_projects(postgres, f"neon:empty_{uuid4().hex[:6]}", target_user) == 0
+        )
+    finally:
+        async with postgres.begin() as connection:
+            await connection.execute(delete(db.Session).where(db.Session.id == session_id))
+            await connection.execute(
+                delete(db.Project).where(db.Project.id.in_([active_id, archived_id, running_id]))
+            )
