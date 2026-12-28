@@ -424,12 +424,14 @@ function MemoryApproval({ memory, disabled, canManageGlobal, save }: {
   ))
   const offered = memory.approved ? available.slice(available.indexOf(memory.scope) + 1) : available
   const offersGlobal = offered.includes('global')
+  const showSuggested = !memory.approved && (canManageGlobal || memory.suggested_scope !== 'global')
+  const showApprovalHelp = offered.length > 0 && (showSuggested || offered.includes('project') || offersGlobal)
 
   return (
     <>
-      {offered.length > 0 && (
+      {showApprovalHelp && (
         <p className="mb-1 basis-full text-sm text-muted-foreground">
-          {!memory.approved && (canManageGlobal || memory.suggested_scope !== 'global') && (
+          {showSuggested && (
             <>Suggested scope is {memory.suggested_scope === 'global' ? 'Global' : 'Session'}. </>
           )}
           {offered.includes('project') && <>Project approval offers it to relevant runs in this project&apos;s other threads. </>}

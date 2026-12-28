@@ -18,6 +18,7 @@ from .config import (
     ADMIN_TOKEN_USER_ID,
     WORKSPACE_USER_ID,
     AuthMode,
+    format_jwt_sub,
     normalize_member_user_id,
     normalize_neon_user_id,
 )
@@ -216,12 +217,14 @@ class NeonAuthVerifier:
             return self._keys[kid]
         async with self._lock:
             now = self._clock()
+            refreshed = False
             if self._should_refresh(now):
                 await self._refresh_locked(now=now, forced=False)
+                refreshed = True
             key = self._keys.get(kid)
             if key is not None:
                 return key
-            if self._can_force_refresh(now):
+            if not refreshed and self._can_force_refresh(now):
                 await self._refresh_locked(now=now, forced=True)
             return self._keys.get(kid)
 
@@ -253,7 +256,7 @@ class NeonAuthVerifier:
         if not isinstance(raw_sub, str):
             raise AuthError(401, _INVALID_TOKEN_DETAIL)
         try:
-            user_id = normalize_neon_user_id(raw_sub)
+            user_id = format_jwt_sub(raw_sub)
         except ValueError as error:
             raise AuthError(401, _INVALID_TOKEN_DETAIL) from error
         _check_not_banned(claims, now=self._wall_clock())

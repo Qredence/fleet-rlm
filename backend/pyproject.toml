@@ -9,7 +9,7 @@ license-files = ["LICENSE", "skills/THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "Qredence" }]
 keywords = [
     "dspy",
-    "llm | auth",
+    "llm",
     "daytona",
     "recursive-language-model",
     "rlm",

@@ -866,6 +866,18 @@ export function SettingsDialogBody({
     }
   }
 
+  async function saveSessionOverride(): Promise<boolean> {
+    if (!session || !sessionOverrideChanged) return true
+    const nextOverride = sessionModelValue.trim() || null
+    const ok = await onUpdateSession(session.id, { model_override: nextOverride })
+    if (!ok) {
+      setError('Failed to update session model override.')
+      return false
+    }
+    setSessionModelDraft(null)
+    return true
+  }
+
   async function handleSave(event: React.FormEvent) {
     event.preventDefault()
     if (settingsReadPending.current || isWritePending() || !hasChanges) return
@@ -875,14 +887,7 @@ export function SettingsDialogBody({
     if (!isAdmin) {
       if (!session || !sessionOverrideChanged) return
       await runSettingsWrite('save', async () => {
-        const nextOverride = sessionModelValue.trim() || null
-        const ok = await onUpdateSession(session.id, { model_override: nextOverride })
-        if (!ok) {
-          setError('Failed to update session model override.')
-          return
-        }
-        setSessionModelDraft(null)
-        setNotice('Settings saved.')
+        if (await saveSessionOverride()) setNotice('Settings saved.')
       })
       return
     }
@@ -898,16 +903,7 @@ export function SettingsDialogBody({
       if (Object.keys(patch).length > 0) {
         applySavedSettings(await api.updateSettings(patch))
       }
-      if (session && sessionOverrideChanged) {
-        const nextOverride = sessionModelValue.trim() || null
-        const ok = await onUpdateSession(session.id, { model_override: nextOverride })
-        if (!ok) {
-          setError('Failed to update session model override.')
-          return
-        }
-        setSessionModelDraft(null)
-      }
-      setNotice('Settings saved.')
+      if (await saveSessionOverride()) setNotice('Settings saved.')
     })
   }
 
@@ -921,7 +917,12 @@ export function SettingsDialogBody({
     })
   }
 
-  const currentSection = visibleNavigation.find(section => section.value === activeTab) ?? visibleNavigation[0]
+  const rawSection = visibleNavigation.find(section => section.value === activeTab) ?? visibleNavigation[0]
+  const currentSection = !isAdmin && rawSection.value === 'general'
+    ? { ...rawSection, description: authMode === 'bearer' ? 'Appearance and API access.' : 'Appearance preferences.' }
+    : !isAdmin && rawSection.value === 'limits'
+      ? { ...rawSection, description: 'Workspace limits managed by your administrator.' }
+      : rawSection
   const status = workspace?.view.status
   const unclaimedCount = isAdmin && authMode === 'neon_auth' ? (status?.unclaimed_workspace_projects ?? 0) : 0
 

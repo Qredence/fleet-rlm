@@ -759,7 +759,10 @@ describe('SettingsDialogBody', () => {
     await user.click(screen.getByRole('tab', { name: 'Models' }))
     const primarySelect = await screen.findByLabelText('Primary LLM Model') as HTMLButtonElement
     expect(primarySelect.disabled).toBe(true)
+    // Env-default model omitted from catalog falls back to raw model ID label.
+    expect(primarySelect.textContent).toContain('openai/gpt-5-mini')
     expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/providers')).toBe(false)
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/readyz')).toBe(false)
 
     // Choose a session model override and save: only onUpdateSession runs, never api.updateSettings.
     await user.click(await screen.findByRole('combobox', { name: 'Model: Workspace default' }))
@@ -773,7 +776,7 @@ describe('SettingsDialogBody', () => {
     expect(requests('PATCH')).toHaveLength(0)
   })
 
-  it('shows unclaimed_workspace_projects banner only for admins in neon_auth mode', async () => {
+  it('hides bearer input in local mode and shows unclaimed_workspace_projects banner only for neon_auth admins', async () => {
     mockBackend({
       'GET /api/settings': () => json(settingsView({}, { unclaimed_workspace_projects: 3 })),
     })
@@ -785,11 +788,17 @@ describe('SettingsDialogBody', () => {
       email: 'carol@example.com',
       name: 'Carol',
     }
-    const { unmount } = renderSettings({ principal: adminNeon, authMode: 'neon_auth' })
+    const first = renderSettings({ principal: adminNeon, authMode: 'neon_auth' })
     expect(await screen.findByText(/3 unclaimed projects belong to/)).toBeTruthy()
     expect(screen.getByText('fleet-rlm auth transfer-projects')).toBeTruthy()
     expect(screen.queryByLabelText('API Bearer Token')).toBeNull()
-    unmount()
+    first.unmount()
+
+    const second = renderSettings({ principal: adminNeon, authMode: 'local' })
+    await screen.findByText('Ready (/readyz)')
+    expect(screen.queryByLabelText('API Bearer Token')).toBeNull()
+    expect(screen.queryByText(/unclaimed projects/)).toBeNull()
+    second.unmount()
 
     renderSettings({ principal: adminNeon, authMode: 'bearer' })
     await screen.findByText('Ready (/readyz)')

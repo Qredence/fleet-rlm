@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -21,16 +21,16 @@ export interface AuthScreenProps {
   resetToken?: string | null
   authError?: string | null
   initialError?: string
-  onAuthenticated: () => void
+  onAuthenticated?: () => void
   onBearerSubmit?: (token: string) => Promise<string | null>
   onSignOut?: () => Promise<void> | void
   onClearLandingParams?: () => void
-  onModeChange?: (mode: AuthScreenMode) => void
 }
 
-function AuthCard({ title, description, children }: {
+function AuthCard({ title, description, headingRef, children }: {
   title: string
   description: string
+  headingRef: React.RefObject<HTMLHeadingElement | null>
   children: ReactNode
 }) {
   return (
@@ -38,7 +38,9 @@ function AuthCard({ title, description, children }: {
       <section className="w-full max-w-sm rounded-xl border bg-card p-6 text-card-foreground shadow-sm">
         <header className="mb-5 grid gap-1">
           <p className="text-xs font-medium text-muted-foreground">Qredence Fleet</p>
-          <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">
+            {title}
+          </h1>
           <p className="text-sm text-muted-foreground">{description}</p>
         </header>
         {children}
@@ -62,18 +64,71 @@ function StatusMessages({ error, notice }: { error: string; notice: string }) {
   )
 }
 
-function resultErrorMessage(result: unknown, fallback: string): string {
-  if (result && typeof result === 'object' && 'error' in result) {
-    const err = (result as { error?: { message?: unknown } | null }).error
-    if (err && typeof err.message === 'string' && err.message.trim()) return err.message
-  }
-  return fallback
+interface ParsedAuthError {
+  code?: string
+  status?: number
+  message?: string
 }
 
-function SignInForm({ client, notice, onAuthenticated, onSwitch }: {
+function readErrorRecord(value: unknown): ParsedAuthError {
+  if (!value || typeof value !== 'object') return {}
+  const record = value as Record<string, unknown>
+  const nested = record.error && typeof record.error === 'object'
+    ? record.error as Record<string, unknown>
+    : null
+  const rawCode = typeof record.code === 'string'
+    ? record.code
+    : (nested && typeof nested.code === 'string' ? nested.code : undefined)
+  const rawStatus = typeof record.status === 'number'
+    ? record.status
+    : (nested && typeof nested.status === 'number' ? nested.status : undefined)
+  const rawMessage = typeof record.message === 'string' && record.message.trim()
+    ? record.message.trim()
+    : (nested && typeof nested.message === 'string' && nested.message.trim()
+      ? nested.message.trim()
+      : undefined)
+  return { code: rawCode?.toUpperCase(), status: rawStatus, message: rawMessage }
+}
+
+function authErrorMessage(value: unknown, fallback: string): string {
+  return readErrorRecord(value).message ?? fallback
+}
+
+const RESET_LINK_ERROR_MESSAGES: Record<string, string> = {
+  INVALID_TOKEN: 'This password reset link is invalid or has expired.',
+  EXPIRED_TOKEN: 'This password reset link has expired.',
+}
+
+function resetLinkErrorMessage(authError: string | null | undefined): string {
+  const code = authError?.trim().toUpperCase()
+  if (code && code in RESET_LINK_ERROR_MESSAGES) {
+    return RESET_LINK_ERROR_MESSAGES[code]
+  }
+  return 'This password reset link is invalid or missing.'
+}
+
+function classifySignInError(failure: unknown): {
+  verifyEmail?: boolean
+  message: string
+} {
+  const parsed = readErrorRecord(failure)
+  if (parsed.code === 'EMAIL_NOT_VERIFIED') {
+    return { verifyEmail: true, message: 'Verify your email address to sign in.' }
+  }
+  if (parsed.code === 'BANNED_USER' || parsed.code === 'USER_BANNED') {
+    return { message: 'Your account is disabled. Contact your administrator for access.' }
+  }
+  if ((parsed.status !== undefined && parsed.status >= 500) || failure instanceof TypeError) {
+    return { message: 'Authentication service is temporarily unavailable. Please try again.' }
+  }
+  return { message: 'Invalid email or password' }
+}
+
+function SignInForm({ client, notice, onAuthenticated, onVerify, onSwitch }: {
   client?: NeonAuthClient
   notice: string
-  onAuthenticated: () => void
+  onAuthenticated?: () => void
+  onVerify: (email: string, nextNotice?: string) => void
   onSwitch: (mode: AuthScreenMode) => void
 }) {
   const emailId = useId()
@@ -88,15 +143,26 @@ function SignInForm({ client, notice, onAuthenticated, onSwitch }: {
     if (!client || pending) return
     setPending(true)
     setError('')
+    const trimmedEmail = email.trim()
     try {
-      const result = await client.signIn.email({ email: email.trim(), password })
+      const result = await client.signIn.email({ email: trimmedEmail, password })
       if (result.error) {
-        setError('Invalid email or password')
+        const classified = classifySignInError(result)
+        if (classified.verifyEmail) {
+          onVerify(trimmedEmail, classified.message)
+          return
+        }
+        setError(classified.message)
         return
       }
-      onAuthenticated()
-    } catch {
-      setError('Invalid email or password')
+      onAuthenticated?.()
+    } catch (failure) {
+      const classified = classifySignInError(failure)
+      if (classified.verifyEmail) {
+        onVerify(trimmedEmail, classified.message)
+        return
+      }
+      setError(classified.message)
     } finally {
       setPending(false)
     }
@@ -149,7 +215,7 @@ function SignInForm({ client, notice, onAuthenticated, onSwitch }: {
 function SignUpForm({ client, requireEmailVerification, onAuthenticated, onVerify, onSwitch }: {
   client?: NeonAuthClient
   requireEmailVerification: boolean
-  onAuthenticated: () => void
+  onAuthenticated?: () => void
   onVerify: (email: string) => void
   onSwitch: (mode: AuthScreenMode) => void
 }) {
@@ -175,16 +241,16 @@ function SignUpForm({ client, requireEmailVerification, onAuthenticated, onVerif
         password,
       })
       if (result.error) {
-        setError(resultErrorMessage(result, 'Could not create account.'))
+        setError(authErrorMessage(result, 'Could not create account.'))
         return
       }
       if (requireEmailVerification) {
         onVerify(trimmedEmail)
         return
       }
-      onAuthenticated()
-    } catch {
-      setError('Could not create account.')
+      onAuthenticated?.()
+    } catch (failure) {
+      setError(authErrorMessage(failure, 'Could not create account.'))
     } finally {
       setPending(false)
     }
@@ -244,10 +310,11 @@ function SignUpForm({ client, requireEmailVerification, onAuthenticated, onVerif
   )
 }
 
-function VerifyEmailForm({ client, email, onAuthenticated, onSwitch }: {
+function VerifyEmailForm({ client, email, initialNotice, onAuthenticated, onSwitch }: {
   client?: NeonAuthClient
   email: string
-  onAuthenticated: () => void
+  initialNotice?: string
+  onAuthenticated?: () => void
   onSwitch: (mode: AuthScreenMode) => void
 }) {
   const codeId = useId()
@@ -255,7 +322,7 @@ function VerifyEmailForm({ client, email, onAuthenticated, onSwitch }: {
   const [pending, setPending] = useState(false)
   const [resending, setResending] = useState(false)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState(`Enter the 6-digit code sent to ${email || 'your email'}.`)
+  const [notice, setNotice] = useState(initialNotice ?? '')
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -265,12 +332,12 @@ function VerifyEmailForm({ client, email, onAuthenticated, onSwitch }: {
     try {
       const result = await client.emailOtp.verifyEmail({ email, otp: otp.trim() })
       if (result.error) {
-        setError(resultErrorMessage(result, 'Invalid verification code.'))
+        setError(authErrorMessage(result, 'Invalid verification code.'))
         return
       }
-      onAuthenticated()
-    } catch {
-      setError('Invalid verification code.')
+      onAuthenticated?.()
+    } catch (failure) {
+      setError(authErrorMessage(failure, 'Invalid verification code.'))
     } finally {
       setPending(false)
     }
@@ -286,12 +353,12 @@ function VerifyEmailForm({ client, email, onAuthenticated, onSwitch }: {
         type: 'email-verification',
       })
       if (result.error) {
-        setError(resultErrorMessage(result, 'Could not resend code.'))
+        setError(authErrorMessage(result, 'Could not resend code.'))
         return
       }
       setNotice(`A new verification code was sent to ${email}.`)
-    } catch {
-      setError('Could not resend code.')
+    } catch (failure) {
+      setError(authErrorMessage(failure, 'Could not resend code.'))
     } finally {
       setResending(false)
     }
@@ -315,7 +382,9 @@ function VerifyEmailForm({ client, email, onAuthenticated, onSwitch }: {
             value={otp}
             onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
           />
-          <FieldDescription>Enter the 6-digit code from your email.</FieldDescription>
+          <FieldDescription>
+            Enter the 6-digit code sent to {email || 'your email'}.
+          </FieldDescription>
         </Field>
       </FieldGroup>
       <StatusMessages error={error} notice={notice} />
@@ -356,12 +425,12 @@ function ForgotPasswordForm({ client, onSwitch }: {
         redirectTo: `${window.location.origin}/`,
       })
       if (result.error) {
-        setError(resultErrorMessage(result, 'Could not request password reset.'))
+        setError(authErrorMessage(result, 'Could not request password reset.'))
         return
       }
       setNotice('If an account exists for that email, a password reset link has been sent.')
-    } catch {
-      setError('Could not request password reset.')
+    } catch (failure) {
+      setError(authErrorMessage(failure, 'Could not request password reset.'))
     } finally {
       setPending(false)
     }
@@ -411,9 +480,7 @@ function ResetPasswordForm({ client, resetToken, authError, onComplete, onReques
   const [error, setError] = useState('')
 
   if (authError || !resetToken) {
-    const message = authError === 'INVALID_TOKEN'
-      ? 'This password reset link is invalid or has expired.'
-      : authError || 'This password reset link is invalid or missing.'
+    const message = resetLinkErrorMessage(authError)
     return (
       <div className="grid gap-4">
         <Alert variant="destructive">
@@ -436,12 +503,12 @@ function ResetPasswordForm({ client, resetToken, authError, onComplete, onReques
     try {
       const result = await client.resetPassword({ newPassword: password, token: resetToken })
       if (result.error) {
-        setError(resultErrorMessage(result, 'Could not reset password.'))
+        setError(authErrorMessage(result, 'Could not reset password.'))
         return
       }
       onComplete()
-    } catch {
-      setError('Could not reset password.')
+    } catch (failure) {
+      setError(authErrorMessage(failure, 'Could not reset password.'))
     } finally {
       setPending(false)
     }
@@ -538,13 +605,25 @@ function BearerForm({ initialError = '', onBearerSubmit }: {
 }
 
 function DisabledView({ onSignOut }: { onSignOut?: () => Promise<void> | void }) {
+  const [pending, setPending] = useState(false)
+
+  async function handleClick() {
+    if (pending) return
+    setPending(true)
+    try {
+      await onSignOut?.()
+    } finally {
+      setPending(false)
+    }
+  }
+
   return (
     <div className="grid gap-4">
       <Alert variant="destructive">
         <AlertDescription>Your account is disabled. Contact your administrator for access.</AlertDescription>
       </Alert>
-      <Button type="button" variant="outline" onClick={() => void onSignOut?.()}>
-        Sign out
+      <Button type="button" variant="outline" disabled={pending} onClick={() => void handleClick()}>
+        {pending ? 'Signing out…' : 'Sign out'}
       </Button>
     </div>
   )
@@ -571,33 +650,49 @@ export function AuthScreen({
   onBearerSubmit,
   onSignOut,
   onClearLandingParams,
-  onModeChange,
 }: AuthScreenProps) {
   const [mode, setMode] = useState<AuthScreenMode>(initialMode)
   const [verifyEmail, setVerifyEmail] = useState('')
   const [notice, setNotice] = useState('')
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const hasMounted = useRef(false)
   const meta = modeMeta[mode]
+
+  useEffect(() => {
+    if (!hasMounted.current) {
+      hasMounted.current = true
+      return
+    }
+    headingRef.current?.focus()
+  }, [mode])
 
   function switchMode(next: AuthScreenMode, nextNotice = '') {
     setNotice(nextNotice)
     setMode(next)
-    onModeChange?.(next)
+  }
+
+  function enterVerifyEmail(email: string, nextNotice = '') {
+    setVerifyEmail(email)
+    switchMode('verify-email', nextNotice)
   }
 
   return (
-    <AuthCard title={meta.title} description={meta.description}>
+    <AuthCard title={meta.title} description={meta.description} headingRef={headingRef}>
       {mode === 'sign-in' && (
-        <SignInForm client={client} notice={notice} onAuthenticated={onAuthenticated} onSwitch={(next) => switchMode(next)} />
+        <SignInForm
+          client={client}
+          notice={notice}
+          onAuthenticated={onAuthenticated}
+          onVerify={enterVerifyEmail}
+          onSwitch={(next) => switchMode(next)}
+        />
       )}
       {mode === 'sign-up' && (
         <SignUpForm
           client={client}
           requireEmailVerification={requireEmailVerification}
           onAuthenticated={onAuthenticated}
-          onVerify={(email) => {
-            setVerifyEmail(email)
-            switchMode('verify-email')
-          }}
+          onVerify={(email) => enterVerifyEmail(email)}
           onSwitch={(next) => switchMode(next)}
         />
       )}
@@ -605,6 +700,7 @@ export function AuthScreen({
         <VerifyEmailForm
           client={client}
           email={verifyEmail}
+          initialNotice={notice}
           onAuthenticated={onAuthenticated}
           onSwitch={(next) => switchMode(next)}
         />

@@ -14,6 +14,7 @@ from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, delete, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from fleet_rlm import db
 from fleet_rlm.config import WORKSPACE_USER_ID
@@ -127,7 +128,7 @@ async def test_llm_provider_branch_env_shape_constraint(postgres):
         await db.delete_llm_provider(postgres, valid.id)
 
 
-async def test_migration_0033_backfills_existing_projects(postgres):
+async def test_migration_0033_backfills_existing_projects(isolated_settings):
     migration_path = (
         Path(__file__).resolve().parents[1] / "alembic/versions/0033_neon_auth_tenancy.py"
     )
@@ -138,21 +139,21 @@ async def test_migration_0033_backfills_existing_projects(postgres):
 
     schema = f"tmp_0033_{uuid4().hex[:12]}"
     project_id = uuid4()
+    direct_engine = create_async_engine(isolated_settings.database_direct_url)
     try:
-        async with postgres.begin() as connection:
+        async with direct_engine.begin() as connection:
             await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
             await connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
             await connection.execute(text("CREATE TABLE projects (id UUID PRIMARY KEY)"))
             await connection.execute(
                 text("INSERT INTO projects (id) VALUES (:pid)"), {"pid": project_id}
             )
-            sync_conn = await connection.connection()
 
             def run_upgrade(conn):
                 with Operations.context(MigrationContext.configure(conn)):
                     migration.upgrade()
 
-            await sync_conn.run_sync(run_upgrade)
+            await connection.run_sync(run_upgrade)
             rows = (
                 await connection.execute(
                     text("SELECT project_id, user_id, role FROM project_members")
@@ -178,8 +179,9 @@ async def test_migration_0033_backfills_existing_projects(postgres):
                         {"pid": project_id},
                     )
     finally:
-        async with postgres.begin() as connection:
+        async with direct_engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await direct_engine.dispose()
 
 
 async def test_transfer_projects_and_unclaimed_count(postgres):

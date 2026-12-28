@@ -112,10 +112,7 @@ async def install_skill(
 
 @router.delete("/{name}", status_code=204)
 async def remove_global_skill(name: str, runtime: RuntimeDep, _admin: AdminDep) -> None:
-    try:
-        async with runtime.sessionmaker.begin() as db:
-            deleted = await store.delete_global_skill(db, name)
-    except store.SkillConflictError as error:
-        raise HTTPException(409, str(error)) from error
+    async with runtime.sessionmaker.begin() as db:
+        deleted = await store.delete_global_skill(db, name)
     if not deleted:
         raise HTTPException(404, "Global Skill not found")

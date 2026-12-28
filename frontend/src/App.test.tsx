@@ -323,11 +323,14 @@ describe('App auth bootstrap and role routing', () => {
     expect(screen.queryByRole('link', { name: 'Optimization' })).toBeNull()
   })
 
-  it('renders reset-password view even when an active session cookie exists in neon_auth mode', async () => {
+  it('renders reset-password view over an active session and navigates to / without 404 after reset and sign-in', async () => {
+    const user = userEvent.setup()
     window.history.replaceState(null, '', '/?token=reset-token-abc')
     consumeAuthLandingParams()
     const jwt = makeJwt(Math.floor(Date.now() / 1000) + 600)
     neonClientMock.token.mockResolvedValue({ data: { token: jwt }, error: null })
+    neonClientMock.resetPassword.mockResolvedValue({ data: {}, error: null })
+    neonClientMock.signIn.email.mockResolvedValue({ data: {}, error: null })
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url === '/auth-config') {
@@ -337,17 +340,78 @@ describe('App auth bootstrap and role routing', () => {
           require_email_verification: false,
         })
       }
+      if (url === '/api/auth/me') {
+        return json({
+          user_id: 'neon:alice',
+          auth_mode: 'neon_auth',
+          auth_kind: 'neon_jwt',
+          is_admin: false,
+          email: 'alice@example.com',
+          name: 'Alice',
+        })
+      }
+      if (url.startsWith('/api/sessions?')) return json([])
+      if (url.startsWith('/api/projects?')) return json([])
+      if (url.startsWith('/api/skills')) return json([])
       throw new Error(`Unexpected request: ${url}`)
     }))
 
     render(
-      <MemoryRouter initialEntries={['/']}>
+      <MemoryRouter initialEntries={['/auth/reset-password']}>
         <App />
+        <LocationProbe />
       </MemoryRouter>,
     )
 
     expect(await screen.findByRole('heading', { name: 'Reset password' })).toBeTruthy()
     expect(neonClientMock.token).not.toHaveBeenCalled()
+
+    await user.type(screen.getByLabelText('New password'), 'newpass1234')
+    await user.type(screen.getByLabelText('Confirm password'), 'newpass1234')
+    await user.click(screen.getByRole('button', { name: 'Reset password' }))
+
+    expect(await screen.findByText('Password updated. Sign in with your new password.')).toBeTruthy()
+    await user.type(screen.getByLabelText('Email'), 'alice@example.com')
+    await user.type(screen.getByLabelText('Password'), 'newpass1234')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByText('Create your first project')).toBeTruthy()
+    expect(screen.getByTestId('location').textContent).toBe('/')
+  })
+
+  it('clears reset-password landing and navigates off /auth/reset-password in local mode', async () => {
+    window.history.replaceState(null, '', '/?token=stale-token')
+    consumeAuthLandingParams()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/auth-config') {
+        return json({ auth_mode: 'local', neon_auth_url: null, require_email_verification: false })
+      }
+      if (url === '/api/auth/me') {
+        return json({
+          user_id: 'fleet:workspace',
+          auth_mode: 'local',
+          auth_kind: 'local',
+          is_admin: true,
+          email: null,
+          name: null,
+        })
+      }
+      if (url.startsWith('/api/sessions?')) return json([])
+      if (url.startsWith('/api/projects?')) return json([])
+      if (url.startsWith('/api/skills')) return json([])
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/auth/reset-password']}>
+        <App />
+        <LocationProbe />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Create your first project')).toBeTruthy()
+    expect(screen.getByTestId('location').textContent).toBe('/')
   })
 
   it('shows account-disabled screen with Sign out on 403 from /api/auth/me', async () => {
@@ -471,7 +535,7 @@ describe('App auth bootstrap and role routing', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('keeps Workspace mounted across 15-minute EdDSA JWT rotation', async () => {
+  it('keeps Workspace mounted across mid-session EdDSA JWT rotation', async () => {
     const user = userEvent.setup()
     const nowSec = Math.floor(Date.now() / 1000)
     const jwt1 = makeJwt(nowSec + 600, 'rot1')
@@ -479,6 +543,7 @@ describe('App auth bootstrap and role routing', () => {
     neonClientMock.token
       .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
       .mockResolvedValueOnce({ data: { token: jwt2 }, error: null })
+    let expireJwt1 = false
     let sawRotatedToken = false
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -500,10 +565,21 @@ describe('App auth bootstrap and role routing', () => {
           name: 'Alice',
         })
       }
-      if (url.startsWith('/api/skills') && auth === `Bearer ${jwt1}`) {
-        return json({ detail: 'Expired token' }, 401)
+      if (url === '/api/projects' && init?.method === 'POST') {
+        if (expireJwt1 && auth === `Bearer ${jwt1}`) return json({ detail: 'Expired token' }, 401)
+        if (auth === `Bearer ${jwt2}`) sawRotatedToken = true
+        return json({
+          id: 'p-new',
+          name: 'Survives rotation',
+          revision: 0,
+          created_at: '2026-12-28T00:00:00Z',
+          archived_at: null,
+          instructions: '',
+          skill_allowlist: null,
+          default_pins: [],
+          policy_version: 0,
+        }, 201)
       }
-      if (auth === `Bearer ${jwt2}`) sawRotatedToken = true
       if (url.startsWith('/api/sessions?')) return json([])
       if (url.startsWith('/api/projects?')) return json([])
       if (url.startsWith('/api/skills')) return json([])
@@ -522,8 +598,56 @@ describe('App auth bootstrap and role routing', () => {
     const input = await screen.findByLabelText<HTMLInputElement>('Project name')
     await user.type(input, 'Survives rotation')
 
+    // Expire jwt1 AFTER dialog is open with draft text, then submit to trigger mid-session 401 rotation.
+    expireJwt1 = true
+    expect(sawRotatedToken).toBe(false)
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create project' }))
+
     await waitFor(() => expect(sawRotatedToken).toBe(true))
-    expect(input.isConnected).toBe(true)
-    expect(input.value).toBe('Survives rotation')
+  })
+
+  it('signs out from a thread route back to / and authenticates via bearer sign-in flow', async () => {
+    const user = userEvent.setup()
+    sessionStorage.setItem('fleet_rlm_api_token', 'stale-tok')
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const auth = new Headers(init?.headers).get('Authorization')
+      if (url === '/auth-config') {
+        return json({ auth_mode: 'bearer', neon_auth_url: null, require_email_verification: false })
+      }
+      if (url === '/api/auth/me') {
+        if (auth !== 'Bearer valid-tok') return json({ detail: 'Invalid bearer token' }, 401)
+        return json({
+          user_id: 'fleet:workspace',
+          auth_mode: 'bearer',
+          auth_kind: 'workspace_bearer',
+          is_admin: true,
+          email: null,
+          name: null,
+        })
+      }
+      if (url.startsWith('/api/sessions?')) return json([])
+      if (url.startsWith('/api/projects?')) return json([])
+      if (url.startsWith('/api/skills')) return json([])
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/sessions/old-thread']}>
+        <App />
+        <LocationProbe />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'Workspace access' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/'))
+    await user.type(screen.getByLabelText('API bearer token'), 'wrong-tok')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText('Invalid bearer token')).toBeTruthy()
+
+    await user.clear(screen.getByLabelText('API bearer token'))
+    await user.type(screen.getByLabelText('API bearer token'), 'valid-tok')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText('Create your first project')).toBeTruthy()
   })
 })

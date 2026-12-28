@@ -53,6 +53,7 @@ export const PROACTIVE_REFRESH_MARGIN_MS = 60_000
 const AUTH_MODES = new Set<string>(['local', 'bearer', 'neon_auth'])
 
 let landingParams: AuthLandingParams | null = null
+let memoryBearerToken = ''
 const neonClients = new Map<string, NeonAuthClient>()
 
 export function consumeAuthLandingParams(): AuthLandingParams | null {
@@ -61,10 +62,11 @@ export function consumeAuthLandingParams(): AuthLandingParams | null {
   const hasToken = params.has('token')
   const hasError = params.has('error')
   if (!hasToken && !hasError) return landingParams
-  landingParams = {
-    resetToken: params.get('token'),
-    authError: params.get('error'),
-  }
+  const resetToken = params.get('token')?.trim() || null
+  const rawError = params.get('error')?.trim() || null
+  const authError = rawError || (!resetToken && hasToken ? 'INVALID_TOKEN' : null)
+  if (!resetToken && !authError) return landingParams
+  landingParams = { resetToken, authError }
   window.history.replaceState(null, '', '/#/auth/reset-password')
   return landingParams
 }
@@ -87,15 +89,16 @@ export function getNeonAuthClient(url: string): NeonAuthClient {
 
 export function readStoredBearerToken(): string {
   try {
-    return sessionStorage.getItem(BEARER_TOKEN_KEY) ?? ''
+    return sessionStorage.getItem(BEARER_TOKEN_KEY) ?? memoryBearerToken
   } catch {
-    return ''
+    return memoryBearerToken
   }
 }
 
 export function writeStoredBearerToken(value: string): void {
+  const cleaned = value.trim()
+  memoryBearerToken = cleaned
   try {
-    const cleaned = value.trim()
     if (cleaned) sessionStorage.setItem(BEARER_TOKEN_KEY, cleaned)
     else sessionStorage.removeItem(BEARER_TOKEN_KEY)
   } catch {
@@ -103,7 +106,8 @@ export function writeStoredBearerToken(value: string): void {
   }
 }
 
-function clearBrowserAuthStorage(): void {
+export function clearBrowserAuthStorage(): void {
+  memoryBearerToken = ''
   try {
     localStorage.removeItem(LEGACY_SESSION_KEY)
   } catch {
@@ -128,10 +132,17 @@ export async function fetchAuthConfig(
   if (typeof data.auth_mode !== 'string' || !AUTH_MODES.has(data.auth_mode)) {
     throw new Error('Server returned an invalid authentication mode.')
   }
+  const authMode = data.auth_mode as AuthMode
+  const neonAuthUrl = typeof data.neon_auth_url === 'string' && data.neon_auth_url.trim()
+    ? data.neon_auth_url.trim()
+    : null
+  if (authMode === 'neon_auth' && !neonAuthUrl) {
+    throw new Error('Server enabled Neon Auth without a neon_auth_url.')
+  }
   return {
-    auth_mode: data.auth_mode as AuthMode,
-    neon_auth_url: typeof data.neon_auth_url === 'string' && data.neon_auth_url ? data.neon_auth_url : null,
-    require_email_verification: Boolean(data.require_email_verification),
+    auth_mode: authMode,
+    neon_auth_url: neonAuthUrl,
+    require_email_verification: authMode === 'neon_auth' ? Boolean(data.require_email_verification) : false,
   }
 }
 
@@ -281,7 +292,8 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     return refreshJwt()
   }
 
-  function combineSignal(requestSignal?: AbortSignal | null): AbortSignal {
+  function combineSignal(input: RequestInfo | URL, init?: RequestInit): AbortSignal {
+    const requestSignal = init?.signal ?? (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined)
     if (!requestSignal) return workspaceAbort.signal
     if (typeof AbortSignal.any === 'function') {
       return AbortSignal.any([requestSignal, workspaceAbort.signal])
@@ -289,8 +301,14 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     return requestSignal
   }
 
+  function handleUnauthorized() {
+    clearCache()
+    abortActiveRequests()
+    onUnauthorized?.()
+  }
+
   async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-    const signal = combineSignal(init?.signal)
+    const signal = combineSignal(input, init)
     const token = await getToken(false)
     const response = await baseFetch(input, {
       ...init,
@@ -299,15 +317,17 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     })
     if (response.status !== 401) return response
     if (mode !== 'neon_auth') {
-      if (mode === 'bearer') onUnauthorized?.()
+      if (mode === 'bearer') handleUnauthorized()
       return response
     }
-    if (!isReplayableRequest(input, init) || signal.aborted) {
+    if (signal.aborted) return response
+    if (!token || !isReplayableRequest(input, init)) {
+      handleUnauthorized()
       return response
     }
     const refreshed = await refreshAfterUnauthorized(token)
     if (!refreshed) {
-      onUnauthorized?.()
+      handleUnauthorized()
       return response
     }
     await response.body?.cancel().catch(() => {})
@@ -317,7 +337,7 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       signal,
     })
     if (retryResponse.status === 401) {
-      onUnauthorized?.()
+      handleUnauthorized()
     }
     return retryResponse
   }
@@ -336,21 +356,4 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
   }
 
   return { authFetch, getToken, clearCache, abortActiveRequests, signOut }
-}
-
-export async function signOut(options?: {
-  mode?: AuthMode
-  client?: TokenProvider
-  session?: Pick<AuthSession, 'clearCache' | 'abortActiveRequests'>
-}): Promise<void> {
-  options?.session?.clearCache()
-  clearBrowserAuthStorage()
-  options?.session?.abortActiveRequests()
-  if (options?.mode === 'neon_auth' && options.client?.signOut) {
-    try {
-      await options.client.signOut()
-    } catch {
-      // Ignore remote sign-out failures so local state stays cleared.
-    }
-  }
 }

@@ -15,6 +15,7 @@ from ..auth import (
     AuthServiceUnavailableError,
     Principal,
 )
+from ..config import Settings
 from ..runtime import Runtime
 from .dependencies import get_runtime
 
@@ -64,6 +65,33 @@ def _require_https_if_remote(request: Request, *, local: bool) -> None:
         raise HTTPException(403, "Workspace access requires HTTPS")
 
 
+def _bearer_principal(
+    request: Request,
+    *,
+    local: bool,
+    supplied: str,
+    is_admin_token: bool,
+    settings: Settings,
+) -> Principal:
+    if not supplied:
+        raise _invalid_bearer()
+    _require_https_if_remote(request, local=local)
+    is_workspace = _matches_secret(supplied, settings.api_bearer_token)
+    if not (is_admin_token or is_workspace):
+        raise _invalid_bearer()
+    if is_admin_token:
+        return Principal(
+            user_id=WORKSPACE_USER_ID,
+            is_admin=True,
+            auth_kind="provider_admin",
+        )
+    return Principal(
+        user_id=WORKSPACE_USER_ID,
+        is_admin=settings.provider_admin_token is None,
+        auth_kind="workspace_bearer",
+    )
+
+
 async def _workspace_access(request: Request, runtime: Runtime) -> Principal:
     settings = runtime.settings
     local = not settings.shared_deployment and _direct_loopback(request)
@@ -89,20 +117,12 @@ async def _workspace_access(request: Request, runtime: Runtime) -> Principal:
         )
 
     if mode == "bearer":
-        is_workspace = _matches_secret(supplied, settings.api_bearer_token)
-        if not (is_admin_token or is_workspace):
-            raise _invalid_bearer()
-        _require_https_if_remote(request, local=local)
-        if is_admin_token:
-            return Principal(
-                user_id=WORKSPACE_USER_ID,
-                is_admin=True,
-                auth_kind="provider_admin",
-            )
-        return Principal(
-            user_id=WORKSPACE_USER_ID,
-            is_admin=admin_token is None,
-            auth_kind="workspace_bearer",
+        return _bearer_principal(
+            request,
+            local=local,
+            supplied=supplied,
+            is_admin_token=is_admin_token,
+            settings=settings,
         )
 
     # neon_auth mode

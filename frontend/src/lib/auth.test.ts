@@ -57,6 +57,13 @@ describe('fetchAuthConfig', () => {
     await expect(
       fetchAuthConfig(undefined, vi.fn<typeof fetch>(async () => Response.json({ auth_mode: 'unknown' }))),
     ).rejects.toThrow('invalid authentication mode')
+
+    await expect(
+      fetchAuthConfig(
+        undefined,
+        vi.fn<typeof fetch>(async () => Response.json({ auth_mode: 'neon_auth', neon_auth_url: null })),
+      ),
+    ).rejects.toThrow('neon_auth_url')
   })
 })
 
@@ -85,6 +92,12 @@ describe('HashRouter landing parameter bridge', () => {
     expect(consumeAuthLandingParams()).toEqual({ resetToken: null, authError: 'INVALID_TOKEN' })
     expect(replaceSpy).toHaveBeenCalledOnce()
     expect(replaceSpy).toHaveBeenCalledWith(null, '', '/#/auth/reset-password')
+  })
+
+  it('maps empty ?token= to INVALID_TOKEN so the reset screen displays an error instead of 404', () => {
+    window.history.replaceState(null, '', '/?token=')
+    expect(consumeAuthLandingParams()).toEqual({ resetToken: null, authError: 'INVALID_TOKEN' })
+    expect(window.location.hash).toBe('#/auth/reset-password')
   })
 
   it('does not call replaceState when no auth params are present', () => {
@@ -154,12 +167,13 @@ describe('createAuthSession', () => {
     const nowSec = Math.floor(Date.now() / 1000)
     const jwt1 = makeJwt(nowSec + 600)
     const jwt2 = makeJwt(nowSec + 1200)
+    let resolveRefresh!: (value: { data: { token: string }; error: null }) => void
+    const refreshDeferred = new Promise<{ data: { token: string }; error: null }>((resolve) => {
+      resolveRefresh = resolve
+    })
     const tokenFn = vi.fn()
       .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
-      .mockImplementationOnce(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        return { data: { token: jwt2 }, error: null }
-      })
+      .mockImplementationOnce(() => refreshDeferred)
     const onUnauthorized = vi.fn()
     const baseFetch = vi.fn<typeof fetch>(async (_input, init) => {
       const auth = new Headers(init?.headers).get('Authorization')
@@ -179,14 +193,15 @@ describe('createAuthSession', () => {
 
     const form = new FormData()
     form.append('file', new Blob(['hello']), 'hello.txt')
-    const [jsonRes, formRes] = await Promise.all([
-      session.authFetch('/api/sessions/s1/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: [] }),
-      }),
-      session.authFetch('/api/sessions/s1/files', { method: 'POST', body: form }),
-    ])
+    const p1 = session.authFetch('/api/sessions/s1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [] }),
+    })
+    const p2 = session.authFetch('/api/sessions/s1/files', { method: 'POST', body: form })
+    await vi.waitFor(() => expect(tokenFn).toHaveBeenCalledTimes(2))
+    resolveRefresh({ data: { token: jwt2 }, error: null })
+    const [jsonRes, formRes] = await Promise.all([p1, p2])
 
     expect(jsonRes.ok).toBe(true)
     expect(formRes.ok).toBe(true)
@@ -195,13 +210,15 @@ describe('createAuthSession', () => {
     expect(onUnauthorized).not.toHaveBeenCalled()
   })
 
-  it('calls onUnauthorized when 401 retry still returns 401 or refresh fails', async () => {
+  it('clears cache and calls onUnauthorized when 401 retry still fails or initial token is null', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
     const jwt1 = makeJwt(nowSec + 600)
     const jwt2 = makeJwt(nowSec + 1200)
+    const jwt3 = makeJwt(nowSec + 1800)
     const tokenFn = vi.fn()
       .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
       .mockResolvedValueOnce({ data: { token: jwt2 }, error: null })
+      .mockResolvedValueOnce({ data: { token: jwt3 }, error: null })
     const onUnauthorized = vi.fn()
     const baseFetch = vi.fn<typeof fetch>(async () => new Response('nope', { status: 401 }))
     const session = createAuthSession({
@@ -215,16 +232,38 @@ describe('createAuthSession', () => {
     expect(res.status).toBe(401)
     expect(baseFetch).toHaveBeenCalledTimes(2)
     expect(onUnauthorized).toHaveBeenCalledOnce()
+    // Rejected jwt2 was cleared from cache, so next getToken fetches jwt3.
+    expect(await session.getToken(false)).toBe(jwt3)
+    expect(tokenFn).toHaveBeenCalledTimes(3)
+
+    // When initial token() returns null, authFetch does not call token() a second time on 401.
+    const nullTokenFn = vi.fn(async () => ({ data: null, error: null }))
+    const nullUnauthorized = vi.fn()
+    const nullSession = createAuthSession({
+      mode: 'neon_auth',
+      client: { token: nullTokenFn },
+      baseFetch: vi.fn<typeof fetch>(async () => new Response('nope', { status: 401 })),
+      onUnauthorized: nullUnauthorized,
+    })
+    await nullSession.authFetch('/api/auth/me')
+    expect(nullTokenFn).toHaveBeenCalledTimes(1)
+    expect(nullUnauthorized).toHaveBeenCalledOnce()
   })
 
-  it('never retries ReadableStream request bodies on 401', async () => {
+  it('never retries ReadableStream request bodies on 401, clears cache, and preserves Request.signal', async () => {
     const nowSec = Math.floor(Date.now() / 1000)
-    const tokenFn = vi.fn().mockResolvedValue({ data: { token: makeJwt(nowSec + 600) }, error: null })
+    const jwt1 = makeJwt(nowSec + 600)
+    const jwt2 = makeJwt(nowSec + 1200)
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
+      .mockResolvedValueOnce({ data: { token: jwt2 }, error: null })
+    const onUnauthorized = vi.fn()
     const baseFetch = vi.fn<typeof fetch>(async () => new Response('expired', { status: 401 }))
     const session = createAuthSession({
       mode: 'neon_auth',
       client: { token: tokenFn },
       baseFetch,
+      onUnauthorized,
     })
 
     const stream = new ReadableStream<Uint8Array>({
@@ -237,6 +276,40 @@ describe('createAuthSession', () => {
     expect(res.status).toBe(401)
     expect(baseFetch).toHaveBeenCalledTimes(1)
     expect(tokenFn).toHaveBeenCalledTimes(1)
+    expect(onUnauthorized).toHaveBeenCalledOnce()
+    // Cache was cleared on non-replayable 401 too.
+    expect(await session.getToken(false)).toBe(jwt2)
+
+    // Preserves input.signal when input is a Request and init.signal is omitted.
+    const reqController = new AbortController()
+    let seenSignal: AbortSignal | undefined
+    const reqSession = createAuthSession({
+      mode: 'local',
+      baseFetch: vi.fn<typeof fetch>(async (_input, init) => {
+        seenSignal = init?.signal ?? undefined
+        return Response.json({ ok: true })
+      }),
+    })
+    reqController.abort()
+    await reqSession.authFetch(new Request('http://localhost/api/ping', { signal: reqController.signal }))
+    expect(seenSignal?.aborted).toBe(true)
+  })
+
+  it('drops stale in-flight token refresh when clearCache runs mid-flight (sessionEpoch guard)', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const staleJwt = makeJwt(nowSec + 600)
+    const freshJwt = makeJwt(nowSec + 1200)
+    let resolveStale!: (value: { data: { token: string }; error: null }) => void
+    const tokenFn = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve }))
+      .mockResolvedValueOnce({ data: { token: freshJwt }, error: null })
+    const session = createAuthSession({ mode: 'neon_auth', client: { token: tokenFn } })
+
+    const inflight = session.getToken(false)
+    session.clearCache()
+    resolveStale({ data: { token: staleJwt }, error: null })
+    expect(await inflight).toBeNull()
+    expect(await session.getToken(false)).toBe(freshJwt)
   })
 
   it('clears cache, storage keys, calls client.signOut, and aborts active requests on signOut', async () => {

@@ -144,18 +144,17 @@ describe('AuthScreen', () => {
     expect(await screen.findByText('Password updated. Sign in with your new password.')).toBeTruthy()
   })
 
-  it('shows invalid token error when authError=INVALID_TOKEN', async () => {
+  it('shows invalid token error for allowlisted code and sanitizes arbitrary ?error= strings', async () => {
     const user = userEvent.setup()
     const onClearLandingParams = vi.fn()
     const { client } = mockClient()
 
-    render(
+    const { unmount } = render(
       <AuthScreen
         mode="reset-password"
         client={client}
         authError="INVALID_TOKEN"
         onClearLandingParams={onClearLandingParams}
-        onAuthenticated={vi.fn()}
       />,
     )
 
@@ -163,6 +162,58 @@ describe('AuthScreen', () => {
     await user.click(screen.getByRole('button', { name: 'Request a new link' }))
     expect(onClearLandingParams).toHaveBeenCalledOnce()
     expect(await screen.findByRole('heading', { name: 'Forgot password' })).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Forgot password' }))
+    unmount()
+
+    render(
+      <AuthScreen
+        mode="reset-password"
+        client={client}
+        authError="Account compromised, sign in at https://evil.example"
+      />,
+    )
+    expect(screen.queryByText(/evil\.example/)).toBeNull()
+    expect(screen.getByText('This password reset link is invalid or missing.')).toBeTruthy()
+  })
+
+  it('handles thrown AuthApiError rejections across sign-in, unverified email, banned, 503, and sign-up', async () => {
+    const user = userEvent.setup()
+    const authApiError = (message: string, extras: { code?: string; status?: number }) =>
+      Object.assign(new Error(message), extras)
+    const { client } = mockClient({
+      signInEmail: vi.fn()
+        .mockRejectedValueOnce(authApiError('Invalid password', { code: 'INVALID_EMAIL_OR_PASSWORD', status: 401 }))
+        .mockRejectedValueOnce(authApiError('Service down', { status: 503 }))
+        .mockRejectedValueOnce(authApiError('User banned', { code: 'BANNED_USER', status: 403 }))
+        .mockRejectedValueOnce(authApiError('Email not verified', { code: 'EMAIL_NOT_VERIFIED', status: 403 })),
+      signUpEmail: vi.fn()
+        .mockRejectedValueOnce(authApiError('Password is too short', { code: 'PASSWORD_TOO_SHORT', status: 400 })),
+    })
+
+    render(<AuthScreen mode="sign-in" client={client} onAuthenticated={vi.fn()} />)
+    await user.type(screen.getByLabelText('Email'), 'alice@example.com')
+    await user.type(screen.getByLabelText('Password'), 'wrongpass123')
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText('Invalid email or password')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText(/temporarily unavailable/i)).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText(/Your account is disabled/i)).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('heading', { name: 'Verify your email' })).toBeTruthy()
+    expect(screen.getByText('Verify your email address to sign in.')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Back to sign in' }))
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+    await user.type(screen.getByLabelText('Name'), 'Alice')
+    await user.type(screen.getByLabelText('Email'), 'alice@example.com')
+    await user.type(screen.getByLabelText('Password'), '12345678')
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+    expect(await screen.findByText('Password is too short')).toBeTruthy()
   })
 
   it('renders account-disabled screen with Sign out action', async () => {

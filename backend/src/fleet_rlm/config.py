@@ -88,6 +88,17 @@ def normalize_neon_ai_gateway_base_url(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def format_jwt_sub(raw_sub: str) -> str:
+    """Strictly validate a raw JWT ``sub`` claim without trimming or prefix stripping."""
+    if (
+        not raw_sub
+        or raw_sub.startswith(("fleet:", "neon:"))
+        or not _NEON_SUB_RE.fullmatch(raw_sub)
+    ):
+        raise ValueError("Invalid Neon Auth JWT subject")
+    return f"neon:{raw_sub}"
+
+
 def normalize_neon_user_id(raw: str) -> str:
     """Normalize a Neon Auth subject ID (bare or ``neon:``-prefixed) to ``neon:<sub>``."""
     cleaned = raw.strip()

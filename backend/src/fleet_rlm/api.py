@@ -192,10 +192,13 @@ async def readiness(runtime: RuntimeDep, db: DbDep) -> dict[str, str]:
 async def auth_config(runtime: RuntimeDep, response: Response) -> AuthConfigResponse:
     response.headers["Cache-Control"] = "no-store"
     settings = runtime.settings
+    is_neon_auth = settings.auth_mode == "neon_auth"
     return AuthConfigResponse(
         auth_mode=settings.auth_mode,
-        neon_auth_url=settings.neon_auth_base_url if settings.auth_mode == "neon_auth" else None,
-        require_email_verification=settings.neon_auth_require_email_verification,
+        neon_auth_url=settings.neon_auth_base_url if is_neon_auth else None,
+        require_email_verification=(
+            settings.neon_auth_require_email_verification if is_neon_auth else False
+        ),
     )
 
 

@@ -268,11 +268,13 @@ async def test_verifier_rejects_bad_tokens_and_enforces_fail_closed_bans() -> No
         assert exc.value.status == 401
         assert requests == 0
 
-        # Bad iss, bad aud, bad sub, expired past leeway.
+        # Bad iss/aud/sub (incl. padded and neon:-prefixed) and expired past leeway -> 401.
         for bad_claims in (
             _base_claims(now, iss=_BASE_URL),
             _base_claims(now, aud="https://other.example"),
             _base_claims(now, sub="fleet:workspace"),
+            _base_claims(now, sub=" usr_alice_123 "),
+            _base_claims(now, sub="neon:usr_alice_123"),
             _base_claims(now, exp=int((now - timedelta(seconds=60)).timestamp())),
         ):
             token = _sign_jwt(private_key, kid="kid-1", claims=bad_claims)
@@ -384,3 +386,24 @@ async def test_verifier_jwks_stale_while_revalidate_503_and_unknown_kid_cooldown
         results = await asyncio.gather(verifier.verify(token1), verifier.verify(token2))
         assert [r.user_id for r in results] == ["neon:usr_alice_123", "neon:usr_alice_123"]
         assert requests == before_stale + 1
+
+        # Cold cache + unknown kid triggers exactly one JWKS fetch (no back-to-back refetch).
+        cold_requests = 0
+
+        def cold_handler(_request: httpx.Request) -> httpx.Response:
+            nonlocal cold_requests
+            cold_requests += 1
+            return httpx.Response(200, json={"keys": [jwk1]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(cold_handler)) as cold_client:
+            cold_verifier = NeonAuthVerifier(
+                jwks_url=_JWKS_URL,
+                issuer_origin=_ISSUER_ORIGIN,
+                http_client=cold_client,
+                clock=lambda: clock_value,
+                wall_clock=lambda: now,
+            )
+            with pytest.raises(AuthError) as unknown_exc:
+                await cold_verifier.verify(token2)
+            assert unknown_exc.value.status == 401
+            assert cold_requests == 1

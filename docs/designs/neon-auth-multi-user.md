@@ -348,13 +348,13 @@ sequenceDiagram
 ### Alternative D: Admin Status via `FLEET_ADMIN_EMAILS`, `neon_auth.user.role`, or a New `fleet_admins` Postgres Table
 
 *   **Pros:** Email lists are familiar; a `fleet_admins` table with CLI commands allows runtime admin changes without restarting workers.
-*   **Cons:** Managed Better Auth defaults `verify_email_on_sign_up` to `false` (see [Managed Auth Reference](../../.agents/skills/neon-auth/references/managed-auth.md#L183); confirmed on a disposable Neon Auth branch on 2026-12-28 with `emailVerified: false`), so email allowlists allow unauthenticated account takeover; live JWT `role` is fixed to `"authenticated"` and reading `neon_auth.user` couples runtime grants to Neon's internal schema. Meanwhile, adding a `fleet_admins` table in `0.20.0` requires working around `scripts/neon/fleet_roles.sql`'s `ALTER DEFAULT PRIVILEGES` DML grants via explicit `REVOKE` SQL, adds a direct-URL CLI engine path, and adds per-request DB lookups or cache invalidation on Fleet's `db_pool_size=2` pool.
+*   **Cons:** Managed Better Auth defaults `verify_email_on_sign_up` to `false` (see [Neon Auth overview](https://neon.com/docs/auth/overview); confirmed on a disposable Neon Auth branch on 2026-12-28 with `emailVerified: false`), so email allowlists allow unauthenticated account takeover; live JWT `role` is fixed to `"authenticated"` and reading `neon_auth.user` couples runtime grants to Neon's internal schema. Meanwhile, adding a `fleet_admins` table in `0.20.0` requires working around `scripts/neon/fleet_roles.sql`'s `ALTER DEFAULT PRIVILEGES` DML grants via explicit `REVOKE` SQL, adds a direct-URL CLI engine path, and adds per-request DB lookups or cache invalidation on Fleet's `db_pool_size=2` pool.
 *   **Reason for Rejection:** `FLEET_ADMIN_USER_IDS` (verified against immutable Neon Auth `sub` UUIDs in O(1) memory) plus optional `FLEET_PROVIDER_ADMIN_TOKEN` eliminates email spoofing, schema coupling, role surgery, and edge DB pool contention while keeping a future DB-backed admin store 100% additive through `Principal.is_admin`.
 
 ### Alternative E: Neon Auth Organizations (`org_id`) or Single `projects.owner_user_id` Column
 
 *   **Pros:** Organizations offload membership tables to Neon; a single `owner_user_id` column avoids a join table.
-*   **Cons:** Managed Better Auth Organizations is Partial/Beta with fixed roles, no custom permissions, and emailed invites require enabling `send_invitation_email`, email verification, and custom SMTP ([Managed Auth Reference](../../.agents/skills/neon-auth/references/managed-auth.md#L125)); a single `owner_user_id` column forces a second breaking migration when project sharing lands later.
+*   **Cons:** Managed Better Auth Organizations is Partial/Beta with fixed roles, no custom permissions, and emailed invites require enabling `send_invitation_email`, email verification, and custom SMTP ([Neon Auth plugins](https://neon.com/docs/auth/guides/plugins)); a single `owner_user_id` column forces a second breaking migration when project sharing lands later.
 *   **Reason for Rejection:** `project_members(project_id, user_id, role)` keeps projects private-by-default in `0.20.0` while supporting future sharing without another schema rewrite.
 
 ### Alternative F: Installing `@better-auth-ui/react` and shadcn Registry Auth Components
@@ -378,18 +378,18 @@ sequenceDiagram
 ### Alternative I: Same-Origin FastAPI Reverse Proxy for Neon Auth
 
 *   **Pros:** Avoids cross-site cookies between a custom app domain and `*.neonauth.*.aws.neon.tech` under strict third-party cookie blocking (Safari ITP).
-*   **Cons:** Requires forwarding Better Auth cookies, `Set-Cookie` rewrites, CSRF headers, and auth paths through FastAPI—reimplementing `@neon/auth/next/server` outside Managed Auth's documented Vite/React client architecture ([Managed Auth Reference](../../.agents/skills/neon-auth/references/managed-auth.md#L140-L154)).
+*   **Cons:** Requires forwarding Better Auth cookies, `Set-Cookie` rewrites, CSRF headers, and auth paths through FastAPI—reimplementing `@neon/auth/next/server` outside Managed Auth's documented Vite/React client architecture ([Neon Auth overview](https://neon.com/docs/auth/overview)).
 *   **Reason for Rejection:** Direct browser-to-Neon-Auth calls via `@neon/auth` match Managed Auth's supported React/Vite client model with zero proxy surface; browser cross-site cookie behavior is verified during live QA and tracked as a known limit below (a same-origin proxy remains an additive future option if Safari ITP blocks production custom domains).
 
 ## Risks, Limits & Mitigations
 
 | Risk / System Limit | Impact | Mitigation / Accepted Boundary |
 | --- | --- | --- |
-| **15.5-minute stateless JWT validity after sign-out or ban** | Per [Neon Auth Skill](../../.agents/skills/neon-auth/SKILL.md#L165), signing out or banning an account does not immediately revoke an already-issued 900s EdDSA JWT (+ 30s leeway) or cancel an already-admitted SSE turn. | Accepted stateless trade-off in `0.20.0`; `authClient.token()` stops issuing new tokens immediately upon sign-out/ban, and `banned` claims are rejected fail-closed once a new JWT is minted. |
+| **15.5-minute stateless JWT validity after sign-out or ban** | Per [Neon Auth skill documentation](https://neon.com/docs/ai/skills/neon-auth/SKILL.md), signing out or banning an account does not immediately revoke an already-issued 900s EdDSA JWT (+ 30s leeway) or cancel an already-admitted SSE turn. | Accepted stateless trade-off in `0.20.0`; `authClient.token()` stops issuing new tokens immediately upon sign-out/ban, and `banned` claims are rejected fail-closed once a new JWT is minted. |
 | **Cross-site cookies on custom production domains (Safari ITP / Firefox ETP)** | When Fleet runs on `https://fleet.example.com` and Neon Auth runs on `*.neonauth.*.aws.neon.tech`, strict third-party cookie blocking can prevent `getSession()` / `token()` refresh across reloads. | Verify reload + token refresh on Chrome, Safari, and Firefox during live staging QA; document browser compatibility in the runbook and keep Alternative I (same-origin proxy) as the escalation path if custom-domain ITP blocks sessions. |
 | **Neon Auth / JWKS transient outage or key rotation** | Hard-failing on scheduled JWKS refresh errors would lock out active users; a long unknown-`kid` cooldown could stall rotation. | Serve stale cached keys on refresh errors (stale-while-revalidate), return `503` (never `401`) when no cached keys exist, and bound unknown-`kid` single-flight refreshes to `UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS = 10.0`. |
 | **Unbounded shared-branch storage, warm sandboxes, `refine_turn`, and AI Gateway spend** | `0.20.0` bounds concurrent active turns per user (`FLEET_MAX_CONCURRENT_TURNS_PER_USER`), request body sizes (`100 MiB`/`20 MiB`), and per-turn artifacts (`128 MiB`), but does not meter per-user S3 totals, idle warm Daytona sandboxes, `POST /api/memories` frequency, or AI Gateway credit budgets. | Accepted scope boundary for `0.20.0` (avoiding irreversible storage lockouts before project deletion/GC exists). Operators deploy Neon Auth to trusted small/medium teams and rely on Neon/Daytona org spending limits until the Quotas & Storage Lifecycle release. |
-| **Managed Better Auth platform & email limits** | Managed Auth requires AWS regions without IP Allow or Private Networking ([Neon Auth Skill](../../.agents/skills/neon-auth/SKILL.md#L45-L63)); shared SMTP (`auth@mail.myneon.app`) is development-only and does not support verification links. | Document AWS/networking prerequisites and mandatory custom SMTP setup for production in [operating-fleet-rlm.md](../runbooks/operating-fleet-rlm.md). |
+| **Managed Better Auth platform & email limits** | Managed Auth requires AWS regions without IP Allow or Private Networking ([Neon Auth overview](https://neon.com/docs/auth/overview)); shared SMTP (`auth@mail.myneon.app`) is development-only and does not support verification links. | Document AWS/networking prerequisites and mandatory custom SMTP setup for production in [operating-fleet-rlm.md](../runbooks/operating-fleet-rlm.md). |
 | **Untrusted proxy `X-Forwarded-Proto` misconfiguration** | Running behind a TLS-terminating proxy without `--forwarded-allow-ips` causes remote non-loopback requests to fail closed with `403 Workspace access requires HTTPS`. | Document Uvicorn's `--proxy-headers --forwarded-allow-ips <ingress-cidr>` requirement in the rollout checklist; never fall back to raw `X-Forwarded-Proto` parsing. |
 
 ## Non-Functional Requirements
@@ -413,7 +413,7 @@ sequenceDiagram
 *   [Operating Fleet-RLM Runbook](../runbooks/operating-fleet-rlm.md)
 *   [Frontend Design Policy & Lint Guide](../../frontend/README.md#design-policy-in-lint)
 *   [Neon Roles Provisioning Script](../../scripts/neon/fleet_roles.sql)
-*   [Neon Auth Skill](../../.agents/skills/neon-auth/SKILL.md) & [Managed Auth Reference](../../.agents/skills/neon-auth/references/managed-auth.md)
+*   [Neon Auth Documentation](https://neon.com/docs/auth/overview) & [Neon Auth Skill Reference](https://neon.com/docs/ai/skills/neon-auth/SKILL.md)
 
 --------------------------------------------------------------------------------
 

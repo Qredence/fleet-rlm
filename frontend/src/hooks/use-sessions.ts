@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, errorMessage, type FleetApi, type Session, type SessionUpdate } from '@/lib/api'
+import { LEGACY_SESSION_KEY } from '@/lib/auth'
 
-const sessionKey = 'fleet-rlm.session'
+const sessionKey = LEGACY_SESSION_KEY
 
 type SessionLookup = {
   id: string

@@ -142,6 +142,12 @@ async def start_run(
         async with db.begin() as connection:
             session = await lock_member(connection, session_id, user_id=user_id)
             if max_concurrent_turns_per_user > 0:
+                if await connection.scalar(
+                    select(Run.id)
+                    .where(Run.session_id == session_id, Run.status == "running")
+                    .limit(1)
+                ):
+                    raise busy
                 await connection.execute(
                     select(
                         func.pg_advisory_xact_lock(

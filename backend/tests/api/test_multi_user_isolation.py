@@ -378,8 +378,10 @@ async def test_offline_models_deleted_provider_fallback_and_errors(offline, monk
     runtime = api.app.state.runtime
     deleted_id = uuid4()
     deleted_ref = f"provider/{deleted_id}/gpt-4.1"
-    existing_id = uuid4()
-    existing_ref = f"provider/{existing_id}/gpt-4.1"
+    ssrf_id = uuid4()
+    ssrf_ref = f"provider/{ssrf_id}/gpt-4.1"
+    decrypt_id = uuid4()
+    decrypt_ref = f"provider/{decrypt_id}/gpt-4.1"
 
     key = Fernet.generate_key().decode("ascii")
     runtime = replace(
@@ -388,14 +390,24 @@ async def test_offline_models_deleted_provider_fallback_and_errors(offline, monk
     )
 
     async def fake_get_provider(_db, pid: UUID):
-        if pid == existing_id:
+        if pid == ssrf_id:
             return db.LLMProvider(
-                id=existing_id,
-                name="Broken",
+                id=ssrf_id,
+                name="Ssrf",
                 dialect="openai_compatible",
                 credential_source="explicit",
                 api_mode="chat",
                 base_url="http://169.254.169.254/latest",
+                api_key_ciphertext=Fernet(key.encode("ascii")).encrypt(b"sk-test").decode("ascii"),
+            )
+        if pid == decrypt_id:
+            return db.LLMProvider(
+                id=decrypt_id,
+                name="BadCipher",
+                dialect="openai",
+                credential_source="explicit",
+                api_mode="chat",
+                base_url=None,
                 api_key_ciphertext="not-valid-fernet",
             )
         return None
@@ -423,9 +435,11 @@ async def test_offline_models_deleted_provider_fallback_and_errors(offline, monk
             runtime, runtime.settings, "provider/not-a-uuid/gpt-4.1"
         )
 
-    # Existing provider with decrypt/SSRF error does NOT fall back.
-    with pytest.raises((llm.EndpointValidationError, llm.CredentialEncryptionError)):
-        await http_models._resolve_chat_model(runtime, runtime.settings, existing_ref)
+    # Existing provider with SSRF URL error or decrypt error does NOT fall back.
+    with pytest.raises(llm.EndpointValidationError):
+        await http_models._resolve_chat_model(runtime, runtime.settings, ssrf_ref)
+    with pytest.raises(llm.CredentialEncryptionError):
+        await http_models._resolve_chat_model(runtime, runtime.settings, decrypt_ref)
 
 
 async def test_offline_turn_redaction_and_memory_evidence(offline):
@@ -506,9 +520,31 @@ async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeyp
 
     alice_pid, alice_sid = await _make_user_project_and_session(postgres, ALICE.user_id, "Alice P")
     bob_pid, bob_sid = await _make_user_project_and_session(postgres, BOB.user_id, "Bob P")
+    carol_pid, carol_sid = await _make_user_project_and_session(postgres, CAROL.user_id, "Carol P")
+    unclaimed_pid, _ = await _make_user_project_and_session(
+        postgres, "fleet:workspace", "Legacy Unclaimed"
+    )
+    extra_pids = [alice_pid, bob_pid, carol_pid, unclaimed_pid]
     try:
         # Cross-tenant project/session/skills/files routes return 404 (even for non-member admin).
         for headers in (BOB_AUTH, CAROL_AUTH):
+            assert (
+                await client.post(
+                    "/api/sessions", headers=headers, json={"project_id": str(alice_pid)}
+                )
+            ).status_code == 404
+            assert (
+                await client.patch(
+                    f"/api/sessions/{alice_sid}", headers=headers, json={"title": "Hijacked"}
+                )
+            ).status_code == 404
+            assert (
+                await client.post(
+                    f"/api/sessions/{alice_sid}/files",
+                    headers=headers,
+                    files={"file": ("note.txt", b"hijack", "text/plain")},
+                )
+            ).status_code == 404
             assert (
                 await client.get(f"/api/projects/{alice_pid}", headers=headers)
             ).status_code == 404
@@ -561,6 +597,29 @@ async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeyp
         )
         assert pub.status_code == 404
         put_spy.assert_not_awaited()
+
+        # Publication save_edit pre-auth ordering: Bob cannot edit Alice's project file version.
+        edit_resp = await client.post(
+            f"/api/projects/{alice_pid}/files/{uuid4()}/versions",
+            headers=BOB_AUTH,
+            files={"file": ("notes.md", b"hijack-edit", "text/markdown")},
+        )
+        assert edit_resp.status_code == 404
+        put_spy.assert_not_awaited()
+
+        # Cross-tenant POST /api/memories (refine_turn) returns 404.
+        assert (
+            await client.post(
+                "/api/memories",
+                headers=BOB_AUTH,
+                json={"session_id": str(alice_sid), "run_id": str(alice_run.id)},
+            )
+        ).status_code == 404
+
+        # Admin GET /api/settings reports unclaimed_workspace_projects >= 1 in neon_auth mode.
+        carol_settings = await client.get("/api/settings", headers=CAROL_AUTH)
+        assert carol_settings.status_code == 200
+        assert carol_settings.json()["status"]["unclaimed_workspace_projects"] >= 1
 
         # Memories: session-scoped procedure (project_id IS NULL), global 3-field redaction,
         # PATCH/DELETE oracle ordering, archived-project promotion vs demotion 403/404/409.
@@ -683,7 +742,110 @@ async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeyp
         finally:
             await db.delete_llm_provider(postgres, provider.id)
 
-        # Per-user turn cap via pg_advisory_xact_lock.
+        # Non-admin self-promotion to global -> 403; non-member promotion -> 404.
+        assert (
+            await client.patch(
+                f"/api/memories/{proc_id}",
+                headers=ALICE_AUTH,
+                json={
+                    "approved": True,
+                    "scope": "global",
+                    "expected_content": f"{token} alice local procedure",
+                },
+            )
+        ).status_code == 403
+        assert (
+            await client.patch(
+                f"/api/memories/{proc_id}",
+                headers=BOB_AUTH,
+                json={
+                    "approved": True,
+                    "scope": "global",
+                    "expected_content": f"{token} alice local procedure",
+                },
+            )
+        ).status_code == 404
+
+        # Deleted-origin global demotion to session: 422 for member admin Carol, 404 for non-member.
+        carol_del_sid = (
+            await db.create_session(postgres, project_id=carol_pid, user_id=CAROL.user_id)
+        ).id
+        carol_del_mem_id = uuid4()
+        async with postgres.begin() as conn:
+            conn.add(
+                db.Memory(
+                    id=carol_del_mem_id,
+                    kind="procedure",
+                    scope="global",
+                    origin_session_id=carol_del_sid,
+                    origin_project_id=carol_pid,
+                    content=f"{token} carol deleted origin",
+                    approved=True,
+                )
+            )
+        async with postgres.begin() as conn:
+            from sqlalchemy import delete as sql_delete
+
+            await conn.execute(sql_delete(db.Session).where(db.Session.id == carol_del_sid))
+        assert (
+            await client.patch(
+                f"/api/memories/{carol_del_mem_id}",
+                headers=CAROL_AUTH,
+                json={"approved": True, "scope": "session"},
+            )
+        ).status_code == 422
+        assert (
+            await client.patch(
+                f"/api/memories/{app_glob_id}",
+                headers=CAROL_AUTH,
+                json={"approved": True, "scope": "session"},
+            )
+        ).status_code == 404
+
+        # Archived-project edits/promotions succeed for scope in (None, global), 409 for project.
+        carol_arch_mem_id = uuid4()
+        async with postgres.begin() as conn:
+            carol_proj = await conn.get(db.Project, carol_pid)
+            assert carol_proj is not None
+            carol_proj.archived_at = datetime.now(UTC)
+            conn.add(
+                db.Memory(
+                    id=carol_arch_mem_id,
+                    kind="fact",
+                    scope="project",
+                    project_id=carol_pid,
+                    origin_project_id=carol_pid,
+                    content=f"{token} archived fact",
+                    approved=True,
+                )
+            )
+        assert (
+            await client.patch(
+                f"/api/memories/{carol_arch_mem_id}",
+                headers=CAROL_AUTH,
+                json={"content": f"{token} archived edited"},
+            )
+        ).status_code == 200
+        assert (
+            await client.patch(
+                f"/api/memories/{carol_arch_mem_id}",
+                headers=CAROL_AUTH,
+                json={
+                    "approved": True,
+                    "scope": "global",
+                    "expected_content": f"{token} archived edited",
+                },
+            )
+        ).status_code == 200
+        assert (
+            await client.patch(
+                f"/api/memories/{carol_arch_mem_id}",
+                headers=CAROL_AUTH,
+                json={"approved": True, "scope": "project"},
+            )
+        ).status_code == 409
+
+        # Per-user turn cap via pg_advisory_xact_lock: same-session 409 precedes user-cap 429.
         s2 = await db.create_session(postgres, project_id=alice_pid, user_id=ALICE.user_id)
         r1 = await db.start_run(
             postgres,
@@ -692,6 +854,14 @@ async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeyp
             user_id=ALICE.user_id,
             max_concurrent_turns_per_user=1,
         )
+        with pytest.raises(db.TurnConflictError):
+            await db.start_run(
+                postgres,
+                alice_sid,
+                "same-session-retry",
+                user_id=ALICE.user_id,
+                max_concurrent_turns_per_user=1,
+            )
         with pytest.raises(db.QuotaExceededError) as exc:
             await db.start_run(
                 postgres,
@@ -701,18 +871,33 @@ async def test_pg_cross_tenant_isolation_matrix(postgres, workspace_api, monkeyp
                 max_concurrent_turns_per_user=1,
             )
         assert exc.value.status == 429 and exc.value.retry_after == 5
-        await db.finish_run(postgres, r1.id, status="cancelled")
+
+        # Real-Postgres user-scoped reap_stale_runs reaps only Alice's stale run, preserving Bob's.
+        bob_live_sid = (
+            await db.create_session(postgres, project_id=bob_pid, user_id=BOB.user_id)
+        ).id
+        bob_run = await db.start_run(postgres, bob_live_sid, "bob stale", user_id=BOB.user_id)
+        async with postgres.begin() as conn:
+            from datetime import timedelta
+
+            old_ts = datetime.now(UTC) - timedelta(hours=2)
+            for rid in (r1.id, bob_run.id):
+                row = await conn.get(db.Run, rid)
+                assert row is not None
+                row.created_at = old_ts
+        reaped = await db.reap_stale_runs(postgres, 60, user_id=ALICE.user_id)
+        assert reaped >= 1
+        async with postgres() as conn:
+            alice_after = await conn.get(db.Run, r1.id)
+            bob_after = await conn.get(db.Run, bob_run.id)
+            assert alice_after is not None and alice_after.status == "failed"
+            assert bob_after is not None and bob_after.status == "running"
+        await db.finish_run(postgres, bob_run.id, status="cancelled")
     finally:
         from sqlalchemy import delete
 
         async with postgres.begin() as conn:
-            await conn.execute(
-                delete(db.Memory).where(db.Memory.project_id.in_([alice_pid, bob_pid]))
-            )
-            await conn.execute(
-                delete(db.Memory).where(db.Memory.origin_project_id.in_([alice_pid, bob_pid]))
-            )
-            await conn.execute(
-                delete(db.Session).where(db.Session.project_id.in_([alice_pid, bob_pid]))
-            )
-            await conn.execute(delete(db.Project).where(db.Project.id.in_([alice_pid, bob_pid])))
+            await conn.execute(delete(db.Memory).where(db.Memory.project_id.in_(extra_pids)))
+            await conn.execute(delete(db.Memory).where(db.Memory.origin_project_id.in_(extra_pids)))
+            await conn.execute(delete(db.Session).where(db.Session.project_id.in_(extra_pids)))
+            await conn.execute(delete(db.Project).where(db.Project.id.in_(extra_pids)))

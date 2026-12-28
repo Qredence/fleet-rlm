@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..auth import ADMIN_TOKEN_USER_ID
 from ..db import projects as catalog
 from ..db.models import Project, ProjectMember, Skill
 from .access import PrincipalDep
@@ -68,10 +69,8 @@ class SearchHit(BaseModel):
 
 
 @router.post("", status_code=201)
-async def create_project(
-    payload: ProjectCreate, db: DbDep, principal: PrincipalDep, runtime: RuntimeDep
-) -> ProjectView:
-    if runtime.settings.auth_mode == "neon_auth" and principal.auth_kind == "provider_admin":
+async def create_project(payload: ProjectCreate, db: DbDep, principal: PrincipalDep) -> ProjectView:
+    if principal.user_id == ADMIN_TOKEN_USER_ID:
         raise HTTPException(403, "Administrator token cannot create projects")
     async with db.begin():
         project = Project(name=payload.name)

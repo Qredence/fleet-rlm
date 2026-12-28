@@ -16,6 +16,7 @@ import { useTheme } from '@/hooks/use-theme'
 import { ApiError, createApi, errorMessage, type Project, type ProjectFile, type SessionUpdate, type Skill } from '@/lib/api'
 import {
   clearAuthLandingParams,
+  clearBrowserAuthStorage,
   createAuthSession,
   fetchAuthConfig,
   getNeonAuthClient,
@@ -399,6 +400,7 @@ function renderAuthGate({
   landing,
   authState,
   hasResetLanding,
+  onResetLandingCleared,
   onClearLanding,
   onRetryAuth,
   onBearerSubmit,
@@ -410,6 +412,7 @@ function renderAuthGate({
   landing: ReturnType<typeof peekAuthLandingParams>
   authState: AuthState
   hasResetLanding: boolean
+  onResetLandingCleared: () => void
   onClearLanding: () => void
   onRetryAuth: () => void
   onBearerSubmit: (candidate: string) => Promise<string | null>
@@ -425,7 +428,7 @@ function renderAuthGate({
         requireEmailVerification={authConfig.require_email_verification}
         resetToken={landing?.resetToken ?? null}
         authError={landing?.authError ?? null}
-        onClearLandingParams={clearAuthLandingParams}
+        onClearLandingParams={onResetLandingCleared}
         onAuthenticated={onClearLanding}
       />
     )
@@ -435,7 +438,7 @@ function renderAuthGate({
     return <BootStatus title="Unable to verify session" error={authState.message} onRetry={onRetryAuth} />
   }
   if (authState.kind === 'disabled') {
-    return <AuthScreen key="disabled" mode="disabled" onAuthenticated={onAuthenticated} onSignOut={onSignOut} />
+    return <AuthScreen key="disabled" mode="disabled" onSignOut={onSignOut} />
   }
   if (authState.kind === 'signed-out') {
     if (authConfig.auth_mode === 'bearer') {
@@ -445,7 +448,6 @@ function renderAuthGate({
           mode="bearer"
           initialError={authState.error}
           onBearerSubmit={onBearerSubmit}
-          onAuthenticated={onAuthenticated}
         />
       )
     }
@@ -464,6 +466,7 @@ function renderAuthGate({
 
 export default function App() {
   const navigate = useNavigate()
+  const location = useLocation()
   const [authConfig, setAuthConfig] = useState<RuntimeAuthConfig | null>(null)
   const [configError, setConfigError] = useState('')
   const [configAttempt, setConfigAttempt] = useState(0)
@@ -492,10 +495,26 @@ export default function App() {
     return () => controller.abort()
   }, [configAttempt])
 
+  const hasResetLanding = authConfig?.auth_mode === 'neon_auth' && Boolean(landing?.resetToken || landing?.authError)
+
+  useEffect(() => {
+    if (!authConfig || hasResetLanding) return
+    if (location.pathname === '/auth/reset-password') {
+      navigate('/', { replace: true })
+    }
+  }, [authConfig, hasResetLanding, location.pathname, navigate])
+
   const neonClient = useMemo(() => {
     if (!authConfig || authConfig.auth_mode !== 'neon_auth' || !authConfig.neon_auth_url) return undefined
     return getNeonAuthClient(authConfig.neon_auth_url)
   }, [authConfig])
+
+  const transitionToSignedOut = useCallback((error?: string) => {
+    clearBrowserAuthStorage()
+    setToken('')
+    navigate('/', { replace: true })
+    setAuthState({ kind: 'signed-out', error })
+  }, [navigate])
 
   const authSession = useMemo(() => {
     if (!authConfig) return null
@@ -504,18 +523,10 @@ export default function App() {
       client: neonClient,
       getBearerToken: readStoredBearerToken,
       onUnauthorized: () => {
-        if (authConfig.auth_mode === 'bearer') {
-          writeStoredBearerToken('')
-          setToken('')
-          setAuthState({ kind: 'signed-out', error: 'Invalid bearer token' })
-          return
-        }
-        setAuthState({ kind: 'signed-out' })
+        transitionToSignedOut(authConfig.auth_mode === 'bearer' ? 'Invalid bearer token' : undefined)
       },
     })
-  }, [authConfig, neonClient])
-
-  const hasResetLanding = authConfig?.auth_mode === 'neon_auth' && Boolean(landing?.resetToken || landing?.authError)
+  }, [authConfig, neonClient, transitionToSignedOut])
 
   useEffect(() => {
     if (!authConfig || !authSession || hasResetLanding) return
@@ -544,13 +555,7 @@ export default function App() {
     void bootstrap().catch((failure) => {
       if (controller.signal.aborted) return
       if (failure instanceof ApiError && failure.status === 401) {
-        if (authConfig.auth_mode === 'bearer') {
-          writeStoredBearerToken('')
-          setToken('')
-          setAuthState({ kind: 'signed-out', error: 'Invalid bearer token' })
-          return
-        }
-        setAuthState({ kind: 'signed-out' })
+        transitionToSignedOut(authConfig.auth_mode === 'bearer' ? 'Invalid bearer token' : undefined)
         return
       }
       if (failure instanceof ApiError && failure.status === 403) {
@@ -560,14 +565,12 @@ export default function App() {
       setAuthState({ kind: 'error', message: errorMessage(failure) })
     })
     return () => controller.abort()
-  }, [authConfig, authSession, hasResetLanding, authAttempt])
+  }, [authConfig, authSession, hasResetLanding, authAttempt, transitionToSignedOut])
 
   const handleSignOut = useCallback(async () => {
+    transitionToSignedOut()
     if (authSession) await authSession.signOut()
-    setToken('')
-    navigate('/', { replace: true })
-    setAuthState({ kind: 'signed-out' })
-  }, [authSession, navigate])
+  }, [authSession, transitionToSignedOut])
 
   const handleBearerSubmit = useCallback(async (candidate: string): Promise<string | null> => {
     try {
@@ -592,13 +595,14 @@ export default function App() {
     setToken(cleaned)
     if (authConfig?.auth_mode === 'bearer') {
       if (!cleaned) {
-        setAuthState({ kind: 'signed-out' })
+        authSession?.abortActiveRequests()
+        transitionToSignedOut()
         return
       }
       setAuthState({ kind: 'loading' })
       setAuthAttempt((current) => current + 1)
     }
-  }, [authConfig?.auth_mode])
+  }, [authConfig?.auth_mode, authSession, transitionToSignedOut])
 
   if (configError) {
     return (
@@ -623,9 +627,18 @@ export default function App() {
     landing,
     authState,
     hasResetLanding,
+    onResetLandingCleared: () => {
+      clearAuthLandingParams()
+      if (location.pathname === '/auth/reset-password') {
+        navigate('/', { replace: true })
+      }
+    },
     onClearLanding: () => {
       clearAuthLandingParams()
       setLanding(null)
+      if (location.pathname === '/auth/reset-password') {
+        navigate('/', { replace: true })
+      }
       setAuthState({ kind: 'loading' })
       setAuthAttempt((current) => current + 1)
     },
@@ -636,6 +649,9 @@ export default function App() {
     onBearerSubmit: handleBearerSubmit,
     onSignOut: handleSignOut,
     onAuthenticated: () => {
+      if (location.pathname === '/auth/reset-password') {
+        navigate('/', { replace: true })
+      }
       setAuthState({ kind: 'loading' })
       setAuthAttempt((current) => current + 1)
     },

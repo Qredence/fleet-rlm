@@ -175,11 +175,10 @@ async def _origin_project_id(db: AsyncSession, memory: store.Memory) -> UUID | N
         return memory.project_id
     if memory.origin_project_id is not None:
         return memory.origin_project_id
-    if memory.origin_session_id is None:
+    session_id = memory.origin_session_id or memory.session_id
+    if session_id is None:
         return None
-    return await db.scalar(
-        select(store.Session.project_id).where(store.Session.id == memory.origin_session_id)
-    )
+    return await db.scalar(select(store.Session.project_id).where(store.Session.id == session_id))
 
 
 def _set_memory_scope(
@@ -280,8 +279,7 @@ async def _lock_project_memory_for_edit(
     if unlocked is None:
         raise HTTPException(404, "Memory not found")
     target_project_id = await _authorize_memory(db, unlocked, principal, target_scope="project")
-    if target_project_id is None:
-        raise HTTPException(422, "The thread this memory came from was deleted")
+    assert target_project_id is not None
     # Always lock Project before Memory to match save_or_update_memory and edit_project.
     await lock_active_project(db, target_project_id, user_id=principal.user_id)
     memory = await db.get(store.Memory, memory_id, with_for_update=True, populate_existing=True)

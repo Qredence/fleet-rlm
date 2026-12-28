@@ -122,3 +122,10 @@ it('hides Approve globally and global helper copy on project and session rows fo
   expect(screen.queryByText(/any project on this Fleet instance/i)).toBeNull()
   expect(screen.queryByText(/Suggested scope is Global/i)).toBeNull()
 })
+
+it('does not render an empty approval helper paragraph for non-admin session-only procedures suggested global', async () => {
+  renderPage({ ...procedure, project_id: null, suggested_scope: 'global', approved: false }, false)
+  expect(await actions()).toEqual(['Approve for this session', 'Edit', 'Delete'])
+  const paragraphs = Array.from(screen.getByRole('listitem').querySelectorAll('p'))
+  expect(paragraphs.every((p) => p.textContent?.trim())).toBe(true)
+})

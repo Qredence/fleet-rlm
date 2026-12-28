@@ -131,4 +131,20 @@ describe('AppSidebar projects', () => {
     await user.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(onSignOut).toHaveBeenCalledOnce()
   })
+
+  it('shows Optimization for admins and hides Sign out in local mode', () => {
+    renderSidebar(projects, {
+      authMode: 'local',
+      principal: {
+        user_id: 'fleet:workspace',
+        auth_mode: 'local',
+        auth_kind: 'local',
+        is_admin: true,
+        email: null,
+        name: null,
+      },
+    })
+    expect(screen.getByRole('link', { name: 'Optimization' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
 })

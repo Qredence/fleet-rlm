@@ -427,6 +427,7 @@ async function saveResponse(response: Response, path: string) {
 export function createBearerApi(token?: string) {
   const auth = bearerHeaders(token)
   const authFetch: AuthFetch = (input, init) => {
+    if (!auth?.Authorization && !init?.headers) return fetch(input, init)
     const headers = new Headers(init?.headers)
     if (auth?.Authorization && !headers.has('Authorization')) {
       headers.set('Authorization', auth.Authorization)
