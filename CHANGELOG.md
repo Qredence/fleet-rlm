@@ -4,15 +4,34 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/Qredence/fleet-rlm/compare/v0.18.0...v0.19.0)
+
+### Upgrade from 0.18.0
+
+1. Back up the database (for example, with a manual Neon snapshot) and drain older workers before migrating.
+2. Stop Fleet and run `uv tool upgrade fleet-rlm`, or `uv pip install -U fleet-rlm` in the virtual environment that holds it (Python 3.14 recommended; Python 3.13 remains supported).
+3. Run `fleet-rlm sandbox` to build `fleet-rlm-0.19.0-dspy-3.5.1`, then `fleet-rlm migrate` (`0032_neon_ai_gateway`), then `fleet-rlm serve`.
+4. Optional: to enable branch-scoped **Neon AI Gateway** auto-binding, set `NEON_AI_GATEWAY_BASE_URL` and `NEON_AI_GATEWAY_TOKEN` (leaving `FLEET_LLM_API_KEY` and `FLEET_LLM_BASE_URL` unset for chat/sub-LLM auto-binding, and `TYPESAFE_API_KEY` unset for TypeSafe Jev decision auto-binding), or register a `branch_env` Neon AI Gateway provider under **Settings → Providers**.
+
 ### Added
 
-- Branch-scoped **Neon AI Gateway** integration (`NEON_AI_GATEWAY_BASE_URL` / `NEON_AI_GATEWAY_TOKEN` env auto-bind and first-class `neon_ai_gateway` provider dialect with Alembic migration `0032_neon_ai_gateway`).
+- Branch-scoped **Neon AI Gateway** integration (`NEON_AI_GATEWAY_BASE_URL` / `NEON_AI_GATEWAY_TOKEN` and `FLEET_NEON_AI_GATEWAY_*` env auto-bind, plus first-class `neon_ai_gateway` provider dialect with Alembic migration `0032_neon_ai_gateway`).
   - Registers public DSPy 3.5.1 `dspy.lm15` Bearer-auth providers (`neon-anthropic`, `neon-responses`, `neon-chat`) plus built-in `typesafe` to route `/anthropic/v1/messages`, `/openai/v1/responses`, `/v1/chat/completions`, and `/typesafe/v1/systemone` (TypeSafe Jev decision models) over a single branch credential.
   - Supports fork-safe `credential_source: "branch_env"` (default, no `FLEET_CREDENTIALS_ENCRYPTION_KEY` required, blocks per-request host overrides) alongside encrypted `explicit` provider rows, live `/v1/models` capability discovery (`role: "chat" | "decision"`), billing `recovery_url` surfacing, optimizer worker pass-through, and guided `fleet-rlm init` onboarding.
 
 ### Changed
 
 - Promoted Python 3.14 as the primary development, CircleCI, and PyPI release runtime (`.python-version`, `.circleci/continue-config.yml`, `.circleci/deploy.yml`) while preserving full Python 3.13 compatibility (`requires-python = ">=3.13,<3.15"`, `backend-py313` CI job, and `backend/snapshot/Dockerfile` remaining on 3.13 for this cycle).
+
+### Fixed
+
+- Prevented unwanted Workspace drawer hijacking and `ResizeObserver` loop warnings on desktop-to-mobile viewport resizes, and contained wide code blocks within the chat rail (`min-w-0`) on narrow mobile viewports.
+- Preserved slash-namespaced gateway catalog IDs across cold cache and cache eviction, kept discovered gateway routes stable when floating decision aliases expire, honored explicit `api_mode="responses"` ahead of native Anthropic endpoint detection, and broadened startup catalog warmup to all env-bound Neon AI Gateway roles.
+- Preserved `cached_models_json` and `last_tested_at` on metadata-only `branch_env` provider updates, restored clearing saved API keys on existing explicit providers, aligned Settings chat-picker Jev filtering with `ModelPicker`, preserved keyless local endpoints in agent optimization workers, reported both accepted gateway variable names in CLI validation errors, and fixed `fleet-rlm init` namespaced model preservation, `FLEET_NEON_AI_GATEWAY_*` alias cleanup, and stale bare Jev resets when switching to direct providers.
+
+### Security
+
+- Enforced HTTPS for remote Neon AI Gateway endpoints before sending bearer tokens, required an explicit base URL and encrypted token for explicit Neon AI Gateway providers (enforced at both API validation and Postgres `ck_llm_providers_branch_env_shape`), dropped billing `recovery_url` links carrying embedded credentials or unsafe schemes/lengths before surfacing errors, and added `nt_live_*` redaction to secret scrubbing.
 
 ## [0.18.0](https://github.com/Qredence/fleet-rlm/compare/v0.17.0...v0.18.0)
 
