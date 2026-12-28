@@ -1,6 +1,6 @@
 [project]
 name = "fleet-rlm"
-version = "0.18.0"
+version = "0.19.0"
 description = "Stateless recursive agent workspace powered by DSPy 3.5 RLM, Daytona sandboxes, Neon Postgres 18, and MLflow"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
