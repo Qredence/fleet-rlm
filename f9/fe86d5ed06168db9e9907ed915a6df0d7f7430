@@ -1,0 +1,16 @@
+backend/tests/api/test_chat_skills.py
+  h_f276322eb5eb9f 170-171,173-176
+backend/tests/api/test_memories.py
+  h_f276322eb5eb9f 7,845,848,854,873
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f9fe86d5ed06168db9e9907ed915a6df0d7f7430",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
