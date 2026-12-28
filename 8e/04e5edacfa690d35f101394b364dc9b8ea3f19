@@ -1,0 +1,21 @@
+docs/runbooks/operating-fleet-rlm.md
+  s_15b824db7842eb::t_9f0c6ee623aacb 38
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_15b824db7842eb::t_869216b1f55607 171-173
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8e04e5edacfa690d35f101394b364dc9b8ea3f19",
+  "prompts": {},
+  "sessions": {
+    "s_15b824db7842eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "700043b7-1ead-43bd-989e-cef9a27daf0f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
