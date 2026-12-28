@@ -4,20 +4,46 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.18.0](https://github.com/Qredence/fleet-rlm/compare/v0.17.0...v0.18.0)
+
+### Upgrade from 0.17.0
+
+1. Back up the database (for example, with a manual Neon snapshot) and drain older workers before migrating. Migration `0030_project_only_sessions` permanently deletes standalone sessions (`project_id IS NULL`) and legacy `session`/`global`-scoped fact memories.
+2. Stop Fleet and run `uv tool upgrade fleet-rlm`, or `uv pip install -U fleet-rlm` in the virtual environment that holds it.
+3. Run `fleet-rlm sandbox` to build `fleet-rlm-0.18.0-dspy-3.5.1` (including the updated `recursive-synthesis` and `xlsx` skills), then run `fleet-rlm migrate` (`0030_project_only_sessions` and `0031_memory_origin_project`), then `fleet-rlm serve`.
+4. Re-calibrate the memory gate for its simplified signature by running `fleet-rlm optimize memory` (or tuning it on **Optimization**) and activating the new version.
+
+### Added
+
+- Explicit reviewer-controlled promotion between project and global scope for fact memories (`PATCH /api/memories/{id}` and the `/memories` page), with tiered recall and `origin_project_id` preserved across promotion and demotion.
+- Project and global Skill installation (`Install in project` / `Install globally` in file previews) plus `DELETE /api/skills/{name}` for removing unreferenced global skills.
+- Project recent-source manifest previews, project-first `/` landing with stale-session recovery and focus restoration, and a `brand` button variant.
+
 ### Changed
 
-- Menus and popovers grow from their button, dialogs and sheets open softly and close faster, and sections open and close smoothly. Buttons shrink slightly when pressed, and focus rings appear at once. With reduced motion, only a short fade is left.
+- Threads belong strictly to projects: `POST /api/sessions` requires `project_id`, and standalone threads are no longer supported across Postgres, FastAPI, DSPy routing/memory, and the UI.
+- Upgraded Daytona to `daytona[otel]==2.20.0`, configuring fixed integer-MiB `Resources` (`FLEET_DAYTONA_CPU`, `FLEET_DAYTONA_MEMORY_GIB`, `FLEET_DAYTONA_DISK_GIB`) and honoring `DAYTONA_V2_API_URL`.
 - Nested recursive sub-agents now run through DSPy 3.5.1's native sandbox `dspy.RLM(...)` API instead of a custom `spawn_agent` tool, using DSPy's built-in `max_llm_calls` allowance, `rlm_max_depth` enforcement, and root-only isolation for session and project discovery tools. Updated the bundled `recursive-synthesis` skill and agent evaluation dataset to match.
-- Migrated the backend strictly onto public DSPy 3.5.1 APIs (`dspy.track_usage`, `dspy.lm15.LMRouter`, `lm.supports_reasoning`, `lm.supports_decision_requests`, and `BaseCallback`) and top-level `daytona.v2` imports, removing host-side wire decoding, prompt rewriting, and `dspy.Evaluate` monkey-patching.
+- Migrated the backend strictly onto public DSPy 3.5.1 APIs (`dspy.track_usage`, `dspy.lm15.LMRouter`, `lm.supports_reasoning`, `lm.supports_decision_requests`, `BaseCallback`, and stock `dspy.XMLAdapter(use_native_function_calling=True)`), top-level `daytona.v2` imports, and FastAPI dependency/routing hygiene, removing host-side wire decoding, prompt rewriting, and `dspy.Evaluate` monkey-patching.
+- Simplified `MemoryGate` to `worth_saving` + `action` with `MemoryCalibration` v2 criteria-digest validation, tightened dataset verifier validation, and aligned `/api/optimize` ignored-calibration detection with resolved chat models.
 - Direct providers whose `/models` API does not publish thinking levels now fall back to the standard `low`, `medium`, and `high` levels whenever DSPy reports `supports_reasoning`; providers publishing levels in `/models` keep their reported lists unchanged.
+- Menus and popovers grow from their button, dialogs and sheets open softly and close faster, and sections open and close smoothly. Buttons shrink slightly when pressed, and focus rings appear at once. With reduced motion, only a short fade is left.
+- Spreadsheet recalculation in the bundled `xlsx` skill now runs in an isolated LibreOffice profile so formulas recalculate reliably on load.
 
 ### Fixed
 
 - Cancelling or timing out a turn while nested `dspy.RLM(...)` sub-agents are active now aborts nested Daytona workers before the root worker and cancels pending cross-thread futures cleanly, avoiding disconnect and shutdown deadlocks.
+- Hardened Daytona sandbox reuse and retirement, `PayloadTooLargeError` handling inside `TaskGroup`, `StreamLogEvent` variants, and optimizer `case_loop` startup/shutdown synchronization.
+- Hardened global memory approval, preserved `origin_project_id`, and fixed wrapped media data-URI redaction.
 
 ### Removed
 
-- The custom `spawn_agent` host tool and `fleet_rlm.dspy_internals`.
+- Standalone threads, standalone sidebar navigation, and the standalone workspace browser.
+- The custom `WorkspaceAdapter`, custom `spawn_agent` host tool, `fleet_rlm.dspy_internals`, and dead pre-0.17 compatibility shims.
+
+### Security
+
+- Updated `pypdf` requirement in `backend/snapshot/requirements.in` to `>=7.4.2` (locked at `7.4.2`).
 
 ## [0.17.0](https://github.com/Qredence/fleet-rlm/compare/v0.16.0...v0.17.0)
 
