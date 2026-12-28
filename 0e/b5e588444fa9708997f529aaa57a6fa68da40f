@@ -1,0 +1,16 @@
+backend/src/fleet_rlm/llm/gateway.py
+  h_f276322eb5eb9f 151,256,264,281,285,287,349-352,356
+backend/tests/test_neon_ai_gateway.py
+  h_f276322eb5eb9f 7,406-419,448,492-493,500-503,508
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0eb5e588444fa9708997f529aaa57a6fa68da40f",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
