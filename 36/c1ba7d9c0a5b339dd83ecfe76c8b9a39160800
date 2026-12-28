@@ -1,0 +1,27 @@
+CHANGELOG.md
+  s_0d9cf06fb04b77::t_3e0cf858f0e65b 7,9-14,27,30-34,38
+backend/pyproject.toml
+  s_0d9cf06fb04b77::t_11964eebbb0319 3
+backend/uv.lock
+  s_0d9cf06fb04b77::t_c7fac9b47de117 639
+docs/runbooks/operating-fleet-rlm.md
+  s_0d9cf06fb04b77::t_d7dfcfec6b91e0 85,96-105
+frontend/src/App.test.tsx
+  s_0d9cf06fb04b77::t_ecbff479177ed8 213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "36c1ba7d9c0a5b339dd83ecfe76c8b9a39160800",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
