@@ -11,7 +11,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import dspy
 from dspy.lm15 import (
@@ -25,7 +25,7 @@ from dspy.lm15 import (
     register_provider,
 )
 
-from ..config import ProviderApiMode, Settings, normalize_neon_ai_gateway_base_url
+from ..config import ProviderApiMode, Settings, contains_secret, normalize_neon_ai_gateway_base_url
 
 type WorkspaceModelRole = Literal["llm_model", "sub_llm_model", "decision_model"]
 
@@ -86,7 +86,7 @@ def _sanitize_gateway_reason(raw: object) -> str | None:
     return cleaned if _SAFE_REASON_PATTERN.fullmatch(cleaned) else "gateway_unavailable"
 
 
-def _sanitize_recovery_url(raw: object) -> str | None:
+def _sanitize_recovery_url(raw: object, token: str | None = None) -> str | None:
     if not isinstance(raw, str):
         return None
     cleaned = raw.strip()
@@ -107,6 +107,9 @@ def _sanitize_recovery_url(raw: object) -> str | None:
         or parts.username is not None
         or parts.password is not None
     ):
+        return None
+    decoded = unquote(cleaned)
+    if contains_secret(decoded) or (token and (token in cleaned or token in decoded)):
         return None
     return cleaned
 
@@ -379,7 +382,9 @@ def _non_blank_str(
     return fallback.get(key)
 
 
-def parse_gateway_error_payload(payload: object) -> tuple[str | None, str | None]:
+def parse_gateway_error_payload(
+    payload: object, *, token: str | None = None
+) -> tuple[str | None, str | None]:
     """Extract sanitized (unavailable_reason, recovery_url) from a Neon AI Gateway JSON body."""
     if not isinstance(payload, Mapping):
         return None, None
@@ -387,7 +392,10 @@ def parse_gateway_error_payload(payload: object) -> tuple[str | None, str | None
     source = nested if isinstance(nested, Mapping) else payload
     raw_reason = _non_blank_str(source, payload, "unavailable_reason")
     raw_recovery = _non_blank_str(source, payload, "recovery_url")
-    return _sanitize_gateway_reason(raw_reason), _sanitize_recovery_url(raw_recovery)
+    reason = _sanitize_gateway_reason(raw_reason)
+    if reason and token and token in reason:
+        reason = "gateway_unavailable"
+    return reason, _sanitize_recovery_url(raw_recovery, token)
 
 
 def _payload_from_exception(exc: BaseException) -> object:

@@ -718,6 +718,8 @@ def test_gateway_billing_payload_trust_boundary_validation_and_scrubbing() -> No
     for bad_url in (
         "javascript:alert(1)",
         "http://console.neon.tech/billing",
+        "https://console.neon.tech/billing?token=hidden",
+        f"https://console.neon.tech/billing?next={GATEWAY_TOKEN}",
         "https://user:pass@console.neon.tech/billing",
         "https://:443/billing",
         "https://console.neon.tech/billing\nInjected",

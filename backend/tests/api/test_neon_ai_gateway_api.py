@@ -206,6 +206,8 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     assert chat_model_resp.json()["efforts"] == ["low", "medium", "high"]
 
     # 7. Probe surfaces GatewayBillingError recovery_url cleanly.
+    recovery_url = "https://console.neon.tech/app/billing"
+
     async def fake_billing_403(self: Any, url: str, **kwargs: Any):
         if not str(url).startswith(GATEWAY_HOST):
             return await orig_get(self, url, **kwargs)
@@ -213,7 +215,7 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
             403,
             json={
                 "unavailable_reason": "paid_plan_required",
-                "recovery_url": "https://console.neon.tech/app/billing",
+                "recovery_url": recovery_url,
             },
         )
 
@@ -228,6 +230,12 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     assert probe_data["unavailable_reason"] == "paid_plan_required"
     assert probe_data["recovery_url"] == "https://console.neon.tech/app/billing"
     assert GATEWAY_TOKEN not in json.dumps(probe_data)
+
+    recovery_url += f"?next={GATEWAY_TOKEN}"
+    echoed = await offline.client.post("/api/providers/probe", json={"provider_id": provider_id})
+    assert echoed.status_code == 200
+    assert echoed.json()["recovery_url"] is None
+    assert GATEWAY_TOKEN not in echoed.text
 
     # 8. Open decision LM resolves compiled TypeSafe route over gateway host.
     effective = await http_models.effective_settings(api.app.state.runtime)

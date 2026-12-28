@@ -133,7 +133,7 @@ async def _list_neon_gateway_models(base_url: str, api_key: str | None) -> list[
         payload = None
     if not response.is_success:
         if 400 <= response.status_code < 500:
-            reason, recovery = parse_gateway_error_payload(payload)
+            reason, recovery = parse_gateway_error_payload(payload, token=api_key)
             if reason:
                 raise GatewayBillingError(reason, recovery)
         raise ProviderProbeError(
@@ -142,7 +142,7 @@ async def _list_neon_gateway_models(base_url: str, api_key: str | None) -> list[
     raw_items = payload.get("data") if isinstance(payload, Mapping) else None
     if not isinstance(raw_items, list) or not raw_items:
         raise ProviderProbeError("The provider listed no models")
-    return _parse_neon_gateway_items(host, raw_items)
+    return _parse_neon_gateway_items(host, raw_items, api_key)
 
 
 def _gateway_item_role(item: Mapping[str, Any], endpoints: tuple[str, ...]) -> ModelRoleKind | None:
@@ -195,7 +195,9 @@ def _build_gateway_model(item: Mapping[str, Any]) -> ProviderModel | None:
     )
 
 
-def _parse_neon_gateway_items(host: str, raw_items: list[Any]) -> list[ProviderModel]:
+def _parse_neon_gateway_items(
+    host: str, raw_items: list[Any], token: str | None
+) -> list[ProviderModel]:
     models: dict[str, ProviderModel] = {}
     cache_entries: list[tuple[str, tuple[str, ...]]] = []
     expiring_ids: set[str] = set()
@@ -205,7 +207,7 @@ def _parse_neon_gateway_items(host: str, raw_items: list[Any]) -> list[ProviderM
             continue
         if "enabled" in item and item.get("enabled") is not True:
             if first_disabled is None:
-                reason, recovery = parse_gateway_error_payload(item)
+                reason, recovery = parse_gateway_error_payload(item, token=token)
                 if reason:
                     first_disabled = (reason, recovery)
             continue
@@ -240,7 +242,7 @@ def discover_gateway_decision_model_sync(host: str, token: str) -> str | None:
         raw_items = payload.get("data") if isinstance(payload, Mapping) else None
         if not isinstance(raw_items, list) or not raw_items:
             return None
-        _parse_neon_gateway_items(normalized, raw_items)
+        _parse_neon_gateway_items(normalized, raw_items, token)
     except (httpx.HTTPError, TimeoutError, ValueError, ProviderProbeError):
         return None
     return cached_gateway_decision_model(normalized)

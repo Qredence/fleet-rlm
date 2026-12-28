@@ -244,6 +244,7 @@ def test_check_typesafe_uses_llm_list_models(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_onboarding_neon_ai_gateway_prompts_and_preserves_untruncated_recovery_url(
     workdir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from fleet_rlm import llm
 
@@ -293,6 +294,23 @@ def test_onboarding_neon_ai_gateway_prompts_and_preserves_untruncated_recovery_u
     formatted = onboarding.reason(err)
     assert long_url in formatted
     assert "prepaid AI Gateway credits" in formatted
+
+    import httpx
+
+    async def denied(*args, **kwargs):
+        return httpx.Response(
+            403,
+            json={
+                "unavailable_reason": "paid_plan_required",
+                "recovery_url": "https://console.neon.tech/billing?next=opaque%2Dcredential",
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", denied)
+    with pytest.raises(llm.GatewayBillingError) as caught:
+        onboarding._check_neon_gateway(host, "opaque-credential")
+    assert caught.value.recovery_url is None
+    assert "opaque" not in onboarding.reason(caught.value)
 
 
 def test_onboarding_neon_gateway_preserves_ids_normalizes_aliases_and_resets_decision_model(
