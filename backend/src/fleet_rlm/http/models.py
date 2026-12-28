@@ -27,6 +27,7 @@ from ..config import (
     RlmMaxOutputChars,
     Settings,
 )
+from ..llm import merge_settings
 from ..runtime import Runtime
 
 ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -60,9 +61,6 @@ class WorkspaceSettingsPatch(BaseModel, extra="forbid"):
     daytona_exec_timeout_seconds: ExecTimeoutSeconds | None = None
 
 
-_EDITABLE_SETTINGS_FIELDS = frozenset(WorkspaceSettingsFields.model_fields)
-
-
 class CatalogModel(BaseModel):
     id: str
     label: str
@@ -73,21 +71,8 @@ class ChatModel(CatalogModel):
     effort: ReasoningEffort | None = None
 
 
-def sanitize_overrides(raw: dict[str, Any]) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in raw.items()
-        if key in _EDITABLE_SETTINGS_FIELDS and value is not None
-    }
-
-
 def settings_fields(settings: Settings) -> WorkspaceSettingsFields:
     return WorkspaceSettingsFields.model_validate(settings, from_attributes=True)
-
-
-def merge_settings(base: Settings, overrides: dict[str, Any]) -> Settings:
-    clean = sanitize_overrides(overrides)
-    return base.model_copy(update=clean) if clean else base
 
 
 async def effective_settings(runtime: Runtime, snapshot: dict | None = None) -> Settings:
@@ -109,7 +94,14 @@ async def _resolve_chat_model(
     if selected.startswith("provider/"):
         lm, label = await _registered_chat_model(runtime, effective, selected, effort)
         return lm, label, True
-    endpoint = urlsplit(effective.llm_base_url or "").hostname or "workspace provider"
+    gateway_url = (
+        effective.neon_ai_gateway_base_url
+        if llm.uses_env_neon_gateway(effective, "llm_model")
+        else None
+    )
+    endpoint = (
+        urlsplit(effective.llm_base_url or gateway_url or "").hostname or "workspace provider"
+    )
     label = f"{endpoint} · {selected}"
     if override:
         return llm.settings_lm(effective, override, reasoning_effort=effort), label, True
@@ -147,15 +139,12 @@ async def _registered_model(runtime: Runtime, selected: str) -> tuple[store.LLMP
     return provider, name
 
 
-async def _registered_chat_model(
-    runtime: Runtime,
+async def _provider_spec(
     effective: Settings,
-    selected: str,
-    effort: str | None = None,
+    provider: store.LLMProvider,
     *,
-    allow_prompt_cache: bool = True,
-):
-    provider, name = await _registered_model(runtime, selected)
+    include_secret: bool = True,
+) -> llm.ProviderSpec:
     base = provider.base_url
     if base:
         base = await asyncio.to_thread(
@@ -163,22 +152,47 @@ async def _registered_chat_model(
             base,
             allow_private=effective.allow_private_llm_endpoints,
         )
-    key = (
-        llm.decrypt_secret(provider.api_key_ciphertext, effective)
-        if provider.api_key_ciphertext
-        else llm.KEYLESS_API_KEY
+    credential_source = getattr(provider, "credential_source", "explicit")
+    key: str | None = None
+    if include_secret and credential_source != "branch_env":
+        key = (
+            llm.decrypt_secret(provider.api_key_ciphertext, effective)
+            if provider.api_key_ciphertext
+            else llm.KEYLESS_API_KEY
+        )
+    return llm.ProviderSpec(
+        name=provider.name,
+        dialect=provider.dialect,
+        credential_source=credential_source,
+        api_mode=provider.api_mode,
+        base_url=base,
+        api_key=key,
+        cached_models=tuple(cached_models(provider)),
     )
+
+
+async def _registered_chat_model(
+    runtime: Runtime,
+    effective: Settings,
+    selected: str,
+    effort: ReasoningEffort | None = None,
+    *,
+    allow_prompt_cache: bool = True,
+):
+    provider, name = await _registered_model(runtime, selected)
+    spec = await _provider_spec(effective, provider)
+    role = llm.resolve_provider_role_config(effective, spec, name, reasoning_effort=effort)
     options: dict[str, Any] = {}
-    if effort is not None:
-        options["reasoning_effort"] = effort
+    if role.reasoning_effort is not None:
+        options["reasoning_effort"] = role.reasoning_effort
     if not allow_prompt_cache:
         options["prompt_cache"] = None
     lm = llm.build_dspy_lm(
-        provider.dialect,
-        provider.api_mode,
-        name,
-        key,
-        base,
+        role.dialect,
+        role.api_mode,
+        role.model,
+        role.api_key,
+        role.base_url,
         **options,
     )
     return lm, f"{provider.name} · {name}"
@@ -232,6 +246,8 @@ def _direct_route(lm: dspy.LM, fallback_name: str) -> tuple[str, bool]:
     route = llm.resolve_lm15_route(lm.model)
     if route is None:
         return fallback_name, False
+    if route.provider in llm.NEON_GATEWAY_PROVIDERS:
+        return route.model, True
     provider = route.provider.removesuffix("-chat")
     spec = llm.PROVIDER_DIALECTS.get(cast(ProviderDialect, provider))
     if spec is None or not isinstance(lm.engine, str) or lm.engine == "litellm":
@@ -256,14 +272,16 @@ async def primary_chat_model(
     if selected.startswith("provider/"):
         try:
             provider, name = await _registered_model(runtime, selected)
+            spec = await _provider_spec(effective, provider, include_secret=False)
+            role = llm.resolve_provider_role_config(effective, spec, name)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
-        efforts = next((m.efforts for m in cached_models(provider) if m.id == name), ())
+        efforts = next((m.efforts for m in spec.cached_models if m.id == name), ())
         lm = llm.build_dspy_lm(
-            provider.dialect,
-            provider.api_mode,
-            name,
-            base_url=provider.base_url,
+            role.dialect,
+            role.api_mode,
+            role.model,
+            base_url=role.base_url,
         )
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
@@ -287,17 +305,23 @@ def applied_effort(model: ChatModel, preference: dict | None) -> ReasoningEffort
     return None
 
 
-def _is_jev_model(model: str) -> bool:
-    return re.fullmatch(r"(?:typesafe[:/])?jev(?:-[^\s/]+)?", model) is not None
-
-
 async def validate_decision_model(runtime: Runtime, selection: str) -> None:
-    if selection.startswith("typesafe:") and _is_jev_model(selection):
-        return
     if selection.startswith("provider/"):
         provider, model = await _registered_model(runtime, selection)
-        if provider.dialect == "typesafe" and _is_jev_model(model):
+        if provider.dialect == "typesafe" and llm.is_valid_decision_model_name(model):
             return
+        if provider.dialect == "neon_ai_gateway" and llm.is_valid_decision_model_name(
+            model, allow_neon_gateway=True
+        ):
+            return
+        raise ValueError("Select a compatible TypeSafe Jev decision model")
+    uses_gateway = llm.uses_env_neon_gateway(runtime.settings, "decision_model")
+    if selection.startswith("typesafe:") and llm.is_valid_decision_model_name(
+        selection, allow_neon_gateway=uses_gateway
+    ):
+        return
+    if uses_gateway and llm.is_valid_decision_model_name(selection, allow_neon_gateway=True):
+        return
     raise ValueError("Select a compatible TypeSafe Jev decision model")
 
 
@@ -308,7 +332,7 @@ async def _resolve_decision_lm(runtime: Runtime, effective: Settings) -> tuple[d
         )
         return lm, True
     if effective.decision_model != runtime.settings.decision_model:
-        return dspy.LM(effective.decision_model), True
+        return await asyncio.to_thread(llm.resolve_decision_lm, effective), True
     return runtime.decision_lm, False
 
 
@@ -323,4 +347,7 @@ async def open_decision_lm(runtime: Runtime, effective: Settings) -> AsyncGenera
 
 
 def cached_models(provider: store.LLMProvider) -> list[llm.ProviderModel]:
-    return [llm.ProviderModel.model_validate(model) for model in provider.cached_models_json or []]
+    return [
+        llm.ProviderModel.model_validate(model)
+        for model in getattr(provider, "cached_models_json", None) or []
+    ]

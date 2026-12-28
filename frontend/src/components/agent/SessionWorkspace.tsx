@@ -100,7 +100,7 @@ export function SessionWorkspace({
   const draft = useChatDraft({ launch, visible })
   const panel = useFilesPanel({
     visible, preferDock: preferFilesDock, setPreferDock: setPreferFilesDock,
-    listsThreads: Boolean(threadsTab), composer,
+    listsThreads: Boolean(threadsTab), settingsOpen, composer,
   })
   const nav = useNavigationGuard(editorDrafts, selectionEditKey(panel.selection))
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)

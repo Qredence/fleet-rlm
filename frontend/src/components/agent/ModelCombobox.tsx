@@ -304,7 +304,7 @@ export function ModelCombobox({
             }}
           />
 
-          <Tooltip open={open ? false : undefined}>
+          <Tooltip disabled={open}>
             <TooltipTrigger
               render={
                 <Button

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from dotenv import dotenv_values
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from fleet_rlm import onboarding
 
@@ -22,6 +22,7 @@ class ScriptedToolkit:
         self.answers = answers
         self.asked: list[str] = []
         self.shown: list[str] = []
+        self.validators: dict[str, Any] = {}
 
     def _answer(self, label: str, fallback: Any) -> Any:
         self.asked.append(label)
@@ -31,6 +32,8 @@ class ScriptedToolkit:
         return fallback
 
     def input(self, label: str, default: str = "", **kwargs: Any) -> str:
+        if kwargs.get("validator") is not None:
+            self.validators[label] = kwargs["validator"]
         # Like rich-toolkit's Input, an empty answer takes the default.
         return self._answer(label, default) or default
 
@@ -59,7 +62,7 @@ class ScriptedToolkit:
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     for key in list(os.environ):
-        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_")):
+        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_", "NEON_AI_GATEWAY_")):
             monkeypatch.delenv(key)
     return tmp_path
 
@@ -237,3 +240,173 @@ def test_check_typesafe_uses_llm_list_models(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(llm, "list_models", fake_list_models)
     onboarding._check_typesafe("ts-key")
     assert seen == [("typesafe", None, "ts-key")]
+
+
+def test_onboarding_neon_ai_gateway_prompts_and_preserves_untruncated_recovery_url(
+    workdir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fleet_rlm import llm
+
+    host = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
+    token = "nt_live_onboardingtesttoken12345"
+    tk = ScriptedToolkit(
+        {
+            "Which provider": ["neon_ai_gateway"],
+            "Neon AI Gateway base URL": [f"{host}/v1"],
+            "Neon AI Gateway token": [token],
+            "Model": ["claude-sonnet-4-6"],
+            "Sub-model": [""],
+            "Send a short test request": [False],
+        }
+    )
+
+    answers = onboarding._ask_model(tk, {"TYPESAFE_API_KEY": "stale-ts-key"})  # type: ignore[arg-type]
+
+    assert tk.validators["Neon AI Gateway base URL"] is onboarding.NEON_GATEWAY_URL
+    assert onboarding.NEON_GATEWAY_URL.validate_python(f"{host}/v1") == host
+    with pytest.raises(ValidationError):
+        onboarding.NEON_GATEWAY_URL.validate_python("not-a-gateway-url")
+
+    assert answers["NEON_AI_GATEWAY_BASE_URL"] == host
+    assert answers["NEON_AI_GATEWAY_TOKEN"] == token
+    assert answers["FLEET_LLM_MODEL"] == "claude-sonnet-4-6"
+    assert answers["FLEET_SUB_LLM_MODEL"] == "claude-sonnet-4-6"
+    assert answers["FLEET_LLM_API_KEY"] == ""
+    assert answers["FLEET_LLM_BASE_URL"] == ""
+    assert answers["TYPESAFE_API_KEY"] == ""
+
+    # Switching away from Neon AI Gateway clears stale gateway credentials.
+    switched = onboarding._ask_model(
+        ScriptedToolkit({"Which provider": ["ollama"], "Model": ["llama3"]}),  # type: ignore[arg-type]
+        {
+            "NEON_AI_GATEWAY_BASE_URL": host,
+            "NEON_AI_GATEWAY_TOKEN": token,
+            "FLEET_LLM_MODEL": "claude-sonnet-4-6",
+        },
+    )
+    assert switched["NEON_AI_GATEWAY_BASE_URL"] == ""
+    assert switched["NEON_AI_GATEWAY_TOKEN"] == ""
+    assert switched["FLEET_LLM_MODEL"] == "ollama/llama3"
+
+    long_url = "https://console.neon.tech/app/projects/org-very-long-id/billing?next=" + ("x" * 160)
+    err = llm.GatewayBillingError("paid_plan_required", long_url)
+    formatted = onboarding.reason(err)
+    assert long_url in formatted
+    assert "prepaid AI Gateway credits" in formatted
+
+    import httpx
+
+    async def denied(*args, **kwargs):
+        return httpx.Response(
+            403,
+            json={
+                "unavailable_reason": "paid_plan_required",
+                "recovery_url": "https://console.neon.tech/billing?next=opaque%2Dcredential",
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", denied)
+    with pytest.raises(llm.GatewayBillingError) as caught:
+        onboarding._check_neon_gateway(host, "opaque-credential")
+    assert caught.value.recovery_url is None
+    assert "opaque" not in onboarding.reason(caught.value)
+
+
+def test_onboarding_neon_gateway_preserves_ids_normalizes_aliases_and_resets_decision_model(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleet_rlm.config import Settings
+
+    old_host = "https://br-old-111-api.ai.us-east-2.aws.neon.tech"
+    new_host = "https://br-new-222-api.ai.us-east-2.aws.neon.tech"
+    old_token = "nt_live_oldtoken123456"
+    new_token = "nt_live_newtoken654321"
+
+    # Reopening Neon gateway preserves slash-namespaced IDs when accepting prompt defaults.
+    reopen_values = {
+        "NEON_AI_GATEWAY_BASE_URL": old_host,
+        "NEON_AI_GATEWAY_TOKEN": old_token,
+        "FLEET_LLM_MODEL": "openai/gpt-oss-120b",
+        "FLEET_SUB_LLM_MODEL": "vendor/sub-model",
+    }
+    reopened = onboarding._ask_model(ScriptedToolkit({}), reopen_values)  # type: ignore[arg-type]
+    assert reopened["FLEET_LLM_MODEL"] == "openai/gpt-oss-120b"
+    assert reopened["FLEET_SUB_LLM_MODEL"] == "vendor/sub-model"
+
+    # Migrating from a direct provider strips only recognized provider prefixes.
+    migrated = onboarding._ask_model(
+        ScriptedToolkit(
+            {
+                "Which provider": ["neon_ai_gateway"],
+                "Neon AI Gateway base URL": [new_host],
+                "Neon AI Gateway token": [new_token],
+            }
+        ),  # type: ignore[arg-type]
+        {
+            "FLEET_LLM_MODEL": "anthropic/claude-sonnet-4-6",
+            "FLEET_SUB_LLM_MODEL": "anthropic/claude-haiku-4-5",
+            "FLEET_LLM_API_KEY": "sk-ant-old",
+        },
+    )
+    assert migrated["FLEET_LLM_MODEL"] == "claude-sonnet-4-6"
+    assert migrated["FLEET_SUB_LLM_MODEL"] == "claude-haiku-4-5"
+
+    # Existing FLEET_NEON_AI_GATEWAY_* aliases seed defaults and are unset when saving a branch.
+    monkeypatch.setattr(onboarding, "_check_neon_gateway", lambda _u, _t: None)
+    onboarding.write_env(
+        {
+            "FLEET_DATABASE_URL": "postgresql://u:p@db/pooled",
+            "FLEET_DATABASE_DIRECT_URL": "postgresql://u:p@db/direct",
+            "FLEET_DAYTONA_API_KEY": "dtn",
+            "FLEET_NEON_AI_GATEWAY_BASE_URL": old_host,
+            "FLEET_NEON_AI_GATEWAY_TOKEN": old_token,
+            "FLEET_LLM_MODEL": "openai/gpt-oss-120b",
+            "FLEET_SUB_LLM_MODEL": "vendor/sub-model",
+            "FLEET_DECISION_MODEL": "typesafeai-jev-1-16-0",
+        }
+    )
+    env_values = onboarding.read_env()
+    assert onboarding.draft(env_values).neon_ai_gateway_base_url == old_host
+
+    # Saving a new branch unsets FLEET_ aliases so Settings loads the new branch credentials.
+    step_tk = ScriptedToolkit(
+        {
+            "Neon AI Gateway base URL": [new_host],
+            "Neon AI Gateway token": [new_token],
+            "Send a short test request": [False],
+        }
+    )
+    onboarding.run_step(step_tk, 2, env_values)  # type: ignore[arg-type]
+    saved = dotenv_values(workdir / ".env")
+    assert "FLEET_NEON_AI_GATEWAY_BASE_URL" not in saved
+    assert "FLEET_NEON_AI_GATEWAY_TOKEN" not in saved
+    assert saved["NEON_AI_GATEWAY_BASE_URL"] == new_host
+    assert saved["NEON_AI_GATEWAY_TOKEN"] == new_token
+    loaded = Settings(_env_file=workdir / ".env")
+    assert loaded.neon_ai_gateway_base_url == new_host
+    assert loaded.neon_ai_gateway_token is not None
+    assert loaded.neon_ai_gateway_token.get_secret_value() == new_token
+
+    # Switching to a direct provider clears both gateway forms and resets bare gateway Jev ID.
+    onboarding.write_env(
+        {
+            "FLEET_NEON_AI_GATEWAY_BASE_URL": old_host,
+            "FLEET_NEON_AI_GATEWAY_TOKEN": old_token,
+        }
+    )
+    env_values = onboarding.read_env()
+    switch_tk = ScriptedToolkit(
+        {
+            "Which provider": ["ollama"],
+            "Model": ["llama3"],
+            "Send a short test request": [False],
+        }
+    )
+    onboarding.run_step(switch_tk, 2, env_values)  # type: ignore[arg-type]
+    switched_env = dotenv_values(workdir / ".env")
+    assert "FLEET_NEON_AI_GATEWAY_BASE_URL" not in switched_env
+    assert "FLEET_NEON_AI_GATEWAY_TOKEN" not in switched_env
+    assert switched_env["NEON_AI_GATEWAY_BASE_URL"] == ""
+    assert switched_env["NEON_AI_GATEWAY_TOKEN"] == ""
+    assert switched_env["FLEET_DECISION_MODEL"] == "typesafe:jev-latest"

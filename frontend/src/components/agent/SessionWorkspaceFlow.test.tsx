@@ -155,7 +155,7 @@ function Workspace(props: ComponentProps<typeof SessionWorkspace>) {
 }
 
 function renderWorkspace(api = fakeApi(), scope: {
-  skillDraft?: string; session?: Session; project?: Project; dock?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void; search?: string
+  skillDraft?: string; session?: Session; project?: Project; dock?: boolean; settingsOpen?: boolean; threads?: Session[]; threadsTab?: boolean; visible?: boolean; launch?: Launch; onLaunched?: () => void; search?: string
   onChatSettingsChange?: ComponentProps<typeof SessionWorkspace>['onChatSettingsChange']
 } = {}) {
   const user = userEvent.setup()
@@ -172,7 +172,7 @@ function renderWorkspace(api = fakeApi(), scope: {
           projectThreads={scope.threads ?? [scope.session ?? session]} onDeleteThread={vi.fn(async () => {})}
           threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={recentStops} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
-          onTurnAccepted={vi.fn()} settingsOpen={false}
+          onTurnAccepted={vi.fn()} settingsOpen={scope.settingsOpen ?? false}
           onChatSettingsChange={scope.onChatSettingsChange ?? vi.fn(async () => session)} {...props}
         />
       </SidebarProvider>
@@ -538,6 +538,31 @@ describe('SessionWorkspace', () => {
       resize()
       const drawer = await screen.findByRole('dialog', { name: 'Workspace' })
       await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByRole('tab', { name: 'Context' })))
+    })
+
+    it('closes the dock without opening the drawer when narrowing with no active file or focus', async () => {
+      renderWorkspace(fakeApi(), { dock: true })
+      await screen.findByRole('complementary', { name: 'Workspace files' })
+      expect(document.activeElement).toBe(document.body)
+
+      makeNarrow()
+      resize()
+      await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Workspace files' })).toBeNull())
+      expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull()
+    })
+
+    it('closes the dock without opening the drawer when Settings is open', async () => {
+      const { user } = renderWorkspace(fakeApi({
+        listFiles: vi.fn(async () => [artifact]), getFile: vi.fn(async () => new Response('a,b')),
+      }), { dock: true, settingsOpen: true })
+      await press(user, await screen.findByRole('button', { name: 'Draft artifacts' }))
+      await press(user, await screen.findByRole('button', { name: /^Preview artifacts\/total\.csv/ }))
+      await screen.findByRole('region', { name: 'File preview' })
+
+      makeNarrow()
+      resize()
+      await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Workspace files' })).toBeNull())
+      expect(screen.queryByRole('dialog', { name: 'Workspace' })).toBeNull()
     })
 
     it('confirms leaving a dirty docked thread file and clears clean edit mode on navigation', async () => {

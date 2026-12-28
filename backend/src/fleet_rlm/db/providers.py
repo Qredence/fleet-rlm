@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from .. import llm
-from ..config import ProviderApiMode, ProviderDialect
+from ..config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
 from .core import on_conflict
 from .models import (
     LLM_PROVIDER_NAME_CONSTRAINT,
@@ -112,6 +112,7 @@ async def get_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvider
 
 
 class _ProviderFields(TypedDict, total=False):
+    credential_source: ProviderCredentialSource
     base_url: str | None
     api_key_ciphertext: str | None
     api_key_hint: str | None

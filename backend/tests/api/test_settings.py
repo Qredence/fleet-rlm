@@ -45,18 +45,21 @@ async def test_models_come_only_from_added_providers(offline, model_server, monk
             "label": "GPT-6.2 Sol",
             "provider": "CommandCode",
             "dialect": "openai_compatible",
+            "role": "chat",
         },
         {
             "id": f"provider/{gateway.id}/deepseek/v4.1",
             "label": "deepseek/v4.1",
             "provider": "CommandCode",
             "dialect": "openai_compatible",
+            "role": "chat",
         },
         {
             "id": f"provider/{claude.id}/claude-opus-5-6",
             "label": "claude-opus-5-6",
             "provider": "Anthropic",
             "dialect": "anthropic",
+            "role": "chat",
         },
     ]
     # The environment's gateway is not asked for its models.
@@ -140,6 +143,9 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
         "storage_bucket": "fleet-workspaces",
         "llm_api_key_configured": True,
         "llm_base_url": None,
+        "llm_credential_source": "workspace_env",
+        "neon_ai_gateway_configured": False,
+        "neon_ai_gateway_host": None,
         "bearer_auth_enabled": True,
         "max_concurrent_turns_per_worker": 16,
         "mlflow_tracking_uri": None,

@@ -10,19 +10,19 @@ This package contains the FastAPI backend, the web app, database migrations, bun
 
 ## What you need
 
-- macOS or Linux, with [uv](https://docs.astral.sh/uv/). Fleet runs on Python 3.13 or 3.14.
-- [Neon](https://neon.com): a Postgres 18 database and a private Object Storage bucket on the same branch.
+- macOS or Linux, with [uv](https://docs.astral.sh/uv/). It also provides Python 3.14 (3.13 is also supported).
+- [Neon](https://neon.com): a Postgres 18 database, a private Object Storage bucket, and optional branch-scoped AI Gateway on the same branch.
 - A [Daytona](https://www.daytona.io) v2 API key.
-- An API key for an LLM provider, or a local model server.
-- Optional: a TypeSafe key for automatic skill selection and memory, and a Tavily key for web research.
+- Either Neon AI Gateway or an API key for an LLM provider (or a local model server).
+- Optional: a TypeSafe key for automatic skill selection and memory (or via Neon AI Gateway), and a Tavily key for web research.
 
 ## Install
 
 ```bash
-uv tool install --python 3.13 fleet-rlm
+uv tool install --python 3.14 fleet-rlm
 ```
 
-Keep `--python 3.13` (3.14 works too). With an older Python, uv would install an old Fleet release.
+Keep `--python 3.14` (3.13 is also supported). With an older Python, uv would install an old Fleet release.
 
 Run Fleet from a folder of its own. It reads its settings and keys from the `.env` file there.
 

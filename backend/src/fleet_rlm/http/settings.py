@@ -1,12 +1,13 @@
 """Workspace settings and interactive model selection."""
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from .. import db as store
-from ..config import ProviderDialect
+from .. import llm
+from ..config import ProviderDialect, Settings
 from ..runtime import Runtime
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
@@ -17,14 +18,15 @@ from .models import (
     cached_models,
     chat_model_label,
     effective_settings,
-    merge_settings,
     primary_chat_model,
-    sanitize_overrides,
     settings_fields,
     validate_decision_model,
 )
 
 router = APIRouter(prefix="/settings", tags=["settings"])
+
+
+type LlmCredentialSource = Literal["workspace_env", "neon_ai_gateway", "keyless_gateway"]
 
 
 class WorkspaceSettingsStatus(BaseModel):
@@ -37,6 +39,9 @@ class WorkspaceSettingsStatus(BaseModel):
     storage_bucket: str
     llm_api_key_configured: bool
     llm_base_url: str | None
+    llm_credential_source: LlmCredentialSource
+    neon_ai_gateway_configured: bool
+    neon_ai_gateway_host: str | None
     bearer_auth_enabled: bool
     max_concurrent_turns_per_worker: int
     mlflow_tracking_uri: str | None
@@ -54,6 +59,7 @@ class WorkspaceSettingsView(BaseModel):
 class ProviderCatalogModel(CatalogModel):
     provider: str
     dialect: ProviderDialect
+    role: llm.ModelRoleKind = "chat"
 
 
 class ModelCatalog(BaseModel):
@@ -61,12 +67,20 @@ class ModelCatalog(BaseModel):
     models: list[ProviderCatalogModel]
 
 
+def _llm_credential_source(base: Settings) -> LlmCredentialSource:
+    if llm.uses_env_neon_gateway(base, "llm_model"):
+        return "neon_ai_gateway"
+    if not base.llm_api_key_value.strip() and (base.llm_base_url or "").strip():
+        return "keyless_gateway"
+    return "workspace_env"
+
+
 async def _workspace_settings_view(
     runtime: Runtime, raw_overrides: dict[str, Any]
 ) -> WorkspaceSettingsView:
-    overrides = sanitize_overrides(raw_overrides)
+    overrides = llm.sanitize_overrides(raw_overrides)
     base = runtime.settings
-    effective = merge_settings(base, overrides)
+    effective = llm.merge_settings(base, overrides)
     return WorkspaceSettingsView(
         effective=settings_fields(effective),
         defaults=settings_fields(base),
@@ -79,8 +93,11 @@ async def _workspace_settings_view(
             daytona_idle_timeout_minutes=base.daytona_idle_timeout_minutes,
             daytona_max_lifetime_minutes=base.daytona_max_lifetime_minutes,
             storage_bucket=base.s3_bucket,
-            llm_api_key_configured=bool(base.llm_api_key.get_secret_value()),
+            llm_api_key_configured=bool(base.llm_api_key_value.strip()) or base.has_neon_ai_gateway,
             llm_base_url=display_endpoint_url(base.llm_base_url),
+            llm_credential_source=_llm_credential_source(base),
+            neon_ai_gateway_configured=base.has_neon_ai_gateway,
+            neon_ai_gateway_host=display_endpoint_url(base.neon_ai_gateway_base_url),
             bearer_auth_enabled=base.api_bearer_token is not None
             and bool(base.api_bearer_token.get_secret_value()),
             max_concurrent_turns_per_worker=base.max_concurrent_turns_per_worker,
@@ -98,17 +115,29 @@ async def list_models(runtime: RuntimeDep, response: Response) -> ModelCatalog:
     response.headers["Cache-Control"] = "private, no-store"
     models = []
     for provider in await store.list_llm_providers(runtime.sessionmaker):
-        names = [model.id for model in cached_models(provider)]
-        if provider.default_model:
-            names.append(provider.default_model)
+        roles: dict[str, llm.ModelRoleKind] = {
+            model.id: ("decision" if provider.dialect == "typesafe" else model.role)
+            for model in cached_models(provider)
+        }
+        if provider.default_model and provider.default_model not in roles:
+            roles[provider.default_model] = (
+                "decision"
+                if provider.dialect == "typesafe"
+                or (
+                    provider.dialect == "neon_ai_gateway"
+                    and llm.is_neon_jev_model(provider.default_model)
+                )
+                else "chat"
+            )
         models.extend(
             ProviderCatalogModel(
                 id=f"provider/{provider.id}/{name}",
                 label=chat_model_label(name),
                 provider=provider.name,
                 dialect=provider.dialect,
+                role=role,
             )
-            for name in dict.fromkeys(names)
+            for name, role in roles.items()
         )
     return ModelCatalog(workspace_default=effective.llm_model, models=models)
 

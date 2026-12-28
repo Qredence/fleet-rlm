@@ -33,11 +33,16 @@ function workspaceSelection(_state: WorkspaceSelection, action: WorkspaceAction)
 
 type FilesPanelLayout = { canDock: boolean; drawerOpen: boolean }
 
-export function resizeFilesPanel(panel: FilesPanelLayout, canDock: boolean, preferDock: boolean): FilesPanelLayout {
+export function resizeFilesPanel(
+  panel: FilesPanelLayout,
+  canDock: boolean,
+  preferDock: boolean,
+  carryToDrawer = true,
+): FilesPanelLayout {
   if (panel.canDock === canDock) return panel
   return {
     canDock,
-    drawerOpen: panel.drawerOpen || (panel.canDock && !canDock && preferDock),
+    drawerOpen: panel.drawerOpen || (panel.canDock && !canDock && preferDock && carryToDrawer),
   }
 }
 
@@ -56,12 +61,13 @@ function fitsDock(shell: HTMLElement, rem: HTMLElement) {
  * The Files panel: docked beside the chat when it fits, otherwise a drawer. It owns what the panel shows
  * and where focus goes, because the content remounts each time the panel moves between the two.
  */
-export function useFilesPanel({ visible, preferDock, setPreferDock, listsThreads, composer }: {
+export function useFilesPanel({ visible, preferDock, setPreferDock, listsThreads, settingsOpen = false, composer }: {
   visible: boolean
   preferDock: boolean
   setPreferDock: (value: boolean) => void
   /** Whether the panel shows the project's threads, which the person can follow from here. */
   listsThreads: boolean
+  settingsOpen?: boolean
   composer: RefObject<HTMLTextAreaElement | null>
 }) {
   const [layout, setLayout] = useState<FilesPanelLayout>({ canDock: false, drawerOpen: false })
@@ -82,27 +88,42 @@ export function useFilesPanel({ visible, preferDock, setPreferDock, listsThreads
   if (!visible && (canDock || drawerOpen)) setLayout({ canDock: false, drawerOpen: false })
   if (!visible && (selection.path || selection.inline || selection.projectFile)) select({ type: 'close' })
 
+  const measurePanel = useEffectEvent(() => {
+    const element = shell.current
+    const unit = rem.current
+    if (!element || !unit) return
+    const fits = fitsDock(element, unit)
+    const active = document.activeElement
+    const focusInDock = Boolean(active && dock.current?.contains(active))
+    const hasSelection = Boolean(selection.path || selection.inline || selection.projectFile)
+    if (docked && !fits && focusInDock) {
+      drawerFocus.current = active?.getAttribute('data-files-focus') ?? active?.getAttribute('aria-label') ?? undefined
+    }
+    const carryToDrawer = !settingsOpen && (hasSelection || focusInDock)
+    setLayout((current) => resizeFilesPanel(current, fits, preferDock, carryToDrawer))
+  })
+
   useLayoutEffect(() => {
     const element = shell.current
     const unit = rem.current
     if (!element || !unit) return
-    function measure() {
-      if (!element || !unit) return
-      const fits = fitsDock(element, unit)
-      if (docked && !fits) {
-        const active = document.activeElement
-        drawerFocus.current = active && dock.current?.contains(active)
-          ? active.getAttribute('data-files-focus') ?? active.getAttribute('aria-label') ?? undefined
-          : undefined
-      }
-      setLayout((current) => resizeFilesPanel(current, fits, preferDock))
+    measurePanel()
+    let frameId: number | null = null
+    const scheduleMeasure = () => {
+      if (frameId !== null) return
+      frameId = window.requestAnimationFrame(() => {
+        frameId = null
+        measurePanel()
+      })
     }
-    measure()
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(scheduleMeasure)
     observer.observe(element)
     observer.observe(unit)
-    return () => observer.disconnect()
-  }, [docked, preferDock, visible])
+    return () => {
+      observer.disconnect()
+      if (frameId !== null) window.cancelAnimationFrame(frameId)
+    }
+  }, [visible])
 
   // Following a thread from the drawer closes it, so focus goes to the button that reopens the list.
   // Docked, the list stays open and takes focus back itself.

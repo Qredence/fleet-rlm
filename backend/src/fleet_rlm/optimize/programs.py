@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import cache, partial, wraps
 from importlib.metadata import version
 from runpy import run_path
-from typing import Any
+from typing import Any, cast
 
 import dspy
 from dspy.experimental import ReAnchor
@@ -66,7 +66,7 @@ def _lm(job: Job, settings: Settings, role: ModelRole) -> dspy.LM:
     if provider := job.providers.get(role):
         return llm.role_lm(provider)
     if role == "decision_model":
-        return dspy.LM(settings.decision_model)
+        return cast(dspy.LM, llm.resolve_decision_lm(settings))
     return llm.settings_lm(settings, getattr(settings, role))
 
 

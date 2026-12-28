@@ -141,9 +141,12 @@ export interface ChatModel extends CatalogModel {
   effort: ReasoningEffort | null
 }
 
+export type LLMProviderModelRole = 'chat' | 'decision'
+
 export interface ProviderCatalogModel extends CatalogModel {
   provider: string
   dialect: LLMProviderDialect
+  role?: LLMProviderModelRole
 }
 
 /** The models of the providers added in Settings. */
@@ -175,6 +178,9 @@ export interface WorkspaceSettingsStatus {
   storage_bucket: string
   llm_api_key_configured: boolean
   llm_base_url: string | null
+  llm_credential_source?: 'workspace_env' | 'neon_ai_gateway' | 'keyless_gateway'
+  neon_ai_gateway_configured?: boolean
+  neon_ai_gateway_host?: string | null
   bearer_auth_enabled: boolean
   max_concurrent_turns_per_worker: number
   mlflow_tracking_uri: string | null
@@ -262,19 +268,25 @@ export type LLMProviderDialect =
   | 'ollama'
   | 'vllm'
   | 'typesafe'
+  | 'neon_ai_gateway'
 
+export type LLMProviderCredentialSource = 'explicit' | 'branch_env'
 export type LLMProviderApiMode = 'auto' | 'chat' | 'responses'
 
 export interface LLMProviderModelItem {
   id: string
   label?: string
   owned_by?: string
+  endpoints?: string[]
+  role?: LLMProviderModelRole
+  expiration_date?: string | null
 }
 
 export interface LLMProviderView {
   id: string
   name: string
   dialect: LLMProviderDialect
+  credential_source?: LLMProviderCredentialSource
   api_mode: LLMProviderApiMode
   base_url: string | null
   has_api_key: boolean
@@ -313,11 +325,14 @@ export interface LLMProviderListResponse {
   providers: LLMProviderView[]
   encryption_configured: boolean
   allow_private_endpoints: boolean
+  neon_ai_gateway_configured?: boolean
+  neon_ai_gateway_host?: string | null
 }
 
 export interface LLMProviderCreateRequest {
   name: string
   dialect: LLMProviderDialect
+  credential_source?: LLMProviderCredentialSource
   api_mode?: LLMProviderApiMode
   base_url?: string | null
   api_key?: string | null
@@ -327,6 +342,7 @@ export interface LLMProviderCreateRequest {
 export interface LLMProviderUpdateRequest {
   name?: string
   dialect?: LLMProviderDialect
+  credential_source?: LLMProviderCredentialSource
   api_mode?: LLMProviderApiMode
   base_url?: string | null
   api_key?: string | null
@@ -336,6 +352,7 @@ export interface LLMProviderUpdateRequest {
 export interface LLMProviderProbeRequest {
   provider_id?: string | null
   dialect: LLMProviderDialect
+  credential_source?: LLMProviderCredentialSource
   api_mode?: LLMProviderApiMode
   base_url?: string | null
   api_key?: string | null
@@ -346,6 +363,8 @@ export interface LLMProviderProbeResponse {
   models: LLMProviderModelItem[]
   count: number
   error?: string | null
+  unavailable_reason?: string | null
+  recovery_url?: string | null
 }
 
 export interface LLMProviderRefreshModelsResponse {

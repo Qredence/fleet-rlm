@@ -6,6 +6,8 @@ import ipaddress
 import socket
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
+from ..config import secure_endpoint_scheme
+
 _METADATA_HOSTNAMES: frozenset[str] = frozenset(
     {
         "metadata.google.internal",
@@ -109,9 +111,7 @@ def _split_url(url: str) -> tuple[SplitResult, str, int | None]:
 def validate_endpoint_url(url: str, *, allow_private: bool = False) -> str:
     """Validate an HTTP(S) provider endpoint URL against DNS-resolved SSRF rules."""
     parts, host, port = _split_url(_clean_url(url))
-    if parts.scheme != "https" and not (
-        parts.scheme == "http" and host in {"localhost", "127.0.0.1", "::1"}
-    ):
+    if not secure_endpoint_scheme(parts.scheme, host):
         raise EndpointValidationError("Endpoint URL must use https, or http for a local host")
     if parts.username is not None or parts.password is not None:
         raise EndpointValidationError("Endpoint URL must not embed credentials")

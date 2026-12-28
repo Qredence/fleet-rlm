@@ -10,6 +10,8 @@ import dspy
 from dspy.lm15 import BillingError
 
 from ... import db as store
+from ... import llm
+from ...config import scrub_secrets
 from ...interpreter import SandboxStartupError
 from ...runtime import Runtime
 from ...skills import SkillRegistry, ToolGuidanceError
@@ -93,6 +95,8 @@ def trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
 
 
 def turn_failure_message(error: Exception, primary_model: str | None) -> str:
+    if gateway_billing := llm.extract_gateway_billing_error(error):
+        return scrub_secrets(str(gateway_billing))
     if isinstance(error.__cause__ or error, (BillingError, dspy.LMBillingError)):
         if primary_model is None:
             return "Model billing failed. Check the workspace model settings."

@@ -10,7 +10,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ModelCombobox } from '@/components/agent/ModelCombobox'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -63,6 +63,7 @@ import {
   providerFormMode,
   type FleetApi,
   type LLMProviderApiMode,
+  type LLMProviderCredentialSource,
   type LLMProviderDialect,
   type ProviderDialectView,
   type LLMProviderModelItem,
@@ -86,8 +87,144 @@ interface ProviderFormBodyProps {
   editing: LLMProviderView | null
   encryptionConfigured: boolean
   allowPrivateEndpoints: boolean
+  neonAiGatewayConfigured: boolean
+  neonAiGatewayHost: string | null
   onCancel: () => void
   onSaved: (saved: LLMProviderView, isEdit: boolean, refreshError?: string) => void
+}
+
+function safeHttpsUrl(value: string | null | undefined): string | null {
+  if (!value) return null
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' ? parsed.href : null
+  } catch {
+    return null
+  }
+}
+
+function initialCredentialSource(
+  editing: LLMProviderView | null,
+  dialect: LLMProviderDialect,
+): LLMProviderCredentialSource {
+  if (editing?.credential_source) return editing.credential_source
+  return dialect === 'neon_ai_gateway' ? 'branch_env' : 'explicit'
+}
+
+function preferredProbeModel(models: LLMProviderModelItem[]): string | null {
+  return models.find((item) => item.role !== 'decision')?.id ?? models[0]?.id ?? null
+}
+
+function buildProbeRequest(params: {
+  editing: LLMProviderView | null
+  dialect: LLMProviderDialect
+  credentialSource: LLMProviderCredentialSource
+  apiMode: LLMProviderApiMode
+  baseUrl: string
+  apiKey: string
+  clearSavedKey: boolean
+  isBranchEnv: boolean
+}) {
+  const reuseSaved = Boolean(params.editing && !params.clearSavedKey && !params.apiKey)
+  return {
+    provider_id: reuseSaved ? params.editing!.id : null,
+    dialect: params.dialect,
+    credential_source: params.credentialSource,
+    api_mode: params.apiMode,
+    base_url: params.isBranchEnv ? null : params.baseUrl || null,
+    api_key: params.isBranchEnv || params.clearSavedKey ? null : params.apiKey || null,
+  }
+}
+
+function validateProviderFields(params: {
+  name: string
+  dialect: LLMProviderDialect
+  credentialSource: LLMProviderCredentialSource
+  baseUrl: string
+  apiKey: string
+  label: string
+  requiresBaseUrl: boolean
+  needsNewKey: boolean
+  encryptionConfigured: boolean
+  secureContext: boolean
+}): { message: string; field: 'name' | 'base_url' | 'api_key' } | null {
+  if (!params.name) return { message: 'Enter a provider display name.', field: 'name' }
+  if (params.credentialSource === 'branch_env') return null
+  if (params.requiresBaseUrl && !params.baseUrl) {
+    return {
+      message:
+        params.dialect === 'neon_ai_gateway'
+          ? 'Enter the Neon AI Gateway branch host URL or use Branch environment credentials.'
+          : 'Base URL is required for OpenAI-compatible gateways.',
+      field: 'base_url',
+    }
+  }
+  if (params.apiKey && !params.encryptionConfigured) {
+    return {
+      message:
+        'Cannot save an API key while FLEET_CREDENTIALS_ENCRYPTION_KEY is unset on the backend.',
+      field: 'api_key',
+    }
+  }
+  if (params.needsNewKey && !params.apiKey) {
+    return {
+      message: !params.encryptionConfigured
+        ? `${params.label} requires an API key. Set FLEET_CREDENTIALS_ENCRYPTION_KEY on the backend first.`
+        : params.secureContext
+          ? `${params.label} requires an API key.`
+          : 'Open Fleet over HTTPS to enter an API key.',
+      field: 'api_key',
+    }
+  }
+  return null
+}
+
+function NeonCredentialSourceField({
+  formId,
+  credentialSource,
+  disabled = false,
+  neonAiGatewayConfigured,
+  neonAiGatewayHost,
+  onChange,
+}: {
+  formId: string
+  credentialSource: LLMProviderCredentialSource
+  disabled?: boolean
+  neonAiGatewayConfigured: boolean
+  neonAiGatewayHost: string | null
+  onChange: (next: LLMProviderCredentialSource) => void
+}) {
+  return (
+    <Field>
+      <FieldLabel htmlFor={`${formId}-credential-source`}>Credential source</FieldLabel>
+      <Select
+        disabled={disabled}
+        value={credentialSource}
+        onValueChange={(value) => onChange((value || 'branch_env') as LLMProviderCredentialSource)}
+      >
+        <SelectTrigger
+          id={`${formId}-credential-source`}
+          aria-label="Neon AI Gateway credential source"
+          placeholder="Select credential source"
+        />
+        <SelectContent>
+          <SelectItem index={0} value="branch_env">
+            Branch environment (NEON_AI_GATEWAY_*)
+          </SelectItem>
+          <SelectItem index={1} value="explicit">
+            Explicit URL &amp; token (stored encrypted)
+          </SelectItem>
+        </SelectContent>
+      </Select>
+      <FieldDescription>
+        {credentialSource === 'branch_env'
+          ? neonAiGatewayConfigured
+            ? `Fork-safe · Uses ${neonAiGatewayHost ?? 'branch env'} with no encryption key required.`
+            : 'Fork-safe · Set NEON_AI_GATEWAY_BASE_URL and NEON_AI_GATEWAY_TOKEN in backend .env.'
+          : 'Stored encrypted in Postgres; copied when forking Neon branches.'}
+      </FieldDescription>
+    </Field>
+  )
 }
 
 function ProviderFormBody({
@@ -96,6 +233,8 @@ function ProviderFormBody({
   editing,
   encryptionConfigured,
   allowPrivateEndpoints,
+  neonAiGatewayConfigured,
+  neonAiGatewayHost,
   onCancel,
   onSaved,
 }: ProviderFormBodyProps) {
@@ -106,8 +245,16 @@ function ProviderFormBody({
 
   const [name, setName] = useState(editing?.name ?? '')
   const [dialect, setDialect] = useState<LLMProviderDialect>(initialDialect)
+  const [credentialSource, setCredentialSource] = useState<LLMProviderCredentialSource>(
+    () => initialCredentialSource(editing, initialDialect),
+  )
   const [selectedMode, setApiMode] = useState<LLMProviderApiMode | undefined>()
   const preset = presetFor(dialect)
+  const isNeon = dialect === 'neon_ai_gateway'
+  const isBranchEnv = isNeon && credentialSource === 'branch_env'
+  const requiresApiKey = preset.requires_api_key || (isNeon && !isBranchEnv)
+  const requiresBaseUrl = preset.requires_base_url || isNeon
+  const hasSavedKey = editing?.has_api_key && editing.credential_source !== 'branch_env'
   const { display: apiMode, update: changedMode } = providerFormMode(preset, editing, selectedMode)
   const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? initialPreset.default_base_url ?? '')
   const [apiKey, setApiKey] = useState('')
@@ -116,75 +263,123 @@ function ProviderFormBody({
   const [defaultModel, setDefaultModel] = useState(editing?.default_model ?? '')
 
   const [testedConnection, setTestedConnection] = useState<string | null>(null)
-  const connection = JSON.stringify([dialect, apiMode, baseUrl.trim(), apiKey.trim(), clearSavedKey])
+  const connection = JSON.stringify([
+    dialect,
+    credentialSource,
+    apiMode,
+    isBranchEnv ? '' : baseUrl.trim(),
+    isBranchEnv ? '' : apiKey.trim(),
+    isBranchEnv ? false : clearSavedKey,
+  ])
+  const probeSeq = useRef(0)
   const [probing, setProbing] = useState(false)
   const [probeModels, setProbeModels] = useState<LLMProviderModelItem[]>(
     editing?.cached_models ?? [],
   )
   const [probeMessage, setProbeMessage] = useState('')
   const [probeError, setProbeError] = useState('')
+  const [probeRecoveryUrl, setProbeRecoveryUrl] = useState<string | null>(null)
 
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
   const [invalidField, setInvalidField] = useState<'name' | 'base_url' | 'api_key' | null>(null)
 
+  useEffect(() => () => {
+    probeSeq.current += 1
+  }, [])
+
   const secureContext = window.isSecureContext
   const apiKeyDisabled = clearSavedKey || !encryptionConfigured || !secureContext
   const insecureKeyMessage = 'Open Fleet over HTTPS to enter an API key.'
 
-  function handleDialectChange(nextDialect: LLMProviderDialect) {
-    const prevPreset = presetFor(dialect)
-    const nextPreset = presetFor(nextDialect)
-    setDialect(nextDialect)
-    setApiMode(undefined)
-    // Auto-fill default base_url unless the user typed a custom non-default URL.
-    if (!baseUrl.trim() || baseUrl.trim() === prevPreset.default_base_url) {
-      setBaseUrl(nextPreset.default_base_url ?? '')
-    }
-    setProbeError('')
+  function resetProbeState() {
+    probeSeq.current += 1
+    setProbing(false)
+    setProbeModels([])
     setProbeMessage('')
+    setProbeError('')
+    setProbeRecoveryUrl(null)
+    setTestedConnection(null)
     setFormError('')
     setInvalidField(null)
   }
 
+  function handleDialectChange(nextDialect: LLMProviderDialect) {
+    if (nextDialect === dialect) return
+    const prevPreset = presetFor(dialect)
+    const nextPreset = presetFor(nextDialect)
+    setClearSavedKey(false)
+    setDialect(nextDialect)
+    setCredentialSource(nextDialect === 'neon_ai_gateway' ? 'branch_env' : 'explicit')
+    setApiMode(undefined)
+    if (!baseUrl.trim() || baseUrl.trim() === prevPreset.default_base_url) {
+      setBaseUrl(nextPreset.default_base_url ?? '')
+    }
+    setDefaultModel(editing && nextDialect === editing.dialect ? (editing.default_model ?? '') : '')
+    resetProbeState()
+  }
+
+  function handleCredentialSourceChange(nextSource: LLMProviderCredentialSource) {
+    if (nextSource === credentialSource) return
+    setCredentialSource(nextSource)
+    resetProbeState()
+  }
+
+  function applyProbeResult(
+    result: Awaited<ReturnType<FleetApi['probeProvider']>>,
+    probeConnection: string,
+  ) {
+    if (!result.ok) {
+      setProbeError(result.error || 'Provider endpoint test failed.')
+      setProbeRecoveryUrl(safeHttpsUrl(result.recovery_url))
+      return
+    }
+    setProbeModels(result.models)
+    if (result.models.length) setTestedConnection(probeConnection)
+    const plural = result.count === 1 ? '' : 's'
+    setProbeMessage(`Connected — discovered ${result.count} model${plural} from /models.`)
+    if (!defaultModel.trim()) {
+      const preferred = preferredProbeModel(result.models)
+      if (preferred) setDefaultModel(preferred)
+    }
+  }
+
   async function handleProbe() {
     setProbeError('')
+    setProbeRecoveryUrl(null)
     setProbeMessage('')
     setFormError('')
 
     const trimmedUrl = baseUrl.trim()
-    if (preset.requires_base_url && !trimmedUrl) {
+    const needsUrl = !isBranchEnv && requiresBaseUrl
+    if (needsUrl && !trimmedUrl) {
       setProbeError('Enter a Base URL before testing this gateway.')
       setInvalidField('base_url')
       return
     }
 
+    const seq = ++probeSeq.current
+    const probeConnection = connection
     setTestedConnection(null)
     setProbing(true)
     try {
-      const result = await api.probeProvider({
-        provider_id: editing && !clearSavedKey && !apiKey.trim() ? editing.id : null,
-        dialect,
-        api_mode: apiMode,
-        base_url: trimmedUrl || null,
-        api_key: clearSavedKey ? null : apiKey.trim() || null,
-      })
-      if (!result.ok) {
-        setProbeError(result.error || 'Provider endpoint test failed.')
-      } else {
-        setProbeModels(result.models)
-        if (result.models.length) setTestedConnection(connection)
-        setProbeMessage(
-          `Connected — discovered ${result.count} model${result.count === 1 ? '' : 's'} from /models.`,
-        )
-        if (!defaultModel.trim() && result.models.length > 0) {
-          setDefaultModel(result.models[0].id)
-        }
-      }
+      const result = await api.probeProvider(
+        buildProbeRequest({
+          editing,
+          dialect,
+          credentialSource,
+          apiMode,
+          baseUrl: trimmedUrl,
+          apiKey: apiKey.trim(),
+          clearSavedKey,
+          isBranchEnv,
+        }),
+      )
+      if (seq === probeSeq.current) applyProbeResult(result, probeConnection)
     } catch (failure) {
-      setProbeError(errorMessage(failure))
+      if (seq === probeSeq.current) setProbeError(errorMessage(failure))
     } finally {
-      setProbing(false)
+      if (seq === probeSeq.current) setProbing(false)
     }
   }
 
@@ -197,63 +392,46 @@ function ProviderFormBody({
     const trimmedKey = apiKey.trim()
     const trimmedModel = defaultModel.trim()
 
-    if (!trimmedName) {
-      setFormError('Enter a provider display name.')
-      setInvalidField('name')
-      return
-    }
-    if (preset.requires_base_url && !trimmedUrl) {
-      setFormError('Base URL is required for OpenAI-compatible gateways.')
-      setInvalidField('base_url')
-      return
-    }
-    if (trimmedKey && !encryptionConfigured) {
-      setFormError(
-        'Cannot save an API key while FLEET_CREDENTIALS_ENCRYPTION_KEY is unset on the backend.',
-      )
-      setInvalidField('api_key')
-      return
-    }
-    if (!editing && preset.requires_api_key && !trimmedKey) {
-      setFormError(secureContext ? `${preset.label} requires an API key.` : insecureKeyMessage)
-      setInvalidField('api_key')
+    const validation = validateProviderFields({
+      name: trimmedName,
+      dialect,
+      credentialSource,
+      baseUrl: trimmedUrl,
+      apiKey: trimmedKey,
+      label: preset.label,
+      requiresBaseUrl,
+      needsNewKey: requiresApiKey && (
+        !editing || editing.credential_source === 'branch_env' || (isNeon && !hasSavedKey)
+      ),
+      encryptionConfigured,
+      secureContext,
+    })
+    if (validation) {
+      setFormError(validation.message)
+      setInvalidField(validation.field)
       return
     }
 
     setSubmitting(true)
     try {
-      let saved: LLMProviderView
-      if (editing) {
-        const patch: {
-          name: string
-          dialect: LLMProviderDialect
-          api_mode?: LLMProviderApiMode
-          base_url: string | null
-          default_model: string | null
-          api_key?: string | null
-        } = {
-          name: trimmedName,
-          dialect,
-          api_mode: changedMode,
-          base_url: trimmedUrl || null,
-          default_model: trimmedModel || null,
-        }
-        if (clearSavedKey) {
-          patch.api_key = null
-        } else if (trimmedKey) {
-          patch.api_key = trimmedKey
-        }
-        saved = await api.updateProvider(editing.id, patch)
-      } else {
-        saved = await api.createProvider({
-          name: trimmedName,
-          dialect,
-          api_mode: changedMode,
-          base_url: trimmedUrl || null,
-          api_key: trimmedKey || null,
-          default_model: trimmedModel || null,
-        })
+      const baseFields = {
+        name: trimmedName,
+        dialect,
+        credential_source: credentialSource,
+        api_mode: changedMode,
+        base_url: isBranchEnv ? null : trimmedUrl || null,
+        default_model: trimmedModel || null,
       }
+      const keyPatch = isBranchEnv
+        ? {}
+        : clearSavedKey
+          ? { api_key: null }
+          : trimmedKey
+            ? { api_key: trimmedKey }
+            : {}
+      const saved = editing
+        ? await api.updateProvider(editing.id, { ...baseFields, ...keyPatch })
+        : await api.createProvider({ ...baseFields, api_key: isBranchEnv ? null : trimmedKey || null })
       let refreshError: string | undefined
       if (connection === testedConnection) {
         try {
@@ -310,6 +488,7 @@ function ProviderFormBody({
           <Field>
             <FieldLabel htmlFor={`${formId}-dialect`}>Provider preset</FieldLabel>
             <Select
+              disabled={probing || submitting}
               value={dialect}
               onValueChange={(value) => handleDialectChange((value || 'openai') as LLMProviderDialect)}
             >
@@ -328,16 +507,34 @@ function ProviderFormBody({
             </Select>
           </Field>
 
+          {dialect === 'neon_ai_gateway' && (
+            <NeonCredentialSourceField
+              formId={formId}
+              credentialSource={credentialSource}
+              disabled={probing || submitting}
+              neonAiGatewayConfigured={neonAiGatewayConfigured}
+              neonAiGatewayHost={neonAiGatewayHost}
+              onChange={handleCredentialSourceChange}
+            />
+          )}
+
           {preset.supports_api_mode && (
             <Field>
               <FieldLabel htmlFor={`${formId}-api-mode`}>API dialect</FieldLabel>
               <Select
+                disabled={probing || submitting}
                 value={apiMode}
-                onValueChange={(value) => setApiMode((value || 'chat') as LLMProviderApiMode)}
+                onValueChange={(value) =>
+                  setApiMode((value || preset.default_api_mode) as LLMProviderApiMode)
+                }
               >
                 <SelectTrigger
                   id={`${formId}-api-mode`}
-                  aria-label="OpenAI API dialect"
+                  aria-label={
+                    dialect === 'neon_ai_gateway'
+                      ? 'Neon AI Gateway API dialect'
+                      : 'OpenAI API dialect'
+                  }
                   placeholder="Select API mode"
                 />
                 <SelectContent>
@@ -353,114 +550,137 @@ function ProviderFormBody({
                 </SelectContent>
               </Select>
               <FieldDescription>
-                DSPy 3.5 routes OpenAI-compatible gateways via <code>/chat/completions</code> when
-                set to Chat Completions, or OpenAI&apos;s native <code>/responses</code> endpoint
-                when set to Responses API.
+                {dialect === 'neon_ai_gateway' ? (
+                  <>
+                    Auto routes each Neon AI Gateway model to its native endpoint (Anthropic{' '}
+                    <code>/anthropic/v1</code>, OpenAI <code>/openai/v1/responses</code>, TypeSafe{' '}
+                    <code>/typesafe/v1/systemone</code>, or OpenAI-compatible <code>/v1</code>).
+                    Choose Chat Completions or Responses API to force an OpenAI route.
+                  </>
+                ) : (
+                  <>
+                    DSPy 3.5 routes OpenAI-compatible gateways via <code>/chat/completions</code>{' '}
+                    when set to Chat Completions, or OpenAI&apos;s native <code>/responses</code>{' '}
+                    endpoint when set to Responses API.
+                  </>
+                )}
               </FieldDescription>
             </Field>
           )}
 
-          <Field data-invalid={invalidField === 'base_url' || undefined}>
-            <FieldLabel htmlFor={`${formId}-base-url`}>
-              Base URL {preset.requires_base_url ? '(required)' : '(optional override)'}
-            </FieldLabel>
-            <Input
-              id={`${formId}-base-url`}
-              type="url"
-              value={baseUrl}
-              onChange={(event) => {
-                setBaseUrl(event.target.value)
-                if (invalidField === 'base_url') setInvalidField(null)
-              }}
-              placeholder={
-                preset.default_base_url || 'https://gateway.example.com/v1'
-              }
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <FieldDescription>
-              {(dialect === 'ollama' || dialect === 'vllm') && !allowPrivateEndpoints
-                ? 'Localhost / RFC1918 endpoints require FLEET_ALLOW_PRIVATE_LLM_ENDPOINTS=true on the backend.'
-                : 'SSRF-validated before saving. Cloud metadata IPs and redirects are always blocked.'}
-            </FieldDescription>
-          </Field>
+          {!isBranchEnv && (
+            <>
+              <Field data-invalid={invalidField === 'base_url' || undefined}>
+                <FieldLabel htmlFor={`${formId}-base-url`}>
+                  Base URL{' '}
+                  {requiresBaseUrl
+                    ? '(required)'
+                    : '(optional override)'}
+                </FieldLabel>
+                <Input
+                  id={`${formId}-base-url`}
+                  type="url"
+                  value={baseUrl}
+                  onChange={(event) => {
+                    setBaseUrl(event.target.value)
+                    if (invalidField === 'base_url') setInvalidField(null)
+                  }}
+                  placeholder={
+                    dialect === 'neon_ai_gateway'
+                      ? 'https://<branch-id>-api.ai.<region>.aws.neon.tech'
+                      : preset.default_base_url || 'https://gateway.example.com/v1'
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <FieldDescription>
+                  {(dialect === 'ollama' || dialect === 'vllm') && !allowPrivateEndpoints
+                    ? 'Localhost / RFC1918 endpoints require FLEET_ALLOW_PRIVATE_LLM_ENDPOINTS=true on the backend.'
+                    : 'SSRF-validated before saving. Cloud metadata IPs and redirects are always blocked.'}
+                </FieldDescription>
+              </Field>
 
-          <Field data-invalid={invalidField === 'api_key' || undefined}>
-            <FieldLabel htmlFor={`${formId}-api-key`}>
-              API key {preset.requires_api_key ? '' : '(optional for local / keyless)'}
-            </FieldLabel>
-            <InputGroup>
-              <InputGroupInput
-                id={`${formId}-api-key`}
-                type={showKey ? 'text' : 'password'}
-                value={apiKey}
-                disabled={apiKeyDisabled}
-                aria-describedby={`${formId}-api-key-description`}
-                onChange={(event) => {
-                  setApiKey(event.target.value)
-                  if (invalidField === 'api_key') setInvalidField(null)
-                }}
-                placeholder={
-                  editing?.has_api_key
-                    ? `Saved (${editing.api_key_hint ?? 'encrypted'}) — leave blank to keep`
-                    : preset.requires_api_key
-                      ? 'sk-...'
-                      : 'Leave empty for keyless local endpoint'
-                }
-                autoComplete="new-password"
-                spellCheck={false}
-              />
-              <InputGroupAddon align="inline-end">
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <InputGroupButton
-                        type="button"
-                        size="icon-xs"
-                        disabled={apiKeyDisabled}
-                        aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                        onClick={() => setShowKey((prev) => !prev)}
-                      />
+              <Field data-invalid={invalidField === 'api_key' || undefined}>
+                <FieldLabel htmlFor={`${formId}-api-key`}>
+                  {requiresApiKey ? 'API key' : 'API key (optional for local / keyless)'}
+                </FieldLabel>
+                <InputGroup>
+                  <InputGroupInput
+                    id={`${formId}-api-key`}
+                    type={showKey ? 'text' : 'password'}
+                    value={apiKey}
+                    disabled={apiKeyDisabled}
+                    aria-describedby={`${formId}-api-key-description`}
+                    onChange={(event) => {
+                      setApiKey(event.target.value)
+                      if (invalidField === 'api_key') setInvalidField(null)
+                    }}
+                    placeholder={
+                      hasSavedKey
+                        ? `Saved (${editing.api_key_hint ?? 'encrypted'}) — leave blank to keep`
+                        : preset.requires_api_key
+                          ? 'sk-...'
+                          : dialect === 'neon_ai_gateway'
+                            ? 'nt_live_...'
+                            : 'Leave empty for keyless local endpoint'
                     }
-                  >
-                    {showKey ? (
-                      <EyeOff className="size-3.5" aria-hidden="true" />
-                    ) : (
-                      <Eye className="size-3.5" aria-hidden="true" />
-                    )}
-                  </TooltipTrigger>
-                  <TooltipContent side="top">
-                    {showKey ? 'Hide API key' : 'Show API key'}
-                  </TooltipContent>
-                </Tooltip>
-              </InputGroupAddon>
-            </InputGroup>
-            <FieldDescription id={`${formId}-api-key-description`}>
-              {secureContext ? 'Encrypted on the host with Fernet and never returned to the browser.' : insecureKeyMessage}
-            </FieldDescription>
-          </Field>
+                    autoComplete="new-password"
+                    spellCheck={false}
+                  />
+                  <InputGroupAddon align="inline-end">
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <InputGroupButton
+                            type="button"
+                            size="icon-xs"
+                            disabled={apiKeyDisabled}
+                            aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                            onClick={() => setShowKey((prev) => !prev)}
+                          />
+                        }
+                      >
+                        {showKey ? (
+                          <EyeOff className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="size-3.5" aria-hidden="true" />
+                        )}
+                      </TooltipTrigger>
+                      <TooltipContent side="top">
+                        {showKey ? 'Hide API key' : 'Show API key'}
+                      </TooltipContent>
+                    </Tooltip>
+                  </InputGroupAddon>
+                </InputGroup>
+                <FieldDescription id={`${formId}-api-key-description`}>
+                  {secureContext ? 'Encrypted on the host with Fernet and never returned to the browser.' : insecureKeyMessage}
+                </FieldDescription>
+              </Field>
 
-          {editing?.has_api_key && (
-            <div className="rounded-lg border px-2 py-1">
-              <Switch
-                size="compact"
-                label="Clear saved API key"
-                checked={clearSavedKey}
-                onToggle={() => {
-                  setClearSavedKey((prev) => !prev)
-                  setApiKey('')
-                }}
-              />
-            </div>
-          )}
+              {hasSavedKey && !isNeon && (
+                <div className="rounded-lg border px-2 py-1">
+                  <Switch
+                    size="compact"
+                    label="Clear saved API key"
+                    checked={clearSavedKey}
+                    onToggle={() => {
+                      setClearSavedKey((prev) => !prev)
+                      setApiKey('')
+                    }}
+                  />
+                </div>
+              )}
 
-          {!encryptionConfigured && (preset.requires_api_key || apiKey.trim().length > 0) && (
-            <Alert variant="destructive">
-              <AlertDescription>
-                Set <code>FLEET_CREDENTIALS_ENCRYPTION_KEY</code> in the backend environment to
-                store encrypted API keys. Keyless local endpoints (Ollama, vLLM) work without it.
-              </AlertDescription>
-            </Alert>
+              {!encryptionConfigured && (requiresApiKey || apiKey.trim().length > 0) && (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    Set <code>FLEET_CREDENTIALS_ENCRYPTION_KEY</code> in the backend environment to
+                    store encrypted API keys. Keyless local endpoints (Ollama, vLLM) and Neon AI
+                    Gateway branch-env providers work without it.
+                  </AlertDescription>
+                </Alert>
+              )}
+            </>
           )}
 
           {/* Live probe & model discovery */}
@@ -517,7 +737,20 @@ function ProviderFormBody({
 
             {probeError && (
               <Alert variant="destructive">
-                <AlertDescription>{probeError}</AlertDescription>
+                <AlertDescription className="flex flex-col gap-1">
+                  <span>{probeError}</span>
+                  {probeRecoveryUrl && (
+                    <a
+                      href={probeRecoveryUrl}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="w-fit rounded-sm underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      Open Neon AI Gateway billing recovery{' '}
+                      <span className="sr-only">(opens in a new tab)</span>
+                    </a>
+                  )}
+                </AlertDescription>
               </Alert>
             )}
 
@@ -569,6 +802,8 @@ export function ProvidersSection({
   providers,
   encryptionConfigured,
   allowPrivateEndpoints,
+  neonAiGatewayConfigured = false,
+  neonAiGatewayHost = null,
   loading,
   onChanged,
   onOpenModels,
@@ -580,6 +815,8 @@ export function ProvidersSection({
   providers: LLMProviderView[] | null
   encryptionConfigured: boolean
   allowPrivateEndpoints: boolean
+  neonAiGatewayConfigured?: boolean
+  neonAiGatewayHost?: string | null
   loading: boolean
   onOpenModels: () => void
   onChanged: (announcement?: string) => Promise<void> | void
@@ -668,14 +905,14 @@ export function ProvidersSection({
             <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
             <div className="flex min-w-0 flex-col gap-1">
               <p
-                className={`${typeClass('subtitle')} weight-semibold text-foreground`}
+                className={`${typeClass('subtitle')} [overflow-wrap:anywhere] weight-semibold text-foreground`}
               >
                 FLEET_CREDENTIALS_ENCRYPTION_KEY is not configured
               </p>
               <p className={`${typeClass('body')} text-muted-foreground`}>
                 Providers that require API keys cannot save credentials until a host encryption key
-                is added to your backend <code>.env</code>. Keyless local endpoints such as Ollama
-                and vLLM still work without it.
+                is added to your backend <code>.env</code>. Keyless local endpoints (Ollama, vLLM)
+                and Neon AI Gateway branch-env providers still work without it.
               </p>
             </div>
           </div>
@@ -728,9 +965,9 @@ export function ProvidersSection({
             </h3>
           </div>
           <p className={`${typeClass('body')} max-w-2xl text-muted-foreground`}>
-            Runs currently fall back to your workspace <code>.env</code> models. Add OpenAI,
-            Anthropic, Gemini, OpenRouter, TypeSafe (Jev), or a local Ollama/vLLM endpoint to use
-            their models in chat and optimization.
+            Runs currently fall back to your workspace <code>.env</code> models. Add Neon AI
+            Gateway (branch env or explicit), OpenAI, Anthropic, Gemini, OpenRouter, TypeSafe
+            (Jev), or a local Ollama/vLLM endpoint to use their models in chat and optimization.
           </p>
           <Button type="button" size="sm" disabled={!dialects.length} onClick={(event) => openEditor(event, null)}>
             <Plus className="size-3.5" aria-hidden="true" />
@@ -743,8 +980,13 @@ export function ProvidersSection({
             const preset = dialects.find(item => item.dialect === provider.dialect)
             const isRefreshing = refreshingId === provider.id
             const notice = cardNotice[provider.id]
-            const showModeBadge =
-              provider.dialect === 'openai' || provider.dialect === 'openai_compatible'
+            const showModeBadge = preset
+              ? Boolean(preset.supports_api_mode)
+              : (
+                  provider.dialect === 'openai'
+                  || provider.dialect === 'openai_compatible'
+                  || provider.dialect === 'neon_ai_gateway'
+                )
 
             return (
               <div
@@ -762,11 +1004,16 @@ export function ProvidersSection({
                         {provider.name}
                       </h3>
                       <p className={`${typeClass('caption')} mt-0.5 [overflow-wrap:anywhere] font-mono text-muted-foreground`}>
-                        {provider.base_url || preset?.default_base_url || 'Provider default endpoint'}
+                        {provider.credential_source === 'branch_env'
+                          ? (neonAiGatewayHost ?? 'Branch env (NEON_AI_GATEWAY_BASE_URL)')
+                          : (provider.base_url || preset?.default_base_url || 'Provider default endpoint')}
                       </p>
                     </div>
                     <div className="flex max-w-full flex-wrap gap-1">
                       <Badge variant="secondary">{preset?.label ?? provider.dialect}</Badge>
+                      {provider.credential_source === 'branch_env' && (
+                        <Badge variant="outline">Branch env</Badge>
+                      )}
                       {showModeBadge && (
                         <Badge variant="outline">{API_MODE_LABEL[provider.api_mode]}</Badge>
                       )}
@@ -777,7 +1024,11 @@ export function ProvidersSection({
                     <div className="min-w-0">
                       <dt className={`${typeClass('caption')} text-muted-foreground`}>API key</dt>
                       <dd className={`${typeClass('body')} [overflow-wrap:anywhere] font-mono text-foreground`}>
-                        {provider.has_api_key ? (provider.api_key_hint ?? 'Saved') : 'No API key'}
+                        {provider.credential_source === 'branch_env'
+                          ? 'NEON_AI_GATEWAY_TOKEN'
+                          : provider.has_api_key
+                            ? (provider.api_key_hint ?? 'Saved')
+                            : 'No API key'}
                       </dd>
                     </div>
                     <div className="min-w-0">
@@ -887,6 +1138,8 @@ export function ProvidersSection({
               editing={editor.provider}
               encryptionConfigured={encryptionConfigured}
               allowPrivateEndpoints={allowPrivateEndpoints}
+              neonAiGatewayConfigured={neonAiGatewayConfigured}
+              neonAiGatewayHost={neonAiGatewayHost}
               onCancel={() => setEditor(null)}
               onSaved={(saved, isEdit, refreshError) => {
                 if (refreshError) {
@@ -918,7 +1171,17 @@ export function ProvidersSection({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete LLM provider?</AlertDialogTitle>
             <AlertDialogDescription>
-              Permanently removes <code>{deleteTarget?.name}</code> and its encrypted credentials.
+              {deleteTarget?.credential_source === 'branch_env' ? (
+                <>
+                  Permanently removes <code>{deleteTarget.name}</code> from your registered
+                  providers. Branch environment variables in <code>.env</code> are left untouched.
+                </>
+              ) : (
+                <>
+                  Permanently removes <code>{deleteTarget?.name}</code> and its encrypted
+                  credentials.
+                </>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
 

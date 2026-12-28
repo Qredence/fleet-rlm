@@ -66,16 +66,26 @@ def _fail(tk: RichToolkit, message: str, hint: str = "") -> typer.Exit:
     return typer.Exit(1)
 
 
+def _setting_env_label(field_name: str) -> str:
+    name = field_name.upper().removeprefix("FLEET_")
+    if name.startswith("NEON_AI_GATEWAY_"):
+        # Pydantic reports the first alias even when the other spelling was used.
+        return f"{name} or FLEET_{name}"
+    return name if name == "TAVILY_API_KEY" else f"FLEET_{name}"
+
+
 def _settings(tk: RichToolkit) -> Settings:
     try:
         return Settings()  # type: ignore[call-arg]
     except ValidationError as error:
         names = sorted(
-            {f"FLEET_{str(item['loc'][0]).upper()}" for item in error.errors() if item["loc"]}
+            {_setting_env_label(str(item["loc"][0])) for item in error.errors() if item["loc"]}
         )
-        raise _fail(
-            tk, f"Missing or invalid settings: {', '.join(names)}", "Run `fleet-rlm init`."
-        ) from None
+        messages = [
+            item["msg"].removeprefix("Value error, ") for item in error.errors() if not item["loc"]
+        ]
+        detail = ", ".join(names or messages) or "check your .env configuration"
+        raise _fail(tk, f"Missing or invalid settings: {detail}", "Run `fleet-rlm init`.") from None
 
 
 @app.command()
@@ -376,8 +386,7 @@ async def _optimize(
     from sqlalchemy.orm import undefer
 
     from . import db as store
-    from . import optimize_runs
-    from .http.models import merge_settings
+    from . import llm, optimize_runs
 
     def show(progress: dict[str, Any]) -> None:
         total = f" of {progress['total']}" if progress["total"] else ""
@@ -386,7 +395,7 @@ async def _optimize(
     engine, db = store.create_db(settings)
     try:
         await store.check_schema_revision(engine)
-        effective = merge_settings(settings, await store.get_workspace_settings_overrides(db))
+        effective = llm.merge_settings(settings, await store.get_workspace_settings_overrides(db))
         run_id, job = await optimize_runs.start(db, effective, request)
         await optimize_runs.supervise(db, effective, run_id, job, show)
         async with db() as session:

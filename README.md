@@ -47,15 +47,15 @@ On generated 1.059M-token file sets, too large for GPT-6 Luna’s context window
 
 | Requirement | Details |
 | --- | --- |
-| **uv** | [Install uv](https://docs.astral.sh/uv/). It also provides Python 3.13 or 3.14 |
-| **Neon** | Postgres 18 and a private Object Storage bucket on the same branch |
-| **API keys** | Daytona v2 and an LLM provider |
-| **Optional** | TypeSafe for automatic skill selection and memory, Tavily for web research |
+| **uv** | [Install uv](https://docs.astral.sh/uv/). It also provides Python 3.14 (3.13 is also supported) |
+| **Neon** | Postgres 18, a private Object Storage bucket, and optional branch-scoped AI Gateway |
+| **API keys** | Daytona v2 and either Neon AI Gateway or an LLM provider |
+| **Optional** | TypeSafe for automatic skill selection and memory (or via Neon AI Gateway), Tavily for web research |
 
 **1. Install and configure.** Run Fleet from a folder of its own, which will hold its `.env` file. `init` asks for a pooled and a direct Postgres URL. Both must point to the same Neon branch and database.
 
 ```bash
-uv tool install --python 3.13 fleet-rlm
+uv tool install --python 3.14 fleet-rlm
 mkdir my-fleet && cd my-fleet
 fleet-rlm init      # guided setup: writes .env and checks each service
 fleet-rlm sandbox   # build the Daytona sandbox image

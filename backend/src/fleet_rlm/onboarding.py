@@ -6,18 +6,18 @@ line. A failed check offers to retry, edit the step, or continue. Rerunning init
 """
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, get_args
 
-from dotenv import dotenv_values, set_key
+from dotenv import dotenv_values, set_key, unset_key
 from pydantic import AfterValidator, SecretStr, TypeAdapter
 from rich_toolkit import RichToolkit, RichToolkitTheme
 from rich_toolkit.menu import Option
 from rich_toolkit.styles import TaggedStyle
 
-from .config import Settings
+from .config import Settings, normalize_neon_ai_gateway_base_url
 
 ENV_FILE = Path(".env")
 ACCENT = "#3B82F6"
@@ -39,8 +39,10 @@ SECRET_FIELDS = {
     if field.annotation is SecretStr or SecretStr in get_args(field.annotation)
 }
 POSTGRES_URL = TypeAdapter(Annotated[str, AfterValidator(Settings.use_psycopg)])
+NEON_GATEWAY_URL = TypeAdapter(Annotated[str, AfterValidator(normalize_neon_ai_gateway_base_url)])
 
 type Values = dict[str, str]
+type EnvUpdate = Mapping[str, str | None]
 type Check = tuple[str, Callable[[], object]]
 
 
@@ -57,19 +59,60 @@ def read_env() -> Values:
     return {k: v for k, v in dotenv_values(ENV_FILE).items() if v} if ENV_FILE.exists() else {}
 
 
-def write_env(values: Mapping[str, str]) -> None:
-    """Set values in ./.env, keeping other lines, with owner-only permissions."""
+def write_env(values: EnvUpdate) -> None:
+    """Set values in ./.env, removing keys mapped to None, with owner-only permissions."""
     ENV_FILE.touch(mode=0o600)
     ENV_FILE.chmod(0o600)
     for key, value in values.items():
-        set_key(ENV_FILE, key, value, quote_mode="always")
+        if value is None:
+            unset_key(ENV_FILE, key)
+        else:
+            set_key(ENV_FILE, key, value, quote_mode="always")
+
+
+_EXACT_ENV_FIELDS = {
+    "NEON_AI_GATEWAY_BASE_URL": "neon_ai_gateway_base_url",
+    "NEON_AI_GATEWAY_TOKEN": "neon_ai_gateway_token",
+    "TAVILY_API_KEY": "tavily_api_key",
+}
+_GATEWAY_SUFFIXES = ("BASE_URL", "TOKEN")
+
+
+def _gateway_value(values: Mapping[str, str], suffix: str) -> str:
+    return values.get(f"FLEET_NEON_AI_GATEWAY_{suffix}") or values.get(
+        f"NEON_AI_GATEWAY_{suffix}", ""
+    )
+
+
+def _default_gateway_model(raw: str, *, saved: str | None, direct_prefixes: Collection[str]) -> str:
+    if not raw or saved == "neon_ai_gateway":
+        return raw
+    prefix, sep, rest = raw.partition("/")
+    if sep and rest and prefix in direct_prefixes:
+        return rest
+    return raw
+
+
+def _direct_decision_model_reset(values: Mapping[str, str]) -> dict[str, str]:
+    from .llm import is_valid_decision_model_name
+
+    saved_decision = values.get("FLEET_DECISION_MODEL", "").strip()
+    if saved_decision and not (
+        saved_decision.startswith("typesafe:") and is_valid_decision_model_name(saved_decision)
+    ):
+        return {"FLEET_DECISION_MODEL": "typesafe:jev-latest"}
+    return {}
 
 
 def draft(values: Values) -> Settings:
     """Settings from the answers so far, without requiring the steps not yet completed."""
     fields: dict[str, Any] = {}
     for key, value in values.items():
-        name = key.removeprefix("FLEET_").lower()
+        if key in {f"NEON_AI_GATEWAY_{s}" for s in _GATEWAY_SUFFIXES} and values.get(
+            f"FLEET_{key}"
+        ):
+            continue
+        name = _EXACT_ENV_FIELDS.get(key) or key.removeprefix("FLEET_").lower()
         if name in Settings.model_fields:
             fields[name] = SecretStr(value) if name in SECRET_FIELDS else value
     return Settings.model_construct(**fields)
@@ -194,20 +237,100 @@ def _sandbox_checks(tk: RichToolkit, values: Values) -> list[Check]:
     return [("Daytona", lambda: asyncio.run(_check_daytona(settings)))]
 
 
-def _ask_model(tk: RichToolkit, values: Values) -> Values:
+def _check_neon_gateway(base_url: str, token: str) -> None:
+    from . import llm
+
+    asyncio.run(llm.list_models("neon_ai_gateway", base_url, token))
+
+
+def _ask_neon_gateway_model(
+    tk: RichToolkit,
+    values: Values,
+    *,
+    saved: str | None = None,
+    direct_prefixes: Collection[str] = (),
+) -> dict[str, str | None]:
+    base_url = normalize_neon_ai_gateway_base_url(
+        _field(
+            tk,
+            "Neon AI Gateway base URL",
+            _gateway_value(values, "BASE_URL"),
+            placeholder="https://<branch-id>-api.ai.<region>.aws.neon.tech",
+            validator=NEON_GATEWAY_URL,
+        )
+    )
+    token = _field(
+        tk,
+        "Neon AI Gateway token",
+        _gateway_value(values, "TOKEN"),
+        secret=True,
+    )
+    model = _field(
+        tk,
+        "Model",
+        _default_gateway_model(
+            values.get("FLEET_LLM_MODEL", ""), saved=saved, direct_prefixes=direct_prefixes
+        ),
+        placeholder="e.g. claude-sonnet-4-6 or gpt-5-mini",
+    )
+    sub_model = _field(
+        tk,
+        "Sub-model for delegated work",
+        _default_gateway_model(
+            values.get("FLEET_SUB_LLM_MODEL", ""), saved=saved, direct_prefixes=direct_prefixes
+        ),
+        default=model,
+    )
+    decision_model = _field(
+        tk,
+        "Decision model (optional TypeSafe Jev on gateway)",
+        values.get("FLEET_DECISION_MODEL", ""),
+        default="typesafe:jev-latest",
+        required=False,
+    )
+    return {
+        "NEON_AI_GATEWAY_BASE_URL": base_url,
+        "NEON_AI_GATEWAY_TOKEN": token,
+        "FLEET_NEON_AI_GATEWAY_BASE_URL": None,
+        "FLEET_NEON_AI_GATEWAY_TOKEN": None,
+        "FLEET_LLM_MODEL": model,
+        "FLEET_SUB_LLM_MODEL": sub_model,
+        "FLEET_DECISION_MODEL": decision_model or "typesafe:jev-latest",
+        "FLEET_LLM_API_KEY": "",
+        "FLEET_LLM_BASE_URL": "",
+        "TYPESAFE_API_KEY": "",
+    }
+
+
+def _detect_saved_dialect(values: Mapping[str, str], specs: Mapping[str, Any]) -> str | None:
+    if (
+        _gateway_value(values, "BASE_URL")
+        and not values.get("FLEET_LLM_API_KEY")
+        and not values.get("FLEET_LLM_BASE_URL")
+    ):
+        return "neon_ai_gateway"
+    prefix = values.get("FLEET_LLM_MODEL", "").partition("/")[0]
+    saved = next((d for d, spec in specs.items() if spec.dspy_prefix == prefix), None)
+    if saved == "openai" and values.get("FLEET_LLM_BASE_URL"):
+        return "openai_compatible"
+    return saved
+
+
+def _ask_model(tk: RichToolkit, values: Values) -> dict[str, str | None]:
     from .llm import PROVIDER_DIALECTS
 
     specs = {str(d): spec for d, spec in PROVIDER_DIALECTS.items() if d != "typesafe"}
-    prefix, _, saved_model = values.get("FLEET_LLM_MODEL", "").partition("/")
-    saved = next((d for d, spec in specs.items() if spec.dspy_prefix == prefix), None)
-    if saved == "openai" and values.get("FLEET_LLM_BASE_URL"):
-        saved = "openai_compatible"
+    saved = _detect_saved_dialect(values, specs)
+    direct_prefixes = {spec.dspy_prefix for spec in specs.values() if spec.dspy_prefix}
+    saved_model = values.get("FLEET_LLM_MODEL", "").partition("/")[2]
     dialect = tk.ask(
         "Which provider serves your models?",
         options=choices(*((spec.label, d) for d, spec in specs.items())),
         allow_filtering=True,
         default=saved,
     )
+    if dialect == "neon_ai_gateway":
+        return _ask_neon_gateway_model(tk, values, saved=saved, direct_prefixes=direct_prefixes)
     spec = specs[dialect]
     # Saved answers belong to the saved provider; a new provider starts empty.
     kept = values if dialect == saved else {}
@@ -244,12 +367,21 @@ def _ask_model(tk: RichToolkit, values: Values) -> Values:
         "FLEET_LLM_API_KEY": api_key,
         "FLEET_LLM_BASE_URL": base_url,
         "TYPESAFE_API_KEY": typesafe,
+        "NEON_AI_GATEWAY_BASE_URL": "",
+        "NEON_AI_GATEWAY_TOKEN": "",
+        "FLEET_NEON_AI_GATEWAY_BASE_URL": None,
+        "FLEET_NEON_AI_GATEWAY_TOKEN": None,
+        **_direct_decision_model_reset(values),
     }
 
 
 def _model_checks(tk: RichToolkit, values: Values) -> list[Check]:
     settings = draft(values)
     checks: list[Check] = []
+    if (gateway_url := _gateway_value(values, "BASE_URL")) and (
+        gateway_token := _gateway_value(values, "TOKEN")
+    ):
+        checks.append(("Neon AI Gateway", lambda: _check_neon_gateway(gateway_url, gateway_token)))
     if key := values.get("TYPESAFE_API_KEY"):
         checks.append(("TypeSafe", lambda: _check_typesafe(key)))
     if tk.confirm(
@@ -277,7 +409,7 @@ class Step:
     title: str
     intro: str
     required: tuple[str, ...]
-    ask: Callable[[RichToolkit, Values], Values]
+    ask: Callable[[RichToolkit, Values], EnvUpdate]
     checks: Callable[[RichToolkit, Values], list[Check]]
 
 
@@ -323,7 +455,11 @@ def _tag(index: int) -> str:
 
 
 def reason(error: BaseException) -> str:
+    from .llm import GatewayBillingError
+
     message = str(error).strip().splitlines()[0] if str(error).strip() else ""
+    if isinstance(error, GatewayBillingError):
+        return f"{type(error).__name__}: {message}"
     return f"{type(error).__name__}: {message[:160]}" if message else type(error).__name__
 
 
@@ -357,7 +493,11 @@ def run_step(tk: RichToolkit, index: int, values: Values) -> None:
     while True:
         answers = step.ask(tk, values)
         write_env(answers)
-        values.update(answers)
+        for key, value in answers.items():
+            if value is None:
+                values.pop(key, None)
+            else:
+                values[key] = value
         while not run_checks(tk, step.checks(tk, values), _tag(index)):
             choice = tk.ask("How do you want to continue?", options=CONTINUE_OPTIONS)
             if choice == "continue":

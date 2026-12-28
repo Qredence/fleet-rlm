@@ -3,8 +3,9 @@
 import { cleanup } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
 
-// jsdom does not implement layout, resize observers, or media queries.
+// jsdom does not implement layout, animations, resize observers, or media queries.
 Element.prototype.scrollIntoView = vi.fn()
+Element.prototype.getAnimations ??= () => []
 globalThis.ResizeObserver ??= class {
   constructor(_callback: ResizeObserverCallback) {}
   observe() {}

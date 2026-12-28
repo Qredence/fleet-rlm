@@ -4,10 +4,10 @@ For installation and local startup, start with the [README](../../README.md) and
 
 ## Run Fleet from PyPI
 
-The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. It runs on Python 3.13 or 3.14. Name one with `--python`, and uv downloads it if needed. Without it, uv may use an older Python and install an old Fleet release. Run the commands from the directory that will hold `.env`.
+The `fleet-rlm` package contains the FastAPI backend, the web app, migrations, bundled skills, and sandbox image inputs. Versions up to 0.16.0 don't include the web app. It runs on Python 3.14 (primary) and Python 3.13 (`>=3.13,<3.15`). Name one with `--python`, and uv downloads it if needed. Without it, uv may use an older Python and install an old Fleet release. Run the commands from the directory that will hold `.env`.
 
 ```sh
-uv tool install --python 3.13 fleet-rlm
+uv tool install --python 3.14 fleet-rlm
 fleet-rlm init      # guided setup: write ./.env and check each service
 fleet-rlm sandbox   # build the Daytona image, then test a sandbox
 fleet-rlm migrate   # apply Alembic migrations through head
@@ -16,7 +16,7 @@ fleet-rlm serve     # start Fleet, then open http://127.0.0.1:8000
 
 To upgrade, back up the database and read the [changelog](../../CHANGELOG.md). Stop Fleet, run `uv tool upgrade fleet-rlm`, then `sandbox`, `migrate` and `serve` again. Note that migration `0030_project_only_sessions` permanently deletes standalone sessions (`project_id IS NULL`) and legacy `session`/`global`-scoped fact memories; snapshot Neon and drain older workers before running `fleet-rlm migrate`.
 
-To install into a virtual environment instead, run `uv venv --python 3.13 && uv pip install fleet-rlm` and start each command with `uv run`.
+To install into a virtual environment instead, run `uv venv --python 3.14 && uv pip install fleet-rlm` and start each command with `uv run`.
 
 `init` runs four steps, and each step checks its service as soon as you answer:
 
@@ -33,7 +33,13 @@ In an interactive terminal, `serve` offers to install a newer PyPI release with 
 
 ## Configure providers and shared access
 
-Open **Settings → Providers → Add provider** to register an endpoint and API key. Fleet encrypts provider keys in Postgres. Set `FLEET_CREDENTIALS_ENCRYPTION_KEY` to the same value on every worker and back it up with the database.
+Open **Settings → Providers → Add provider** to register an endpoint and API key. Fleet encrypts explicit provider keys in Postgres. Set `FLEET_CREDENTIALS_ENCRYPTION_KEY` to the same value on every worker and back it up with the database.
+
+For **Neon AI Gateway**, set `NEON_AI_GATEWAY_BASE_URL` and `NEON_AI_GATEWAY_TOKEN` (or `FLEET_NEON_AI_GATEWAY_*`) in `.env`. Use HTTPS. HTTP is allowed only on loopback.
+
+Saved provider selections take precedence for chat, sub-LLM and decision models. To use the current branch, select a provider with `branch_env` credentials or reset the role to its environment default. For environment defaults, chat and sub-LLM use the gateway when both `FLEET_LLM_API_KEY` and `FLEET_LLM_BASE_URL` are empty or unset. Decisions use the gateway unless `TYPESAFE_API_KEY` is set to a nonempty value.
+
+New Neon providers default to `branch_env`. The worker reads the host and token from its environment, rejects request overrides and needs no `FLEET_CREDENTIALS_ENCRYPTION_KEY`. Explicit Neon providers require a URL and encrypted token. Forks copy these credentials. To remove the token, switch to branch environment credentials or delete the provider. Fleet omits billing recovery links that contain credentials.
 
 Fetch the provider’s models or specify a default. Under **Settings → Models → Global Workspace Models**, select the primary and sub-LLM independently. Each model uses its own provider endpoint and credentials. The composer can override the primary model for a session.
 
@@ -104,7 +110,7 @@ cap. Increasing publication limits alone does not increase the verifier cap.
 
 ## Enable MLflow tracing
 
-The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install --python 3.13 fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
+The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install --python 3.14 fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
 
 ## Run offline optimization
 
@@ -211,6 +217,8 @@ PyPI never accepts the same version twice. To fix a bad release, publish a new v
 - Pending live acceptance on the staged build: optimizer ownership loss against the staging database. Record the deployed revision, case IDs, repeats and outcomes. Session contention and VM replacement passed on 22 December (`docs/PRD/PROGRESS.md`, last at `5aa8ba1a1`).
 - Binary-derived tool output: a NUL character once made PostgreSQL reject the `runs.ui_parts` update, leaving the run `running` and its VM needing manual cleanup. Verify finalization, terminal run state, automatic VM cleanup and page attribution with binary-derived output.
 - Reduce implementation size further: review duplication between optimizer result records, MLflow reporting and worker publication while keeping independent validation at the API, worker and storage boundaries.
+- Live Neon AI Gateway branch smoke test: verify live `/v1/models` catalog discovery, Anthropic/Responses/Chat/TypeSafe Jev completions, and prepaid-credit `403` recovery links against a provisioned Neon AI Gateway branch before releasing `0.19.0`.
+- Daytona sandbox snapshot Python 3.14 upgrade: upgrade `backend/snapshot/Dockerfile` and `backend/snapshot/requirements.lock` from Python 3.13 to 3.14 in a dedicated sandbox image rollout with wheel and `fleet-rlm sandbox` verification.
 
 ## Resume interrupted session deletion
 

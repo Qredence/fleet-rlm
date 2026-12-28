@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column, relationship
 
-from ..config import ProviderApiMode, ProviderDialect
+from ..config import ProviderApiMode, ProviderCredentialSource, ProviderDialect
 
 RUNNING_INDEX = "uq_runs_one_running"
 INLINE_DOCUMENT_PREFIX = "files/inline-message-"
@@ -308,8 +308,28 @@ class LLMProvider(Base):
         CheckConstraint("length(btrim(name)) > 0", name="ck_llm_providers_name_nonempty"),
         CheckConstraint(
             "dialect IN ('openai', 'openai_compatible', 'anthropic', 'gemini', "
-            "'openrouter', 'xai', 'groq', 'deepseek', 'ollama', 'vllm', 'typesafe')",
+            "'openrouter', 'xai', 'groq', 'deepseek', 'ollama', 'vllm', 'typesafe', "
+            "'neon_ai_gateway')",
             name="ck_llm_providers_dialect",
+        ),
+        CheckConstraint(
+            "credential_source IN ('explicit', 'branch_env')",
+            name="ck_llm_providers_credential_source",
+        ),
+        CheckConstraint(
+            "credential_source <> 'branch_env' OR ("
+            "dialect = 'neon_ai_gateway' "
+            "AND base_url IS NULL "
+            "AND api_key_ciphertext IS NULL "
+            "AND api_key_hint IS NULL"
+            ")",
+            name="ck_llm_providers_branch_env_shape",
+        ),
+        CheckConstraint(
+            "dialect <> 'neon_ai_gateway' OR credential_source <> 'explicit' OR ("
+            "NULLIF(btrim(base_url), '') IS NOT NULL AND "
+            "NULLIF(btrim(api_key_ciphertext), '') IS NOT NULL)",
+            name="ck_llm_providers_explicit_gateway",
         ),
         CheckConstraint(
             "api_mode IN ('auto', 'chat', 'responses')",
@@ -321,6 +341,9 @@ class LLMProvider(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     name: Mapped[str]
     dialect: Mapped[ProviderDialect] = mapped_column(Text)
+    credential_source: Mapped[ProviderCredentialSource] = mapped_column(
+        Text, default="explicit", server_default=text("'explicit'")
+    )
     api_mode: Mapped[ProviderApiMode] = mapped_column(Text, server_default=text("'auto'"))
     base_url: Mapped[str | None]
     api_key_ciphertext: Mapped[str | None]

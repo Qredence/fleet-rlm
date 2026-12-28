@@ -33,13 +33,32 @@ const providers: LLMProviderView[] = [
     cached_models: [],
     last_tested_at: null,
   },
+  {
+    ...times,
+    id: 'prov-neon',
+    name: 'Branch Neon Gateway',
+    dialect: 'neon_ai_gateway',
+    credential_source: 'branch_env',
+    api_mode: 'auto',
+    base_url: null,
+    has_api_key: true,
+    api_key_hint: null,
+    default_model: 'claude-sonnet-5-5',
+    cached_models: [
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', role: 'chat' },
+      { id: 'typesafeai-jev-1-14-0', label: 'TypeSafe Jev', role: 'decision' },
+    ],
+    last_tested_at: '2026-11-26T08:30:00Z',
+  },
 ]
 
 function section(props: Partial<Parameters<typeof ProvidersSection>[0]> = {}) {
   return renderToStaticMarkup(
     <TooltipProvider>
       <ProvidersSection dialects={[]} api={createApi('token')} providers={providers} loading={false}
-        encryptionConfigured allowPrivateEndpoints={false} loadError={null}
+        encryptionConfigured allowPrivateEndpoints={false}
+        neonAiGatewayConfigured neonAiGatewayHost="https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
+        loadError={null}
         onRetry={() => {}} onChanged={() => {}} onOpenModels={() => {}} {...props} />
     </TooltipProvider>,
   )
@@ -50,6 +69,8 @@ it('lists each provider with a masked key and its actions', () => {
   for (const text of [
     'provider-row-prov-openai', 'sk-...9a4f', 'Responses API', 'Fetch /models', 'Open Models',
     'Edit provider OpenAI Prod', 'Delete provider OpenAI Prod', 'Local Ollama', 'No API key',
+    'provider-row-prov-neon', 'Branch Neon Gateway', 'Branch env',
+    'https://br-branch-123-api.ai.us-east-2.aws.neon.tech',
   ]) expect(html).toContain(text)
   expect(html).not.toContain('FLEET_CREDENTIALS_ENCRYPTION_KEY')
 })
@@ -58,6 +79,30 @@ it('explains how to create a missing encryption key', () => {
   const html = section({ encryptionConfigured: false })
   expect(html).toContain('FLEET_CREDENTIALS_ENCRYPTION_KEY is not configured')
   expect(html).toContain('Fernet.generate_key()')
+  expect(html).toContain('Neon AI Gateway branch-env providers still work without it.')
+})
+
+it('shows API mode badge on Neon AI Gateway cards when dialect supports api mode', () => {
+  const html = section({
+    dialects: [
+      {
+        dialect: 'neon_ai_gateway',
+        label: 'Neon AI Gateway',
+        default_api_mode: 'auto',
+        default_base_url: null,
+        requires_api_key: false,
+        requires_base_url: false,
+        supports_api_mode: true,
+      },
+    ],
+    providers: [
+      {
+        ...providers[2],
+        api_mode: 'chat',
+      },
+    ],
+  })
+  expect(html).toContain('Chat Completions')
 })
 
 it('shows a load error with a retry instead of an empty list', () => {

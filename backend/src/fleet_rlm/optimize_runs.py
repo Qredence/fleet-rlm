@@ -155,8 +155,18 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
             settings=_worker_settings(settings, request.program),
             installed_skills=[] if request.program == "memory" else installed,
         )
-    for role, provider in registered.items():
-        job.providers[role] = await asyncio.to_thread(_credential, settings, role, provider)
+    for role in _ROLES[request.program]:
+        if role in registered:
+            job.providers[role] = await asyncio.to_thread(
+                _credential, settings, role, registered[role]
+            )
+        elif env_role := await asyncio.to_thread(
+            llm.resolve_env_role_config,
+            settings,
+            role,
+            allow_floating_expansion=(request.kind != "optimize"),
+        ):
+            job.providers[role] = env_role
     run = store.OptimizationRun(
         program=request.program,
         kind=request.kind,
@@ -182,24 +192,32 @@ def _credential(
     encrypted = provider.api_key_ciphertext
     parsed = llm.parse_provider_model(getattr(settings, role))
     assert parsed is not None
-    return llm.RoleModelConfig(
-        model=parsed[1],
+    spec = llm.ProviderSpec(
+        name=provider.name,
         dialect=provider.dialect,
+        credential_source=provider.credential_source,
         api_mode=provider.api_mode,
-        api_key=llm.decrypt_secret(encrypted, settings) if encrypted else llm.KEYLESS_API_KEY,
         base_url=base,
-        provider_name=provider.name,
+        api_key=None
+        if provider.credential_source == "branch_env"
+        else (llm.decrypt_secret(encrypted, settings) if encrypted else llm.KEYLESS_API_KEY),
+        cached_models=tuple(
+            llm.ProviderModel.model_validate(item) for item in provider.cached_models_json or []
+        ),
     )
+    return llm.resolve_provider_role_config(settings, spec, parsed[1])
 
 
 def _worker_settings(settings: Settings, program: store.ProgramName) -> dict[str, Any]:
     """Only the agent's cases need the workspace model key and a sandbox."""
     agent = program == "agent"
     disabled = "disabled"
+    # Preserve the empty key for local gateways so settings_lm uses the same placeholder as chat.
+    use_workspace_key = agent and (settings.llm_api_key_value or settings.llm_base_url)
     return settings.model_dump(mode="json", include=_WORKER_SETTINGS) | {
         "mlflow_experiment": experiment(settings),
         "skills_dir": str(settings.skills_dir.resolve()),
-        "llm_api_key": settings.llm_api_key.get_secret_value() if agent else disabled,
+        "llm_api_key": settings.llm_api_key_value if use_workspace_key else disabled,
         "daytona_api_key": settings.daytona_api_key.get_secret_value() if agent else disabled,
         # Cases replay recorded pages. Only a skill's availability depends on this key.
         "TAVILY_API_KEY": "available" if settings.tavily_api_key else None,

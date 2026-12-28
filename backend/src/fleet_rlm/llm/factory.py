@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,7 +13,19 @@ import httpx
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from ..config import ProviderApiMode, ReasoningEffort, Settings
+from .catalog import discover_gateway_decision_model_sync
+from .dialects import KEYLESS_API_KEY as KEYLESS_API_KEY
 from .dialects import format_model_and_type
+from .gateway import (
+    NEON_GATEWAY_PROVIDERS,
+    NEON_RESPONSES_PROVIDER,
+    WorkspaceModelRole,
+    cached_gateway_decision_model,
+    compile_gateway_route,
+    ensure_neon_gateway_providers,
+    is_floating_jev_model,
+    uses_env_neon_gateway,
+)
 
 _PROMPT_CACHE = dspy.lm15.CacheConfig(mode="auto", prefix="history")
 _NON_NATIVE_LM_KWARGS = frozenset(
@@ -29,7 +40,7 @@ _NON_NATIVE_LM_KWARGS = frozenset(
         "azure_ad_token_provider",
     }
 )
-_RESPONSES_PROVIDERS = frozenset({"openai", "azure", "moonshotai"})
+_RESPONSES_PROVIDERS = frozenset({"openai", "azure", "moonshotai", NEON_RESPONSES_PROVIDER})
 
 
 class RoleModelConfig(BaseModel):
@@ -82,6 +93,8 @@ def optimizer_secrets[K: str](settings: Settings, roles: Mapping[K, RoleModelCon
                 continue
     for env_key in (
         "TYPESAFE_API_KEY",
+        "NEON_AI_GATEWAY_TOKEN",
+        "FLEET_NEON_AI_GATEWAY_TOKEN",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
@@ -94,11 +107,6 @@ def optimizer_secrets[K: str](settings: Settings, roles: Mapping[K, RoleModelCon
         if env_val:
             secrets.append(env_val)
     return list(dict.fromkeys(s for s in secrets if len(s) >= 4))
-
-
-# Providers without a key send this placeholder, because DSPy refuses an empty key and would
-# otherwise read one from the host environment.
-KEYLESS_API_KEY = "fleet-keyless"
 
 
 def parse_provider_model(value: object) -> tuple[UUID, str] | None:
@@ -125,9 +133,7 @@ async def close_lm(model: dspy.BaseLM) -> None:
         close()
 
 
-def is_floating_decision_model(model: str | None) -> bool:
-    """Whether a model name follows new Jev releases instead of pinning one."""
-    return re.search(r"(^|[:/])\s*jev-(latest|preview)\s*$", (model or "").lower()) is not None
+is_floating_decision_model = is_floating_jev_model
 
 
 def resolve_lm15_route(model: str) -> dspy.lm15.Resolution | None:
@@ -186,7 +192,14 @@ def build_dspy_lm(
     Fleet only normalizes stored model ids into DSPy's `provider:model` route; a missing
     key is left to DSPy's provider credential chain, so registry callers pass a key.
     """
-    full_model, resolved_model_type = format_model_and_type(dialect, api_mode, model)
+    if dialect == "neon_ai_gateway":
+        if not base_url:
+            raise ValueError("Neon AI Gateway requires a base_url")
+        full_model, resolved_model_type, base_url = compile_gateway_route(base_url, model, api_mode)
+    else:
+        if model.partition(":")[0] in NEON_GATEWAY_PROVIDERS:
+            ensure_neon_gateway_providers()
+        full_model, resolved_model_type = format_model_and_type(dialect, api_mode, model)
     lm_kwargs = {key: value for key, value in kwargs.items() if value is not None}
 
     resolved_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
@@ -201,23 +214,74 @@ def build_dspy_lm(
     return lm if "prompt_cache" in kwargs else _with_native_prompt_cache(lm)
 
 
+def resolve_env_gateway_route(
+    settings: Settings,
+    role: WorkspaceModelRole,
+    model_name: str | None = None,
+    *,
+    allow_floating_expansion: bool = True,
+    allow_sync_discovery: bool = True,
+) -> tuple[str, ProviderApiMode, str, str] | None:
+    """Compile (route_model, api_mode, compiled_base, token) for an env-bound Neon Gateway role."""
+    if not uses_env_neon_gateway(settings, role):
+        return None
+    assert settings.neon_ai_gateway_base_url is not None
+    assert settings.neon_ai_gateway_token is not None
+    host = settings.neon_ai_gateway_base_url
+    token = settings.neon_ai_gateway_token.get_secret_value().strip()
+    selected = model_name or getattr(settings, role)
+    if role == "decision_model" and allow_floating_expansion and is_floating_jev_model(selected):
+        resolved = cached_gateway_decision_model(host)
+        if not resolved and allow_sync_discovery:
+            resolved = discover_gateway_decision_model_sync(host, token)
+        if resolved:
+            selected = resolved
+    route_model, resolved_mode, compiled_base = compile_gateway_route(host, selected)
+    return route_model, resolved_mode, compiled_base, token
+
+
 def resolve_decision_lm(
     settings: Settings,
     decision_lm: dspy.BaseLM | None = None,
+    *,
+    allow_sync_discovery: bool = True,
 ) -> dspy.BaseLM:
     if decision_lm is not None:
         return decision_lm
     current = getattr(dspy.settings, "lm", None)
     if current is not None and getattr(current, "model", None) == settings.decision_model:
         return current
+    if route := resolve_env_gateway_route(
+        settings, "decision_model", allow_sync_discovery=allow_sync_discovery
+    ):
+        route_model, resolved_mode, compiled_base, token = route
+        return build_dspy_lm(
+            None,
+            resolved_mode,
+            route_model,
+            api_key=token,
+            base_url=compiled_base,
+            prompt_cache=None,
+        )
     return dspy.LM(settings.decision_model)
 
 
 def settings_lm(
     settings: Settings, name: str, *, reasoning_effort: ReasoningEffort | None = None
 ) -> dspy.LM:
+    if route := resolve_env_gateway_route(settings, "llm_model", name):
+        route_model, resolved_mode, compiled_base, token = route
+        return build_dspy_lm(
+            None,
+            resolved_mode,
+            route_model,
+            api_key=token,
+            base_url=compiled_base,
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
+        )
     # An explicit key, even an empty one, stops DSPy from reading provider environment keys.
-    options: dict[str, Any] = {"api_key": settings.llm_api_key.get_secret_value()}
+    api_key = settings.llm_api_key_value
+    options: dict[str, Any] = {"api_key": api_key}
     if reasoning_effort is not None:
         options["reasoning_effort"] = reasoning_effort
     if settings.llm_base_url:
