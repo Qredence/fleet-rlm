@@ -1,0 +1,29 @@
+backend/src/fleet_rlm/auth.py
+  s_15b824db7842eb::t_38fabb16d4769c 1-266
+backend/src/fleet_rlm/config.py
+  s_15b824db7842eb::t_4242143e637c30 3,13,32-36,91-163,223-239,308-364,367-378,380-381
+backend/src/fleet_rlm/db/auth.py
+  s_15b824db7842eb::t_c24201d3fe50c6 1-78
+backend/tests/test_auth.py
+  s_15b824db7842eb::t_d089e4f49c9004 1-386
+backend/tests/test_db_schema.py
+  s_15b824db7842eb::t_b031ffb65edab1 3,12-13,15,19,128-264
+docs/designs/neon-auth-multi-user.md
+  s_15b824db7842eb::t_74537b0f1e7717 1-670
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "61cc5baddf764e31240aae12a710732b13b71967",
+  "prompts": {},
+  "sessions": {
+    "s_15b824db7842eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "700043b7-1ead-43bd-989e-cef9a27daf0f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
