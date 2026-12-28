@@ -210,7 +210,7 @@ describe('App root landing', () => {
     )
 
     expect(await screen.findByText('Create your first project')).toBeTruthy()
-    expect(localStorage.getItem('fleet-rlm.session')).toBeNull()
+    await waitFor(() => expect(localStorage.getItem('fleet-rlm.session')).toBeNull())
   })
 
   it('preserves dialog input across parent re-renders and restores focus on cancel', async () => {

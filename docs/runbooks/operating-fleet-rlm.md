@@ -82,7 +82,7 @@ Fleet supports three mutually exclusive workspace authentication modes: `local` 
 1. Drain older workers and take a Neon snapshot before migrating.
 2. Run `fleet-rlm migrate` to apply `0033_neon_auth_tenancy`, which creates `project_members` and backfills all pre-existing projects under `fleet:workspace`. (`ALTER DEFAULT PRIVILEGES` already grants DML on `public` tables to `app_runtime`; verify permissions with [Rehearse Neon roles](#rehearse-neon-roles).)
 3. Enable Neon Auth on the target branch, register Trusted Domains, configure custom SMTP, set `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), optionally set `FLEET_MAX_CONCURRENT_TURNS_PER_USER=2`, and start Fleet with `--proxy-headers --forwarded-allow-ips <ingress-cidr>`.
-4. Sign up in Fleet as the initial operator, copy your subject ID (`sub`) from the Neon Console or `GET /api/auth/me`, add it to `FLEET_ADMIN_USER_IDS`, and restart Fleet.
+4. Sign up in Fleet as the initial operator ([close sign-ups](#close-sign-ups) afterwards unless anyone may join), copy your subject ID (`sub`) from the Neon Console or `GET /api/auth/me`, add it to `FLEET_ADMIN_USER_IDS`, and restart Fleet.
 5. Reassign legacy `fleet:workspace` projects (archived projects are included) once the target user has signed up:
 
 ```sh
@@ -92,6 +92,16 @@ fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub> --proj
 ```
 
 The command normalizes `fleet:workspace`, `neon:<sub>`, or bare `<sub>`, rejects equal or invalid IDs, refuses transfer while any matched project has a running turn, performs the reassignment in one Postgres transaction, and prints `Transferred N project(s)` (exiting `0` with `0` when `--from` owns no projects without `--project-id`).
+
+### Close sign-ups
+
+Neon Auth accepts new accounts from anyone who can reach its URL, and every account uses the host's model and Daytona keys. Fleet has no per-user keys. To limit Fleet to known people, create the accounts you need, then change these settings on the target branch:
+
+1. **Email and password:** disable sign-up. Existing accounts keep signing in.
+2. **Magic link:** disable the plugin. Fleet doesn't use it.
+3. **Google:** remove the shared provider, which is on by default. Fleet doesn't use it.
+
+Check that `POST ${NEON_AUTH_BASE_URL}/sign-up/email` returns `EMAIL_PASSWORD_SIGN_UP_DISABLED`, `/sign-in/social` returns `PROVIDER_NOT_SUPPORTED` and `/sign-in/magic-link` returns `404`. `/email-otp/send-verification-otp` returns success for an unknown address but issues no code. **Create account** stays visible in Fleet and shows an error.
 
 ### Rollback
 

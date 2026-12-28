@@ -4,10 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-### Upgrade notes
+## [0.20.0](https://github.com/Qredence/fleet-rlm/compare/v0.19.0...v0.20.0)
 
-- Migration `0033_neon_auth_tenancy` adds `project_members` and backfills all existing projects to `fleet:workspace`. Drain older workers and snapshot Neon before running `fleet-rlm migrate`.
-- To adopt multi-user **Neon Auth**, configure `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), register Fleet's origin as a Trusted Domain, configure custom SMTP, set `FLEET_ADMIN_USER_IDS` with operator subject IDs, and transfer legacy projects with `fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub>`.
+### Upgrade from 0.19.0
+
+1. Back up the database (for example, with a manual Neon snapshot) and drain older workers before migrating. Once `0033_neon_auth_tenancy` is applied, 0.19.0 no longer starts against that database.
+2. Stop Fleet and run `uv tool upgrade fleet-rlm`, or `uv pip install -U fleet-rlm` in the virtual environment that holds it.
+3. Run `fleet-rlm sandbox` to build `fleet-rlm-0.20.0-dspy-3.5.1`, then `fleet-rlm migrate` (`0033_neon_auth_tenancy` adds `project_members` and assigns every existing project to `fleet:workspace`), then `fleet-rlm serve`. Local installs without a login need nothing else.
+4. Optional: to adopt multi-user **Neon Auth**, configure `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), register Fleet's origin as a Trusted Domain, configure custom SMTP, set `FLEET_ADMIN_USER_IDS` with operator subject IDs, and transfer legacy projects with `fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub>`. Neon Auth accepts new accounts from anyone by default, and every account uses the host's model and Daytona keys. To restrict access, [close sign-ups](docs/runbooks/operating-fleet-rlm.md#close-sign-ups).
 
 ### Added
 
@@ -20,13 +24,18 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - Enforced three mutually exclusive workspace auth modes (`local`, `bearer`, `neon_auth`) at startup; `FLEET_PROVIDER_ADMIN_TOKEN` acts as an optional non-tenant `fleet:admin-token` admin credential in `neon_auth` mode.
-- Restricted provider registry (`/api/providers*`), optimization (`/api/optimize*`), workspace settings mutations and operational status (`GET /api/settings` returns `status: null` for non-admins), global Skill install/delete, and global memory mutations to administrators.
+- Restricted provider registry (`/api/providers*`), optimization (`/api/optimize*`), workspace settings mutations and operational status (`GET /api/settings` returns `status: null` for non-admins), global Skill install/delete, and global memory mutations to administrators. In `bearer` mode, remote callers always need `FLEET_PROVIDER_ADMIN_TOKEN` for these.
 - Global Skill deletion and LLM provider deletion now remove only the target row without cross-tenant blocking or lock inversions; deleted session model overrides fall back to the workspace default and vanished default Skill pins are ignored at turn admission.
+
+### Fixed
+
+- A project Skill allowlist emptied by deleted Skills stays empty instead of allowing every Skill.
+- Reinstalling an identical project Skill succeeds even if a different global Skill was installed under the same name in the meantime.
 
 ### Security
 
 - EdDSA-only JWKS verification with single-flight caching, stale-while-revalidate refresh, unknown-`kid` cooldown, and fail-closed `banned`/`banExpires` checks; admin status uses immutable `neon:<sub>` IDs in `FLEET_ADMIN_USER_IDS` (never emails).
-- Closed cross-tenant isolation and DoS gaps: global memory provenance redaction (`origin_session_id`, `origin_run_id`, `project_id`), non-admin trace link and billing hostname redaction, pre-auth publication checks, session/membership verification before chat semaphore acquisition, and optional per-user active turn concurrency caps (`FLEET_MAX_CONCURRENT_TURNS_PER_USER`).
+- Closed cross-tenant isolation and DoS gaps: global memory provenance redaction (`origin_session_id`, `origin_run_id`, `project_id`), non-admin trace link and billing hostname redaction (including replayed transcripts), pre-auth publication checks, session/membership verification before chat semaphore acquisition, ownership rechecks for turns and saves that waited on a project transfer, and optional per-user active turn concurrency caps (`FLEET_MAX_CONCURRENT_TURNS_PER_USER`).
 
 ## [0.19.0](https://github.com/Qredence/fleet-rlm/compare/v0.18.0...v0.19.0)
 
