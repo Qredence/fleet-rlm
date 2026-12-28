@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import dspy
@@ -842,22 +842,16 @@ async def test_refine_turn_bounds_model_resolution_and_skips_decision_lm_without
         await asyncio.sleep(5)
         yield DummyLM([])
 
-    decision_calls = 0
-
-    @asynccontextmanager
-    async def counting_decision_lm(*_args, **_kwargs):
-        nonlocal decision_calls
-        decision_calls += 1
-        yield DummyLM([])
+    decision_lm = MagicMock()
 
     monkeypatch.setattr(memories_router, "open_sub_lm", stalled_sub_lm)
-    monkeypatch.setattr(memories_router, "open_decision_lm", counting_decision_lm)
+    monkeypatch.setattr(memories_router, "open_decision_lm", decision_lm)
 
     resp_timeout = await offline.client.post(
         "/api/memories", json={"session_id": str(session_id), "run_id": str(run_id)}
     )
     assert resp_timeout.status_code == 504
-    assert decision_calls == 0
+    decision_lm.assert_not_called()
 
     mlflow.flush_trace_async_logging()
     traces = mlflow.search_traces(locations=["0"], return_type="list")
@@ -876,7 +870,7 @@ async def test_refine_turn_bounds_model_resolution_and_skips_decision_lm_without
     )
     assert resp_empty.status_code == 200
     assert resp_empty.json() == {"memory": None}
-    assert decision_calls == 0
+    decision_lm.assert_not_called()
 
     # (c) Slow open_decision_lm hits the 5s scope deadline -> falls back to "session" (HTTP 200).
     draft = memories_api.ProcedureDraft(

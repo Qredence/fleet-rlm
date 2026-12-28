@@ -167,10 +167,13 @@ async def test_install_skill_project_default_global_promotion_and_delete(offline
 
     # Deleting a global skill fails with 409 while referenced in an active project policy.
     offline.store.project.default_pins = ["ledger-audit"]
-    assert (await offline.client.delete("/api/skills/ledger-audit")).status_code == 409
+    blocked = await offline.client.delete("/api/skills/ledger-audit")
+    assert blocked.status_code == 409
     offline.store.project.default_pins = []
-    assert (await offline.client.delete("/api/skills/ledger-audit")).status_code == 204
-    assert (await offline.client.delete("/api/skills/ledger-audit")).status_code == 404
+    deleted = await offline.client.delete("/api/skills/ledger-audit")
+    assert deleted.status_code == 204
+    repeated = await offline.client.delete("/api/skills/ledger-audit")
+    assert repeated.status_code == 404
     assert (await offline.client.get("/api/skills/ledger-audit")).status_code == 404
     assert (
         await offline.client.get("/api/skills/ledger-audit", params={"project_id": pid})
