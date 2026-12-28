@@ -14,17 +14,143 @@
             "decision_model?": "string | null"
           },
           "tavily_key_hint": "string | null",
+          "daytona_key_hint": "string | null",
+          "sandbox_image": {
+            "any": [
+              {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "outdated",
+                    "building",
+                    "ready",
+                    "failed"
+                  ]
+                },
+                "error": "string | null"
+              },
+              "null"
+            ]
+          },
           "missing": [
             {
               "type": "string",
               "enum": [
                 "provider",
-                "primary_model"
+                "primary_model",
+                "daytona_key",
+                "sandbox_image"
               ]
             }
           ]
         }
       }
+    }
+  },
+  "DELETE /api/account/daytona-key": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "uses_own_keys": "boolean",
+          "can_store_keys": "boolean",
+          "models": {
+            "llm_model?": "string | null",
+            "sub_llm_model?": "string | null",
+            "decision_model?": "string | null"
+          },
+          "tavily_key_hint": "string | null",
+          "daytona_key_hint": "string | null",
+          "sandbox_image": {
+            "any": [
+              {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "outdated",
+                    "building",
+                    "ready",
+                    "failed"
+                  ]
+                },
+                "error": "string | null"
+              },
+              "null"
+            ]
+          },
+          "missing": [
+            {
+              "type": "string",
+              "enum": [
+                "provider",
+                "primary_model",
+                "daytona_key",
+                "sandbox_image"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "PUT /api/account/daytona-key": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "api_key": {
+          "type": "string",
+          "format": "password",
+          "writeOnly": true
+        },
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "uses_own_keys": "boolean",
+          "can_store_keys": "boolean",
+          "models": {
+            "llm_model?": "string | null",
+            "sub_llm_model?": "string | null",
+            "decision_model?": "string | null"
+          },
+          "tavily_key_hint": "string | null",
+          "daytona_key_hint": "string | null",
+          "sandbox_image": {
+            "any": [
+              {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "outdated",
+                    "building",
+                    "ready",
+                    "failed"
+                  ]
+                },
+                "error": "string | null"
+              },
+              "null"
+            ]
+          },
+          "missing": [
+            {
+              "type": "string",
+              "enum": [
+                "provider",
+                "primary_model",
+                "daytona_key",
+                "sandbox_image"
+              ]
+            }
+          ]
+        }
+      },
+      "422": null
     }
   },
   "PATCH /api/account/models": {
@@ -49,18 +175,86 @@
             "decision_model?": "string | null"
           },
           "tavily_key_hint": "string | null",
+          "daytona_key_hint": "string | null",
+          "sandbox_image": {
+            "any": [
+              {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "outdated",
+                    "building",
+                    "ready",
+                    "failed"
+                  ]
+                },
+                "error": "string | null"
+              },
+              "null"
+            ]
+          },
           "missing": [
             {
               "type": "string",
               "enum": [
                 "provider",
-                "primary_model"
+                "primary_model",
+                "daytona_key",
+                "sandbox_image"
               ]
             }
           ]
         }
       },
       "422": null
+    }
+  },
+  "POST /api/account/sandbox-image": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "uses_own_keys": "boolean",
+          "can_store_keys": "boolean",
+          "models": {
+            "llm_model?": "string | null",
+            "sub_llm_model?": "string | null",
+            "decision_model?": "string | null"
+          },
+          "tavily_key_hint": "string | null",
+          "daytona_key_hint": "string | null",
+          "sandbox_image": {
+            "any": [
+              {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "outdated",
+                    "building",
+                    "ready",
+                    "failed"
+                  ]
+                },
+                "error": "string | null"
+              },
+              "null"
+            ]
+          },
+          "missing": [
+            {
+              "type": "string",
+              "enum": [
+                "provider",
+                "primary_model",
+                "daytona_key",
+                "sandbox_image"
+              ]
+            }
+          ]
+        }
+      }
     }
   },
   "DELETE /api/account/tavily-key": {
@@ -78,12 +272,32 @@
             "decision_model?": "string | null"
           },
           "tavily_key_hint": "string | null",
+          "daytona_key_hint": "string | null",
+          "sandbox_image": {
+            "any": [
+              {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "outdated",
+                    "building",
+                    "ready",
+                    "failed"
+                  ]
+                },
+                "error": "string | null"
+              },
+              "null"
+            ]
+          },
           "missing": [
             {
               "type": "string",
               "enum": [
                 "provider",
-                "primary_model"
+                "primary_model",
+                "daytona_key",
+                "sandbox_image"
               ]
             }
           ]
@@ -115,12 +329,32 @@
             "decision_model?": "string | null"
           },
           "tavily_key_hint": "string | null",
+          "daytona_key_hint": "string | null",
+          "sandbox_image": {
+            "any": [
+              {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "outdated",
+                    "building",
+                    "ready",
+                    "failed"
+                  ]
+                },
+                "error": "string | null"
+              },
+              "null"
+            ]
+          },
           "missing": [
             {
               "type": "string",
               "enum": [
                 "provider",
-                "primary_model"
+                "primary_model",
+                "daytona_key",
+                "sandbox_image"
               ]
             }
           ]

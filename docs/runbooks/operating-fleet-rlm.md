@@ -93,6 +93,14 @@ fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub> --proj
 
 The command normalizes `fleet:workspace`, `neon:<sub>`, or bare `<sub>`, rejects equal or invalid IDs, refuses transfer while any matched project has a running turn, performs the reassignment in one Postgres transaction, and prints `Transferred N project(s)` (exiting `0` with `0` when `--from` owns no projects without `--project-id`).
 
+### Erase a user's keys
+
+```sh
+fleet-rlm auth delete-keys --user <sub>
+```
+
+This deletes the model providers, Daytona key, Tavily key and model choices that the user saved, then their sandboxes. It refuses while one of their turns runs. Their projects, threads and files stay. The sandbox image stays in their Daytona account. See [user-owned credentials](../designs/user-owned-credentials.md).
+
 ### Rollback
 
 - Unset `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` and their `FLEET_NEON_AUTH_*` aliases, then restore `FLEET_API_BEARER_TOKEN`. Startup fails if the JWKS URL stays set without the base URL. This restores access to `fleet:workspace`-owned projects.

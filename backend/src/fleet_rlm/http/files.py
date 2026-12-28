@@ -1,6 +1,8 @@
 """Upload, edit, browse and download a session's files."""
 
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db as store
-from ..accounts import Account
+from ..accounts import Account, open_daytona
 from ..db.projects import MAX_EDIT_BYTES, lock_member
 from ..interpreter import AsyncSandbox, DaytonaError, get_running_sandbox
 from ..runtime import Runtime
@@ -182,31 +184,49 @@ def _browsable_workspace_path(path: str) -> bool:
     return parts[0] != "artifacts" and ".git" not in parts and all(map(safe_component, parts))
 
 
+@asynccontextmanager
 async def _browse_sandbox(
     runtime: Runtime, account: Account, session_id: UUID, *, user_id: str
-) -> tuple[AsyncSandbox | None, int]:
+) -> AsyncGenerator[tuple[AsyncSandbox | None, int]]:
+    """The session's running sandbox, if this account can reach it."""
     async with runtime.sessionmaker() as db:
         session = await require_session(db, session_id, user_id)
         sandbox_id = session.daytona_sandbox_id
-    if sandbox_id is None or session.sandbox_needs_cleanup:
-        return None, 0
+    if (
+        sandbox_id is None
+        or session.sandbox_needs_cleanup
+        or session.sandbox_user_id != account.owner
+        or (account.owner is not None and account.daytona_api_key is None)
+    ):
+        yield None, 0
+        return
     effective = await effective_settings(runtime, account)
-    try:
-        sandbox = await get_running_sandbox(runtime.daytona, sandbox_id)
-    except DaytonaError:
-        sandbox = None
-    return sandbox, effective.daytona_exec_timeout_seconds
+    async with open_daytona(runtime, account) as daytona:
+        try:
+            sandbox = await get_running_sandbox(daytona, sandbox_id)
+        except DaytonaError:
+            sandbox = None
+        yield sandbox, effective.daytona_exec_timeout_seconds
 
 
 @router.get("/workspace")
 async def browse_workspace(
     session_id: UUID, runtime: RuntimeDep, principal: PrincipalDep, account: AccountDep
 ) -> list[WorkspaceEntry]:
-    sandbox, timeout = await _browse_sandbox(
-        runtime, account, session_id, user_id=principal.user_id
-    )
-    async with runtime.sessionmaker() as db:
-        records = await store.list_session_files(db, session_id)
+    workspace: list[dict] = []
+    async with _browse_sandbox(runtime, account, session_id, user_id=principal.user_id) as (
+        sandbox,
+        timeout,
+    ):
+        async with runtime.sessionmaker() as db:
+            records = await store.list_session_files(db, session_id)
+        if sandbox is not None:
+            try:
+                workspace = await list_workspace_files(sandbox, timeout=timeout)
+            except WorkspaceBrowseLimit as error:
+                raise HTTPException(413, str(error)) from error
+            except (DaytonaError, TimeoutError, RuntimeError, ValueError):
+                workspace = []
     entries = {
         record.path: WorkspaceEntry(
             path=record.path, size_bytes=record.size_bytes, revision=record.sha256
@@ -214,14 +234,6 @@ async def browse_workspace(
         for record in records
         if record.kind == "input" and _browsable_workspace_path(record.path)
     }
-    if sandbox is None:
-        return sorted(entries.values(), key=lambda value: value.path)
-    try:
-        workspace = await list_workspace_files(sandbox, timeout=timeout)
-    except WorkspaceBrowseLimit as error:
-        raise HTTPException(413, str(error)) from error
-    except (DaytonaError, TimeoutError, RuntimeError, ValueError):
-        workspace = []
     for entry in workspace:
         if entry["path"] not in entries and _browsable_workspace_path(entry["path"]):
             entries[entry["path"]] = WorkspaceEntry.model_validate(entry)
@@ -251,15 +263,16 @@ async def download_workspace_entry(
                 runtime, stored, user_id=principal.user_id, max_bytes=1024 * 1024
             )
             return _workspace_response(file_path, content)
-    sandbox, timeout = await _browse_sandbox(
-        runtime, account, session_id, user_id=principal.user_id
-    )
-    if sandbox is None:
-        raise HTTPException(404, "File not found")
-    try:
-        content = await read_browsable_workspace_file(sandbox, file_path, timeout=timeout)
-    except WorkspaceBrowseLimit as error:
-        raise HTTPException(413, str(error)) from error
+    async with _browse_sandbox(runtime, account, session_id, user_id=principal.user_id) as (
+        sandbox,
+        timeout,
+    ):
+        if sandbox is None:
+            raise HTTPException(404, "File not found")
+        try:
+            content = await read_browsable_workspace_file(sandbox, file_path, timeout=timeout)
+        except WorkspaceBrowseLimit as error:
+            raise HTTPException(413, str(error)) from error
     if content is None:
         raise HTTPException(404, "File not found")
     return _workspace_response(file_path, content)

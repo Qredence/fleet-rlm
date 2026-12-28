@@ -6,7 +6,8 @@ Nothing here falls back from a user's keys to the server's.
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from pydantic import SecretStr
@@ -14,6 +15,8 @@ from pydantic import SecretStr
 from . import db as store
 from . import llm
 from .config import Settings
+from .interpreter import AsyncDaytona, make_daytona_client
+from .runtime import Services
 
 _LOG = logging.getLogger(__name__)
 
@@ -25,6 +28,16 @@ class AccountNotReadyError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class UserImage:
+    """The sandbox image in a user's Daytona account."""
+
+    name: str
+    status: store.ImageStatus
+    id: str | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Account:
     """Whose keys a request spends. `owner` is None for the server's."""
 
@@ -32,6 +45,11 @@ class Account:
     # Every model role of a user, with NO_MODEL for a role left empty. Unused for the server.
     models: Mapping[str, str] = field(default_factory=dict)
     tavily_api_key: SecretStr | None = None
+    # None when no key is saved, or when the saved one can't be read.
+    daytona_api_key: SecretStr | None = None
+    daytona_key_ciphertext: str | None = field(default=None, repr=False)
+    daytona_project_id: str | None = None
+    image: UserImage | None = None
 
     def scope(self, settings: Settings) -> Settings:
         """Remove the server's keys from what a user's work can reach."""
@@ -44,6 +62,11 @@ class Account:
                 "neon_ai_gateway_base_url": None,
                 "neon_ai_gateway_token": None,
                 "tavily_api_key": self.tavily_api_key,
+                # The SDK refuses an empty key instead of reading one from the environment.
+                "daytona_api_key": self.daytona_api_key or SecretStr(""),
+                "daytona_image": self.image.name if self.image else "",
+                # The user's default region. The server's may not exist for them.
+                "daytona_region": None,
                 "allow_private_llm_endpoints": False,
             }
         )
@@ -75,18 +98,45 @@ async def load_account(
     if owner is None:
         return SERVER_ACCOUNT
     row = await store.get_user_account(sessionmaker, owner)
+    return await read_account(settings, owner, row)
+
+
+async def read_account(settings: Settings, owner: str, row: store.UserAccount | None) -> Account:
     if row is None:
         return Account(owner, chosen_models({}))
-    tavily = None
-    if row.tavily_key_ciphertext:
-        try:
-            tavily = SecretStr(
-                await asyncio.to_thread(llm.decrypt_secret, row.tavily_key_ciphertext, settings)
-            )
-        except llm.CredentialEncryptionError:
-            # Web research is optional, so it turns off instead of blocking the user's work.
-            _LOG.warning("A stored Tavily key could not be read")
-    return Account(owner, chosen_models(row.models), tavily)
+    image = None
+    if row.image_name is not None and row.image_status is not None:
+        image = UserImage(row.image_name, row.image_status, row.image_id, row.image_error)
+    return Account(
+        owner,
+        chosen_models(row.models),
+        # Web research is optional, so an unreadable key turns it off.
+        tavily_api_key=await _read_key(settings, "Tavily", row.tavily_key_ciphertext),
+        daytona_api_key=await _read_key(settings, "Daytona", row.daytona_key_ciphertext),
+        daytona_key_ciphertext=row.daytona_key_ciphertext,
+        daytona_project_id=row.daytona_project_id,
+        image=image,
+    )
+
+
+async def _read_key(settings: Settings, service: str, ciphertext: str | None) -> SecretStr | None:
+    if ciphertext is None:
+        return None
+    try:
+        return SecretStr(await asyncio.to_thread(llm.decrypt_secret, ciphertext, settings))
+    except llm.CredentialEncryptionError:
+        _LOG.warning("A stored %s key could not be read", service)
+        return None
+
+
+@asynccontextmanager
+async def open_daytona(runtime: Services, account: Account) -> AsyncGenerator[AsyncDaytona]:
+    """The server's shared client, or a user's own for as long as this is open."""
+    if account.owner is None:
+        yield runtime.daytona
+        return
+    async with make_daytona_client(account.scope(runtime.settings)) as daytona:
+        yield daytona
 
 
 async def require_account_keys(
@@ -104,7 +154,8 @@ async def require_account_keys(
     account.require_ready()
     references = map(llm.parse_provider_model, (*account.models.values(), override))
     used = {reference[0] for reference in references if reference is not None}
-    keys = [account.tavily_api_key.get_secret_value()] if account.tavily_api_key else []
+    own = (account.tavily_api_key, account.daytona_api_key)
+    keys = [key.get_secret_value() for key in own if key is not None]
     for provider in await store.list_llm_providers(sessionmaker, owner=account.owner):
         if provider.id not in used or provider.api_key_ciphertext is None:
             continue

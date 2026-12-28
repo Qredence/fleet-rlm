@@ -519,6 +519,10 @@ class ProviderConflictError(RuntimeError):
     """A provider's name is taken, or something still uses the provider."""
 
 
+class AccountConflictError(RuntimeError):
+    """A user's keys are in use, or changed while something was starting."""
+
+
 class OptimizationBusyError(RuntimeError):
     """Another optimization is running."""
 

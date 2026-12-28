@@ -9,9 +9,11 @@ from uuid import UUID
 import dspy
 
 from ... import db as store
+from ...accounts import Account, load_account
 from ...config import Settings
 from ...interpreter import (
     WORKSPACE,
+    AsyncDaytona,
     AsyncSandbox,
     DaytonaError,
     SandboxStartupError,
@@ -23,6 +25,7 @@ from ...interpreter import (
     reusable_session_sandbox,
 )
 from ...runtime import Runtime
+from ...session_cleanup import drop_sandboxes
 from ...storage import StorageError
 from ...tracing import record
 from ...tracing import span as workspace_span
@@ -47,28 +50,45 @@ async def chat_sandbox(
     settings: Settings,
     *,
     owner_run_id: UUID,
+    account: Account,
+    daytona: AsyncDaytona,
 ) -> AsyncSandbox:
+    """Reuse or create the session's sandbox in this account, whose client is `daytona`."""
     existing_sandbox_id = session.daytona_sandbox_id
+    holds_sandbox = existing_sandbox_id or session.pending_sandbox_name
+    if holds_sandbox and session.sandbox_user_id != account.owner:
+        # The project changed hands, or its owner became or stopped being an administrator.
+        held = await store.unlink_foreign_sandbox(
+            runtime.sessionmaker, session.id, owner_run_id, sandbox_user_id=account.owner
+        )
+        if held is not None:
+            holder = await load_account(runtime.sessionmaker, runtime.settings, held.user_id)
+            await drop_sandboxes(runtime, holder, [held])
+        existing_sandbox_id = None
     if existing_sandbox_id:
         if session.sandbox_needs_cleanup:
             try:
-                await retire_session_sandbox(runtime.daytona, existing_sandbox_id)
+                await retire_session_sandbox(daytona, existing_sandbox_id)
             except DaytonaError as error:
                 raise SandboxStartupError(
                     "Could not retire the previous Daytona workspace"
                 ) from error
-        elif sandbox := await reusable_session_sandbox(runtime.daytona, existing_sandbox_id):
+        elif sandbox := await reusable_session_sandbox(daytona, existing_sandbox_id):
             return sandbox
     name, recovering = await store.reserve_session_sandbox(
-        runtime.sessionmaker, session.id, owner_run_id, expected=existing_sandbox_id
+        runtime.sessionmaker,
+        session.id,
+        owner_run_id,
+        expected=existing_sandbox_id,
+        sandbox_user_id=account.owner,
     )
-    sandbox = await allocate_session_sandbox(runtime.daytona, settings, name, recovering=recovering)
+    sandbox = await allocate_session_sandbox(daytona, settings, name, recovering=recovering)
     # The pending name stays recoverable until the workspace itself is ready.
     try:
         await prepare_sandbox(sandbox)
     except StaleImageError:
         # Release the pending name so the next turn can create from the corrected image.
-        await discard_sandbox(runtime.daytona, sandbox.id)
+        await discard_sandbox(daytona, sandbox.id)
         raise
     # A stale worker leaves the reservation for the next owner to reconcile.
     _, won = await store.rebind_session_sandbox(

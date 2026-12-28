@@ -1,6 +1,7 @@
 """Signed-in people and an in-memory provider table for the account tests."""
 
 import socket
+from contextlib import asynccontextmanager
 from dataclasses import is_dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from pydantic import SecretStr
 
 from fleet_rlm import api, db
 from fleet_rlm.auth import AuthError, Principal
+from fleet_rlm.interpreter import AuthenticationError, NotFoundError
 
 ALICE = Principal(user_id="neon:alice", is_admin=False, auth_kind="neon_jwt", email="a@test")
 BOB = Principal(user_id="neon:bob", is_admin=False, auth_kind="neon_jwt", email="b@test")
@@ -119,3 +121,69 @@ def public_address(host: str, port: int, **_kwargs):
     address = "127.0.0.1" if host == "localhost" else host
     address = address if address[0].isdigit() else "93.184.216.34"
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+
+class UserDaytona:
+    """The Daytona accounts that users' keys open. Every call notes the key it was made with."""
+
+    permissions = ("write:sandboxes", "delete:sandboxes", "write:images", "delete:images")
+
+    def __init__(self, sandbox) -> None:
+        self.sandbox = sandbox
+        self.calls: list[tuple[str, str]] = []
+        self.open = 0
+        # Keys that Daytona rejects, and the state of the image in every account.
+        self.revoked: set[str] = set()
+        self.image: SimpleNamespace | None = None
+        self.build_error: Exception | None = None
+
+    def made(self, action: str) -> list[str]:
+        """The keys this action was called with."""
+        return [key for name, key in self.calls if name == action]
+
+    @asynccontextmanager
+    async def client(self, settings):
+        key = settings.daytona_api_key.get_secret_value()
+        assert key, "a user's client must never open without their key"
+
+        def call(action, result):
+            async def run(*_args, **_options):
+                self.calls.append((action, key))
+                if key in self.revoked:
+                    raise AuthenticationError("Unauthorized", status_code=401)
+                return result() if callable(result) else result
+
+            return run
+
+        def image():
+            if self.image is None:
+                raise NotFoundError("No such image", status_code=404)
+            return self.image
+
+        def build():
+            if self.build_error is not None:
+                raise self.build_error
+            self.image = SimpleNamespace(id="img_1", status="building", error=None, last_build=None)
+            return self.image
+
+        # The last part of a test key names its Daytona project.
+        info = SimpleNamespace(
+            project_id=key.rsplit("-", 1)[-1], project_permissions=self.permissions
+        )
+        self.open += 1
+        try:
+            yield SimpleNamespace(
+                v2=SimpleNamespace(
+                    current_api_key=call("current_api_key", info),
+                    get=call("get", self.sandbox),
+                    delete=call("delete", None),
+                    find_by_name=call("find_by_name", ()),
+                    images=SimpleNamespace(
+                        get=call("images.get", image),
+                        delete=call("images.delete", None),
+                        build_from_context=call("images.build", build),
+                    ),
+                )
+            )
+        finally:
+            self.open -= 1

@@ -165,6 +165,7 @@ app = FastAPI(
         ProjectError: _project_error,
         store.QuotaExceededError: _quota_exceeded,
         AccountNotReadyError: _answer(409),
+        store.AccountConflictError: _answer(409),
         store.ProviderConflictError: _answer(409),
         store.SessionNotFoundError: _answer(404, "Session not found"),
         StorageObjectMissing: _answer(404, "File not found"),

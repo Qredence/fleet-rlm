@@ -96,6 +96,32 @@ class OfflineStore:
         account = self._account(user_id)
         account.tavily_key_ciphertext, account.tavily_key_hint = ciphertext, hint
 
+    async def set_daytona_key(self, _sessionmaker, user_id, key):
+        account = self._account(user_id)
+        if self.active_by_session:
+            raise db.AccountConflictError("Wait for the running turn to finish, then try again.")
+        held = []
+        if key is None or key.project_id != account.daytona_project_id:
+            held = [
+                db.accounts.unlink_sandbox(session)
+                for session in self.sessions.values()
+                if session.sandbox_user_id == user_id
+            ]
+            for name in ("image_id", "image_name", "image_status", "image_error"):
+                setattr(account, name, None)
+        account.daytona_key_ciphertext = key and key.ciphertext
+        account.daytona_key_hint = key and key.hint
+        account.daytona_project_id = key and key.project_id
+        return held
+
+    async def save_image(
+        self, _sessionmaker, user_id, *, daytona_project_id, name, image_id, status, error=None
+    ):
+        account = self._account(user_id)
+        if account.daytona_project_id == daytona_project_id:
+            account.image_name, account.image_id = name, image_id
+            account.image_status, account.image_error = status, error
+
     async def list_installed_skills(self, _db, project_id=None):
         by_name: dict[str, bytes] = {}
         ordered = sorted(self.skills.items(), key=lambda item: (item[0][1], item[0][0] is None))
@@ -402,9 +428,21 @@ class OfflineStore:
                 return sandbox_id, True
             return session.daytona_sandbox_id, False
 
-    async def reserve_sandbox(self, _sessionmaker, session_id, run_id, *, expected):
+    async def unlink_foreign_sandbox(self, _sessionmaker, session_id, run_id, *, sandbox_user_id):
         async with self():
             session = self.sessions[session_id]
+            assert self.active_by_session[session_id] == run_id
+            assert session.sandbox_user_id != sandbox_user_id
+            return db.accounts.unlink_sandbox(session)
+
+    async def reserve_sandbox(
+        self, _sessionmaker, session_id, run_id, *, expected, sandbox_user_id
+    ):
+        async with self():
+            session = self.sessions[session_id]
+            if expected or session.pending_sandbox_name:
+                assert session.sandbox_user_id == sandbox_user_id
+            session.sandbox_user_id = sandbox_user_id
             assert session.daytona_sandbox_id == expected
             assert self.active_by_session[session_id] == run_id
             if session.pending_sandbox_name is not None:
@@ -422,6 +460,7 @@ class OfflineStore:
         user_id=None,
         max_concurrent_turns_per_user=0,
         models=None,
+        daytona_key=None,
     ):
         async with self():
             session = self.sessions.get(session_id)

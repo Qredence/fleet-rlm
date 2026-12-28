@@ -115,6 +115,11 @@ def _own_key_failure(error: Exception) -> str | None:
         return "Your model provider refused the request for billing reasons. Check your account."
     if isinstance(error.__cause__ or error, (AuthError, dspy.LMAuthError)):
         return "Your model provider rejected your key. Replace it in Settings."
+    if isinstance(error, SandboxStartupError):
+        return (
+            "Fleet could not start a sandbox in your Daytona account. Try again. If the problem "
+            "persists, check your Daytona limits, then your key and image in Settings."
+        )
     return None
 
 
