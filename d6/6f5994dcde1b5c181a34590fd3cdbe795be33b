@@ -1,0 +1,19 @@
+.gitignore
+  s_73d7069d825547::t_5db0b9ec0bd3a3 162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d66f5994dcde1b5c181a34590fd3cdbe795be33b",
+  "prompts": {},
+  "sessions": {
+    "s_73d7069d825547": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2baf6-ed26-7ee3-a8c1-5621b77f5b2d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
