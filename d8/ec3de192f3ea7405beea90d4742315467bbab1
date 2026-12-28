@@ -1,0 +1,31 @@
+backend/src/fleet_rlm/activity.py
+  s_0d9cf06fb04b77::t_b99f83066cafc8 149-152
+backend/src/fleet_rlm/db/sessions.py
+  s_0d9cf06fb04b77::t_047dbbd7554d56 48
+backend/src/fleet_rlm/http/turn/execution.py
+  s_0d9cf06fb04b77::t_7078a22ccfbd86 28,316-318
+backend/src/fleet_rlm/http/turn/state.py
+  s_0d9cf06fb04b77::t_a6512887f5f8d8 10,112-120,129-130
+backend/src/fleet_rlm/optimize_runs.py
+  s_0d9cf06fb04b77::t_258ad4b4bfa231 151-157
+backend/tests/api/test_accounts.py
+  s_0d9cf06fb04b77::t_a9cb09de4c7d96 12,34,38,47,208-215,244-254
+backend/tests/test_user_accounts_db.py
+  s_0d9cf06fb04b77::t_309b4b9f117de4 10,61-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d8ec3de192f3ea7405beea90d4742315467bbab1",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
