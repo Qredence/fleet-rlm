@@ -1,0 +1,276 @@
+.circleci/neon-smoke.sh
+  h_f276322eb5eb9f 54
+GLOSSARY.md
+  h_f276322eb5eb9f 13,107,111
+Makefile
+  h_f276322eb5eb9f 32
+README.md
+  h_f276322eb5eb9f 40,71,122
+backend/.env.example
+  h_f276322eb5eb9f 17-19
+backend/alembic/versions/0030_project_only_sessions.py
+  h_f276322eb5eb9f 1-51
+backend/eval_datasets/memory.jsonl
+  h_f276322eb5eb9f 1-100
+backend/pyproject.toml
+  h_f276322eb5eb9f 42,79,82-84,97
+backend/src/fleet_rlm/agent.py
+  h_f276322eb5eb9f 33,39,51,55,283,548,587-588
+backend/src/fleet_rlm/api.py
+  h_f276322eb5eb9f 62,64,66
+backend/src/fleet_rlm/cli.py
+  h_f276322eb5eb9f 162-163,276,281-282
+backend/src/fleet_rlm/config.py
+  h_f276322eb5eb9f 95-97,166-172
+backend/src/fleet_rlm/datasets/rows.py
+  h_f276322eb5eb9f 24,72,212-213
+backend/src/fleet_rlm/datasets/verifiers.py
+  h_f276322eb5eb9f 33-34,39,48,76,96-97,108-110,165,167
+backend/src/fleet_rlm/db/__init__.py
+  h_f276322eb5eb9f 40,92
+backend/src/fleet_rlm/db/memories.py
+  h_f276322eb5eb9f 84,87,89-93,95-106,151,161-165,202-203,208-222,224-226,230-231,245,247
+backend/src/fleet_rlm/db/models.py
+  h_f276322eb5eb9f 151,185-186,191,233-236,248-252
+backend/src/fleet_rlm/db/projects.py
+  h_f276322eb5eb9f 4,23-24,27,51-53,112-137,142-143
+backend/src/fleet_rlm/db/providers.py
+  h_f276322eb5eb9f 21,52-55
+backend/src/fleet_rlm/db/sessions.py
+  h_f276322eb5eb9f 40,44,54,60,118,132-133,140
+backend/src/fleet_rlm/db/skills.py
+  h_f276322eb5eb9f 5-6,9-14,18-23,26-28,38-39,42-50,56-68,70,72-75
+backend/src/fleet_rlm/evals/metrics.py
+  h_f276322eb5eb9f 36,191,202
+backend/src/fleet_rlm/http/chat.py
+  h_f276322eb5eb9f 124,147,161,192,204
+backend/src/fleet_rlm/http/dependencies.py
+  h_f276322eb5eb9f 4,6,8,11,126-151
+backend/src/fleet_rlm/http/files.py
+  h_f276322eb5eb9f 6-7,31,53-56,61-62,64-66,91,95,204,257-259
+backend/src/fleet_rlm/http/memories.py
+  h_f276322eb5eb9f 19,24,67-78,82,84-85,89-95,97,103,105,107,116-127,129-142,144,148-199,206,210,212,237,277,307-314,338-339
+backend/src/fleet_rlm/http/models.py
+  h_f276322eb5eb9f 6-7,100,102,109-120,123-127,129-139,187-190,192-193,196-203,271-276,304,309,311-322
+backend/src/fleet_rlm/http/optimize.py
+  h_f276322eb5eb9f 9,23,90,92-105,113,141-142,226-231,233,236,244-245
+backend/src/fleet_rlm/http/projects.py
+  h_f276322eb5eb9f 15,140-141,143-149,157,196-202
+backend/src/fleet_rlm/http/providers.py
+  h_f276322eb5eb9f 18-19,120,175,205,240,259,288,320-322
+backend/src/fleet_rlm/http/sessions.py
+  h_f276322eb5eb9f 44,75,111,113
+backend/src/fleet_rlm/http/skills.py
+  h_f276322eb5eb9f 1,3,10,30,34,81-83,87-97
+backend/src/fleet_rlm/http/stored_files.py
+  h_f276322eb5eb9f 127
+backend/src/fleet_rlm/http/turn/execution.py
+  h_f276322eb5eb9f 31,220-230,293-294,301-304,306,322,342,349
+backend/src/fleet_rlm/http/turn/memories.py
+  h_f276322eb5eb9f 20,80,95,118,121,126-128,131-144,199,204
+backend/src/fleet_rlm/http/turn/routing.py
+  h_f276322eb5eb9f 23,85,88-89,96,107
+backend/src/fleet_rlm/http/turn/state.py
+  h_f276322eb5eb9f 56-59
+backend/src/fleet_rlm/http/turn/workspace.py
+  h_f276322eb5eb9f 247
+backend/src/fleet_rlm/interpreter/__init__.py
+  h_f276322eb5eb9f 6
+backend/src/fleet_rlm/interpreter/code.py
+  h_f276322eb5eb9f 36,274-286,542,674-680,683
+backend/src/fleet_rlm/interpreter/sandbox.py
+  h_f276322eb5eb9f 20,50,77-78,85-92,110-111,289
+backend/src/fleet_rlm/llm/__init__.py
+  h_f276322eb5eb9f 21,24
+backend/src/fleet_rlm/llm/factory.py
+  h_f276322eb5eb9f 10,104-127,216-218,221-222
+backend/src/fleet_rlm/memory.py
+  h_f276322eb5eb9f 32,35-37,57,110,217-226,230-232,353,361,376,391-392,399,406,408,413,416,422,428-430
+backend/src/fleet_rlm/onboarding.py
+  h_f276322eb5eb9f 133-135,139,141
+backend/src/fleet_rlm/optimize/programs.py
+  h_f276322eb5eb9f 118-119,137,323,338
+backend/src/fleet_rlm/optimize/worker.py
+  h_f276322eb5eb9f 81-85
+backend/src/fleet_rlm/optimize_runs.py
+  h_f276322eb5eb9f 50-52,90,183-184,186
+backend/src/fleet_rlm/rlm/program.py
+  h_f276322eb5eb9f 76,90,100,105-132,143,147-149,275,279,281
+backend/src/fleet_rlm/tracing.py
+  h_f276322eb5eb9f 150-194,260-261
+backend/src/fleet_rlm/workspace_files/browse.py
+  h_f276322eb5eb9f 3,6-9,12-15,28-105,107-121
+backend/tests/api/conftest.py
+  h_f276322eb5eb9f 6,13,108-111,135,156
+backend/tests/api/test_chat_admission.py
+  h_f276322eb5eb9f 202-207,335-340
+backend/tests/api/test_chat_skills.py
+  h_f276322eb5eb9f 53-56,69,76,80,132-192,240-242,296-300
+backend/tests/api/test_files.py
+  h_f276322eb5eb9f 7,11,108,118-123
+backend/tests/api/test_memories.py
+  h_f276322eb5eb9f 183,187-189,194-199,201,205,208-237,250-252,259,265-266,268,290-294,297,300,306,312,327-328,330,336-337,339,352-353,355,778-781,784,786-795,801,808-813,820,822,828,831,833
+backend/tests/api/test_optimize.py
+  h_f276322eb5eb9f 248-249,251,253,255,314,317,319,329-330,348-352,355-357,362-364,369,373,376,380,385
+backend/tests/api/test_projects.py
+  h_f276322eb5eb9f 99,102-111,567-568,570-572,574-579,583,590-593,595,601-607,610,612,614-620,623-624,626-631,636-637,643,711-739,741,744,832-833,877-881,1122-1127
+backend/tests/api/test_providers.py
+  h_f276322eb5eb9f 127-129,245-251,255-263
+backend/tests/api/test_sessions.py
+  h_f276322eb5eb9f 144,148-155,157,161,164-166,174-177,259,261-265,267,301,306-339,342-343,345
+backend/tests/api/test_settings.py
+  h_f276322eb5eb9f 71,329,391,393-395
+backend/tests/api/test_tracing.py
+  h_f276322eb5eb9f 86-91,606
+backend/tests/golden/api.json
+  h_f276322eb5eb9f 1488,1543-1548,1555,1626,1713,2500-2509,2522-2532
+backend/tests/golden/signatures.json
+  h_f276322eb5eb9f 64,87,92,100,199,221,225-226
+backend/tests/golden/turn_messages.json
+  h_f276322eb5eb9f 199,323,449
+backend/tests/optimization/test_datasets.py
+  h_f276322eb5eb9f 138,140-141,150,157-158,191-193,218
+backend/tests/optimization/test_evals.py
+  h_f276322eb5eb9f 79,81-85,88
+backend/tests/optimization/test_optimize_runs.py
+  h_f276322eb5eb9f 183,193,204-206,212,214,225,550
+backend/tests/support/api.py
+  h_f276322eb5eb9f 12,35-47,51,67,80-86,88-104,116-117,120-121,129-131,144-157,177-178,249-259,316-317,321-322,324,328-331
+backend/tests/support/sandbox.py
+  h_f276322eb5eb9f 7-8,10-11,16-17,66,70-101
+backend/tests/test_cli.py
+  h_f276322eb5eb9f 167
+backend/tests/test_dspy_contract.py
+  h_f276322eb5eb9f 8,74-76,78-81
+backend/tests/test_interpreter.py
+  h_f276322eb5eb9f 1133-1194
+backend/tests/test_llm.py
+  h_f276322eb5eb9f 771-773,778,781-789,791-792,796-798,800-803,806-810,825-857
+backend/tests/test_maintenance.py
+  h_f276322eb5eb9f 41-47,102
+backend/tests/test_memory_gate.py
+  h_f276322eb5eb9f 28,30-35,39,50,56,68,81,93,104,113,118,120-121,125,128-130,281
+backend/tests/test_onboarding.py
+  h_f276322eb5eb9f 198-239
+backend/tests/test_phase1_locking.py
+  h_f276322eb5eb9f 21,56-70,147,151,162,164,170-171,180,184-185,263,268-269,285,289-291,336,340-342,403,407-408,436,440-443,448-450,454-456,460-462,464,467,469,472,475,477,480,483,485,489-490,492-495,497-503,507-511,513-514,519-524,526-529,533-537,539,542-551,553,555,558,560,562,564-565,567-578,583,587-589,592-594,598-599,603,667,674,681,687-689,692-694,730-733,738-740,742,747,751-753,759,770-772,781-784,787-792,796-799,808,817,825,831
+backend/tests/test_rlm.py
+  h_f276322eb5eb9f 75,124,155
+backend/tests/test_sandbox.py
+  h_f276322eb5eb9f 13-15,54-61,64,67,75-81,136,138,140-141,146-152,391-398,410-415
+backend/tests/test_session_cleanup.py
+  h_f276322eb5eb9f 23-26,56
+backend/tests/test_skill_staging.py
+  h_f276322eb5eb9f 497-508,519-528,553-564
+backend/tests/test_skill_workflow_fixtures.py
+  h_f276322eb5eb9f 713-714
+backend/tests/test_skills.py
+  h_f276322eb5eb9f 1089-1091,1185-1187
+backend/tests/test_workspace_files.py
+  h_f276322eb5eb9f 18,22,134-135,360-418
+backend/uv.lock
+  h_f276322eb5eb9f 523,532,534,679
+docs/architecture.md
+  h_f276322eb5eb9f 11,25,47,63-66
+docs/daytona-v2-migration.md
+  h_f276322eb5eb9f 5-16
+docs/evaluation.md
+  h_f276322eb5eb9f 43,60-61,69,87
+docs/runbooks/operating-fleet-rlm.md
+  h_f276322eb5eb9f 17,44,147,153
+frontend/src/App.test.tsx
+  h_f276322eb5eb9f 1-214
+frontend/src/App.tsx
+  h_f276322eb5eb9f 60,64,107,110,117-121,134,137,143-144,179-184,198,203-205,212,217-219,236-237,240-244,263,286,308
+frontend/src/components/AppSidebar.test.tsx
+  h_f276322eb5eb9f 12,18,32-33,48,53-54,57,63
+frontend/src/components/AppSidebar.tsx
+  h_f276322eb5eb9f 1-2,5,11,14,18,42-44,52-54,59-61,66-68,86-92,103,106,147,149-160
+frontend/src/components/ProjectDialogs.tsx
+  h_f276322eb5eb9f 68
+frontend/src/components/SessionActionDialogs.tsx
+  h_f276322eb5eb9f 59
+frontend/src/components/SidebarProjects.tsx
+  h_f276322eb5eb9f 3,95,101,114
+frontend/src/components/SidebarRows.tsx
+  h_f276322eb5eb9f 1,3
+frontend/src/components/agent/ChatComposer.test.tsx
+  h_f276322eb5eb9f 116
+frontend/src/components/agent/ChatComposer.tsx
+  h_f276322eb5eb9f 72,107
+frontend/src/components/agent/ChatHeader.tsx
+  h_f276322eb5eb9f 12,17,19,22
+frontend/src/components/agent/ChatMessage.tsx
+  h_f276322eb5eb9f 9,17,60,79
+frontend/src/components/agent/ChatPlaceholder.tsx
+  h_f276322eb5eb9f 7-17,22-23,25,42-43,46
+frontend/src/components/agent/ChatTranscript.tsx
+  h_f276322eb5eb9f 30-31
+frontend/src/components/agent/ComposerArea.tsx
+  h_f276322eb5eb9f 16,27,63,66
+frontend/src/components/agent/FilePreview.test.tsx
+  h_f276322eb5eb9f 171,176-177,179,181-182,185-197,204,208-209,220,228
+frontend/src/components/agent/FilePreview.tsx
+  h_f276322eb5eb9f 23,182-183,318-319,321,323,325,329,426-433,481
+frontend/src/components/agent/FileTree.tsx
+  h_f276322eb5eb9f 2,11-12,18,22,29-31,35,52,60,68,75,78,80
+frontend/src/components/agent/MessageParts.tsx
+  h_f276322eb5eb9f 13
+frontend/src/components/agent/SessionWorkspace.test.tsx
+  h_f276322eb5eb9f 8,25-28,30,82-86,93-94
+frontend/src/components/agent/SessionWorkspace.tsx
+  h_f276322eb5eb9f 32-33,50,52,76,88,91,103,107,151,163,175,183,226,254-260
+frontend/src/components/agent/SessionWorkspaceFlow.test.tsx
+  h_f276322eb5eb9f 82-93,96,128-137,171-173,517,521,529,534-535,540,543,550-551,555,558,560,570,572,576
+frontend/src/components/agent/SettingsDialogBody.test.tsx
+  h_f276322eb5eb9f 77
+frontend/src/components/agent/WorkspaceAttachments.tsx
+  h_f276322eb5eb9f 13,15,17,26,32,40,45
+frontend/src/components/agent/WorkspaceInspector.tsx
+  h_f276322eb5eb9f 10,27,51,53,60-62,70,134,141,156-157,170
+frontend/src/components/agent/WorkspaceSidePanel.tsx
+  h_f276322eb5eb9f 1,5,13,22,24,38-41,74,81,86,116-117,119-120,123
+frontend/src/hooks/use-composer-menu.ts
+  h_f276322eb5eb9f 12,53
+frontend/src/hooks/use-files-panel.test.ts
+  h_f276322eb5eb9f 2,16-21
+frontend/src/hooks/use-files-panel.ts
+  h_f276322eb5eb9f 1,3-42,67,140,165,167,174,177
+frontend/src/hooks/use-navigation-guard.ts
+  h_f276322eb5eb9f 50-53,60-62
+frontend/src/hooks/use-project-sharing.ts
+  h_f276322eb5eb9f 13,64
+frontend/src/hooks/use-projects.ts
+  h_f276322eb5eb9f 88-91,96,120,150-153
+frontend/src/hooks/use-sessions.ts
+  h_f276322eb5eb9f 55-59,63,86-87
+frontend/src/hooks/use-workspace-files.ts
+  h_f276322eb5eb9f 85,101-102,107,130
+frontend/src/lib/api.test.ts
+  h_f276322eb5eb9f 57-76
+frontend/src/lib/api.ts
+  h_f276322eb5eb9f 8,455-456,558-559
+frontend/src/pages/MemoriesPage.test.tsx
+  h_f276322eb5eb9f 18-22,32,35,50-73
+frontend/src/pages/MemoriesPage.tsx
+  h_f276322eb5eb9f 305,307,365-397,403-404,406,414,417-420
+frontend/src/pages/ProjectPage.tsx
+  h_f276322eb5eb9f 135
+scripts/daytona_migration_cases.py
+  h_f276322eb5eb9f 29-31,42-47,328,332-334,582-584,598
+scripts/fleet_workflow_baseline.py
+  h_f276322eb5eb9f 21,112-115,118-120,360,370,374-376,380-381,424-430,515,521,532-534
+scripts/neon/rehearse_roles.py
+  h_f276322eb5eb9f 175,177-235,238-241,243,387,389-407,440,442-445,447
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "66ce49f5ea25e5d6415e8fb1b073a1b4bc96e6bb",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
