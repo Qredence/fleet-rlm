@@ -1,5 +1,6 @@
 """Environment configuration for the Fleet backend."""
 
+import json
 import re
 from collections.abc import Sequence
 from contextlib import suppress
@@ -9,7 +10,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 type ProviderDialect = Literal[
     "openai",
@@ -28,6 +29,11 @@ type ProviderDialect = Literal[
 type ProviderCredentialSource = Literal["explicit", "branch_env"]
 type ProviderApiMode = Literal["auto", "chat", "responses"]
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+type AuthMode = Literal["local", "bearer", "neon_auth"]
+
+WORKSPACE_USER_ID = "fleet:workspace"
+ADMIN_TOKEN_USER_ID = "fleet:admin-token"
+_NEON_SUB_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
 
 _NEON_GATEWAY_PATH_SUFFIXES = frozenset(
     {
@@ -80,6 +86,90 @@ def normalize_neon_ai_gateway_base_url(url: str) -> str:
             "Neon AI Gateway base URL must be the bare branch host without an extra path"
         )
     return f"{parts.scheme}://{parts.netloc}"
+
+
+def format_jwt_sub(raw_sub: str) -> str:
+    """Strictly validate a raw JWT ``sub`` claim without trimming or prefix stripping."""
+    if (
+        not raw_sub
+        or raw_sub.startswith(("fleet:", "neon:"))
+        or not _NEON_SUB_RE.fullmatch(raw_sub)
+    ):
+        raise ValueError("Invalid Neon Auth JWT subject")
+    return f"neon:{raw_sub}"
+
+
+def normalize_neon_user_id(raw: str) -> str:
+    """Normalize a Neon Auth subject ID (bare or ``neon:``-prefixed) to ``neon:<sub>``."""
+    cleaned = raw.strip()
+    if not cleaned or cleaned.startswith("fleet:"):
+        raise ValueError("Invalid Neon Auth user ID")
+    try:
+        return format_jwt_sub(cleaned.removeprefix("neon:"))
+    except ValueError as error:
+        raise ValueError("Invalid Neon Auth subject ID") from error
+
+
+def normalize_member_user_id(raw: str) -> str:
+    """Normalize a project member ID (``fleet:workspace`` or ``neon:<sub>``)."""
+    cleaned = raw.strip()
+    if cleaned == WORKSPACE_USER_ID:
+        return WORKSPACE_USER_ID
+    if cleaned.startswith("fleet:"):
+        raise ValueError("Reserved principal cannot own projects")
+    return normalize_neon_user_id(cleaned)
+
+
+def _validate_neon_auth_url(url: str, *, label: str, strip_trailing_slash: bool) -> str:
+    cleaned = url.strip().rstrip("/") if strip_trailing_slash else url.strip()
+    if _has_unsafe_url_chars(url, cleaned):
+        raise ValueError(f"{label} must be a valid URL without whitespace")
+    try:
+        parts = urlsplit(cleaned)
+        _ = parts.port
+    except ValueError as error:
+        raise ValueError(f"{label} has an invalid port") from error
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError(f"{label} must include scheme and host")
+    if not secure_endpoint_scheme(parts.scheme, parts.hostname):
+        raise ValueError(f"{label} must use HTTPS except on loopback")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(f"{label} must not include credentials")
+    if parts.query or parts.fragment:
+        raise ValueError(f"{label} must not include query or fragment")
+    return cleaned
+
+
+def _normalize_admin_items(items: Sequence[Any]) -> frozenset[str]:
+    result: set[str] = set()
+    for item in items:
+        if not isinstance(item, str):
+            raise ValueError("FLEET_ADMIN_USER_IDS entries must be strings")
+        stripped = item.strip()
+        if stripped:
+            result.add(normalize_neon_user_id(stripped))
+    return frozenset(result)
+
+
+def _parse_admin_user_ids(value: Any) -> frozenset[str]:
+    if value is None:
+        return frozenset()
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return frozenset()
+        if cleaned.startswith("["):
+            try:
+                parsed = json.loads(cleaned)
+            except json.JSONDecodeError as error:
+                raise ValueError("FLEET_ADMIN_USER_IDS must be valid JSON or CSV") from error
+            if not isinstance(parsed, list):
+                raise ValueError("FLEET_ADMIN_USER_IDS JSON value must be a list of strings")
+            return _normalize_admin_items(parsed)
+        return _normalize_admin_items(cleaned.split(","))
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return _normalize_admin_items(tuple(value))
+    raise ValueError("FLEET_ADMIN_USER_IDS must be a CSV string or list of strings")
 
 
 def psycopg_url(url: str) -> str:
@@ -141,6 +231,23 @@ class Settings(BaseSettings):
     shared_deployment: bool = False
     provider_admin_token: SecretStr | None = None
     api_bearer_token: SecretStr | None = None
+    neon_auth_base_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "FLEET_NEON_AUTH_BASE_URL",
+            "NEON_AUTH_BASE_URL",
+        ),
+    )
+    neon_auth_jwks_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "FLEET_NEON_AUTH_JWKS_URL",
+            "NEON_AUTH_JWKS_URL",
+        ),
+    )
+    neon_auth_require_email_verification: bool = False
+    admin_user_ids: Annotated[frozenset[str], NoDecode] = frozenset()
+    max_concurrent_turns_per_user: int = Field(default=0, ge=0)
     max_concurrent_turns_per_worker: int = Field(default=16, ge=1, le=256)
     stale_run_timeout_seconds: int = Field(default=900, ge=30, le=86_400)
 
@@ -209,18 +316,80 @@ class Settings(BaseSettings):
     mlflow_experiment: str = "fleet-rlm"
     mlflow_full_trace_capture: bool = False
 
+    @field_validator("api_bearer_token", "provider_admin_token")
+    @classmethod
+    def normalize_auth_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        return SecretStr(raw) if raw else None
+
+    @field_validator("neon_auth_base_url")
+    @classmethod
+    def normalize_neon_auth_base_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_neon_auth_url(value, label="Neon Auth base URL", strip_trailing_slash=True)
+
+    @field_validator("neon_auth_jwks_url")
+    @classmethod
+    def normalize_neon_auth_jwks_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return _validate_neon_auth_url(
+            value, label="Neon Auth JWKS URL", strip_trailing_slash=False
+        )
+
+    @field_validator("admin_user_ids", mode="before")
+    @classmethod
+    def parse_admin_user_ids(cls, value: Any) -> frozenset[str]:
+        return _parse_admin_user_ids(value)
+
+    @property
+    def auth_mode(self) -> AuthMode:
+        if self.neon_auth_base_url:
+            return "neon_auth"
+        if self.api_bearer_token is not None:
+            return "bearer"
+        return "local"
+
+    @property
+    def neon_auth_issuer_origin(self) -> str | None:
+        if not self.neon_auth_base_url:
+            return None
+        parts = urlsplit(self.neon_auth_base_url)
+        return f"{parts.scheme}://{parts.netloc}"
+
+    def _validate_bearer_tokens(self) -> None:
+        workspace = self.api_bearer_token.get_secret_value() if self.api_bearer_token else ""
+        admin = self.provider_admin_token.get_secret_value() if self.provider_admin_token else ""
+        if self.shared_deployment and (not admin or workspace == admin):
+            raise ValueError(
+                "Shared deployments require distinct FLEET_API_BEARER_TOKEN and "
+                "FLEET_PROVIDER_ADMIN_TOKEN values"
+            )
+        if admin and workspace == admin:
+            raise ValueError(
+                "FLEET_PROVIDER_ADMIN_TOKEN must be distinct from FLEET_API_BEARER_TOKEN"
+            )
+
     @model_validator(mode="after")
     def require_shared_credentials(self) -> "Settings":
-        if self.shared_deployment:
-            workspace = self.api_bearer_token.get_secret_value() if self.api_bearer_token else ""
-            admin = (
-                self.provider_admin_token.get_secret_value() if self.provider_admin_token else ""
+        if self.neon_auth_jwks_url and not self.neon_auth_base_url:
+            raise ValueError("NEON_AUTH_JWKS_URL requires NEON_AUTH_BASE_URL")
+        if self.neon_auth_base_url and self.api_bearer_token is not None:
+            raise ValueError(
+                "Configure either NEON_AUTH_BASE_URL or FLEET_API_BEARER_TOKEN, not both"
             )
-            if not workspace.strip() or not admin.strip() or workspace == admin:
-                raise ValueError(
-                    "Shared deployments require distinct FLEET_API_BEARER_TOKEN and "
-                    "FLEET_PROVIDER_ADMIN_TOKEN values"
-                )
+        if self.neon_auth_base_url and not self.neon_auth_jwks_url:
+            self.neon_auth_jwks_url = f"{self.neon_auth_base_url}/.well-known/jwks.json"
+        if self.auth_mode == "local" and self.shared_deployment:
+            raise ValueError(
+                "Shared deployments require NEON_AUTH_BASE_URL or distinct "
+                "FLEET_API_BEARER_TOKEN and FLEET_PROVIDER_ADMIN_TOKEN values"
+            )
+        if self.auth_mode == "bearer":
+            self._validate_bearer_tokens()
         return self
 
     @model_validator(mode="after")

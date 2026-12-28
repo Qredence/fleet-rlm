@@ -16,22 +16,47 @@ from dspy.utils import BaseCallback
 from .tracing import ModelCallUsage, model_call_usage, payload
 
 
-def public_transcript(messages: list[dict]) -> list[dict]:
+def public_transcript(messages: list[dict], *, is_admin: bool) -> list[dict]:
     return [
-        {**message, "parts": list(_public_parts(message.get("parts", [])))} for message in messages
+        {**message, "parts": list(_public_parts(message.get("parts", []), is_admin=is_admin))}
+        for message in messages
     ]
 
 
-def _public_parts(parts: list[dict]) -> Iterator[dict]:
-    """Leave out what older turns saved: thinking text, and copies of what other parts show."""
+def _without_global_origins(evidence: dict) -> dict:
+    """Older turns saved the source thread of global memories, which can be in another project."""
+    outputs = evidence.get("outputs")
+    if not isinstance(outputs, dict):
+        return evidence
+    sources = outputs.get("Supplied sources")
+    if not isinstance(sources, list):
+        return evidence
+    kept = [
+        {k: v for k, v in item.items() if k != "origin_session_id"}
+        if isinstance(item, dict) and item.get("scope") == "global"
+        else item
+        for item in sources
+    ]
+    return {**evidence, "outputs": {**outputs, "Supplied sources": kept}}
+
+
+def _public_parts(parts: list[dict], *, is_admin: bool) -> Iterator[dict]:
+    """Leave out what older turns saved: thinking text, and copies of what other parts show.
+
+    Trace links are for current administrators, whoever ran the turn.
+    """
     for part in parts:
         kind = part["data"].get("kind") if part.get("type") == "data-run-activity" else None
         if part.get("type") == "reasoning" or kind == "skill_tool":
             continue
         if kind in ("predict", "model"):
             part = {**part, "data": {k: v for k, v in part["data"].items() if k != "evidence"}}
+        elif kind == "memory" and isinstance(evidence := part["data"].get("evidence"), dict):
+            part = {**part, "data": {**part["data"], "evidence": _without_global_origins(evidence)}}
+        elif part.get("type") == "data-turn-details" and not is_admin:
+            part = {**part, "data": {**part["data"], "trace_url": None}}
         elif part.get("type") == "tool-subagent" and isinstance(output := part.get("output"), dict):
-            part = {**part, "output": public_transcript([output])[0]}
+            part = {**part, "output": public_transcript([output], is_admin=is_admin)[0]}
         yield part
 
 

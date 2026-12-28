@@ -451,7 +451,7 @@ def main(resources):
                 "-m",
                 "pytest",
                 "-q",
-                "tests/test_phase1_locking.py::test_root_lock_blocks_only_competing_roots",
+                "tests/test_phase1_locking.py::test_a_thread_runs_one_turn_at_a_time",
                 "-r",
                 "s",
             ],

@@ -82,9 +82,22 @@ async def effective_settings(runtime: Runtime, snapshot: dict | None = None) -> 
     return merge_settings(runtime.settings, snapshot)
 
 
+async def _fallback_deleted_override(runtime: Runtime, override: str | None) -> str | None:
+    if override is None or not override.startswith("provider/"):
+        return override
+    parsed = llm.parse_provider_model(override)
+    if parsed is None:
+        return override
+    provider_id, _ = parsed
+    if await store.get_llm_provider(runtime.sessionmaker, provider_id) is None:
+        return None
+    return override
+
+
 async def _resolve_chat_model(
     runtime: Runtime, effective: Settings, override: str | None, preference: dict | None = None
 ) -> tuple[dspy.BaseLM, str, bool]:
+    override = await _fallback_deleted_override(runtime, override)
     selected = override or effective.llm_model
     effort = (
         applied_effort(await primary_chat_model(runtime, effective, override), preference)
@@ -265,8 +278,17 @@ def _supports_reasoning(lm: dspy.LM) -> bool:
 
 
 async def primary_chat_model(
-    runtime: Runtime, effective: Settings, override: str | None
+    runtime: Runtime,
+    effective: Settings,
+    override: str | None,
+    *,
+    fallback_deleted_provider: bool = False,
 ) -> ChatModel:
+    if fallback_deleted_provider and override is not None and override.startswith("provider/"):
+        try:
+            override = await _fallback_deleted_override(runtime, override)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
     selected = override or effective.llm_model
     efforts: tuple[str, ...] = ()
     if selected.startswith("provider/"):

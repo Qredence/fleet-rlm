@@ -547,7 +547,17 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                         passed=False, cleanup_error=str(error) or type(error).__name__
                     )
 
-        deployment = (await call("GET", "/api/settings")).json()
+        # Only an administrator can read the deployment status.
+        admin_token = settings.provider_admin_token
+        deployment = (
+            await call(
+                "GET",
+                "/api/settings",
+                headers={"Authorization": f"Bearer {admin_token.get_secret_value()}"}
+                if admin_token
+                else None,
+            )
+        ).json()
         settings_evidence = {
             field: deployment["effective"][field]
             for field in (
@@ -561,6 +571,10 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
             )
         }
         status = deployment["status"]
+        if status is None:
+            raise ValueError(
+                "Set FLEET_PROVIDER_ADMIN_TOKEN to the deployment's administrator token"
+            )
         experiment = tracker.get_experiment_by_name(status["mlflow_experiment"])
         if experiment is None:
             raise ValueError(

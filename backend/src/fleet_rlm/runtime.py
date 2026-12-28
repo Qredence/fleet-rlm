@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import dspy
 
 from . import db as store
+from .auth import NeonAuthVerifier
 from .config import Settings
 from .interpreter import AsyncDaytona
 from .skills import SkillRegistry
@@ -32,6 +33,7 @@ class Runtime(Services):
     mlflow_experiment_id: str | None = None
     mlflow_optimization_experiment_id: str | None = None
     tracking_pending: bool = False
+    auth_verifier: NeonAuthVerifier | None = None
     optimizations: set[asyncio.Task[None]] = field(default_factory=set)
     memory_semaphore: asyncio.Semaphore = field(init=False)
 

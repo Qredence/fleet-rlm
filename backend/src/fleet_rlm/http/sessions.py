@@ -23,6 +23,7 @@ from ..activity import public_transcript
 from ..db.projects import lock_member
 from ..interpreter import DaytonaError, SandboxStartupError
 from ..session_cleanup import release_deleting_session
+from .access import PrincipalDep
 from .dependencies import DbDep, OptionalText, RuntimeDep, refuse_null, require_idle
 from .models import (
     ChatModel,
@@ -100,28 +101,43 @@ async def _session_views(db: AsyncSession, query: Select[store.Session]) -> list
     ]
 
 
-async def _session_view(db: AsyncSession, session_id: UUID) -> SessionView:
-    views = await _session_views(db, select(store.Session).where(store.Session.id == session_id))
+async def _session_view(db: AsyncSession, session_id: UUID, *, user_id: str) -> SessionView:
+    views = await _session_views(
+        db,
+        select(store.Session)
+        .join(store.ProjectMember, store.ProjectMember.project_id == store.Session.project_id)
+        .where(store.Session.id == session_id, store.ProjectMember.user_id == user_id),
+    )
     if not views:
         raise store.SessionNotFoundError(session_id)
     return views[0]
 
 
 @router.post("", status_code=201)
-async def create_session(payload: SessionCreate, db: DbDep) -> SessionView:
+async def create_session(payload: SessionCreate, db: DbDep, principal: PrincipalDep) -> SessionView:
     async with db.begin():
-        session = await store.insert_session(db, project_id=payload.project_id, title=payload.title)
+        session = await store.insert_session(
+            db,
+            project_id=payload.project_id,
+            user_id=principal.user_id,
+            title=payload.title,
+        )
     return SessionView.model_validate(session)
 
 
 @router.get("")
 async def list_sessions(
     db: DbDep,
+    principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     project_id: UUID | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[SessionView]:
-    query = select(store.Session)
+    query = (
+        select(store.Session)
+        .join(store.ProjectMember, store.ProjectMember.project_id == store.Session.project_id)
+        .where(store.ProjectMember.user_id == principal.user_id)
+    )
     if project_id:
         query = query.where(store.Session.project_id == project_id)
     query = query.order_by(store.Session.updated_at.desc(), store.Session.id.desc())
@@ -129,30 +145,45 @@ async def list_sessions(
 
 
 @router.get("/{session_id}")
-async def get_session(session_id: UUID, db: DbDep) -> SessionView:
-    return await _session_view(db, session_id)
+async def get_session(session_id: UUID, db: DbDep, principal: PrincipalDep) -> SessionView:
+    return await _session_view(db, session_id, user_id=principal.user_id)
 
 
 @router.get("/{session_id}/chat-model")
-async def get_chat_model(session_id: UUID, response: Response, runtime: RuntimeDep) -> ChatModel:
-    session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+async def get_chat_model(
+    session_id: UUID, response: Response, runtime: RuntimeDep, principal: PrincipalDep
+) -> ChatModel:
+    session = await store.get_session_or_raise(
+        runtime.sessionmaker, session_id, user_id=principal.user_id
+    )
     settings = await effective_settings(runtime)
-    model = await primary_chat_model(runtime, settings, session.model_override)
+    model = await primary_chat_model(
+        runtime, settings, session.model_override, fallback_deleted_provider=True
+    )
     response.headers["Cache-Control"] = "private, no-store"
     return model.model_copy(update={"effort": applied_effort(model, session.reasoning_override)})
 
 
 @router.patch("/{session_id}")
 async def edit_session(
-    session_id: UUID, payload: SessionEdit, db: DbDep, runtime: RuntimeDep
+    session_id: UUID,
+    payload: SessionEdit,
+    db: DbDep,
+    runtime: RuntimeDep,
+    principal: PrincipalDep,
 ) -> SessionView:
     changes = payload.model_dump(exclude_unset=True)
     conditions = [store.Session.id == session_id, store.Session.deleting.is_(False)]
     if reasoning := payload.reasoning_override:
-        session = await store.get_session_or_raise(runtime.sessionmaker, session_id)
+        session = await store.get_session_or_raise(
+            runtime.sessionmaker, session_id, user_id=principal.user_id
+        )
         settings = await effective_settings(runtime)
         model = await primary_chat_model(
-            runtime, settings, changes.get("model_override", session.model_override)
+            runtime,
+            settings,
+            changes.get("model_override", session.model_override),
+            fallback_deleted_provider="model_override" not in changes,
         )
         if reasoning.model != model.id:
             raise HTTPException(409, "The active model changed. Select thinking effort again.")
@@ -165,7 +196,7 @@ async def edit_session(
             else_=store.Session.reasoning_override,
         )
     async with db.begin():
-        await lock_member(db, session_id)
+        await lock_member(db, session_id, user_id=principal.user_id)
         await store.lock_model_providers(db, (changes.get("model_override"),))
         session = await db.scalar(
             update(store.Session)
@@ -177,13 +208,21 @@ async def edit_session(
             if len(conditions) > 2 and await db.get(store.Session, session_id) is not None:
                 raise HTTPException(409, "The active model changed. Select thinking effort again.")
             raise store.SessionNotFoundError(session_id)
-    return await _session_view(db, session_id)
+    return await _session_view(db, session_id, user_id=principal.user_id)
 
 
 @router.delete("/{session_id}", status_code=204)
-async def delete_session(session_id: UUID, runtime: RuntimeDep) -> None:
+async def delete_session(session_id: UUID, runtime: RuntimeDep, principal: PrincipalDep) -> None:
     async with runtime.sessionmaker() as db, db.begin():
-        session = await db.get(store.Session, session_id, with_for_update=store.SESSION_WRITE_LOCK)
+        session = await db.scalar(
+            select(store.Session)
+            .join(store.ProjectMember, store.ProjectMember.project_id == store.Session.project_id)
+            .where(
+                store.Session.id == session_id,
+                store.ProjectMember.user_id == principal.user_id,
+            )
+            .with_for_update(of=store.Session, **store.SESSION_WRITE_LOCK)
+        )
         if session is None:
             raise store.SessionNotFoundError(session_id)
         if not session.deleting:
@@ -211,10 +250,11 @@ async def session_messages(
     request: Request,
     response: Response,
     runtime: RuntimeDep,
+    principal: PrincipalDep,
     limit: Annotated[int | None, Query(ge=1, le=50)] = None,
     before: UUID | None = None,
 ) -> list[UIMessage]:
-    await store.get_session_or_raise(runtime.sessionmaker, session_id)
+    await store.get_session_or_raise(runtime.sessionmaker, session_id, user_id=principal.user_id)
     page_size = 25 if before is not None and limit is None else limit
     messages, next_before = await store.get_session_ui_message_page(
         runtime.sessionmaker, session_id, limit=page_size, before=before
@@ -223,4 +263,5 @@ async def session_messages(
         path = request.url_for("session_messages", session_id=session_id).path
         params = urlencode({"limit": page_size, "before": str(next_before)})
         response.headers["Link"] = f'<{path}?{params}>; rel="prev"'
-    return [UIMessage.model_validate(message) for message in public_transcript(messages)]
+    visible = public_transcript(messages, is_admin=principal.is_admin)
+    return [UIMessage.model_validate(message) for message in visible]

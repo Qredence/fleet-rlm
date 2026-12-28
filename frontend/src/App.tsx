@@ -1,19 +1,35 @@
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate } from 'react-router'
 import { AppSidebar } from '@/components/AppSidebar'
+import { AuthScreen } from '@/components/auth/AuthScreen'
 import { Deferred, DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
 import { ChatPlaceholder } from '@/components/agent/ChatPlaceholder'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ThreadOptions } from '@/pages/ProjectPage'
 import { useProjects } from '@/hooks/use-projects'
 import { useSessions } from '@/hooks/use-sessions'
 import { useTheme } from '@/hooks/use-theme'
-import { createApi, errorMessage, type Project, type ProjectFile, type SessionUpdate, type Skill } from '@/lib/api'
+import { ApiError, createApi, errorMessage, type Project, type ProjectFile, type SessionUpdate, type Skill } from '@/lib/api'
+import {
+  clearAuthLandingParams,
+  clearBrowserAuthStorage,
+  createAuthSession,
+  fetchAuthConfig,
+  getNeonAuthClient,
+  peekAuthLandingParams,
+  readStoredBearerToken,
+  writeStoredBearerToken,
+  type AuthFetch,
+  type AuthMode,
+  type MeResponse,
+  type RuntimeAuthConfig,
+} from '@/lib/auth'
 import type { Launch } from '@/components/agent/SessionWorkspace'
 
-const tokenKey = 'fleet-rlm.bearer-token'
 const loadChat = () => import('@/components/agent/SessionWorkspace')
 const SessionWorkspace = lazy(() => loadChat().then(({ SessionWorkspace }) => ({ default: SessionWorkspace })))
 const CapabilitiesPage = lazy(() => import('@/pages/CapabilitiesPage').then(({ CapabilitiesPage }) => ({ default: CapabilitiesPage })))
@@ -36,8 +52,46 @@ function PageLoading({ title, chat = false }: { title: string; chat?: boolean })
   )
 }
 
-function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (value: string) => void }) {
-  const api = useMemo(() => createApi(token), [token])
+function BootStatus({ title, error, onRetry }: { title: string; error?: string; onRetry?: () => void }) {
+  if (!error) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-background p-4">
+        <div role="status" aria-label={title} className="grid w-full max-w-sm gap-3">
+          <Skeleton className="h-8 w-40 motion-reduce:animate-none" />
+          <Skeleton className="h-24 w-full motion-reduce:animate-none" />
+        </div>
+      </div>
+    )
+  }
+  return (
+    <main className="flex min-h-dvh items-center justify-center bg-background p-4">
+      <section className="grid w-full max-w-sm gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-sm">
+        <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+        {onRetry && <Button type="button" onClick={onRetry}>Retry</Button>}
+      </section>
+    </main>
+  )
+}
+
+function Workspace({
+  authFetch,
+  principal,
+  authMode,
+  token,
+  onTokenChange,
+  onSignOut,
+}: {
+  authFetch: AuthFetch
+  principal: MeResponse
+  authMode: AuthMode
+  token: string
+  onTokenChange: (value: string) => void
+  onSignOut: () => void
+}) {
+  const api = useMemo(() => createApi(authFetch), [authFetch])
   const { theme, systemTheme, setTheme } = useTheme()
   const navigate = useNavigate()
   const { pathname } = useLocation()
@@ -195,6 +249,9 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
       }}
     >
       <AppSidebar
+        principal={principal}
+        authMode={authMode}
+        onSignOut={onSignOut}
         sessions={visibleSessions} changing={sessions.changing}
         error={actionError || sessions.listError} running={running} theme={theme} onThemeChange={setTheme}
         onSettings={() => { setActionError(''); setSettingsOpen(true) }}
@@ -212,7 +269,8 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
         {session && !session.deleting && sessionProject && (chatRoute || hasOpenedChat) && (
           <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} chat /> : null}>
             <SessionWorkspace
-              api={api} token={token} session={session} skills={sessionSkills}
+              api={api} authFetch={authFetch} canInstallGlobal={principal.is_admin}
+              session={session} skills={sessionSkills}
               project={sessionProject} onPublished={projects.published}
               onDeleteThread={() => deleteSession(session.id, sessionProject.archived_at ? '/' : `/projects/${sessionProject.id}`)}
               projectThreads={visibleSessions.filter(({ project_id }) => project_id === session.project_id)}
@@ -288,7 +346,12 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
           )} />
           <Route path="/memories" element={(
             <Deferred key="memories" fallback={<PageLoading title="Memories" />}>
-              <MemoriesPage api={api} sessions={visibleSessions} completedAt={completedAt} />
+              <MemoriesPage
+                api={api}
+                sessions={visibleSessions}
+                completedAt={completedAt}
+                canManageGlobal={principal.is_admin}
+              />
             </Deferred>
           )} />
           <Route path="/capabilities/:name?" element={(
@@ -299,10 +362,12 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
               />
             </Deferred>
           )} />
-          <Route path="/optimization" element={(
+          <Route path="/optimization" element={principal.is_admin ? (
             <Deferred key="optimization" fallback={<PageLoading title="Optimization" />}>
               <OptimizationPage api={api} />
             </Deferred>
+          ) : (
+            <Navigate to="/" replace />
           )} />
           <Route path="*" element={(
             <ChatPlaceholder error="This page could not be found." actionLabel="Back to workspace" onAction={() => void navigate('/', { replace: true })} />
@@ -312,7 +377,8 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
       <DeferredOverlay open={settingsOpen}>
         <SettingsDialog
           open={settingsOpen} onOpenChange={setSettingsOpen}
-          api={api} token={token} onTokenChange={onTokenChange}
+          api={api} principal={principal} authMode={authMode}
+          token={token} onTokenChange={onTokenChange}
           theme={theme} systemTheme={systemTheme} onThemeChange={setTheme}
           session={session?.deleting ? undefined : session} onUpdateSession={updateSessionSettings}
         />
@@ -321,16 +387,331 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   )
 }
 
+// `leaveRoute` drops the previous user's page, such as a thread the next user cannot open.
+type AuthState =
+  | { kind: 'loading'; leaveRoute?: boolean }
+  | { kind: 'signed-out'; error?: string; leaveRoute?: boolean }
+  | { kind: 'signing-out'; error?: string }
+  | { kind: 'disabled' }
+  | { kind: 'error'; message: string }
+  | { kind: 'authenticated'; principal: MeResponse }
+
+function renderAuthGate({
+  authConfig,
+  neonClient,
+  landing,
+  authState,
+  hasResetLanding,
+  onResetLandingCleared,
+  onClearLanding,
+  onRetryAuth,
+  onBearerSubmit,
+  onSignOut,
+  onAuthenticated,
+}: {
+  authConfig: RuntimeAuthConfig
+  neonClient: ReturnType<typeof getNeonAuthClient> | undefined
+  landing: ReturnType<typeof peekAuthLandingParams>
+  authState: AuthState
+  hasResetLanding: boolean
+  onResetLandingCleared: () => void
+  onClearLanding: () => void
+  onRetryAuth: () => void
+  onBearerSubmit: (candidate: string) => Promise<string | null>
+  onSignOut: () => Promise<void>
+  onAuthenticated: () => void
+}) {
+  if (hasResetLanding) {
+    return (
+      <AuthScreen
+        key="reset-password"
+        mode="reset-password"
+        client={neonClient}
+        requireEmailVerification={authConfig.require_email_verification}
+        resetToken={landing?.resetToken ?? null}
+        authError={landing?.authError ?? null}
+        onClearLandingParams={onResetLandingCleared}
+        onAuthenticated={onClearLanding}
+      />
+    )
+  }
+  if (authState.kind === 'loading') return <BootStatus title="Loading workspace" />
+  if (authState.kind === 'error') {
+    return <BootStatus title="Unable to verify session" error={authState.message} onRetry={onRetryAuth} />
+  }
+  if (authState.kind === 'signing-out') {
+    return (
+      <BootStatus
+        title={authState.error ? 'Unable to sign out' : 'Signing out'}
+        error={authState.error}
+        onRetry={() => void onSignOut()}
+      />
+    )
+  }
+  if (authState.kind === 'disabled') {
+    return <AuthScreen key="disabled" mode="disabled" onSignOut={onSignOut} />
+  }
+  if (authState.kind === 'signed-out') {
+    if (authConfig.auth_mode === 'local') {
+      return (
+        <BootStatus
+          title="Local access only"
+          error="This server accepts direct connections from its own machine only. Open Fleet on that machine, or ask its operator to set up sign-in."
+          onRetry={onRetryAuth}
+        />
+      )
+    }
+    if (authConfig.auth_mode === 'bearer') {
+      return (
+        <AuthScreen
+          key="bearer"
+          mode="bearer"
+          initialError={authState.error}
+          onBearerSubmit={onBearerSubmit}
+        />
+      )
+    }
+    return (
+      <AuthScreen
+        key={`sign-in:${authState.error ?? ''}`}
+        mode="sign-in"
+        client={neonClient}
+        requireEmailVerification={authConfig.require_email_verification}
+        initialError={authState.error}
+        onAuthenticated={onAuthenticated}
+      />
+    )
+  }
+  return null
+}
+
 export default function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(tokenKey) ?? '')
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [authConfig, setAuthConfig] = useState<RuntimeAuthConfig | null>(null)
+  const [configError, setConfigError] = useState('')
+  const [configAttempt, setConfigAttempt] = useState(0)
+  const [token, setToken] = useState(() => readStoredBearerToken())
+  const [authState, setAuthState] = useState<AuthState>({ kind: 'loading' })
+  const [bootstrap, setBootstrap] = useState({ attempt: 0, afterForm: false })
+  const [landing, setLanding] = useState(() => peekAuthLandingParams())
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchAuthConfig(controller.signal)
+      .then((config) => {
+        if (controller.signal.aborted) return
+        if (config.auth_mode !== 'neon_auth') {
+          clearAuthLandingParams()
+          setLanding(null)
+        } else {
+          setLanding(peekAuthLandingParams())
+        }
+        setConfigError('')
+        setAuthConfig(config)
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setConfigError(errorMessage(failure))
+      })
+    return () => controller.abort()
+  }, [configAttempt])
+
+  const hasResetLanding = authConfig?.auth_mode === 'neon_auth' && Boolean(landing?.resetToken || landing?.authError)
+
+  useEffect(() => {
+    if (!authConfig || hasResetLanding) return
+    if (location.pathname === '/auth/reset-password') {
+      navigate('/', { replace: true })
+    }
+  }, [authConfig, hasResetLanding, location.pathname, navigate])
+
+  const neonClient = useMemo(() => {
+    if (!authConfig || authConfig.auth_mode !== 'neon_auth' || !authConfig.neon_auth_url) return undefined
+    return getNeonAuthClient(authConfig.neon_auth_url)
+  }, [authConfig])
+
+  // The router returns a new navigate function on every route change. Navigating from an effect
+  // keeps the auth session, its cached JWT and the API client alive across navigation.
+  const leaveRoute = 'leaveRoute' in authState && Boolean(authState.leaveRoute)
+  useEffect(() => {
+    if (leaveRoute && location.pathname !== '/') void navigate('/', { replace: true })
+  }, [leaveRoute, location.pathname, navigate])
+
+  const transitionToSignedOut = useCallback((error?: string) => {
+    clearBrowserAuthStorage()
+    setToken('')
+    setAuthState({ kind: 'signed-out', error, leaveRoute: true })
+  }, [])
+
+  const restartBootstrap = useCallback(({ afterForm = false, leaveRoute = false } = {}) => {
+    setAuthState({ kind: 'loading', leaveRoute })
+    setBootstrap(({ attempt }) => ({ attempt: attempt + 1, afterForm }))
+  }, [])
+
+  const authSession = useMemo(() => {
+    if (!authConfig) return null
+    return createAuthSession({
+      mode: authConfig.auth_mode,
+      client: neonClient,
+      getBearerToken: readStoredBearerToken,
+      onUnauthorized: () => {
+        transitionToSignedOut(authConfig.auth_mode === 'bearer' ? 'Invalid bearer token' : undefined)
+      },
+      onAccountChange: () => restartBootstrap({ leaveRoute: true }),
+    })
+  }, [authConfig, neonClient, restartBootstrap, transitionToSignedOut])
+
+  useEffect(() => {
+    if (!authConfig || !authSession || hasResetLanding) return
+    if (authConfig.auth_mode === 'bearer' && !readStoredBearerToken().trim()) {
+      void Promise.resolve().then(() => setAuthState({ kind: 'signed-out' }))
+      return
+    }
+    const controller = new AbortController()
+    const api = createApi(authSession.authFetch)
+
+    const loadPrincipal = async () => {
+      if (authConfig.auth_mode === 'neon_auth') {
+        const jwt = await authSession.getToken(false)
+        if (controller.signal.aborted) return
+        if (!jwt) {
+          setAuthState({
+            kind: 'signed-out',
+            error: bootstrap.afterForm
+              ? 'Your browser did not keep the sign-in session. Allow cookies for the sign-in service, then try again.'
+              : undefined,
+          })
+          return
+        }
+      }
+      const me = await api.getMe(controller.signal)
+      if (!controller.signal.aborted) {
+        setAuthState({ kind: 'authenticated', principal: me })
+      }
+    }
+
+    void loadPrincipal().catch((failure) => {
+      // An aborted load was replaced by a newer one, for example after an account change.
+      if (controller.signal.aborted || (failure instanceof DOMException && failure.name === 'AbortError')) return
+      if (failure instanceof ApiError && failure.status === 401) {
+        transitionToSignedOut(authConfig.auth_mode === 'bearer'
+          ? 'Invalid bearer token'
+          : bootstrap.afterForm ? 'Fleet did not accept this sign-in. Contact your administrator.' : undefined)
+        return
+      }
+      if (failure instanceof ApiError && failure.status === 403) {
+        setAuthState({ kind: 'disabled' })
+        return
+      }
+      setAuthState({ kind: 'error', message: errorMessage(failure) })
+    })
+    return () => controller.abort()
+  }, [authConfig, authSession, hasResetLanding, bootstrap, transitionToSignedOut])
+
+  const handleSignOut = useCallback(async () => {
+    if (!authSession) return
+    // Leave the workspace now, but show the sign-in screen only once the session has ended.
+    setAuthState({ kind: 'signing-out' })
+    try {
+      await authSession.signOut()
+      transitionToSignedOut()
+    } catch {
+      setAuthState({
+        kind: 'signing-out',
+        error: 'You are still signed in on this browser because the sign-in service did not respond. Try again before you leave this device.',
+      })
+    }
+  }, [authSession, transitionToSignedOut])
+
+  const handleBearerSubmit = useCallback(async (candidate: string): Promise<string | null> => {
+    try {
+      const response = await fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${candidate}` },
+      })
+      if (response.status === 401) return 'Invalid bearer token'
+      if (!response.ok) return `Unable to sign in (HTTP ${response.status}).`
+      const me = await response.json() as MeResponse
+      writeStoredBearerToken(candidate)
+      setToken(candidate)
+      setAuthState({ kind: 'authenticated', principal: me })
+      return null
+    } catch (failure) {
+      return errorMessage(failure)
+    }
+  }, [])
+
+  const handleTokenChange = useCallback((value: string) => {
+    const cleaned = value.trim()
+    writeStoredBearerToken(cleaned)
+    setToken(cleaned)
+    if (authConfig?.auth_mode === 'bearer' && !cleaned) {
+      authSession?.abortActiveRequests()
+      transitionToSignedOut()
+      return
+    }
+    restartBootstrap()
+  }, [authConfig?.auth_mode, authSession, restartBootstrap, transitionToSignedOut])
+
+  if (configError) {
+    return (
+      <BootStatus
+        title="Unable to connect"
+        error={configError}
+        onRetry={() => {
+          setConfigError('')
+          setConfigAttempt((current) => current + 1)
+        }}
+      />
+    )
+  }
+
+  if (!authConfig || !authSession) {
+    return <BootStatus title="Loading authentication configuration" />
+  }
+
+  const gate = renderAuthGate({
+    authConfig,
+    neonClient,
+    landing,
+    authState,
+    hasResetLanding,
+    onResetLandingCleared: () => {
+      clearAuthLandingParams()
+      if (location.pathname === '/auth/reset-password') {
+        navigate('/', { replace: true })
+      }
+    },
+    onClearLanding: () => {
+      clearAuthLandingParams()
+      setLanding(null)
+      if (location.pathname === '/auth/reset-password') {
+        navigate('/', { replace: true })
+      }
+      restartBootstrap({ afterForm: true })
+    },
+    onRetryAuth: () => restartBootstrap(),
+    onBearerSubmit: handleBearerSubmit,
+    onSignOut: handleSignOut,
+    onAuthenticated: () => {
+      if (location.pathname === '/auth/reset-password') {
+        navigate('/', { replace: true })
+      }
+      restartBootstrap({ afterForm: true })
+    },
+  })
+  if (gate) return gate
+  if (authState.kind !== 'authenticated') return null
+
+  const { principal } = authState
   return (
     <Workspace
-      key={token} token={token}
-      onTokenChange={(value) => {
-        if (value) sessionStorage.setItem(tokenKey, value)
-        else sessionStorage.removeItem(tokenKey)
-        setToken(value)
-      }}
+      key={`${principal.user_id}:${principal.auth_kind}`}
+      authFetch={authSession.authFetch}
+      principal={principal}
+      authMode={authConfig.auth_mode}
+      token={token}
+      onTokenChange={handleTokenChange}
+      onSignOut={() => void handleSignOut()}
     />
   )
 }

@@ -11,7 +11,8 @@ from support.db import call, stage
 
 from fleet_rlm import db as store
 from fleet_rlm import session_cleanup
-from fleet_rlm.db.models import Project, ProjectFile
+from fleet_rlm.config import WORKSPACE_USER_ID
+from fleet_rlm.db.models import Project, ProjectFile, ProjectMember
 from fleet_rlm.storage import StorageError
 
 
@@ -23,7 +24,9 @@ async def files(db):
     owner = Project(name="Cleanup fixture")
     async with db.begin() as connection:
         connection.add(owner)
-    session = await store.create_session(db, project_id=owner.id)
+        await connection.flush()
+        connection.add(ProjectMember(project_id=owner.id, user_id=WORKSPACE_USER_ID, role="owner"))
+    session = await store.create_session(db, project_id=owner.id, user_id=WORKSPACE_USER_ID)
     created = []
 
     async def old_object(content=b"old"):

@@ -25,6 +25,16 @@ def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
     from fleet_rlm import llm
 
     llm.invalidate_gateway_cache()
+    for env_key in (
+        "NEON_AUTH_BASE_URL",
+        "NEON_AUTH_JWKS_URL",
+        "FLEET_NEON_AUTH_BASE_URL",
+        "FLEET_NEON_AUTH_JWKS_URL",
+        "FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION",
+        "FLEET_ADMIN_USER_IDS",
+        "FLEET_MAX_CONCURRENT_TURNS_PER_USER",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
     if os.getenv("FLEET_RUN_PHASE2_LIVE") != "1":
         for env_key in (
             "TYPESAFE_API_KEY",

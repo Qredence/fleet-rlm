@@ -1,5 +1,6 @@
 """Postgres models and short, session-scoped repository operations."""
 
+from .auth import count_unclaimed_workspace_projects, transfer_projects
 from .core import alembic_config_path, check_schema_revision, create_db
 from .files import (
     delete_unused_objects,
@@ -38,7 +39,10 @@ from .models import (
     OptimizationRun,
     ProgramName,
     Project,
+    ProjectMember,
+    ProjectMemberRole,
     ProviderConflictError,
+    QuotaExceededError,
     Run,
     RunStatus,
     Session,

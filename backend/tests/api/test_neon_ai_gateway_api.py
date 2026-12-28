@@ -78,10 +78,11 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     monkeypatch.setattr(llm.endpoints.socket, "getaddrinfo", _public_address)
 
     # Note: credentials_encryption_key is intentionally None — branch_env does not need Fernet!
+    admin = {"Authorization": "Bearer gateway-admin-token"}
     gw_settings = offline.settings.model_copy(
         update={
             "credentials_encryption_key": None,
-            "provider_admin_token": offline.settings.api_bearer_token,
+            "provider_admin_token": SecretStr("gateway-admin-token"),
             "neon_ai_gateway_base_url": GATEWAY_HOST,
             "neon_ai_gateway_token": SecretStr(GATEWAY_TOKEN),
             "llm_api_key": None,
@@ -89,8 +90,11 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     )
     api.app.state.runtime = replace(api.app.state.runtime, settings=gw_settings)
 
-    # 1. Settings status reports Neon AI Gateway (branch env).
-    settings_resp = await offline.client.get("/api/settings")
+    # 1. Settings status reports Neon AI Gateway (branch env) for admins, null for non-admins.
+    non_admin_settings = await offline.client.get("/api/settings")
+    assert non_admin_settings.status_code == 200
+    assert non_admin_settings.json()["status"] is None
+    settings_resp = await offline.client.get("/api/settings", headers=admin)
     assert settings_resp.status_code == 200
     status = settings_resp.json()["status"]
     assert status["llm_credential_source"] == "neon_ai_gateway"
@@ -100,6 +104,7 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     # 2. Create branch_env neon_ai_gateway provider without Fernet key.
     created = await offline.client.post(
         "/api/providers",
+        headers=admin,
         json={"name": "Branch Neon Gateway", "dialect": "neon_ai_gateway"},
     )
     assert created.status_code == 201
@@ -112,6 +117,7 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     # 3. SSRF guard: branch_env rejects explicit base_url on create, update, AND probe!
     bad_create = await offline.client.post(
         "/api/providers",
+        headers=admin,
         json={
             "name": "Bad Branch",
             "dialect": "neon_ai_gateway",
@@ -123,6 +129,7 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
 
     bad_probe = await offline.client.post(
         "/api/providers/probe",
+        headers=admin,
         json={
             "provider_id": provider_id,
             "dialect": "neon_ai_gateway",
@@ -133,6 +140,7 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
 
     bad_dialect_patch = await offline.client.patch(
         f"/api/providers/{provider_id}",
+        headers=admin,
         json={"dialect": "openai"},
     )
     assert bad_dialect_patch.status_code == 422
@@ -165,13 +173,14 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
         )
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
-    refreshed = await offline.client.post(f"/api/providers/{provider_id}/models")
+    refreshed = await offline.client.post(f"/api/providers/{provider_id}/models", headers=admin)
     assert refreshed.status_code == 200
     assert refreshed.json()["count"] == 2
 
     # Metadata-only PATCH on a branch_env provider preserves cached models and last_tested_at.
     renamed = await offline.client.patch(
         f"/api/providers/{provider_id}",
+        headers=admin,
         json={"name": "Branch Neon Gateway Renamed"},
     )
     assert renamed.status_code == 200
@@ -187,12 +196,14 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
 
     decision_ok = await offline.client.patch(
         "/api/settings",
+        headers=admin,
         json={"decision_model": f"provider/{provider_id}/typesafeai-jev-1-14-0"},
     )
     assert decision_ok.status_code == 200
 
     decision_bad = await offline.client.patch(
         "/api/settings",
+        headers=admin,
         json={"decision_model": f"provider/{provider_id}/claude-sonnet-5-5"},
     )
     assert decision_bad.status_code == 422
@@ -222,6 +233,7 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_billing_403)
     probe_denied = await offline.client.post(
         "/api/providers/probe",
+        headers=admin,
         json={"provider_id": provider_id, "dialect": "neon_ai_gateway"},
     )
     assert probe_denied.status_code == 200
@@ -232,7 +244,11 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     assert GATEWAY_TOKEN not in json.dumps(probe_data)
 
     recovery_url += f"?next={GATEWAY_TOKEN}"
-    echoed = await offline.client.post("/api/providers/probe", json={"provider_id": provider_id})
+    echoed = await offline.client.post(
+        "/api/providers/probe",
+        headers=admin,
+        json={"provider_id": provider_id},
+    )
     assert echoed.status_code == 200
     assert echoed.json()["recovery_url"] is None
     assert GATEWAY_TOKEN not in echoed.text
@@ -262,17 +278,18 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     monkeypatch.setattr(llm.endpoints.socket, "getaddrinfo", _public_address)
 
     # 1. Blank FLEET_LLM_API_KEY without Neon AI Gateway does NOT report neon_ai_gateway.
+    admin = {"Authorization": "Bearer gateway-admin-token"}
     blank_settings = offline.settings.model_copy(
         update={
             "llm_api_key": SecretStr("   "),
             "llm_base_url": None,
             "neon_ai_gateway_base_url": None,
             "neon_ai_gateway_token": None,
-            "provider_admin_token": offline.settings.api_bearer_token,
+            "provider_admin_token": SecretStr("gateway-admin-token"),
         }
     )
     api.app.state.runtime = replace(api.app.state.runtime, settings=blank_settings)
-    status = (await offline.client.get("/api/settings")).json()["status"]
+    status = (await offline.client.get("/api/settings", headers=admin)).json()["status"]
     assert status["llm_credential_source"] == "workspace_env"
     assert status["llm_api_key_configured"] is False
     assert status["neon_ai_gateway_configured"] is False
@@ -285,12 +302,12 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
             "llm_base_url": None,
             "neon_ai_gateway_base_url": GATEWAY_HOST,
             "neon_ai_gateway_token": SecretStr(GATEWAY_TOKEN),
-            "provider_admin_token": offline.settings.api_bearer_token,
+            "provider_admin_token": SecretStr("gateway-admin-token"),
             "credentials_encryption_key": SecretStr("a" * 24),
         }
     )
     api.app.state.runtime = replace(api.app.state.runtime, settings=mixed_settings)
-    mixed_status = (await offline.client.get("/api/settings")).json()["status"]
+    mixed_status = (await offline.client.get("/api/settings", headers=admin)).json()["status"]
     assert mixed_status["llm_credential_source"] == "workspace_env"
     _, label, owned = await http_models._resolve_chat_model(
         api.app.state.runtime, mixed_settings, None
@@ -302,16 +319,19 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     monkeypatch.setenv("TYPESAFE_API_KEY", "ts-direct-key")
     rejected_jev = await offline.client.patch(
         "/api/settings",
+        headers=admin,
         json={"decision_model": "typesafeai-jev-1-14-0"},
     )
     assert rejected_jev.status_code == 422
     rejected_prefixed = await offline.client.patch(
         "/api/settings",
+        headers=admin,
         json={"decision_model": "typesafe:typesafeai-jev-1-14-0"},
     )
     assert rejected_prefixed.status_code == 422
     direct_jev = await offline.client.patch(
         "/api/settings",
+        headers=admin,
         json={"decision_model": "typesafe:jev-1.14.0"},
     )
     assert direct_jev.status_code == 200
@@ -337,6 +357,7 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     # 5. branch_env <-> explicit PATCH transitions and branch_env base_url/api_key rejection.
     created = await offline.client.post(
         "/api/providers",
+        headers=admin,
         json={"name": "Switchable Gateway", "dialect": "neon_ai_gateway"},
     )
     assert created.status_code == 201
@@ -360,23 +381,30 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
         {"base_url": "https://attacker.example"},
         {"api_key": "nt_live_override12345678"},
     ):
-        resp = await offline.client.patch(f"/api/providers/{provider_id}", json=bad_patch)
+        resp = await offline.client.patch(
+            f"/api/providers/{provider_id}", headers=admin, json=bad_patch
+        )
         assert resp.status_code == 422
 
     missing_token = {"credential_source": "explicit", "base_url": GATEWAY_HOST}
     rejected = await offline.client.post(
-        "/api/providers", json={"name": "Incomplete", "dialect": "neon_ai_gateway", **missing_token}
+        "/api/providers",
+        headers=admin,
+        json={"name": "Incomplete", "dialect": "neon_ai_gateway", **missing_token},
     )
     assert rejected.status_code == 422
     probe = await offline.client.post(
-        "/api/providers/probe", json={"dialect": "neon_ai_gateway", **missing_token}
+        "/api/providers/probe",
+        headers=admin,
+        json={"dialect": "neon_ai_gateway", **missing_token},
     )
     assert probe.status_code == 422
     url = f"/api/providers/{provider_id}"
-    assert (await offline.client.patch(url, json=missing_token)).status_code == 422
+    assert (await offline.client.patch(url, headers=admin, json=missing_token)).status_code == 422
 
     to_explicit = await offline.client.patch(
         f"/api/providers/{provider_id}",
+        headers=admin,
         json={
             "credential_source": "explicit",
             "base_url": f"{GATEWAY_HOST}/openai",
@@ -390,12 +418,13 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     assert explicit_body["has_api_key"] is True
 
     for clear in ({"api_key": None}, {"clear_api_key": True}):
-        assert (await offline.client.patch(url, json=clear)).status_code == 422
-    renamed = await offline.client.patch(url, json={"name": "Renamed"})
+        assert (await offline.client.patch(url, headers=admin, json=clear)).status_code == 422
+    renamed = await offline.client.patch(url, headers=admin, json={"name": "Renamed"})
     assert renamed.status_code == 200 and renamed.json()["has_api_key"]
 
     back_to_branch = await offline.client.patch(
         f"/api/providers/{provider_id}",
+        headers=admin,
         json={"credential_source": "branch_env"},
     )
     assert back_to_branch.status_code == 200
@@ -421,6 +450,7 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_malicious_403)
     malicious_probe = await offline.client.post(
         "/api/providers/probe",
+        headers=admin,
         json={"provider_id": provider_id, "dialect": "neon_ai_gateway"},
     )
     assert malicious_probe.status_code == 200

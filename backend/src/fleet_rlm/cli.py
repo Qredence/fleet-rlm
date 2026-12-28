@@ -16,6 +16,7 @@ from contextlib import suppress
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
+from uuid import UUID
 
 import typer
 from dotenv import load_dotenv
@@ -23,7 +24,7 @@ from pydantic import ValidationError
 from rich_toolkit import RichToolkit
 
 from . import onboarding
-from .config import Settings, image_name
+from .config import Settings, image_name, normalize_member_user_id
 from .onboarding import ENV_FILE, toolkit, write_env
 from .resources import bundled
 
@@ -38,6 +39,11 @@ IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
 os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 
 app = typer.Typer(help="Fleet RLM backend", no_args_is_help=True, add_completion=False)
+auth_app = typer.Typer(
+    help="Authentication and project ownership commands",
+    no_args_is_help=True,
+)
+app.add_typer(auth_app, name="auth")
 
 
 def _version() -> str:
@@ -66,9 +72,12 @@ def _fail(tk: RichToolkit, message: str, hint: str = "") -> typer.Exit:
     return typer.Exit(1)
 
 
+_UNPREFIXED_ALIAS_SETTINGS = frozenset({"NEON_AUTH_BASE_URL", "NEON_AUTH_JWKS_URL"})
+
+
 def _setting_env_label(field_name: str) -> str:
     name = field_name.upper().removeprefix("FLEET_")
-    if name.startswith("NEON_AI_GATEWAY_"):
+    if name.startswith("NEON_AI_GATEWAY_") or name in _UNPREFIXED_ALIAS_SETTINGS:
         # Pydantic reports the first alias even when the other spelling was used.
         return f"{name} or FLEET_{name}"
     return name if name == "TAVILY_API_KEY" else f"FLEET_{name}"
@@ -322,6 +331,59 @@ def _report(ok: bool, report: dict) -> None:
     typer.echo(json.dumps(report, indent=2))
     if not ok:
         raise typer.Exit(1)
+
+
+@auth_app.command("transfer-projects")
+def transfer_projects(
+    from_user: Annotated[
+        str,
+        typer.Option("--from", help="Source user ID (fleet:workspace, neon:<sub>, or <sub>)"),
+    ],
+    to_user: Annotated[
+        str,
+        typer.Option("--to", help="Target user ID (fleet:workspace, neon:<sub>, or <sub>)"),
+    ],
+    project_id: Annotated[
+        UUID | None,
+        typer.Option("--project-id", help="Transfer only this project UUID"),
+    ] = None,
+) -> None:
+    """Reassign owned projects (including archived) from one principal to another."""
+    from .db.projects import ProjectError
+
+    tk = toolkit()
+    load_dotenv(ENV_FILE, override=False)
+    try:
+        source = normalize_member_user_id(from_user)
+        target = normalize_member_user_id(to_user)
+        if source == target:
+            raise ValueError("Source and target user IDs must differ")
+        settings = _settings(tk)
+        count = asyncio.run(_transfer_projects(settings, source, target, project_id))
+    except (ProjectError, ValueError) as error:
+        raise _fail(tk, str(error)) from None
+    typer.echo(f"Transferred {count} project(s)")
+
+
+async def _transfer_projects(
+    settings: Settings,
+    from_user_id: str,
+    to_user_id: str,
+    project_id: UUID | None,
+) -> int:
+    from . import db as store
+
+    engine, db = store.create_db(settings)
+    try:
+        await store.check_schema_revision(engine)
+        return await store.transfer_projects(
+            db,
+            from_user_id,
+            to_user_id,
+            project_id=project_id,
+        )
+    finally:
+        await engine.dispose()
 
 
 @app.command()

@@ -26,7 +26,6 @@ from .models import (
     JsonObject,
     LLMProvider,
     ProviderConflictError,
-    Session,
     SessionFactory,
     WorkspaceSettings,
 )
@@ -195,22 +194,5 @@ async def delete_llm_provider(db: SessionFactory, provider_id: UUID) -> LLMProvi
         workspace = await connection.get(WorkspaceSettings, 1)
         overrides = workspace.overrides if workspace else {}
         _guard_workspace_provider_removal(overrides or {}, provider_id)
-        # Match UUID spellings already accepted by the model resolver.
-        session_provider = func.split_part(Session.model_override, "/", 2)
-        normalized_provider = func.lower(
-            func.regexp_replace(session_provider, "urn:|uuid:|[-{}]", "", "g")
-        )
-        session_ref = await connection.scalar(
-            select(Session.id)
-            .where(
-                Session.model_override.like("provider/%/_%"), normalized_provider == provider_id.hex
-            )
-            .limit(1)
-        )
-        if session_ref is not None:
-            raise ProviderConflictError(
-                "Provider is assigned to a session model override. "
-                "Choose a replacement in the session before deleting it."
-            )
         await connection.delete(provider)
         return provider

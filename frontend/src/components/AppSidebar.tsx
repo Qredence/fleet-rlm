@@ -1,4 +1,4 @@
-import { Brain, Gauge, Monitor, Moon, Package, Settings, Sun } from 'lucide-react'
+import { Brain, Gauge, LogOut, Monitor, Moon, Package, Settings, Sun } from 'lucide-react'
 import { lazy, useEffect, useRef, useState, type RefObject } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
@@ -12,15 +12,16 @@ import {
 } from '@/components/ui/sidebar'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { Project, Session } from '@/lib/api'
+import type { AuthMode, MeResponse } from '@/lib/auth'
 import type { ProjectAction } from './ProjectDialogs'
 
 const ProjectActionDialogs = lazy(() => import('./ProjectDialogs').then((module) => ({ default: module.ProjectActionDialogs })))
 const createProjectAction: ProjectAction = { kind: 'create' }
 
 const navigation = [
-  { to: '/memories', label: 'Memories', icon: Brain },
-  { to: '/capabilities', label: 'Capabilities', icon: Package },
-  { to: '/optimization', label: 'Optimization', icon: Gauge },
+  { to: '/memories', label: 'Memories', icon: Brain, adminOnly: false },
+  { to: '/capabilities', label: 'Capabilities', icon: Package, adminOnly: false },
+  { to: '/optimization', label: 'Optimization', icon: Gauge, adminOnly: true },
 ]
 const themeChoices = [
   { value: 'system', label: 'System', icon: Monitor },
@@ -29,6 +30,9 @@ const themeChoices = [
 ] as const
 
 interface AppSidebarProps {
+  principal: MeResponse
+  authMode: AuthMode
+  onSignOut: () => void
   sessions: Session[]
   changing: boolean
   error: string
@@ -49,6 +53,7 @@ interface AppSidebarProps {
 }
 
 export function AppSidebar({
+  principal, authMode, onSignOut,
   sessions, changing, error, running, theme, onThemeChange, onSettings,
   projects, projectsLoading, projectsError, createProjectOpen = false, onCreateProjectOpenChange, createProjectTrigger,
   onCreateProject, onRenameProject, onArchiveProject, onCreateInProject,
@@ -61,6 +66,9 @@ export function AppSidebar({
   const activeProjectAction: ProjectAction | null = createProjectOpen ? createProjectAction : projectAction
   const activeTheme = themeChoices.find(({ value }) => value === theme) ?? themeChoices[0]
   const collapsed = !isMobile && state === 'collapsed'
+  const visibleNavigation = navigation.filter((item) => !item.adminOnly || principal.is_admin)
+  const displayName = principal.name?.trim() || principal.email || principal.user_id
+  const secondaryEmail = principal.name?.trim() && principal.email ? principal.email : null
 
   useEffect(() => setOpenMobile(false), [isMobile, locationKey, setOpenMobile])
   useEffect(() => {
@@ -83,7 +91,7 @@ export function AppSidebar({
               <SidebarGroup className="p-0">
                 <SidebarGroupContent>
                   <FluidMenu label="Workspace">
-                    {(register) => navigation.map(({ to, label, icon: Icon }, index) => (
+                    {(register) => visibleNavigation.map(({ to, label, icon: Icon }, index) => (
                       <FluidRow key={to} index={index} register={register}>
                         <SidebarMenuButton render={<NavLink to={to} />} isActive={pathname === to || pathname.startsWith(to + '/')}>
                           <Icon aria-hidden="true" /><span>{label}</span>
@@ -138,9 +146,23 @@ export function AppSidebar({
                       }}
                     />
                   </FluidRow>
+                  {authMode === 'neon_auth' && (
+                    <FluidRow index={2} register={register}>
+                      <SidebarMenuButton type="button" onClick={onSignOut}>
+                        <LogOut aria-hidden="true" />
+                        <span>Sign out</span>
+                      </SidebarMenuButton>
+                    </FluidRow>
+                  )}
                 </>
               )}
             </FluidMenu>
+            {authMode === 'neon_auth' && (
+              <div className="px-2 pt-1 pb-1.5 text-xs">
+                <p className="truncate font-medium text-foreground">{displayName}</p>
+                {secondaryEmail && <p className="truncate text-muted-foreground">{secondaryEmail}</p>}
+              </div>
+            )}
           </SidebarFooter>
         </div>
       </Sidebar>

@@ -9,6 +9,7 @@ from .. import db as store
 from .. import llm
 from ..config import ProviderDialect, Settings
 from ..runtime import Runtime
+from .access import AdminDep, PrincipalDep
 from .dependencies import RuntimeDep, display_endpoint_url, skill_registry
 from .models import (
     CatalogModel,
@@ -47,13 +48,14 @@ class WorkspaceSettingsStatus(BaseModel):
     mlflow_tracking_uri: str | None
     mlflow_experiment: str
     skills_count: int
+    unclaimed_workspace_projects: int = 0
 
 
 class WorkspaceSettingsView(BaseModel):
     effective: WorkspaceSettingsFields
     defaults: WorkspaceSettingsFields
     overrides: dict[str, Any]
-    status: WorkspaceSettingsStatus
+    status: WorkspaceSettingsStatus | None = None
 
 
 class ProviderCatalogModel(CatalogModel):
@@ -76,16 +78,19 @@ def _llm_credential_source(base: Settings) -> LlmCredentialSource:
 
 
 async def _workspace_settings_view(
-    runtime: Runtime, raw_overrides: dict[str, Any]
+    runtime: Runtime, raw_overrides: dict[str, Any], *, include_status: bool
 ) -> WorkspaceSettingsView:
     overrides = llm.sanitize_overrides(raw_overrides)
     base = runtime.settings
     effective = llm.merge_settings(base, overrides)
-    return WorkspaceSettingsView(
-        effective=settings_fields(effective),
-        defaults=settings_fields(base),
-        overrides=overrides,
-        status=WorkspaceSettingsStatus(
+    status = None
+    if include_status:
+        unclaimed = (
+            await store.count_unclaimed_workspace_projects(runtime.sessionmaker)
+            if base.auth_mode == "neon_auth"
+            else 0
+        )
+        status = WorkspaceSettingsStatus(
             database_configured=bool(base.database_url),
             daytona_configured=bool(base.daytona_api_key.get_secret_value()),
             daytona_image=base.daytona_image,
@@ -104,7 +109,13 @@ async def _workspace_settings_view(
             mlflow_tracking_uri=display_endpoint_url(base.mlflow_tracking_uri),
             mlflow_experiment=base.mlflow_experiment,
             skills_count=len((await skill_registry(runtime)).available_skills(base)),
-        ),
+            unclaimed_workspace_projects=unclaimed,
+        )
+    return WorkspaceSettingsView(
+        effective=settings_fields(effective),
+        defaults=settings_fields(base),
+        overrides=overrides,
+        status=status,
     )
 
 
@@ -152,14 +163,14 @@ async def preview_chat_model(
 
 
 @router.get("")
-async def get_settings(runtime: RuntimeDep) -> WorkspaceSettingsView:
+async def get_settings(runtime: RuntimeDep, principal: PrincipalDep) -> WorkspaceSettingsView:
     overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, overrides)
+    return await _workspace_settings_view(runtime, overrides, include_status=principal.is_admin)
 
 
 @router.patch("")
 async def patch_settings(
-    payload: WorkspaceSettingsPatch, runtime: RuntimeDep
+    payload: WorkspaceSettingsPatch, runtime: RuntimeDep, _admin: AdminDep
 ) -> WorkspaceSettingsView:
     changes = payload.model_dump(exclude_unset=True)
     if payload.decision_model is not None:
@@ -171,10 +182,10 @@ async def patch_settings(
         overrides = await store.update_workspace_settings_overrides(runtime.sessionmaker, changes)
     else:
         overrides = await store.get_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, overrides)
+    return await _workspace_settings_view(runtime, overrides, include_status=True)
 
 
 @router.delete("")
-async def reset_settings(runtime: RuntimeDep) -> WorkspaceSettingsView:
+async def reset_settings(runtime: RuntimeDep, _admin: AdminDep) -> WorkspaceSettingsView:
     overrides = await store.reset_workspace_settings_overrides(runtime.sessionmaker)
-    return await _workspace_settings_view(runtime, overrides)
+    return await _workspace_settings_view(runtime, overrides, include_status=True)

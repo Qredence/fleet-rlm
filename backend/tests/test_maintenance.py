@@ -11,6 +11,7 @@ from support.db import call
 
 from fleet_rlm import db as store
 from fleet_rlm import maintenance
+from fleet_rlm.config import WORKSPACE_USER_ID
 from fleet_rlm.interpreter import DaytonaError
 from fleet_rlm.runtime import Services
 
@@ -41,10 +42,22 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_sett
     project = store.Project(name="Maintenance deletes")
     async with db.begin() as connection:
         connection.add(project)
-    healthy = await store.create_session(db, project_id=project.id, title="Interrupted delete")
-    flaky = await store.create_session(db, project_id=project.id, title="Provider still failing")
-    queued = await store.create_session(db, project_id=project.id, title="Next pass")
-    neighbor = await store.create_session(db, project_id=project.id, title="Neighbor")
+        await connection.flush()
+        connection.add(
+            store.ProjectMember(project_id=project.id, user_id=WORKSPACE_USER_ID, role="owner")
+        )
+    healthy = await store.create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Interrupted delete"
+    )
+    flaky = await store.create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Provider still failing"
+    )
+    queued = await store.create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Next pass"
+    )
+    neighbor = await store.create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Neighbor"
+    )
     marked = [healthy.id, flaky.id, queued.id]
     # Oldest first, ahead of any rows that other tests left marked.
     async with db.begin() as connection:

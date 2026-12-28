@@ -27,7 +27,6 @@ from ...session_cleanup import sweep_objects
 from ...skills import SkillSelection, load_host_tools, skill_read_tools
 from ...tracing import preview, record
 from ...tracing import span as workspace_span
-from ..dependencies import require_session
 from ..models import effective_settings, open_chat_model, open_sub_lm
 from ..publication import result_path
 from .memories import (
@@ -158,7 +157,9 @@ class TurnExecution:
             "runtime": "dspy.RLM" if self.telemetry.started_at is not None else None,
             **self.counters(ending),
             "elapsed_ms": self.telemetry.elapsed_ms,
-            "trace_url": trace_link(self.runtime, self.trace_id),
+            "trace_url": trace_link(
+                self.runtime, self.trace_id, include_trace_link=self.turn.is_admin
+            ),
         }
 
     async def prepare(self) -> _Prepared:
@@ -167,7 +168,9 @@ class TurnExecution:
         effective = await effective_settings(self.runtime, turn.settings_snapshot)
         # Read history after starting the run so it includes the previous completed turn.
         async with sessionmaker() as db:
-            session = await require_session(db, turn.session_id)
+            session = await db.get(store.Session, turn.session_id)
+            if session is None or session.deleting:
+                raise store.SessionNotFoundError(turn.session_id)
             versions = await store.active_versions(db, "agent", "skills")
         prior_turns = await store.get_session_prior_turns(
             sessionmaker,
@@ -415,7 +418,9 @@ class TurnExecution:
             "cancelled" if cancelled else "failed",
             self.stage,
             error_type=type(cause).__name__,
-            message=None if cancelled else turn_failure_message(error, self.primary_model),
+            message=None
+            if cancelled
+            else turn_failure_message(error, self.primary_model, is_admin=self.turn.is_admin),
             timed_out=timed_out,
         )
 

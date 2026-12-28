@@ -49,6 +49,7 @@ type MemoryScope = Literal["session", "project", "global"]
 type MemoryKind = Literal["fact", "procedure"]
 type ProgramName = Literal["agent", "skills", "memory"]
 type OptimizationKind = Literal["evaluate", "optimize"]
+type ProjectMemberRole = Literal["owner"]
 
 
 class Base(DeclarativeBase):
@@ -78,6 +79,27 @@ class Project(Base):
     skill_allowlist: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
     default_pins: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     policy_version: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+    __table_args__ = (
+        CheckConstraint(
+            "user_id ~ '^(fleet:workspace|neon:[A-Za-z0-9._:@-]{1,128})$'",
+            name="ck_project_members_user_id",
+        ),
+        CheckConstraint("role IN ('owner')", name="ck_project_members_role"),
+        Index("idx_project_members_user_project", "user_id", "project_id"),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(primary_key=True)
+    role: Mapped[ProjectMemberRole] = mapped_column(
+        Text, default="owner", server_default=text("'owner'")
+    )
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class StoredObject(Base):
@@ -433,3 +455,13 @@ class ProviderConflictError(RuntimeError):
 
 class OptimizationBusyError(RuntimeError):
     """Another optimization is running."""
+
+
+class QuotaExceededError(RuntimeError):
+    """A caller reached a per-user concurrency limit."""
+
+    def __init__(self, status: int, detail: str, retry_after: int | None = None) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+        self.retry_after = retry_after

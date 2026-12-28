@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from fleet_rlm import (
     db,
 )
+from fleet_rlm.config import WORKSPACE_USER_ID
 from fleet_rlm.db.projects import policy_snapshot
 from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
 
@@ -45,6 +46,7 @@ class OfflineStore:
             archived_at=None,
         )
         self.projects: dict[UUID, db.Project] = {self.project_id: self.project}
+        self.project_members: set[tuple[UUID, str]] = {(self.project_id, WORKSPACE_USER_ID)}
         self.session_id = uuid4()
         self.session = db.Session(
             id=self.session_id,
@@ -86,21 +88,17 @@ class OfflineStore:
         return [by_name[name] for name in sorted(by_name)]
 
     async def install_skill(self, _db, name, content, project_id=None):
+        if self.skills.get((project_id, name)) == content:
+            return
         for (pid, existing_name), existing in self.skills.items():
             if existing_name != name:
                 continue
-            if (project_id is None or pid in (None, project_id)) and existing != content:
+            conflict = pid is None if project_id is None else pid in (None, project_id)
+            if conflict and existing != content:
                 raise db.SkillConflictError(f"Skill '{name}' already exists")
         self.skills[(project_id, name)] = content
 
     async def delete_global_skill(self, _db, name):
-        for project in self.projects.values():
-            if project.archived_at is not None:
-                continue
-            if name in (project.default_pins or ()) or (
-                project.skill_allowlist is not None and name in project.skill_allowlist
-            ):
-                raise db.SkillConflictError("Remove this Skill from project policies first")
         return self.skills.pop((None, name), None) is not None
 
     @asynccontextmanager
@@ -128,6 +126,7 @@ class OfflineStore:
     async def delete(self, record):
         if isinstance(record, db.Project):
             self.projects.pop(record.id, None)
+            self.project_members = {pair for pair in self.project_members if pair[0] != record.id}
         elif isinstance(record, db.Session):
             self.sessions.pop(record.id, None)
             self.active_by_session.pop(record.id, None)
@@ -137,6 +136,17 @@ class OfflineStore:
                 self.memories.pop(mid, None)
         elif isinstance(record, db.Memory):
             self.memories.pop(record.id, None)
+
+    def _member_projects(self, user_id: str | None) -> set[UUID]:
+        if user_id is None:
+            return set(self.projects)
+        return {pid for pid, uid in self.project_members if uid == user_id}
+
+    def _member_user_param(self, params: dict) -> str | None:
+        for key, value in params.items():
+            if key.startswith("user_id") and isinstance(value, str):
+                return value
+        return None
 
     async def execute(self, query):
         assert self.checkouts > 0
@@ -157,6 +167,9 @@ class OfflineStore:
                 ]
         return []
 
+    async def commit(self):
+        pass
+
     async def rollback(self):
         pass
 
@@ -166,12 +179,37 @@ class OfflineStore:
         params = compiled.params
         limit = query._limit_clause.value if query._limit_clause is not None else None
         entity = query.column_descriptions[0]["entity"]
+        col_name = query.column_descriptions[0].get("name")
+        if entity is db.ProjectMember and col_name == "project_id":
+            uid = self._member_user_param(params)
+            if uid is None:
+                return []
+            ids = self._member_projects(uid)
+            for key, value in params.items():
+                if key.startswith("project_id") and isinstance(value, (list, tuple, set)):
+                    ids &= set(value)
+                elif key.startswith("project_id") and isinstance(value, UUID):
+                    ids &= {value}
+            return list(ids)
+        if entity is db.Project:
+            rows = sorted(self.projects.values(), key=lambda item: item.id, reverse=True)
+            if "project_members" in sql:
+                allowed = self._member_projects(self._member_user_param(params))
+                rows = [item for item in rows if item.id in allowed]
+            if "projects.archived_at IS NULL" in sql:
+                rows = [item for item in rows if item.archived_at is None]
+            elif "projects.archived_at IS NOT NULL" in sql:
+                rows = [item for item in rows if item.archived_at is not None]
+            return rows[:limit] if limit is not None else rows
         if entity is db.Session:
             rows = sorted(
                 self.sessions.values(),
                 key=lambda item: (item.updated_at, item.id),
                 reverse=True,
             )
+            if "project_members" in sql:
+                allowed = self._member_projects(self._member_user_param(params))
+                rows = [item for item in rows if item.project_id in allowed]
             if "id_1" in params:
                 rows = [item for item in rows if item.id == params["id_1"]]
             if "project_id_1" in params:
@@ -225,23 +263,67 @@ class OfflineStore:
                     memory.approved = params["approved"]
                 return memory
             return None
-        entity = query.column_descriptions[0]["entity"]
-        params = query.compile().params
+        compiled = query.compile()
+        sql = str(compiled)
+        params = compiled.params
+        desc = query.column_descriptions[0]
+        entity = desc["entity"]
+        col_name = desc.get("name")
+        if entity is db.ProjectMember and col_name == "project_id":
+            uid = self._member_user_param(params)
+            pid = params.get("project_id_1")
+            if uid is not None and pid is not None:
+                return pid if (pid, uid) in self.project_members else None
+            return None
+        if entity is db.Project:
+            pid = params.get("id_1")
+            project = self.projects.get(pid) if isinstance(pid, UUID) else None
+            if project is None:
+                return None
+            if "project_members" in sql:
+                uid = self._member_user_param(params)
+                if uid is not None and (project.id, uid) not in self.project_members:
+                    return None
+            return project
         if entity is db.Session:
-            session = self.sessions.get(params["id_1"])
-            return session.project_id if session else None
+            session = self.sessions.get(params.get("id_1"))
+            if session is None:
+                return None
+            if "sessions.deleting IS false" in sql and session.deleting:
+                return None
+            if "project_members" in sql:
+                uid = self._member_user_param(params)
+                if uid is not None and (session.project_id, uid) not in self.project_members:
+                    return None
+            if col_name == "project_id":
+                return session.project_id
+            if col_name == "id":
+                return session.id
+            return session
         if entity is db.Run:
             return self.active_by_session.get(params.get("session_id_1", self.session_id))
-        session_id = params.get("session_id_1", self.session_id)
-        file = self.files.get((session_id, params["path_1"]))
-        if file and query.column_descriptions[0]["name"] == "id":
-            return file.id
-        return file
+        if entity is db.File:
+            session_id = params.get("session_id_1", self.session_id)
+            file = self.files.get((session_id, params["path_1"]))
+            if file and "project_members" in sql:
+                session = self.sessions.get(session_id)
+                uid = self._member_user_param(params)
+                if session is None or (
+                    uid is not None and (session.project_id, uid) not in self.project_members
+                ):
+                    return None
+            if file and col_name == "id":
+                return file.id
+            return file
+        return None
 
     def add(self, record):
         now = datetime.now(UTC)
         if isinstance(record, db.StoredObject):
             return  # Only its file is ever looked up.
+        if isinstance(record, db.ProjectMember):
+            self.project_members.add((record.project_id, record.user_id))
+            return
         if record.id is None:
             record.id = uuid4()
         if record.created_at is None:
@@ -267,10 +349,12 @@ class OfflineStore:
                 record.approved = False
             self.memories[record.id] = record
 
-    async def get_session(self, _sessionmaker, session_id):
+    async def get_session(self, _sessionmaker, session_id, *, user_id=None):
         async with self() as connection:
             session = await connection.get(db.Session, session_id)
             if session is None or session.deleting:
+                raise db.SessionNotFoundError(session_id)
+            if user_id is not None and (session.project_id, user_id) not in self.project_members:
                 raise db.SessionNotFoundError(session_id)
             return session
 
@@ -311,13 +395,34 @@ class OfflineStore:
             session.pending_sandbox_name = f"fleet-{run_id.hex}"
             return session.pending_sandbox_name, False
 
-    async def start_run(self, _sessionmaker, session_id, _prompt, admit=None):
+    async def start_run(
+        self,
+        _sessionmaker,
+        session_id,
+        _prompt,
+        admit=None,
+        *,
+        user_id=None,
+        max_concurrent_turns_per_user=0,
+    ):
         async with self():
             session = self.sessions.get(session_id)
             if session is None:
                 raise db.SessionNotFoundError(session_id)
+            if user_id is not None and (session.project_id, user_id) not in self.project_members:
+                raise db.SessionNotFoundError(session_id)
             if session_id in self.active_by_session:
                 raise db.TurnConflictError
+            if max_concurrent_turns_per_user > 0 and user_id is not None:
+                active = sum(
+                    1
+                    for sid in self.active_by_session
+                    if (self.sessions[sid].project_id, user_id) in self.project_members
+                )
+                if active >= max_concurrent_turns_per_user:
+                    raise db.QuotaExceededError(
+                        429, "Too many concurrent turns active", retry_after=5
+                    )
             project = self.projects[session.project_id]
             policy = policy_snapshot(project)
             if admit is not None:

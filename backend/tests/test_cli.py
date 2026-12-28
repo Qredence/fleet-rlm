@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -14,14 +15,16 @@ from packaging.requirements import Requirement
 from typer.testing import CliRunner
 
 from fleet_rlm import cli, interpreter, onboarding
+from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
+from fleet_rlm.db.projects import ProjectError
 
 
 @pytest.fixture
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.chdir(tmp_path)
     for key in list(os.environ):
-        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_")):
+        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_", "NEON_AUTH_")):
             monkeypatch.delenv(key)
     # `serve` loads ./.env into os.environ, which monkeypatch does not track.
     saved = dict(os.environ)
@@ -390,3 +393,221 @@ def test_optimize_says_why_it_stopped(workdir: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(cli, "_optimize", cancelled)
     result = runner.invoke(cli.app, ["optimize", "memory"])
     assert result.exit_code == 1 and "Cancelled" in result.output
+
+
+@pytest.mark.parametrize(
+    ("field_name", "expected"),
+    [
+        ("NEON_AUTH_BASE_URL", "NEON_AUTH_BASE_URL or FLEET_NEON_AUTH_BASE_URL"),
+        ("FLEET_NEON_AUTH_BASE_URL", "NEON_AUTH_BASE_URL or FLEET_NEON_AUTH_BASE_URL"),
+        ("NEON_AUTH_JWKS_URL", "NEON_AUTH_JWKS_URL or FLEET_NEON_AUTH_JWKS_URL"),
+        ("FLEET_NEON_AUTH_JWKS_URL", "NEON_AUTH_JWKS_URL or FLEET_NEON_AUTH_JWKS_URL"),
+        ("neon_auth_require_email_verification", "FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION"),
+        ("FLEET_NEON_AI_GATEWAY_TOKEN", "NEON_AI_GATEWAY_TOKEN or FLEET_NEON_AI_GATEWAY_TOKEN"),
+        ("TAVILY_API_KEY", "TAVILY_API_KEY"),
+        ("database_url", "FLEET_DATABASE_URL"),
+    ],
+)
+def test_setting_env_label_formats_neon_auth_aliases(field_name: str, expected: str) -> None:
+    assert cli._setting_env_label(field_name) == expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "NEON_AUTH_BASE_URL",
+        "FLEET_NEON_AUTH_BASE_URL",
+        "NEON_AUTH_JWKS_URL",
+        "FLEET_NEON_AUTH_JWKS_URL",
+    ],
+)
+def test_invalid_neon_auth_url_reports_accepted_names(workdir: Path, name: str) -> None:
+    _configure(**{name: "http://example.com/auth"})
+    result = runner.invoke(cli.app, ["sandbox"])
+    assert result.exit_code == 1
+    assert name in result.output
+    assert "FLEET_FLEET_" not in result.output
+
+
+def _fake_db(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    matched_ids: list[UUID],
+    active_run: UUID | None = None,
+) -> dict[str, object]:
+    state: dict[str, object] = {
+        "disposed": False,
+        "checked": False,
+        "begins": 0,
+        "statements": [],
+        "executions": [],
+    }
+
+    class Engine:
+        async def dispose(self) -> None:
+            state["disposed"] = True
+
+    class Connection:
+        async def scalars(self, statement: object) -> list[UUID]:
+            statements: list[object] = state["statements"]  # type: ignore[assignment]
+            statements.append(statement)
+            return list(matched_ids)
+
+        async def scalar(self, statement: object) -> UUID | None:
+            statements: list[object] = state["statements"]  # type: ignore[assignment]
+            statements.append(statement)
+            return active_run
+
+        async def execute(self, statement: object) -> None:
+            executions: list[object] = state["executions"]  # type: ignore[assignment]
+            executions.append(statement)
+
+    class DB:
+        @asynccontextmanager
+        async def begin(self):
+            state["begins"] = int(state["begins"]) + 1  # type: ignore[arg-type]
+            yield Connection()
+
+    async def check_revision(_engine: object) -> None:
+        state["checked"] = True
+
+    monkeypatch.setattr(store, "create_db", lambda _settings: (Engine(), DB()))
+    monkeypatch.setattr(store, "check_schema_revision", check_revision)
+    return state
+
+
+def test_auth_transfer_projects_normalizes_and_runs_one_transaction_including_archived(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure()
+    p1, p2 = uuid4(), uuid4()
+    state = _fake_db(monkeypatch, matched_ids=[p1, p2])
+
+    result = runner.invoke(
+        cli.app,
+        ["auth", "transfer-projects", "--from", "fleet:workspace", "--to", "alice_123"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "Transferred 2 project(s)"
+    assert state["checked"] is True
+    assert state["disposed"] is True
+    assert state["begins"] == 1
+    statements: list[object] = state["statements"]  # type: ignore[assignment]
+    select_sql = str(statements[0])
+    assert "archived_at" not in select_sql
+    executions: list[object] = state["executions"]  # type: ignore[assignment]
+    assert len(executions) == 2
+    insert_stmt, delete_stmt = executions
+    assert "INSERT INTO project_members" in str(insert_stmt)
+    assert "ON CONFLICT" in str(insert_stmt)
+    assert "DELETE FROM project_members" in str(delete_stmt)
+    params = insert_stmt.compile().params  # type: ignore[attr-defined]
+    assert params["user_id_m0"] == "neon:alice_123"
+    assert params["user_id_m1"] == "neon:alice_123"
+    assert delete_stmt.compile().params["user_id_1"] == "fleet:workspace"  # type: ignore[attr-defined]
+
+
+def test_auth_transfer_projects_zero_projects_exits_zero(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure()
+    state = _fake_db(monkeypatch, matched_ids=[])
+
+    result = runner.invoke(
+        cli.app,
+        ["auth", "transfer-projects", "--from", "neon:bob", "--to", "alice"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "Transferred 0 project(s)"
+    assert state["begins"] == 1
+    assert state["executions"] == []
+    assert state["disposed"] is True
+
+
+@pytest.mark.parametrize(
+    ("from_user", "to_user"),
+    [
+        ("fleet:workspace", "fleet:workspace"),
+        ("alice", "neon:alice"),
+        ("fleet:admin-token", "alice"),
+        ("alice", "fleet:other"),
+        ("bad/id", "alice"),
+    ],
+)
+def test_auth_transfer_projects_rejects_invalid_or_equal_ids(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, from_user: str, to_user: str
+) -> None:
+    def fail_create_db(_settings: object) -> None:
+        raise AssertionError("Database must not be opened for invalid or equal user IDs")
+
+    monkeypatch.setattr(store, "create_db", fail_create_db)
+    result = runner.invoke(
+        cli.app,
+        ["auth", "transfer-projects", "--from", from_user, "--to", to_user],
+    )
+    assert result.exit_code == 1
+
+
+def test_auth_transfer_projects_missing_or_unowned_project_id_exits_one(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure()
+    missing = uuid4()
+    state = _fake_db(monkeypatch, matched_ids=[])
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "auth",
+            "transfer-projects",
+            "--from",
+            "fleet:workspace",
+            "--to",
+            "alice",
+            "--project-id",
+            str(missing),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "Project not found for source user" in result.output
+    assert state["executions"] == []
+    assert state["disposed"] is True
+
+
+def test_auth_transfer_projects_active_run_refusal_exits_one(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure()
+    state = _fake_db(monkeypatch, matched_ids=[uuid4()], active_run=uuid4())
+
+    result = runner.invoke(
+        cli.app,
+        ["auth", "transfer-projects", "--from", "fleet:workspace", "--to", "alice"],
+    )
+
+    assert result.exit_code == 1
+    assert "Project still has active work" in result.output
+    assert state["executions"] == []
+    assert state["disposed"] is True
+
+
+def test_auth_transfer_projects_handles_project_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _configure()
+    state = _fake_db(monkeypatch, matched_ids=[])
+
+    async def boom(*_args: object, **_kwargs: object) -> int:
+        raise ProjectError("Refused by store", 409)
+
+    monkeypatch.setattr(store, "transfer_projects", boom)
+    result = runner.invoke(
+        cli.app,
+        ["auth", "transfer-projects", "--from", "fleet:workspace", "--to", "alice"],
+    )
+    assert result.exit_code == 1
+    assert "Refused by store" in result.output
+    assert state["disposed"] is True
