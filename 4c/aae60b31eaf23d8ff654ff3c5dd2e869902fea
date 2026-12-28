@@ -1,0 +1,55 @@
+backend/.env.example
+  s_15b824db7842eb::t_7af710333e9601 95-97
+backend/src/fleet_rlm/auth.py
+  s_15b824db7842eb::t_de2d50672cd3a3 21,220,223,227,259
+backend/src/fleet_rlm/config.py
+  s_15b824db7842eb::t_fed76e4ad725c0 91-101
+backend/src/fleet_rlm/http/access.py
+  s_15b824db7842eb::t_f0ffacfd5a3f56 18,68-94,120-125
+backend/src/fleet_rlm/http/memories.py
+  s_15b824db7842eb::t_daa228e0c89638 178-179,181,282
+backend/src/fleet_rlm/http/projects.py
+  s_15b824db7842eb::t_21eea1684764bf 13,72-73
+backend/tests/api/test_access.py
+  s_15b824db7842eb::t_4f22bccd051ce9 173,183-184,191-210,212-220,222-263,265-279,281-289,291-348
+backend/tests/api/test_multi_user_isolation.py
+  s_15b824db7842eb::t_8017841571ef14 381-384,393,395-396,401-410,438-442,523-527,531-547,601-623,745-848,857-864,874-895,900-903
+backend/tests/test_auth.py
+  s_15b824db7842eb::t_03c8e6fd26be41 271,276-277,389-409
+backend/tests/test_db_schema.py
+  s_15b824db7842eb::t_bfe5374d8b0ac2 17,131,142,144,156,182,184
+docs/designs/neon-auth-multi-user.md
+  s_15b824db7842eb::t_3c13dea7621049 351,357,381,388,392,416
+docs/runbooks/operating-fleet-rlm.md
+  s_15b824db7842eb::t_7c29955f9b7858 46
+frontend/src/App.test.tsx
+  s_15b824db7842eb::t_d69a2a625f57cf 326-327,332-333,343-355,360,362,368-414,538,546,568-581,601-605,607-651
+frontend/src/App.tsx
+  s_15b824db7842eb::t_d5ac5b99c6f904 19,403,415,431,441,469,498-506,512-518,526,529,558,568,571,573,598-599,605,630-635,639-641,652-654
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_15b824db7842eb::t_09bd34f21b77b2 869-880,890,906,920-925
+frontend/src/components/auth/AuthScreen.test.tsx
+  s_15b824db7842eb::t_87bc754db3f799 147,152,165-216
+frontend/src/components/auth/AuthScreen.tsx
+  s_15b824db7842eb::t_bfe2541aed7476 1,24,30,33,41-43,67-119,121-124,127,130-131,146,148,150-155,158-165,218,244,251-253,313,316-317,325,335,338-340,356,360-361,385-387,428,432-433,483,506,510-511,608-619,625-626,657-658,661-668,672-676,680,682-688,695,703
+frontend/src/lib/auth.test.ts
+  s_15b824db7842eb::t_ca84eb9f72a134 60-66,97-102,170-173,176,196-204,213,217,221,235-250,253,255-260,266,279-312
+frontend/src/lib/auth.ts
+  s_15b824db7842eb::t_0bfd329f9c3c1c 56,65-69,92,94,99-100,109-110,135-141,143-145,295-296,304-309,311,320,323-325,330,340
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4caae60b31eaf23d8ff654ff3c5dd2e869902fea",
+  "prompts": {},
+  "sessions": {
+    "s_15b824db7842eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "700043b7-1ead-43bd-989e-cef9a27daf0f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
