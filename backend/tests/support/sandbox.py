@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import sys
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -57,7 +58,7 @@ class LocalSandbox:
         self.worker_timeouts = []
         self.state = "started"
         self.id = "test-sandbox"
-        self.labels = None
+        self.labels = {"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")}
         self.wait = AsyncMock()
         self.refresh_data = AsyncMock()
 

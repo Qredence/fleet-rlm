@@ -1,14 +1,9 @@
-import { Ellipsis, MessageSquare, Pencil, Trash2 } from 'lucide-react'
-import { useRef, type ReactNode, type RefObject } from 'react'
-import { NavLink } from 'react-router'
+import { useRef, type ReactNode } from 'react'
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight'
-import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
-import { SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
+import { SidebarMenu, SidebarMenuItem } from '@/components/ui/sidebar'
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover'
-import type { Session } from '@/lib/api'
 
 export type Register = UseFluidHoverReturn['registerItem']
-export type SessionAction = (kind: 'rename' | 'delete', session: Session) => void
 
 // Rows under a collapsed section stay registered, so the list's measurements stay stable.
 // They are skipped instead, like disabled rows.
@@ -38,47 +33,4 @@ export function FluidRow({ index, register, children, withAction }: {
   const ref = useRef<HTMLLIElement>(null)
   useRegisterFluidHoverItem(register, index, ref)
   return <SidebarMenuItem ref={ref} layout={withAction ? 'with-action' : undefined} className="fleet-sidebar-row">{children}</SidebarMenuItem>
-}
-
-export function SessionRow({ session, active, running, changing, triggerRef, onAction }: {
-  session: Session
-  active: boolean
-  running: boolean
-  changing: boolean
-  triggerRef: RefObject<HTMLButtonElement | null>
-  onAction: SessionAction
-}) {
-  return (
-    <>
-      <SidebarMenuButton
-        render={<NavLink to={`/sessions/${session.id}`} id={`fleet-sidebar-session-${session.id}`} />}
-        isActive={active} title={session.title}
-      >
-        <MessageSquare aria-hidden="true" />
-        <span className="min-w-0 truncate">{session.title}</span>
-        {session.deleting && <span className="ml-auto shrink-0 text-xs text-muted-foreground">Deletion pending</span>}
-        {running && (
-          <span title="Run in progress" className="ml-auto shrink-0">
-            <span className="block size-1.5 rounded-full bg-primary" aria-hidden="true" />
-            <span className="sr-only">Run in progress</span>
-          </span>
-        )}
-      </SidebarMenuButton>
-      <DeferredDropdownMenu
-        modal={false} align="end"
-        trigger={(
-          <SidebarMenuAction
-            placement="inline" showOnHover disabled={changing}
-            aria-label={`More options for ${session.title}`} title={`More options for ${session.title}`}
-            onPointerDown={(event) => { triggerRef.current = event.currentTarget }}
-            onFocus={(event) => { triggerRef.current = event.currentTarget }}
-          ><Ellipsis aria-hidden="true" /></SidebarMenuAction>
-        )}
-        items={[
-          ...session.deleting ? [] : [{ label: 'Rename', icon: <Pencil />, onSelect: () => onAction('rename', session) }],
-          { label: session.deleting ? 'Retry deletion' : 'Delete', icon: <Trash2 />, variant: 'destructive', onSelect: () => onAction('delete', session) },
-        ]}
-      />
-    </>
-  )
 }

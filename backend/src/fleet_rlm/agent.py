@@ -1,7 +1,6 @@
 """Execute one workspace turn on DSPy 3.5.1's public RLM and callback APIs."""
 
 import asyncio
-import re
 from collections.abc import Awaitable, Callable, Coroutine, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -26,60 +25,18 @@ from .config import Settings
 from .interpreter import Execution, SandboxCleanupError, ensure_media_types
 from .rlm import (
     TurnTelemetry,
-    WorkspaceAdapter,
     build_program,
     require_answer,
     scoped_program,
 )
 from .skills import SkillSelection, render_active_skills
-from .tracing import bounded_capture, record, trace_context
+from .tracing import bounded_capture, record, redact_data_uris, trace_context
 from .tracing import span as trace_span
-
-_DATA_URI_NL = r"(?:\r?\n|(?:\\r)?\\n)"
-_DATA_URI_LINE_END = rf"""(?=$|[\r\n'"\]}})>]|{_DATA_URI_NL})"""
-_DATA_URI_INLINE_END = rf"""(?=$|[\s,.;:!?'"\]}})>]|{_DATA_URI_NL})"""
-_DATA_URI_NON_DIVIDER = rf"(?![-_]++{_DATA_URI_INLINE_END})"
-_DATA_URI_PADDED_LINE = r"(?:[a-z0-9+/_-]{4}){0,18}+(?:[a-z0-9+/_-]{2}==|[a-z0-9+/_-]{3}=)"
-_DATA_URI_WRAP_LINE = (
-    rf"{_DATA_URI_NL}{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{60,76}}+{_DATA_URI_LINE_END}"
-)
-_DATA_URI_FINAL_LINE = (
-    rf"{_DATA_URI_NL}(?:"
-    rf"{_DATA_URI_PADDED_LINE}{_DATA_URI_INLINE_END}"
-    rf"|{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{60,76}}+{_DATA_URI_INLINE_END}"
-    rf"|{_DATA_URI_NON_DIVIDER}(?!data:)"
-    rf"(?:[a-z0-9+/_-]{{4}}){{1,14}}+{_DATA_URI_INLINE_END}"
-    r")"
-)
-_DATA_URI_SHORT_WRAP = (
-    rf"(?:{_DATA_URI_NL}{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{16,76}}+{_DATA_URI_LINE_END})*+"
-    rf"{_DATA_URI_NL}{_DATA_URI_PADDED_LINE}{_DATA_URI_INLINE_END}"
-)
-_DATA_URI_RE = re.compile(
-    r"data:([a-z0-9.+_-]+/[a-z0-9.+_-]+)?"
-    r'(?:; ?(?:[^;,":\s]|"(?:\\.|[^"\\\r\n])*+")*+)*'
-    r"; ?base64,"
-    r"(?:"
-    rf"[a-z0-9+/_-]{{60,76}}+(?={_DATA_URI_NL})"
-    rf"(?:(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
-    # Only infer wrapping from a second line when it doesn't start a sentence like "Describe this".
-    rf"|(?!{_DATA_URI_NL}(?-i:[A-Z][a-z]{{3,11}})(?:[ \t]+[a-z]|[.!?,;:])){_DATA_URI_FINAL_LINE})"
-    rf"|(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
-    rf"|{_DATA_URI_SHORT_WRAP}"
-    rf"|[a-z0-9+/_-]{{1,76}}+(?={_DATA_URI_NL}){_DATA_URI_SHORT_WRAP}"
-    r"|[a-z0-9+/=_-]++"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def _redact_data_uris(text: str) -> str:
-    return _DATA_URI_RE.sub(lambda match: f"[data:{match.group(1) or 'text/plain'}]", text)
 
 
 def _part_preview(part: Any) -> str:
     if isinstance(part, TextPart):
-        return _redact_data_uris(part.text)
+        return redact_data_uris(part.text)
     if isinstance(part, ImagePart):
         return f"[dspy.Image ({part.media_type})]" if part.media_type else "[dspy.Image]"
     if isinstance(part, AudioPart):
@@ -91,11 +48,11 @@ def _part_preview(part: Any) -> str:
 
 def _prompt_preview(prompt: Any, limit: int) -> str:
     if isinstance(prompt, str):
-        return _redact_data_uris(prompt)[:limit]
+        return redact_data_uris(prompt)[:limit]
     if isinstance(prompt, Request):
         pieces = [_part_preview(part) for msg in prompt.messages for part in msg.parts]
         return " ".join(piece for piece in pieces if piece)[:limit]
-    return _redact_data_uris(str(prompt))[:limit]
+    return redact_data_uris(str(prompt))[:limit]
 
 
 def _lm_output_text(outputs: Any) -> str:
@@ -323,7 +280,7 @@ class Workspace:
 
     def __post_init__(self):
         ensure_media_types()
-        self.adapter = dspy.settings.adapter or WorkspaceAdapter()
+        self.adapter = dspy.settings.adapter or dspy.XMLAdapter(use_native_function_calling=True)
         if self.selection:
             self.active_skills = render_active_skills(
                 self.selection.active_skills, skill_dirs=self.skill_dirs
@@ -588,6 +545,7 @@ class _Run:
                         active_skills=workspace.active_skills,
                         prior_turns=list(workspace.inputs.prior_turns),
                         project_instructions=workspace.inputs.project_instructions,
+                        interpreter_factory=self,
                     )
             if span is not None and not bounded_capture():
                 record(span.set_outputs, {"answer": prediction.answer})
@@ -626,8 +584,8 @@ class _Run:
             require_answer(answer)
         if pending_id is not None:
             payload = {
-                "answer": _redact_data_uris(answer),
-                "artifact_paths": [_redact_data_uris(path) for path in result.artifact_paths],
+                "answer": redact_data_uris(answer),
+                "artifact_paths": [redact_data_uris(path) for path in result.artifact_paths],
             }
             await self.workspace.emit(
                 self.id,

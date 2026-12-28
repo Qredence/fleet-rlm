@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -20,7 +20,7 @@ from ..runtime import Runtime
 from ..skills import skill_calibration_applies
 from ..tracing import experiment_link
 from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
-from .models import effective_settings, request_decision_lm
+from .models import effective_settings, open_decision_lm
 
 router = APIRouter(prefix="/optimize", tags=["optimize"])
 
@@ -87,21 +87,22 @@ class VersionChoice(BaseModel):
 
 
 @router.get("")
-async def overview(runtime: RuntimeDep, db: DbDep) -> Overview:
+async def overview(runtime: RuntimeDep) -> Overview:
     effective = await effective_settings(runtime)
-    await store.fail_silent_optimizations(db)
-    await db.commit()
-    run = store.OptimizationRun
-    recent = await db.scalars(
-        select(run).order_by(run.active.desc(), run.created_at.desc()).limit(_RUNS)
-    )
-    runs = sorted(map(RunView.model_validate, recent), key=lambda row: row.id, reverse=True)
-    datasets = [
-        DatasetView.model_validate(row)
-        for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
-    ]
-    states = await store.active_versions(db, "skills", "memory")
-    await db.commit()  # Give the connection back first, because `_ignored` opens its own sessions.
+    async with runtime.sessionmaker() as db:
+        await store.fail_silent_optimizations(db)
+        await db.commit()
+        run = store.OptimizationRun
+        recent = await db.scalars(
+            select(run).order_by(run.active.desc(), run.created_at.desc()).limit(_RUNS)
+        )
+        runs = sorted(map(RunView.model_validate, recent), key=lambda row: row.id, reverse=True)
+        datasets_list = [
+            DatasetView.model_validate(row)
+            for row in await db.scalars(select(store.Dataset).order_by(store.Dataset.name))
+        ]
+        states = await store.active_versions(db, "skills", "memory")
+    # Connection is returned before `_ignored` opens its own sessions.
     reasons = await _ignored(runtime, effective, states)
     return Overview(
         models={
@@ -109,7 +110,7 @@ async def overview(runtime: RuntimeDep, db: DbDep) -> Overview:
         },
         ignored=list(reasons),
         ignored_reasons=reasons,
-        datasets=datasets,
+        datasets=datasets_list,
         runs=runs,
     )
 
@@ -137,7 +138,8 @@ async def _ignored(
     if not states:
         return {}
     try:
-        model = (await request_decision_lm(runtime, effective)).model
+        async with open_decision_lm(runtime, effective) as decision_lm:
+            model = decision_lm.model
     except (
         HTTPException,
         ValueError,
@@ -221,21 +223,26 @@ async def choose_version(program: store.ProgramName, payload: VersionChoice, db:
     await db.commit()
 
 
-@router.post("/datasets", status_code=201, max_body_size=datasets.MAX_DATASET_BYTES + 64 * 1024)
+@router.post(
+    "/datasets",
+    status_code=201,
+    max_body_size=datasets.MAX_DATASET_BYTES + 64 * 1024,
+    form_limits={"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024},
+)
 async def upload(
-    file: UploadFile,
+    file: Annotated[UploadFile, File()],
     program: Annotated[store.ProgramName, Form()],
     name: Annotated[DisplayName, Form()],
-    db: DbDep,
+    runtime: RuntimeDep,
 ) -> DatasetView:
     try:
         rows = await asyncio.to_thread(datasets.read_dataset, await file.read(), program)
     except datasets.DatasetValidationError as error:
         raise HTTPException(422, str(error)) from error
     saved = store.Dataset(program=program, name=name, rows=rows)
-    db.add(saved)
     try:
-        await db.commit()
+        async with runtime.sessionmaker.begin() as db:
+            db.add(saved)
     except IntegrityError as error:
         raise HTTPException(409, "A dataset with this name already exists") from error
     return DatasetView.model_validate(saved)

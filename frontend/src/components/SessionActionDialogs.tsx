@@ -56,7 +56,7 @@ export function SessionActionDialogs({ action, finalFocus, closeAction, title, s
         <AlertDialogContent initialFocus={cancelDelete} finalFocus={finalFocus}>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{action?.session.title}”?</AlertDialogTitle>
-            <AlertDialogDescription>This permanently deletes the conversation and its workspace files. {action?.session.project_id && 'Shared files, approved memories and project Skills remain in Context.'}</AlertDialogDescription>
+            <AlertDialogDescription>This permanently deletes the conversation and its workspace files. Shared files, approved memories and project Skills remain in Context.</AlertDialogDescription>
           </AlertDialogHeader>
           {actionError && <Alert variant="destructive"><AlertDescription>{actionError}</AlertDescription></Alert>}
           <AlertDialogFooter>

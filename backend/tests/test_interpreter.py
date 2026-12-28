@@ -1130,3 +1130,65 @@ async def test_live_streamed_worker_failure_recovery(monkeypatch):
         ]
         assert len({cell.attributes["daytona.worker_id"] for cell in cancelled_cells}) == 2
         print(f"recursive stop in {elapsed:.3f}s, MLflow trace {span.trace_id}, sandbox {vm.id}")
+
+
+async def test_payload_too_large_resets_worker_and_stream_events_report_reason(
+    settings, tmp_path, monkeypatch
+):
+    from daytona.v2 import (
+        PayloadTooLargeError,
+        StreamLogEofEvent,
+        StreamLogStateEvent,
+        StreamLogWarningEvent,
+        WaitResult,
+    )
+
+    sandbox = LocalSandbox(tmp_path)
+    factory = make_interpreter_factory(sandbox, settings, asyncio.get_running_loop())
+    worker = factory()
+    worker.output_fields = [{"name": "answer"}]
+    try:
+        assert await asyncio.to_thread(worker.execute, "x = 1\nprint(x)") == "1\n"
+        first_handle = worker._handle
+
+        async def oversized_stream(*, cursor, encoding):
+            raise PayloadTooLargeError("too large", status_code=413, code="PAYLOAD_TOO_LARGE")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(first_handle, "stream_logs", oversized_stream)
+        with pytest.raises(CodeExecutionError, match="transport limit.*reset"):
+            await asyncio.to_thread(worker.execute, "print('big')")
+        assert worker._closed is False
+        assert worker._handle is None
+        assert await asyncio.to_thread(
+            worker.execute, "assert 'x' not in globals()\nSUBMIT('ok')"
+        ) == FinalOutput({"answer": "ok"})
+    finally:
+        await asyncio.to_thread(worker.shutdown)
+
+    cases = [
+        (
+            StreamLogWarningEvent(message="truncated", cursor="1", first_available_cursor="2"),
+            "truncated before the cell completed",
+        ),
+        (
+            StreamLogStateEvent(result=WaitResult(reason="exited", exit_code=137), cursor="1"),
+            "exited, exit_code=137",
+        ),
+        (StreamLogEofEvent(cursor="1"), "exited before completing"),
+    ]
+    for event, expected in cases:
+        broken = factory()
+        try:
+            await asyncio.to_thread(broken.start)
+
+            async def single_event(*, cursor, encoding, item=event):
+                yield item
+
+            monkeypatch.setattr(broken._handle, "stream_logs", single_event)
+            with pytest.raises(CodeInterpreterError) as caught:
+                await asyncio.to_thread(broken.execute, "print(1)")
+            assert expected in str(caught.value.__cause__)
+            assert broken._closed is True
+        finally:
+            await asyncio.to_thread(broken.shutdown)

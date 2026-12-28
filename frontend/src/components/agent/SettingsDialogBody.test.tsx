@@ -74,6 +74,7 @@ function mockBackend(overrides: Record<string, (body: unknown) => Response> = {}
 
 const session: Session = {
   id: 's1',
+  project_id: 'p1',
   title: 'Research',
   model_override: null,
   daytona_sandbox_id: null,

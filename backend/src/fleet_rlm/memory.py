@@ -22,7 +22,6 @@ from .config import Settings
 from .llm import is_floating_decision_model, resolve_decision_lm, settings_lm
 
 _MEMORY_ACTIONS: tuple[Literal["insert", "update", "skip"], ...] = ("insert", "update", "skip")
-_MEMORY_SCOPES: tuple[Literal["global", "session"], ...] = ("global", "session")
 
 _WorthSaving = Noul[
     (True, "Contains durable, grounded information useful in future turns."),
@@ -30,12 +29,12 @@ _WorthSaving = Noul[
 ]
 _MemoryAction = Choice[
     ("insert", "Add new knowledge."),
-    ("update", "Revise an existing memory in the selected scope."),
+    ("update", "Revise an existing project memory."),
     ("skip", "Keep existing memories as they are."),
 ]
-_MemoryScope = Choice[
-    ("global", "Reusable across sessions and suitable for cross-session access."),
-    ("session", "Specific to the current session or its workspace."),
+_ProcedureScope = Choice[
+    ("global", "Reusable across projects and suitable for cross-project access."),
+    ("session", "Specific to the current thread or its project."),
 ]
 
 
@@ -52,11 +51,10 @@ class MemoryGate(dspy.Signature):
     )
     worth_saving: _WorthSaving = dspy.OutputField(desc="Is the turn worth retaining as a memory?")
     action: _MemoryAction = dspy.OutputField(desc="How should this turn affect stored memories?")
-    scope: _MemoryScope = dspy.OutputField(desc="Where should this memory be available?")
 
 
 class DistillMemory(dspy.Signature):
-    """Write one or two neutral, grounded sentences for the selected action and scope.
+    """Write one or two neutral, grounded sentences for the selected action.
 
     Return only the durable fact or preference. Approval and review status are tracked separately.
     """
@@ -65,7 +63,6 @@ class DistillMemory(dspy.Signature):
     answer: str = dspy.InputField()
     existing_memories: list[dict] = dspy.InputField()
     action: Literal["insert", "update", "skip"] = dspy.InputField()
-    scope: Literal["global", "session"] = dspy.InputField()
     content: str = dspy.OutputField()
     supersedes_id: str | None = dspy.OutputField(desc="Existing ID to update, when justified.")
 
@@ -73,7 +70,6 @@ class DistillMemory(dspy.Signature):
 @dataclass(frozen=True, slots=True)
 class MemoryCandidate:
     action: Literal["insert", "update", "skip"]
-    scope: Literal["global", "session"]
     worth_saving: bool
     probability: float | None
     approved: bool = False
@@ -111,7 +107,7 @@ class ProcedureScopeGate(dspy.Signature):
 
     content: str = dspy.InputField()
     skill_name: str | None = dspy.InputField()
-    scope: _MemoryScope = dspy.OutputField(desc="Recommended recall scope.")
+    scope: _ProcedureScope = dspy.OutputField(desc="Recommended recall scope.")
 
 
 async def recommend_procedure_scope(
@@ -218,23 +214,26 @@ class UngroundedMemoryError(ValueError):
     """A parsed procedure memory draft failed grounding checks against its source turn."""
 
 
+async def _json_predict(signature: type[dspy.Signature], *, lm: dspy.BaseLM, **inputs: Any) -> Any:
+    call = partial(dspy.Predict(signature).acall, **inputs, config={"cache": False})
+    # Thinking models often miss the default format, and the second call takes too long.
+    with dspy.context(lm=lm, adapter=dspy.JSONAdapter()):
+        try:
+            return await call()
+        except AdapterParseError:
+            return await call()
+
+
 async def refine_turn(
     task: str, selected_skills: list[str], observations: dict[str, int | str], *, lm: dspy.BaseLM
 ) -> ProcedureDraft | None:
-    draft = partial(
-        dspy.Predict(RefineTurn).acall,
+    prediction = await _json_predict(
+        RefineTurn,
+        lm=lm,
         task=task[:2000],
         selected_skills=selected_skills,
         observations=observations,
-        lm=lm,
-        config={"cache": False},
     )
-    # Thinking models often miss the default format, and the second call takes too long.
-    with dspy.context(adapter=dspy.JSONAdapter()):
-        try:
-            prediction = await draft()
-        except AdapterParseError:
-            prediction = await draft()
     memory: ProcedureDraft | None = prediction.memory
     if memory is None:
         return None
@@ -278,9 +277,6 @@ def _validate_gate_field(name: str, config: Any) -> None:
         return
     if name == "action" and set(config) == {"weights"}:
         _validate_choice_weights(config["weights"], _MEMORY_ACTIONS)
-        return
-    if name == "scope" and set(config) == {"weights"}:
-        _validate_choice_weights(config["weights"], _MEMORY_SCOPES)
         return
     raise ValueError(f"Unsupported MemoryGate field config for {name!r}")
 
@@ -354,49 +350,30 @@ def memory_gate(state: Mapping | None, model: str | None) -> dspy.Predict:
 
 def _memory_decision(
     decision: Any,
-) -> tuple[bool, float | None, Literal["insert", "update", "skip"], Literal["global", "session"]]:
+) -> tuple[bool, float | None, Literal["insert", "update", "skip"]]:
     worth_field = getattr(decision, "worth_saving", None)
     worth_saving = getattr(worth_field, "value", None)
     probability = getattr(worth_field, "probability", None)
     action = getattr(getattr(decision, "action", None), "value", None)
-    scope = getattr(getattr(decision, "scope", None), "value", None)
     valid_probability = probability is None or (
         _is_finite_number(probability) and 0 <= probability <= 1
     )
-    if (
-        not isinstance(worth_saving, bool)
-        or not valid_probability
-        or action not in _MEMORY_ACTIONS
-        or scope not in _MEMORY_SCOPES
-    ):
+    if not isinstance(worth_saving, bool) or not valid_probability or action not in _MEMORY_ACTIONS:
         raise ValueError("Invalid memory gate decision")
     return (
         worth_saving,
         float(probability) if probability is not None else None,
         cast(Literal["insert", "update", "skip"], action),
-        cast(Literal["global", "session"], scope),
     )
 
 
 async def _distill_memory(
     inputs: Mapping[str, Any],
     action: Literal["insert", "update", "skip"],
-    scope: Literal["global", "session"],
     *,
     lm: dspy.BaseLM,
 ) -> Any:
-    distill = partial(
-        dspy.Predict(DistillMemory).acall,
-        **inputs,
-        action=action,
-        scope=scope,
-        config={"cache": False},
-    )
-    with dspy.context(lm=lm, adapter=dspy.JSONAdapter()):
-        try:
-            return await distill()
-        except AdapterParseError:
-            return await distill()
+    return await _json_predict(DistillMemory, lm=lm, **inputs, action=action)
 
 
 async def consolidate_memory(
@@ -411,47 +388,48 @@ async def consolidate_memory(
     state: Mapping | None = None,
 ) -> MemoryCandidate:
     """Evaluate a completed root turn and hand any distilled candidate to the caller."""
+    window = existing_memories[:3]
+    readonly_ids = {str(memory["id"]) for memory in window if memory.get("scope") == "global"}
     recent = [
         {
             "id": str(memory["id"]),
             "content": memory_fact(str(memory["content"]))[:1000],
-            "scope": memory["scope"],
             "status": "approved" if memory.get("approved", True) else "pending",
         }
-        for memory in existing_memories[:3]
+        for memory in window
     ]
     inputs = {"task": task[:2000], "answer": answer[:4000], "existing_memories": recent}
     lm = resolve_decision_lm(settings, decision_lm)
     gate = memory_gate(state, lm.model)
     with dspy.context(lm=lm):
         decision = await gate.acall(**inputs, lm=lm)
-    worth_saving, probability, action, scope = _memory_decision(decision)
+    worth_saving, probability, action = _memory_decision(decision)
     if not worth_saving or action == "skip":
-        return MemoryCandidate("skip", scope, worth_saving, probability)
+        return MemoryCandidate("skip", worth_saving, probability)
 
     distillation_lm = (
         sub_lm if sub_lm is not None else settings_lm(settings, settings.sub_llm_model)
     )
-    distilled = await _distill_memory(inputs, action, scope, lm=distillation_lm)
+    distilled = await _distill_memory(inputs, action, lm=distillation_lm)
     content = memory_fact(distilled.content if isinstance(distilled.content, str) else "")
     if not content:
-        return MemoryCandidate("skip", scope, worth_saving, probability)
+        return MemoryCandidate("skip", worth_saving, probability)
     approved = probability is not None and probability >= 0.90
     target = next(
         (
             memory
             for memory in recent
-            if memory["id"] == distilled.supersedes_id and memory["scope"] == scope
+            if memory["id"] == distilled.supersedes_id and memory["id"] not in readonly_ids
         ),
         None,
     )
     can_update = target is not None and (approved or target["status"] == "pending")
     supersedes_id = distilled.supersedes_id if action == "update" and can_update else None
-    # Approved memories are only overwritten in place by high-confidence updates; pending
-    # candidates in the same scope can be refined in place to prevent duplicate review items.
+    # Approved project facts are only overwritten in place by high-confidence updates; pending
+    # candidates can be refined in place to prevent duplicate review items. Global facts stay
+    # read-only during consolidation.
     candidate = MemoryCandidate(
         "update" if supersedes_id is not None else "insert",
-        scope,
         worth_saving,
         probability,
         approved,

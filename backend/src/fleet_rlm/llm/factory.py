@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import dspy
 import httpx
@@ -100,6 +101,30 @@ def optimizer_secrets[K: str](settings: Settings, roles: Mapping[K, RoleModelCon
 KEYLESS_API_KEY = "fleet-keyless"
 
 
+def parse_provider_model(value: object) -> tuple[UUID, str] | None:
+    """Parse ``provider/<uuid>/<model>`` or return ``None`` for non-provider model strings."""
+    if not isinstance(value, str) or not value.startswith("provider/"):
+        return None
+    try:
+        _, provider_id, name = value.split("/", 2)
+        if name.strip():
+            return UUID(provider_id), name
+    except ValueError:
+        raise ValueError("Select a valid provider and model") from None
+    raise ValueError("Select a valid provider and model")
+
+
+async def close_lm(model: dspy.BaseLM) -> None:
+    """Release an owned LM's async or sync HTTP pool."""
+    aclose = getattr(model, "aclose", None)
+    if callable(aclose):
+        await aclose()
+        return
+    close = getattr(model, "close", None)
+    if callable(close):
+        close()
+
+
 def is_floating_decision_model(model: str | None) -> bool:
     """Whether a model name follows new Jev releases instead of pinning one."""
     return re.search(r"(^|[:/])\s*jev-(latest|preview)\s*$", (model or "").lower()) is not None
@@ -188,9 +213,13 @@ def resolve_decision_lm(
     return dspy.LM(settings.decision_model)
 
 
-def settings_lm(settings: Settings, name: str) -> dspy.LM:
+def settings_lm(
+    settings: Settings, name: str, *, reasoning_effort: ReasoningEffort | None = None
+) -> dspy.LM:
     # An explicit key, even an empty one, stops DSPy from reading provider environment keys.
     options: dict[str, Any] = {"api_key": settings.llm_api_key.get_secret_value()}
+    if reasoning_effort is not None:
+        options["reasoning_effort"] = reasoning_effort
     if settings.llm_base_url:
         options["api_base"] = settings.llm_base_url
         options["api_key"] = options["api_key"] or KEYLESS_API_KEY

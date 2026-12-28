@@ -10,7 +10,7 @@ type UploadEntry = { id: number; record?: WorkspaceFile }
 export function useProjectSharing({ api, session, projectId, files, projectFiles, onPublished }: {
   api: FleetApi
   session: Session
-  projectId?: string
+  projectId: string
   files: WorkspaceFiles
   projectFiles: ReturnType<typeof useProjectFiles>
   onPublished?: (id: string, revision: number) => void
@@ -34,7 +34,6 @@ export function useProjectSharing({ api, session, projectId, files, projectFiles
 
   /** Resolves with whether every upload was shared. The first failure opens for review. */
   async function publishUploads(entries: UploadEntry[]) {
-    if (!projectId) return false
     setSharing(true)
     let needsReview = false
     for (const entry of entries) {
@@ -62,7 +61,7 @@ export function useProjectSharing({ api, session, projectId, files, projectFiles
 
   function onSaved(file: ProjectFile) {
     setError('')
-    if (projectId) onPublished?.(projectId, file.revision)
+    onPublished?.(projectId, file.revision)
     if (draftUpload !== null) files.markSaved(draftUpload, file.path)
     projectFiles.refresh()
   }

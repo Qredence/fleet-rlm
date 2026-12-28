@@ -6,7 +6,7 @@ import { Message, MessageContent, MessageHeader } from '@/components/ui/message'
 import type { FleetApi, Session } from '@/lib/api'
 import type { FleetMessage } from '@/lib/messages'
 import { answerDraft, answerText, type SaveDraft } from '@/lib/save-draft'
-import type { InlineMessageSelection } from '@/lib/workspace-browser'
+import type { InlineMessageSelection } from '@/hooks/use-files-panel'
 
 const MessageParts = lazy(() => import('./MessageParts').then(({ MessageParts }) => ({ default: MessageParts })))
 
@@ -14,7 +14,7 @@ const MessageParts = lazy(() => import('./MessageParts').then(({ MessageParts })
 export interface MessageContext {
   api: FleetApi
   session: Session
-  projectId?: string
+  projectId: string
   openFile: (path: string) => void
   openInline: (inline: InlineMessageSelection, trigger: HTMLButtonElement) => void
   download: (path: string) => void
@@ -57,7 +57,7 @@ function Answer({ message, turn, live, pending, context }: {
   context: MessageContext
 }) {
   const { api, session, projectId, openFile, download, review } = context
-  const text = projectId && !pending && answerText(message)
+  const text = !pending && answerText(message)
   return (
     <>
       <MessageHeader className="gap-2 px-0">
@@ -76,7 +76,7 @@ function Answer({ message, turn, live, pending, context }: {
       <MessageParts
         parts={message.parts} live={live}
         preview={openFile} download={download}
-        downloadSource={projectId ? (id, path) => api.downloadProjectFile(projectId, { id, path }) : undefined}
+        downloadSource={(id, path) => api.downloadProjectFile(projectId, { id, path })}
         refine={() => api.refineTurn(session.id, message.id)}
       />
     </>

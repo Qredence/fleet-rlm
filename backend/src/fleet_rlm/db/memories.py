@@ -8,7 +8,6 @@ from sqlalchemy import (
     case,
     cast,
     func,
-    or_,
     select,
     update,
 )
@@ -80,24 +79,31 @@ def _ranked_memory_query(query: str, filters: list[ColumnElement[bool]]) -> Sele
 
 async def search_memories(
     db: AsyncSession,
-    session_id: UUID | None,
     query: str,
     *,
+    project_id: UUID,
     limit: int = 10,
     include_unapproved: bool = False,
-    include_global: bool = True,
-    project_id: UUID | None = None,
+    include_global: bool = False,
 ) -> list[Memory]:
-    # Excluded scopes are filtered before ranking, so they never consume the limit.
-    scopes = [Memory.scope == "global"] if include_global else []
-    if session_id is not None:
-        scopes.append(Memory.session_id == session_id)
-    if project_id is not None:
-        scopes.append(Memory.project_id == project_id)
-    filters: list[ColumnElement[bool]] = [Memory.kind == "fact", or_(*scopes)]
+    """Search a project's facts first, then fill remaining slots with approved global facts."""
+    project_filters: list[ColumnElement[bool]] = [
+        Memory.kind == "fact",
+        Memory.project_id == project_id,
+    ]
     if not include_unapproved:
-        filters.append(Memory.approved.is_(True))
-    return await _match_memories(db, query, filters, limit)
+        project_filters.append(Memory.approved.is_(True))
+    matches = await _match_memories(db, query, project_filters, limit)
+    if include_global and len(matches) < limit:
+        global_filters: list[ColumnElement[bool]] = [
+            Memory.kind == "fact",
+            Memory.scope == "global",
+            Memory.approved.is_(True),
+        ]
+        if matches:
+            global_filters.append(Memory.id.not_in([row.id for row in matches]))
+        matches.extend(await _match_memories(db, query, global_filters, limit - len(matches)))
+    return matches
 
 
 async def _match_memories(
@@ -142,7 +148,7 @@ async def recall_procedures(
     session_id: UUID,
     query: str,
     selected_skills: list[str],
-    project_id: UUID | None = None,
+    project_id: UUID,
 ) -> list[Memory]:
     """Prefer procedures from this thread, then the project's, then task-matched global ones."""
     limit = 2
@@ -152,9 +158,11 @@ async def recall_procedures(
     ]
     local = [*approved, Memory.origin_session_id == session_id, Memory.scope != "global"]
     shared = [*approved, Memory.skill_name.is_(None) | Memory.skill_name.in_(selected_skills)]
-    searches = [[*local, Memory.skill_name.is_(None)], [*shared, Memory.scope == "global"]]
-    if project_id is not None:
-        searches.insert(1, [*shared, Memory.project_id == project_id])
+    searches = [
+        [*local, Memory.skill_name.is_(None)],
+        [*shared, Memory.project_id == project_id],
+        [*shared, Memory.scope == "global"],
+    ]
     procedures = []
     if selected_skills:
         procedures = list(
@@ -191,39 +199,39 @@ async def list_approved_session_memories(
 async def save_or_update_memory(
     db: AsyncSession,
     *,
-    session_id: UUID | None,
+    project_id: UUID,
+    session_id: UUID,
     content: str,
     approved: bool = False,
-    project_id: UUID | None = None,
     memory_id: UUID | None = None,
 ) -> Memory:
-    """Save a fact for the project, else for the session, else for every session."""
-    if project_id is not None:
-        # Lock the project before the thread, the order project saves and turns use.
-        # The memory's project foreign key would otherwise take it after the thread.
-        await db.execute(
-            select(Project.id)
-            .where(Project.id == project_id)
-            .with_for_update(read=True, key_share=True)
+    """Save or revise a project-scoped fact from one of its live threads."""
+    # Lock the project before the thread, the order project saves and turns use.
+    # The memory's project foreign key would otherwise take it after the thread.
+    if not await db.scalar(
+        select(Project.id)
+        .where(Project.id == project_id, Project.archived_at.is_(None))
+        .with_for_update(read=True, key_share=True)
+    ):
+        raise LookupError("Project unavailable")
+    if not await db.scalar(
+        select(Session.id)
+        .where(
+            Session.id == session_id,
+            Session.project_id == project_id,
+            Session.deleting.is_(False),
         )
-        if not await db.scalar(
-            select(Session.id)
-            .where(
-                Session.id == session_id,
-                Session.project_id == project_id,
-                Session.deleting.is_(False),
-            )
-            .with_for_update()
-        ):
-            raise LookupError("Project thread unavailable")
-    owner = session_id if project_id is None else None
+        .with_for_update()
+    ):
+        raise LookupError("Project thread unavailable")
     if memory_id is None:
         memory = Memory(
             kind="fact",
-            scope="project" if project_id else "session" if owner else "global",
-            session_id=owner,
+            scope="project",
+            session_id=None,
             project_id=project_id,
             origin_session_id=session_id,
+            origin_project_id=project_id,
             content=content,
             approved=approved,
         )
@@ -235,8 +243,9 @@ async def save_or_update_memory(
         .where(
             Memory.id == memory_id,
             Memory.kind == "fact",
+            Memory.scope == "project",
             Memory.project_id == project_id,
-            Memory.session_id == owner,
+            Memory.session_id.is_(None),
         )
         .values(content=content, approved=approved)
         .returning(Memory)
@@ -270,8 +279,8 @@ async def save_turn_memory(
 ) -> Memory:
     """Save one procedure per turn, for its own thread until someone shares it."""
     # Recheck the source after the model call and serialize concurrent saves for this session.
-    source = await db.scalar(
-        select(Session.id)
+    project_id = await db.scalar(
+        select(Session.project_id)
         .join(Run, Run.session_id == Session.id)
         .where(
             Session.id == session_id,
@@ -281,7 +290,7 @@ async def save_turn_memory(
         )
         .with_for_update(of=Session, **SESSION_WRITE_LOCK)
     )
-    if source is None:
+    if project_id is None:
         raise SessionNotFoundError(session_id)
     existing = await db.scalar(select(Memory).where(Memory.origin_run_id == run_id))
     if existing is not None:
@@ -291,6 +300,7 @@ async def save_turn_memory(
         scope="session",
         session_id=session_id,
         origin_session_id=session_id,
+        origin_project_id=project_id,
         origin_run_id=run_id,
         content=content,
         skill_name=skill_name,

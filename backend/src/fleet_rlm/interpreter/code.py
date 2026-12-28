@@ -33,6 +33,7 @@ from daytona.v2 import (
     ClientTimeoutError,
     DaytonaError,
     NotFoundError,
+    PayloadTooLargeError,
     StreamLogEvent,
 )
 from daytona.v2 import ConnectionError as DaytonaConnectionError
@@ -268,6 +269,19 @@ def _bind_tool_arguments(
         bound = inspect.signature(function).bind(*args, **kwargs)
         return [], dict(bound.arguments)
     return args, kwargs
+
+
+def _non_log_event_error(event: StreamLogEvent) -> CodeInterpreterError:
+    if event.type == "warning":
+        return CodeInterpreterError("Daytona log history was truncated before the cell completed")
+    if event.type == "state":
+        return CodeInterpreterError(
+            f"Daytona worker changed state ({event.result.reason}, "
+            f"exit_code={event.result.exit_code}) before completing"
+        )
+    if event.type == "eof":
+        return CodeInterpreterError("Daytona worker exited before completing the cell")
+    return CodeInterpreterError(f"Unexpected Daytona stream event: {event.type}")
 
 
 class DaytonaCodeInterpreter:
@@ -525,9 +539,7 @@ class DaytonaCodeInterpreter:
                 async with aclosing(log_stream) as logs:
                     async for event in logs:
                         if event.type != "log":
-                            raise CodeInterpreterError(
-                                "Daytona log history was truncated or the worker stopped"
-                            )
+                            raise _non_log_event_error(event)
                         if event.cursor == self._cursor:
                             continue
                         chunk = base64.b64decode(event.frame.data, validate=True)
@@ -659,9 +671,16 @@ class DaytonaCodeInterpreter:
         }
         try:
             output = await self._run_cell(self._handle, cell, message, on_stdout)
-        except Exception as error:
+        except* PayloadTooLargeError as group:
+            await self._reset()
+            raise CodeExecutionError(
+                "Interpreter output exceeded the transport limit; interpreter context was "
+                "reset (in-memory variables cleared, /workspace files preserved)."
+            ) from group.exceptions[0]
+        except* Exception as group:
             self._closed = True
             await self._reset()
+            error = group.exceptions[0] if len(group.exceptions) == 1 else group
             raise CodeInterpreterError("Daytona execution transport failed or timed out") from error
 
         if cell.timed_out:

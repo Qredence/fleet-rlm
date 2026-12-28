@@ -27,10 +27,8 @@ export function ChatTranscript({ transcript, messages, status, linkedRun, hasSki
   )
   const latestPromptIndex = messages.findLastIndex((message) => message.role === 'user')
   const turns = new Map<string, number>()
-  if (context.projectId) {
-    for (const message of messages) {
-      if (message.role === 'assistant') turns.set(message.id, turns.size + 1)
-    }
+  for (const message of messages) {
+    if (message.role === 'assistant') turns.set(message.id, turns.size + 1)
   }
   return (
     <Deferred fallback={(

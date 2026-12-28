@@ -5,7 +5,7 @@ export type ReasoningOverride = { model: string; effort: ReasoningEffort }
 
 export interface Session {
   id: string
-  project_id?: string | null
+  project_id: string
   title: string
   model_override: string | null
   reasoning_override?: ReasoningOverride | null
@@ -113,10 +113,14 @@ export interface Memory {
   created_at: string
 }
 
-export type MemoryEdit =
+export type MemoryEdit = (
   | { content: string; approved?: boolean }
   | { approved: boolean }
   | { approved: true; scope: MemoryScope }
+) & {
+  expected_content?: string
+  expected_scope?: MemoryScope
+}
 
 export interface Skill {
   name: string
@@ -452,8 +456,8 @@ export function createApi(token?: string) {
       json<ChatModel>(`${settingsPath}/chat-model${model ? `?model=${encodeURIComponent(model)}` : ''}`, { signal }),
     getChatModel: (id: string, signal?: AbortSignal) =>
       json<ChatModel>(`${sessionPath(id)}/chat-model`, { signal }),
-    createSession: (title?: string, projectId?: string) =>
-      json<Session>(sessionsPath, writeJson('POST', { title, project_id: projectId })),
+    createSession: (projectId: string, title?: string) =>
+      json<Session>(sessionsPath, writeJson('POST', title === undefined ? { project_id: projectId } : { project_id: projectId, title })),
     listProjects: (signal?: AbortSignal) => allPages<Project>(projectsPath, 100, signal),
     projectSkills: (id: string, signal?: AbortSignal) => json<string[]>(`${projectPath(id)}/skills`, { signal }),
     async removeProjectSkill(id: string, name: string) {
@@ -555,8 +559,8 @@ export function createApi(token?: string) {
           : `/api/skills/${encodeURIComponent(name)}`,
         { signal },
       ),
-    installSkill: (id: string, path: string, sha256: string) =>
-      json<Skill>('/api/skills', writeJson('POST', { session_id: id, path, sha256 })),
+    installSkill: (id: string, path: string, sha256: string, scope: 'project' | 'global' = 'project') =>
+      json<Skill>('/api/skills', writeJson('POST', { session_id: id, path, sha256, scope })),
     listModels: (signal?: AbortSignal) => json<ModelCatalog>(`${settingsPath}/models`, { signal }),
     getSettings: (signal?: AbortSignal) => json<WorkspaceSettingsView>(settingsPath, { signal }),
     updateSettings: (changes: Partial<WorkspaceSettingsFields>) =>

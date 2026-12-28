@@ -37,12 +37,11 @@ from .providers import lock_model_providers
 async def insert_session(
     connection: AsyncSession,
     *,
+    project_id: UUID,
     title: str,
     model_override: str | None = None,
-    project_id: UUID | None = None,
 ) -> Session:
-    if project_id is not None:
-        await lock_active_project(connection, project_id)
+    await lock_active_project(connection, project_id)
     await lock_model_providers(connection, (model_override,))
     session = Session(title=title, model_override=model_override, project_id=project_id)
     connection.add(session)
@@ -52,13 +51,13 @@ async def insert_session(
 async def create_session(
     db: SessionFactory,
     *,
+    project_id: UUID,
     title: str = "New session",
     model_override: str | None = None,
-    project_id: UUID | None = None,
 ) -> Session:
     async with db.begin() as connection:
         session = await insert_session(
-            connection, title=title, model_override=model_override, project_id=project_id
+            connection, project_id=project_id, title=title, model_override=model_override
         )
     return session
 
@@ -116,7 +115,7 @@ async def start_run(
     db: SessionFactory,
     session_id: UUID,
     prompt: str,
-    admit: Callable[[dict | None], None] | None = None,
+    admit: Callable[[dict], None] | None = None,
 ) -> Run:
     """Admit a turn. `admit` checks the frozen project policy and may reject it."""
     busy = TurnConflictError(f"Session {session_id} already has a running turn")
@@ -130,19 +129,15 @@ async def start_run(
                 if title:
                     session.title = title if len(title) <= 80 else title[:79].rstrip() + "…"
             # The shared project lock holds this view stable until the run row exists.
-            project = (
-                await connection.get(Project, session.project_id)
-                if session.project_id is not None
-                else None
-            )
-            policy = policy_snapshot(project) if project is not None else None
+            project = await connection.get_one(Project, session.project_id)
+            policy = policy_snapshot(project)
             if admit is not None:
                 admit(policy)
             overrides = select(WorkspaceSettings.overrides).where(WorkspaceSettings.id == 1)
             run = insert(Run).values(
                 session_id=session_id,
                 prompt=prompt,
-                project_revision=project.revision if project is not None else None,
+                project_revision=project.revision,
                 # Freeze the nonsecret workspace overrides this turn runs with.
                 settings_snapshot=func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
                 project_policy=policy,

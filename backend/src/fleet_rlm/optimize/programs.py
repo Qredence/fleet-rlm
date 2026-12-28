@@ -115,13 +115,8 @@ def _agent(job: Job, settings: Settings, on_case: Callable[[], object], run: Run
     )
 
 
-def _explain_agent(example: dspy.Example, _prediction: Any, score: Any) -> str:
-    if example.refused_check is None:
-        return score.feedback
-    return (
-        "A check in this case is not valid and may not do what it says. "
-        f"{example.refused_check}. Correct the file and upload it again. {score.feedback}"
-    )
+def _explain_agent(_example: dspy.Example, _prediction: Any, score: Any) -> str:
+    return score.feedback
 
 
 def _agent_state(program: AgentCases) -> dict[str, Any]:
@@ -139,7 +134,7 @@ def agent_cases(
     cases: dict[str, AgentCase] = {}
     for index, raw in enumerate(rows, 1):
         place = f"Row:{index}"
-        row, refused_check = datasets.read_saved_case(raw, location=place)
+        row = datasets.checked(datasets.RlmRow.model_validate, raw, location=place)
         case_id = row.id or f"row-{index}"
         if case_id in cases:
             raise ValueError(f"{place}: the ID {case_id!r} is used twice")
@@ -160,7 +155,6 @@ def agent_cases(
                 case_id=case_id,
                 answer=row.answer or "",
                 verifier=row.verifier,
-                refused_check=refused_check,
                 max_expected_actions=row.max_expected_actions,
                 lineage=row.lineage,
                 split=row.split,
@@ -300,7 +294,6 @@ def memory_examples(rows: Rows) -> list[dspy.Example]:
             {
                 "id": existing.id or f"mem-{number}",
                 "content": memory.memory_fact(existing.content)[:1000],
-                "scope": existing.scope or "session",
                 "status": existing.status or ("approved" if existing.approved else "pending"),
             }
             for number, existing in enumerate(row.existing_memories[:3], 1)
@@ -311,7 +304,6 @@ def memory_examples(rows: Rows) -> list[dspy.Example]:
                 answer=row.answer.strip()[:4000],
                 worth_saving=row.worth_saving,
                 action=row.action or ("insert" if row.worth_saving else "skip"),
-                scope=row.scope or "session",
                 existing_memories=memories,
                 lineage=row.lineage,
                 split=row.split,
@@ -328,7 +320,7 @@ def _memory_gate(job: Job, settings: Settings, on_case: Callable[[], object]) ->
         memory_metric,
         on_case,
         examples=memory_examples(job.rows),
-        strata=("worth_saving", "action", "scope"),
+        strata=("worth_saving", "action"),
         program=memory.memory_gate(job.state, lm.model),
         parameters=lambda predictor: _numbers(predictor.fields),
         state=lambda predictor: memory.memory_calibration(predictor, lm.model).model_dump(
@@ -343,6 +335,6 @@ def _explain_memory(example: dspy.Example, prediction: Any, _score: float) -> st
         action = decision_value(answer.action)
         if not decision_value(answer.worth_saving) or action == "skip":
             return "skip"
-        return f"{action} ({decision_value(answer.scope)})"
+        return str(action)
 
     return f"Expected {describe(example)}. Chose {describe(prediction)}."

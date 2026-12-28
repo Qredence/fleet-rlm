@@ -20,7 +20,7 @@ from ...skills import (
     unavailable_skill_selection,
 )
 from ...tracing import record
-from ..models import request_decision_lm
+from ..models import open_decision_lm
 from .state import Turn
 
 _LOG = logging.getLogger(__name__)
@@ -82,18 +82,18 @@ async def route_turn_skills(
         return build_selection(pinned, pins=pinned)
     remaining = turn.deadline - asyncio.get_running_loop().time()
     seconds = min(_SKILL_ROUTING_SECONDS, remaining / 2)
-    lm = None
+    model_name = effective.decision_model
     try:
         with dspy.context(disable_history=True):
-            async with asyncio.timeout(seconds):
-                lm = await request_decision_lm(runtime, effective)
+            async with asyncio.timeout(seconds), open_decision_lm(runtime, effective) as lm:
+                model_name = lm.model
                 return await select_skills_async(
                     effective,
                     registry,
                     turn.prompt,
                     turn.pinned_skills,
                     prior_turns=prior_turns,
-                    project=turn.project_id is not None,
+                    project=True,
                     files=[{"path": file.path, "kind": file.kind} for file in files]
                     + [
                         {"path": entry["project_path"], "kind": "input"}
@@ -104,6 +104,4 @@ async def route_turn_skills(
                 )
     except Exception as error:
         _LOG.info("Automatic skill selection unavailable (%s)", type(error).__name__)
-        return unavailable_skill_selection(
-            registry, turn.pinned_skills, getattr(lm, "model", effective.decision_model)
-        )
+        return unavailable_skill_selection(registry, turn.pinned_skills, model_name)

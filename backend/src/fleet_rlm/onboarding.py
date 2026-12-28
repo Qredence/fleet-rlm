@@ -130,17 +130,15 @@ async def _check_daytona(settings: Settings) -> None:
     from .interpreter import make_daytona_client
 
     async with make_daytona_client(settings) as daytona:
-        await daytona.v2.images.list(limit=1)
+        info = await daytona.v2.current_api_key()
+        if info.project_permissions and "write:sandboxes" not in info.project_permissions:
+            raise PermissionError("Daytona API key is missing required write:sandboxes permission")
 
 
 def _check_typesafe(api_key: str) -> None:
-    import httpx
+    from . import llm
 
-    httpx.get(
-        "https://api.typesafe.ai/v1/models",
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=10,
-    ).raise_for_status()
+    asyncio.run(llm.list_models("typesafe", None, api_key))
 
 
 def _check_llm(settings: Settings) -> None:

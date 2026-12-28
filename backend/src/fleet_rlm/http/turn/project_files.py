@@ -43,12 +43,10 @@ class ProjectFiles:
 
     @property
     def project_id(self) -> UUID:
-        assert self.turn.project_id is not None
         return self.turn.project_id
 
     @property
     def pin(self) -> int:
-        assert self.turn.project_revision is not None
         return self.turn.project_revision
 
     async def open(self, file_id: UUID, *, selected: bool = False, versions=None) -> dict:

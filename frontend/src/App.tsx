@@ -57,9 +57,11 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   const [actionError, setActionError] = useState('')
   const [deleteError, setDeleteError] = useState<{ id: string; message: string }>()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [preferFilesDock, setPreferFilesDock] = useState(true)
   const [threadsTab, setThreadsTab] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(() => !document.cookie.split('; ').includes('sidebar_state=false'))
+  const createProjectTrigger = useRef<HTMLElement | null>(null)
   const skillsRequest = useRef<AbortController | null>(null)
   const recentStops = useRef(new Map<string, number>())
   const currentRouteSessionId = useRef(routeSessionId)
@@ -102,14 +104,19 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     refreshSessions()
   }, [refreshSessions])
 
-  async function createSession(project?: Project) {
+  async function createSession(project: Project) {
     setActionError('')
     try {
-      const created = await sessions.create(project?.id)
+      const created = await sessions.create(project.id)
       void navigate(`/sessions/${created.id}`)
     } catch (failure) {
       setActionError(errorMessage(failure))
     }
+  }
+
+  function openCreateProject(trigger?: HTMLElement | null) {
+    createProjectTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+    setCreateProjectOpen(true)
   }
 
   async function createProject(name: string) {
@@ -124,16 +131,17 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
     void navigate(`/sessions/${created.id}`)
   }
 
-  async function deleteSession(id: string) {
+  async function deleteSession(id: string, redirectTo = '/') {
     await sessions.remove(id)
     recentStops.current.delete(id)
-    if (currentRouteSessionId.current === id) void navigate('/', { replace: true })
+    if (currentRouteSessionId.current === id) void navigate(redirectTo, { replace: true })
   }
 
   async function retryDeletion(id: string) {
     setDeleteError(undefined)
     try {
-      await deleteSession(id)
+      const redirectTo = sessionProject && !sessionProject.archived_at ? `/projects/${sessionProject.id}` : '/'
+      await deleteSession(id, redirectTo)
     } catch (failure) {
       setDeleteError({ id, message: errorMessage(failure) })
     }
@@ -168,6 +176,12 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
   const visibleSessions = session && !sessions.sessions.some(({ id }) => id === session.id)
     ? [session, ...sessions.sessions]
     : sessions.sessions
+  const rootError = projects.error || sessions.error || actionError
+  const retryRoot = () => {
+    setActionError('')
+    projects.retry()
+    sessions.retry()
+  }
 
   return (
     <SidebarProvider
@@ -181,32 +195,28 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
       }}
     >
       <AppSidebar
-        sessions={visibleSessions} loading={sessions.listLoading} changing={sessions.changing}
+        sessions={visibleSessions} changing={sessions.changing}
         error={actionError || sessions.listError} running={running} theme={theme} onThemeChange={setTheme}
-        onCreate={() => void createSession()}
-        onRename={(id, title) => sessions.update(id, { title })}
-        onDelete={deleteSession}
         onSettings={() => { setActionError(''); setSettingsOpen(true) }}
         projects={projects.projects}
         projectsLoading={projects.loading} projectsError={projects.error}
+        createProjectOpen={createProjectOpen}
+        onCreateProjectOpenChange={setCreateProjectOpen}
+        createProjectTrigger={createProjectTrigger}
         onCreateProject={createProject}
         onRenameProject={async (project, name) => { await projects.rename(project, name) }}
         onArchiveProject={async (project) => { await projects.archive(project) }}
         onCreateInProject={(project) => void createSession(project)}
       />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-        {session && !session.deleting && !missingProject && (chatRoute || hasOpenedChat) && (
+        {session && !session.deleting && sessionProject && (chatRoute || hasOpenedChat) && (
           <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} chat /> : null}>
             <SessionWorkspace
               api={api} token={token} session={session} skills={sessionSkills}
               project={sessionProject} onPublished={projects.published}
-              onDeleteThread={sessionProject && (async () => {
-                await sessions.remove(session.id)
-                recentStops.current.delete(session.id)
-                if (currentRouteSessionId.current === session.id) void navigate(sessionProject.archived_at ? '/' : `/projects/${sessionProject.id}`, { replace: true })
-              })}
-              projectThreads={session.project_id ? visibleSessions.filter(({ project_id }) => project_id === session.project_id) : undefined}
-              onNewThread={sessionProject && !sessionProject.archived_at ? () => void createSession(sessionProject) : undefined} creatingThread={sessions.changing}
+              onDeleteThread={() => deleteSession(session.id, sessionProject.archived_at ? '/' : `/projects/${sessionProject.id}`)}
+              projectThreads={visibleSessions.filter(({ project_id }) => project_id === session.project_id)}
+              onNewThread={!sessionProject.archived_at ? () => void createSession(sessionProject) : undefined} creatingThread={sessions.changing}
               threadsTab={threadsTab} onThreadsTabChange={setThreadsTab}
               running={running} launch={launch?.sessionId === session.id ? launch : undefined}
               onLaunched={() => setLaunch(undefined)}
@@ -223,11 +233,15 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
         <Routes>
           <Route path="/" element={session ? (
             <Navigate to={`/sessions/${session.id}`} replace />
+          ) : !sessions.loading && projects.projects[0] ? (
+            <Navigate to={`/projects/${projects.projects[0].id}`} replace />
           ) : (
             <ChatPlaceholder
-              loading={sessions.loading} error={sessions.error || actionError}
-              actionLabel={sessions.error ? 'Retry' : 'New thread'} disabled={sessions.changing}
-              onAction={sessions.error ? sessions.retry : () => void createSession()}
+              title="Workspace"
+              loading={sessions.loading || projects.loading}
+              error={rootError}
+              actionLabel={rootError ? 'Retry' : 'New project'}
+              onAction={rootError ? retryRoot : openCreateProject}
             />
           )} />
           <Route path="/sessions/:id" element={session?.deleting ? (
@@ -246,7 +260,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
           ) : session ? null : (
             <ChatPlaceholder
               loading={sessions.loading} error={sessions.error}
-              actionLabel={sessions.missing ? 'Back to chat' : 'Retry'}
+              actionLabel={sessions.missing ? 'Back to workspace' : 'Retry'}
               onAction={sessions.missing ? () => void navigate('/', { replace: true }) : sessions.retry}
             />
           )} />
@@ -269,7 +283,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
           ) : (
             <ChatPlaceholder
               title="Project" loading={projects.loading} error={projects.error || (projects.loading ? '' : 'This project could not be found.')}
-              actionLabel="Back to chat" onAction={() => void navigate('/', { replace: true })}
+              actionLabel="Back to workspace" onAction={() => void navigate('/', { replace: true })}
             />
           )} />
           <Route path="/memories" element={(
@@ -291,7 +305,7 @@ function Workspace({ token, onTokenChange }: { token: string; onTokenChange: (va
             </Deferred>
           )} />
           <Route path="*" element={(
-            <ChatPlaceholder error="This page could not be found." actionLabel="Back to chat" onAction={() => void navigate('/', { replace: true })} />
+            <ChatPlaceholder error="This page could not be found." actionLabel="Back to workspace" onAction={() => void navigate('/', { replace: true })} />
           )} />
         </Routes>
       </SidebarInset>

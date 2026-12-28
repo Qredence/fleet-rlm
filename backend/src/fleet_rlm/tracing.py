@@ -147,6 +147,51 @@ _SIGNED_QUERY = re.compile(
     re.IGNORECASE,
 )
 _DATA_URI = re.compile(r"data:[^,\s]{0,128},[^\s\"'<>]+", re.IGNORECASE)
+_DATA_URI_NL = r"(?:\r?\n|(?:\\r)?\\n)"
+_DATA_URI_LINE_END = rf"""(?=$|[\r\n'"\]}})>]|{_DATA_URI_NL})"""
+_DATA_URI_INLINE_END = rf"""(?=$|[\s,.;:!?'"\]}})>]|{_DATA_URI_NL})"""
+_DATA_URI_NON_DIVIDER = rf"(?![-_]++{_DATA_URI_INLINE_END})"
+_DATA_URI_PADDED_LINE = r"(?:[a-z0-9+/_-]{4}){0,18}+(?:[a-z0-9+/_-]{2}==|[a-z0-9+/_-]{3}=)"
+_DATA_URI_WRAP_LINE = (
+    rf"{_DATA_URI_NL}{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{60,76}}+{_DATA_URI_LINE_END}"
+)
+_DATA_URI_FINAL_LINE = (
+    rf"{_DATA_URI_NL}(?:"
+    rf"{_DATA_URI_PADDED_LINE}{_DATA_URI_INLINE_END}"
+    rf"|{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{60,76}}+{_DATA_URI_INLINE_END}"
+    rf"|{_DATA_URI_NON_DIVIDER}(?!data:)"
+    rf"(?:[a-z0-9+/_-]{{4}}){{1,14}}+{_DATA_URI_INLINE_END}"
+    r")"
+)
+_DATA_URI_SHORT_WRAP = (
+    rf"(?:{_DATA_URI_NL}{_DATA_URI_NON_DIVIDER}[a-z0-9+/_-]{{16,76}}+{_DATA_URI_LINE_END})*+"
+    rf"{_DATA_URI_NL}{_DATA_URI_PADDED_LINE}{_DATA_URI_INLINE_END}"
+)
+_DATA_URI_RE = re.compile(
+    r"data:([a-z0-9.+_-]+/[a-z0-9.+_-]+)?"
+    r'(?:; ?(?:[^;,":\s]|"(?:\\.|[^"\\\r\n])*+")*+)*'
+    r"; ?base64,"
+    r"(?:"
+    rf"[a-z0-9+/_-]{{60,76}}+(?={_DATA_URI_NL})"
+    rf"(?:(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
+    # Only infer wrapping from a second line when it doesn't start a sentence like "Describe this".
+    rf"|(?!{_DATA_URI_NL}(?-i:[A-Z][a-z]{{3,11}})(?:[ \t]+[a-z]|[.!?,;:])){_DATA_URI_FINAL_LINE})"
+    rf"|(?:{_DATA_URI_WRAP_LINE})++(?:{_DATA_URI_FINAL_LINE})?+"
+    rf"|{_DATA_URI_SHORT_WRAP}"
+    rf"|[a-z0-9+/_-]{{1,76}}+(?={_DATA_URI_NL}){_DATA_URI_SHORT_WRAP}"
+    r"|[a-z0-9+/=_-]++"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def redact_data_uris(text: str, *, replacement: str | None = None) -> str:
+    """Replace base64 data URIs (single-line or wrapped) without swallowing following prose."""
+    if replacement is not None:
+        return _DATA_URI_RE.sub(replacement, text)
+    return _DATA_URI_RE.sub(lambda match: f"[data:{match.group(1) or 'text/plain'}]", text)
+
+
 _BINARY_KEYS = {
     "audio",
     "b64_json",
@@ -212,7 +257,8 @@ def _plain(value: Any, depth: int = 0) -> Any:
     if depth >= _MAX_DEPTH:
         return _OMITTED
     if isinstance(value, str):
-        return _SIGNED_QUERY.sub(r"\1?[REDACTED]", _DATA_URI.sub(_OMITTED, value))
+        cleaned = _DATA_URI.sub(_OMITTED, redact_data_uris(value, replacement=_OMITTED))
+        return _SIGNED_QUERY.sub(r"\1?[REDACTED]", cleaned)
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, BaseModel):

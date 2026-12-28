@@ -124,9 +124,9 @@ async def test_registered_typesafe_workspace_decision_model(providers):
 
     runtime = api.app.state.runtime
     effective = await http_models.effective_settings(runtime)
-    lm = await http_models.request_decision_lm(runtime, effective)
-    assert lm.model == "typesafe:jev-preview"
-    assert lm.kwargs["api_key"] == "test-typesafe-key"
+    async with http_models.open_decision_lm(runtime, effective) as lm:
+        assert lm.model == "typesafe:jev-preview"
+        assert lm.kwargs["api_key"] == "test-typesafe-key"
 
     route = f"/api/providers/{provider_id}"
     blocked = await client.delete(route)
@@ -242,17 +242,25 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     )
 
     qualified = f"provider/{provider_id}/gpt-4.1"
-    lm, label = await http_models.chat_model(api.app.state.runtime, providers.settings, qualified)
-    assert label == "Primary Gateway · gpt-4.1"
-    assert lm.kwargs["api_base"] == "https://gateway.example.com/v1"
-    assert lm.kwargs["api_key"] == "sk-proj-supersecretkey9a4f"
+    async with http_models.open_chat_model(
+        api.app.state.runtime, providers.settings, qualified
+    ) as (lm, label):
+        assert label == "Primary Gateway · gpt-4.1"
+        assert lm.kwargs["api_base"] == "https://gateway.example.com/v1"
+        assert lm.kwargs["api_key"] == "sk-proj-supersecretkey9a4f"
+        expected_base = lm.kwargs["api_base"]
     defaults = providers.settings.model_copy(
         update={"llm_model": qualified, "sub_llm_model": qualified}
     )
-    primary, inherited_label = await http_models.chat_model(api.app.state.runtime, defaults, None)
-    sub = await http_models.workspace_sub_lm(api.app.state.runtime, defaults)
-    assert inherited_label == label
-    assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == lm.kwargs["api_base"]
+    async with (
+        http_models.open_chat_model(api.app.state.runtime, defaults, None) as (
+            primary,
+            inherited_label,
+        ),
+        http_models.open_sub_lm(api.app.state.runtime, defaults) as sub,
+    ):
+        assert inherited_label == label
+        assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == expected_base
 
     # List returns encryption_configured & allow_private_endpoints
     listed = (await client.get("/api/providers")).json()

@@ -24,7 +24,6 @@ from dspy.lm15 import (
     TextPart,
     Usage,
 )
-from dspy.utils import BaseCallback
 from dspy.utils.dummies import DummyLM
 from dspy.utils.exceptions import AdapterParseError, LMUnexpectedError
 from pydantic import ValidationError
@@ -36,7 +35,6 @@ from fleet_rlm.agent import (
     Workspace,
     WorkspaceInputs,
     _prompt_preview,
-    _redact_data_uris,
     run_workspace_task,
 )
 from fleet_rlm.config import Settings
@@ -51,16 +49,13 @@ from fleet_rlm.memory import consolidate_memory
 from fleet_rlm.resources import BACKEND_ROOT
 from fleet_rlm.rlm import (
     TurnTelemetry,
-    WorkspaceAdapter,
     build_program,
     scoped_program,
     strip_dynamic_tool_docs,
 )
-from fleet_rlm.rlm.adapter import _as_xml
 from fleet_rlm.rlm.program import (
     _ACTION_FORMAT_GUIDANCE,
     _ACTION_GUIDANCE,
-    _LEGACY_SUB_AGENT_INSTRUCTIONS,
     _SUBMISSION_GUIDANCE,
     _TOOL_DOCS_HEADER,
     apply_submission_guidance,
@@ -77,6 +72,7 @@ from fleet_rlm.tools import (
     SubagentCompletedEvent,
     SubagentStartedEvent,
 )
+from fleet_rlm.tracing import redact_data_uris as _redact_data_uris
 from fleet_rlm.ui_stream import UiStream
 
 
@@ -122,75 +118,11 @@ async def test_each_step_sees_every_earlier_step_in_full(settings, tmp_path):
 CODE = "import os\nprint(os.listdir('files'))"
 
 
-def dsml(body: str, name: str = "code") -> str:
-    """DeepSeek's tool-call markup, as the provider returned it."""
-    call = f'<｜DSML｜ invoke name="{name}">\n{body}</｜DSML｜ invoke>'
-    return f"<｜DSML｜ calls>\n{call}\n</｜DSML｜ calls>"
-
-
-def parameter(name: str, value: str = CODE) -> str:
-    return f'<｜DSML｜ parameter name="{name}" string="true">{value}</｜DSML｜ parameter>\n'
-
-
-FENCED = f"```python\n{CODE}\n```"
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        f"<code>\n{CODE}\n</code>",
-        dsml(parameter("code")),
-        dsml(parameter("content")),
-        dsml(parameter("input", f"\n{CODE}\n")),
-        dsml(f"{CODE}\n</｜DSML｜ parameter>\n"),
-        "Let me list the files first.\n\n" + dsml(parameter("code")),
-        f"<code>\n{CODE}\n</code>\n</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>",
-        f"<code>\n{CODE}\n</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>",
-        FENCED,
-    ],
-)
-def test_adapter_reads_code_in_the_wrong_wrapper(reply):
-    parsed = WorkspaceAdapter().parse(dspy.Signature("task -> code"), reply)
-    assert parsed["code"].strip() == CODE
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "The files hold 42 rows.",
-        # An invented tool result, and a shell command.
-        dsml(f"<code>\n{CODE}\n</code>\n</｜DSML｜ parameter>\n", name="repl_output"),
-        dsml(parameter("command", "cat files/sales.csv")),
-        # Two values or two calls: which one to run is a guess.
-        dsml(parameter("code") + parameter("code", "print(2)")),
-        dsml(parameter("code")) + "\n" + dsml(parameter("code", "print(2)")),
-        # Prose around a block can claim a result that no code produced.
-        f"All 48 records are valid.\n\n{FENCED}",
-        f"{FENCED}\n\nThe total is 42.",
-        f"{FENCED}\n\nLet's run it.\n\n{FENCED}",
-        "```text\nThe total is 42.\n```",
-    ],
-)
-def test_adapter_rejects_what_is_not_one_piece_of_code(reply):
-    with pytest.raises(AdapterParseError):
-        WorkspaceAdapter().parse(dspy.Signature("task -> code"), reply)
-
-
-def test_adapter_leaves_markup_inside_code_alone():
-    code = f"sample = {dsml(parameter('code', 'print(1)'))!r}\nprint(sample)"
-    parsed = WorkspaceAdapter().parse(dspy.Signature("task -> code"), f"<code>\n{code}\n</code>")
-    assert parsed["code"].strip() == code
-
-
 @pytest.mark.parametrize(
     ("replies", "outcome"),
     [
-        ([dsml(parameter("code"))], CODE),
-        ([FENCED], CODE),
+        ([f"<code>\n{CODE}\n</code>"], CODE),
         (["I'll look first.", json.dumps({"code": CODE})], CODE),
-        # DSPy's JSON fallback gets the same wrappers back, so it reads them too.
-        (["I'll look first.", dsml(parameter("code"))], CODE),
-        (["I'll look first.", FENCED], CODE),
         (["I'll look first.", "I'll look first."], AdapterParseError),
         ([RuntimeError("provider failed")], LMUnexpectedError),
         (["visible"], AdapterParseError),
@@ -220,7 +152,7 @@ def test_action_model_calls(replies, outcome, monkeypatch):
     )
     monkeypatch.setattr("dspy.clients.execution._engine", lambda *_: (Engine(), "openai"))
     inputs = {"history": dspy.History(messages=[]), "variables_info": "", "iteration": "1/20"}
-    with dspy.context(lm=lm, adapter=WorkspaceAdapter()):
+    with dspy.context(lm=lm, adapter=dspy.XMLAdapter(use_native_function_calling=True)):
         action = dspy.RLM("task -> answer").generate_action
         if isinstance(outcome, str):
             assert action(**inputs).code.strip() == outcome
@@ -1116,53 +1048,6 @@ SUBMIT(str(dp), ["artifacts/dispatch.csv", "artifacts/summary.md"])
         assert tmp_path.joinpath("artifacts/summary.md").read_text() == "# Validated cost\n20\n"
 
 
-def test_adapter_fires_parse_callbacks_once_and_guards_non_code_signatures():
-    class ParseCounter(BaseCallback):
-        def __init__(self) -> None:
-            self.starts = 0
-            self.ends = 0
-
-        def on_adapter_parse_start(self, call_id, instance, inputs):
-            self.starts += 1
-
-        def on_adapter_parse_end(self, call_id, outputs, exception=None):
-            self.ends += 1
-
-    code_sig = dspy.Signature("task -> code")
-    answer_sig = dspy.Signature("question -> answer")
-
-    # 1. Normal WorkspaceAdapter parse fires exactly 1 start/end pair.
-    counter = ParseCounter()
-    with dspy.context(callbacks=[counter]):
-        assert WorkspaceAdapter().parse(code_sig, FENCED)["code"].strip() == CODE
-    assert (counter.starts, counter.ends) == (1, 1)
-
-    # 2. JSON fallback direct JSON parse fires exactly 1 start/end pair.
-    counter = ParseCounter()
-    fallback = WorkspaceAdapter()._make_json_adapter_fallback()
-    with dspy.context(callbacks=[counter]):
-        assert fallback.parse(code_sig, json.dumps({"code": CODE}))["code"].strip() == CODE
-    assert (counter.starts, counter.ends) == (1, 1)
-
-    # 3. JSON fallback -> XML fallback parse fires exactly 1 start/end pair.
-    counter = ParseCounter()
-    with dspy.context(callbacks=[counter]):
-        assert fallback.parse(code_sig, FENCED)["code"].strip() == CODE
-    assert (counter.starts, counter.ends) == (1, 1)
-
-    # 4. Double failure in JSON fallback still fires exactly 1 start/end pair.
-    counter = ParseCounter()
-    with dspy.context(callbacks=[counter]), pytest.raises(AdapterParseError):
-        fallback.parse(code_sig, "not json or xml")
-    assert (counter.starts, counter.ends) == (1, 1)
-
-    # 5. Signatures without a `code` output field are never rewritten by _as_xml.
-    assert _as_xml(answer_sig, FENCED) == FENCED
-    assert _as_xml(answer_sig, dsml(parameter("code"))) == dsml(parameter("code"))
-    with pytest.raises(AdapterParseError):
-        WorkspaceAdapter().parse(answer_sig, FENCED)
-
-
 def test_program_keeps_stock_dspy_sub_agent_instructions_and_scoped_parity(settings, tmp_path):
     loop = asyncio.new_event_loop()
     factory = make_interpreter_factory(LocalSandbox(tmp_path), settings, loop)
@@ -1874,46 +1759,6 @@ async def test_nested_rlm_timeout_recovers_wire_input_without_replaying_action(s
     assert result.answer == "Image:1:recover:True"
     # Root worker + initial child worker + recovered child worker, all cleaned up.
     assert len(sandbox.contexts) == 3 and set(sandbox.contexts) == set(sandbox.deleted)
-
-
-def test_pre_migration_saved_state_replaces_spawn_agent_guidance(settings):
-    base = build_program(settings, [])
-    base_sig = base.generate_action.signature
-    assert base_sig is not None
-    stock_instructions = base_sig.instructions or ""
-    start = stock_instructions.index("\nSub-agents (dspy):\n")
-    end = stock_instructions.index("\nAvailable:\n", start)
-    legacy_instructions = (
-        "Optimized domain rule: always verify totals.\n\n"
-        + stock_instructions[:start]
-        + _LEGACY_SUB_AGENT_INSTRUCTIONS
-        + stock_instructions[end:]
-    )
-    base.generate_action.signature = base_sig.with_instructions(legacy_instructions)
-    legacy_state = base.dump_state()
-
-    restored = build_program(settings, [], optimized_state=legacy_state)
-    restored_instructions = restored.generate_action.signature.instructions or ""
-    assert "spawn_agent(task)" not in restored_instructions
-    assert 'dspy.RLM("context, query -> answer")' in restored_instructions
-    assert "Optimized domain rule: always verify totals." in restored_instructions
-
-    with scoped_program(base, []) as scoped:
-        scoped_instructions = scoped.generate_action.signature.instructions or ""
-        assert "spawn_agent(task)" not in scoped_instructions
-        assert 'dspy.RLM("context, query -> answer")' in scoped_instructions
-        assert "Optimized domain rule: always verify totals." in scoped_instructions
-
-    # Slightly edited GEPA wording inside the legacy sub-agent block still upgrades cleanly.
-    edited_legacy = legacy_instructions.replace(
-        "delegate a distinct recursive workspace subtask", "run a recursive subtask"
-    )
-    base.generate_action.signature = base_sig.with_instructions(edited_legacy)
-    upgraded = build_program(settings, [], optimized_state=base.dump_state())
-    upgraded_instructions = upgraded.generate_action.signature.instructions or ""
-    assert "spawn_agent(task)" not in upgraded_instructions
-    assert 'dspy.RLM("context, query -> answer")' in upgraded_instructions
-    assert "Optimized domain rule: always verify totals." in upgraded_instructions
 
 
 async def test_telemetry_records_iteration_limit_when_last_output_starts_with_final(

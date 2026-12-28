@@ -7,7 +7,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ChatDraft } from '@/hooks/use-chat-draft'
 import type { EditorDraftStore } from '@/hooks/use-editor-drafts'
-import type { FilesPanel } from '@/hooks/use-files-panel'
+import { isInlineDocument, type FilesPanel } from '@/hooks/use-files-panel'
 import type { useProjectFiles } from '@/hooks/use-projects'
 import type { WorkspaceFiles } from '@/hooks/use-workspace-files'
 import type { FleetApi, Project, ProjectFile, Session, Skill } from '@/lib/api'
@@ -15,7 +15,6 @@ import type { ContextPlace } from '@/lib/context-place'
 import { formatFileSize } from '@/lib/file-tree'
 import type { FleetMessage } from '@/lib/messages'
 import { answerTurn, fileDraft, isRegistered, type SaveDraft } from '@/lib/save-draft'
-import { isInlineDocument } from '@/lib/workspace-browser'
 import { FilesPanelToggle } from './FilesPanelToggle'
 import { InlineMessagePreview } from './InlineMessagePreview'
 import { WorkspaceSidePanel, type ProjectViews } from './WorkspaceSidePanel'
@@ -25,8 +24,7 @@ const FilePreview = lazy(() => import('./FilePreview').then(({ FilePreview }) =>
 interface WorkspaceInspectorProps {
   api: FleetApi
   session: Session
-  /** The thread's own project. Missing outside a project. */
-  project?: Project
+  project: Project
   panel: FilesPanel
   files: WorkspaceFiles
   projectFiles: ReturnType<typeof useProjectFiles>
@@ -50,35 +48,26 @@ interface WorkspaceInspectorProps {
   onReplaceProjectChoice: (previous: ProjectFile, next: ProjectFile) => void
 }
 
-/** The Files panel content: workspace files, or a project's Threads and Context. */
+/** The Files panel content: the project's Threads and Context views. */
 export function WorkspaceInspector(props: WorkspaceInspectorProps) {
-  const { session, project, panel, files, messages, attachments, canUpload, onUpload, editorDrafts, guardNavigation } = props
+  const { project, panel, messages, canUpload, onUpload, guardNavigation } = props
   const { docked, selection } = panel
   const { inline } = selection
   const inlinePart = inline && messages.find(({ id }) => id === inline.messageId)?.parts[inline.partIndex]
   const filePreview = selection.path ? <ThreadFilePreview {...props} path={selection.path} /> : undefined
-  const editingThreadFile = Boolean(selection.path && editorDrafts.isEditing(`thread:${selection.path}`))
   return (
     <WorkspaceSidePanel
-      session={session} files={files.files} error={files.error} canUpload={canUpload}
-      attachments={docked ? undefined : attachments}
-      wide={docked} tab={selection.tab} selectedPath={selection.path}
-      reveal={selection.reveal} focusPath={selection.focus} onFocusRestored={panel.onFocusRestored}
-      folderOverrides={panel.folders}
-      project={project && projectViews(props, project, filePreview)}
-      onFolderChange={panel.setFolder}
-      onTabChange={(next) => guardNavigation(() => panel.showTab(next))}
+      project={projectViews(props, project, filePreview)}
+      canUpload={canUpload}
+      wide={docked}
       onBack={() => guardNavigation(panel.closePreview)}
       filesToggle={docked ? <FilesPanelToggle panel={panel} /> : undefined}
       onUpload={onUpload}
-      onPreview={(path) => guardNavigation(() => panel.openFile(path))}
-      onDownload={files.download}
       inlinePreview={inlinePart?.type === 'text'}
-      editingPreview={editingThreadFile}
       preview={inline && inlinePart?.type === 'text' ? (
         <InlineMessagePreview key={`${inline.messageId}:${inline.partIndex}`} text={inlinePart.text}
           onClose={docked ? panel.closePreview : undefined} />
-      ) : filePreview}
+      ) : undefined}
     />
   )
 }
@@ -142,20 +131,16 @@ function threadEditReason(archived: boolean, canUpload: boolean, kind?: string):
   return undefined
 }
 
-function ThreadFilePreview({ api, session, project, panel, files, messages, canUpload, onReview, onSkillInstalled, editorDrafts, path }: WorkspaceInspectorProps & { path: string }) {
+function ThreadFilePreview({ api, session, project, files, messages, canUpload, onReview, onSkillInstalled, editorDrafts, path }: WorkspaceInspectorProps & { path: string }) {
   const file = resolveThreadFile(files, messages, path)
   const version = file?.sha256 ?? file?.revision ?? ''
   const heading = file ? `Thread file · ${formatFileSize(file.size_bytes)}` : 'Thread file'
   const editKey = `thread:${path}`
   const isEditing = editorDrafts.isEditing(editKey)
   const pinnedSha256 = editorDrafts.getExpectedSha256(editKey)
-  const archived = Boolean(project?.archived_at)
+  const archived = Boolean(project.archived_at)
   const editable = isThreadFileEditable(file, path, canUpload, archived)
   const editDisabledReason = threadEditReason(archived, canUpload, file?.kind)
-  const onClose = panel.docked && !project ? () => {
-    editorDrafts.clearKey(editKey)
-    panel.closePreview()
-  } : undefined
   const canSaveSha = pinnedSha256 ?? file?.sha256
   const onSaveEdit = canSaveSha ? async (blob: Blob, expectedSha?: string) => {
     const shaToSend = expectedSha ?? pinnedSha256 ?? file?.sha256
@@ -168,9 +153,8 @@ function ThreadFilePreview({ api, session, project, panel, files, messages, canU
   return (
     <Deferred fallback={<Skeleton role="status" aria-label="Loading preview" className="m-3 h-32 motion-reduce:animate-none" />}>
       <FilePreview
-        key={`${path}:${isEditing ? 'editing' : version}`} api={api} projectId={project?.id} sessionId={session.id} path={path}
-        heading={project && heading}
-        onClose={onClose}
+        key={`${path}:${isEditing ? 'editing' : version}`} api={api} sessionId={session.id} path={path}
+        heading={heading}
         onDownload={() => api.downloadFile(session.id, path)}
         onSkillInstalled={onSkillInstalled}
         canEdit={editable}
@@ -183,7 +167,7 @@ function ThreadFilePreview({ api, session, project, panel, files, messages, canU
         draft={editorDrafts.getDraft(editKey)}
         onDraftChange={(next) => editorDrafts.setDraft(editKey, next)}
         onSaveEdit={onSaveEdit}
-        actions={project && isRegistered(file) && (
+        actions={isRegistered(file) && (
           <IconButton label={`Save ${path} to project`} tooltip="Save to project"
             onClick={(event) => onReview(fileDraft(api, session, file, answerTurn(messages, file.origin_run_id)), event.currentTarget)}>
             <FolderUp />

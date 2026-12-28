@@ -9,20 +9,17 @@ const ThreadMenu = lazy(() => import('@/components/SessionActionDialogs').then((
 
 export function ChatHeader({ session, project, panel, busy, onRename, onDelete }: {
   session: Session
-  /** The thread's own project. Missing outside a project. */
-  project?: Project
+  project: Project
   panel: FilesPanel
   /** Whether a run, an upload or a save to the project is under way. */
   busy: boolean
   onRename: (title: string) => Promise<Session>
-  onDelete?: () => Promise<void>
+  onDelete: () => Promise<void>
 }) {
-  const parent = project && !project.archived_at ? { label: project.name, to: `/projects/${project.id}` } : undefined
+  const parent = !project.archived_at ? { label: project.name, to: `/projects/${project.id}` } : undefined
   return (
     <PageHeader title={session.title} parent={parent}>
-      {project && onDelete && (
-        <Deferred fallback={null}><ThreadMenu session={session} disabled={busy} rename={onRename} remove={onDelete} /></Deferred>
-      )}
+      <Deferred fallback={null}><ThreadMenu session={session} disabled={busy} rename={onRename} remove={onDelete} /></Deferred>
       {!panel.docked && <FilesPanelToggle panel={panel} />}
     </PageHeader>
   )

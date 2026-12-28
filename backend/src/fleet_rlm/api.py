@@ -45,16 +45,6 @@ from .tracing import tracking_client
 _LOG = logging.getLogger(__name__)
 
 
-async def _close_lm(model: dspy.BaseLM) -> None:
-    aclose = getattr(model, "aclose", None)
-    if callable(aclose):
-        await aclose()
-        return
-    close = getattr(model, "close", None)
-    if callable(close):
-        close()
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = Settings()
@@ -69,11 +59,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         turn_semaphore = asyncio.Semaphore(settings.max_concurrent_turns_per_worker)
         async with AsyncExitStack() as clients:
             lm = llm.settings_lm(settings, settings.llm_model)
-            clients.push_async_callback(_close_lm, lm)
+            clients.push_async_callback(llm.close_lm, lm)
             sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
-            clients.push_async_callback(_close_lm, sub_lm)
+            clients.push_async_callback(llm.close_lm, sub_lm)
             decision_lm = dspy.LM(settings.decision_model)
-            clients.push_async_callback(_close_lm, decision_lm)
+            clients.push_async_callback(llm.close_lm, decision_lm)
             storage = clients.enter_context(closing(ObjectStorage(settings)))
             daytona = await clients.enter_async_context(make_daytona_client(settings))
             runtime = Runtime(

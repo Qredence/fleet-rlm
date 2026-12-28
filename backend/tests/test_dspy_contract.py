@@ -5,7 +5,7 @@ import importlib
 from pathlib import Path
 
 import dspy
-from dspy.lm15 import LMRouter, Message, Response, RouterConfig, Usage, registered_providers
+from dspy.lm15 import LMRouter, RouterConfig, registered_providers
 from dspy.utils import DummyLM
 
 from fleet_rlm.resources import PACKAGE_ROOT
@@ -71,8 +71,14 @@ def _private_dspy_uses(path: Path):
                     yield (
                         f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} {node.module}.{alias.name}"
                     )
-        elif isinstance(node, ast.Attribute) and node.attr in RLM_PRIVATE:
+        elif isinstance(node, ast.Attribute) and (
+            node.attr in RLM_PRIVATE or node.attr == "_make_json_adapter_fallback"
+        ):
             yield f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} .{node.attr}"
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+            node.name == "_make_json_adapter_fallback"
+        ):
+            yield f"{path.relative_to(PACKAGE_ROOT)}:{node.lineno} def {node.name}"
 
 
 def test_no_private_dspy_imports_or_rlm_private_accesses():
@@ -137,33 +143,3 @@ def test_public_lm15_router_and_lm_capabilities():
     assert dspy.LM("openai/gpt-4.1").supports_reasoning is False
     assert dspy.LM("typesafe:jev-latest").supports_decision_requests is True
     assert dspy.LM("openai/gpt-5.4").supports_decision_requests is False
-
-
-def test_xml_adapter_uses_make_json_adapter_fallback():
-    called = []
-
-    class CustomFallback(dspy.JSONAdapter):
-        def __call__(self, *args, **kwargs):
-            called.append(True)
-            return super().__call__(*args, **kwargs)
-
-    class CustomXML(dspy.XMLAdapter):
-        def _make_json_adapter_fallback(self):
-            return CustomFallback()
-
-    replies = iter(["not xml", '{"answer": "7"}'])
-
-    class StubEngine:
-        def complete(self, request):
-            return Response(
-                id=None,
-                model=request.model,
-                message=Message.assistant(next(replies)),
-                finish_reason="stop",
-                usage=Usage(),
-            )
-
-    lm = dspy.BaseLM(model="openai/stub", model_type="chat", cache=False, engine=StubEngine())
-    out = CustomXML()(lm, {}, dspy.Signature("task -> answer"), [], {"task": "Add"})
-    assert called == [True]
-    assert out == [{"answer": "7"}]

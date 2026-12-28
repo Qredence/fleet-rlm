@@ -25,18 +25,18 @@ EXACT_MODEL = "typesafe:jev-1.14.0"
 
 
 @pytest.mark.parametrize(
-    ("value", "action", "probability", "scope", "saved_action", "approved"),
+    ("value", "action", "probability", "existing_approved", "saved_action", "approved"),
     [
-        (False, "insert", 0.4, "global", "skip", False),
-        (True, "skip", 0.99, "global", "skip", False),
-        (True, "update", 0.899, "session", "insert", False),
-        (True, "update", 0.90, "session", "update", True),
-        (True, "update", 0.99, "global", "insert", True),
-        (True, "insert", None, "global", "insert", False),
+        (False, "insert", 0.4, False, "skip", False),
+        (True, "skip", 0.99, False, "skip", False),
+        (True, "update", 0.899, False, "update", False),
+        (True, "update", 0.899, True, "insert", False),
+        (True, "update", 0.90, True, "update", True),
+        (True, "insert", None, False, "insert", False),
     ],
 )
 async def test_memory_gate(
-    settings, monkeypatch, value, action, probability, scope, saved_action, approved
+    settings, monkeypatch, value, action, probability, existing_approved, saved_action, approved
 ):
     selected = dspy.LM("openai/selected")
     gate = dspy.Predict(MemoryGate)
@@ -47,25 +47,25 @@ async def test_memory_gate(
     async def predict(self, **kwargs):
         called.append(self.signature)
         assert len(kwargs["existing_memories"]) == 3
+        assert all(set(item) == {"id", "content", "status"} for item in kwargs["existing_memories"])
         assert len(kwargs["task"]) == 2000
         if self.signature is DistillMemory:
             assert dspy.settings.lm is selected
             assert isinstance(dspy.settings.adapter, dspy.JSONAdapter)
             assert kwargs["config"] == {"cache": False}
-            assert kwargs["scope"] == scope
+            assert "scope" not in kwargs
             return SimpleNamespace(content="The CSV uses EUR.", supersedes_id="current")
         assert self.fields["worth_saving"]["threshold"] == 0.6
         assert kwargs["lm"].model == EXACT_MODEL
         return SimpleNamespace(
             worth_saving=SimpleNamespace(value=value, probability=probability),
             action=SimpleNamespace(value=action),
-            scope=SimpleNamespace(value=scope),
         )
 
     monkeypatch.setattr(dspy.Predict, "aforward", predict)
     save = AsyncMock()
     memories = [
-        {"id": item, "content": "Uses USD", "scope": "session"}
+        {"id": item, "content": "Uses USD", "scope": "project", "approved": existing_approved}
         for item in ["current", "two", "three", "four"]
     ]
     candidate = await consolidate_memory(
@@ -78,11 +78,7 @@ async def test_memory_gate(
         decision_lm=dspy.LM(EXACT_MODEL),
         state=state,
     )
-    assert (candidate.action, candidate.scope, candidate.approved) == (
-        saved_action,
-        scope,
-        approved,
-    )
+    assert (candidate.action, candidate.approved) == (saved_action, approved)
     assert candidate.worth_saving == value and candidate.probability == probability
     if saved_action == "skip":
         save.assert_not_awaited()
@@ -94,7 +90,7 @@ async def test_memory_gate(
         assert candidate.supersedes_id == ("current" if saved_action == "update" else None)
 
 
-async def test_memory_gate_updates_pending_in_place_without_touching_approved(
+async def test_memory_gate_updates_pending_in_place_without_touching_approved_or_global(
     settings, monkeypatch
 ):
     seen_statuses: list[list[str]] = []
@@ -105,9 +101,8 @@ async def test_memory_gate_updates_pending_in_place_without_touching_approved(
             return SimpleNamespace(content="Refined memory fact.", supersedes_id=target_id)
         seen_statuses.append([item["status"] for item in kwargs["existing_memories"]])
         return SimpleNamespace(
-            worth_saving=SimpleNamespace(value=True, probability=0.75),
+            worth_saving=SimpleNamespace(value=True, probability=0.95),
             action=SimpleNamespace(value="update"),
-            scope=SimpleNamespace(value="global"),
         )
 
     monkeypatch.setattr(dspy.Predict, "aforward", predict)
@@ -115,23 +110,24 @@ async def test_memory_gate_updates_pending_in_place_without_touching_approved(
         settings,
         "remember it",
         "Remembered.",
-        [{"id": "pending-1", "content": "Old pending.", "scope": "global", "approved": False}],
+        [{"id": "pending-1", "content": "Old pending.", "scope": "project", "approved": False}],
         decision_lm=dspy.LM("typesafe:jev-latest"),
     )
     assert pending_candidate.action == "update"
     assert pending_candidate.supersedes_id == "pending-1"
-    assert pending_candidate.approved is False
+    assert pending_candidate.approved is True
 
-    approved_candidate = await consolidate_memory(
+    # Global facts are read-only deduplication context and can never be superseded.
+    global_candidate = await consolidate_memory(
         settings,
         "remember it",
         "Remembered.",
-        [{"id": "approved-1", "content": "Approved rule.", "scope": "global", "approved": True}],
+        [{"id": "global-1", "content": "Global rule.", "scope": "global", "approved": True}],
         decision_lm=dspy.LM("typesafe:jev-latest"),
     )
-    assert approved_candidate.action == "insert"
-    assert approved_candidate.supersedes_id is None
-    assert approved_candidate.approved is False
+    assert global_candidate.action == "insert"
+    assert global_candidate.supersedes_id is None
+    assert global_candidate.approved is True
     assert seen_statuses == [["pending"], ["approved"]]
 
 
@@ -140,7 +136,6 @@ def test_memory_calibration_v2_validation_and_fallbacks():
     tuned.fields = {
         "worth_saving": {"threshold": 0.35},
         "action": {"weights": {"insert": 1.2, "update": 0.8, "skip": 1.0}},
-        "scope": {"weights": {"global": 1.1, "session": 0.9}},
     }
     calibration = memory_calibration(tuned, EXACT_MODEL)
     assert calibration.version == 2
@@ -209,37 +204,26 @@ def test_memory_calibration_applies():
         SimpleNamespace(
             worth_saving=SimpleNamespace(value="yes", probability=0.8),
             action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="global"),
         ),
         SimpleNamespace(
             worth_saving=SimpleNamespace(value=True, probability=-0.1),
             action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="global"),
         ),
         SimpleNamespace(
             worth_saving=SimpleNamespace(value=True, probability=1.1),
             action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="global"),
         ),
         SimpleNamespace(
             worth_saving=SimpleNamespace(value=True, probability=float("nan")),
             action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="global"),
         ),
         SimpleNamespace(
             worth_saving=SimpleNamespace(value=True, probability=True),
             action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="global"),
         ),
         SimpleNamespace(
             worth_saving=SimpleNamespace(value=True, probability=0.8),
             action=SimpleNamespace(value="delete"),
-            scope=SimpleNamespace(value="global"),
-        ),
-        SimpleNamespace(
-            worth_saving=SimpleNamespace(value=True, probability=0.8),
-            action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="organization"),
         ),
     ],
 )
@@ -267,7 +251,6 @@ async def test_memory_approval_stays_independent_of_reanchor_threshold(settings,
         return SimpleNamespace(
             worth_saving=SimpleNamespace(value=True, probability=next(probabilities)),
             action=SimpleNamespace(value="insert"),
-            scope=SimpleNamespace(value="global"),
         )
 
     monkeypatch.setattr(dspy.Predict, "aforward", predict)
@@ -295,7 +278,7 @@ async def test_memory_approval_stays_independent_of_reanchor_threshold(settings,
 
 async def test_distill_memory_literal_inputs_and_bounded_parse_retry(settings, monkeypatch):
     assert DistillMemory.input_fields["action"].annotation == Literal["insert", "update", "skip"]
-    assert DistillMemory.input_fields["scope"].annotation == Literal["global", "session"]
+    assert "scope" not in DistillMemory.input_fields
 
     attempts = 0
     observed: list[tuple[type[dspy.Adapter], dict]] = []
@@ -306,7 +289,6 @@ async def test_distill_memory_literal_inputs_and_bounded_parse_retry(settings, m
             return SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True, probability=0.95),
                 action=SimpleNamespace(value="insert"),
-                scope=SimpleNamespace(value="global"),
             )
         attempts += 1
         observed.append((type(dspy.settings.adapter), kwargs["config"]))
@@ -339,7 +321,6 @@ async def test_distill_memory_literal_inputs_and_bounded_parse_retry(settings, m
             return SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True, probability=0.95),
                 action=SimpleNamespace(value="insert"),
-                scope=SimpleNamespace(value="global"),
             )
         double_attempts += 1
         raise AdapterParseError("JSONAdapter", DistillMemory, "still bad json")

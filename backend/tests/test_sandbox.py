@@ -10,7 +10,9 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from daytona.v2.errors import SandboxTerminalStateError
+from daytona.v2 import Resources
+from daytona.v2.errors import QueueTimeoutError, SandboxTerminalStateError
+from pydantic import ValidationError
 from support.sandbox import LocalSandbox
 
 from fleet_rlm.interpreter import (
@@ -49,29 +51,34 @@ async def test_provisioning_and_reuse(settings, tmp_path):
     assert "env" not in args and "volumes" not in args
     assert args["network_policy"] == {"block_all": True, "allow_domains": []}
     assert args["lifecycle_policy"]["on_idle_timeout"] == "delete"
+    assert args["resources"] == Resources(
+        cpu=1.0,
+        cpu_max=1.0,
+        memory_mib=2048,
+        memory_max_mib=2048,
+        disk_mib=10240,
+        disk_max_mib=10240,
+    )
     assert args["labels"] == {"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")}
     sandbox.refresh_data.reset_mock()
+    # Matching fleet-dspy label fast-paths started sandboxes with 0 refresh_data and 0 process.run.
     assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
-    # Legacy unlabeled started sandboxes skip redundant refresh_data() and run the guest probe once.
     sandbox.refresh_data.assert_not_awaited()
+    sandbox.process.run.assert_awaited_once()
     daytona.v2.get.reset_mock()
     assert await allocate_session_sandbox(daytona, settings, name, recovering=True) is sandbox
     create.assert_awaited_once()
     daytona.v2.find_by_name.assert_awaited_once_with(name, region=settings.daytona_region)
     daytona.v2.get.assert_awaited_once_with(sandbox.id)
     sandbox.wait.assert_not_awaited()
-    assert sandbox.process.run.await_count == 2
     sandbox.process.run.reset_mock()
-    # Matching fleet-dspy label fast-paths started sandboxes with 0 refresh_data and 0 process.run.
-    sandbox.labels = {"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")}
-    assert await reusable_session_sandbox(daytona, sandbox.id) is sandbox
-    sandbox.refresh_data.assert_not_awaited()
-    sandbox.process.run.assert_not_awaited()
-    # Mismatched fleet-dspy label immediately retires without spawning a probe process.
-    sandbox.labels = {"fleet-runtime": "v2", "fleet-dspy": "3.5.0"}
-    assert await reusable_session_sandbox(daytona, sandbox.id) is None
-    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
-    sandbox.process.run.assert_not_awaited()
+    # Unlabeled or mismatched started sandboxes immediately retire without spawning a probe process.
+    for stale_labels in (None, {"fleet-runtime": "v2", "fleet-dspy": "3.5.0"}):
+        daytona.v2.delete.reset_mock()
+        sandbox.labels = stale_labels
+        assert await reusable_session_sandbox(daytona, sandbox.id) is None
+        daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+        sandbox.process.run.assert_not_awaited()
     daytona.v2.delete.reset_mock()
     sandbox.labels = None
     sandbox.state = "starting"
@@ -126,20 +133,23 @@ async def test_reusable_session_sandbox_skips_delete_for_gone_vms_and_discards_b
     assert await reusable_session_sandbox(daytona, sandbox.id) is None
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
-    # A stale image probe (exit code 42 -> StaleImageError) discards the VM.
+    # A stale image probe (exit code 42 -> StaleImageError) on a starting VM discards the VM.
     daytona.v2.delete.reset_mock()
-    sandbox.state = "started"
+    sandbox.state = "starting"
     sandbox.labels = None
+    sandbox.wait = AsyncMock()
+    sandbox.refresh_data = AsyncMock(side_effect=lambda: setattr(sandbox, "state", "started"))
     sandbox.process = SimpleNamespace(run=AsyncMock(return_value=SimpleNamespace(exit_code=42)))
     assert await reusable_session_sandbox(daytona, sandbox.id) is None
     daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
-    # A stale labeled VM whose teardown times out must still allow a fresh workspace.
-    daytona.v2.delete.reset_mock()
-    sandbox.state = "started"
-    sandbox.labels = {"fleet-dspy": "3.5.0"}
-    assert await reusable_session_sandbox(daytona, sandbox.id) is None
-    daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
+    # A stale or unlabeled started VM whose teardown times out still allows a fresh workspace.
+    for labels in (None, {"fleet-dspy": "3.5.0"}):
+        daytona.v2.delete.reset_mock()
+        sandbox.state = "started"
+        sandbox.labels = labels
+        assert await reusable_session_sandbox(daytona, sandbox.id) is None
+        daytona.v2.delete.assert_awaited_once_with(sandbox.id, timeout=30)
 
 
 async def test_retire_session_sandbox_skips_deleting_and_guards_live_failures(tmp_path):
@@ -378,8 +388,14 @@ async def test_daytona_create_retries_a_capacity_refusal(
 
 
 @pytest.mark.parametrize("cleanup_error", [None, DaytonaError("delete failed")])
-async def test_sandbox_that_fails_during_create_is_deleted(settings, cleanup_error):
-    failure = SandboxTerminalStateError("failed-vm", "error", operation="create")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        SandboxTerminalStateError("failed-vm", "error", operation="create"),
+        QueueTimeoutError("failed-vm", "queued", operation="create"),
+    ],
+)
+async def test_sandbox_that_fails_during_create_is_deleted(settings, failure, cleanup_error):
     daytona = SimpleNamespace(
         v2=SimpleNamespace(
             create=AsyncMock(side_effect=failure), delete=AsyncMock(side_effect=cleanup_error)
@@ -389,6 +405,12 @@ async def test_sandbox_that_fails_during_create_is_deleted(settings, cleanup_err
         await allocate_session_sandbox(daytona, settings, "fleet-pending")
     assert caught.value.__cause__ is failure
     daytona.v2.delete.assert_awaited_once_with("failed-vm", timeout=30)
+
+
+def test_daytona_resource_settings_require_half_step_increments(settings):
+    for field in ("daytona_cpu", "daytona_memory_gib"):
+        with pytest.raises(ValidationError, match="multiple of 0.5"):
+            type(settings).model_validate({**settings.model_dump(), field: 1.25})
 
 
 @pytest.mark.parametrize("batch_outcome", ["complete", "partial", "missing_route"])

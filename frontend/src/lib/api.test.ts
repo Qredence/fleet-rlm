@@ -54,4 +54,24 @@ describe('skill endpoints', () => {
       { headers: { Authorization: 'Bearer tok' }, signal },
     )
   })
+
+  it('sends project_id on createSession and scope on installSkill', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ id: 's1', project_id: 'p1', name: 'my-skill', description: 'desc' }, { status: 201 }))
+    vi.stubGlobal('fetch', fetch)
+    const api = createApi('tok')
+
+    await api.createSession('p1')
+    await api.createSession('p1', 'Budget')
+    await api.installSkill('s1', 'artifacts/my-skill/SKILL.md', 'a'.repeat(64))
+    await api.installSkill('s1', 'artifacts/my-skill/SKILL.md', 'a'.repeat(64), 'global')
+
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ project_id: 'p1' })
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({ project_id: 'p1', title: 'Budget' })
+    expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body))).toEqual({
+      session_id: 's1', path: 'artifacts/my-skill/SKILL.md', sha256: 'a'.repeat(64), scope: 'project',
+    })
+    expect(JSON.parse(String(fetch.mock.calls[3]?.[1]?.body))).toEqual({
+      session_id: 's1', path: 'artifacts/my-skill/SKILL.md', sha256: 'a'.repeat(64), scope: 'global',
+    })
+  })
 })

@@ -15,9 +15,11 @@ from fleet_rlm.workspace_files import (
     ArtifactPublicationLimit,
     ArtifactScanLimit,
     ArtifactSizeMismatch,
+    WorkspaceBrowseLimit,
     collect_workspace_artifacts,
     download_workspace_file,
     list_new_artifacts,
+    list_workspace_files,
     reconcile_managed_workspace,
     stage_verified_file,
     stage_workspace_bytes,
@@ -129,9 +131,8 @@ async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch, sett
 
 async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeypatch):
     monkeypatch.setenv("DAYTONA_V2_API_URL", "https://daytona.invalid")
-    with pytest.raises(ValueError, match="Unset DAYTONA_V2_API_URL"):
-        async with make_daytona_client(settings):
-            pytest.fail("The v2 endpoint override was accepted")
+    async with make_daytona_client(settings) as client:
+        assert hasattr(client, "v2")
     monkeypatch.delenv("DAYTONA_V2_API_URL", raising=False)
     async with make_daytona_client(settings) as client:
         assert hasattr(client, "v2")
@@ -356,3 +357,41 @@ async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismat
     os.mkfifo(fifo)
     await rejected({str(fifo): (good[0], 0)})
     await verify_staged_files(sandbox, files, timeout=10)
+
+
+async def test_list_workspace_files_prunes_git_artifacts_symlinks_handles_deep_nesting_and_limit(
+    tmp_path, monkeypatch
+):
+    workspace = tmp_path / "workspace"
+    (workspace / ".git" / "objects").mkdir(parents=True)
+    (workspace / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (workspace / "artifacts").mkdir()
+    (workspace / "artifacts" / "out.txt").write_text("artifact")
+    (workspace / "repo" / ".git" / "objects").mkdir(parents=True)
+    (workspace / "repo" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (workspace / "repo" / "sub").mkdir(parents=True)
+    (workspace / "repo" / "sub" / "main.py").write_text("print(1)\n")
+    deep = workspace.joinpath(*(f"d{i}" for i in range(40)))
+    deep.mkdir(parents=True)
+    (deep / "leaf.txt").write_text("deep")
+    (workspace / "top.txt").write_text("top")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (workspace / "linked-dir").symlink_to(outside, target_is_directory=True)
+    (workspace / "linked-file.txt").symlink_to(outside / "secret.txt")
+
+    sandbox = LocalSandbox(workspace)
+    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(workspace))
+    listed = await list_workspace_files(sandbox, timeout=10)
+    deep_rel = "/".join(f"d{i}" for i in range(40)) + "/leaf.txt"
+    assert [entry["path"] for entry in listed] == ["top.txt", deep_rel, "repo/sub/main.py"]
+    assert all(entry["revision"] for entry in listed)
+
+    overflow = SimpleNamespace(
+        process=SimpleNamespace(
+            run=AsyncMock(return_value=SimpleNamespace(exit_code=0, stdout="null"))
+        )
+    )
+    with pytest.raises(WorkspaceBrowseLimit, match="5,000 files"):
+        await list_workspace_files(overflow, timeout=10)

@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import os
 from collections.abc import AsyncGenerator
 from contextlib import (
     asynccontextmanager,
@@ -18,6 +17,7 @@ from daytona.v2 import (
     DaytonaError,
     NotFoundError,
     ProcessResult,
+    Resources,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
@@ -36,8 +36,6 @@ ARTIFACTS = f"{WORKSPACE}/artifacts"
 
 @asynccontextmanager
 async def make_daytona_client(settings: Settings) -> AsyncGenerator[AsyncDaytona]:
-    if "DAYTONA_V2_API_URL" in os.environ:
-        raise ValueError("Unset DAYTONA_V2_API_URL for Daytona v2")
     shared_mlflow_provider = (
         settings.mlflow_tracking_uri and not MLFLOW_USE_DEFAULT_TRACER_PROVIDER.get()
     )
@@ -49,6 +47,7 @@ async def make_daytona_client(settings: Settings) -> AsyncGenerator[AsyncDaytona
         DaytonaConfig(
             api_key=settings.daytona_api_key.get_secret_value(),
             request_timeout=30,
+            max_response_bytes=64 * 1024 * 1024,
             otel_enabled=sdk_otel,
         )
     ) as daytona:
@@ -75,12 +74,22 @@ async def _create_sandbox(
     daytona: AsyncDaytona, settings: Settings, name: str, *, spot: bool = False
 ) -> AsyncSandbox:
     """Create a sandbox, retrying capacity refusals and deleting one that fails to start."""
+    memory_mib = int(round(settings.daytona_memory_gib * 1024))
+    disk_mib = settings.daytona_disk_gib * 1024
     try:
         return await daytona.v2.create(
             settings.daytona_image,
             name=name,
             region=settings.daytona_region,
             spot=spot,
+            resources=Resources(
+                cpu=settings.daytona_cpu,
+                cpu_max=settings.daytona_cpu,
+                memory_mib=memory_mib,
+                memory_max_mib=memory_mib,
+                disk_mib=disk_mib,
+                disk_max_mib=disk_mib,
+            ),
             create_timeout_seconds=110,
             # Covers retries while Daytona is out of capacity. Zero would disable them.
             wait_seconds=30,
@@ -98,7 +107,8 @@ async def _create_sandbox(
         )
     except SandboxTerminalStateError as error:
         # No handle is returned, and the failed sandbox holds its name's key until deleted.
-        await discard_sandbox(daytona, error.sandbox_id)
+        if error.sandbox_id:
+            await discard_sandbox(daytona, error.sandbox_id)
         raise
 
 
@@ -276,9 +286,7 @@ async def _reuse_outcome(sandbox: AsyncSandbox) -> _ReuseOutcome:
         return "gone"
     if sandbox.state == "started":
         stamped = (sandbox.labels or {}).get("fleet-dspy")
-        if stamped == version("dspy"):
-            return "ready"
-        return await _prepare_reusable_sandbox(sandbox) if stamped is None else "discard"
+        return "ready" if stamped == version("dspy") else "discard"
     if sandbox.state in _STARTING_SANDBOX_STATES:
         return await _prepare_reusable_sandbox(sandbox)
     if sandbox.state in _TERMINAL_SANDBOX_STATES:

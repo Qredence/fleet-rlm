@@ -20,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { errorMessage, type FleetApi, type Skill } from '@/lib/api'
 import { formatFileSize } from '@/lib/file-tree'
-import { isInlineDocument } from '@/lib/workspace-browser'
+import { isInlineDocument } from '@/hooks/use-files-panel'
 import { DocxPreview } from './DocxPreview'
 import type { DocumentFormat, EditorDraft } from './editor/types'
 import { InlineMessagePages } from './InlineMessagePreview'
@@ -148,7 +148,6 @@ export interface FilePreviewEditProps {
 
 export function FilePreview({
   api,
-  projectId,
   path,
   onClose,
   onDownload,
@@ -169,7 +168,6 @@ export function FilePreview({
   ...source
 }: (ThreadFile | LoadedFile) & FilePreviewEditProps & {
   api: FleetApi
-  projectId?: string
   path: string
   onClose?: () => void
   onDownload: () => Promise<void>
@@ -181,8 +179,8 @@ export function FilePreview({
   const [preview, setPreview] = useState<Preview>()
   const [downloadError, setDownloadError] = useState('')
   const [downloading, setDownloading] = useState(false)
-  const [installing, setInstalling] = useState(false)
-  const [installed, setInstalled] = useState<Skill>()
+  const [installing, setInstalling] = useState<'project' | 'global' | null>(null)
+  const [installed, setInstalled] = useState<{ skill: Skill; scope: 'project' | 'global' }>()
   const [installError, setInstallError] = useState('')
   const [localEditing, setLocalEditing] = useState(false)
   const [localPinnedSha, setLocalPinnedSha] = useState<string>()
@@ -317,18 +315,18 @@ export function FilePreview({
     }
   }
 
-  async function install(sha256: string) {
-    if (source.load) return
+  async function install(sha256: string, scope: 'project' | 'global') {
+    if (source.load || installing !== null) return
     setInstallError('')
-    setInstalling(true)
+    setInstalling(scope)
     try {
-      const skill = await api.installSkill(source.sessionId, path, sha256)
+      const skill = await api.installSkill(source.sessionId, path, sha256, scope)
       source.onSkillInstalled(skill)
-      setInstalled(skill)
+      setInstalled({ skill, scope })
     } catch (failure) {
       setInstallError(errorMessage(failure))
     } finally {
-      setInstalling(false)
+      setInstalling(null)
     }
   }
 
@@ -425,9 +423,14 @@ export function FilePreview({
         </div>
         <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
           {skillDigest && !installed && (
-            <Button size="xs" disabled={installing} onClick={() => void install(skillDigest)}>
-              <PackagePlus data-icon="inline-start" /> {installing ? 'Installing…' : projectId ? 'Install in project' : 'Install skill'}
-            </Button>
+            <>
+              <Button size="xs" disabled={installing !== null} onClick={() => void install(skillDigest, 'project')}>
+                <PackagePlus data-icon="inline-start" /> {installing === 'project' ? 'Installing…' : 'Install in project'}
+              </Button>
+              <Button size="xs" variant="outline" disabled={installing !== null} onClick={() => void install(skillDigest, 'global')}>
+                {installing === 'global' ? 'Installing…' : 'Install globally'}
+              </Button>
+            </>
           )}
           {editing ? (
             <>
@@ -475,7 +478,7 @@ export function FilePreview({
       {installError && <Alert variant="destructive"><AlertDescription>{installError}</AlertDescription></Alert>}
       {installed && (
         <p role="status" className="shrink-0 border-b px-3 py-2 text-sm">
-          Installed /{installed.name}. {projectId ? 'Available to threads in this project.' : 'Available in Skills for all sessions.'}
+          Installed /{installed.skill.name}. {installed.scope === 'global' ? 'Available to threads in every project.' : 'Available to threads in this project.'}
         </p>
       )}
       {editing && editableFormat ? (

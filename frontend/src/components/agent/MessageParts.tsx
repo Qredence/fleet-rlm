@@ -10,7 +10,7 @@ import {
 import type { Memory } from '@/lib/api'
 import type { FleetPart, RunActivity, WorkspaceFileEntry } from '@/lib/messages'
 import { runActivityTitle } from '@/lib/run-activity'
-import { isInlineDocument } from '@/lib/workspace-browser'
+import { isInlineDocument } from '@/hooks/use-files-panel'
 import { FileTree } from './FileTree'
 import { PythonToolTrace } from './PythonToolTrace'
 import { SubagentTrace } from './SubagentTrace'

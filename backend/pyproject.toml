@@ -39,7 +39,7 @@ dependencies = [
     "dspy==3.5.1",
     "gepa>=0.1.4,<0.2",
     "pillow>=13.0.0,<14",
-    "daytona[otel]==2.15.0",
+    "daytona[otel]==2.20.0",
     "boto3>=1.43.0,<2",
     "sqlalchemy[asyncio]>=2.1.9,<2.2",
     "alembic>=1.20.1,<2",
@@ -71,13 +71,16 @@ build-backend = "hatchling.build"
 dev = [
     # The full package adds the MLflow server and the plotting libraries that skill tests import.
     "mlflow>=3.18.0,<3.20",
-    "httpx2>=2.16.2",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
     "ruff>=0.9.0",
     "import-linter>=2.1",
     "ty>=1.1.0",
+    "httpx2>=2.16.2",
 ]
+
+[tool.fastapi]
+entrypoint = "fleet_rlm.api:app"
 
 [tool.ruff]
 target-version = "py313"
@@ -91,6 +94,7 @@ extend-select = [
     "PGH003", "PGH004", "RUF100",
     "PLE1205", "PLE1206", "RUF012",
     "PT011", "PT012",
+    "FAST",
 ]
 
 [tool.ruff.lint.mccabe]

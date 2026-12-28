@@ -1,6 +1,5 @@
 """The checks a dataset row can declare for its answer and files."""
 
-from collections.abc import Callable, Mapping
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -11,17 +10,11 @@ from pydantic import (
     PlainValidator,
     SerializerFunctionWrapHandler,
     TypeAdapter,
-    ValidationInfo,
-    WrapValidator,
     model_serializer,
     model_validator,
 )
 
 from ..skills import MAX_SKILL_BYTES
-
-# The validation context for a row of a saved dataset. Up to 0.17.0 Fleet saved checks that an
-# upload may no longer have, such as one with an unknown field. There they keep their old meaning.
-SAVED = object()
 
 
 def nonblank(value: object) -> str:
@@ -37,22 +30,13 @@ type _Listed[T] = Annotated[list[T], BeforeValidator(lambda value: value or [])]
 type _Texts = _Listed[AnyText]
 
 
-def _or_saved(read: Callable[[Any], object]) -> WrapValidator:
-    """Skip the rules listed before this one in a saved row, and `read` its value instead."""
-    return WrapValidator(
-        lambda value, check, info: read(value) if info.context is SAVED else check(value)
-    )
-
-
-def _nonempty[T](value: T, info: ValidationInfo) -> T:
-    if not value and info.context is not SAVED:
+def _nonempty[T](value: T) -> T:
+    if not value:
         raise ValueError("must not be empty")
     return value
 
 
-type _CheckText = Annotated[
-    str, Field(coerce_numbers_to_str=True), AfterValidator(nonblank), _or_saved(str)
-]
+type _CheckText = Annotated[str, Field(coerce_numbers_to_str=True), AfterValidator(nonblank)]
 type _Alternatives = Annotated[
     list[_CheckText],
     AfterValidator(_nonempty),
@@ -61,12 +45,7 @@ type _Alternatives = Annotated[
 
 
 class _Check(BaseModel, extra="forbid"):
-    @model_validator(mode="before")
-    @classmethod
-    def _skip_unknown(cls, value: Any, info: ValidationInfo) -> Any:
-        if info.context is SAVED and isinstance(value, Mapping):
-            return {key: value[key] for key in cls.model_fields if key in value}
-        return value
+    pass
 
 
 class SkillCheck(_Check):
@@ -94,7 +73,7 @@ class ArtifactCheck(_Check):
 
     svg_labels: _Listed[_CheckText] = []
     svg_bars: SvgBars | None = None
-    png_nonblank: Annotated[bool, Field(strict=True), _or_saved(bool)] = False
+    png_nonblank: Annotated[bool, Field(strict=True)] = False
     min_size: int = 100
     json_equals: Any = None
     abs_tol: float = 0.0
@@ -114,8 +93,8 @@ class ArtifactCheck(_Check):
         )
 
     @model_validator(mode="after")
-    def _check_content(self, info: ValidationInfo) -> Self:
-        if self.model_fields_set and not self._has_content_check() and info.context is not SAVED:
+    def _check_content(self) -> Self:
+        if self.model_fields_set and not self._has_content_check():
             raise ValueError("specify a content check or use true for file existence")
         return self
 
@@ -126,11 +105,9 @@ class ArtifactCheck(_Check):
         return handler(self)
 
 
-def _file_check(value: object, info: ValidationInfo) -> object:
-    """True only asks for the file to exist. In a saved row, so does anything but an object."""
-    if value is True or (info.context is SAVED and not isinstance(value, Mapping)):
-        return {}
-    return value
+def _file_check(value: object) -> object:
+    """True only asks for the file to exist."""
+    return {} if value is True else value
 
 
 class _Verifier(_Check):
@@ -185,6 +162,6 @@ _VERIFIER: TypeAdapter[Verifier | None] = TypeAdapter(
 )
 
 
-def parse_verifier(raw: object, *, saved: bool = False) -> Verifier | None:
+def parse_verifier(raw: object) -> Verifier | None:
     """Read a case's checks. A case without any is compared with its reference answer."""
-    return _VERIFIER.validate_python(raw, context=SAVED if saved else None)
+    return _VERIFIER.validate_python(raw)

@@ -494,8 +494,18 @@ async def test_a_turn_stages_skills_and_passes_their_folders(
     monkeypatch.setattr(turn_module, "workspace_span", record_span)
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", stage_mock)
     monkeypatch.setattr(turn_module, "make_interpreter_factory", lambda *_a, **_kw: Mock())
-    monkeypatch.setattr(turn_module, "chat_model", AsyncMock(return_value=(lm, "test")))
-    monkeypatch.setattr(turn_module, "workspace_sub_lm", AsyncMock(return_value=lm))
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def fake_open_chat_model(*_a, **_kw):
+        yield lm, "test"
+
+    @asynccontextmanager
+    async def fake_open_sub_lm(*_a, **_kw):
+        yield lm
+
+    monkeypatch.setattr(turn_module, "open_chat_model", fake_open_chat_model)
+    monkeypatch.setattr(turn_module, "open_sub_lm", fake_open_sub_lm)
     monkeypatch.setattr(turn_module, "session_tools", lambda *_a, **_kw: [])
     monkeypatch.setattr(turn_module, "skill_read_tools", lambda *_a, **_kw: [])
     monkeypatch.setattr(turn_module, "load_host_tools", lambda *_a, **_kw: {})
@@ -506,7 +516,16 @@ async def test_a_turn_stages_skills_and_passes_their_folders(
         session_id=uuid4(),
         prompt="Create a skill",
         deadline=1e12,
-        project_policy=None,
+        project_id=uuid4(),
+        project_revision=0,
+        project_policy={
+            "version": 0,
+            "instructions": "",
+            "skill_allowlist": None,
+            "default_pins": [],
+        },
+        selected_project_files=(),
+        selected_project_threads=(),
         skills=skills.SkillRegistry((demo,)),
     )
     fake_runtime = SimpleNamespace(
@@ -531,7 +550,18 @@ async def test_a_turn_stages_skills_and_passes_their_folders(
     )
     routed = turn_module._Routed([], selection, [], [], [])
 
-    await execution.invoke(prepared, routed, SimpleNamespace())
+    from contextlib import AsyncExitStack
+
+    async with AsyncExitStack() as staged:
+        execution.project = turn_module.ProjectFiles(
+            fake_runtime,
+            fake_turn,
+            prepared.sandbox,
+            staged,
+            settings.daytona_exec_timeout_seconds,
+            execution.activity,
+        )
+        await execution.invoke(prepared, routed, staged)
     assert "fleet.skills.stage" in spans
     stage_mock.assert_awaited_once_with(
         prepared.sandbox,

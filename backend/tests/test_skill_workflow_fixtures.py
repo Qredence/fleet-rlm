@@ -710,6 +710,8 @@ async def test_migration_keeps_setup_and_cleanup_failures(migration, monkeypatch
                     "status": {"mlflow_experiment": "test"},
                 },
             )
+        if request.url.path == "/api/projects":
+            return httpx.Response(201, json={"id": "project-1"})
         if request.url.path == "/api/sessions":
             if b"reconciliation" in request.content:
                 return httpx.Response(503)

@@ -83,7 +83,12 @@ async def test_concurrent_chat_traces_correlate_memory_and_commit_previews(
         runtime,
         settings=offline.settings.model_copy(update={"mlflow_tracking_uri": tracking_uri}),
     )
-    other = (await offline.client.post("/api/sessions", json={"title": "Other"})).json()["id"]
+    other = (
+        await offline.client.post(
+            "/api/sessions",
+            json={"project_id": str(offline.store.project_id), "title": "Other"},
+        )
+    ).json()["id"]
     offline.store.sessions[UUID(other)].daytona_sandbox_id = "test-sandbox"
     both_running = asyncio.Event()
     arrivals = 0
@@ -598,7 +603,7 @@ async def test_lifespan_disables_dspy_cache_closes_lms_and_keeps_autolog_task_sa
     monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
     monkeypatch.setattr(api, "ObjectStorage", OfflineStorage)
     monkeypatch.setattr(api, "make_daytona_client", daytona_client)
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args: next(created))
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: next(created))
     monkeypatch.setattr(dspy, "LM", lambda *_args, **_kwargs: fake_async_lm("decision"))
 
     import sys

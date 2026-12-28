@@ -180,6 +180,20 @@
             },
             "null"
           ]
+        },
+        "expected_content?": "string | null",
+        "expected_scope?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "session",
+                "project",
+                "global"
+              ]
+            },
+            "null"
+          ]
         }
       }
     },
@@ -1474,10 +1488,6 @@
         "default": 100
       },
       "query project_id?": "string:uuid | null",
-      "query standalone?": {
-        "type": "boolean",
-        "default": false
-      },
       "query offset?": {
         "type": "integer",
         "default": 0
@@ -1489,7 +1499,7 @@
         "application/json": [
           {
             "id": "string:uuid",
-            "project_id?": "string:uuid | null",
+            "project_id": "string:uuid",
             "title": "string",
             "model_override?": "string | null",
             "reasoning_override?": {
@@ -1544,24 +1554,19 @@
     "authenticated": true,
     "parameters": {},
     "body": {
-      "application/json?": {
-        "any": [
-          {
-            "project_id?": "string:uuid | null",
-            "title?": {
-              "type": "string",
-              "default": "New session"
-            }
-          },
-          "null"
-        ]
+      "application/json": {
+        "project_id": "string:uuid",
+        "title?": {
+          "type": "string",
+          "default": "New session"
+        }
       }
     },
     "responses": {
       "201": {
         "application/json": {
           "id": "string:uuid",
-          "project_id?": "string:uuid | null",
+          "project_id": "string:uuid",
           "title": "string",
           "model_override?": "string | null",
           "reasoning_override?": {
@@ -1632,7 +1637,7 @@
       "200": {
         "application/json": {
           "id": "string:uuid",
-          "project_id?": "string:uuid | null",
+          "project_id": "string:uuid",
           "title": "string",
           "model_override?": "string | null",
           "reasoning_override?": {
@@ -1719,7 +1724,7 @@
       "200": {
         "application/json": {
           "id": "string:uuid",
-          "project_id?": "string:uuid | null",
+          "project_id": "string:uuid",
           "title": "string",
           "model_override?": "string | null",
           "reasoning_override?": {
@@ -2506,7 +2511,16 @@
       "application/json": {
         "session_id": "string:uuid",
         "path": "string",
-        "sha256": "string"
+        "sha256": "string",
+        "scope?": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "default": "project"
+        },
+        "other fields": "rejected"
       }
     },
     "responses": {
@@ -2516,6 +2530,17 @@
           "description": "string"
         }
       },
+      "422": null
+    }
+  },
+  "DELETE /api/skills/{name}": {
+    "authenticated": true,
+    "parameters": {
+      "path name": "string"
+    },
+    "body": {},
+    "responses": {
+      "204": {},
       "422": null
     }
   },

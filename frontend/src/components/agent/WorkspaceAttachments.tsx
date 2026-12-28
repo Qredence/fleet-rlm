@@ -9,13 +9,12 @@ import type { WorkspaceFiles } from '@/hooks/use-workspace-files'
 const attachmentLabels = {
   idle: 'Queued',
   uploading: 'Uploading…',
-  done: 'In workspace',
   error: 'Upload failed',
-}
+} as const
 
-function status({ state, error, share, saved }: WorkspaceFiles['attachments'][number]) {
+function status({ state, error, saved }: WorkspaceFiles['attachments'][number]) {
   if (error) return `Upload failed. ${error}`
-  if (state !== 'done' || !share) return attachmentLabels[state]
+  if (state !== 'done') return attachmentLabels[state]
   return saved ? `In workspace · Saved to project as ${saved}` : 'In workspace · Not in the project yet'
 }
 
@@ -24,13 +23,13 @@ export function WorkspaceAttachments({ attachments, canUpload, onRetry, onDismis
   canUpload: boolean
   onRetry: (id: number) => void
   onDismiss: (id: number) => void
-  onShare?: (id: number) => void
+  onShare: (id: number) => void
 }) {
   if (!attachments.length) return null
   return (
     <AttachmentGroup aria-label="Workspace attachments">
       {attachments.map((attachment) => {
-        const { id, file, state, error, share, saved } = attachment
+        const { id, file, state, saved } = attachment
         return (
         <Attachment key={id} size="sm" state={state} className="w-64 flex-nowrap">
           <AttachmentMedia><FileText aria-hidden="true" /></AttachmentMedia>
@@ -38,12 +37,12 @@ export function WorkspaceAttachments({ attachments, canUpload, onRetry, onDismis
             <AttachmentTitle title={file.name} className="motion-reduce:shimmer-none">
               {file.name}
             </AttachmentTitle>
-            <AttachmentDescription role="status" className={error || share ? 'whitespace-normal wrap-anywhere' : undefined}>
+            <AttachmentDescription role="status" className="whitespace-normal wrap-anywhere">
               {status(attachment)}
             </AttachmentDescription>
           </AttachmentContent>
           <AttachmentActions>
-            {state === 'done' && share && !saved && onShare && (
+            {state === 'done' && !saved && (
               <Tooltip>
                 <TooltipTrigger render={<AttachmentAction
                   type="button" aria-label={`Review saving ${file.name} to the project`} onClick={() => onShare(id)}

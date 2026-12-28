@@ -124,4 +124,4 @@ async def read_workspace_file(
         await copy_committed_file(
             runtime, record, path, max_bytes=max_bytes, expected_sha=expected_sha
         )
-        return path.read_bytes()
+        return await asyncio.to_thread(path.read_bytes)

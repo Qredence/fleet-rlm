@@ -1,12 +1,13 @@
-"""List the available Skills and install one from an artifact."""
+"""List the available Skills, install one from an artifact, or delete a global Skill."""
 
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import db as store
-from ..db.projects import lock_active_project
+from ..db.projects import lock_member
 from ..skills import MAX_SKILL_BYTES
 from ..storage import StorageIntegrityError
 from .dependencies import RuntimeDep, skill_registry
@@ -26,10 +27,11 @@ class SkillDetail(SkillView):
     body: str
 
 
-class SkillInstall(BaseModel):
+class SkillInstall(BaseModel, extra="forbid"):
     session_id: UUID
     path: str = Field(min_length=1, max_length=4096)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    scope: Literal["project", "global"] = "project"
 
 
 @router.get("")
@@ -74,12 +76,22 @@ async def install_skill(payload: SkillInstall, runtime: RuntimeDep) -> SkillView
         raise HTTPException(409, str(error)) from error
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    member = await store.get_session_or_raise(runtime.sessionmaker, payload.session_id)
     try:
         async with runtime.sessionmaker.begin() as db:
-            if member.project_id:
-                await lock_active_project(db, member.project_id)
-            await store.install_skill(db, skill.name, content, member.project_id)
+            member = await lock_member(db, payload.session_id)
+            target_project_id = member.project_id if payload.scope == "project" else None
+            await store.install_skill(db, skill.name, content, target_project_id)
     except store.SkillConflictError as error:
         raise HTTPException(409, str(error)) from error
     return SkillView.model_validate(skill)
+
+
+@router.delete("/{name}", status_code=204)
+async def remove_global_skill(name: str, runtime: RuntimeDep) -> None:
+    try:
+        async with runtime.sessionmaker.begin() as db:
+            deleted = await store.delete_global_skill(db, name)
+    except store.SkillConflictError as error:
+        raise HTTPException(409, str(error)) from error
+    if not deleted:
+        raise HTTPException(404, "Global Skill not found")

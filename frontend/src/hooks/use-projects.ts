@@ -85,10 +85,15 @@ export function useProjects(api: FleetApi, activeId?: string | null) {
 
   return {
     projects: projects ?? [], loading: projects === null && !error, error, refresh,
+    retry: () => {
+      setError('')
+      refresh()
+    },
     retained,
     detailError,
     detailLoading: Boolean(unresolvedId && !detailError),
     retryDetail: () => {
+      setError('')
       setDetailFailure(undefined)
       retryDetail((attempt) => attempt + 1)
       refresh()
@@ -112,7 +117,7 @@ export function isSaveConflict(failure: unknown) {
 
 export function useProjectFiles(
   api: FleetApi,
-  projectId: string | null | undefined,
+  projectId: string,
   onPublished?: (id: string, revision: number) => void,
 ) {
   const [page, setPage] = useState<ProjectFilePage | null>(null)
@@ -125,7 +130,6 @@ export function useProjectFiles(
 
   const refresh = useCallback(() => {
     request.current?.abort()
-    if (!projectId) return
     const next = new AbortController()
     request.current = next
     void api.listProjectFiles(projectId, {}, next.signal).then((result) => {
@@ -143,13 +147,13 @@ export function useProjectFiles(
     return () => request.current?.abort()
   }, [refresh])
 
-  const history = useCallback((path: string, signal?: AbortSignal) => projectId
-    ? api.listProjectFiles(projectId, { path }, signal).then(({ files }) => files)
-    : Promise.resolve([]), [api, projectId])
+  const history = useCallback(
+    (path: string, signal?: AbortSignal) => api.listProjectFiles(projectId, { path }, signal).then(({ files }) => files),
+    [api, projectId],
+  )
 
   /** Reads the current heads now, for a save that just met a newer version. */
   const reload = useCallback(async () => {
-    if (!projectId) return []
     request.current?.abort()
     const result = await api.listProjectFiles(projectId)
     setPage(result)

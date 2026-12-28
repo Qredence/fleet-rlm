@@ -76,26 +76,23 @@ def test_metrics_cover_exact_partial_and_decision_cases() -> None:
 
 
 @pytest.mark.parametrize(
-    "expected_save, predicted_save, action, scope, score",
+    "expected_save, predicted_save, action, score",
     [
-        (True, True, "insert", "global", 1.0),
-        (True, True, "update", "session", 0.4),
-        (True, True, "insert", "session", 0.7),
-        (True, True, "skip", "global", 0.0),
-        (False, True, "insert", "session", 0.0),
-        (False, False, "insert", "session", 1.0),
+        (True, True, "insert", 1.0),
+        (True, True, "update", 0.4),
+        (True, True, "skip", 0.0),
+        (False, True, "insert", 0.0),
+        (False, False, "insert", 1.0),
     ],
 )
-def test_memory_decision_score(expected_save, predicted_save, action, scope, score):
+def test_memory_decision_score(expected_save, predicted_save, action, score):
     gold = dspy.Example(
         worth_saving=expected_save,
         action="insert" if expected_save else "skip",
-        scope="global" if expected_save else "session",
     )
     pred = SimpleNamespace(
         worth_saving=SimpleNamespace(value=predicted_save),
         action=SimpleNamespace(value=action),
-        scope=SimpleNamespace(value=scope),
     )
     assert evals.memory_metric(gold, pred) == score
 

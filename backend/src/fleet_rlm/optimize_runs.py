@@ -47,6 +47,9 @@ _WORKER_SETTINGS = {
     "decision_model",
     "daytona_image",
     "daytona_region",
+    "daytona_cpu",
+    "daytona_memory_gib",
+    "daytona_disk_gib",
     "daytona_idle_timeout_minutes",
     "daytona_max_lifetime_minutes",
     "daytona_network_allow_domains",
@@ -84,6 +87,7 @@ _WORKER_ENVIRONMENT = (
     "XDG_CACHE_HOME",
     "XDG_CONFIG_HOME",
     "DSPY_CACHEDIR",
+    "DAYTONA_V2_API_URL",
 )
 _LINE_BYTES = 32 * 1024 * 1024
 _HEARTBEAT_SECONDS = 2.0
@@ -176,8 +180,10 @@ def _credential(
     if base:
         base = llm.validate_endpoint_url(base, allow_private=settings.allow_private_llm_endpoints)
     encrypted = provider.api_key_ciphertext
+    parsed = llm.parse_provider_model(getattr(settings, role))
+    assert parsed is not None
     return llm.RoleModelConfig(
-        model=getattr(settings, role).split("/", 2)[2],
+        model=parsed[1],
         dialect=provider.dialect,
         api_mode=provider.api_mode,
         api_key=llm.decrypt_secret(encrypted, settings) if encrypted else llm.KEYLESS_API_KEY,

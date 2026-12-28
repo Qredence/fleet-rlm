@@ -33,9 +33,7 @@ def _evaluate_rlm_case(
 ) -> RlmCaseOutcome:
     raw = getattr(pred, "telemetry", None)
     telemetry = asdict(raw) if is_dataclass(raw) and not isinstance(raw, type) else dict(raw or {})
-    verifier = parse_verifier(
-        getattr(gold, "verifier", None), saved=bool(getattr(gold, "refused_check", None))
-    )
+    verifier = parse_verifier(getattr(gold, "verifier", None))
     correctness, passed, correctness_feedback = evaluate_verifier(
         gold, pred, verifier, judge_lm=judge_lm
     )
@@ -190,10 +188,9 @@ def skill_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
 
 
 def memory_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
-    """Precision-tilted score in [0.0, 1.0] for MemoryGate (worth_saving, action, scope)."""
+    """Precision-tilted score in [0.0, 1.0] for MemoryGate (worth_saving, action)."""
     pred_worth = bool(decision_value(getattr(pred, "worth_saving", False)))
     pred_action = decision_value(getattr(pred, "action", None))
-    pred_scope = decision_value(getattr(pred, "scope", None))
     gold_worth = bool(getattr(gold, "worth_saving", False))
 
     if not gold_worth:
@@ -202,7 +199,5 @@ def memory_metric(gold: dspy.Example, pred: Any, trace: Any = None) -> float:
         return 0.0
     score = 0.4
     if pred_action == getattr(gold, "action", None):
-        score += 0.3
-    if pred_scope == getattr(gold, "scope", None):
-        score += 0.3
+        score += 0.6
     return round(score, 6)

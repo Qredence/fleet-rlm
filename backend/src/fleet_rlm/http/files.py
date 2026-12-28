@@ -3,8 +3,8 @@
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Annotated
+from tempfile import TemporaryDirectory
+from typing import Annotated, BinaryIO
 from urllib.parse import quote
 from uuid import UUID
 
@@ -25,10 +25,10 @@ from ..workspace_files import (
 from .dependencies import (
     DbDep,
     RuntimeDep,
-    TemporaryFileResponse,
     require_idle,
     require_session,
     safe_component,
+    stream_temp_download,
     valid_file_path,
 )
 from .models import effective_settings
@@ -50,13 +50,20 @@ class FileView(BaseModel):
     created_at: datetime
 
 
+def _open_binary(path: Path) -> BinaryIO:
+    return path.open("wb")
+
+
 async def _spool_upload(upload: UploadFile, path: Path, limit: int | None = None) -> None:
     """Copy an upload to disk, because storage reads a file by its path."""
     if limit is not None and (upload.size or 0) > limit:
         raise HTTPException(413, f"File exceeds {limit // 1024**2} MiB")
-    with path.open("wb") as destination:
+    destination = await asyncio.to_thread(_open_binary, path)
+    try:
         while chunk := await upload.read(1024 * 1024):
-            destination.write(chunk)
+            await asyncio.to_thread(destination.write, chunk)
+    finally:
+        await asyncio.to_thread(destination.close)
 
 
 async def _lock_idle_session(
@@ -81,13 +88,11 @@ async def _save_upload(
 ) -> FileView:
     """Store an upload as a thread's file. An editor passes the SHA-256 it opened."""
     async with runtime.sessionmaker.begin() as db:
-        session = await _lock_idle_session(db, session_id, path, expected_sha256)
+        await _lock_idle_session(db, session_id, path, expected_sha256)
     with TemporaryDirectory(prefix="fleet-upload-") as temporary:
         local = Path(temporary) / "upload"
         await _spool_upload(upload, local, limit)
-        stored = await store_file(
-            runtime, local, searchable_as=path if session.project_id else None
-        )
+        stored = await store_file(runtime, local, searchable_as=path)
     # A turn, an edit or a deletion can start during the upload. The first one wins.
     async with runtime.sessionmaker.begin() as db:
         await _lock_idle_session(db, session_id, path, expected_sha256)
@@ -196,7 +201,7 @@ async def browse_workspace(session_id: UUID, runtime: RuntimeDep) -> list[Worksp
         workspace = await list_workspace_files(sandbox, timeout=timeout)
     except WorkspaceBrowseLimit as error:
         raise HTTPException(413, str(error)) from error
-    except (DaytonaError, RuntimeError, ValueError):
+    except (DaytonaError, TimeoutError, RuntimeError, ValueError):
         workspace = []
     for entry in workspace:
         if entry["path"] not in entries and _browsable_workspace_path(entry["path"]):
@@ -249,15 +254,7 @@ def _workspace_response(file_path: str, content: bytes) -> Response:
 @router.get("/files/{file_path:path}")
 async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -> Response:
     record = await workspace_file(runtime, session_id, file_path)
-    with NamedTemporaryFile(prefix="fleet-download-", delete=False) as temporary:
-        path = Path(temporary.name)
-    try:
-        await copy_committed_file(runtime, record, path)
-    except (Exception, asyncio.CancelledError):
-        await asyncio.to_thread(path.unlink, missing_ok=True)
-        raise
-    return TemporaryFileResponse(
-        path,
-        headers=_attachment_headers(file_path),
-        media_type="application/octet-stream",
+    return await stream_temp_download(
+        file_path.rsplit("/", 1)[-1],
+        lambda path: copy_committed_file(runtime, record, path),
     )

@@ -18,6 +18,7 @@ from fleet_rlm.config import Settings
 from fleet_rlm.db import (
     Base,
     Memory,
+    Project,
     ProviderConflictError,
     Run,
     Session,
@@ -50,6 +51,21 @@ from fleet_rlm.db import (
     start_run,
     update_workspace_settings_overrides,
 )
+
+
+async def _make_project(db: SessionFactory, name: str = "Locking test") -> Project:
+    project = Project(name=name)
+    async with db.begin() as connection:
+        connection.add(project)
+    return project
+
+
+async def _delete_projects(db: SessionFactory, *project_ids: UUID) -> None:
+    if not project_ids:
+        return
+    async with db.begin() as connection:
+        await connection.execute(delete(Session).where(Session.project_id.in_(project_ids)))
+        await connection.execute(delete(Project).where(Project.id.in_(project_ids)))
 
 
 def _base_settings_kwargs() -> dict[str, object]:
@@ -128,10 +144,11 @@ async def test_models_match_the_migrated_schema(db: SessionFactory) -> None:
 
 
 async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> None:
+    project = await _make_project(db, "Provider override")
     provider = await create_llm_provider(db, name=f"Session provider {uuid4()}", dialect="openai")
     try:
         model = f"provider/{provider.id.hex.upper()}/gpt-4.1"
-        session = await create_session(db, model_override=model)
+        session = await create_session(db, project_id=project.id, model_override=model)
         try:
             with pytest.raises(ProviderConflictError, match="session model override"):
                 await delete_llm_provider(db, provider.id)
@@ -142,16 +159,16 @@ async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> 
                 )
             assert await delete_llm_provider(db, provider.id) is not None
             with pytest.raises(ProviderConflictError, match="no longer exists"):
-                await create_session(db, model_override=model)
+                await create_session(db, project_id=project.id, model_override=model)
         finally:
-            async with db.begin() as connection:
-                await connection.execute(delete(Session).where(Session.id == session.id))
+            await _delete_projects(db, project.id)
     finally:
         await delete_llm_provider(db, provider.id)
 
 
 async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> None:
-    session = await create_session(db)
+    project = await _make_project(db, "Session title")
+    session = await create_session(db, project_id=project.id)
     try:
         first = await start_run(db, session.id, "  Analyze\n  " + "é" * 100)
         title = "Analyze " + "é" * 71 + "…"
@@ -160,12 +177,12 @@ async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> N
         await start_run(db, session.id, "A later prompt")
         assert (await get_session_or_raise(db, session.id)).title == title
     finally:
-        async with db.begin() as connection:
-            await connection.execute(delete(Session).where(Session.id == session.id))
+        await _delete_projects(db, project.id)
 
 
 async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
-    session = await create_session(db, title="Phase 1 locking test")
+    project = await _make_project(db, "Phase 1 locking")
+    session = await create_session(db, project_id=project.id, title="Phase 1 locking test")
     try:
         contenders = await asyncio.gather(
             start_run(db, session.id, "First contender"),
@@ -243,13 +260,13 @@ async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
         await start_run(db, session.id, "After binary output")
 
     finally:
-        async with db.begin() as connection:
-            await connection.execute(delete(Session).where(Session.id == session.id))
+        await _delete_projects(db, project.id)
 
 
 @pytest.mark.parametrize("status", ["failed", "cancelled"])
 async def test_a_turn_ends_once(db: SessionFactory, status) -> None:
-    session = await create_session(db)
+    project = await _make_project(db, "Turn ends once")
+    session = await create_session(db, project_id=project.id)
     try:
         run = await start_run(db, session.id, "Stop halfway")
         with pytest.raises(DataError):
@@ -265,13 +282,13 @@ async def test_a_turn_ends_once(db: SessionFactory, status) -> None:
         assert (settled.status, settled.answer, settled.ui_parts) == (status, None, parts)
         assert settled.finished_at is not None
     finally:
-        async with db.begin() as connection:
-            await connection.execute(delete(Session).where(Session.id == session.id))
+        await _delete_projects(db, project.id)
 
 
 async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> None:
-    session_a = await create_session(db, title="Reap test A")
-    session_b = await create_session(db, title="Reap test B")
+    project = await _make_project(db, "Reap stale")
+    session_a = await create_session(db, project_id=project.id, title="Reap test A")
+    session_b = await create_session(db, project_id=project.id, title="Reap test B")
 
     async def age(*runs: Run) -> None:
         async with db.begin() as connection:
@@ -316,15 +333,13 @@ async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> 
         assert (await reload(run_b)).status == "failed"
         assert (await reload(fresh)).status == "running"
     finally:
-        async with db.begin() as connection:
-            await connection.execute(
-                delete(Session).where(Session.id.in_([session_a.id, session_b.id]))
-            )
+        await _delete_projects(db, project.id)
 
 
 async def test_rebind_session_sandbox(db: SessionFactory) -> None:
-    session_single = await create_session(db, title="Sandbox single bind")
-    session_race = await create_session(db, title="Sandbox race bind")
+    project = await _make_project(db, "Rebind sandbox")
+    session_single = await create_session(db, project_id=project.id, title="Sandbox single bind")
+    session_race = await create_session(db, project_id=project.id, title="Sandbox race bind")
     try:
         with pytest.raises(SessionNotFoundError):
             await rebind_session_sandbox(db, uuid4(), f"sb-missing-{uuid4().hex}")
@@ -385,14 +400,12 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
             False,
         )
     finally:
-        async with db.begin() as connection:
-            await connection.execute(
-                delete(Session).where(Session.id.in_([session_single.id, session_race.id]))
-            )
+        await _delete_projects(db, project.id)
 
 
 async def test_a_threads_paths_point_at_their_latest_objects(db: SessionFactory) -> None:
-    session = await create_session(db, title="File records test")
+    project = await _make_project(db, "File records")
+    session = await create_session(db, project_id=project.id, title="File records test")
 
     async def publish(path: str, content: bytes, kind="artifact"):
         [file] = await call(
@@ -420,151 +433,174 @@ async def test_a_threads_paths_point_at_their_latest_objects(db: SessionFactory)
             assert await finish_run(db, run.id, status="completed", files=files)
             assert await listed() == [(path, 3), (source.path, 3)]
     finally:
-        async with db.begin() as connection:
-            await connection.execute(delete(Session).where(Session.id == session.id))
+        await _delete_projects(db, project.id)
 
 
 async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> None:
-    session_a = await create_session(db, title="Memory scope A")
-    session_b = await create_session(db, title="Memory scope B")
+    project_a = await _make_project(db, "Memory scope A")
+    project_b = await _make_project(db, "Memory scope B")
+    session_a = await create_session(db, project_id=project_a.id, title="Memory scope A")
+    session_b = await create_session(db, project_id=project_b.id, title="Memory scope B")
     global_ids: list[UUID] = []
     token = f"nebula{uuid4().hex[:8]}"
     calibration_token = f"calibration{uuid4().hex[:8]}"
     try:
-        global_approved = await call(
-            db,
-            save_or_update_memory,
-            session_id=None,
+        global_approved = Memory(
+            kind="fact",
+            scope="global",
             content=f"Global {token} guideline for deterministic outputs",
             approved=True,
         )
-        global_ids.append(global_approved.id)
-
-        global_draft = await call(
-            db,
-            save_or_update_memory,
-            session_id=None,
+        global_draft = Memory(
+            kind="fact",
+            scope="global",
             content=f"Global {token} unapproved draft note",
             approved=False,
         )
-        global_ids.append(global_draft.id)
+        async with db.begin() as connection:
+            connection.add_all([global_approved, global_draft])
+        global_ids.extend([global_approved.id, global_draft.id])
 
-        session_a_mem = await call(
+        project_a_mem = await call(
             db,
             save_or_update_memory,
+            project_id=project_a.id,
             session_id=session_a.id,
-            content=f"Session A {token} {calibration_token} result",
+            content=f"Project A {token} {calibration_token} result",
             approved=True,
         )
-        session_b_mem = await call(
+        project_b_mem = await call(
             db,
             save_or_update_memory,
+            project_id=project_b.id,
             session_id=session_b.id,
-            content=f"Session B {token} private metric",
+            content=f"Project B {token} private metric",
             approved=True,
         )
-        await call(
+        project_a_draft = await call(
             db,
             save_or_update_memory,
+            project_id=project_a.id,
             session_id=session_a.id,
-            content="Pending calibration proposal",
+            content=f"Pending {token} calibration proposal",
             approved=False,
         )
 
-        global_hits = await call(db, search_memories, None, token)
-        assert [m.id for m in global_hits] == [global_approved.id]
+        project_a_only = await call(db, search_memories, token, project_id=project_a.id)
+        assert [m.id for m in project_a_only] == [project_a_mem.id]
 
-        global_hits_all = await call(db, search_memories, None, token, include_unapproved=True)
-        assert {m.id for m in global_hits_all} == {global_approved.id, global_draft.id}
+        project_a_all = await call(
+            db, search_memories, token, project_id=project_a.id, include_unapproved=True
+        )
+        assert {m.id for m in project_a_all} == {project_a_mem.id, project_a_draft.id}
 
-        session_a_hits = await call(db, search_memories, session_a.id, token)
-        assert {m.id for m in session_a_hits} == {global_approved.id, session_a_mem.id}
-        assert session_b_mem.id not in {m.id for m in session_a_hits}
+        # Tiered recall returns project facts first, then approved global facts (never drafts).
+        tiered_hits = await call(
+            db, search_memories, token, project_id=project_a.id, include_global=True
+        )
+        assert [m.id for m in tiered_hits] == [project_a_mem.id, global_approved.id]
+        assert project_b_mem.id not in {m.id for m in tiered_hits}
+        assert global_draft.id not in {m.id for m in tiered_hits}
 
         # Multi-word conversational prompt with extra words still matches via relaxed OR fallback.
         conversational_hits = await call(
-            db, search_memories, session_a.id, f"{token} unmatched{uuid4().hex[:8]}"
+            db,
+            search_memories,
+            f"{token} unmatched{uuid4().hex[:8]}",
+            project_id=project_a.id,
+            include_global=True,
         )
-        assert {m.id for m in conversational_hits} == {global_approved.id, session_a_mem.id}
-        assert session_b_mem.id not in {m.id for m in conversational_hits}
+        assert {m.id for m in conversational_hits} == {global_approved.id, project_a_mem.id}
+        assert project_b_mem.id not in {m.id for m in conversational_hits}
 
         # Fixture-specific terms keep both overlap cases independent of existing global memories.
         unmatched_terms = f"samples{uuid4().hex[:8]} analysis{uuid4().hex[:8]}"
         incidental_prompt = f"{token} {unmatched_terms}"
-        assert await call(db, search_memories, session_a.id, incidental_prompt) == []
+        assert (
+            await call(
+                db, search_memories, incidental_prompt, project_id=project_a.id, include_global=True
+            )
+            == []
+        )
         topical_prompt = f"{token} {calibration_token} {unmatched_terms}"
-        topical_hits = await call(db, search_memories, session_a.id, topical_prompt)
-        assert [m.id for m in topical_hits] == [session_a_mem.id]
+        topical_hits = await call(
+            db, search_memories, topical_prompt, project_id=project_a.id, include_global=True
+        )
+        assert [m.id for m in topical_hits] == [project_a_mem.id]
 
         ledger_terms = " ".join(f"ledger{row:05d}" for row in range(50_000))
         large_prompt_hits = await call(
-            db, search_memories, session_a.id, f"{topical_prompt} {ledger_terms}"
+            db,
+            search_memories,
+            f"{topical_prompt} {ledger_terms}",
+            project_id=project_a.id,
+            include_global=True,
         )
-        assert [m.id for m in large_prompt_hits] == [session_a_mem.id]
+        assert [m.id for m in large_prompt_hits] == [project_a_mem.id]
 
         # Ordinary prompts without lexical matches should not receive arbitrary memories.
-        assert await call(db, search_memories, session_a.id, f"unmatched{uuid4().hex[:8]}") == []
-        synthesis_memories = await call(db, list_approved_session_memories, session_a.id)
-        assert [memory.id for memory in synthesis_memories] == [session_a_mem.id]
-
-        updated_session_a = await call(
-            db,
-            save_or_update_memory,
-            session_id=session_a.id,
-            content=f"Session A {token} revised calibration schema",
-            approved=True,
-            memory_id=session_a_mem.id,
-        )
-        assert updated_session_a.id == session_a_mem.id
-        assert "revised calibration schema" in updated_session_a.content
-
-        promoted_global = await call(
-            db,
-            save_or_update_memory,
-            session_id=None,
-            content=f"Global {token} approved note",
-            approved=True,
-            memory_id=global_draft.id,
-        )
-        assert promoted_global.id == global_draft.id
-        assert promoted_global.approved is True
-
-        global_hits_after = await call(db, search_memories, None, token)
-        assert {m.id for m in global_hits_after} == {global_approved.id, global_draft.id}
-
-        with pytest.raises(LookupError):
+        assert (
             await call(
                 db,
-                save_or_update_memory,
-                session_id=session_b.id,
-                content="Wrong scope update",
-                approved=True,
-                memory_id=session_a_mem.id,
+                search_memories,
+                f"unmatched{uuid4().hex[:8]}",
+                project_id=project_a.id,
+                include_global=True,
             )
+            == []
+        )
+        synthesis_memories = await call(db, list_approved_session_memories, session_a.id)
+        assert [memory.id for memory in synthesis_memories] == [project_a_mem.id]
+
+        updated_project_a = await call(
+            db,
+            save_or_update_memory,
+            project_id=project_a.id,
+            session_id=session_a.id,
+            content=f"Project A {token} revised calibration schema",
+            approved=True,
+            memory_id=project_a_mem.id,
+        )
+        assert updated_project_a.id == project_a_mem.id
+        assert "revised calibration schema" in updated_project_a.content
+
+        # Updating a fact outside its project or attempting to overwrite a global fact fails.
+        for bad_id in (project_a_mem.id, global_approved.id):
+            with pytest.raises(LookupError):
+                await call(
+                    db,
+                    save_or_update_memory,
+                    project_id=project_b.id,
+                    session_id=session_b.id,
+                    content="Wrong scope update",
+                    approved=True,
+                    memory_id=bad_id,
+                )
     finally:
         async with db.begin() as connection:
             if global_ids:
                 await connection.execute(delete(Memory).where(Memory.id.in_(global_ids)))
-            await connection.execute(
-                delete(Session).where(Session.id.in_([session_a.id, session_b.id]))
-            )
+        await _delete_projects(db, project_a.id, project_b.id)
 
 
 async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> None:
-    session = await create_session(db, title="Memory review")
-    other = await create_session(db, title="Other memory review")
+    project = await _make_project(db, "Memory review")
+    session = await create_session(db, project_id=project.id, title="Memory review")
+    other = await create_session(db, project_id=project.id, title="Other memory review")
     token = f"orbit{uuid4().hex[:8]}"
     try:
-        global_fact = await call(
-            db,
-            save_or_update_memory,
-            session_id=None,
+        global_fact = Memory(
+            kind="fact",
+            scope="global",
             content=f"{token} global fact",
             approved=True,
         )
+        async with db.begin() as connection:
+            connection.add(global_fact)
         fact = await call(
             db,
             save_or_update_memory,
+            project_id=project.id,
             session_id=session.id,
             content=f"{token} source fact",
             approved=False,
@@ -628,32 +664,34 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
                 promoted.id
             ]
 
-        # A thread pending deletion hides what goes with it, not what every thread shares.
+        # A thread pending deletion hides session-scoped items, keeping project/global ones.
         async with db.begin() as connection:
             await connection.execute(
                 update(Session).where(Session.id == session.id).values(deleting=True)
             )
         async with db() as connection:
             rows = await list_memories(connection, session_id=session.id)
-            assert [row.id for row in rows] == [promoted.id]
+            assert [row.id for row in rows] == [promoted.id, fact.id]
             assert not await list_memories(connection, memory_id=latest.id)
             rows = await list_memories(connection, scope="global", q=token)
             assert {row.id for row in rows} == {global_fact.id, promoted.id}
     finally:
         async with db.begin() as connection:
             await connection.execute(delete(Memory).where(Memory.content.startswith(token)))
-            await connection.execute(delete(Session).where(Session.id.in_([session.id, other.id])))
+        await _delete_projects(db, project.id)
 
 
 async def test_procedure_recall_requires_approval_scope_and_context(
     db: SessionFactory,
 ) -> None:
-    session = await create_session(db, title="Procedure recall")
-    created = [session.id]
+    project_a = await _make_project(db, "Procedure recall A")
+    project_b = await _make_project(db, "Procedure recall B")
+    session = await create_session(db, project_id=project_a.id, title="Procedure recall")
     shared = []
     try:
-        other = await create_session(db, title="Cross-session procedure recall")
-        created.append(other.id)
+        other = await create_session(
+            db, project_id=project_b.id, title="Cross-project procedure recall"
+        )
         typed = await start_run(db, session.id, "Compare web citations")
         assert await finish_run(db, typed.id, status="completed")
         generic = await start_run(db, session.id, "Verify migration revisions")
@@ -689,28 +727,36 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             skill_name=None,
         )
         shared.extend([targeted.id, general.id])
-        assert await call(db, recall_procedures, session.id, query, ["web-research"]) == []
+        assert (
+            await call(db, recall_procedures, session.id, query, ["web-research"], project_a.id)
+            == []
+        )
         async with db.begin() as connection:
             await connection.execute(
                 update(Memory).where(Memory.session_id == session.id).values(approved=True)
             )
-        recalled = await call(db, recall_procedures, session.id, query, ["web-research"])
+        recalled = await call(
+            db, recall_procedures, session.id, query, ["web-research"], project_a.id
+        )
         assert [memory.id for memory in recalled] == [targeted.id, general.id]
-        recalled = await call(db, recall_procedures, session.id, query, ["xlsx"])
+        recalled = await call(db, recall_procedures, session.id, query, ["xlsx"], project_a.id)
         assert [memory.id for memory in recalled] == [general.id]
         assert targeted.id not in {
             memory.id
             for memory in await call(
-                db, recall_procedures, other.id, procedure_query, ["web-research"]
+                db, recall_procedures, other.id, procedure_query, ["web-research"], project_b.id
             )
         }
 
-        facts = await call(db, search_memories, session.id, query, include_unapproved=True)
+        facts = await call(
+            db, search_memories, query, project_id=project_a.id, include_unapproved=True
+        )
         assert general.id not in {memory.id for memory in facts}
         with pytest.raises(LookupError):
             await call(
                 db,
                 save_or_update_memory,
+                project_id=project_a.id,
                 session_id=session.id,
                 content="Attempted fact update",
                 memory_id=targeted.id,
@@ -721,7 +767,9 @@ async def test_procedure_recall_requires_approval_scope_and_context(
                 .where(Memory.id == targeted.id)
                 .values(scope="global", session_id=None)
             )
-        recalled = await call(db, recall_procedures, other.id, procedure_query, ["web-research"])
+        recalled = await call(
+            db, recall_procedures, other.id, procedure_query, ["web-research"], project_b.id
+        )
         assert recalled[0].id == targeted.id and recalled[0].origin_session_id == session.id
         assert recalled[0].origin_run_id == typed.id
         for task, skills in (
@@ -730,14 +778,25 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             ("Count wild orchid species", ["web-research"]),
         ):
             assert targeted.id not in {
-                memory.id for memory in await call(db, recall_procedures, other.id, task, skills)
+                memory.id
+                for memory in await call(
+                    db, recall_procedures, other.id, task, skills, project_b.id
+                )
             }
         recalled = await call(
-            db, recall_procedures, session.id, f"{query} {procedure_query}", ["web-research"]
+            db,
+            recall_procedures,
+            session.id,
+            f"{query} {procedure_query}",
+            ["web-research"],
+            project_a.id,
         )
         assert [memory.id for memory in recalled] == [general.id, targeted.id]
         assert targeted.id not in {
-            memory.id for memory in await call(db, search_memories, other.id, procedure_query)
+            memory.id
+            for memory in await call(
+                db, search_memories, procedure_query, project_id=project_b.id, include_global=True
+            )
         }
         async with db.begin() as connection:
             await connection.execute(
@@ -746,7 +805,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
         assert targeted.id not in {
             memory.id
             for memory in await call(
-                db, recall_procedures, other.id, procedure_query, ["web-research"]
+                db, recall_procedures, other.id, procedure_query, ["web-research"], project_b.id
             )
         }
         async with db.begin() as connection:
@@ -755,7 +814,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
                 .where(Memory.id == general.id)
                 .values(scope="global", session_id=None)
             )
-        recalled = await call(db, recall_procedures, other.id, query, [])
+        recalled = await call(db, recall_procedures, other.id, query, [], project_b.id)
         assert recalled[0].id == general.id
         async with db.begin() as connection:
             await connection.execute(
@@ -763,13 +822,13 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             )
             await connection.execute(delete(Session).where(Session.id == session.id))
         # Deleting a thread keeps the procedures it shared with every thread.
-        recalled = await call(db, recall_procedures, other.id, query, [])
+        recalled = await call(db, recall_procedures, other.id, query, [], project_b.id)
         assert recalled[0].id == general.id
         assert recalled[0].origin_session_id is None and recalled[0].origin_run_id is None
     finally:
         async with db.begin() as connection:
             await connection.execute(delete(Memory).where(Memory.id.in_(shared)))
-            await connection.execute(delete(Session).where(Session.id.in_(created)))
+        await _delete_projects(db, project_a.id, project_b.id)
 
 
 async def test_workspace_settings_overrides_lifecycle(db: SessionFactory) -> None:

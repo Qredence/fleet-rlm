@@ -96,29 +96,19 @@ async def test_membership_and_archive_race(project):
     other = await db.create_session(t.db, project_id=UUID(t.q))
     assert other.project_id == UUID(t.q)
     assert (await c.get(f"/api/sessions?project_id={t.p}&limit=1")).json()[0]["id"] == str(t.a)
-    assert (await c.get(f"/api/sessions?project_id={t.p}&standalone=true")).status_code == 422
-    assert all(
-        not row["project_id"] for row in (await c.get("/api/sessions?standalone=true")).json()
-    )
+    assert (await c.post("/api/sessions", json={})).status_code == 422
     assert (await c.patch(t.session, json={"project_id": t.q})).status_code == 422
     message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "hello"}]}]}
-    standalone = await db.create_session(t.db)
-    try:
-        chosen = {**message, "selected_project_file_ids": [str(uuid4())]}
-        missing = await c.post(t.session + "/chat", json=chosen)
-        assert missing.status_code == 404
-        loose = await c.post(f"/api/sessions/{standalone.id}/chat", json=chosen)
-        assert loose.status_code == 422
-        many = {**message, "selected_project_file_ids": [str(uuid4()) for _ in range(17)]}
-        assert (await c.post(t.session + "/chat", json=many)).status_code == 422
-        foreign = await db.create_session(t.db, project_id=UUID(t.q))
-        upload = await c.post(f"/api/sessions/{foreign.id}/files", files={"file": ("q.csv", b"1")})
-        saved = await c.post(f"/api/projects/{t.q}/files", json=request(upload.json()))
-        across = {**message, "selected_project_file_ids": [saved.json()["id"]]}
-        assert (await c.post(t.session + "/chat", json=across)).status_code == 404
-    finally:
-        async with t.db.begin() as conn:
-            await conn.execute(delete(db.Session).where(db.Session.id == standalone.id))
+    chosen = {**message, "selected_project_file_ids": [str(uuid4())]}
+    missing = await c.post(t.session + "/chat", json=chosen)
+    assert missing.status_code == 404
+    many = {**message, "selected_project_file_ids": [str(uuid4()) for _ in range(17)]}
+    assert (await c.post(t.session + "/chat", json=many)).status_code == 422
+    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    upload = await c.post(f"/api/sessions/{foreign.id}/files", files={"file": ("q.csv", b"1")})
+    saved = await c.post(f"/api/projects/{t.q}/files", json=request(upload.json()))
+    across = {**message, "selected_project_file_ids": [saved.json()["id"]]}
+    assert (await c.post(t.session + "/chat", json=across)).status_code == 404
     peer = await db.create_session(t.db, project_id=UUID(t.p))
     roots = await asyncio.gather(*(db.start_run(t.db, sid, "parallel") for sid in (t.a, peer.id)))
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
@@ -574,57 +564,83 @@ async def test_project_reads_are_bounded(project, monkeypatch):
 
 async def test_project_memory_stays_in_its_project(project, monkeypatch, settings):
     t = project
+    pid = UUID(t.p)
+    qid = UUID(t.q)
     marker = f"projectfact{uuid4().hex}"
-    fact = await call(
-        t.db, db.save_or_update_memory, session_id=None, content=marker, approved=True
-    )
+    global_fact = db.Memory(kind="fact", scope="global", content=marker, approved=True)
+    async with t.db.begin() as conn:
+        conn.add(global_fact)
     local = await call(
-        t.db, db.save_or_update_memory, session_id=t.a, content=marker + " local", approved=True
+        t.db,
+        db.save_or_update_memory,
+        project_id=pid,
+        session_id=t.a,
+        content=marker + " local",
+        approved=True,
     )
     turn = SimpleNamespace(
         session_id=t.a,
-        project_id=UUID(t.p),
+        project_id=pid,
         prompt=marker,
         run_id=uuid4(),
-        sub_lm=object(),
         settings_snapshot=None,
     )
     try:
         assert [
-            m.id for m in await call(t.db, db.search_memories, t.a, marker, include_global=False)
+            m.id
+            for m in await call(
+                t.db, db.search_memories, marker, project_id=pid, include_global=False
+            )
         ] == [local.id]
+        # Tiered recall returns project facts before global facts.
         records, _, supplied = await turn_memories.retrieve_turn_memories(
             SimpleNamespace(sessionmaker=t.db),
             SimpleNamespace(**vars(turn), pinned_skills=[], skills=SkillRegistry(())),
             [],
         )
-        assert [m.id for m in records] == [local.id] == [m.id for m in supplied]
+        assert [m.id for m in records] == [local.id, global_fact.id] == [m.id for m in supplied]
+        assert [
+            m.id
+            for m in await call(
+                t.db, db.search_memories, marker, project_id=qid, include_global=True
+            )
+        ] == [global_fact.id]
 
         async def gate(_settings, _prompt, _answer, merged, *, on_save, **_options):
-            assert {item["scope"] for item in merged} == {"session"}
+            assert {item["scope"] for item in merged} == {"project", "global"}
             await on_save(
-                memory.MemoryCandidate(
-                    "update", "global", True, 0.95, True, "rewritten", str(fact.id)
-                )
+                memory.MemoryCandidate("update", True, 0.95, True, "rewritten", str(global_fact.id))
             )
-            await on_save(memory.MemoryCandidate("insert", "global", True, 0.95, True, "kept"))
+            await on_save(memory.MemoryCandidate("insert", True, 0.95, True, "kept"))
+
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def noop_lm(*_args, **_kwargs):
+            yield None
 
         monkeypatch.setattr(turn_memories, "effective_settings", AsyncMock(return_value=settings))
-        monkeypatch.setattr(turn_memories, "request_decision_lm", AsyncMock())
+        monkeypatch.setattr(turn_memories, "open_sub_lm", noop_lm)
+        monkeypatch.setattr(turn_memories, "open_decision_lm", noop_lm)
         monkeypatch.setattr(turn_memories.memory, "consolidate_memory", gate)
-        global_item = {"id": str(fact.id), "content": marker, "scope": "global", "approved": True}
+        global_item = {
+            "id": str(global_fact.id),
+            "content": marker,
+            "scope": "global",
+            "approved": True,
+        }
         await turn_memories._consolidate_memory(
             SimpleNamespace(sessionmaker=t.db, settings=settings), turn, "answer", [global_item]
         )
         async with t.db() as conn:
-            assert (await conn.get(db.Memory, fact.id)).content == marker
-        kept = await call(t.db, db.search_memories, t.a, "kept", project_id=UUID(t.p))
+            assert (await conn.get(db.Memory, global_fact.id)).content == marker
+        kept = await call(t.db, db.search_memories, "kept", project_id=pid)
         assert [(m.content, m.scope, m.origin_session_id) for m in kept] == [
             ("kept", "project", t.a)
         ]
     finally:
         async with t.db.begin() as conn:
-            await conn.execute(delete(db.Memory).where(db.Memory.id == fact.id))
+            await conn.execute(delete(db.Memory).where(db.Memory.id == global_fact.id))
 
 
 async def test_project_policy_gates_skills(project):
@@ -675,7 +691,6 @@ async def test_project_policy_gates_skills(project):
     allowed, pins = chat._project_skills(registry, ["xlsx"], frozen, settings)
     assert [skill.name for skill in allowed.skills] == ["report-writing", "xlsx"]
     assert pins == ["xlsx", "report-writing"]
-    assert chat._project_skills(registry, ["pdf"], None, settings) == (registry, ["pdf"])
     disabled = {**frozen, "skill_allowlist": [], "default_pins": []}
     off, _ = chat._project_skills(registry, [], disabled, settings)
     assert off.skills == () and registry.only(None) is registry
@@ -693,34 +708,58 @@ async def test_project_procedures_are_shared_by_review(project):
     t = project
     c = t.client
     peer = await db.create_session(t.db, project_id=UUID(t.p))
-    outsider = await db.create_session(t.db)
+    outsider = await db.create_session(t.db, project_id=UUID(t.q))
+    query = f"Reconcile currency columns {uuid4().hex}"
+    procedures = {}
+    for sid in (t.a, outsider.id):
+        run = await db.start_run(t.db, sid, query)
+        await db.finish_run(t.db, run.id, status="completed", answer="ok")
+        procedures[sid] = await call(
+            t.db, db.save_turn_memory, sid, run.id, content=f"{query} first.", skill_name=None
+        )
+    source, other_project = procedures[t.a], procedures[outsider.id]
+    listed = (await c.get("/api/memories", params={"memory_id": str(source.id)})).json()
+    assert listed[0]["project_id"] == t.p
+    share = {"approved": True, "scope": "project"}
+    assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
+    shared = (await c.patch(f"/api/memories/{source.id}", json=share)).json()
+    assert shared["scope"] == "project" and shared["approved"]
+    recalled = await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p))
+    assert [m.id for m in recalled] == [source.id]
+    assert await call(t.db, db.recall_procedures, outsider.id, query, [], UUID(t.q)) == []
+    revoked = (await c.patch(f"/api/memories/{source.id}", json={"approved": False})).json()
+    assert revoked["scope"] == "project" and not revoked["approved"]
+    assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
+    # A procedure promoted to global keeps origin_project_id even after its origin thread is
+    # deleted, so it can return to project scope while session scope is rejected with 422.
+    promoted = await c.patch(
+        f"/api/memories/{other_project.id}",
+        json={
+            "approved": True,
+            "scope": "global",
+            "expected_content": other_project.content,
+            "expected_scope": "session",
+        },
+    )
+    assert promoted.status_code == 200
+    async with t.db.begin() as conn:
+        await conn.execute(delete(db.Session).where(db.Session.id == outsider.id))
     try:
-        query = f"Reconcile currency columns {uuid4().hex}"
-        procedures = {}
-        for sid in (t.a, outsider.id):
-            run = await db.start_run(t.db, sid, query)
-            await db.finish_run(t.db, run.id, status="completed", answer="ok")
-            procedures[sid] = await call(
-                t.db, db.save_turn_memory, sid, run.id, content=f"{query} first.", skill_name=None
+        assert (
+            await c.patch(
+                f"/api/memories/{other_project.id}", json={"approved": True, "scope": "session"}
             )
-        source, loose = procedures[t.a], procedures[outsider.id]
-        listed = (await c.get("/api/memories", params={"memory_id": str(source.id)})).json()
-        assert listed[0]["project_id"] == t.p
-        share = {"approved": True, "scope": "project"}
-        refused = await c.patch(f"/api/memories/{loose.id}", json=share)
-        assert refused.status_code == 422
-        assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
-        shared = (await c.patch(f"/api/memories/{source.id}", json=share)).json()
-        assert shared["scope"] == "project" and shared["approved"]
-        recalled = await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p))
-        assert [m.id for m in recalled] == [source.id]
-        assert await call(t.db, db.recall_procedures, outsider.id, query, []) == []
-        revoked = (await c.patch(f"/api/memories/{source.id}", json={"approved": False})).json()
-        assert revoked["scope"] == "project" and not revoked["approved"]
-        assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
+        ).status_code == 422
+        returned = await c.patch(
+            f"/api/memories/{other_project.id}",
+            json={**share, "expected_content": other_project.content, "expected_scope": "global"},
+        )
+        assert returned.status_code == 200
+        assert returned.json()["scope"] == "project"
+        assert returned.json()["project_id"] == t.q
     finally:
         async with t.db.begin() as conn:
-            await conn.execute(delete(db.Session).where(db.Session.id == outsider.id))
+            await conn.execute(delete(db.Memory).where(db.Memory.id == other_project.id))
 
 
 async def test_session_tools_run_on_the_caller_loop():
@@ -808,8 +847,8 @@ async def test_sibling_context_and_retention(project):
         assert activity.rows()[-1]["status"] == "failed"
     with pytest.raises(ValueError, match="Exchange unavailable"):
         await call(t.db, projects.exchange_excerpt, pid, peer.id, run.id, 0)
-    assert not await call(t.db, db.search_memories, None, "Neptune")
-    retained = await call(t.db, db.search_memories, peer.id, "Neptune", project_id=pid)
+    assert not await call(t.db, db.search_memories, "Neptune", project_id=UUID(t.q))
+    retained = await call(t.db, db.search_memories, "Neptune", project_id=pid)
     assert [m.id for m in retained] == [fact.id]
     with activity.step("memory") as (row_id, _):
         turn_memories.record_memory_evidence(activity, row_id, retained, [], retained)
@@ -840,7 +879,6 @@ async def test_chosen_threads_belong_to_the_project(project, monkeypatch):
     t = project
     peer = await db.create_session(t.db, project_id=UUID(t.p))
     foreign = await db.create_session(t.db, project_id=UUID(t.q))
-    standalone = await db.create_session(t.db)
     message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "compare"}]}]}
     seen = []
 
@@ -854,16 +892,11 @@ async def test_chosen_threads_belong_to_the_project(project, monkeypatch):
         chosen = {**message, "selected_project_thread_ids": [str(item) for item in ids]}
         return (await t.client.post(f"/api/sessions/{session}/chat", json=chosen)).status_code
 
-    try:
-        assert await post(peer.id, peer.id) == 200
-        for refused in (t.a, foreign.id, standalone.id, uuid4()):
-            assert await post(peer.id, refused) == 404
-        assert await post(peer.id, session=standalone.id) == 422
-        assert await post(*(uuid4() for _ in range(9))) == 422
-        assert seen == [(peer.id,)]
-    finally:
-        async with t.db.begin() as conn:
-            await conn.execute(delete(db.Session).where(db.Session.id == standalone.id))
+    assert await post(peer.id, peer.id) == 200
+    for refused in (t.a, foreign.id, uuid4()):
+        assert await post(peer.id, refused) == 404
+    assert await post(*(uuid4() for _ in range(9))) == 422
+    assert seen == [(peer.id,)]
 
 
 async def test_chosen_threads_are_listed_for_the_agent(project):
@@ -1104,6 +1137,12 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
         permit=permit,
         project_id=UUID(t.p),
         project_revision=1,
+        project_policy={
+            "version": 0,
+            "instructions": "",
+            "skill_allowlist": None,
+            "default_pins": [],
+        },
     )
     background = BackgroundTasks()
     execution = turn.TurnExecution(t.runtime, current_turn, asyncio.Queue(), background, trace=None)

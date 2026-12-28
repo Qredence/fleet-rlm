@@ -17,7 +17,7 @@ from ...activity import RunActivity
 from ...runtime import Runtime
 from ...tracing import active_span, record, root_trace
 from ...tracing import span as workspace_span
-from ..models import effective_settings, request_decision_lm
+from ..models import effective_settings, open_decision_lm, open_sub_lm
 from .state import Turn
 
 _LOG = logging.getLogger(__name__)
@@ -40,9 +40,6 @@ async def consolidate_turn(
     memories: list[dict],
     trace_id: str | None,
 ) -> None:
-    if turn.sub_lm is None:
-        _LOG.info("Skipped memory consolidation for %s (no admitted submodel)", turn.run_id)
-        return
     try:
         async with asyncio.timeout(_MEMORY_ADMISSION_SECONDS):
             await runtime.memory_semaphore.acquire()
@@ -80,7 +77,7 @@ def memory_context(records: Sequence[store.Memory]) -> list[dict]:
         {
             "id": str(record.id),
             "content": record.content,
-            "scope": "global" if record.scope == "global" else "session",
+            "scope": record.scope,
             "approved": bool(record.approved),
         }
         for record in records
@@ -90,20 +87,17 @@ def memory_context(records: Sequence[store.Memory]) -> list[dict]:
 async def _save_memory(runtime: Runtime, turn: Turn, candidate: memory.MemoryCandidate) -> None:
     if candidate.content is None:
         return
-    project = turn.project_id is not None
     try:
         async with runtime.sessionmaker.begin() as db:
             await store.save_or_update_memory(
                 db,
                 project_id=turn.project_id,
-                session_id=turn.session_id if project or candidate.scope == "session" else None,
+                session_id=turn.session_id,
                 content=candidate.content,
                 approved=candidate.approved,
                 memory_id=UUID(candidate.supersedes_id) if candidate.supersedes_id else None,
             )
     except LookupError:
-        if not project:
-            raise
         _LOG.info("Skipped a project memory update outside session %s", turn.session_id)
 
 
@@ -114,38 +108,40 @@ async def _consolidate_memory(
     memories: list[dict],
 ) -> None:
     answer = store.transcript_value(answer)
-    project = turn.project_id is not None
     try:
         effective = await effective_settings(runtime, turn.settings_snapshot)
-        decision_lm = await request_decision_lm(runtime, effective)
         async with runtime.sessionmaker() as db:
             versions = await store.active_versions(db, "memory")
             candidates = await store.search_memories(
                 db,
-                turn.session_id,
                 f"{turn.prompt}\n{answer}",
+                project_id=turn.project_id,
                 limit=3,
                 include_unapproved=True,
-                include_global=not project,
-                project_id=turn.project_id,
+                include_global=False,
             )
         merged = memory_context(candidates)
         seen_ids = {item["id"] for item in merged}
         for item in memories:
-            # Project turns only revise facts in this project.
-            if item["id"] not in seen_ids and (not project or item["scope"] == "session"):
+            # Include retrieved global facts as read-only deduplication context so the gate
+            # skips facts already covered globally; consolidate_memory forbids updating them.
+            if item["id"] not in seen_ids:
                 merged.append(item)
                 seen_ids.add(item["id"])
-        await memory.consolidate_memory(
-            effective,
-            turn.prompt,
-            answer,
-            merged[:3],
-            on_save=functools.partial(_save_memory, runtime, turn),
-            sub_lm=turn.sub_lm,
-            decision_lm=decision_lm,
-            state=versions.get("memory"),
-        )
+        async with (
+            open_sub_lm(runtime, effective) as sub_lm,
+            open_decision_lm(runtime, effective) as decision_lm,
+        ):
+            await memory.consolidate_memory(
+                effective,
+                turn.prompt,
+                answer,
+                merged[:3],
+                on_save=functools.partial(_save_memory, runtime, turn),
+                sub_lm=sub_lm,
+                decision_lm=decision_lm,
+                state=versions.get("memory"),
+            )
     except Exception as error:
         _LOG.warning("Memory consolidation failed for %s (%s)", turn.run_id, type(error).__name__)
         if active := active_span():
@@ -200,13 +196,12 @@ async def retrieve_turn_memories(
         for name in turn.pinned_skills:
             procedure_query = _skill_mention(name).sub(" ", procedure_query)
         async with runtime.sessionmaker() as db:
-            # Global facts were never reviewed for sharing into a project.
+            # Recall approved project facts first, then fill remaining slots with global facts.
             records = await store.search_memories(
                 db,
-                turn.session_id,
                 turn.prompt,
-                include_global=turn.project_id is None,
                 project_id=turn.project_id,
+                include_global=True,
             )
             procedures = await store.recall_procedures(
                 db,

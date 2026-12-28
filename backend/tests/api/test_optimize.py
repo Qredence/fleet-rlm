@@ -245,11 +245,14 @@ async def test_ignored_handles_provider_errors_and_floating_models(
         "skills": mismatched_skills,
     }
 
-    async def resolve_model(model: str):
-        async def fake(_runtime, _effective):
-            return dspy.LM(model)
+    from contextlib import asynccontextmanager
 
-        monkeypatch.setattr(http_optimize, "request_decision_lm", fake)
+    async def resolve_model(model: str):
+        @asynccontextmanager
+        async def fake(_runtime, _effective):
+            yield dspy.LM(model)
+
+        monkeypatch.setattr(http_optimize, "open_decision_lm", fake)
 
     assert await http_optimize._ignored(runtime, settings, {}) == {}  # type: ignore[arg-type]
 
@@ -308,10 +311,12 @@ async def test_ignored_handles_provider_errors_and_floating_models(
         HTTPException(409, "Provider missing"),
     ):
 
+        @asynccontextmanager
         async def fail(_runtime, _effective, err=error):
             raise err
+            yield  # pragma: no cover
 
-        monkeypatch.setattr(http_optimize, "request_decision_lm", fail)
+        monkeypatch.setattr(http_optimize, "open_decision_lm", fail)
         assert await http_optimize._ignored(runtime, settings, states) == {  # type: ignore[arg-type]
             "memory": "model_unavailable",
             "skills": "model_unavailable",
@@ -321,8 +326,9 @@ async def test_ignored_handles_provider_errors_and_floating_models(
 async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibrations(
     settings, monkeypatch, skill_version
 ):
+    from contextlib import asynccontextmanager
+
     effective = settings.model_copy(update={"decision_model": MODEL})
-    runtime = SimpleNamespace(settings=effective, decision_lm=dspy.LM(MODEL))
     seen_programs: list[tuple[db.ProgramName, ...]] = []
     active: dict[str, dict] = {
         "memory": {"decision_model": MODEL, "gate": {}},
@@ -339,34 +345,44 @@ async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibratio
     class FakeDb:
         connected = False
 
-        async def commit(self):
+        async def __aenter__(self):
+            self.connected = True
+            return self
+
+        async def __aexit__(self, *_exc):
             self.connected = False
 
+        async def commit(self):
+            return None
+
         async def scalars(self, _stmt):
-            self.connected = True
             return []
 
     session = FakeDb()
+    runtime = SimpleNamespace(
+        settings=effective, decision_lm=dspy.LM(MODEL), sessionmaker=lambda: session
+    )
 
     async def fake_effective(_runtime):
         return effective
 
+    @asynccontextmanager
     async def fake_decision_lm(_runtime, _effective):
         # This and the Skills need sessions of their own. Holding one meanwhile can empty the pool.
         assert not session.connected
-        return dspy.LM(MODEL)
+        yield dspy.LM(MODEL)
 
     monkeypatch.setattr(http_optimize, "effective_settings", fake_effective)
-    monkeypatch.setattr(http_optimize, "request_decision_lm", fake_decision_lm)
+    monkeypatch.setattr(http_optimize, "open_decision_lm", fake_decision_lm)
     monkeypatch.setattr(db, "fail_silent_optimizations", fake_fail_silent)
     monkeypatch.setattr(db, "active_versions", fake_active_versions)
 
-    result = await http_optimize.overview(runtime, session)  # type: ignore[arg-type]
+    result = await http_optimize.overview(runtime)  # type: ignore[arg-type]
     assert seen_programs == [("skills", "memory")]
     assert result.ignored == ["memory"]
 
     active["skills"] = _with_other_criteria(skill_version)
-    result = await http_optimize.overview(runtime, session)  # type: ignore[arg-type]
+    result = await http_optimize.overview(runtime)  # type: ignore[arg-type]
     assert result.ignored == ["memory", "skills"]
     assert result.ignored_reasons == {
         "memory": "invalid_calibration",

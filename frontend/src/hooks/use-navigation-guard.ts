@@ -47,14 +47,19 @@ export function useNavigationGuard(editorDrafts: EditorDraftStore, activeEditKey
     const leavingEdit = Boolean(activeEditKey) && (
       editorDrafts.isDirty(activeEditKey) || editorDrafts.isSaving(activeEditKey)
     )
-    if (!leavingEdit && !replaceDraft) return action()
+    if (!leavingEdit && !replaceDraft) {
+      if (activeEditKey && editorDrafts.isEditing(activeEditKey)) editorDrafts.clearKey(activeEditKey)
+      return action()
+    }
     const editKey = leavingEdit ? activeEditKey : null
     setPending({
       replaceDraft,
       leavingEdit,
       editKey,
       proceed() {
-        if (editKey) editorDrafts.clearKey(editKey)
+        if (editKey || (activeEditKey && editorDrafts.isEditing(activeEditKey))) {
+          editorDrafts.clearKey(editKey ?? activeEditKey!)
+        }
         confirmed.current = true
         try {
           action()

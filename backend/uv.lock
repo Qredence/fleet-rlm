@@ -520,7 +520,7 @@ wheels = [
 
 [[package]]
 name = "daytona"
-version = "2.15.0"
+version = "2.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -529,9 +529,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/19/b9/46654bff74c44bd69a8680a4cd2dbd0e64d781f6b9cf0d434a87d8f563dc/daytona-2.15.0.tar.gz", hash = "sha256:338204ce8da326600096767b887576f780a6f5a60a43e328e4d22d1845fb1768", size = 1610475, upload-time = "2026-12-16T12:53:35.976Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/41/f980cd3635bc900d0dbb197315b53b46298592cb5631033017b467ca8f32/daytona-2.20.0.tar.gz", hash = "sha256:b908d425f3cf3d59391c06f38413ea4b0791f26e647b4d6c20abdc2d0faa1fca", size = 1737552, upload-time = "2026-12-25T18:52:05.646Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6a/b2/f6c573955045aa23654c7f4a82019991f52e2c023233d167ad840d2f6fa1/daytona-2.15.0-py3-none-any.whl", hash = "sha256:0e49816af26e5e3379c5394925780ec4d81ee93623c73505cbfc993932039155", size = 1943945, upload-time = "2026-12-16T12:53:33.729Z" },
+    { url = "https://files.pythonhosted.org/packages/28/1f/cf1fca33698595893c090fb9f30327ba60682e3cd9d5224ffb41c8659966/daytona-2.20.0-py3-none-any.whl", hash = "sha256:0aa81d6ebc91a34b467ba67ebf560cbf6fbca66299346d95c266768718018d5f", size = 2084229, upload-time = "2026-12-25T18:52:03.256Z" },
 ]
 
 [package.optional-dependencies]
@@ -676,7 +676,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1,<2" },
     { name = "boto3", specifier = ">=1.43.0,<2" },
     { name = "cryptography", specifier = ">=50.0.2,<52" },
-    { name = "daytona", extras = ["otel"], specifier = "==2.15.0" },
+    { name = "daytona", extras = ["otel"], specifier = "==2.20.0" },
     { name = "dspy", specifier = "==3.5.1" },
     { name = "fastapi", specifier = ">=0.165.0,<0.169" },
     { name = "gepa", specifier = ">=0.1.4,<0.2" },

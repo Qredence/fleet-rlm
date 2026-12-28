@@ -37,7 +37,6 @@ from fleet_rlm.memory import (
 )
 from fleet_rlm.optimize import cases, programs, worker
 from fleet_rlm.optimize_runs import Job, Request
-from fleet_rlm.rlm import WorkspaceAdapter
 
 EXACT_MODEL = "typesafe:jev-1.14.0"
 
@@ -67,7 +66,6 @@ def _memory_rows() -> list[dict[str, Any]]:
             "answer": "Done",
             "worth_saving": save,
             "action": "insert" if save else "skip",
-            "scope": "global",
             "split": "train" if index < 6 else "holdout",
         }
         for index in range(9)
@@ -182,7 +180,7 @@ def test_counted_metric_inspects_pred_name_positionally_and_by_keyword():
     assert counted_calls == 4
 
 
-def test_worker_configures_memory_cache_and_workspace_adapter(settings, local_sandbox, monkeypatch):
+def test_worker_configures_memory_cache_and_xml_adapter(settings, local_sandbox, monkeypatch):
     cache_calls: list[dict[str, Any]] = []
     real_configure_cache = dspy.configure_cache
 
@@ -192,8 +190,7 @@ def test_worker_configures_memory_cache_and_workspace_adapter(settings, local_sa
 
     monkeypatch.setattr(dspy, "configure_cache", record_cache)
 
-    # Agent optimize job: WorkspaceAdapter active; Fleet's own Evaluate keeps timeout=0 while
-    # GEPA relies on DSPy's default Evaluate behavior without monkey-patching.
+    # Agent optimize job: stock XMLAdapter(use_native_function_calling=True) active.
     lm = PolicyLM()
     monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)
     observed: dict[str, Any] = {}
@@ -204,14 +201,17 @@ def test_worker_configures_memory_cache_and_workspace_adapter(settings, local_sa
 
         def compile(self, program, *, trainset, valset=None):
             observed["agent_adapter"] = type(dspy.settings.adapter)
+            observed["native_fc"] = getattr(
+                dspy.settings.adapter, "use_native_function_calling", None
+            )
             return program
 
     monkeypatch.setattr(dspy, "GEPA", InspectingGEPA)
     _run(_job(settings, "agent", _agent_rows()))
     assert cache_calls[-1] == {"enable_disk_cache": False, "enable_memory_cache": True}
-    assert observed == {"agent_adapter": WorkspaceAdapter}
+    assert observed == {"agent_adapter": dspy.XMLAdapter, "native_fc": True}
 
-    # Non-agent jobs do not install WorkspaceAdapter.
+    # Non-agent jobs do not install XMLAdapter.
     monkeypatch.setattr(dspy, "LM", lambda _model: FakeMemoryLM().copy(model=EXACT_MODEL))
     memory_adapters: list[type[dspy.Adapter] | None] = []
     real_evaluate = worker._evaluate
@@ -222,7 +222,7 @@ def test_worker_configures_memory_cache_and_workspace_adapter(settings, local_sa
 
     monkeypatch.setattr(worker, "_evaluate", capture_eval)
     _run(_job(settings, "memory", _memory_rows(), kind="evaluate"))
-    assert memory_adapters and memory_adapters[-1] is not WorkspaceAdapter
+    assert memory_adapters and memory_adapters[-1] is not dspy.XMLAdapter
 
 
 def test_case_loop_shares_one_daytona_client_and_closes_after_sandbox_cleanup(
@@ -519,16 +519,6 @@ def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, mo
     assert result["cases"][1]["feedback"] != result["cases"][0]["feedback"]
 
 
-def test_the_report_names_a_check_that_an_upload_would_refuse(settings, local_sandbox, monkeypatch):
-    monkeypatch.setattr(llm, "settings_lm", lambda *_: PolicyLM())
-    rows = _agent_rows()
-    rows[4]["verifier"]["typo"] = 1
-    result, _ = _run(_job(settings, "agent", rows, kind="evaluate"))
-    outdated, valid = (case["feedback"] for case in result["cases"])
-    assert "Row:5: verifier.typo: Extra inputs are not permitted." in outdated
-    assert outdated.endswith(f" {valid}")  # The verdict on the answer is the same.
-
-
 def test_agent_rows_name_what_is_wrong(settings):
     registry = skills.SkillRegistry.load(settings.skills_dir)
     row = _agent_rows()[0]
@@ -557,7 +547,7 @@ def test_reanchor_tunes_the_memory_gate(settings, monkeypatch):
     restored = memory_gate(result["state"], EXACT_MODEL)
     assert restored.fields == calibration.fields
     assert restored.signature.instructions == MemoryGate.instructions
-    assert result["cases"][0]["feedback"].startswith("Expected insert (global). Chose")
+    assert result["cases"][0]["feedback"].startswith("Expected insert. Chose")
 
     rows, state = _memory_rows(), result["state"]
     kept, _ = _run(_job(settings, "memory", rows, kind="evaluate", state=state))

@@ -135,10 +135,10 @@ def test_a_skill_row_names_one_primary_skill():
 def test_memory_rows_read_like_chat():
     usd = "Approved global memory: Default currency is USD."
     existing = [
-        {"id": "m1", "content": usd, "scope": "global", "approved": True},
+        {"id": "m1", "content": usd, "approved": True},
         {"content": "Pending session memory: Draft batch size 32.", "approved": False},
-        {"id": "m3", "content": "Explicit status.", "scope": "session", "status": "pending"},
-        {"id": "m4", "content": "Chat shows three.", "scope": "global", "approved": True},
+        {"id": "m3", "content": "Explicit status.", "status": "pending"},
+        {"id": "m4", "content": "Chat shows three.", "approved": True},
     ]
     row = {
         "task": "Use EUR.",
@@ -147,16 +147,15 @@ def test_memory_rows_read_like_chat():
         "existing_memories": existing,
     }
     (example,) = programs.memory_examples([row])
-    assert (example.action, example.scope) == ("insert", "session")
+    assert example.action == "insert"
     assert example.existing_memories == [
         {
             "id": "m1",
             "content": "Default currency is USD.",
-            "scope": "global",
             "status": "approved",
         },
-        {"id": "mem-2", "content": "Draft batch size 32.", "scope": "session", "status": "pending"},
-        {"id": "m3", "content": "Explicit status.", "scope": "session", "status": "pending"},
+        {"id": "mem-2", "content": "Draft batch size 32.", "status": "pending"},
+        {"id": "m3", "content": "Explicit status.", "status": "pending"},
     ]
 
 
@@ -189,66 +188,9 @@ def test_bad_verifier_names_the_line_and_field(verifier, field, settings):
     with pytest.raises(datasets.DatasetValidationError) as error:
         datasets.read_dataset(raw, "agent")
     assert str(error.value).startswith(f"Line 3: verifier.{field}:")
-    # A dataset that was saved before uploads refused this still runs, and the case names it.
-    examples, _ = programs.agent_cases([good, bad], skills.SkillRegistry.load(settings.skills_dir))
-    assert examples[0].refused_check is None
-    assert examples[1].refused_check.startswith(f"Row:2: verifier.{field}:")
-
-
-@pytest.mark.parametrize(
-    ("verifier", "scores"),
-    [
-        ({"type": "exact", "expected": "right", "typo": 1}, [1, 0, 1]),
-        ({"type": "artifact", "artifacts": {"report.md": "yes"}}, [1, 1, 0]),
-        ({"type": "artifact", "artifacts": {"report.md": None}}, [1, 1, 0]),
-        ({"type": "artifact", "artifacts": {"report.md": {"min_size": 50}}}, [1, 1, 0]),
-        ({"type": "artifact", "artifacts": {"report.md": {"text_contans": ["no"]}}}, [1, 1, 0]),
-        (
-            {"type": "artifact", "artifacts": {"report.md": {"png_nonblank": None, "min_size": 5}}},
-            [1, 1, 0],
-        ),
-        (
-            {
-                "type": "artifact",
-                "artifacts": {"report.md": {"png_nonblank": "false", "text_contains": ["text"]}},
-            },
-            [0, 0, 0],
-        ),
-        ({"type": "artifact"}, [1, 1, 1]),
-        (
-            {
-                "type": "artifact",
-                "artifacts": {},
-                "answer_verifier": {"type": "exact", "expected": "right"},
-            },
-            [1, 0, 1],
-        ),
-        ({"type": "fact_checklist", "required_patterns": None, "max_words": 1}, [1, 0, 1]),
-        ({"type": "fact_checklist", "required_patterns": ["right", ""]}, [1, 0.5, 1]),
-        ({"type": "fact_checklist", "required_patterns": ["right", [None]]}, [0.5, 0, 0.5]),
-    ],
-)
-def test_a_saved_case_keeps_the_score_it_had(verifier, scores, settings):
-    """Fleet 0.17.0 saved these checks and gave these scores. An upload may no longer have them."""
-    with pytest.raises(ValidationError):
-        datasets.parse_verifier(verifier)
-    registry = skills.SkillRegistry.load(settings.skills_dir)
-    (example,), _ = programs.agent_cases([{"task": "Count", "verifier": verifier}], registry)
-    files = {"report.md": b"text"}
-    answers = [("right", files), ("wrong answer", files), ("right", {})]
-    assert [
-        evals.rlm_metric(example, dspy.Prediction(answer=answer, artifacts=artifacts)).score
-        for answer, artifacts in answers
-    ] == scores
-
-
-def test_a_saved_case_that_never_worked_still_stops_the_run(settings):
-    registry = skills.SkillRegistry.load(settings.skills_dir)
-    check = {"type": "artifact", "artifacts": {"report.md": {"text_contains": "right"}}}
-    with pytest.raises(
-        datasets.DatasetValidationError, match=r"^Row:1: verifier\.artifacts\.report\.md\.text_co"
-    ):
-        programs.agent_cases([{"task": "Count", "verifier": check | {"typo": 1}}], registry)
+    with pytest.raises(datasets.DatasetValidationError) as case_error:
+        programs.agent_cases([good, bad], skills.SkillRegistry.load(settings.skills_dir))
+    assert str(case_error.value).startswith(f"Row:2: verifier.{field}:")
 
 
 def test_null_is_an_empty_list_in_an_optional_check(settings):
@@ -273,7 +215,7 @@ def test_null_is_an_empty_list_in_an_optional_check(settings):
     upload = "\n".join(map(json.dumps, rows(None))).encode()
     saved = datasets.read_dataset(upload, "agent")
     examples, _ = programs.agent_cases(saved, skills.SkillRegistry.load(settings.skills_dir))
-    assert [example.refused_check for example in examples] == [None] * 3
+    assert len(examples) == 3
 
 
 def test_artifact_check_round_trips_serialization():
