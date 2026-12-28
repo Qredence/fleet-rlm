@@ -20,11 +20,11 @@ const projectFact: Memory = {
   skill_name: null, content: 'All ledger amounts are reported in EUR.', approved: false, created_at: '2026-12-01T00:00:00Z',
 }
 
-function renderPage(memory: Memory) {
+function renderPage(memory: Memory, canManageGlobal = true) {
   const editMemory = vi.fn(async (_id: string, edit: MemoryEdit) => ({ ...memory, ...edit }))
   const listMemories = vi.fn(async () => [memory])
   const api = { listMemories, editMemory } as unknown as FleetApi
-  render(<MemoryRouter><SidebarProvider><MemoriesPage api={api} sessions={[]} completedAt={0} /></SidebarProvider></MemoryRouter>)
+  render(<MemoryRouter><SidebarProvider><MemoriesPage api={api} sessions={[]} completedAt={0} canManageGlobal={canManageGlobal} /></SidebarProvider></MemoryRouter>)
   return { editMemory, listMemories }
 }
 
@@ -96,7 +96,7 @@ it('reloads the list and shows an error on 409 conflict when approving a stale m
     throw new ApiError(409, 'Memory changed since it was opened; refresh to review the latest version')
   })
   const api = { listMemories, editMemory } as unknown as FleetApi
-  render(<MemoryRouter><SidebarProvider><MemoriesPage api={api} sessions={[]} completedAt={0} /></SidebarProvider></MemoryRouter>)
+  render(<MemoryRouter><SidebarProvider><MemoriesPage api={api} sessions={[]} completedAt={0} canManageGlobal /></SidebarProvider></MemoryRouter>)
 
   await userEvent.click(await screen.findByRole('button', { name: 'Approve globally' }))
   expect(await screen.findByText(updated.content)).toBeTruthy()
@@ -107,4 +107,18 @@ it('omits project scope offer for a global fact whose source project was deleted
   renderPage({ ...projectFact, scope: 'global', origin_session_id: null, project_id: null, approved: true })
   expect(await screen.findByText('Global scope')).toBeTruthy()
   expect(await actions()).toEqual(['Revoke approval', 'Edit', 'Delete'])
+})
+
+it('hides global mutation controls and Approve globally copy for non-admins', async () => {
+  renderPage({ ...procedure, scope: 'global', origin_session_id: null, project_id: null, approved: true }, false)
+  expect(await screen.findByText('Global memory')).toBeTruthy()
+  expect(within(screen.getByRole('listitem')).queryAllByRole('button')).toHaveLength(0)
+})
+
+it('hides Approve globally and global helper copy on project and session rows for non-admins', async () => {
+  renderPage(procedure, false)
+  expect(await actions()).toEqual(['Approve for this session', 'Approve for this project', 'Edit', 'Delete'])
+  expect(screen.queryByRole('button', { name: 'Approve globally' })).toBeNull()
+  expect(screen.queryByText(/any project on this Fleet instance/i)).toBeNull()
+  expect(screen.queryByText(/Suggested scope is Global/i)).toBeNull()
 })

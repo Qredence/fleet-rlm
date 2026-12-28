@@ -168,7 +168,8 @@ function renderWorkspace(api = fakeApi(), scope: {
     <MemoryRouter initialEntries={[{ pathname: `/sessions/${(scope.session ?? session).id}`, search: scope.search, state: { skillDraft: scope.skillDraft } }]}>
       <SidebarProvider>
         <Workspace
-          api={api} token="secret" session={scope.session ?? session} project={scope.project ?? defaultProject} skills={skills} skillsError="" visible={visible}
+          api={api} authFetch={fetch} canInstallGlobal={false}
+          session={scope.session ?? session} project={scope.project ?? defaultProject} skills={skills} skillsError="" visible={visible}
           projectThreads={scope.threads ?? [scope.session ?? session]} onDeleteThread={vi.fn(async () => {})}
           threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={recentStops} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}

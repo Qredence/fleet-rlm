@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, createApi, providerFormMode, responseError } from './api'
+import { ApiError, createBearerApi, providerFormMode, responseError } from './api'
+import { createAuthSession } from './auth'
 import { chatFetch, STOP_RETRY_WINDOW_MS } from './chat-fetch'
 
 function jsonResponse(body: unknown, status: number, statusText = ''): Response {
@@ -17,7 +18,7 @@ it('requests bounded transcript pages and reads the older cursor from Link', asy
   const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(initial).mockResolvedValueOnce(new Response('[]'))
   vi.stubGlobal('fetch', fetchMock)
   try {
-    const api = createApi()
+    const api = createBearerApi()
     const first = await api.getMessagePage('one', null)
     expect(first).toEqual({ messages: [], before: 'older' })
     expect(await api.getMessagePage('one', first.before)).toEqual({ messages: [], before: null })
@@ -51,7 +52,7 @@ describe('chatFetch', () => {
     vi.stubGlobal('fetch', fetchMock)
     const setWaiting = vi.fn()
 
-    const wrapped = chatFetch(() => true, setWaiting)
+    const wrapped = chatFetch(fetchMock, () => true, setWaiting)
     const result = await wrapped('/api/sessions/1/chat', { method: 'POST' })
 
     expect(result).toBe(okResponse)
@@ -66,7 +67,7 @@ describe('chatFetch', () => {
     vi.stubGlobal('fetch', fetchMock)
     const setWaiting = vi.fn()
 
-    const wrapped = chatFetch(() => true, setWaiting)
+    const wrapped = chatFetch(fetchMock, () => true, setWaiting)
 
     await expect(wrapped('/api/sessions/1/chat', { method: 'POST' })).rejects.toMatchObject({
       name: 'ApiError',
@@ -84,7 +85,7 @@ describe('chatFetch', () => {
     vi.stubGlobal('fetch', fetchMock)
     const onAccepted = vi.fn()
 
-    const wrapped = chatFetch(() => true, vi.fn(), onAccepted)
+    const wrapped = chatFetch(fetchMock, () => true, vi.fn(), onAccepted)
     await expect(wrapped('/api/sessions/1/chat', { method: 'POST' })).rejects.toMatchObject({
       status: 503,
     })
@@ -103,7 +104,7 @@ describe('chatFetch', () => {
     const setWaiting = vi.fn()
 
     const onAccepted = vi.fn()
-    const wrapped = chatFetch(() => true, setWaiting, onAccepted)
+    const wrapped = chatFetch(fetchMock, () => true, setWaiting, onAccepted)
     const pending = wrapped('/api/sessions/1/chat', { method: 'POST' })
 
     await vi.advanceTimersByTimeAsync(300)
@@ -128,7 +129,7 @@ describe('chatFetch', () => {
     vi.stubGlobal('fetch', fetchMock)
     const setWaiting = vi.fn()
 
-    const wrapped = chatFetch(() => true, setWaiting)
+    const wrapped = chatFetch(fetchMock, () => true, setWaiting)
     const pending = wrapped('/api/sessions/1/chat', { method: 'POST' })
     const assertion = expect(pending).rejects.toMatchObject({
       name: 'ApiError',
@@ -151,10 +152,10 @@ describe('chatFetch', () => {
     vi.stubGlobal('fetch', fetchMock)
     const setWaiting = vi.fn()
 
-    const noStopWrapped = chatFetch(() => false, setWaiting)
+    const noStopWrapped = chatFetch(fetchMock, () => false, setWaiting)
     await expect(noStopWrapped('/api/sessions/1/chat', { method: 'POST' })).rejects.toBeInstanceOf(ApiError)
 
-    const getWrapped = chatFetch(() => true, setWaiting)
+    const getWrapped = chatFetch(fetchMock, () => true, setWaiting)
     await expect(getWrapped('/api/sessions/1/chat', { method: 'GET' })).rejects.toBeInstanceOf(ApiError)
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -170,7 +171,7 @@ describe('chatFetch', () => {
     const controller = new AbortController()
     const abortReason = new DOMException('Request aborted', 'AbortError')
 
-    const wrapped = chatFetch(() => true, setWaiting)
+    const wrapped = chatFetch(fetchMock, () => true, setWaiting)
     const pending = wrapped('/api/sessions/1/chat', {
       method: 'POST',
       signal: controller.signal,
@@ -184,6 +185,38 @@ describe('chatFetch', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(setWaiting.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('retries pre-stream POST /chat once after authFetch refreshes on 401', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 600
+    const encode = (value: object) => btoa(JSON.stringify(value)).replace(/=+$/, '')
+    const jwt1 = `${encode({ alg: 'EdDSA' })}.${encode({ exp })}.s1`
+    const jwt2 = `${encode({ alg: 'EdDSA' })}.${encode({ exp: exp + 600 })}.s2`
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
+      .mockResolvedValueOnce({ data: { token: jwt2 }, error: null })
+    const baseFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ detail: 'Expired token' }, 401))
+      .mockResolvedValueOnce(new Response('stream-ready', { status: 200 }))
+    const session = createAuthSession({
+      mode: 'neon_auth',
+      client: { token: tokenFn },
+      baseFetch,
+    })
+    const onAccepted = vi.fn()
+    const wrapped = chatFetch(session.authFetch, () => false, vi.fn(), onAccepted)
+
+    const response = await wrapped('/api/sessions/1/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [] }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(onAccepted).toHaveBeenCalledOnce()
+    expect(tokenFn).toHaveBeenCalledTimes(2)
+    expect(new Headers(baseFetch.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt1}`)
+    expect(new Headers(baseFetch.mock.calls[1]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt2}`)
   })
 
   it('parses FastAPI validation error arrays and falls back for non-JSON errors', async () => {
@@ -225,7 +258,7 @@ it.each(['openrouter', 'groq', 'deepseek'] as const)('uses registry modes for %s
   vi.stubGlobal('fetch', fetchMock)
   try {
     const preset = { dialect, default_api_mode: 'auto' } as const
-    const api = createApi()
+    const api = createBearerApi()
     const create = providerFormMode(preset, null)
     const saved = { dialect, api_mode: 'chat' } as const
     const edit = providerFormMode(preset, saved)

@@ -29,6 +29,7 @@ export default defineConfig({
           })
         },
       },
+      '/auth-config': backend,
       '/healthz': backend,
       '/readyz': backend,
     },

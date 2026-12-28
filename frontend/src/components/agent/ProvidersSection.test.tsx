@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { createApi, type LLMProviderView } from '@/lib/api'
+import { createBearerApi, type LLMProviderView } from '@/lib/api'
 import { ModelCombobox } from './ModelCombobox'
 import { ProvidersSection } from './ProvidersSection'
 
@@ -55,7 +55,7 @@ const providers: LLMProviderView[] = [
 function section(props: Partial<Parameters<typeof ProvidersSection>[0]> = {}) {
   return renderToStaticMarkup(
     <TooltipProvider>
-      <ProvidersSection dialects={[]} api={createApi('token')} providers={providers} loading={false}
+      <ProvidersSection dialects={[]} api={createBearerApi('token')} providers={providers} loading={false}
         encryptionConfigured allowPrivateEndpoints={false}
         neonAiGatewayConfigured neonAiGatewayHost="https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
         loadError={null}
@@ -130,7 +130,7 @@ it('calls the provider routes', async () => {
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}))
   vi.stubGlobal('fetch', fetchMock)
   try {
-    const api = createApi('secret-bearer')
+    const api = createBearerApi('secret-bearer')
     await api.listProviders()
     await api.createProvider({ name: 'OpenAI Prod', dialect: 'openai', api_key: 'sk-test-1234' })
     await api.updateProvider('prov-openai', { api_key: null })

@@ -1,33 +1,39 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import type { AuthFetch } from './auth'
 import { createStreamingChat } from './chat-stream'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('sends a turn and reads Fleet text and data frames through the SDK', async () => {
+function sseReply(text: string) {
   const turn = [
     { type: 'start', messageId: 'reply' },
     { type: 'data-file-tree', id: 'files', data: { files: [{ path: 'report.md', kind: 'artifact' }] } },
     { type: 'text-start', id: 'text' },
-    { type: 'text-delta', id: 'text', delta: 'Report ' },
-    { type: 'text-delta', id: 'text', delta: 'ready.' },
+    { type: 'text-delta', id: 'text', delta: text },
     { type: 'text-end', id: 'text' },
     { type: 'finish', finishReason: 'stop' },
   ]
   const events = turn.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')
-  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
-    new Response(`${events}data: [DONE]\n\n`, {
-      headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
-    }),
-  )
-  vi.stubGlobal('fetch', fetchMock)
+  return new Response(`${events}data: [DONE]\n\n`, {
+    headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+  })
+}
+
+it('sends a turn and reads Fleet text and data frames through the SDK', async () => {
+  const authFetch = vi.fn<AuthFetch>(async (input, init) => {
+    expect(input).toBe('/api/sessions/session-one/chat')
+    expect(init?.method).toBe('POST')
+    expect(new Headers(init?.headers).get('authorization')).toBeNull()
+    return sseReply('Report ready.')
+  })
   const onRequestAccepted = vi.fn()
   const onAccepted = vi.fn()
   const onComplete = vi.fn()
   const chat = createStreamingChat({
     id: 'session-one',
-    token: 'fixture-token',
+    authFetch,
     messages: [],
     consumeRecentStop: () => false,
     onWaitingForStop: vi.fn(),
@@ -40,11 +46,10 @@ it('sends a turn and reads Fleet text and data frames through the SDK', async ()
     body: { pinned_skills: ['pdf'], selected_project_file_ids: ['version-1'], selected_project_thread_ids: ['thread-1'] },
   })
 
-  expect(fetchMock).toHaveBeenCalledTimes(1)
-  const [path, request] = fetchMock.mock.calls[0]
+  expect(authFetch).toHaveBeenCalledTimes(1)
+  const [path, request] = authFetch.mock.calls[0]
   expect(path).toBe('/api/sessions/session-one/chat')
   expect(request?.method).toBe('POST')
-  expect(new Headers(request?.headers).get('authorization')).toBe('Bearer fixture-token')
   expect(JSON.parse(String(request?.body))).toEqual({
     messages: [{ role: 'user', parts: [{ type: 'text', text: 'Write a report' }] }],
     pinned_skills: ['pdf'],
@@ -64,4 +69,34 @@ it('sends a turn and reads Fleet text and data frames through the SDK', async ()
   expect(onRequestAccepted).toHaveBeenCalledTimes(1)
   expect(onAccepted).toHaveBeenCalledTimes(1)
   expect(onComplete).toHaveBeenCalledTimes(1)
+})
+
+it('passes static empty headers to DefaultChatTransport and uses refreshed JWTs from authFetch across turns', async () => {
+  let currentToken = 'jwt-1'
+  const seenAuth: (string | null)[] = []
+  const authFetch = vi.fn<AuthFetch>(async (_input, init) => {
+    // Transport must never bake an old Authorization header into static headers.
+    expect(new Headers(init?.headers).get('authorization')).toBeNull()
+    const headers = new Headers(init?.headers)
+    headers.set('Authorization', `Bearer ${currentToken}`)
+    seenAuth.push(headers.get('Authorization'))
+    return sseReply('Done.')
+  })
+
+  const chat = createStreamingChat({
+    id: 'session-one',
+    authFetch,
+    messages: [],
+    consumeRecentStop: () => false,
+    onWaitingForStop: vi.fn(),
+    onRequestAccepted: vi.fn(),
+    onAccepted: vi.fn(),
+    onComplete: vi.fn(),
+  })
+
+  await chat.sendMessage({ text: 'Turn 1' })
+  currentToken = 'jwt-2'
+  await chat.sendMessage({ text: 'Turn 2' })
+
+  expect(seenAuth).toEqual(['Bearer jwt-1', 'Bearer jwt-2'])
 })

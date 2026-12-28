@@ -5,7 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Dialog } from '@/components/ui/dialog'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { createApi, type Session, type WorkspaceSettingsFields, type WorkspaceSettingsView } from '@/lib/api'
+import { createBearerApi, type Session, type WorkspaceSettingsFields, type WorkspaceSettingsStatus, type WorkspaceSettingsView } from '@/lib/api'
+import type { AuthMode, MeResponse } from '@/lib/auth'
 import { SettingsDialogBody } from './SettingsDialogBody'
 
 const defaults: WorkspaceSettingsFields = {
@@ -23,13 +24,13 @@ const defaults: WorkspaceSettingsFields = {
 
 function settingsView(
   overrides: Partial<WorkspaceSettingsFields> = {},
-  status: Partial<WorkspaceSettingsView['status']> = {},
+  status: Partial<WorkspaceSettingsStatus> | null = {},
 ): WorkspaceSettingsView {
   return {
     effective: { ...defaults, ...overrides },
     defaults,
     overrides,
-    status: {
+    status: status === null ? null : {
       database_configured: true,
       daytona_configured: true,
       daytona_image: 'fleet:latest',
@@ -83,21 +84,35 @@ const session: Session = {
   updated_at: '2026-11-01T00:00:00Z',
 }
 
-function renderSettings({ withSession = false } = {}) {
+const adminPrincipal: MeResponse = {
+  user_id: 'fleet:workspace',
+  auth_mode: 'bearer',
+  auth_kind: 'provider_admin',
+  is_admin: true,
+  email: null,
+  name: null,
+}
+
+function renderSettings({
+  withSession = false,
+  principal = adminPrincipal,
+  authMode = 'bearer' as AuthMode,
+} = {}) {
   const user = userEvent.setup()
   const onUpdateSession = vi.fn(async () => true)
-  render(
+  const view = render(
     <Dialog open>
       <SidebarProvider>
         <SettingsDialogBody
-          api={createApi('secret')} token="secret" onTokenChange={vi.fn()}
+          api={createBearerApi('secret')} principal={principal} authMode={authMode}
+          token="secret" onTokenChange={vi.fn()}
           theme="system" systemTheme="light" onThemeChange={vi.fn()}
           session={withSession ? session : undefined} onUpdateSession={onUpdateSession}
         />
       </SidebarProvider>
     </Dialog>,
   )
-  return { user, onUpdateSession }
+  return { ...view, user, onUpdateSession }
 }
 
 const saveButton = () => screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement
@@ -700,5 +715,85 @@ describe('SettingsDialogBody', () => {
         },
       ])
     })
+  })
+
+  it('hides admin tabs, status, and reset for non-admins and saves only session model override', async () => {
+    const { fetchMock, requests } = mockBackend({
+      'GET /api/settings': () => json(settingsView({ llm_model: 'openai/gpt-5-mini' }, null)),
+      'GET /api/settings/models': () =>
+        json({
+          workspace_default: 'openai/gpt-5-mini',
+          models: [
+            {
+              id: 'provider/p1/claude-sonnet-5-5',
+              label: 'Claude Sonnet 5.5',
+              provider: 'Neon AI Gateway',
+              dialect: 'neon_ai_gateway',
+              role: 'chat',
+            },
+          ],
+        }),
+    })
+    const nonAdmin: MeResponse = {
+      user_id: 'neon:usr_alice',
+      auth_mode: 'bearer',
+      auth_kind: 'workspace_bearer',
+      is_admin: false,
+      email: 'alice@example.com',
+      name: 'Alice',
+    }
+    const { user, onUpdateSession } = renderSettings({ withSession: true, principal: nonAdmin, authMode: 'bearer' })
+
+    expect(screen.queryByRole('tab', { name: 'Providers' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'Sandbox & Tracing' })).toBeNull()
+    expect(screen.queryByText('Infrastructure Status')).toBeNull()
+    expect(screen.queryByText('Status unavailable.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reset defaults' })).toBeNull()
+    // Bearer input remains visible in bearer mode even for non-admins so they can enter admin token.
+    expect(screen.getByLabelText('API Bearer Token')).toBeTruthy()
+    expect(saveButton().disabled).toBe(true)
+
+    await user.click(screen.getByRole('tab', { name: 'RLM Limits' }))
+    expect((await screen.findByLabelText('Max output chars exact value') as HTMLInputElement).disabled).toBe(true)
+
+    await user.click(screen.getByRole('tab', { name: 'Models' }))
+    const primarySelect = await screen.findByLabelText('Primary LLM Model') as HTMLButtonElement
+    expect(primarySelect.disabled).toBe(true)
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/providers')).toBe(false)
+
+    // Choose a session model override and save: only onUpdateSession runs, never api.updateSettings.
+    await user.click(await screen.findByRole('combobox', { name: 'Model: Workspace default' }))
+    await user.click(await screen.findByText('Claude Sonnet 5.5'))
+    expect(saveButton().disabled).toBe(false)
+    await user.click(saveButton())
+
+    await waitFor(() => expect(onUpdateSession).toHaveBeenCalledWith('s1', {
+      model_override: 'provider/p1/claude-sonnet-5-5',
+    }))
+    expect(requests('PATCH')).toHaveLength(0)
+  })
+
+  it('shows unclaimed_workspace_projects banner only for admins in neon_auth mode', async () => {
+    mockBackend({
+      'GET /api/settings': () => json(settingsView({}, { unclaimed_workspace_projects: 3 })),
+    })
+    const adminNeon: MeResponse = {
+      user_id: 'neon:usr_carol',
+      auth_mode: 'neon_auth',
+      auth_kind: 'neon_jwt',
+      is_admin: true,
+      email: 'carol@example.com',
+      name: 'Carol',
+    }
+    const { unmount } = renderSettings({ principal: adminNeon, authMode: 'neon_auth' })
+    expect(await screen.findByText(/3 unclaimed projects belong to/)).toBeTruthy()
+    expect(screen.getByText('fleet-rlm auth transfer-projects')).toBeTruthy()
+    expect(screen.queryByLabelText('API Bearer Token')).toBeNull()
+    unmount()
+
+    renderSettings({ principal: adminNeon, authMode: 'bearer' })
+    await screen.findByText('Ready (/readyz)')
+    expect(screen.queryByText(/unclaimed projects/)).toBeNull()
+    expect(screen.getByLabelText('API Bearer Token')).toBeTruthy()
   })
 })

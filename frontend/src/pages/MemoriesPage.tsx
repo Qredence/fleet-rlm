@@ -53,10 +53,11 @@ function MemoryFilter({ label, value, options, onChange }: {
   )
 }
 
-export function MemoriesPage({ api, sessions, completedAt }: {
+export function MemoriesPage({ api, sessions, completedAt, canManageGlobal }: {
   api: FleetApi
   sessions: Session[]
   completedAt: number
+  canManageGlobal: boolean
 }) {
   const [params, setParams] = useSearchParams()
   const source = params.get('session_id') ?? ''
@@ -126,7 +127,7 @@ export function MemoriesPage({ api, sessions, completedAt }: {
             key={JSON.stringify([source, scope, kind, approved, memoryId, q])} api={api}
             source={source} scope={scope} kind={kind} q={q} approved={approved}
             memoryId={memoryId} onShowAll={() => changeFilter('memory_id', '')}
-            sessions={sessions} completedAt={completedAt}
+            sessions={sessions} completedAt={completedAt} canManageGlobal={canManageGlobal}
           />
         </section>
       </ScrollArea>
@@ -134,7 +135,7 @@ export function MemoriesPage({ api, sessions, completedAt }: {
   )
 }
 
-function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll, sessions, completedAt }: {
+function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll, sessions, completedAt, canManageGlobal }: {
   api: FleetApi
   source: string
   scope: MemoryFilters['scope']
@@ -145,6 +146,7 @@ function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll
   onShowAll: () => void
   sessions: Session[]
   completedAt: number
+  canManageGlobal: boolean
 }) {
   const [rows, setRows] = useState<Memory[] | null>(null)
   const [next, setNext] = useState<string>()
@@ -239,6 +241,7 @@ function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll
             <MemoryRow
               key={memory.id} memory={memory} api={api}
               sessionTitle={sessions.find(({ id }) => id === memory.origin_session_id)?.title}
+              canManageGlobal={canManageGlobal}
               onChange={(changed) => updateRow(memory.id, changed)}
               onConflict={() => retry((value) => value + 1)}
             />
@@ -258,10 +261,11 @@ function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll
   )
 }
 
-function MemoryRow({ memory, sessionTitle, api, onChange, onConflict }: {
+function MemoryRow({ memory, sessionTitle, api, canManageGlobal, onChange, onConflict }: {
   memory: Memory
   sessionTitle?: string
   api: FleetApi
+  canManageGlobal: boolean
   onChange: (memory: Memory | null) => void
   onConflict: () => void
 }) {
@@ -271,6 +275,7 @@ function MemoryRow({ memory, sessionTitle, api, onChange, onConflict }: {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const isProcedure = memory.kind === 'procedure'
+  const canMutate = memory.scope !== 'global' || canManageGlobal
 
   async function save(changes: MemoryEdit | null) {
     if (working) return
@@ -333,35 +338,37 @@ function MemoryRow({ memory, sessionTitle, api, onChange, onConflict }: {
         ) : (
           <>
             <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{memory.content}</p>
-            <div className="flex flex-wrap items-center gap-1">
-              <MemoryApproval memory={memory} disabled={working} save={save} />
-              {memory.approved && isProcedure && memory.origin_session_id && (
-                <Button variant="outline" size="sm" nativeButton={false} render={
-                  <Link to={`/sessions/${memory.origin_session_id}`} state={{ skillDraft: skillDraftPrompt(memory) }} />
-                }>
-                  Draft a skill
+            {canMutate && (
+              <div className="flex flex-wrap items-center gap-1">
+                <MemoryApproval memory={memory} disabled={working} canManageGlobal={canManageGlobal} save={save} />
+                {memory.approved && isProcedure && memory.origin_session_id && (
+                  <Button variant="outline" size="sm" nativeButton={false} render={
+                    <Link to={`/sessions/${memory.origin_session_id}`} state={{ skillDraft: skillDraftPrompt(memory) }} />
+                  }>
+                    Draft a skill
+                  </Button>
+                )}
+                <Button variant="ghost" size="sm" disabled={working} onClick={() => setDraft(memory.content)}>
+                  <Pencil data-icon="inline-start" /> Edit
                 </Button>
-              )}
-              <Button variant="ghost" size="sm" disabled={working} onClick={() => setDraft(memory.content)}>
-                <Pencil data-icon="inline-start" /> Edit
-              </Button>
-              <AlertDialog open={deleting} onOpenChange={(open) => { if (!working) setDeleting(open) }}>
-                <AlertDialogTrigger render={<Button variant="ghost" size="sm" disabled={working} />}>
-                  <Trash2 data-icon="inline-start" /> Delete
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Delete memory?</AlertDialogTitle>
-                    <AlertDialogDescription>This permanently removes it from memory review and future recall.</AlertDialogDescription>
-                  </AlertDialogHeader>
-                  {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-                  <AlertDialogFooter>
-                    <AlertDialogCancel disabled={working}>Cancel</AlertDialogCancel>
-                    <Button variant="destructive" disabled={working} onClick={() => void save(null)}>Delete</Button>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            </div>
+                <AlertDialog open={deleting} onOpenChange={(open) => { if (!working) setDeleting(open) }}>
+                  <AlertDialogTrigger render={<Button variant="ghost" size="sm" disabled={working} />}>
+                    <Trash2 data-icon="inline-start" /> Delete
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Delete memory?</AlertDialogTitle>
+                      <AlertDialogDescription>This permanently removes it from memory review and future recall.</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+                    <AlertDialogFooter>
+                      <AlertDialogCancel disabled={working}>Cancel</AlertDialogCancel>
+                      <Button variant="destructive" disabled={working} onClick={() => void save(null)}>Delete</Button>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </div>
+            )}
           </>
         )}
         {error && !deleting && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
@@ -370,20 +377,21 @@ function MemoryRow({ memory, sessionTitle, api, onChange, onConflict }: {
   )
 }
 
-function FactApproval({ memory, disabled, save }: {
+function FactApproval({ memory, disabled, canManageGlobal, save }: {
   memory: Memory
   disabled: boolean
+  canManageGlobal: boolean
   save: (edit: MemoryEdit) => Promise<void>
 }) {
   const factOffers: MemoryScope[] = memory.scope === 'project'
-    ? ['global']
+    ? (canManageGlobal ? ['global'] : [])
     : memory.scope === 'global' && memory.project_id
       ? ['project']
       : []
   const revokedGlobal = memory.scope === 'global' && !memory.approved
   const notes = [
     factOffers.includes('project') && 'Project approval restricts this fact to relevant runs in its source project.',
-    (factOffers.includes('global') || revokedGlobal) && 'Global approval makes this fact available to relevant runs in any project on this Fleet instance.',
+    canManageGlobal && (factOffers.includes('global') || revokedGlobal) && 'Global approval makes this fact available to relevant runs in any project on this Fleet instance.',
   ].filter(Boolean).join(' ')
   const primaryLabel = memory.approved ? 'Revoke approval' : revokedGlobal ? 'Approve globally' : 'Approve'
 
@@ -403,23 +411,29 @@ function FactApproval({ memory, disabled, save }: {
   )
 }
 
-function MemoryApproval({ memory, disabled, save }: {
+function MemoryApproval({ memory, disabled, canManageGlobal, save }: {
   memory: Memory
   disabled: boolean
+  canManageGlobal: boolean
   save: (edit: MemoryEdit) => Promise<void>
 }) {
-  if (memory.kind === 'fact') return <FactApproval memory={memory} disabled={disabled} save={save} />
+  if (memory.kind === 'fact') return <FactApproval memory={memory} disabled={disabled} canManageGlobal={canManageGlobal} save={save} />
 
-  const available = scopes.filter((scope) => scope === 'global' || memory[scope === 'session' ? 'origin_session_id' : 'project_id'])
+  const available = scopes.filter((scope) => (
+    scope === 'global' ? canManageGlobal : Boolean(memory[scope === 'session' ? 'origin_session_id' : 'project_id'])
+  ))
   const offered = memory.approved ? available.slice(available.indexOf(memory.scope) + 1) : available
+  const offersGlobal = offered.includes('global')
 
   return (
     <>
       {offered.length > 0 && (
         <p className="mb-1 basis-full text-sm text-muted-foreground">
-          {!memory.approved && <>Suggested scope is {memory.suggested_scope === 'global' ? 'Global' : 'Session'}. </>}
+          {!memory.approved && (canManageGlobal || memory.suggested_scope !== 'global') && (
+            <>Suggested scope is {memory.suggested_scope === 'global' ? 'Global' : 'Session'}. </>
+          )}
           {offered.includes('project') && <>Project approval offers it to relevant runs in this project&apos;s other threads. </>}
-          Global approval makes this procedure available to relevant runs in any project on this Fleet instance.
+          {offersGlobal && <>Global approval makes this procedure available to relevant runs in any project on this Fleet instance.</>}
         </p>
       )}
       {memory.approved && (

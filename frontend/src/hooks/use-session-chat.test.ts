@@ -35,10 +35,11 @@ function fakeChat() {
 }
 
 const history: FleetMessage[] = [{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'Earlier' }] }]
+const authFetch = vi.fn<typeof fetch>()
 
 function renderChat(initialMessages: FleetMessage[] | null = history) {
   const recentStops = { current: new Map<string, number>() }
-  const view = renderHook(() => useSessionChat({ id: 's1', token: 'secret', initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn() }))
+  const view = renderHook(() => useSessionChat({ id: 's1', authFetch, initialMessages, recentStops, onAccepted: vi.fn(), onComplete: vi.fn() }))
   return { ...view, recentStops }
 }
 
@@ -90,7 +91,7 @@ describe('useSessionChat', () => {
 
     await waitFor(() => expect(current.chat.sendMessage).toHaveBeenCalled())
     expect(stream.createStreamingChat).toHaveBeenCalledWith(expect.objectContaining<Partial<ChatOptions>>({
-      id: 's1', token: 'secret', messages: history,
+      id: 's1', authFetch, messages: history,
     }))
     expect(current.chat.sendMessage).toHaveBeenCalledWith({ text: 'Hello' }, {
       body: { pinned_skills: ['pdf-reader'], selected_project_file_ids: ['version-1'], selected_project_thread_ids: ['thread-1'] },

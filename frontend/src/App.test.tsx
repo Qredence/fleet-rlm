@@ -5,9 +5,30 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project, Session } from '@/lib/api'
+import {
+  BEARER_TOKEN_KEY,
+  clearAuthLandingParams,
+  consumeAuthLandingParams,
+  type MeResponse,
+  type RuntimeAuthConfig,
+} from '@/lib/auth'
 import App from './App'
 
 Element.prototype.getAnimations ??= () => []
+
+const neonClientMock = vi.hoisted(() => ({
+  token: vi.fn(),
+  signOut: vi.fn(async () => {}),
+  signIn: { email: vi.fn() },
+  signUp: { email: vi.fn() },
+  emailOtp: { verifyEmail: vi.fn(), sendVerificationOtp: vi.fn() },
+  requestPasswordReset: vi.fn(),
+  resetPassword: vi.fn(),
+}))
+
+vi.mock('@neon/auth', () => ({
+  createAuthClient: () => neonClientMock,
+}))
 
 const project: Project = {
   id: 'p1', name: 'Quarterly', revision: 0, archived_at: null, created_at: '2026-12-15T00:00:00Z',
@@ -17,6 +38,27 @@ const project: Project = {
 const session: Session = {
   id: 's1', project_id: 'p1', title: 'Budget review', model_override: null, daytona_sandbox_id: null,
   deleting: false, created_at: '2026-12-15T00:00:00Z', updated_at: '2026-12-15T00:00:00Z',
+}
+
+const localConfig: RuntimeAuthConfig = {
+  auth_mode: 'local',
+  neon_auth_url: null,
+  require_email_verification: false,
+}
+
+const localMe: MeResponse = {
+  user_id: 'fleet:workspace',
+  auth_mode: 'local',
+  auth_kind: 'local',
+  is_admin: true,
+  email: null,
+  name: null,
+}
+
+function makeJwt(expSeconds: number, suffix = 'sig'): string {
+  const encode = (value: object) =>
+    btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return `${encode({ alg: 'EdDSA' })}.${encode({ sub: 'usr_1', exp: expSeconds })}.${suffix}`
 }
 
 function LocationProbe() {
@@ -31,6 +73,11 @@ function json(body: unknown, status = 200) {
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
+  clearAuthLandingParams()
+  window.history.replaceState(null, '', '/')
+  neonClientMock.token.mockReset()
+  neonClientMock.signOut.mockReset()
+  neonClientMock.signOut.mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -42,6 +89,8 @@ describe('App root landing', () => {
     let resolveSessions!: (value: Response) => void
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json(localMe)
       if (url.startsWith('/api/sessions?')) return new Promise<Response>((resolve) => { resolveSessions = resolve })
       if (url.startsWith('/api/projects?')) return json([project])
       if (url.startsWith('/api/skills')) return json([])
@@ -74,6 +123,8 @@ describe('App root landing', () => {
   it('redirects / to the first project when there are no threads yet', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json(localMe)
       if (url.startsWith('/api/sessions?')) return json([])
       if (url.startsWith('/api/projects?')) return json([project])
       if (url.startsWith('/api/skills')) return json([])
@@ -102,6 +153,8 @@ describe('App root landing', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json(localMe)
       if (method === 'POST' && url === '/api/projects') {
         createdYet = true
         return json(created, 201)
@@ -138,6 +191,8 @@ describe('App root landing', () => {
     localStorage.setItem('fleet-rlm.session', 'deleted-standalone-session')
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json(localMe)
       if (url === '/api/sessions/deleted-standalone-session') return json({ detail: 'Not found' }, 404)
       if (url.startsWith('/api/sessions?')) return json([])
       if (url.startsWith('/api/projects?')) return json([])
@@ -161,6 +216,8 @@ describe('App root landing', () => {
     let resolveSkills!: (value: Response) => void
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json(localMe)
       if (url.startsWith('/api/sessions?')) return json([])
       if (url.startsWith('/api/projects?')) return json([])
       if (url.startsWith('/api/skills')) return new Promise<Response>((resolve) => { resolveSkills = resolve })
@@ -173,7 +230,8 @@ describe('App root landing', () => {
       </MemoryRouter>,
     )
 
-    const cta = within(await screen.findByRole('main')).getByRole('button', { name: 'New project' })
+    expect(await screen.findByText('Create your first project')).toBeTruthy()
+    const cta = within(screen.getByRole('main')).getByRole('button', { name: 'New project' })
     await user.click(cta)
     const input = await screen.findByLabelText<HTMLInputElement>('Project name')
     await user.type(input, 'Draft name')
@@ -192,6 +250,8 @@ describe('App root landing', () => {
     let attempts = 0
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json(localMe)
       if (url.startsWith('/api/projects?')) {
         attempts += 1
         return attempts === 1 ? json({ detail: 'Temporary outage' }, 503) : json([])
@@ -210,5 +270,260 @@ describe('App root landing', () => {
     expect(await screen.findByText('Workspace unavailable')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByText('Create your first project')).toBeTruthy()
+  })
+})
+
+describe('App auth bootstrap and role routing', () => {
+  it('shows a retry screen when /auth-config fails', async () => {
+    const user = userEvent.setup()
+    let attempts = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/auth-config') {
+        attempts += 1
+        return attempts === 1 ? json({ detail: 'Unavailable' }, 503) : json(localConfig)
+      }
+      if (url === '/api/auth/me') return json(localMe)
+      if (url.startsWith('/api/sessions?')) return json([])
+      if (url.startsWith('/api/projects?')) return json([])
+      if (url.startsWith('/api/skills')) return json([])
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Unable to connect')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Create your first project')).toBeTruthy()
+  })
+
+  it('redirects non-admins from /optimization to /', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') return json({ ...localMe, is_admin: false, user_id: 'neon:alice', auth_kind: 'neon_jwt' })
+      if (url.startsWith('/api/sessions?')) return json([])
+      if (url.startsWith('/api/projects?')) return json([])
+      if (url.startsWith('/api/skills')) return json([])
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/optimization']}>
+        <App />
+        <LocationProbe />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/'))
+    expect(screen.queryByRole('link', { name: 'Optimization' })).toBeNull()
+  })
+
+  it('renders reset-password view even when an active session cookie exists in neon_auth mode', async () => {
+    window.history.replaceState(null, '', '/?token=reset-token-abc')
+    consumeAuthLandingParams()
+    const jwt = makeJwt(Math.floor(Date.now() / 1000) + 600)
+    neonClientMock.token.mockResolvedValue({ data: { token: jwt }, error: null })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/auth-config') {
+        return json({
+          auth_mode: 'neon_auth',
+          neon_auth_url: 'https://auth.example.com',
+          require_email_verification: false,
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'Reset password' })).toBeTruthy()
+    expect(neonClientMock.token).not.toHaveBeenCalled()
+  })
+
+  it('shows account-disabled screen with Sign out on 403 from /api/auth/me', async () => {
+    const user = userEvent.setup()
+    const jwt = makeJwt(Math.floor(Date.now() / 1000) + 600)
+    neonClientMock.token.mockResolvedValue({ data: { token: jwt }, error: null })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/auth-config') {
+        return json({
+          auth_mode: 'neon_auth',
+          neon_auth_url: 'https://auth.example.com',
+          require_email_verification: false,
+        })
+      }
+      if (url === '/api/auth/me') return json({ detail: 'Account is disabled' }, 403)
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'Account disabled' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(neonClientMock.signOut).toHaveBeenCalledOnce()
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeTruthy()
+  })
+
+  it('remounts Workspace when switching between workspace_bearer and provider_admin in bearer mode', async () => {
+    const user = userEvent.setup()
+    sessionStorage.setItem(BEARER_TOKEN_KEY, 'user-token')
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const auth = new Headers(init?.headers).get('Authorization')
+      if (url === '/auth-config') {
+        return json({ auth_mode: 'bearer', neon_auth_url: null, require_email_verification: false })
+      }
+      if (url === '/api/auth/me') {
+        const isAdmin = auth === 'Bearer admin-token'
+        return json({
+          user_id: 'fleet:workspace',
+          auth_mode: 'bearer',
+          auth_kind: isAdmin ? 'provider_admin' : 'workspace_bearer',
+          is_admin: isAdmin,
+          email: null,
+          name: null,
+        })
+      }
+      if (url === '/api/settings') {
+        return json({
+          effective: {
+            llm_model: 'openai/gpt-5-mini',
+            sub_llm_model: 'openai/gpt-5-nano',
+            decision_model: 'typesafe:jev-latest',
+            rlm_max_iters: 20,
+            rlm_max_llm_calls: 50,
+            rlm_max_depth: 4,
+            rlm_max_output_chars: 10_000,
+            history_max_turns: 8,
+            history_max_chars: 16_000,
+            daytona_exec_timeout_seconds: 120,
+          },
+          defaults: {
+            llm_model: 'openai/gpt-5-mini',
+            sub_llm_model: 'openai/gpt-5-nano',
+            decision_model: 'typesafe:jev-latest',
+            rlm_max_iters: 20,
+            rlm_max_llm_calls: 50,
+            rlm_max_depth: 4,
+            rlm_max_output_chars: 10_000,
+            history_max_turns: 8,
+            history_max_chars: 16_000,
+            daytona_exec_timeout_seconds: 120,
+          },
+          overrides: {},
+          status: auth === 'Bearer admin-token' ? {
+            database_configured: true,
+            daytona_configured: true,
+            daytona_image: 'fleet:latest',
+            daytona_region: null,
+            daytona_idle_timeout_minutes: 15,
+            daytona_max_lifetime_minutes: 60,
+            storage_bucket: 'fleet-files',
+            llm_api_key_configured: true,
+            llm_base_url: null,
+            bearer_auth_enabled: true,
+            max_concurrent_turns_per_worker: 1,
+            mlflow_tracking_uri: null,
+            mlflow_experiment: 'fleet',
+            skills_count: 0,
+          } : null,
+        })
+      }
+      if (url === '/readyz') return json({ status: 'ok' })
+      if (url.startsWith('/api/sessions?')) return json([])
+      if (url.startsWith('/api/projects?')) return json([])
+      if (url.startsWith('/api/skills')) return json([])
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Create your first project')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Optimization' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const input = await screen.findByLabelText('API Bearer Token')
+    await user.clear(input)
+    await user.type(input, 'admin-token')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+
+    // Workspace remounts with provider_admin principal, revealing Optimization nav link.
+    expect(await screen.findByRole('link', { name: 'Optimization' })).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps Workspace mounted across 15-minute EdDSA JWT rotation', async () => {
+    const user = userEvent.setup()
+    const nowSec = Math.floor(Date.now() / 1000)
+    const jwt1 = makeJwt(nowSec + 600, 'rot1')
+    const jwt2 = makeJwt(nowSec + 1500, 'rot2')
+    neonClientMock.token
+      .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
+      .mockResolvedValueOnce({ data: { token: jwt2 }, error: null })
+    let sawRotatedToken = false
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const auth = new Headers(init?.headers).get('Authorization')
+      if (url === '/auth-config') {
+        return json({
+          auth_mode: 'neon_auth',
+          neon_auth_url: 'https://auth.example.com',
+          require_email_verification: false,
+        })
+      }
+      if (url === '/api/auth/me') {
+        return json({
+          user_id: 'neon:alice',
+          auth_mode: 'neon_auth',
+          auth_kind: 'neon_jwt',
+          is_admin: false,
+          email: 'alice@example.com',
+          name: 'Alice',
+        })
+      }
+      if (url.startsWith('/api/skills') && auth === `Bearer ${jwt1}`) {
+        return json({ detail: 'Expired token' }, 401)
+      }
+      if (auth === `Bearer ${jwt2}`) sawRotatedToken = true
+      if (url.startsWith('/api/sessions?')) return json([])
+      if (url.startsWith('/api/projects?')) return json([])
+      if (url.startsWith('/api/skills')) return json([])
+      throw new Error(`Unexpected request: ${url}`)
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <App />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Create your first project')).toBeTruthy()
+    const cta = within(screen.getByRole('main')).getByRole('button', { name: 'New project' })
+    await user.click(cta)
+    const input = await screen.findByLabelText<HTMLInputElement>('Project name')
+    await user.type(input, 'Survives rotation')
+
+    await waitFor(() => expect(sawRotatedToken).toBe(true))
+    expect(input.isConnected).toBe(true)
+    expect(input.value).toBe('Survives rotation')
   })
 })
