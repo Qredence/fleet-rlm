@@ -4,6 +4,30 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Migration `0033_neon_auth_tenancy` adds `project_members` and backfills all existing projects to `fleet:workspace`. Drain older workers and snapshot Neon before running `fleet-rlm migrate`.
+- To adopt multi-user **Neon Auth**, configure `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), register Fleet's origin as a Trusted Domain, configure custom SMTP, set `FLEET_ADMIN_USER_IDS` with operator subject IDs, and transfer legacy projects with `fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub>`.
+
+### Added
+
+- Multi-user authentication backed by **Neon Auth (Managed Better Auth)** with `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` (and `FLEET_NEON_AUTH_*` aliases), `FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION`, `FLEET_ADMIN_USER_IDS`, and `FLEET_MAX_CONCURRENT_TURNS_PER_USER`.
+- Public `GET /auth-config` (outside `/api/`) and authenticated `GET /api/auth/me` endpoints exposing auth mode and resolved `Principal`.
+- Structural private-by-default project isolation via `project_members` (`0033_neon_auth_tenancy`) with uniform `404` responses for foreign resources and zero Postgres RLS dependency.
+- Operator CLI command `fleet-rlm auth transfer-projects --from <user-id> --to <user-id> [--project-id <uuid>]` for atomic project ownership handoff (including archived projects, refusing projects with active runs).
+- Headless Fluid Functionalism authentication UI (`@neon/auth`), `HashRouter` password-reset landing bridge, single-flight EdDSA JWT refresh without unmounting active SSE turns, and role-aware sidebar/Settings/Memories/Skills UI.
+
+### Changed
+
+- Enforced three mutually exclusive workspace auth modes (`local`, `bearer`, `neon_auth`) at startup; `FLEET_PROVIDER_ADMIN_TOKEN` acts as an optional non-tenant `fleet:admin-token` admin credential in `neon_auth` mode.
+- Restricted provider registry (`/api/providers*`), optimization (`/api/optimize*`), workspace settings mutations and operational status (`GET /api/settings` returns `status: null` for non-admins), global Skill install/delete, and global memory mutations to administrators.
+- Global Skill deletion and LLM provider deletion now remove only the target row without cross-tenant blocking or lock inversions; deleted session model overrides fall back to the workspace default and vanished default Skill pins are ignored at turn admission.
+
+### Security
+
+- EdDSA-only JWKS verification with single-flight caching, stale-while-revalidate refresh, unknown-`kid` cooldown, and fail-closed `banned`/`banExpires` checks; admin status uses immutable `neon:<sub>` IDs in `FLEET_ADMIN_USER_IDS` (never emails).
+- Closed cross-tenant isolation and DoS gaps: global memory provenance redaction (`origin_session_id`, `origin_run_id`, `project_id`), non-admin trace link and billing hostname redaction, pre-auth publication checks, session/membership verification before chat semaphore acquisition, and optional per-user active turn concurrency caps (`FLEET_MAX_CONCURRENT_TURNS_PER_USER`).
+
 ## [0.19.0](https://github.com/Qredence/fleet-rlm/compare/v0.18.0...v0.19.0)
 
 ### Upgrade from 0.18.0

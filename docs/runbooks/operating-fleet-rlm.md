@@ -43,15 +43,61 @@ New Neon providers default to `branch_env`. The worker reads the host and token 
 
 Fetch the provider’s models or specify a default. Under **Settings → Models → Global Workspace Models**, select the primary and sub-LLM independently. Each model uses its own provider endpoint and credentials. The composer can override the primary model for a session.
 
-For a shared deployment, serve Fleet over HTTPS and set `FLEET_SHARED_DEPLOYMENT=true`, `FLEET_API_BEARER_TOKEN` for workspace access, and a different `FLEET_PROVIDER_ADMIN_TOKEN` for provider administration. Fleet validates the two tokens before startup connects to Postgres. Provider administration also needs the separate token on loopback installations that set a workspace token. Enter the administrator token in **Settings → General**. Keep unauthenticated development servers on loopback.
+For a shared deployment using legacy bearer tokens, serve Fleet over HTTPS and set `FLEET_SHARED_DEPLOYMENT=true`, `FLEET_API_BEARER_TOKEN` for workspace access, and a different `FLEET_PROVIDER_ADMIN_TOKEN` for workspace administration (providers, global settings mutations, optimization, global Skills, and global memories). Fleet validates the two tokens before startup connects to Postgres. Provider administration also needs the separate token on loopback installations that set a workspace token. Enter the administrator token in **Settings → General**. For multi-user deployments, configure **Neon Auth** instead (see [Roll out Neon Auth and multi-user isolation](#roll-out-neon-auth-and-multi-user-isolation)). Keep unauthenticated development servers on loopback.
 
-Preserve the public host and scheme in the reverse proxy. Set Uvicorn’s `--forwarded-allow-ips` to the trusted ingress peers and keep `--timeout-graceful-shutdown 15` to bound request draining before active optimization jobs are cleaned up.
+Preserve the public host and scheme in the reverse proxy. Set Uvicorn’s `--proxy-headers --forwarded-allow-ips <ingress-cidr>` to the trusted ingress peers (Fleet never trusts raw `X-Forwarded-Proto` headers inside `WorkspaceAccess`) and keep `--timeout-graceful-shutdown 15` to bound request draining before active optimization jobs are cleaned up.
 
 Model selection, RLM and history budgets, and the Python cell timeout are editable in **Settings**. Use environment variables for the Daytona image, region, sandbox resources (`FLEET_DAYTONA_CPU`, `FLEET_DAYTONA_MEMORY_GIB`, `FLEET_DAYTONA_DISK_GIB`), lifecycle, optional `DAYTONA_V2_API_URL` override, storage, model gateway, MLflow, and worker concurrency.
 
 Chat accepts request bodies up to 3 MiB, measured in bytes of JSON. Open large messages from chat to page through their text in Workspace.
 
 Fleet automatically saves large inline documents in the session's object storage and lists them in Workspace. On the next turn, Fleet also saves qualifying documents from older completed turns in an existing session. Daytona restores the files even if the original turn is outside recent model history or the sandbox has been replaced. The agent can also find and read earlier completed answers from the same session. Those answers are staged in temporary Daytona files on demand.
+
+## Roll out Neon Auth and multi-user isolation
+
+Fleet supports three mutually exclusive workspace authentication modes: `local` (no token, loopback only), `bearer` (`FLEET_API_BEARER_TOKEN`), and `neon_auth` (`NEON_AUTH_BASE_URL`). Setting both `NEON_AUTH_BASE_URL` and `FLEET_API_BEARER_TOKEN` fails closed at startup.
+
+### Environment variables
+
+| Variable | Notes |
+| --- | --- |
+| `NEON_AUTH_BASE_URL` | Managed Better Auth issuer and browser URL (also accepts `FLEET_NEON_AUTH_BASE_URL`). HTTPS required outside loopback. |
+| `NEON_AUTH_JWKS_URL` | Optional EdDSA JWKS override (defaults to `${NEON_AUTH_BASE_URL}/.well-known/jwks.json`; also accepts `FLEET_NEON_AUTH_JWKS_URL`). |
+| `FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION` | Set `true` when the Neon Auth branch enables "Verify email at signup" so the UI shows the 6-digit verification step. |
+| `FLEET_ADMIN_USER_IDS` | Comma-separated or JSON array of Neon Auth subject IDs (`<sub>` or `neon:<sub>`). Emails are never used for admin authorization. |
+| `FLEET_MAX_CONCURRENT_TURNS_PER_USER` | Active running-turn cap per user (`0` disables; `2` recommended in shared deployments). |
+| `FLEET_PROVIDER_ADMIN_TOKEN` | Optional break-glass/automation admin token in `neon_auth` mode (maps to non-tenant `fleet:admin-token` with zero project access). |
+
+### Prerequisites and platform limits
+
+- **Neon Auth availability:** Managed Better Auth requires AWS regions with both **IP Allow** and **Private Networking** disabled on the target branch.
+- **Trusted Domains:** Register Fleet's exact origin before sign-in or password reset:
+  `neon neon-auth domain add <origin>` (for example, `https://fleet.example.com`).
+- **Custom SMTP:** Configure custom SMTP in the Neon Auth branch for production. The shared `auth@mail.myneon.app` sender is development-only and does not support verification links.
+- **Reverse proxy:** Behind TLS-terminating ingress, pass `--proxy-headers --forwarded-allow-ips <ingress-cidr>` to Uvicorn so ASGI `scope["scheme"]` reflects `https`. Without it, remote non-loopback requests fail closed with `403`.
+- **Accepted limits:** Issued EdDSA JWTs remain valid for up to 15 minutes (plus 30s leeway) after sign-out or ban until a fresh token is requested. Verify reload and token refresh on Chrome, Safari, and Firefox if Fleet runs on a custom domain separate from `*.neonauth.*.aws.neon.tech` (third-party cookie blocking). Per-user storage caps and project sharing UI are not part of this release.
+
+### Rollout steps
+
+1. Drain older workers and take a Neon snapshot before migrating.
+2. Run `fleet-rlm migrate` to apply `0033_neon_auth_tenancy`, which creates `project_members` and backfills all pre-existing projects under `fleet:workspace`. (`ALTER DEFAULT PRIVILEGES` already grants DML on `public` tables to `app_runtime`; verify permissions with [Rehearse Neon roles](#rehearse-neon-roles).)
+3. Enable Neon Auth on the target branch, register Trusted Domains, configure custom SMTP, set `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), optionally set `FLEET_MAX_CONCURRENT_TURNS_PER_USER=2`, and start Fleet with `--proxy-headers --forwarded-allow-ips <ingress-cidr>`.
+4. Sign up in Fleet as the initial operator, copy your subject ID (`sub`) from the Neon Console or `GET /api/auth/me`, add it to `FLEET_ADMIN_USER_IDS`, and restart Fleet.
+5. Reassign legacy `fleet:workspace` projects (archived projects are included) once the target user has signed up:
+
+```sh
+fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub>
+# Or transfer a single project:
+fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub> --project-id <uuid>
+```
+
+The command normalizes `fleet:workspace`, `neon:<sub>`, or bare `<sub>`, rejects equal or invalid IDs, refuses transfer while any matched project has a running turn, performs the reassignment in one Postgres transaction, and prints `Transferred N project(s)` (exiting `0` with `0` when `--from` owns no projects without `--project-id`).
+
+### Rollback
+
+- Unsetting `NEON_AUTH_BASE_URL` and restoring `FLEET_API_BEARER_TOKEN` restores access to `fleet:workspace`-owned projects.
+- Projects created by or transferred to `neon:<sub>` users become inaccessible in `bearer` mode until reassigned back to `fleet:workspace` with `fleet-rlm auth transfer-projects --from <sub-or-neon-sub> --to fleet:workspace`.
+- Follow the forward-only Alembic policy: downgrading past `0033_neon_auth_tenancy` is unsupported; restore from the pre-migration Neon snapshot if a schema rollback is required.
 
 ## Build and roll out the sandbox image
 
@@ -150,7 +196,7 @@ A run migrates and tests a disposable branch, then deletes it in teardown. A one
 
 ## Share installed skills across workers
 
-Open a generated `SKILL.md` preview (from the message’s Artifacts list or **Context → Draft artifacts**) and choose **Install in project** (default `scope: "project"`) or **Install globally** (`scope: "global"`). Fleet stores the exact `SKILL.md` text in the `skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name (across any project when installing globally, or within the project and global namespaces when installing in a project), or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Remove an unreferenced global skill with `DELETE /api/skills/{name}`. Optimizer runs read the installed skills when they start.
+Open a generated `SKILL.md` preview (from the message’s Artifacts list or **Context → Draft artifacts**) and choose **Install in project** (default `scope: "project"`) or **Install globally** (`scope: "global"`, admin only). Fleet stores the exact `SKILL.md` text in the `skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name (in the global/bundled namespace for global installs, or within the project and global namespaces for project installs), or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Admins remove a global skill with `DELETE /api/skills/{name}` (single-row delete; active turns ignore vanished pins). Optimizer runs read the installed skills when they start.
 
 ## Test project publication
 

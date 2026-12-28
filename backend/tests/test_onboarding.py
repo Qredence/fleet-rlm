@@ -62,7 +62,9 @@ class ScriptedToolkit:
 def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     for key in list(os.environ):
-        if key.startswith(("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_", "NEON_AI_GATEWAY_")):
+        if key.startswith(
+            ("FLEET_", "DAYTONA_", "TAVILY_", "TYPESAFE_", "NEON_AI_GATEWAY_", "NEON_AUTH_")
+        ):
             monkeypatch.delenv(key)
     return tmp_path
 
