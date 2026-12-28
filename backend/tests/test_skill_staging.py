@@ -18,6 +18,7 @@ import dspy
 import pytest
 
 from fleet_rlm import agent, skills, workspace_files
+from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.config import Settings
 from fleet_rlm.http.turn import execution as turn_module
 from fleet_rlm.interpreter import SandboxStartupError
@@ -527,6 +528,8 @@ async def test_a_turn_stages_skills_and_passes_their_folders(
         selected_project_files=(),
         selected_project_threads=(),
         skills=skills.SkillRegistry((demo,)),
+        account=SERVER_ACCOUNT,
+        account_keys=(),
     )
     fake_runtime = SimpleNamespace(
         sessionmaker=Mock(),

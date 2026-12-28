@@ -233,9 +233,9 @@ _CONTEXT: ContextVar[tuple[bool, tuple[str, ...]]] = ContextVar(
 
 
 @contextmanager
-def capture(settings: Settings) -> Generator[None]:
+def capture(settings: Settings, secrets: Sequence[str] = ()) -> Generator[None]:
     """Scope capture to one Fleet trace and propagate it to child workers."""
-    token = _CONTEXT.set((not settings.mlflow_full_trace_capture, settings.secrets()))
+    token = _CONTEXT.set((not settings.mlflow_full_trace_capture, (*settings.secrets(), *secrets)))
     try:
         if settings.mlflow_full_trace_capture:
             yield
@@ -398,10 +398,14 @@ def root_trace(
     tags: dict[str, str],
     attributes: dict[str, Any] | None = None,
     request: str | None = None,
+    secrets: Sequence[str] = (),
 ) -> Generator[LiveSpan | None]:
-    """Run work in a trace of its own, or without tracing when no trace can start."""
+    """Run work in a trace of its own, or without tracing when no trace can start.
+
+    `secrets` are a user's own keys, removed from the trace like the server's.
+    """
     if enabled:
-        with capture(settings), span(name, root=True, attributes=attributes) as trace:
+        with capture(settings, secrets), span(name, root=True, attributes=attributes) as trace:
             if trace is not None:
                 record(
                     mlflow.update_current_trace,

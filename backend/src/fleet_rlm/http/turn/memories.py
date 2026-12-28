@@ -40,6 +40,8 @@ async def consolidate_turn(
     memories: list[dict],
     trace_id: str | None,
 ) -> None:
+    if turn.account.owner is not None and not turn.account.models["decision_model"]:
+        return  # Memory needs a decision model, which is optional for users with their own keys.
     try:
         async with asyncio.timeout(_MEMORY_ADMISSION_SECONDS):
             await runtime.memory_semaphore.acquire()
@@ -58,6 +60,7 @@ async def consolidate_turn(
                 enabled=runtime.tracing_enabled,
                 session_id=str(turn.session_id),
                 tags=tags,
+                secrets=turn.account_keys,
             ),
             dspy.context(disable_history=True),
         ):
@@ -109,7 +112,7 @@ async def _consolidate_memory(
 ) -> None:
     answer = store.transcript_value(answer)
     try:
-        effective = await effective_settings(runtime, turn.settings_snapshot)
+        effective = await effective_settings(runtime, turn.account, turn.settings_snapshot)
         async with runtime.sessionmaker() as db:
             versions = await store.active_versions(db, "memory")
             candidates = await store.search_memories(
@@ -129,8 +132,8 @@ async def _consolidate_memory(
                 merged.append(item)
                 seen_ids.add(item["id"])
         async with (
-            open_sub_lm(runtime, effective) as sub_lm,
-            open_decision_lm(runtime, effective) as decision_lm,
+            open_sub_lm(runtime, turn.account, effective) as sub_lm,
+            open_decision_lm(runtime, turn.account, effective) as decision_lm,
         ):
             await memory.consolidate_memory(
                 effective,

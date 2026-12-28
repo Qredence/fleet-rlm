@@ -11,6 +11,7 @@ from dspy.lm15 import BillingError
 
 from ... import db as store
 from ... import llm
+from ...accounts import SERVER_ACCOUNT, Account
 from ...config import scrub_secrets
 from ...interpreter import SandboxStartupError
 from ...runtime import Runtime
@@ -63,6 +64,9 @@ class Turn:
     selected_project_files: tuple[UUID, ...] = ()
     selected_project_threads: tuple[UUID, ...] = ()
     is_admin: bool = True
+    account: Account = SERVER_ACCOUNT
+    # The user's own keys, kept out of activity and traces.
+    account_keys: tuple[str, ...] = ()
     worker: asyncio.Task[list[dict]] | None = None
     finalizing: bool = False
     finalized: bool = False
@@ -99,9 +103,22 @@ def trace_link(
     )
 
 
+def _is_billing_failure(error: Exception) -> bool:
+    return llm.extract_gateway_billing_error(error) is not None or isinstance(
+        error.__cause__ or error, (BillingError, dspy.LMBillingError)
+    )
+
+
 def turn_failure_message(
-    error: Exception, primary_model: str | None, *, is_admin: bool = True
+    error: Exception,
+    primary_model: str | None,
+    *,
+    is_admin: bool = True,
+    own_keys: bool = False,
 ) -> str:
+    """Explain a failed turn. `own_keys` means the user pays for the models themselves."""
+    if own_keys and _is_billing_failure(error):
+        return "Your model provider refused the request for billing reasons. Check your account."
     if gateway_billing := llm.extract_gateway_billing_error(error):
         if not is_admin:
             return "Workspace model billing failed. Contact your administrator."

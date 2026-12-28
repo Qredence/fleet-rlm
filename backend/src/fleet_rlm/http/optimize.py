@@ -14,6 +14,7 @@ from sqlalchemy.orm import undefer, undefer_group
 
 from .. import datasets, llm, optimize_runs
 from .. import db as store
+from ..accounts import SERVER_ACCOUNT
 from ..config import Settings
 from ..memory import memory_calibration_applies
 from ..runtime import Runtime
@@ -89,7 +90,7 @@ class VersionChoice(BaseModel):
 
 @router.get("")
 async def overview(runtime: RuntimeDep) -> Overview:
-    effective = await effective_settings(runtime)
+    effective = await effective_settings(runtime, SERVER_ACCOUNT)
     async with runtime.sessionmaker() as db:
         await store.fail_silent_optimizations(db)
         await db.commit()
@@ -139,7 +140,7 @@ async def _ignored(
     if not states:
         return {}
     try:
-        async with open_decision_lm(runtime, effective) as decision_lm:
+        async with open_decision_lm(runtime, SERVER_ACCOUNT, effective) as decision_lm:
             model = decision_lm.model
     except (
         HTTPException,
@@ -191,7 +192,7 @@ async def start(payload: StartRun, runtime: RuntimeDep) -> UUID:
         if saved is None or saved.program != payload.program:
             raise HTTPException(404, "Dataset not found")
         name, rows = saved.name, saved.rows
-    effective = await effective_settings(runtime)
+    effective = await effective_settings(runtime, SERVER_ACCOUNT)
     request = optimize_runs.Request(
         **payload.model_dump(exclude={"dataset_id"}), dataset=name, rows=rows
     )

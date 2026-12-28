@@ -17,6 +17,7 @@ from support.db import call, stage, stored_object
 from support.sandbox import MemorySandbox
 
 from fleet_rlm import agent, db, memory, tools
+from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.activity import RunActivity
 from fleet_rlm.db import projects
 from fleet_rlm.db.models import Project, ProjectFile
@@ -586,6 +587,7 @@ async def test_project_memory_stays_in_its_project(project, monkeypatch, setting
         prompt=marker,
         run_id=uuid4(),
         settings_snapshot=None,
+        account=SERVER_ACCOUNT,
     )
     try:
         assert [

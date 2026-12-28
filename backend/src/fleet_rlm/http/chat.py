@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from .. import db as store
+from ..accounts import Account, require_account_keys
 from ..config import Settings
 from ..db import projects as project_store
 from ..runtime import Runtime
@@ -24,7 +25,7 @@ from ..skills import (
     explicit_skill_pins,
 )
 from ..tracing import record, root_trace
-from .access import PrincipalDep
+from .access import AccountDep, PrincipalDep
 from .dependencies import RuntimeDep, skill_registry
 from .turn import Turn, TurnExecution, TurnPermit, finish_turn
 
@@ -107,11 +108,16 @@ async def _prepare_turn(
     response: Response,
     runtime: RuntimeDep,
     principal: PrincipalDep,
+    account: AccountDep,
 ) -> AsyncIterator[Turn]:
     prompt = payload.latest_prompt()
     member = await store.get_session_or_raise(
         runtime.sessionmaker, session_id, user_id=principal.user_id
     )
+    keys = await require_account_keys(
+        runtime.sessionmaker, runtime.settings, account, member.model_override
+    )
+    settings = account.scope(runtime.settings)
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
         registry = await skill_registry(runtime, member.project_id)
@@ -120,7 +126,7 @@ async def _prepare_turn(
         if set(pinned) - skills_by_name.keys():
             raise HTTPException(422, "Unknown pinned Skill")
         for name in pinned:
-            if reason := skills_by_name[name].unavailable_reason(runtime.settings):
+            if reason := skills_by_name[name].unavailable_reason(settings):
                 raise HTTPException(422, reason)
 
         admitted = (registry, pinned)
@@ -128,7 +134,7 @@ async def _prepare_turn(
         def admit(policy: dict) -> None:
             # Checked against the project's settings snapshot while admission holds its lock.
             nonlocal admitted
-            admitted = _project_skills(registry, pinned, policy, runtime.settings)
+            admitted = _project_skills(registry, pinned, policy, settings)
 
         deadline = (
             asyncio.get_running_loop().time() + runtime.settings.stale_run_timeout_seconds - 5
@@ -144,6 +150,7 @@ async def _prepare_turn(
             threads,
             admit,
             user_id=principal.user_id,
+            account=account,
         )
         skills, pins = admitted
         turn = Turn(
@@ -161,6 +168,8 @@ async def _prepare_turn(
             selected_project_files=selected,
             selected_project_threads=threads,
             is_admin=principal.is_admin,
+            account=account,
+            account_keys=keys,
         )
         response.headers["x-vercel-ai-ui-message-stream"] = "v1"
         try:
@@ -201,6 +210,7 @@ async def _admit_root(
     admit: Callable[[dict], None],
     *,
     user_id: str,
+    account: Account,
 ) -> store.Run:
     if selected or threads:
         async with runtime.sessionmaker() as db:
@@ -208,7 +218,7 @@ async def _admit_root(
             await project_store.require_threads(db, session.project_id, session.id, list(threads))
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
-    return await _acquire_root(runtime, session.id, prompt, admit, user_id=user_id)
+    return await _acquire_root(runtime, session.id, prompt, admit, user_id=user_id, account=account)
 
 
 async def _acquire_root(
@@ -218,6 +228,7 @@ async def _acquire_root(
     admit: Callable[[dict], None],
     *,
     user_id: str,
+    account: Account,
 ) -> store.Run:
     sessionmaker = runtime.sessionmaker
     conflict_reaped = False
@@ -231,6 +242,7 @@ async def _acquire_root(
                 admit,
                 user_id=user_id,
                 max_concurrent_turns_per_user=runtime.settings.max_concurrent_turns_per_user,
+                models=account.models,
             )
         except store.TurnConflictError as error:
             # Try once more after ending a turn whose worker is gone.
@@ -277,6 +289,7 @@ async def _run_turn(
         tags={"fleet.run_id": str(turn.run_id), "fleet.trace.kind": "turn"},
         attributes={"fleet.run_id": str(turn.run_id), "fleet.turn.status": "failed"},
         request=turn.prompt,
+        secrets=turn.account_keys,
     ) as trace:
         if trace is not None:
             _LOG.info("Turn %s MLflow trace %s", turn.run_id, trace.trace_id)

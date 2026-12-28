@@ -1,4 +1,134 @@
 {
+  "GET /api/account": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "uses_own_keys": "boolean",
+          "can_store_keys": "boolean",
+          "models": {
+            "llm_model?": "string | null",
+            "sub_llm_model?": "string | null",
+            "decision_model?": "string | null"
+          },
+          "tavily_key_hint": "string | null",
+          "missing": [
+            {
+              "type": "string",
+              "enum": [
+                "provider",
+                "primary_model"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "PATCH /api/account/models": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "llm_model?": "string | null",
+        "sub_llm_model?": "string | null",
+        "decision_model?": "string | null",
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "uses_own_keys": "boolean",
+          "can_store_keys": "boolean",
+          "models": {
+            "llm_model?": "string | null",
+            "sub_llm_model?": "string | null",
+            "decision_model?": "string | null"
+          },
+          "tavily_key_hint": "string | null",
+          "missing": [
+            {
+              "type": "string",
+              "enum": [
+                "provider",
+                "primary_model"
+              ]
+            }
+          ]
+        }
+      },
+      "422": null
+    }
+  },
+  "DELETE /api/account/tavily-key": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "uses_own_keys": "boolean",
+          "can_store_keys": "boolean",
+          "models": {
+            "llm_model?": "string | null",
+            "sub_llm_model?": "string | null",
+            "decision_model?": "string | null"
+          },
+          "tavily_key_hint": "string | null",
+          "missing": [
+            {
+              "type": "string",
+              "enum": [
+                "provider",
+                "primary_model"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "PUT /api/account/tavily-key": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {
+      "application/json": {
+        "api_key": {
+          "type": "string",
+          "format": "password",
+          "writeOnly": true
+        },
+        "other fields": "rejected"
+      }
+    },
+    "responses": {
+      "200": {
+        "application/json": {
+          "uses_own_keys": "boolean",
+          "can_store_keys": "boolean",
+          "models": {
+            "llm_model?": "string | null",
+            "sub_llm_model?": "string | null",
+            "decision_model?": "string | null"
+          },
+          "tavily_key_hint": "string | null",
+          "missing": [
+            {
+              "type": "string",
+              "enum": [
+                "provider",
+                "primary_model"
+              ]
+            }
+          ]
+        }
+      },
+      "422": null
+    }
+  },
   "GET /api/auth/me": {
     "authenticated": true,
     "parameters": {},
@@ -2199,18 +2329,9 @@
       "200": {
         "application/json": {
           "effective": {
-            "llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sub_llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "decision_model": {
-              "type": "string",
-              "minLength": 1
-            },
+            "llm_model": "string",
+            "sub_llm_model": "string",
+            "decision_model": "string",
             "rlm_max_iters": {
               "type": "integer",
               "maximum": 100.0,
@@ -2248,18 +2369,9 @@
             }
           },
           "defaults": {
-            "llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sub_llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "decision_model": {
-              "type": "string",
-              "minLength": 1
-            },
+            "llm_model": "string",
+            "sub_llm_model": "string",
+            "decision_model": "string",
             "rlm_max_iters": {
               "type": "integer",
               "maximum": 100.0,
@@ -2347,18 +2459,9 @@
       "200": {
         "application/json": {
           "effective": {
-            "llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sub_llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "decision_model": {
-              "type": "string",
-              "minLength": 1
-            },
+            "llm_model": "string",
+            "sub_llm_model": "string",
+            "decision_model": "string",
             "rlm_max_iters": {
               "type": "integer",
               "maximum": 100.0,
@@ -2396,18 +2499,9 @@
             }
           },
           "defaults": {
-            "llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sub_llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "decision_model": {
-              "type": "string",
-              "minLength": 1
-            },
+            "llm_model": "string",
+            "sub_llm_model": "string",
+            "decision_model": "string",
             "rlm_max_iters": {
               "type": "integer",
               "maximum": 100.0,
@@ -2509,18 +2603,9 @@
       "200": {
         "application/json": {
           "effective": {
-            "llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sub_llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "decision_model": {
-              "type": "string",
-              "minLength": 1
-            },
+            "llm_model": "string",
+            "sub_llm_model": "string",
+            "decision_model": "string",
             "rlm_max_iters": {
               "type": "integer",
               "maximum": 100.0,
@@ -2558,18 +2643,9 @@
             }
           },
           "defaults": {
-            "llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sub_llm_model": {
-              "type": "string",
-              "minLength": 1
-            },
-            "decision_model": {
-              "type": "string",
-              "minLength": 1
-            },
+            "llm_model": "string",
+            "sub_llm_model": "string",
+            "decision_model": "string",
             "rlm_max_iters": {
               "type": "integer",
               "maximum": 100.0,

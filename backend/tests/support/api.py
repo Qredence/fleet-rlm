@@ -67,6 +67,7 @@ class OfflineStore:
         self.statements = []
         self.workspace_overrides = {}
         self.skills: dict[tuple[UUID | None, str], bytes] = {}
+        self.accounts: dict[str, db.UserAccount] = {}
 
     @property
     def active(self) -> UUID | None:
@@ -78,6 +79,22 @@ class OfflineStore:
             self.active_by_session.pop(self.session_id, None)
         else:
             self.active_by_session[self.session_id] = value
+
+    async def get_user_account(self, _sessionmaker, user_id):
+        return self.accounts.get(user_id)
+
+    def _account(self, user_id):
+        return self.accounts.setdefault(user_id, db.UserAccount(user_id=user_id, models={}))
+
+    async def update_user_models(self, _sessionmaker, user_id, changes):
+        account = self._account(user_id)
+        merged = {**account.models, **changes}
+        account.models = {role: model for role, model in merged.items() if model is not None}
+        return account.models
+
+    async def set_tavily_key(self, _sessionmaker, user_id, ciphertext, hint):
+        account = self._account(user_id)
+        account.tavily_key_ciphertext, account.tavily_key_hint = ciphertext, hint
 
     async def list_installed_skills(self, _db, project_id=None):
         by_name: dict[str, bytes] = {}
@@ -404,6 +421,7 @@ class OfflineStore:
         *,
         user_id=None,
         max_concurrent_turns_per_user=0,
+        models=None,
     ):
         async with self():
             session = self.sessions.get(session_id)
@@ -432,7 +450,7 @@ class OfflineStore:
             return SimpleNamespace(
                 id=run_id,
                 project_revision=project.revision,
-                settings_snapshot=None,
+                settings_snapshot={**self.workspace_overrides, **models} if models else None,
                 project_policy=policy,
             )
 

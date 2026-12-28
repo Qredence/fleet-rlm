@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ..accounts import Account, load_account
 from ..auth import (
     ADMIN_TOKEN_USER_ID,
     WORKSPACE_USER_ID,
@@ -17,7 +18,7 @@ from ..auth import (
 )
 from ..config import Settings
 from ..runtime import Runtime
-from .dependencies import get_runtime
+from .dependencies import RuntimeDep, get_runtime
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto")
@@ -201,3 +202,18 @@ def require_admin(principal: PrincipalDep) -> Principal:
 
 
 AdminDep = Annotated[Principal, Depends(require_admin)]
+
+
+def require_key_manager(principal: PrincipalDep) -> Principal:
+    """Administrators manage the server's keys. Users who bring keys manage their own."""
+    if principal.key_owner is None:
+        return require_admin(principal)
+    return principal
+
+
+async def _request_account(principal: PrincipalDep, runtime: RuntimeDep) -> Account:
+    return await load_account(runtime.sessionmaker, runtime.settings, principal.key_owner)
+
+
+# Whose keys and models this request uses.
+AccountDep = Annotated[Account, Depends(_request_account)]

@@ -18,6 +18,7 @@ from cryptography.fernet import Fernet
 from dspy._vendor.lm15.transports import StdlibTransport
 from pydantic import SecretStr
 
+from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.config import Settings
 from fleet_rlm.llm import (
     KEYLESS_API_KEY,
@@ -801,13 +802,13 @@ async def test_open_decision_lm_never_attaches_prompt_cache_and_closes_owned_lms
         sub_lm=shared_root,
         decision_lm=shared_decision,
     )
-    async with http_models.open_decision_lm(runtime, settings) as lm:
+    async with http_models.open_decision_lm(runtime, SERVER_ACCOUNT, settings) as lm:
         assert lm is shared_decision
         assert "prompt_cache" not in lm.kwargs
     assert closed == []
 
     overridden = settings.model_copy(update={"decision_model": "typesafe:jev-1.15.0"})
-    async with http_models.open_decision_lm(runtime, overridden) as lm:
+    async with http_models.open_decision_lm(runtime, SERVER_ACCOUNT, overridden) as lm:
         assert "prompt_cache" not in lm.kwargs
         overridden_lm = lm
     assert closed == [overridden_lm]
@@ -826,7 +827,7 @@ async def test_open_decision_lm_never_attaches_prompt_cache_and_closes_owned_lms
     registered = settings.model_copy(
         update={"decision_model": f"provider/{provider_id}/jev-1.15.0"}
     )
-    async with http_models.open_decision_lm(runtime, registered) as decision_lm:
+    async with http_models.open_decision_lm(runtime, SERVER_ACCOUNT, registered) as decision_lm:
         assert decision_lm.model == "typesafe:jev-1.15.0"
         assert "prompt_cache" not in decision_lm.kwargs
         owned_decision = decision_lm
@@ -844,6 +845,7 @@ async def test_open_decision_lm_never_attaches_prompt_cache_and_closes_owned_lms
     )
     async with http_models.open_chat_model(
         luna_runtime,
+        SERVER_ACCOUNT,
         luna_settings,
         None,
         {"model": "openai/gpt-6-luna", "effort": "high"},

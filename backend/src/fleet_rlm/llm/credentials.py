@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+from functools import lru_cache
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -25,6 +26,13 @@ def encryption_configured(settings: Settings) -> bool:
     return bool(_encryption_key(settings))
 
 
+@lru_cache(maxsize=256)
+def _derived_key(passphrase: str, salt: bytes) -> bytes:
+    """Stretch a passphrase. This is slow by design, and turns read the same keys repeatedly."""
+    key = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 600_000, dklen=32)
+    return base64.urlsafe_b64encode(key)
+
+
 def _build_fernet(settings: Settings, salt: bytes) -> Fernet:
     raw = _encryption_key(settings)
     if not raw:
@@ -39,9 +47,7 @@ def _build_fernet(settings: Settings, salt: bytes) -> Fernet:
                 "FLEET_CREDENTIALS_ENCRYPTION_KEY must be a valid Fernet key "
                 "or a passphrase of at least 16 characters"
             ) from None
-        key = hashlib.pbkdf2_hmac("sha256", raw.encode("utf-8"), salt, 600_000, dklen=32)
-        derived = base64.urlsafe_b64encode(key)
-        return Fernet(derived)
+        return Fernet(_derived_key(raw, salt))
 
 
 def encrypt_secret(plaintext: str, settings: Settings) -> str:
