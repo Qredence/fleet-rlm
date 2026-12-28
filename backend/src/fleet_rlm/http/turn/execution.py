@@ -25,7 +25,7 @@ from ...interpreter import (
 from ...runtime import Runtime
 from ...session_cleanup import sweep_objects
 from ...skills import SkillSelection, load_host_tools, skill_read_tools
-from ...tracing import preview, record
+from ...tracing import model_option_secrets, preview, record
 from ...tracing import span as workspace_span
 from ..models import effective_settings, open_chat_model, open_sub_lm
 from ..publication import result_path
@@ -313,6 +313,9 @@ class TurnExecution:
         sub_lm = await staged.enter_async_context(
             open_sub_lm(self.runtime, self.turn.account, settings)
         )
+        # A key replaced since admission is not among the turn's `account_keys`.
+        for lm in (root_lm, sub_lm):
+            self.activity.protect(*model_option_secrets(lm, None))
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,

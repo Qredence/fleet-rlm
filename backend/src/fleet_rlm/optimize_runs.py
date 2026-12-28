@@ -148,7 +148,13 @@ async def start(db: store.SessionFactory, settings: Settings, request: Request) 
         registered = {}
         for role in _ROLES[request.program]:
             if provider_id := store.model_provider_id(getattr(settings, role)):
-                registered[role] = await session.get(store.LLMProvider, provider_id)
+                # Runs spend the server's keys, never those of a user.
+                registered[role] = await session.scalar(
+                    select(store.LLMProvider).where(
+                        store.LLMProvider.id == provider_id,
+                        store.LLMProvider.owner_user_id.is_(None),
+                    )
+                )
         job = Job(
             **dict(request),
             state=version.state if version else None,

@@ -9,6 +9,7 @@ from uuid import uuid4
 import dspy
 import pytest
 from cryptography.fernet import Fernet
+from dspy.lm15 import AuthError, BillingError
 from pydantic import SecretStr
 from support.accounts import (
     ALICE,
@@ -30,9 +31,11 @@ from fleet_rlm.accounts import (
     chosen_models,
     load_account,
 )
+from fleet_rlm.http import chat
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http.turn import execution as turn_execution
 from fleet_rlm.http.turn import memories as turn_memories
+from fleet_rlm.http.turn import state as turn_state
 
 PROMPT = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "Analyze @table"}]}]}
 SERVER_KEYS = {
@@ -41,7 +44,7 @@ SERVER_KEYS = {
     "OPENAI_BASE_URL": "https://server-proxy.example/v1",
     "TYPESAFE_BASE_URL": "https://server-proxy.example",
 }
-ALICE_KEY = "sk-alice-own-key-1234567890"
+ALICE_KEY = "alice-own-credential-1234567890"  # No known key pattern would hide it.
 
 
 @pytest.fixture
@@ -202,7 +205,14 @@ async def test_a_users_models_use_their_key_at_the_official_address(accounts):
     assert (await load_account(runtime.sessionmaker, runtime.settings, None)) is SERVER_ACCOUNT
 
 
-async def test_a_turn_runs_on_the_users_key_and_hides_it(accounts, monkeypatch):
+@pytest.mark.parametrize("replaced_since_admission", [False, True])
+async def test_a_turn_runs_on_the_users_key_and_hides_it(
+    accounts, monkeypatch, replaced_since_admission
+):
+    if replaced_since_admission:
+        monkeypatch.setattr(
+            chat, "require_account_keys", AsyncMock(return_value=("sk-alice-older-key",))
+        )
     provider = await _add_provider(accounts, ALICE_AUTH)
     model = f"provider/{provider}/gpt-4.1"
     assert (await _choose(accounts, ALICE_AUTH, llm_model=model)).status_code == 200
@@ -229,6 +239,17 @@ async def test_a_turn_runs_on_the_users_key_and_hides_it(accounts, monkeypatch):
     assert ALICE_KEY not in json.dumps(finished.kwargs["ui_parts"], default=str)
     # Without a decision model, Skills are picked by hand and memory stays unchanged.
     accounts.offline.memory.assert_not_awaited()
+
+
+async def test_provider_refusals_point_to_the_users_own_account():
+    for error, expected in (
+        (BillingError("402", provider="openai", status=402), "Check your account"),
+        (AuthError("401", provider="openai", status=401), "Replace it in Settings"),
+    ):
+        message = turn_state.turn_failure_message(error, "My openai", is_admin=False, own_keys=True)
+        assert expected in message
+        assert "administrator" not in message
+        assert expected not in turn_state.turn_failure_message(error, "openai", is_admin=False)
 
 
 async def test_an_unreadable_key_refuses_the_turn(accounts):

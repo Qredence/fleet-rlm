@@ -43,10 +43,9 @@ async def insert_session(
     user_id: str,
     title: str,
     model_override: str | None = None,
-    provider_owner: str | None = None,
 ) -> Session:
     await lock_active_project(connection, project_id, user_id=user_id)
-    await lock_model_providers(connection, (model_override,), owner=provider_owner)
+    await lock_model_providers(connection, (model_override,), owner=None)
     session = Session(title=title, model_override=model_override, project_id=project_id)
     connection.add(session)
     return session

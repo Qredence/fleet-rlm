@@ -146,6 +146,10 @@ class RunActivity:
         self._omitted = 0
         self._role: ContextVar[Role | None] = ContextVar("activity_model_role", default=None)
 
+    def protect(self, *secrets: str) -> None:
+        """Also remove these from what later rows show."""
+        self._secrets = (*self._secrets, *secrets)
+
     def evidence(self, row_id: str | None, **sections: object) -> None:
         if row_id is None:
             return

@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import delete, text
 from sqlalchemy.exc import IntegrityError
 
-from fleet_rlm import db
+from fleet_rlm import db, optimize_runs
 from fleet_rlm.config import WORKSPACE_USER_ID
 
 
@@ -56,6 +56,22 @@ async def test_providers_belong_to_one_owner(postgres):
     finally:
         await db.delete_llm_provider(postgres, servers.id, owner=None)
         await _forget(postgres, alice, bob)
+
+
+async def test_optimization_never_runs_on_a_users_key(postgres, isolated_settings):
+    user = _user()
+    try:
+        provider = await _provider(postgres, user)
+        request = optimize_runs.Request(
+            program="memory",
+            kind="evaluate",
+            model=f"provider/{provider.id}/jev-1.14.0",
+            rows=[{"task": "x"}],
+        )
+        with pytest.raises(ValueError, match="no longer exists"):
+            await optimize_runs.start(postgres, isolated_settings, request)
+    finally:
+        await _forget(postgres, user)
 
 
 async def test_a_users_provider_needs_a_key_and_the_official_address(postgres):

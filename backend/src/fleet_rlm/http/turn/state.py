@@ -7,7 +7,7 @@ from typing import cast
 from uuid import UUID
 
 import dspy
-from dspy.lm15 import BillingError
+from dspy.lm15 import AuthError, BillingError
 
 from ... import db as store
 from ... import llm
@@ -109,6 +109,15 @@ def _is_billing_failure(error: Exception) -> bool:
     )
 
 
+def _own_key_failure(error: Exception) -> str | None:
+    """What only the user can fix, because the key is theirs."""
+    if _is_billing_failure(error):
+        return "Your model provider refused the request for billing reasons. Check your account."
+    if isinstance(error.__cause__ or error, (AuthError, dspy.LMAuthError)):
+        return "Your model provider rejected your key. Replace it in Settings."
+    return None
+
+
 def turn_failure_message(
     error: Exception,
     primary_model: str | None,
@@ -117,8 +126,8 @@ def turn_failure_message(
     own_keys: bool = False,
 ) -> str:
     """Explain a failed turn. `own_keys` means the user pays for the models themselves."""
-    if own_keys and _is_billing_failure(error):
-        return "Your model provider refused the request for billing reasons. Check your account."
+    if own_keys and (message := _own_key_failure(error)):
+        return message
     if gateway_billing := llm.extract_gateway_billing_error(error):
         if not is_admin:
             return "Workspace model billing failed. Contact your administrator."
