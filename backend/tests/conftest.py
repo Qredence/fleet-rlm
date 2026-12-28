@@ -21,9 +21,19 @@ from support.models import ModelServer  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def no_decision_model_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Skill routing and memory read this key from the shell. Only live tests may spend it."""
+    """Skill routing and memory read these keys from the shell. Only live tests may spend them."""
+    from fleet_rlm import llm
+
+    llm.invalidate_gateway_cache()
     if os.getenv("FLEET_RUN_PHASE2_LIVE") != "1":
-        monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+        for env_key in (
+            "TYPESAFE_API_KEY",
+            "NEON_AI_GATEWAY_BASE_URL",
+            "NEON_AI_GATEWAY_TOKEN",
+            "FLEET_NEON_AI_GATEWAY_BASE_URL",
+            "FLEET_NEON_AI_GATEWAY_TOKEN",
+        ):
+            monkeypatch.delenv(env_key, raising=False)
 
 
 @pytest.fixture(autouse=True)

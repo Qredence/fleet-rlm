@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitForElementToBeRemoved, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Dialog } from '@/components/ui/dialog'
@@ -124,5 +124,508 @@ describe('SettingsDialogBody', () => {
 
     expect(await screen.findByText('Unavailable')).toBeTruthy()
     expect(screen.getByText('Readiness check failed: Database unavailable')).toBeTruthy()
+  })
+
+  it('displays Neon AI Gateway branch-env status, billing recovery link, and Jev decision models', async () => {
+    const gatewayHost = 'https://br-branch-123-api.ai.us-east-2.aws.neon.tech'
+    const providerId = 'prov-neon-gw'
+    const neonProvider = {
+      id: providerId,
+      name: 'Branch Neon Gateway',
+      dialect: 'neon_ai_gateway',
+      credential_source: 'branch_env',
+      api_mode: 'auto',
+      base_url: null,
+      has_api_key: true,
+      api_key_hint: null,
+      default_model: 'claude-sonnet-5-5',
+      cached_models: [
+        { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', role: 'chat' },
+        { id: 'typesafeai-jev-1-14-0', label: 'TypeSafe Jev', role: 'decision' },
+      ],
+      last_tested_at: '2026-12-28T10:00:00Z',
+      created_at: '2026-12-28T10:00:00Z',
+      updated_at: '2026-12-28T10:00:00Z',
+    }
+    const dialects = [
+      {
+        dialect: 'openai',
+        label: 'OpenAI',
+        default_base_url: 'https://api.openai.com/v1',
+        default_api_mode: 'responses',
+        requires_api_key: true,
+        requires_base_url: false,
+        supports_api_mode: true,
+      },
+      {
+        dialect: 'neon_ai_gateway',
+        label: 'Neon AI Gateway',
+        default_base_url: null,
+        default_api_mode: 'auto',
+        requires_api_key: false,
+        requires_base_url: false,
+        supports_api_mode: true,
+      },
+    ]
+
+    mockBackend({
+      'GET /api/settings': () =>
+        json(
+          settingsView(
+            {},
+            {
+              llm_api_key_configured: false,
+              llm_credential_source: 'neon_ai_gateway',
+              neon_ai_gateway_configured: true,
+              neon_ai_gateway_host: gatewayHost,
+            },
+          ),
+        ),
+      'GET /api/providers': () =>
+        json({
+          dialects,
+          providers: [neonProvider],
+          encryption_configured: false,
+          allow_private_endpoints: false,
+          neon_ai_gateway_configured: true,
+          neon_ai_gateway_host: gatewayHost,
+        }),
+      'POST /api/providers/probe': () =>
+        json({
+          ok: false,
+          models: [],
+          count: 0,
+          error: 'Neon AI Gateway requires prepaid credits.',
+          unavailable_reason: 'paid_plan_required',
+          recovery_url: 'https://console.neon.tech/app/billing',
+        }),
+    })
+
+    const { user } = renderSettings()
+
+    expect(await screen.findByText('Neon AI Gateway (branch env)')).toBeTruthy()
+    expect(screen.getByText(gatewayHost)).toBeTruthy()
+
+    // Providers tab: edit branch_env provider and verify billing recovery link renders safely.
+    await user.click(screen.getByRole('tab', { name: 'Providers' }))
+    expect(await screen.findByText('Branch Neon Gateway')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Edit provider Branch Neon Gateway' }))
+    expect(screen.queryByLabelText('API key')).toBeNull()
+    await user.click(screen.getByTestId('probe-provider-button'))
+    const link = await screen.findByRole('link', {
+      name: 'Open Neon AI Gateway billing recovery (opens in a new tab)',
+    })
+    expect(link.getAttribute('href')).toBe('https://console.neon.tech/app/billing')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    // Models tab: decision model includes gateway Jev while chat selectors hide decision models.
+    await user.click(screen.getByRole('tab', { name: 'Models' }))
+    const decisionTrigger = await screen.findByLabelText('Decision Model (TypeSafe Jev)')
+    await user.click(decisionTrigger)
+    const decisionListbox = await screen.findByRole('listbox')
+    expect(
+      within(decisionListbox).getByRole('option', {
+        name: 'Branch Neon Gateway · typesafeai-jev-1-14-0',
+      }),
+    ).toBeTruthy()
+    expect(
+      within(decisionListbox).queryByRole('option', {
+        name: 'Branch Neon Gateway · claude-sonnet-5-5',
+      }),
+    ).toBeNull()
+    await user.keyboard('{Escape}')
+    await waitForElementToBeRemoved(() =>
+      screen.queryByRole('option', { name: 'Branch Neon Gateway · typesafeai-jev-1-14-0' }),
+    )
+
+    const primaryTrigger = screen.getByLabelText('Primary LLM Model')
+    await user.click(primaryTrigger)
+    const primaryListbox = await screen.findByRole('listbox')
+    expect(
+      within(primaryListbox).getByRole('option', {
+        name: 'Branch Neon Gateway · claude-sonnet-5-5',
+      }),
+    ).toBeTruthy()
+    expect(
+      within(primaryListbox).queryByRole('option', {
+        name: 'Branch Neon Gateway · typesafeai-jev-1-14-0',
+      }),
+    ).toBeNull()
+  })
+
+  it('filters decision-only Jev models from chat selectors and matches backend regex parity', async () => {
+    const timestamps = {
+      last_tested_at: '2026-12-28T10:00:00Z',
+      created_at: '2026-12-28T10:00:00Z',
+      updated_at: '2026-12-28T10:00:00Z',
+    }
+    mockBackend({
+      'GET /api/providers': () =>
+        json({
+          dialects: [],
+          providers: [
+            {
+              ...timestamps,
+              id: 'prov-typesafe',
+              name: 'Direct TypeSafe',
+              dialect: 'typesafe',
+              credential_source: 'explicit',
+              api_mode: 'auto',
+              base_url: 'https://api.typesafe.ai',
+              has_api_key: true,
+              api_key_hint: 'ts-...1234',
+              default_model: 'jev-1.14.0',
+              cached_models: [
+                { id: 'jev-1.14.0', label: 'Jev 1.14.0', role: 'chat' },
+                { id: 'typesafeai-jev-1-14-0', label: 'Neon Jev', role: 'decision' },
+              ],
+            },
+            {
+              ...timestamps,
+              id: 'prov-neon-uncached',
+              name: 'Uncached Neon',
+              dialect: 'neon_ai_gateway',
+              credential_source: 'branch_env',
+              api_mode: 'auto',
+              base_url: null,
+              has_api_key: true,
+              api_key_hint: null,
+              default_model: 'openjev-1.0',
+              cached_models: [],
+            },
+            {
+              ...timestamps,
+              id: 'prov-legacy-oai',
+              name: 'Legacy Gateway',
+              dialect: 'openai_compatible',
+              credential_source: 'explicit',
+              api_mode: 'chat',
+              base_url: 'https://gateway.example.com/v1',
+              has_api_key: true,
+              api_key_hint: 'sk-...5678',
+              default_model: 'gpt-5',
+              cached_models: [
+                { id: 'gpt-5', label: 'GPT-5', role: 'chat' },
+                { id: 'typesafeai-jev-1-14-0', label: 'Legacy Jev', role: 'chat' },
+              ],
+            },
+          ],
+          encryption_configured: true,
+          allow_private_endpoints: false,
+          neon_ai_gateway_configured: true,
+          neon_ai_gateway_host: 'https://br-branch-123-api.ai.us-east-2.aws.neon.tech',
+        }),
+    })
+
+    const { user } = renderSettings()
+    await user.click(screen.getByRole('tab', { name: 'Models' }))
+
+    const decisionTrigger = await screen.findByLabelText('Decision Model (TypeSafe Jev)')
+    await user.click(decisionTrigger)
+    const decisionListbox = await screen.findByRole('listbox')
+    expect(
+      within(decisionListbox).getByRole('option', { name: 'Direct TypeSafe · jev-1.14.0' }),
+    ).toBeTruthy()
+    expect(
+      within(decisionListbox).getByRole('option', { name: 'Uncached Neon · openjev-1.0' }),
+    ).toBeTruthy()
+    expect(
+      within(decisionListbox).queryByRole('option', {
+        name: 'Direct TypeSafe · typesafeai-jev-1-14-0',
+      }),
+    ).toBeNull()
+    expect(
+      within(decisionListbox).queryByRole('option', {
+        name: 'Legacy Gateway · typesafeai-jev-1-14-0',
+      }),
+    ).toBeNull()
+    await user.keyboard('{Escape}')
+    await waitForElementToBeRemoved(() =>
+      screen.queryByRole('option', { name: 'Direct TypeSafe · jev-1.14.0' }),
+    )
+
+    const primaryTrigger = screen.getByLabelText('Primary LLM Model')
+    await user.click(primaryTrigger)
+    const primaryListbox = await screen.findByRole('listbox')
+    expect(
+      within(primaryListbox).getByRole('option', { name: 'Legacy Gateway · gpt-5' }),
+    ).toBeTruthy()
+    expect(
+      within(primaryListbox).queryByRole('option', { name: 'Direct TypeSafe · jev-1.14.0' }),
+    ).toBeNull()
+    expect(
+      within(primaryListbox).queryByRole('option', { name: 'Uncached Neon · openjev-1.0' }),
+    ).toBeNull()
+    expect(
+      within(primaryListbox).queryByRole('option', {
+        name: 'Legacy Gateway · typesafeai-jev-1-14-0',
+      }),
+    ).toBeNull()
+  })
+
+  it('does not show neon_ai_gateway_host when workspace_env is active', async () => {
+    const gatewayHost = 'https://br-branch-123-api.ai.us-east-2.aws.neon.tech'
+    mockBackend({
+      'GET /api/settings': () =>
+        json(
+          settingsView(
+            {},
+            {
+              llm_api_key_configured: true,
+              llm_base_url: null,
+              llm_credential_source: 'workspace_env',
+              neon_ai_gateway_configured: true,
+              neon_ai_gateway_host: gatewayHost,
+            },
+          ),
+        ),
+      'GET /api/providers': () =>
+        json({
+          dialects: [],
+          providers: [],
+          encryption_configured: true,
+          allow_private_endpoints: false,
+          neon_ai_gateway_configured: true,
+          neon_ai_gateway_host: gatewayHost,
+        }),
+    })
+
+    const { user } = renderSettings()
+
+    expect(await screen.findByText('Ready (/readyz)')).toBeTruthy()
+    expect(screen.queryByText('Neon AI Gateway (branch env)')).toBeNull()
+    expect(screen.queryByText(gatewayHost)).toBeNull()
+
+    await user.click(screen.getByRole('tab', { name: 'Models' }))
+    expect(await screen.findByText('Configured via FLEET_LLM_BASE_URL in .env')).toBeTruthy()
+    expect(screen.getByText('Provider default')).toBeTruthy()
+    expect(screen.queryByText(gatewayHost)).toBeNull()
+  })
+
+  it('guards llmCredentialDisplay when neon_ai_gateway_configured is false', async () => {
+    mockBackend({
+      'GET /api/settings': () =>
+        json(
+          settingsView(
+            {},
+            {
+              llm_api_key_configured: false,
+              llm_base_url: null,
+              llm_credential_source: 'neon_ai_gateway',
+              neon_ai_gateway_configured: false,
+              neon_ai_gateway_host: null,
+            },
+          ),
+        ),
+    })
+
+    renderSettings()
+
+    expect(await screen.findByText('Missing')).toBeTruthy()
+    expect(screen.queryByText('Neon AI Gateway (branch env)')).toBeNull()
+  })
+
+  it('blocks non-HTTPS billing recovery URLs in probe errors', async () => {
+    const recoveryUrls = ['javascript:alert(1)', 'http://console.neon.tech/app/billing']
+    let callCount = 0
+    const dialects = [
+      {
+        dialect: 'neon_ai_gateway',
+        label: 'Neon AI Gateway',
+        default_base_url: null,
+        default_api_mode: 'auto',
+        requires_api_key: false,
+        requires_base_url: false,
+        supports_api_mode: true,
+      },
+    ]
+    const neonProvider = {
+      id: 'prov-neon-gw',
+      name: 'Branch Neon Gateway',
+      dialect: 'neon_ai_gateway',
+      credential_source: 'branch_env',
+      api_mode: 'auto',
+      base_url: null,
+      has_api_key: true,
+      api_key_hint: null,
+      default_model: null,
+      cached_models: [],
+      last_tested_at: null,
+      created_at: '2026-12-28T10:00:00Z',
+      updated_at: '2026-12-28T10:00:00Z',
+    }
+    mockBackend({
+      'GET /api/providers': () =>
+        json({
+          dialects,
+          providers: [neonProvider],
+          encryption_configured: false,
+          allow_private_endpoints: false,
+          neon_ai_gateway_configured: true,
+          neon_ai_gateway_host: 'https://br-branch-123-api.ai.us-east-2.aws.neon.tech',
+        }),
+      'POST /api/providers/probe': () =>
+        json({
+          ok: false,
+          models: [],
+          count: 0,
+          error: `Blocked recovery URL #${callCount + 1}`,
+          unavailable_reason: 'paid_plan_required',
+          recovery_url: recoveryUrls[callCount++] ?? null,
+        }),
+    })
+
+    const { user } = renderSettings()
+    await user.click(screen.getByRole('tab', { name: 'Providers' }))
+    await user.click(await screen.findByRole('button', { name: 'Edit provider Branch Neon Gateway' }))
+
+    await user.click(screen.getByTestId('probe-provider-button'))
+    expect(await screen.findByText('Blocked recovery URL #1')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
+
+    await user.click(screen.getByTestId('probe-provider-button'))
+    expect(await screen.findByText('Blocked recovery URL #2')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('validates explicit Neon AI Gateway credentials, clears stale probe state, and handles branch_env delete copy', async () => {
+    const gatewayHost = 'https://br-branch-123-api.ai.us-east-2.aws.neon.tech'
+    const dialects = [
+      {
+        dialect: 'openai',
+        label: 'OpenAI',
+        default_base_url: 'https://api.openai.com/v1',
+        default_api_mode: 'responses',
+        requires_api_key: true,
+        requires_base_url: false,
+        supports_api_mode: true,
+      },
+      {
+        dialect: 'neon_ai_gateway',
+        label: 'Neon AI Gateway',
+        default_base_url: null,
+        default_api_mode: 'auto',
+        requires_api_key: false,
+        requires_base_url: false,
+        supports_api_mode: true,
+      },
+    ]
+    const neonProvider = {
+      id: 'prov-neon-gw',
+      name: 'Branch Neon Gateway',
+      dialect: 'neon_ai_gateway',
+      credential_source: 'branch_env',
+      api_mode: 'auto',
+      base_url: null,
+      has_api_key: true,
+      api_key_hint: null,
+      default_model: null,
+      cached_models: [],
+      last_tested_at: null,
+      created_at: '2026-12-28T10:00:00Z',
+      updated_at: '2026-12-28T10:00:00Z',
+    }
+
+    let resolveProbe: ((response: Response) => void) | null = null
+    const { requests } = mockBackend({
+      'GET /api/providers': () =>
+        json({
+          dialects,
+          providers: [neonProvider],
+          encryption_configured: false,
+          allow_private_endpoints: false,
+          neon_ai_gateway_configured: true,
+          neon_ai_gateway_host: gatewayHost,
+        }),
+      'POST /api/providers/probe': () =>
+        new Promise<Response>((resolve) => {
+          resolveProbe = resolve
+        }) as unknown as Response,
+    })
+
+    const { user } = renderSettings()
+    await user.click(screen.getByRole('tab', { name: 'Providers' }))
+    await user.click(await screen.findByRole('button', { name: 'Edit provider Branch Neon Gateway' }))
+
+    // Neon AI Gateway uses gateway-specific API dialect label.
+    expect(screen.getByLabelText('Neon AI Gateway API dialect')).toBeTruthy()
+
+    // While probing, dialect and credential-source selects are disabled.
+    const probeButton = screen.getByTestId('probe-provider-button')
+    await user.click(probeButton)
+    expect(
+      (screen.getByLabelText('Provider dialect preset') as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(
+      (screen.getByLabelText('Neon AI Gateway credential source') as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    resolveProbe!(
+      json({
+        ok: true,
+        count: 2,
+        models: [
+          { id: 'typesafeai-jev-1-14-0', label: 'TypeSafe Jev', role: 'decision' },
+          { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', role: 'chat' },
+        ],
+      }),
+    )
+
+    expect(await screen.findByText('Connected — discovered 2 models from /models.')).toBeTruthy()
+    expect(
+      (screen.getByRole('combobox', { name: 'Default provider model' }) as HTMLInputElement).value,
+    ).toBe('claude-sonnet-5-5')
+
+    // Switch branch_env -> explicit without FLEET_CREDENTIALS_ENCRYPTION_KEY.
+    await user.click(screen.getByLabelText('Neon AI Gateway credential source'))
+    const sourceListbox = await screen.findByRole('listbox')
+    await user.click(
+      within(sourceListbox).getByRole('option', {
+        name: 'Explicit URL & token (stored encrypted)',
+      }),
+    )
+    await waitForElementToBeRemoved(() =>
+      screen.queryByRole('option', { name: 'Explicit URL & token (stored encrypted)' }),
+    )
+
+    // Stale probe banner cleared, label is 'API key' (not optional), and encryption alert shows.
+    expect(screen.queryByText('Connected — discovered 2 models from /models.')).toBeNull()
+    expect(screen.getByLabelText('API key')).toBeTruthy()
+    expect(screen.queryByLabelText('API key (optional for local / keyless)')).toBeNull()
+    expect(
+      screen.getByText(/in the backend environment to store encrypted API keys/),
+    ).toBeTruthy()
+
+    // Submitting explicit without an API key is blocked even when editing a branch_env provider.
+    await user.type(
+      screen.getByLabelText('Base URL (required)'),
+      'https://br-explicit-api.ai.us-east-2.aws.neon.tech',
+    )
+    await user.click(screen.getByTestId('save-provider-button'))
+    expect(
+      await screen.findByText(/Neon AI Gateway requires an API key/),
+    ).toBeTruthy()
+    expect(requests('PATCH')).toHaveLength(0)
+
+    // Toggle back explicit -> branch_env clears validation error and hides API key field.
+    await user.click(screen.getByLabelText('Neon AI Gateway credential source'))
+    const backListbox = await screen.findByRole('listbox')
+    await user.click(
+      within(backListbox).getByRole('option', {
+        name: 'Branch environment (NEON_AI_GATEWAY_*)',
+      }),
+    )
+    await waitForElementToBeRemoved(() =>
+      screen.queryByRole('option', { name: 'Branch environment (NEON_AI_GATEWAY_*)' }),
+    )
+    expect(screen.queryByLabelText('API key')).toBeNull()
+    expect(screen.queryByText(/Neon AI Gateway requires an API key/)).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    // Delete confirmation for branch_env rows does not mention encrypted credentials.
+    await user.click(screen.getByRole('button', { name: 'Delete provider Branch Neon Gateway' }))
+    expect(await screen.findByText(/Branch environment variables in/)).toBeTruthy()
+    expect(screen.queryByText(/and its encrypted credentials/)).toBeNull()
   })
 })

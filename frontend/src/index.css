@@ -549,7 +549,7 @@
 
 @layer components {
     .chat-content-rail {
-        @apply mx-auto w-full max-w-3xl px-3 sm:px-6;
+        @apply mx-auto w-full min-w-0 max-w-3xl px-3 sm:px-6;
     }
 
     /* Paper backing for client-rendered Office slides, pages, and documents across themes. */

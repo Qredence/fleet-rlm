@@ -4,7 +4,7 @@ set -euo pipefail
 test "$#" -eq 1
 smoke_dir=$(mktemp -d)
 trap 'rm -rf "$smoke_dir"' EXIT
-uv venv --python "${FLEET_SMOKE_PYTHON:-3.13}" "$smoke_dir"
+uv venv --python "${FLEET_SMOKE_PYTHON:-3.14}" "$smoke_dir"
 smoke_python="$smoke_dir/bin/python"
 uv pip install --python "$smoke_python" --index-url https://pypi.org/simple "$1"
 uv pip check --python "$smoke_python"

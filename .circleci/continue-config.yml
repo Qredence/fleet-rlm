@@ -14,7 +14,7 @@ parameters:
 jobs:
   backend-check:
     docker:
-      - image: cimg/python:3.13
+      - image: cimg/python:3.14
     environment:
       UV_LINK_MODE: copy
     steps:
@@ -26,13 +26,13 @@ jobs:
             echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
       - restore_cache:
           keys:
-            - v1-uv-{{ arch }}-{{ checksum "backend/uv.lock" }}
-            - v1-uv-{{ arch }}-
+            - v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
+            - v1-uv-py314-{{ arch }}-
       - run:
           name: Install backend dependencies
           command: cd backend && uv sync --frozen
       - save_cache:
-          key: v1-uv-{{ arch }}-{{ checksum "backend/uv.lock" }}
+          key: v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
           paths:
             - ~/.cache/uv
       - run:
@@ -54,9 +54,9 @@ jobs:
           name: Check documentation links and scripts
           command: make check-hygiene
 
-  backend-py314:
+  backend-py313:
     docker:
-      - image: cimg/python:3.14
+      - image: cimg/python:3.13
     environment:
       UV_LINK_MODE: copy
     steps:
@@ -68,19 +68,19 @@ jobs:
             echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$BASH_ENV"
       - restore_cache:
           keys:
-            - v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
-            - v1-uv-py314-{{ arch }}-
+            - v1-uv-py313-{{ arch }}-{{ checksum "backend/uv.lock" }}
+            - v1-uv-py313-{{ arch }}-
       - run:
-          name: Backend tests on Python 3.14 (pytest)
-          command: cd backend && uv run --locked --python 3.14 pytest
+          name: Backend tests on Python 3.13 (pytest)
+          command: cd backend && uv run --locked --python 3.13 pytest
       - save_cache:
-          key: v1-uv-py314-{{ arch }}-{{ checksum "backend/uv.lock" }}
+          key: v1-uv-py313-{{ arch }}-{{ checksum "backend/uv.lock" }}
           paths:
             - ~/.cache/uv
 
   neon-smoke:
     docker:
-      - image: cimg/python:3.13
+      - image: cimg/python:3.14
     environment:
       UV_LINK_MODE: copy
       FLEET_DAYTONA_API_KEY: unused
@@ -154,7 +154,7 @@ jobs:
 
   wheel-check:
     docker:
-      - image: cimg/python:3.13
+      - image: cimg/python:3.14
     environment:
       UV_LINK_MODE: copy
     steps:
@@ -167,7 +167,7 @@ jobs:
             curl -LsSf https://astral.sh/uv/install.sh | sh
             export PATH="$HOME/.local/bin:$PATH"
             uv build --out-dir "$PWD/dist" backend
-            uvx --python 3.13 --from 'twine>=7,<8' twine check --strict dist/fleet_rlm-*
+            uvx --python 3.14 --from 'twine>=7,<8' twine check --strict dist/fleet_rlm-*
             for python in 3.13 3.14; do
               FLEET_SMOKE_PYTHON=$python bash .circleci/smoke-wheel.sh dist/fleet_rlm-*.whl
             done
@@ -197,7 +197,7 @@ workflows:
     when: pipeline.event.name == "pull_request" or pipeline.git.branch == "main"
     jobs:
       - backend-check
-      - backend-py314
+      - backend-py313
       - frontend-check
       - wheel-check:
           requires:
@@ -209,7 +209,7 @@ workflows:
       (pipeline.parameters.run-backend or pipeline.parameters.run-all)
     jobs:
       - backend-check
-      - backend-py314
+      - backend-py313
 
   frontend:
     when: >-

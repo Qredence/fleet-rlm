@@ -17,7 +17,7 @@ from rich_toolkit import RichToolkit, RichToolkitTheme
 from rich_toolkit.menu import Option
 from rich_toolkit.styles import TaggedStyle
 
-from .config import Settings
+from .config import Settings, normalize_neon_ai_gateway_base_url
 
 ENV_FILE = Path(".env")
 ACCENT = "#3B82F6"
@@ -39,6 +39,7 @@ SECRET_FIELDS = {
     if field.annotation is SecretStr or SecretStr in get_args(field.annotation)
 }
 POSTGRES_URL = TypeAdapter(Annotated[str, AfterValidator(Settings.use_psycopg)])
+NEON_GATEWAY_URL = TypeAdapter(Annotated[str, AfterValidator(normalize_neon_ai_gateway_base_url)])
 
 type Values = dict[str, str]
 type Check = tuple[str, Callable[[], object]]
@@ -65,11 +66,18 @@ def write_env(values: Mapping[str, str]) -> None:
         set_key(ENV_FILE, key, value, quote_mode="always")
 
 
+_EXACT_ENV_FIELDS = {
+    "NEON_AI_GATEWAY_BASE_URL": "neon_ai_gateway_base_url",
+    "NEON_AI_GATEWAY_TOKEN": "neon_ai_gateway_token",
+    "TAVILY_API_KEY": "tavily_api_key",
+}
+
+
 def draft(values: Values) -> Settings:
     """Settings from the answers so far, without requiring the steps not yet completed."""
     fields: dict[str, Any] = {}
     for key, value in values.items():
-        name = key.removeprefix("FLEET_").lower()
+        name = _EXACT_ENV_FIELDS.get(key) or key.removeprefix("FLEET_").lower()
         if name in Settings.model_fields:
             fields[name] = SecretStr(value) if name in SECRET_FIELDS else value
     return Settings.model_construct(**fields)
@@ -194,20 +202,79 @@ def _sandbox_checks(tk: RichToolkit, values: Values) -> list[Check]:
     return [("Daytona", lambda: asyncio.run(_check_daytona(settings)))]
 
 
+def _check_neon_gateway(base_url: str, token: str) -> None:
+    from . import llm
+
+    asyncio.run(llm.list_models("neon_ai_gateway", base_url, token))
+
+
+def _ask_neon_gateway_model(tk: RichToolkit, values: Values) -> Values:
+    base_url = normalize_neon_ai_gateway_base_url(
+        _field(
+            tk,
+            "Neon AI Gateway base URL",
+            values.get("NEON_AI_GATEWAY_BASE_URL", ""),
+            placeholder="https://<branch-id>-api.ai.<region>.aws.neon.tech",
+            validator=NEON_GATEWAY_URL,
+        )
+    )
+    token = _field(
+        tk,
+        "Neon AI Gateway token",
+        values.get("NEON_AI_GATEWAY_TOKEN", ""),
+        secret=True,
+    )
+    model = _field(
+        tk,
+        "Model",
+        values.get("FLEET_LLM_MODEL", "").partition("/")[2] or values.get("FLEET_LLM_MODEL", ""),
+        placeholder="e.g. claude-sonnet-4-6 or gpt-5-mini",
+    )
+    sub_model = _field(
+        tk,
+        "Sub-model for delegated work",
+        values.get("FLEET_SUB_LLM_MODEL", "").partition("/")[2]
+        or values.get("FLEET_SUB_LLM_MODEL", ""),
+        default=model,
+    )
+    decision_model = _field(
+        tk,
+        "Decision model (optional TypeSafe Jev on gateway)",
+        values.get("FLEET_DECISION_MODEL", ""),
+        default="typesafe:jev-latest",
+        required=False,
+    )
+    return {
+        "NEON_AI_GATEWAY_BASE_URL": base_url,
+        "NEON_AI_GATEWAY_TOKEN": token,
+        "FLEET_LLM_MODEL": model,
+        "FLEET_SUB_LLM_MODEL": sub_model,
+        "FLEET_DECISION_MODEL": decision_model or "typesafe:jev-latest",
+        "FLEET_LLM_API_KEY": "",
+        "FLEET_LLM_BASE_URL": "",
+        "TYPESAFE_API_KEY": "",
+    }
+
+
 def _ask_model(tk: RichToolkit, values: Values) -> Values:
     from .llm import PROVIDER_DIALECTS
 
     specs = {str(d): spec for d, spec in PROVIDER_DIALECTS.items() if d != "typesafe"}
     prefix, _, saved_model = values.get("FLEET_LLM_MODEL", "").partition("/")
-    saved = next((d for d, spec in specs.items() if spec.dspy_prefix == prefix), None)
-    if saved == "openai" and values.get("FLEET_LLM_BASE_URL"):
-        saved = "openai_compatible"
+    if values.get("NEON_AI_GATEWAY_BASE_URL") and not values.get("FLEET_LLM_API_KEY"):
+        saved: str | None = "neon_ai_gateway"
+    else:
+        saved = next((d for d, spec in specs.items() if spec.dspy_prefix == prefix), None)
+        if saved == "openai" and values.get("FLEET_LLM_BASE_URL"):
+            saved = "openai_compatible"
     dialect = tk.ask(
         "Which provider serves your models?",
         options=choices(*((spec.label, d) for d, spec in specs.items())),
         allow_filtering=True,
         default=saved,
     )
+    if dialect == "neon_ai_gateway":
+        return _ask_neon_gateway_model(tk, values)
     spec = specs[dialect]
     # Saved answers belong to the saved provider; a new provider starts empty.
     kept = values if dialect == saved else {}
@@ -244,12 +311,18 @@ def _ask_model(tk: RichToolkit, values: Values) -> Values:
         "FLEET_LLM_API_KEY": api_key,
         "FLEET_LLM_BASE_URL": base_url,
         "TYPESAFE_API_KEY": typesafe,
+        "NEON_AI_GATEWAY_BASE_URL": "",
+        "NEON_AI_GATEWAY_TOKEN": "",
     }
 
 
 def _model_checks(tk: RichToolkit, values: Values) -> list[Check]:
     settings = draft(values)
     checks: list[Check] = []
+    if (gateway_url := values.get("NEON_AI_GATEWAY_BASE_URL")) and (
+        gateway_token := values.get("NEON_AI_GATEWAY_TOKEN")
+    ):
+        checks.append(("Neon AI Gateway", lambda: _check_neon_gateway(gateway_url, gateway_token)))
     if key := values.get("TYPESAFE_API_KEY"):
         checks.append(("TypeSafe", lambda: _check_typesafe(key)))
     if tk.confirm(
@@ -323,7 +396,11 @@ def _tag(index: int) -> str:
 
 
 def reason(error: BaseException) -> str:
+    from .llm import GatewayBillingError
+
     message = str(error).strip().splitlines()[0] if str(error).strip() else ""
+    if isinstance(error, GatewayBillingError):
+        return f"{type(error).__name__}: {message}"
     return f"{type(error).__name__}: {message[:160]}" if message else type(error).__name__
 
 

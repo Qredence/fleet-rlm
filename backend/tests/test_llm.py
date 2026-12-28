@@ -338,6 +338,7 @@ def test_provider_dialects_registry_complete() -> None:
         "ollama",
         "vllm",
         "typesafe",
+        "neon_ai_gateway",
     }
     assert set(PROVIDER_DIALECTS) == expected
     assert PROVIDER_DIALECTS["openai_compatible"].default_api_mode == "chat"
@@ -353,7 +354,10 @@ async def test_model_list_request(monkeypatch, model_server, dialect, key) -> No
     if dialect in {"gemini", "typesafe"}:
         model_server.reply = {"models": [entry]}
 
-    assert await list_models(dialect, model_server.url, key) == [ProviderModel(id="a", label="a")]
+    expected_role: Any = "decision" if dialect == "typesafe" else "chat"
+    assert await list_models(dialect, model_server.url, key) == [
+        ProviderModel(id="a", label="a", role=expected_role)
+    ]
 
     [(path, headers)] = model_server.requests
     query = {"anthropic": "?limit=1000", "gemini": "?pageSize=1000"}.get(dialect, "")

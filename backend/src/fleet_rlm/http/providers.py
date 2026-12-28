@@ -9,10 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from .. import db as store
 from .. import llm
-from ..config import ProviderApiMode, ProviderDialect, scrub_secrets
+from ..config import (
+    ProviderApiMode,
+    ProviderCredentialSource,
+    ProviderDialect,
+    normalize_neon_ai_gateway_base_url,
+    scrub_secrets,
+)
 from ..runtime import Runtime
 from .access import require_provider_admin
-from .dependencies import DisplayName, OptionalText, RuntimeDep, refuse_null
+from .dependencies import DisplayName, OptionalText, RuntimeDep, display_endpoint_url, refuse_null
 from .models import cached_models
 
 router = APIRouter(tags=["providers"])
@@ -23,6 +29,7 @@ class LLMProviderView(BaseModel):
     id: UUID
     name: str
     dialect: ProviderDialect
+    credential_source: ProviderCredentialSource = "explicit"
     api_mode: ProviderApiMode
     base_url: str | None = None
     has_api_key: bool
@@ -49,11 +56,14 @@ class LLMProviderListResponse(BaseModel):
     providers: list[LLMProviderView]
     encryption_configured: bool
     allow_private_endpoints: bool
+    neon_ai_gateway_configured: bool = False
+    neon_ai_gateway_host: str | None = None
 
 
 class _ProviderEndpoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    credential_source: ProviderCredentialSource | None = None
     api_mode: ProviderApiMode | None = None
     base_url: OptionalText = None
     api_key: SecretStr | None = Field(default=None, repr=False)
@@ -75,7 +85,9 @@ class LLMProviderUpdate(_ProviderEndpoint):
     clear_api_key: bool = False
     default_model: OptionalText = None
 
-    _not_null = field_validator("name", "dialect", "api_mode", mode="before")(refuse_null)
+    _not_null = field_validator("name", "dialect", "api_mode", "credential_source", mode="before")(
+        refuse_null
+    )
 
     @property
     def clears_key(self) -> bool:
@@ -92,6 +104,8 @@ class LLMProviderProbeResponse(BaseModel):
     models: list[llm.ProviderModel] = Field(default_factory=list)
     count: int = 0
     error: str | None = None
+    unavailable_reason: str | None = None
+    recovery_url: str | None = None
 
 
 class LLMProviderModelsResponse(BaseModel):
@@ -105,9 +119,10 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
         id=provider.id,
         name=provider.name,
         dialect=provider.dialect,
+        credential_source=provider.credential_source,
         api_mode=provider.api_mode,
         base_url=provider.base_url,
-        has_api_key=bool(provider.api_key_ciphertext),
+        has_api_key=bool(provider.api_key_ciphertext) or provider.credential_source == "branch_env",
         api_key_hint=provider.api_key_hint,
         default_model=provider.default_model,
         cached_models=cached_models(provider),
@@ -120,14 +135,17 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
 @router.get("/providers")
 async def list_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
     providers = await store.list_llm_providers(runtime.sessionmaker)
+    base = runtime.settings
     return LLMProviderListResponse(
         providers=[_provider_view(provider) for provider in providers],
         dialects=[
             ProviderDialectView.model_validate(spec, from_attributes=True)
             for spec in llm.PROVIDER_DIALECTS.values()
         ],
-        encryption_configured=llm.encryption_configured(runtime.settings),
-        allow_private_endpoints=runtime.settings.allow_private_llm_endpoints,
+        encryption_configured=llm.encryption_configured(base),
+        allow_private_endpoints=base.allow_private_llm_endpoints,
+        neon_ai_gateway_configured=base.has_neon_ai_gateway,
+        neon_ai_gateway_host=display_endpoint_url(base.neon_ai_gateway_base_url),
     )
 
 
@@ -142,9 +160,14 @@ async def _validated_base(
     runtime: Runtime, dialect: ProviderDialect, base_url: str | None
 ) -> str | None:
     if base_url is None:
-        if llm.PROVIDER_DIALECTS[dialect].requires_base_url:
+        if llm.PROVIDER_DIALECTS[dialect].requires_base_url or dialect == "neon_ai_gateway":
             raise HTTPException(422, f"Dialect '{dialect}' requires an explicit base_url")
         return None
+    if dialect == "neon_ai_gateway":
+        try:
+            base_url = normalize_neon_ai_gateway_base_url(base_url)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
     try:
         return await asyncio.to_thread(
             llm.validate_endpoint_url,
@@ -153,6 +176,32 @@ async def _validated_base(
         )
     except llm.EndpointValidationError as error:
         raise HTTPException(422, str(error)) from error
+
+
+def _default_credential_source(
+    dialect: ProviderDialect, payload: _ProviderEndpoint
+) -> ProviderCredentialSource:
+    if dialect == "neon_ai_gateway" and payload.base_url is None and payload.submitted_key is None:
+        return "branch_env"
+    return "explicit"
+
+
+def _check_branch_env(dialect: ProviderDialect, payload: _ProviderEndpoint) -> None:
+    if dialect != "neon_ai_gateway":
+        raise HTTPException(422, "Only neon_ai_gateway supports branch_env credentials")
+    if payload.base_url is not None or payload.submitted_key is not None:
+        raise HTTPException(422, "branch_env providers cannot specify explicit base_url or api_key")
+
+
+def _resolve_create_credential_source(payload: LLMProviderCreate) -> ProviderCredentialSource:
+    source = (
+        payload.credential_source
+        if payload.credential_source is not None
+        else _default_credential_source(payload.dialect, payload)
+    )
+    if source == "branch_env":
+        _check_branch_env(payload.dialect, payload)
+    return source
 
 
 def _protected_key(runtime: Runtime, key: str | None) -> tuple[str | None, str | None]:
@@ -178,12 +227,17 @@ async def create_provider(
     runtime: RuntimeDep,
 ) -> LLMProviderView:
     spec = llm.PROVIDER_DIALECTS[payload.dialect]
-    base_url = await _validated_base(runtime, payload.dialect, payload.base_url)
-    ciphertext, hint = _protected_key(runtime, payload.submitted_key)
+    source = _resolve_create_credential_source(payload)
+    if source == "branch_env":
+        base_url, ciphertext, hint = None, None, None
+    else:
+        base_url = await _validated_base(runtime, payload.dialect, payload.base_url)
+        ciphertext, hint = _protected_key(runtime, payload.submitted_key)
     created = await store.create_llm_provider(
         runtime.sessionmaker,
         name=payload.name,
         dialect=payload.dialect,
+        credential_source=source,
         api_mode=payload.api_mode or spec.default_api_mode,
         base_url=base_url,
         api_key_ciphertext=ciphertext,
@@ -202,6 +256,48 @@ def _provider_endpoint_changed(
     return (provider.base_url or default).rstrip("/") != (base_url or default).rstrip("/")
 
 
+def _apply_branch_env_update(
+    existing: store.LLMProvider,
+    payload: LLMProviderUpdate,
+    dialect: ProviderDialect,
+    changes: dict,
+) -> bool:
+    _check_branch_env(dialect, payload)
+    changes |= {
+        "credential_source": "branch_env",
+        "base_url": None,
+        "api_key_ciphertext": None,
+        "api_key_hint": None,
+    }
+    return existing.credential_source != "branch_env" or existing.dialect != dialect
+
+
+async def _apply_explicit_update(
+    runtime: Runtime,
+    existing: store.LLMProvider,
+    payload: LLMProviderUpdate,
+    dialect: ProviderDialect,
+    changes: dict,
+) -> bool:
+    endpoint_changed = existing.credential_source == "branch_env"
+    if endpoint_changed or (changes.keys() & {"base_url", "dialect"}):
+        raw_base = changes.get("base_url", existing.base_url)
+        base_url = await _validated_base(runtime, dialect, raw_base)
+        endpoint_changed = endpoint_changed or _provider_endpoint_changed(
+            existing, dialect, base_url
+        )
+        changes["base_url"] = base_url
+    if payload.clears_key:
+        changes |= {"api_key_ciphertext": None, "api_key_hint": None}
+    elif payload.submitted_key:
+        changes["api_key_ciphertext"], changes["api_key_hint"] = _protected_key(
+            runtime, payload.submitted_key
+        )
+    elif endpoint_changed and existing.api_key_ciphertext:
+        raise HTTPException(422, "Replace or clear the saved API key when changing the endpoint")
+    return endpoint_changed
+
+
 @admin_router.patch("/{provider_id}")
 async def update_provider(
     provider_id: UUID,
@@ -211,22 +307,13 @@ async def update_provider(
     existing = await _get_provider(runtime, provider_id)
     changes = payload.model_dump(exclude_unset=True, exclude={"api_key", "clear_api_key"})
     dialect = payload.dialect or existing.dialect
-    endpoint_changed = False
-    if changes.keys() & {"base_url", "dialect"}:
-        base_url = await _validated_base(
-            runtime, dialect, changes.get("base_url", existing.base_url)
+    source = payload.credential_source or existing.credential_source
+    if source == "branch_env":
+        endpoint_changed = _apply_branch_env_update(existing, payload, dialect, changes)
+    else:
+        endpoint_changed = await _apply_explicit_update(
+            runtime, existing, payload, dialect, changes
         )
-        endpoint_changed = _provider_endpoint_changed(existing, dialect, base_url)
-        if "base_url" in changes:
-            changes["base_url"] = base_url
-    if payload.clears_key:
-        changes |= {"api_key_ciphertext": None, "api_key_hint": None}
-    elif payload.submitted_key:
-        changes["api_key_ciphertext"], changes["api_key_hint"] = _protected_key(
-            runtime, payload.submitted_key
-        )
-    elif endpoint_changed and existing.api_key_ciphertext:
-        raise HTTPException(422, "Replace or clear the saved API key when changing the endpoint")
     if endpoint_changed or "api_key_ciphertext" in changes:
         changes |= {"cached_models_json": [], "last_tested_at": None}
     updated = await store.update_llm_provider(
@@ -248,12 +335,42 @@ async def _list_models(
     runtime: Runtime, dialect: ProviderDialect, base_url: str | None, key: str | None
 ) -> list[llm.ProviderModel]:
     """List a provider's models, once its address, given or default, passes the checks."""
+    raw_base = base_url or llm.PROVIDER_DIALECTS[dialect].default_base_url or ""
+    if dialect == "neon_ai_gateway" and raw_base:
+        raw_base = normalize_neon_ai_gateway_base_url(raw_base)
     base = await asyncio.to_thread(
         llm.validate_endpoint_url,
-        base_url or llm.PROVIDER_DIALECTS[dialect].default_base_url or "",
+        raw_base,
         allow_private=runtime.settings.allow_private_llm_endpoints,
     )
     return await llm.list_models(dialect, base, key)
+
+
+def _resolve_probe_credentials(
+    runtime: Runtime,
+    payload: LLMProviderProbeRequest,
+    stored: store.LLMProvider | None,
+    dialect: ProviderDialect,
+) -> tuple[str | None, str | None]:
+    source = payload.credential_source or (
+        stored.credential_source
+        if stored is not None
+        else _default_credential_source(dialect, payload)
+    )
+    if source == "branch_env":
+        _check_branch_env(dialect, payload)
+        return llm.resolve_branch_gateway_credentials(runtime.settings)
+    base_url = payload.base_url
+    if stored and "base_url" not in payload.model_fields_set:
+        base_url = stored.base_url
+    key = payload.submitted_key
+    if key is None and stored and stored.api_key_ciphertext:
+        if _provider_endpoint_changed(stored, dialect, base_url):
+            raise HTTPException(
+                422, "Enter a key for the new endpoint or probe without a saved provider"
+            )
+        key = llm.decrypt_secret(stored.api_key_ciphertext, runtime.settings)
+    return base_url, key
 
 
 @admin_router.post("/probe")
@@ -265,24 +382,33 @@ async def probe_provider(
     dialect = payload.dialect or (stored.dialect if stored else None)
     if dialect is None:
         raise HTTPException(422, "Provide dialect or an existing provider_id to probe")
-    base_url = payload.base_url
-    if stored and "base_url" not in payload.model_fields_set:
-        base_url = stored.base_url
-    key = payload.submitted_key
-    if key is None and stored and stored.api_key_ciphertext:
-        if _provider_endpoint_changed(stored, dialect, base_url):
-            raise HTTPException(
-                422, "Enter a key for the new endpoint or probe without a saved provider"
-            )
-        try:
-            key = llm.decrypt_secret(stored.api_key_ciphertext, runtime.settings)
-        except llm.CredentialEncryptionError as error:
-            return LLMProviderProbeResponse(ok=False, error=str(error))
+    try:
+        base_url, key = _resolve_probe_credentials(runtime, payload, stored, dialect)
+    except (llm.CredentialEncryptionError, ValueError) as error:
+        return LLMProviderProbeResponse(ok=False, error=str(error))
     try:
         models = await _list_models(runtime, dialect, base_url, key)
+    except llm.GatewayBillingError as error:
+        return LLMProviderProbeResponse(
+            ok=False,
+            error=scrub_secrets(str(error), [key or ""]),
+            unavailable_reason=error.reason,
+            recovery_url=error.recovery_url,
+        )
     except (llm.ProviderProbeError, ValueError) as error:
         return LLMProviderProbeResponse(ok=False, error=scrub_secrets(str(error), [key or ""]))
     return LLMProviderProbeResponse(ok=True, models=models, count=len(models))
+
+
+def _resolve_stored_credentials(
+    runtime: Runtime, provider: store.LLMProvider
+) -> tuple[str | None, str | None]:
+    if provider.credential_source == "branch_env":
+        return llm.resolve_branch_gateway_credentials(runtime.settings)
+    key: str | None = None
+    if provider.api_key_ciphertext:
+        key = llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
+    return provider.base_url, key
 
 
 @admin_router.post("/{provider_id}/models")
@@ -292,16 +418,16 @@ async def refresh_provider_models(
 ) -> LLMProviderModelsResponse:
     provider = await _get_provider(runtime, provider_id)
     version = provider.updated_at
-    key: str | None = None
-    if provider.api_key_ciphertext:
-        try:
-            key = llm.decrypt_secret(provider.api_key_ciphertext, runtime.settings)
-        except llm.CredentialEncryptionError as error:
-            raise HTTPException(400, str(error)) from error
     try:
-        models = await _list_models(runtime, provider.dialect, provider.base_url, key)
-    except (llm.EndpointValidationError, llm.ProviderProbeError) as error:
-        status = 422 if isinstance(error, llm.EndpointValidationError) else 502
+        base_url, key = _resolve_stored_credentials(runtime, provider)
+    except llm.CredentialEncryptionError as error:
+        raise HTTPException(400, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    try:
+        models = await _list_models(runtime, provider.dialect, base_url, key)
+    except (llm.EndpointValidationError, llm.ProviderProbeError, ValueError) as error:
+        status = 422 if isinstance(error, (llm.EndpointValidationError, ValueError)) else 502
         raise HTTPException(status, scrub_secrets(str(error), [key or ""])) from error
     updated = await store.update_llm_provider(
         runtime.sessionmaker,

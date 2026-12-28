@@ -14,6 +14,11 @@ describe('responsive Files panel', () => {
     expect(resizeFilesPanel(closed, true, false)).toEqual({ canDock: true, drawerOpen: false })
   })
 
+  it('closes the dock without opening the drawer when carryToDrawer is false', () => {
+    const closed = resizeFilesPanel({ canDock: true, drawerOpen: false }, false, true, false)
+    expect(closed).toEqual({ canDock: false, drawerOpen: false })
+  })
+
   it('identifies inline message documents', () => {
     expect(isInlineDocument('files/inline-message-abc.txt')).toBe(true)
     expect(isInlineDocument('files/report.md')).toBe(false)

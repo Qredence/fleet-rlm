@@ -6,6 +6,10 @@ from dataclasses import dataclass
 
 from ..config import ProviderApiMode, ProviderDialect
 
+# Providers without a key send this placeholder, because DSPy refuses an empty key and would
+# otherwise read one from the host environment.
+KEYLESS_API_KEY = "fleet-keyless"
+
 
 @dataclass(frozen=True, slots=True)
 class ProviderDialectSpec:
@@ -60,6 +64,15 @@ PROVIDER_DIALECTS: dict[ProviderDialect, ProviderDialectSpec] = {
             requires_api_key=False,
         ),
         ProviderDialectSpec("typesafe", "TypeSafe (Jev)", "https://api.typesafe.ai"),
+        ProviderDialectSpec(
+            "neon_ai_gateway",
+            "Neon AI Gateway",
+            None,
+            default_api_mode="auto",
+            requires_api_key=False,
+            requires_base_url=False,
+            supports_api_mode=True,
+        ),
     )
 }
 

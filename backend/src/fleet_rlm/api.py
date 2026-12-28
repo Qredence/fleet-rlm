@@ -45,6 +45,19 @@ from .tracing import tracking_client
 _LOG = logging.getLogger(__name__)
 
 
+async def _warm_neon_gateway_catalog(settings: Settings) -> None:
+    if not (
+        llm.uses_env_neon_gateway(settings, "decision_model")
+        and llm.is_floating_decision_model(settings.decision_model)
+    ):
+        return
+    host, token = llm.resolve_branch_gateway_credentials(settings)
+    try:
+        await llm.list_models("neon_ai_gateway", host, token)
+    except (llm.ProviderProbeError, ValueError) as error:
+        _LOG.warning("Could not warm Neon AI Gateway model catalog (%s)", type(error).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     settings = Settings()
@@ -57,12 +70,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         dspy.configure_cache(enable_disk_cache=False, enable_memory_cache=False)
         skills = SkillRegistry.load(settings.skills_dir, fallback_to_bundled=True)
         turn_semaphore = asyncio.Semaphore(settings.max_concurrent_turns_per_worker)
+        await _warm_neon_gateway_catalog(settings)
         async with AsyncExitStack() as clients:
             lm = llm.settings_lm(settings, settings.llm_model)
             clients.push_async_callback(llm.close_lm, lm)
             sub_lm = llm.settings_lm(settings, settings.sub_llm_model)
             clients.push_async_callback(llm.close_lm, sub_lm)
-            decision_lm = dspy.LM(settings.decision_model)
+            decision_lm = llm.resolve_decision_lm(settings, allow_sync_discovery=False)
             clients.push_async_callback(llm.close_lm, decision_lm)
             storage = clients.enter_context(closing(ObjectStorage(settings)))
             daytona = await clients.enter_async_context(make_daytona_client(settings))

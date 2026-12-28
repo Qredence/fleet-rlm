@@ -1037,7 +1037,8 @@
                   "deepseek",
                   "ollama",
                   "vllm",
-                  "typesafe"
+                  "typesafe",
+                  "neon_ai_gateway"
                 ]
               },
               "label": "string",
@@ -1072,7 +1073,15 @@
                   "deepseek",
                   "ollama",
                   "vllm",
-                  "typesafe"
+                  "typesafe",
+                  "neon_ai_gateway"
+                ]
+              },
+              "credential_source?": {
+                "type": "string",
+                "enum": [
+                  "explicit",
+                  "branch_env"
                 ]
               },
               "api_mode": {
@@ -1094,7 +1103,18 @@
                   "owned_by?": "string | null",
                   "efforts?": [
                     "string"
-                  ]
+                  ],
+                  "endpoints?": [
+                    "string"
+                  ],
+                  "role?": {
+                    "type": "string",
+                    "enum": [
+                      "chat",
+                      "decision"
+                    ]
+                  },
+                  "expiration_date?": "string | null"
                 }
               ],
               "last_tested_at?": "string:date-time | null",
@@ -1103,7 +1123,12 @@
             }
           ],
           "encryption_configured": "boolean",
-          "allow_private_endpoints": "boolean"
+          "allow_private_endpoints": "boolean",
+          "neon_ai_gateway_configured?": {
+            "type": "boolean",
+            "default": false
+          },
+          "neon_ai_gateway_host?": "string | null"
         }
       }
     }
@@ -1113,6 +1138,18 @@
     "parameters": {},
     "body": {
       "application/json": {
+        "credential_source?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "branch_env"
+              ]
+            },
+            "null"
+          ]
+        },
         "api_mode?": {
           "any": [
             {
@@ -1151,7 +1188,8 @@
             "deepseek",
             "ollama",
             "vllm",
-            "typesafe"
+            "typesafe",
+            "neon_ai_gateway"
           ]
         },
         "default_model?": "string | null",
@@ -1176,7 +1214,15 @@
               "deepseek",
               "ollama",
               "vllm",
-              "typesafe"
+              "typesafe",
+              "neon_ai_gateway"
+            ]
+          },
+          "credential_source?": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "branch_env"
             ]
           },
           "api_mode": {
@@ -1198,7 +1244,18 @@
               "owned_by?": "string | null",
               "efforts?": [
                 "string"
-              ]
+              ],
+              "endpoints?": [
+                "string"
+              ],
+              "role?": {
+                "type": "string",
+                "enum": [
+                  "chat",
+                  "decision"
+                ]
+              },
+              "expiration_date?": "string | null"
             }
           ],
           "last_tested_at?": "string:date-time | null",
@@ -1214,6 +1271,18 @@
     "parameters": {},
     "body": {
       "application/json": {
+        "credential_source?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "branch_env"
+              ]
+            },
+            "null"
+          ]
+        },
         "api_mode?": {
           "any": [
             {
@@ -1254,7 +1323,8 @@
                 "deepseek",
                 "ollama",
                 "vllm",
-                "typesafe"
+                "typesafe",
+                "neon_ai_gateway"
               ]
             },
             "null"
@@ -1274,14 +1344,27 @@
               "owned_by?": "string | null",
               "efforts?": [
                 "string"
-              ]
+              ],
+              "endpoints?": [
+                "string"
+              ],
+              "role?": {
+                "type": "string",
+                "enum": [
+                  "chat",
+                  "decision"
+                ]
+              },
+              "expiration_date?": "string | null"
             }
           ],
           "count?": {
             "type": "integer",
             "default": 0
           },
-          "error?": "string | null"
+          "error?": "string | null",
+          "unavailable_reason?": "string | null",
+          "recovery_url?": "string | null"
         }
       },
       "422": null
@@ -1305,6 +1388,18 @@
     },
     "body": {
       "application/json": {
+        "credential_source?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "branch_env"
+              ]
+            },
+            "null"
+          ]
+        },
         "api_mode?": {
           "any": [
             {
@@ -1345,7 +1440,8 @@
                 "deepseek",
                 "ollama",
                 "vllm",
-                "typesafe"
+                "typesafe",
+                "neon_ai_gateway"
               ]
             },
             "null"
@@ -1377,7 +1473,15 @@
               "deepseek",
               "ollama",
               "vllm",
-              "typesafe"
+              "typesafe",
+              "neon_ai_gateway"
+            ]
+          },
+          "credential_source?": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "branch_env"
             ]
           },
           "api_mode": {
@@ -1399,7 +1503,18 @@
               "owned_by?": "string | null",
               "efforts?": [
                 "string"
-              ]
+              ],
+              "endpoints?": [
+                "string"
+              ],
+              "role?": {
+                "type": "string",
+                "enum": [
+                  "chat",
+                  "decision"
+                ]
+              },
+              "expiration_date?": "string | null"
             }
           ],
           "last_tested_at?": "string:date-time | null",
@@ -1435,7 +1550,15 @@
                 "deepseek",
                 "ollama",
                 "vllm",
-                "typesafe"
+                "typesafe",
+                "neon_ai_gateway"
+              ]
+            },
+            "credential_source?": {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "branch_env"
               ]
             },
             "api_mode": {
@@ -1457,7 +1580,18 @@
                 "owned_by?": "string | null",
                 "efforts?": [
                   "string"
-                ]
+                ],
+                "endpoints?": [
+                  "string"
+                ],
+                "role?": {
+                  "type": "string",
+                  "enum": [
+                    "chat",
+                    "decision"
+                  ]
+                },
+                "expiration_date?": "string | null"
               }
             ],
             "last_tested_at?": "string:date-time | null",
@@ -1471,7 +1605,18 @@
               "owned_by?": "string | null",
               "efforts?": [
                 "string"
-              ]
+              ],
+              "endpoints?": [
+                "string"
+              ],
+              "role?": {
+                "type": "string",
+                "enum": [
+                  "chat",
+                  "decision"
+                ]
+              },
+              "expiration_date?": "string | null"
             }
           ],
           "count": "integer"
@@ -2132,6 +2277,16 @@
             "storage_bucket": "string",
             "llm_api_key_configured": "boolean",
             "llm_base_url": "string | null",
+            "llm_credential_source": {
+              "type": "string",
+              "enum": [
+                "workspace_env",
+                "neon_ai_gateway",
+                "keyless_gateway"
+              ]
+            },
+            "neon_ai_gateway_configured": "boolean",
+            "neon_ai_gateway_host": "string | null",
             "bearer_auth_enabled": "boolean",
             "max_concurrent_turns_per_worker": "integer",
             "mlflow_tracking_uri": "string | null",
@@ -2261,6 +2416,16 @@
             "storage_bucket": "string",
             "llm_api_key_configured": "boolean",
             "llm_base_url": "string | null",
+            "llm_credential_source": {
+              "type": "string",
+              "enum": [
+                "workspace_env",
+                "neon_ai_gateway",
+                "keyless_gateway"
+              ]
+            },
+            "neon_ai_gateway_configured": "boolean",
+            "neon_ai_gateway_host": "string | null",
             "bearer_auth_enabled": "boolean",
             "max_concurrent_turns_per_worker": "integer",
             "mlflow_tracking_uri": "string | null",
@@ -2404,6 +2569,16 @@
             "storage_bucket": "string",
             "llm_api_key_configured": "boolean",
             "llm_base_url": "string | null",
+            "llm_credential_source": {
+              "type": "string",
+              "enum": [
+                "workspace_env",
+                "neon_ai_gateway",
+                "keyless_gateway"
+              ]
+            },
+            "neon_ai_gateway_configured": "boolean",
+            "neon_ai_gateway_host": "string | null",
             "bearer_auth_enabled": "boolean",
             "max_concurrent_turns_per_worker": "integer",
             "mlflow_tracking_uri": "string | null",
@@ -2477,7 +2652,15 @@
                   "deepseek",
                   "ollama",
                   "vllm",
-                  "typesafe"
+                  "typesafe",
+                  "neon_ai_gateway"
+                ]
+              },
+              "role?": {
+                "type": "string",
+                "enum": [
+                  "chat",
+                  "decision"
                 ]
               }
             }

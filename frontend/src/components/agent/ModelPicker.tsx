@@ -21,7 +21,9 @@ interface ModelOption {
 function modelOptions(catalog: ModelCatalog | null): ModelOption[] {
   return [
     { value: '', label: 'Workspace default', provider: catalog ? modelName(catalog.workspace_default) : '' },
-    ...(catalog?.models ?? []).map(({ id, ...item }) => ({ value: id, ...item })),
+    ...(catalog?.models ?? [])
+      .filter(({ role, dialect }) => role !== 'decision' && dialect !== 'typesafe')
+      .map(({ id, ...item }) => ({ value: id, ...item })),
   ]
 }
 
@@ -107,7 +109,7 @@ export function ModelPicker({ api, model, disabled, saving, onChange, effort, al
           </RowHighlight>
         </ComboboxList>
         {effort && effort.model.efforts.length > 0 && <EffortChoice model={effort.model} disabled={saving} onChange={changeEffort} />}
-        {!catalog?.models.length && (
+        {options.length <= 1 && (
           <div role="status" className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
             {failed ? (
               <>

@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Branch-scoped **Neon AI Gateway** integration (`NEON_AI_GATEWAY_BASE_URL` / `NEON_AI_GATEWAY_TOKEN` env auto-bind and first-class `neon_ai_gateway` provider dialect with Alembic migration `0032_neon_ai_gateway`).
+  - Registers public DSPy 3.5.1 `dspy.lm15` Bearer-auth providers (`neon-anthropic`, `neon-responses`, `neon-chat`) plus built-in `typesafe` to route `/anthropic/v1/messages`, `/openai/v1/responses`, `/v1/chat/completions`, and `/typesafe/v1/systemone` (TypeSafe Jev decision models) over a single branch credential.
+  - Supports fork-safe `credential_source: "branch_env"` (default, no `FLEET_CREDENTIALS_ENCRYPTION_KEY` required, blocks per-request host overrides) alongside encrypted `explicit` provider rows, live `/v1/models` capability discovery (`role: "chat" | "decision"`), billing `recovery_url` surfacing, optimizer worker pass-through, and guided `fleet-rlm init` onboarding.
+
+### Changed
+
+- Promoted Python 3.14 as the primary development, CircleCI, and PyPI release runtime (`.python-version`, `.circleci/continue-config.yml`, `.circleci/deploy.yml`) while preserving full Python 3.13 compatibility (`requires-python = ">=3.13,<3.15"`, `backend-py313` CI job, and `backend/snapshot/Dockerfile` remaining on 3.13 for this cycle).
+
 ## [0.18.0](https://github.com/Qredence/fleet-rlm/compare/v0.17.0...v0.18.0)
 
 ### Upgrade from 0.17.0

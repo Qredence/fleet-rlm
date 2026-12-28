@@ -22,8 +22,10 @@ import type { ResolvedTheme, ThemePreference } from '@/hooks/use-theme'
 import {
   errorMessage,
   type FleetApi,
+  type LLMProviderView,
   type Session,
   type SessionUpdate,
+  type WorkspaceSettingsStatus,
   type WorkspaceSettingsView,
 } from '@/lib/api'
 import {
@@ -118,6 +120,84 @@ export interface SettingsDialogProps {
   onThemeChange: (theme: ThemePreference) => void
   session?: Session
   onUpdateSession: (id: string, changes: SessionUpdate) => Promise<boolean>
+}
+
+const DIRECT_JEV_MODEL_RE = /^(?:typesafe[:/])?jev(?:-[^\s/]+)?$/i
+const NEON_JEV_MODEL_RE =
+  /^(?:typesafe[:/])?(?:typesafe-ai\/jev(?:-[^\s/]+)?|typesafeai-jev(?:-[^\s/]+)?|openjev(?:-[^\s/]+)?|jev(?:-[^\s/]+)?)$/i
+
+function isDecisionModelForDialect(
+  dialect: LLMProviderView['dialect'],
+  name: string,
+): boolean {
+  const trimmed = name.trim()
+  if (dialect === 'typesafe') return DIRECT_JEV_MODEL_RE.test(trimmed)
+  return NEON_JEV_MODEL_RE.test(trimmed)
+}
+
+function llmCredentialDisplay(status: WorkspaceSettingsStatus): { value: string; detail?: string } {
+  if (
+    status.llm_credential_source === 'neon_ai_gateway'
+    && status.neon_ai_gateway_configured !== false
+  ) {
+    return {
+      value: 'Neon AI Gateway (branch env)',
+      detail: status.neon_ai_gateway_host ?? 'NEON_AI_GATEWAY_BASE_URL',
+    }
+  }
+  if (status.llm_credential_source === 'keyless_gateway') {
+    return { value: 'Keyless gateway', detail: status.llm_base_url ?? undefined }
+  }
+  return { value: status.llm_api_key_configured ? 'Configured' : 'Missing' }
+}
+
+function addProviderRoleOptions(
+  options: Map<string, string>,
+  provider: LLMProviderView,
+  decision: boolean,
+) {
+  const allowsDecision = provider.dialect === 'typesafe' || provider.dialect === 'neon_ai_gateway'
+  if (decision && !allowsDecision) return
+  if (!decision && provider.dialect === 'typesafe') return
+  const roleByModel = new Map(provider.cached_models.map(item => [item.id, item.role]))
+  if (provider.default_model && !roleByModel.has(provider.default_model)) {
+    roleByModel.set(provider.default_model, undefined)
+  }
+  for (const [name, modelRole] of roleByModel) {
+    const matchesJev = isDecisionModelForDialect(provider.dialect, name)
+    const isDecisionCandidate =
+      provider.dialect === 'typesafe'
+        ? matchesJev
+        : modelRole === 'decision' || matchesJev
+    if (decision !== isDecisionCandidate) continue
+    options.set(`provider/${provider.id}/${name}`, `${provider.name} · ${name}`)
+  }
+}
+
+function buildRoleModelOptions(
+  role: 'llm_model' | 'sub_llm_model' | 'decision_model',
+  environmentDefault: string,
+  savedModel: string,
+  current: string,
+  providers: LLMProviderView[],
+): Map<string, string> {
+  const decision = role === 'decision_model'
+  const options = new Map<string, string>()
+  if (!decision || NEON_JEV_MODEL_RE.test(environmentDefault.trim())) {
+    options.set(environmentDefault, `Environment default · ${environmentDefault}`)
+  }
+  if (decision && !options.has('typesafe:jev-latest')) {
+    options.set('typesafe:jev-latest', 'TypeSafe · jev-latest')
+  }
+  for (const provider of providers) {
+    addProviderRoleOptions(options, provider, decision)
+  }
+  if (savedModel && !options.has(savedModel)) {
+    options.set(savedModel, `Current model · ${savedModel}`)
+  }
+  if (current.trim() && !options.has(current)) options.set(current, current)
+  if (!decision) options.set(CUSTOM_ENVIRONMENT_MODEL, 'Enter environment model name…')
+  return options
 }
 
 export function SettingsDialogBody({
@@ -476,8 +556,9 @@ export function SettingsDialogBody({
                       detail={status.daytona_region ?? 'Provider default region'}
                     />
                     <StatusRow
-                      label="LLM API Key"
-                      value={status.llm_api_key_configured ? 'Configured' : 'Missing'}
+                      label="LLM Credentials"
+                      value={llmCredentialDisplay(status).value}
+                      detail={llmCredentialDisplay(status).detail}
                     />
                     <StatusRow
                       label="Bearer Auth"
@@ -513,6 +594,8 @@ export function SettingsDialogBody({
               api={api} providers={result?.providers ?? null}
               encryptionConfigured={result?.encryption_configured ?? false}
               allowPrivateEndpoints={result?.allow_private_endpoints ?? false}
+              neonAiGatewayConfigured={result?.neon_ai_gateway_configured ?? false}
+              neonAiGatewayHost={result?.neon_ai_gateway_host ?? null}
               loading={!result && !failure} loadError={failure}
               onRetry={() => refresh(value => value + 1)}
               onChanged={() => refresh(value => value + 1)}
@@ -533,31 +616,15 @@ export function SettingsDialogBody({
                   </div>
                   <FieldGroup className="gap-0">
                   {(['llm_model', 'sub_llm_model', 'decision_model'] as const).map(role => {
-                    const decision = role === 'decision_model'
                     const current = workspace.draft[role]
                     const environmentDefault = workspace.view.defaults[role]
-                    const options = new Map<string, string>()
-                    if (!decision || /^typesafe:jev(?:-[^\s/]+)?$/.test(environmentDefault)) {
-                      options.set(environmentDefault, `Environment default · ${environmentDefault}`)
-                    }
-                    if (decision && !options.has('typesafe:jev-latest')) {
-                      options.set('typesafe:jev-latest', 'TypeSafe · jev-latest')
-                    }
-                    for (const provider of result?.providers ?? []) {
-                      if (decision && provider.dialect !== 'typesafe') continue
-                      const names = new Set(provider.cached_models.map(model => model.id))
-                      if (provider.default_model) names.add(provider.default_model)
-                      for (const name of names) {
-                        if (decision && !/^(?:typesafe[:/])?jev(?:-[^\s/]+)?$/.test(name)) continue
-                        options.set(`provider/${provider.id}/${name}`, `${provider.name} · ${name}`)
-                      }
-                    }
-                    const savedModel = workspace.view.effective[role]
-                    if (savedModel && !options.has(savedModel)) {
-                      options.set(savedModel, `Current model · ${savedModel}`)
-                    }
-                    if (current.trim() && !options.has(current)) options.set(current, current)
-                    if (!decision) options.set(CUSTOM_ENVIRONMENT_MODEL, 'Enter environment model name…')
+                    const options = buildRoleModelOptions(
+                      role,
+                      environmentDefault,
+                      workspace.view.effective[role],
+                      current,
+                      result?.providers ?? [],
+                    )
                     const label = {
                       llm_model: 'Primary LLM Model',
                       sub_llm_model: 'Sub-LLM Model',
@@ -596,11 +663,26 @@ export function SettingsDialogBody({
                   })}
                   </FieldGroup>
                     <dl>
-                      <StatusRow
-                        label="LLM Base URL (.env-managed · read-only)"
-                        value={workspace.view.status.llm_base_url ?? 'Provider default'}
-                        detail="Configured via FLEET_LLM_BASE_URL in .env"
-                      />
+                      {(() => {
+                        const usingNeonGatewayBase =
+                          workspace.view.status.llm_credential_source === 'neon_ai_gateway'
+                          && workspace.view.status.neon_ai_gateway_configured !== false
+                        return (
+                          <StatusRow
+                            label="LLM Base URL (.env-managed · read-only)"
+                            value={
+                              usingNeonGatewayBase
+                                ? (workspace.view.status.neon_ai_gateway_host ?? 'Provider default')
+                                : (workspace.view.status.llm_base_url ?? 'Provider default')
+                            }
+                            detail={
+                              usingNeonGatewayBase
+                                ? 'Configured via NEON_AI_GATEWAY_BASE_URL'
+                                : 'Configured via FLEET_LLM_BASE_URL in .env'
+                            }
+                          />
+                        )
+                      })()}
                     </dl>
                 </FieldGroup>
 

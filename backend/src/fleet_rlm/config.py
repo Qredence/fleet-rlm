@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote, unquote_plus, urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 type ProviderDialect = Literal[
@@ -23,9 +23,57 @@ type ProviderDialect = Literal[
     "ollama",
     "vllm",
     "typesafe",
+    "neon_ai_gateway",
 ]
+type ProviderCredentialSource = Literal["explicit", "branch_env"]
 type ProviderApiMode = Literal["auto", "chat", "responses"]
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+_NEON_GATEWAY_PATH_SUFFIXES = frozenset(
+    {
+        "/openai/v1",
+        "/anthropic/v1",
+        "/gemini/v1beta",
+        "/typesafe/v1",
+        "/openai",
+        "/anthropic",
+        "/gemini",
+        "/typesafe",
+        "/v1",
+    }
+)
+
+
+def _has_unsafe_url_chars(raw: str, cleaned: str) -> bool:
+    return (
+        not cleaned
+        or any(ch in "\r\n\t" or not ch.isprintable() for ch in raw)
+        or any(ch.isspace() for ch in cleaned)
+    )
+
+
+def normalize_neon_ai_gateway_base_url(url: str) -> str:
+    """Normalize a Neon AI Gateway host URL by stripping known dialect suffixes."""
+    cleaned = url.strip().rstrip("/")
+    if _has_unsafe_url_chars(url, cleaned):
+        raise ValueError("Neon AI Gateway base URL must be a valid URL without whitespace")
+    try:
+        parts = urlsplit(cleaned)
+        _ = parts.port
+    except ValueError as error:
+        raise ValueError("Neon AI Gateway base URL has an invalid port") from error
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("Neon AI Gateway base URL must include scheme and host")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Neon AI Gateway base URL must not include credentials")
+    if parts.query or parts.fragment:
+        raise ValueError("Neon AI Gateway base URL must not include query or fragment")
+    path = parts.path.rstrip("/")
+    if path and path.lower() not in _NEON_GATEWAY_PATH_SUFFIXES:
+        raise ValueError(
+            "Neon AI Gateway base URL must be the bare branch host without an extra path"
+        )
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def psycopg_url(url: str) -> str:
@@ -75,6 +123,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         hide_input_in_errors=True,
+        populate_by_name=True,
     )
 
     database_url: str = Field(repr=False)
@@ -121,7 +170,22 @@ class Settings(BaseSettings):
     llm_model: str
     sub_llm_model: str
     llm_base_url: str | None = None
-    llm_api_key: SecretStr
+    llm_api_key: SecretStr | None = None
+    neon_ai_gateway_base_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "FLEET_NEON_AI_GATEWAY_BASE_URL",
+            "NEON_AI_GATEWAY_BASE_URL",
+        ),
+    )
+    neon_ai_gateway_token: SecretStr | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices(
+            "FLEET_NEON_AI_GATEWAY_TOKEN",
+            "NEON_AI_GATEWAY_TOKEN",
+        ),
+    )
     decision_model: str = "typesafe:jev-latest"
     credentials_encryption_key: SecretStr | None = Field(default=None, repr=False)
     allow_private_llm_endpoints: bool = False
@@ -152,6 +216,52 @@ class Settings(BaseSettings):
                     "FLEET_PROVIDER_ADMIN_TOKEN values"
                 )
         return self
+
+    @model_validator(mode="after")
+    def require_llm_credentials(self) -> "Settings":
+        has_key = self.llm_api_key is not None
+        has_base = bool(self.llm_base_url and self.llm_base_url.strip())
+        has_gateway_url = bool(self.neon_ai_gateway_base_url)
+        has_gateway_token = bool(
+            self.neon_ai_gateway_token and self.neon_ai_gateway_token.get_secret_value().strip()
+        )
+        if has_gateway_url != has_gateway_token:
+            raise ValueError(
+                "Configure both NEON_AI_GATEWAY_BASE_URL and NEON_AI_GATEWAY_TOKEN together"
+            )
+        if not (has_key or has_base or (has_gateway_url and has_gateway_token)):
+            raise ValueError(
+                "Configure FLEET_LLM_API_KEY, NEON_AI_GATEWAY_BASE_URL + NEON_AI_GATEWAY_TOKEN, "
+                "or a keyless FLEET_LLM_BASE_URL"
+            )
+        return self
+
+    @field_validator("neon_ai_gateway_base_url")
+    @classmethod
+    def normalize_gateway_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return normalize_neon_ai_gateway_base_url(value)
+
+    @field_validator("neon_ai_gateway_token")
+    @classmethod
+    def normalize_gateway_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        return SecretStr(raw) if raw else None
+
+    @property
+    def has_neon_ai_gateway(self) -> bool:
+        return bool(
+            self.neon_ai_gateway_base_url
+            and self.neon_ai_gateway_token
+            and self.neon_ai_gateway_token.get_secret_value().strip()
+        )
+
+    @property
+    def llm_api_key_value(self) -> str:
+        return self.llm_api_key.get_secret_value() if self.llm_api_key is not None else ""
 
     @model_validator(mode="after")
     def require_named_fixture_experiment(self) -> "Settings":
@@ -206,6 +316,7 @@ _SECRET_SCAN_RE = re.compile(
     r"|dtn_[A-Za-z0-9_-]{12,}"
     r"|tvly-[A-Za-z0-9_-]{12,}"
     r"|napi_[A-Za-z0-9_-]{12,}"
+    r"|nt_(?:live|test)_[A-Za-z0-9_-]{12,}"
     r"|xai-[A-Za-z0-9_-]{12,}"
     r"|gsk_[A-Za-z0-9_-]{16,}"
     r"|AIza[0-9A-Za-z_-]{20,}"
