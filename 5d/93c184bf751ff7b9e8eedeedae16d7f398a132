@@ -1,0 +1,16 @@
+backend/src/fleet_rlm/cli.py
+  h_f276322eb5eb9f 70-74
+backend/tests/test_cli.py
+  h_f276322eb5eb9f 320-328
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5d93c184bf751ff7b9e8eedeedae16d7f398a132",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
