@@ -18,9 +18,7 @@ from .models import (
     cached_models,
     chat_model_label,
     effective_settings,
-    merge_settings,
     primary_chat_model,
-    sanitize_overrides,
     settings_fields,
     validate_decision_model,
 )
@@ -80,9 +78,9 @@ def _llm_credential_source(base: Settings) -> LlmCredentialSource:
 async def _workspace_settings_view(
     runtime: Runtime, raw_overrides: dict[str, Any]
 ) -> WorkspaceSettingsView:
-    overrides = sanitize_overrides(raw_overrides)
+    overrides = llm.sanitize_overrides(raw_overrides)
     base = runtime.settings
-    effective = merge_settings(base, overrides)
+    effective = llm.merge_settings(base, overrides)
     return WorkspaceSettingsView(
         effective=settings_fields(effective),
         defaults=settings_fields(base),

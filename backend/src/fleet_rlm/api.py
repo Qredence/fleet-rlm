@@ -46,9 +46,9 @@ _LOG = logging.getLogger(__name__)
 
 
 async def _warm_neon_gateway_catalog(settings: Settings) -> None:
-    if not (
-        llm.uses_env_neon_gateway(settings, "decision_model")
-        and llm.is_floating_decision_model(settings.decision_model)
+    if not any(
+        llm.uses_env_neon_gateway(settings, role)
+        for role in ("llm_model", "sub_llm_model", "decision_model")
     ):
         return
     host, token = llm.resolve_branch_gateway_credentials(settings)

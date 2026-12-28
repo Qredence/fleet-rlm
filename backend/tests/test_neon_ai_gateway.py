@@ -347,6 +347,37 @@ def test_gateway_route_preserves_slash_catalog_ids_and_prefix_hints() -> None:
         f"{GATEWAY_HOST}/v1",
     )
 
+    # Cold cache preserves slash-namespaced catalog IDs without stripping "openai/".
+    llm.invalidate_gateway_cache()
+    assert llm.compile_gateway_route(GATEWAY_HOST, "openai/gpt-oss-120b") == (
+        "neon-chat:openai/gpt-oss-120b",
+        "chat",
+        f"{GATEWAY_HOST}/v1",
+    )
+
+    # Warm cache still resolves legacy slash-prefixed routes when the bare ID is cached.
+    llm.record_gateway_models(
+        GATEWAY_HOST,
+        [("claude-sonnet-4-6", ["/anthropic/v1/messages"])],
+    )
+    assert llm.compile_gateway_route(GATEWAY_HOST, "anthropic/claude-sonnet-4-6") == (
+        "neon-anthropic:claude-sonnet-4-6",
+        "chat",
+        f"{GATEWAY_HOST}/anthropic/v1",
+    )
+
+    # Explicit api_mode="responses" takes precedence over native Anthropic endpoint detection.
+    assert llm.compile_gateway_route(
+        GATEWAY_HOST,
+        "claude-sonnet-5-5",
+        api_mode="responses",
+        endpoints=("/anthropic/v1/messages",),
+    ) == (
+        "neon-responses:claude-sonnet-5-5",
+        "responses",
+        f"{GATEWAY_HOST}/openai/v1",
+    )
+
     # Cold cache honors all explicit route prefix hints.
     llm.invalidate_gateway_cache()
     assert llm.compile_gateway_route(GATEWAY_HOST, "neon-responses:gpt-4.1") == (
@@ -481,6 +512,11 @@ async def test_auto_bind_floating_decision_model_cold_warm_and_startup_warm(
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_async_get)
     await api._warm_neon_gateway_catalog(settings)
+    assert llm.cached_gateway_decision_model(GATEWAY_HOST) == "typesafeai-jev-1-16-0"
+
+    # Startup warmup also runs when an exact (non-floating) decision model is configured.
+    llm.invalidate_gateway_cache()
+    await api._warm_neon_gateway_catalog(_gateway_settings(decision_model="typesafeai-jev-1-16-0"))
     assert llm.cached_gateway_decision_model(GATEWAY_HOST) == "typesafeai-jev-1-16-0"
 
     llm.invalidate_gateway_cache()

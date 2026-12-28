@@ -157,7 +157,6 @@ function validateProviderFields(params: {
   credentialSource: LLMProviderCredentialSource
   baseUrl: string
   apiKey: string
-  clearSavedKey: boolean
   preset: ProviderDialectView
   editing: LLMProviderView | null
   encryptionConfigured: boolean
@@ -186,12 +185,9 @@ function validateProviderFields(params: {
       field: 'api_key',
     }
   }
-  const missingSavedKey =
-    !params.editing
-    || params.editing.credential_source === 'branch_env'
-    || !params.editing.has_api_key
-    || params.clearSavedKey
-  if (requiresApiKey && !params.apiKey && missingSavedKey) {
+  const requiresSubmittedKey =
+    !params.editing || params.editing.credential_source === 'branch_env'
+  if (requiresApiKey && !params.apiKey && requiresSubmittedKey) {
     return {
       message: !params.encryptionConfigured
         ? `${params.preset.label} requires an API key. Set FLEET_CREDENTIALS_ENCRYPTION_KEY on the backend first.`
@@ -419,7 +415,6 @@ function ProviderFormBody({
       credentialSource,
       baseUrl: trimmedUrl,
       apiKey: trimmedKey,
-      clearSavedKey,
       preset,
       editing,
       encryptionConfigured,

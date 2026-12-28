@@ -169,6 +169,16 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     assert refreshed.status_code == 200
     assert refreshed.json()["count"] == 2
 
+    # Metadata-only PATCH on a branch_env provider preserves cached models and last_tested_at.
+    renamed = await offline.client.patch(
+        f"/api/providers/{provider_id}",
+        json={"name": "Branch Neon Gateway Renamed"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "Branch Neon Gateway Renamed"
+    assert len(renamed.json()["cached_models"]) == 2
+    assert renamed.json()["last_tested_at"] is not None
+
     # 5. Catalog exposes distinct chat vs decision roles, and settings accepts gateway Jev!
     catalog = (await offline.client.get("/api/settings/models")).json()
     roles_by_id = {m["id"]: m["role"] for m in catalog["models"]}

@@ -168,7 +168,9 @@ function addProviderRoleOptions(
     const isDecisionCandidate =
       provider.dialect === 'typesafe'
         ? matchesJev
-        : modelRole === 'decision' || matchesJev
+        : provider.dialect === 'neon_ai_gateway'
+          ? modelRole === 'decision' || matchesJev
+          : modelRole === 'decision'
     if (decision !== isDecisionCandidate) continue
     options.set(`provider/${provider.id}/${name}`, `${provider.name} · ${name}`)
   }

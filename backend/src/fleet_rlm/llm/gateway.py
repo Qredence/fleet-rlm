@@ -342,6 +342,8 @@ def _select_gateway_target(
         return f"typesafe:{clean_model}", "auto", "/typesafe"
     if api_mode == "chat" or prefix_hint in {NEON_CHAT_PROVIDER, "openai-chat"}:
         return f"{NEON_CHAT_PROVIDER}:{clean_model}", "chat", "/v1"
+    if api_mode == "responses" or prefix_hint == NEON_RESPONSES_PROVIDER:
+        return f"{NEON_RESPONSES_PROVIDER}:{clean_model}", "responses", "/openai/v1"
     has_anthropic = any(ep.startswith("/anthropic") for ep in endpoints)
     if (
         prefix_hint == NEON_ANTHROPIC_PROVIDER
@@ -350,11 +352,8 @@ def _select_gateway_target(
     ):
         return f"{NEON_ANTHROPIC_PROVIDER}:{clean_model}", "chat", "/anthropic/v1"
     has_responses = "/openai/v1/responses" in endpoints
-    if (
-        api_mode == "responses"
-        or prefix_hint == NEON_RESPONSES_PROVIDER
-        or has_responses
-        or (not endpoints and (prefix_hint == "openai" or lower.startswith(_RESPONSES_PREFIXES)))
+    if has_responses or (
+        not endpoints and (prefix_hint == "openai" or lower.startswith(_RESPONSES_PREFIXES))
     ):
         return f"{NEON_RESPONSES_PROVIDER}:{clean_model}", "responses", "/openai/v1"
     return f"{NEON_CHAT_PROVIDER}:{clean_model}", "chat", "/v1"
@@ -373,8 +372,13 @@ def compile_gateway_route(
     if not known_endpoints and prefix_hint is None:
         stripped, slash_hint = _strip_prefix(clean_model, _SLASH_ROUTE_PREFIXES)
         if slash_hint is not None:
-            clean_model, prefix_hint = stripped, slash_hint
-            known_endpoints = _lookup_cached_endpoints(normalized_host, clean_model)
+            stripped_endpoints = _lookup_cached_endpoints(normalized_host, stripped)
+            if stripped_endpoints or slash_hint == "typesafe":
+                clean_model, prefix_hint, known_endpoints = (
+                    stripped,
+                    slash_hint,
+                    stripped_endpoints,
+                )
     if not clean_model:
         raise ValueError("model must include a non-empty model identifier")
     route_model, resolved_mode, suffix = _select_gateway_target(

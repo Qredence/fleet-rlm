@@ -263,13 +263,15 @@ def _apply_branch_env_update(
     changes: dict,
 ) -> bool:
     _check_branch_env(dialect, payload)
-    changes |= {
-        "credential_source": "branch_env",
-        "base_url": None,
-        "api_key_ciphertext": None,
-        "api_key_hint": None,
-    }
-    return existing.credential_source != "branch_env" or existing.dialect != dialect
+    endpoint_changed = existing.credential_source != "branch_env" or existing.dialect != dialect
+    if endpoint_changed or existing.base_url is not None or existing.api_key_ciphertext is not None:
+        changes |= {
+            "credential_source": "branch_env",
+            "base_url": None,
+            "api_key_ciphertext": None,
+            "api_key_hint": None,
+        }
+    return endpoint_changed
 
 
 async def _apply_explicit_update(

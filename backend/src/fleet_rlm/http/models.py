@@ -27,8 +27,7 @@ from ..config import (
     RlmMaxOutputChars,
     Settings,
 )
-from ..llm import merge_settings as merge_settings
-from ..llm import sanitize_overrides as sanitize_overrides
+from ..llm import merge_settings
 from ..runtime import Runtime
 
 ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]

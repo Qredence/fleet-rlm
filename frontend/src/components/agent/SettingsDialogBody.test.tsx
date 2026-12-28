@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@/test/dom'
-import { render, screen, waitForElementToBeRemoved, within } from '@testing-library/react'
+import { render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Dialog } from '@/components/ui/dialog'
@@ -357,10 +357,10 @@ describe('SettingsDialogBody', () => {
       within(primaryListbox).queryByRole('option', { name: 'Uncached Neon · openjev-1.0' }),
     ).toBeNull()
     expect(
-      within(primaryListbox).queryByRole('option', {
+      within(primaryListbox).getByRole('option', {
         name: 'Legacy Gateway · typesafeai-jev-1-14-0',
       }),
-    ).toBeNull()
+    ).toBeTruthy()
   })
 
   it('does not show neon_ai_gateway_host when workspace_env is active', async () => {
@@ -627,5 +627,63 @@ describe('SettingsDialogBody', () => {
     await user.click(screen.getByRole('button', { name: 'Delete provider Branch Neon Gateway' }))
     expect(await screen.findByText(/Branch environment variables in/)).toBeTruthy()
     expect(screen.queryByText(/and its encrypted credentials/)).toBeNull()
+  })
+
+  it('allows clearing the saved API key on an existing key-requiring provider', async () => {
+    const providerId = 'prov-openai-1'
+    const existingProvider = {
+      id: providerId,
+      name: 'Work OpenAI',
+      dialect: 'openai',
+      credential_source: 'explicit',
+      api_mode: 'responses',
+      base_url: 'https://api.openai.com/v1',
+      has_api_key: true,
+      api_key_hint: 'sk-...1234',
+      default_model: 'gpt-5',
+      cached_models: [],
+      last_tested_at: null,
+      created_at: '2026-12-28T10:00:00Z',
+      updated_at: '2026-12-28T10:00:00Z',
+    }
+    const { requests } = mockBackend({
+      'GET /api/providers': () =>
+        json({
+          dialects: [
+            {
+              dialect: 'openai',
+              label: 'OpenAI',
+              default_base_url: 'https://api.openai.com/v1',
+              default_api_mode: 'responses',
+              requires_api_key: true,
+              requires_base_url: false,
+              supports_api_mode: true,
+            },
+          ],
+          providers: [existingProvider],
+          encryption_configured: true,
+          allow_private_endpoints: false,
+          neon_ai_gateway_configured: false,
+          neon_ai_gateway_host: null,
+        }),
+      [`PATCH /api/providers/${providerId}`]: () =>
+        json({ ...existingProvider, has_api_key: false, api_key_hint: null }),
+    })
+
+    const { user } = renderSettings()
+    await user.click(screen.getByRole('tab', { name: 'Providers' }))
+    await user.click(await screen.findByRole('button', { name: 'Edit provider Work OpenAI' }))
+    await user.click(await screen.findByRole('switch', { name: 'Clear saved API key' }))
+    await user.click(screen.getByTestId('save-provider-button'))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('save-provider-button')).toBeNull()
+      expect(requests('PATCH')).toEqual([
+        {
+          url: `/api/providers/${providerId}`,
+          body: expect.objectContaining({ api_key: null }),
+        },
+      ])
+    })
   })
 })
