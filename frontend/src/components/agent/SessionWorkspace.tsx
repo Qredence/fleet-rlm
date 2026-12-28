@@ -16,6 +16,7 @@ import { useSessionChat } from '@/hooks/use-session-chat'
 import { useRunTarget, useTranscript } from '@/hooks/use-transcript'
 import { useWorkspaceFiles } from '@/hooks/use-workspace-files'
 import type { FleetApi, Project, ProjectFile, Session, SessionUpdate, Skill } from '@/lib/api'
+import type { AuthFetch } from '@/lib/auth'
 import { pinnedSkills } from '@/lib/composer-text'
 import { contextRoot, type ContextPlace } from '@/lib/context-place'
 import type { FleetMessage } from '@/lib/messages'
@@ -44,7 +45,8 @@ function selectionEditKey(selection: { projectFile?: ProjectFile; path?: string 
 
 interface SessionWorkspaceProps {
   api: FleetApi
-  token: string
+  authFetch: AuthFetch
+  canInstallGlobal?: boolean
   session: Session
   onPublished?: (id: string, revision: number) => void
   project: Project
@@ -85,7 +87,7 @@ export interface Launch {
 }
 
 export function SessionWorkspace({
-  api, token, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
+  api, authFetch, canInstallGlobal = false, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
   const projectId = project.id
@@ -107,7 +109,7 @@ export function SessionWorkspace({
   const projectFiles = useProjectFiles(api, projectId, onPublished)
   const sharing = useProjectSharing({ api, session, projectId, files, projectFiles, onPublished })
   const chat = useSessionChat({
-    id: session.id, token, initialMessages: transcript.initialMessages, recentStops,
+    id: session.id, authFetch, initialMessages: transcript.initialMessages, recentStops,
     onAccepted: onTurnAccepted,
     onComplete: () => {
       setCompletedTurns((count) => count + 1)
@@ -182,6 +184,7 @@ export function SessionWorkspace({
       tab={threadsTab ? 'threads' : 'context'} onTabChange={(tab) => onThreadsTabChange?.(tab === 'threads')}
       threads={<ProjectThreads sessions={projectThreads} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />}
       attachments={attachments} canUpload={!busy} onUpload={upload} onReview={sharing.review} onSkillInstalled={onSkillInstalled}
+      canInstallGlobal={canInstallGlobal}
       editorDrafts={editorDrafts}
       guardNavigation={nav.guardNavigation}
       onRecompute={(file) => nav.guardNavigation(() => {

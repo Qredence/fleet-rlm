@@ -23,11 +23,13 @@ import {
   errorMessage,
   type FleetApi,
   type LLMProviderView,
+  type ModelCatalog,
   type Session,
   type SessionUpdate,
   type WorkspaceSettingsStatus,
   type WorkspaceSettingsView,
 } from '@/lib/api'
+import type { AuthMode, MeResponse } from '@/lib/auth'
 import {
   buildSettingsPatch,
   hasDraftChanges,
@@ -39,18 +41,28 @@ import {
 } from '@/lib/settings-draft'
 
 type SettingsTab = 'general' | 'providers' | 'models' | 'limits' | 'sandbox'
+type ModelRole = 'llm_model' | 'sub_llm_model' | 'decision_model'
+
 const CUSTOM_ENVIRONMENT_MODEL = 'custom-environment-model:'
 const SETTINGS_READ_TIMEOUT_MS = 15_000
 // A write can outlive the dialog. A reopened dialog on the same API must read after it settles.
 const pendingSettingsWrites = new WeakMap<FleetApi, Promise<void>>()
 
 const settingsNavigation = [
-  { value: 'general', label: 'General', description: 'Appearance, API access, and infrastructure status.', icon: Activity },
-  { value: 'providers', label: 'Providers', description: 'Manage provider connections, credentials, and model discovery.', icon: PlugZap },
-  { value: 'models', label: 'Models', description: 'Choose workspace defaults and the active session’s primary model.', icon: Cpu },
-  { value: 'limits', label: 'RLM Limits', description: 'Set limits for recursive execution and conversation history.', icon: SlidersHorizontal },
-  { value: 'sandbox', label: 'Sandbox & Tracing', description: 'Set the Python execution timeout and inspect Daytona and MLflow settings.', icon: Box },
+  { value: 'general', label: 'General', description: 'Appearance, API access, and infrastructure status.', icon: Activity, adminOnly: false },
+  { value: 'providers', label: 'Providers', description: 'Manage provider connections, credentials, and model discovery.', icon: PlugZap, adminOnly: true },
+  { value: 'models', label: 'Models', description: 'Choose workspace defaults and the active session’s primary model.', icon: Cpu, adminOnly: false },
+  { value: 'limits', label: 'RLM Limits', description: 'Set limits for recursive execution and conversation history.', icon: SlidersHorizontal, adminOnly: false },
+  { value: 'sandbox', label: 'Sandbox & Tracing', description: 'Set the Python execution timeout and inspect Daytona and MLflow settings.', icon: Box, adminOnly: true },
 ] as const
+
+const themeIcons = { system: Monitor, light: Sun, dark: Moon }
+
+const modelRoleLabels: Record<ModelRole, string> = {
+  llm_model: 'Primary LLM Model',
+  sub_llm_model: 'Sub-LLM Model',
+  decision_model: 'Decision Model (TypeSafe Jev)',
+}
 
 function SettingRow({ label, description, id, children }: {
   label: string
@@ -113,6 +125,8 @@ export interface SettingsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   api: FleetApi
+  principal: MeResponse
+  authMode: AuthMode
   token: string
   onTokenChange: (token: string) => void
   theme: ThemePreference
@@ -177,7 +191,7 @@ function addProviderRoleOptions(
 }
 
 function buildRoleModelOptions(
-  role: 'llm_model' | 'sub_llm_model' | 'decision_model',
+  role: ModelRole,
   environmentDefault: string,
   savedModel: string,
   current: string,
@@ -202,8 +216,480 @@ function buildRoleModelOptions(
   return options
 }
 
+function buildReadOnlyModelOptions(current: string, catalog: ModelCatalog | null): Map<string, string> {
+  const options = new Map<string, string>()
+  for (const item of catalog?.models ?? []) {
+    options.set(item.id, item.label || item.id)
+  }
+  if (current && !options.has(current)) {
+    options.set(current, current)
+  }
+  return options
+}
+
+function UnclaimedProjectsBanner({ count }: { count: number }) {
+  return (
+    <Alert role="status">
+      <AlertDescription>
+        {count} unclaimed {count === 1 ? 'project belongs' : 'projects belong'} to{' '}
+        <code className="font-mono">fleet:workspace</code>. Run{' '}
+        <code className="font-mono">fleet-rlm auth transfer-projects</code> to assign ownership.
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+function BearerTokenRow({ token, tokenDraft, showToken, onDraftChange, onToggleShow, onApply }: {
+  token: string
+  tokenDraft: string
+  showToken: boolean
+  onDraftChange: (value: string) => void
+  onToggleShow: () => void
+  onApply: () => void
+}) {
+  const tokenId = useId()
+  const tokenHintId = `${tokenId}-description`
+  return (
+    <SettingRow label="API Bearer Token" id={tokenId} description={
+      <>Stored in this browser tab’s <code>sessionStorage</code> only.</>
+    }>
+      <div className="flex max-w-full items-center gap-2">
+        <InputGroup>
+          <InputGroupInput
+            id={tokenId}
+            type={showToken ? 'text' : 'password'}
+            autoComplete="off"
+            placeholder="Optional bearer token"
+            aria-describedby={tokenHintId}
+            value={tokenDraft}
+            onChange={(event) => onDraftChange(event.target.value)}
+          />
+          <InputGroupAddon><KeyRound aria-hidden="true" /></InputGroupAddon>
+          <InputGroupAddon align="inline-end">
+            <InputGroupButton
+              size="icon-xs"
+              aria-label={showToken ? 'Hide token' : 'Show token'}
+              onClick={onToggleShow}
+            >
+              {showToken ? <EyeOff /> : <Eye />}
+            </InputGroupButton>
+          </InputGroupAddon>
+        </InputGroup>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={tokenDraft.trim() === token}
+          onClick={onApply}
+        >
+          Apply
+        </Button>
+      </div>
+    </SettingRow>
+  )
+}
+
+function InfrastructureStatusSection({ status, loading, isMutating, readyStatus, readyError, onRefresh }: {
+  status: WorkspaceSettingsStatus | null | undefined
+  loading: boolean
+  isMutating: boolean
+  readyStatus: 'checking' | 'ready' | 'error'
+  readyError: string
+  onRefresh: () => void
+}) {
+  const badgeVariant = readyStatus === 'error' ? 'destructive' : readyStatus === 'ready' ? 'default' : 'secondary'
+  const badgeLabel = readyStatus === 'ready' ? 'Ready (/readyz)' : readyStatus === 'checking' ? 'Checking…' : 'Unavailable'
+  const llmDisplay = status ? llmCredentialDisplay(status) : null
+
+  return (
+    <>
+      <Separator />
+      <section className="grid gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-medium">Infrastructure Status</h3>
+            <p className="text-xs text-muted-foreground">
+              Live readiness and read-only backend wiring from <code className="font-mono">/api/settings</code>.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant={badgeVariant}>{badgeLabel}</Badge>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Refresh status"
+              disabled={loading || isMutating}
+              onClick={onRefresh}
+            >
+              <RefreshCw className={loading ? 'animate-spin' : ''} />
+            </Button>
+          </div>
+        </div>
+
+        {readyError && (
+          <Alert variant="destructive">
+            <AlertDescription>Readiness check failed: {readyError}</AlertDescription>
+          </Alert>
+        )}
+
+        {status && llmDisplay ? (
+          <dl>
+            <StatusRow label="Neon Postgres" value={status.database_configured ? 'Configured' : 'Not configured'} />
+            <StatusRow
+              label="Daytona Sandbox"
+              value={status.daytona_configured ? 'Configured' : 'Not configured'}
+              detail={status.daytona_region ?? 'Provider default region'}
+            />
+            <StatusRow label="LLM Credentials" value={llmDisplay.value} detail={llmDisplay.detail} />
+            <StatusRow label="Bearer Auth" value={status.bearer_auth_enabled ? 'Enabled' : 'Disabled'} />
+            <StatusRow
+              label="MLflow Tracking URI"
+              value={status.mlflow_tracking_uri ? 'Connected' : 'Not configured'}
+              detail={status.mlflow_tracking_uri}
+            />
+            <StatusRow
+              label="Registered Skills"
+              value={`${status.skills_count} ${status.skills_count === 1 ? 'skill' : 'skills'}`}
+            />
+            <StatusRow
+              label="Max Concurrent Turns / Worker (.env-managed)"
+              value={`${status.max_concurrent_turns_per_worker} ${status.max_concurrent_turns_per_worker === 1 ? 'turn' : 'turns'}`}
+              detail="Read-only · FLEET_MAX_CONCURRENT_TURNS_PER_WORKER"
+            />
+          </dl>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {loading ? 'Loading infrastructure status…' : 'Status unavailable.'}
+          </p>
+        )}
+      </section>
+    </>
+  )
+}
+
+function LlmBaseUrlRow({ status }: { status: WorkspaceSettingsStatus }) {
+  const usingNeonGatewayBase =
+    status.llm_credential_source === 'neon_ai_gateway'
+    && status.neon_ai_gateway_configured !== false
+  return (
+    <dl>
+      <StatusRow
+        label="LLM Base URL (.env-managed · read-only)"
+        value={
+          usingNeonGatewayBase
+            ? (status.neon_ai_gateway_host ?? 'Provider default')
+            : (status.llm_base_url ?? 'Provider default')
+        }
+        detail={
+          usingNeonGatewayBase
+            ? 'Configured via NEON_AI_GATEWAY_BASE_URL'
+            : 'Configured via FLEET_LLM_BASE_URL in .env'
+        }
+      />
+    </dl>
+  )
+}
+
+function GlobalModelRow({
+  role,
+  isAdmin,
+  isMutating,
+  current,
+  environmentDefault,
+  savedModel,
+  providers,
+  modelCatalog,
+  customModelRole,
+  isWritePending,
+  onCustomModelRole,
+  onChange,
+}: {
+  role: ModelRole
+  isAdmin: boolean
+  isMutating: boolean
+  current: string
+  environmentDefault: string
+  savedModel: string
+  providers: LLMProviderView[]
+  modelCatalog: ModelCatalog | null
+  customModelRole: 'llm_model' | 'sub_llm_model' | null
+  isWritePending: () => boolean
+  onCustomModelRole: (role: 'llm_model' | 'sub_llm_model' | null) => void
+  onChange: (value: string) => void
+}) {
+  const label = modelRoleLabels[role]
+  const options = isAdmin
+    ? buildRoleModelOptions(role, environmentDefault, savedModel, current, providers)
+    : buildReadOnlyModelOptions(current, modelCatalog)
+  const enteringModel = isAdmin && customModelRole === role
+
+  return (
+    <SettingRow label={label} id={`workspace-${role}`}>
+      <div className="grid w-56 max-w-full grid-cols-1 gap-2">
+        <Select
+          disabled={!isAdmin || isMutating}
+          value={enteringModel ? CUSTOM_ENVIRONMENT_MODEL : current}
+          onValueChange={value => {
+            if (!isAdmin || isWritePending()) return
+            if (role !== 'decision_model' && value === CUSTOM_ENVIRONMENT_MODEL) {
+              onCustomModelRole(role)
+              if (current.startsWith('provider/')) onChange(environmentDefault)
+              return
+            }
+            if (enteringModel) onCustomModelRole(null)
+            onChange(value)
+          }}
+        >
+          <SelectTrigger id={`workspace-${role}`} aria-label={label} placeholder="Select a model" className="w-full" />
+          <SelectContent>
+            <SelectGroup>{[...options].map(([value, title], index) => (
+              <SelectItem key={value} value={value} index={index}>{title}</SelectItem>
+            ))}</SelectGroup>
+          </SelectContent>
+        </Select>
+        {enteringModel && (
+          <Input
+            disabled={isMutating}
+            aria-label={`${label} environment model name`}
+            placeholder="e.g. openai/gpt-5-mini"
+            value={current}
+            onChange={event => onChange(event.target.value)}
+          />
+        )}
+      </div>
+    </SettingRow>
+  )
+}
+
+function ModelsTabContent({
+  api,
+  isAdmin,
+  workspace,
+  loading,
+  isMutating,
+  mutation,
+  failure,
+  providers,
+  modelCatalog,
+  customModelRole,
+  session,
+  sessionModelValue,
+  isWritePending,
+  onCustomModelRole,
+  onUpdateField,
+  onUpdateSessionModel,
+}: {
+  api: FleetApi
+  isAdmin: boolean
+  workspace: { view: WorkspaceSettingsView; draft: SettingsDraft } | null
+  loading: boolean
+  isMutating: boolean
+  mutation: 'save' | 'reset' | null
+  failure: string | null
+  providers: LLMProviderView[]
+  modelCatalog: ModelCatalog | null
+  customModelRole: 'llm_model' | 'sub_llm_model' | null
+  session?: Session
+  sessionModelValue: string
+  isWritePending: () => boolean
+  onCustomModelRole: (role: 'llm_model' | 'sub_llm_model' | null) => void
+  onUpdateField: <K extends keyof SettingsDraft>(key: K, value: string) => void
+  onUpdateSessionModel: (model: string | null) => void
+}) {
+  const status = workspace?.view.status
+  return (
+    <TabsContent value="models" className="grid grid-cols-1 gap-4">
+      {isAdmin && failure && <Alert variant="destructive"><AlertDescription>{failure}</AlertDescription></Alert>}
+      {workspace ? (
+        <>
+          <FieldGroup>
+            <div>
+              <h3 className="text-sm font-medium">Global Workspace Models</h3>
+              <p className="text-xs text-muted-foreground">
+                {isAdmin
+                  ? 'Choose a provider and model for each role. Save changes to apply the defaults across the workspace.'
+                  : 'Workspace defaults are managed by your administrator.'}
+              </p>
+            </div>
+            <FieldGroup className="gap-0">
+              {(['llm_model', 'sub_llm_model', 'decision_model'] as const).map(role => (
+                <GlobalModelRow
+                  key={role}
+                  role={role}
+                  isAdmin={isAdmin}
+                  isMutating={isMutating}
+                  current={workspace.draft[role]}
+                  environmentDefault={workspace.view.defaults[role]}
+                  savedModel={workspace.view.effective[role]}
+                  providers={providers}
+                  modelCatalog={modelCatalog}
+                  customModelRole={customModelRole}
+                  isWritePending={isWritePending}
+                  onCustomModelRole={onCustomModelRole}
+                  onChange={value => onUpdateField(role, value)}
+                />
+              ))}
+            </FieldGroup>
+            {status ? <LlmBaseUrlRow status={status} /> : null}
+          </FieldGroup>
+
+          {session && (
+            <>
+              <Separator />
+              <SettingRow label="Active Session Model Override"
+                description={`Overrides the primary LLM only for “${session.title}”.`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ModelSelector api={api} model={sessionModelValue || null}
+                    disabled={loading || isMutating} saving={mutation === 'save'} onChange={onUpdateSessionModel} />
+                  {sessionModelValue.trim() && (
+                    <Button type="button" size="xs" variant="ghost" disabled={isMutating} onClick={() => onUpdateSessionModel(null)}>
+                      Clear override
+                    </Button>
+                  )}
+                </div>
+              </SettingRow>
+            </>
+          )}
+        </>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {loading ? 'Loading model settings…' : 'Unable to load settings.'}
+        </p>
+      )}
+    </TabsContent>
+  )
+}
+
+function LimitsTabContent({ workspace, overrides, loading, isAdmin, isMutating, onUpdateField }: {
+  workspace: { view: WorkspaceSettingsView; draft: SettingsDraft } | null
+  overrides: Partial<WorkspaceSettingsView['effective']>
+  loading: boolean
+  isAdmin: boolean
+  isMutating: boolean
+  onUpdateField: <K extends keyof SettingsDraft>(key: K, value: string) => void
+}) {
+  const disabled = isMutating || !isAdmin
+  return (
+    <TabsContent value="limits" className="grid gap-4">
+      {workspace ? (
+        <FieldGroup className="gap-0">
+          {NUMERIC_FIELDS.slice(0, 6).map(field => {
+            const { key, label, min, max } = field
+            const exactEntry = key === 'rlm_max_output_chars' || key === 'history_max_chars'
+            const parsed = parseNumericSetting(workspace.draft[key], field)
+            return (
+              <SettingRow key={key} label={label} description={
+                <>Default: {workspace.view.defaults[key]} · Range: {min}–{max}
+                  {key in overrides && <> <Badge variant="secondary">Overridden</Badge></>}
+                </>
+              }>
+                <div className="flex max-w-full items-center gap-3">
+                  <Slider
+                    disabled={disabled}
+                    variant={key === 'rlm_max_depth' ? 'pips' : 'scrubber'}
+                    aria-label={label}
+                    className="w-48 min-w-0"
+                    value={parsed ?? workspace.view.defaults[key]}
+                    min={min}
+                    max={max}
+                    step={1}
+                    onChange={value => onUpdateField(key, String(value))}
+                  />
+                  {exactEntry && (
+                    <Input
+                      disabled={disabled}
+                      type="number"
+                      aria-label={`${label} exact value`}
+                      aria-invalid={parsed === undefined}
+                      className="w-24"
+                      min={min}
+                      max={max}
+                      step={1}
+                      required
+                      value={workspace.draft[key]}
+                      onChange={event => onUpdateField(key, event.target.value)}
+                    />
+                  )}
+                </div>
+              </SettingRow>
+            )
+          })}
+        </FieldGroup>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {loading ? 'Loading RLM limits…' : 'Unable to load settings.'}
+        </p>
+      )}
+    </TabsContent>
+  )
+}
+
+function SandboxTabContent({ workspace, overrides, loading, isMutating, onUpdateField }: {
+  workspace: { view: WorkspaceSettingsView; draft: SettingsDraft } | null
+  overrides: Partial<WorkspaceSettingsView['effective']>
+  loading: boolean
+  isMutating: boolean
+  onUpdateField: <K extends keyof SettingsDraft>(key: K, value: string) => void
+}) {
+  const status = workspace?.view.status
+  return (
+    <TabsContent value="sandbox" className="grid gap-4">
+      {workspace ? (
+        <>
+          <div>
+            <p className="text-xs text-muted-foreground">
+              Sandbox, storage, and tracing infrastructure are managed
+              via <code className="font-mono">.env</code>.
+            </p>
+          </div>
+          <FieldGroup className="gap-3.5">
+            <FieldGroup className="gap-0">
+              {NUMERIC_FIELDS.slice(6).map(({ key, label, min, max }) => (
+                <SettingField
+                  disabled={isMutating}
+                  key={key}
+                  label={label}
+                  hint={`Default: ${workspace.view.defaults[key]} · Range: ${min}–${max}`}
+                  overridden={key in overrides}
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={1}
+                  value={workspace.draft[key]}
+                  onChange={(event) => onUpdateField(key, event.target.value)}
+                />
+              ))}
+            </FieldGroup>
+            {status ? (
+              <dl>
+                <StatusRow
+                  label="Daytona Image"
+                  value={status.daytona_image}
+                  detail={`${status.daytona_region ?? 'Default region'} · ${status.daytona_idle_timeout_minutes} min idle · ${status.daytona_max_lifetime_minutes} min lifetime`}
+                />
+                <StatusRow label="Neon Object Storage" value={status.storage_bucket} />
+                <StatusRow
+                  label="MLflow Experiment (.env-managed · read-only)"
+                  value={status.mlflow_experiment}
+                  detail="Configured via FLEET_MLFLOW_EXPERIMENT in .env"
+                />
+              </dl>
+            ) : null}
+          </FieldGroup>
+        </>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          {loading ? 'Loading sandbox settings…' : 'Unable to load settings.'}
+        </p>
+      )}
+    </TabsContent>
+  )
+}
+
 export function SettingsDialogBody({
   api,
+  principal,
+  authMode,
   token,
   onTokenChange,
   theme,
@@ -211,21 +697,37 @@ export function SettingsDialogBody({
   session,
   onUpdateSession,
 }: Omit<SettingsDialogProps, 'open' | 'onOpenChange'>) {
+  const isAdmin = principal.is_admin
+  const visibleNavigation = settingsNavigation.filter(section => !section.adminOnly || isAdmin)
   const verticalTabs = useMediaQuery('(min-width: 40rem)')
-  const tokenId = useId()
-  const tokenHintId = `${tokenId}-description`
   const [tab, setTab] = useState<SettingsTab>('general')
   const [result, setResult] = useState<Awaited<ReturnType<FleetApi['listProviders']>> | null>(null)
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [version, refresh] = useState(0)
+
+  const activeTab: SettingsTab = visibleNavigation.some(section => section.value === tab) ? tab : 'general'
+
   useEffect(() => {
-    if (tab !== 'models' && tab !== 'providers') return
+    if (!isAdmin || (activeTab !== 'models' && activeTab !== 'providers')) return
     const request = new AbortController()
     void api.listProviders(request.signal).then(data => {
       if (!request.signal.aborted) { setResult(data); setFailure(null) }
     }).catch(reason => { if (!request.signal.aborted) setFailure(errorMessage(reason)) })
     return () => request.abort()
-  }, [api, version, tab])
+  }, [api, isAdmin, version, activeTab])
+
+  useEffect(() => {
+    if (isAdmin || activeTab !== 'models') return
+    const request = new AbortController()
+    void api.listModels(request.signal).then(catalog => {
+      if (!request.signal.aborted) setModelCatalog(catalog)
+    }).catch(() => {
+      // Non-admin read-only labels fall back to raw model IDs when the catalog cannot load.
+    })
+    return () => request.abort()
+  }, [api, isAdmin, activeTab])
+
   const [workspace, setWorkspace] = useState<{ view: WorkspaceSettingsView; draft: SettingsDraft } | null>(null)
   const [customModelRole, setCustomModelRole] = useState<'llm_model' | 'sub_llm_model' | null>(null)
   const [sessionModelDraft, setSessionModelDraft] = useState<string | null>(null)
@@ -254,8 +756,10 @@ export function SettingsDialogBody({
       signal.throwIfAborted()
       setLoading(true)
       setError('')
-      setReadyStatus('checking')
-      setReadyError('')
+      if (isAdmin) {
+        setReadyStatus('checking')
+        setReadyError('')
+      }
       await Promise.all([settingsWriteRef.current, pendingSettingsWrites.get(api)])
       signal.throwIfAborted()
       const deadline = AbortSignal.timeout(SETTINGS_READ_TIMEOUT_MS)
@@ -287,20 +791,22 @@ export function SettingsDialogBody({
         }
       })
 
-    void api.readiness(signal)
-      .then(() => {
-        if (!signal.aborted) {
-          setReadyStatus('ready')
-          setReadyError('')
-        }
-      })
-      .catch((failure) => {
-        if (!signal.aborted) {
-          setReadyStatus('error')
-          setReadyError(errorMessage(failure))
-        }
-      })
-  }, [api])
+    if (isAdmin) {
+      void api.readiness(signal)
+        .then(() => {
+          if (!signal.aborted) {
+            setReadyStatus('ready')
+            setReadyError('')
+          }
+        })
+        .catch((failure) => {
+          if (!signal.aborted) {
+            setReadyStatus('error')
+            setReadyError(errorMessage(failure))
+          }
+        })
+    }
+  }, [api, isAdmin])
 
   function refreshSettings() {
     if (settingsReadPending.current || settingsWriteRef.current) return
@@ -317,7 +823,7 @@ export function SettingsDialogBody({
   }
 
   function updateField<K extends keyof SettingsDraft>(key: K, value: string) {
-    if (isWritePending()) return
+    if (!isAdmin || isWritePending()) return
     setNotice('')
     setError('')
     setWorkspace(current => current && { ...current, draft: { ...current.draft, [key]: value } })
@@ -334,10 +840,10 @@ export function SettingsDialogBody({
   )
 
   const hasSettingsChanges = Boolean(
-    workspace && hasDraftChanges(workspace.view.effective, workspace.draft),
+    isAdmin && workspace && hasDraftChanges(workspace.view.effective, workspace.draft),
   )
 
-  const hasChanges = hasSettingsChanges || sessionOverrideChanged
+  const hasChanges = isAdmin ? (hasSettingsChanges || sessionOverrideChanged) : sessionOverrideChanged
   const overrides = workspace?.view.overrides ?? {}
   const hasOverrides = Object.keys(overrides).length > 0
 
@@ -366,6 +872,21 @@ export function SettingsDialogBody({
     setError('')
     setNotice('')
 
+    if (!isAdmin) {
+      if (!session || !sessionOverrideChanged) return
+      await runSettingsWrite('save', async () => {
+        const nextOverride = sessionModelValue.trim() || null
+        const ok = await onUpdateSession(session.id, { model_override: nextOverride })
+        if (!ok) {
+          setError('Failed to update session model override.')
+          return
+        }
+        setSessionModelDraft(null)
+        setNotice('Settings saved.')
+      })
+      return
+    }
+
     const { patch, validationError } =
       workspace ? buildSettingsPatch(workspace.view.effective, workspace.draft) : { patch: {} }
     if (validationError) {
@@ -391,7 +912,7 @@ export function SettingsDialogBody({
   }
 
   async function handleResetDefaults() {
-    if (settingsReadPending.current || isWritePending() || !hasOverrides) return
+    if (!isAdmin || settingsReadPending.current || isWritePending() || !hasOverrides) return
     setError('')
     setNotice('')
     await runSettingsWrite('reset', async () => {
@@ -400,14 +921,14 @@ export function SettingsDialogBody({
     })
   }
 
-  const currentSection = settingsNavigation.find(section => section.value === tab) ?? settingsNavigation[0]
-  const themeIcons = { system: Monitor, light: Sun, dark: Moon }
+  const currentSection = visibleNavigation.find(section => section.value === activeTab) ?? visibleNavigation[0]
   const status = workspace?.view.status
+  const unclaimedCount = isAdmin && authMode === 'neon_auth' ? (status?.unclaimed_workspace_projects ?? 0) : 0
 
   return (
     <form onSubmit={(event) => void handleSave(event)} className="flex min-h-0 flex-1 flex-col">
       <Tabs
-        value={tab}
+        value={activeTab}
         onValueChange={(value) => setTab(value as SettingsTab)}
         orientation={verticalTabs ? 'vertical' : 'horizontal'}
         className="min-h-0 flex-1 gap-0"
@@ -421,11 +942,11 @@ export function SettingsDialogBody({
                 aria-label="Settings sections"
                 render={<SidebarMenu className="gap-1" />}
               >
-                {settingsNavigation.map(({ value, label, icon: Icon }) => (
+                {visibleNavigation.map(({ value, label, icon: Icon }) => (
                   <SidebarMenuItem key={value} role="presentation" className="shrink-0">
                     <TabsPrimitive.Tab
                       value={value}
-                      render={<SidebarMenuButton type="button" isActive={tab === value} />}
+                      render={<SidebarMenuButton type="button" isActive={activeTab === value} />}
                     >
                       <Icon aria-hidden="true" />
                       <span>{label}</span>
@@ -441,10 +962,10 @@ export function SettingsDialogBody({
           <header className="shrink-0 px-5 pt-5 pb-3 sm:px-6">
             <div className="mb-3 grid gap-2 pr-8 sm:hidden">
               <p>Settings</p>
-              <Select value={tab} onValueChange={value => setTab(value as SettingsTab)}>
+              <Select value={activeTab} onValueChange={value => setTab(value as SettingsTab)}>
                 <SelectTrigger aria-label="Settings section" icon={currentSection.icon} />
                 <SelectContent><SelectGroup>
-                  {settingsNavigation.map(({ value, label, icon }, index) => (
+                  {visibleNavigation.map(({ value, label, icon }, index) => (
                     <SelectItem key={value} value={value} index={index} icon={icon}>{label}</SelectItem>
                   ))}
                 </SelectGroup></SelectContent>
@@ -454,383 +975,120 @@ export function SettingsDialogBody({
             <p className="mt-1 text-xs text-muted-foreground">{currentSection.description}</p>
           </header>
 
-          <div key={tab} className="@container min-h-0 min-w-0 flex-1 overflow-y-auto px-5 pt-1 pb-5 sm:px-6">
-          <TabsContent value="general" className="grid gap-5">
-            <FieldGroup className="gap-0">
-              <SettingRow label="Theme" id="settings-theme" description="Follow your system preference or choose a theme.">
-                <Select value={theme} onValueChange={value => onThemeChange(value as ThemePreference)}>
-                  <SelectTrigger id="settings-theme" aria-describedby="settings-theme-description" icon={themeIcons[theme]} placeholder="Theme" />
-                  <SelectContent><SelectGroup>
-                    <SelectItem index={0} value="system" icon={Monitor}>System</SelectItem>
-                    <SelectItem index={1} value="light" icon={Sun}>Light</SelectItem>
-                    <SelectItem index={2} value="dark" icon={Moon}>Dark</SelectItem>
-                  </SelectGroup></SelectContent>
-                </Select>
-              </SettingRow>
+          <div key={activeTab} className="@container min-h-0 min-w-0 flex-1 overflow-y-auto px-5 pt-1 pb-5 sm:px-6">
+            <TabsContent value="general" className="grid gap-5">
+              {unclaimedCount > 0 && <UnclaimedProjectsBanner count={unclaimedCount} />}
+              <FieldGroup className="gap-0">
+                <SettingRow label="Theme" id="settings-theme" description="Follow your system preference or choose a theme.">
+                  <Select value={theme} onValueChange={value => onThemeChange(value as ThemePreference)}>
+                    <SelectTrigger id="settings-theme" aria-describedby="settings-theme-description" icon={themeIcons[theme]} placeholder="Theme" />
+                    <SelectContent><SelectGroup>
+                      <SelectItem index={0} value="system" icon={Monitor}>System</SelectItem>
+                      <SelectItem index={1} value="light" icon={Sun}>Light</SelectItem>
+                      <SelectItem index={2} value="dark" icon={Moon}>Dark</SelectItem>
+                    </SelectGroup></SelectContent>
+                  </Select>
+                </SettingRow>
 
-              <SettingRow label="API Bearer Token" id={tokenId} description={
-                <>Stored in this browser tab’s <code>sessionStorage</code> only.</>
-              }>
-                <div className="flex max-w-full items-center gap-2">
-                  <InputGroup>
-                    <InputGroupInput
-                      id={tokenId}
-                      type={showToken ? 'text' : 'password'}
-                      autoComplete="off"
-                      placeholder="Optional bearer token"
-                      aria-describedby={tokenHintId}
-                      value={tokenDraft}
-                      onChange={(event) => setTokenDraft(event.target.value)}
-                    />
-                    <InputGroupAddon><KeyRound aria-hidden="true" /></InputGroupAddon>
-                    <InputGroupAddon align="inline-end">
-                      <InputGroupButton
-                        size="icon-xs"
-                        aria-label={showToken ? 'Hide token' : 'Show token'}
-                        onClick={() => setShowToken((current) => !current)}
-                      >
-                        {showToken ? <EyeOff /> : <Eye />}
-                      </InputGroupButton>
-                    </InputGroupAddon>
-                  </InputGroup>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={tokenDraft.trim() === token}
-                    onClick={() => {
+                {authMode === 'bearer' && (
+                  <BearerTokenRow
+                    token={token}
+                    tokenDraft={tokenDraft}
+                    showToken={showToken}
+                    onDraftChange={setTokenDraft}
+                    onToggleShow={() => setShowToken((current) => !current)}
+                    onApply={() => {
                       const cleaned = tokenDraft.trim()
                       setTokenDraft(cleaned)
                       onTokenChange(cleaned)
                       setNotice('API bearer token updated for this tab.')
                     }}
-                  >
-                    Apply
-                  </Button>
-                </div>
-              </SettingRow>
-            </FieldGroup>
-
-            <Separator />
-
-            <section className="grid gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-medium">Infrastructure Status</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Live readiness and read-only backend wiring from <code className="font-mono">/api/settings</code>.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge
-                    variant={readyStatus === 'error' ? 'destructive' : readyStatus === 'ready' ? 'default' : 'secondary'}
-                  >
-                    {readyStatus === 'ready' ? 'Ready (/readyz)' : readyStatus === 'checking' ? 'Checking…' : 'Unavailable'}
-                  </Badge>
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label="Refresh status"
-                    disabled={loading || isMutating}
-                    onClick={refreshSettings}
-                  >
-                    <RefreshCw className={loading ? 'animate-spin' : ''} />
-                  </Button>
-                </div>
-              </div>
-
-              {readyError && (
-                <Alert variant="destructive">
-                  <AlertDescription>Readiness check failed: {readyError}</AlertDescription>
-                </Alert>
-              )}
-
-              {status ? (
-                <>
-                  <dl>
-                    <StatusRow
-                      label="Neon Postgres"
-                      value={status.database_configured ? 'Configured' : 'Not configured'}
-                    />
-                    <StatusRow
-                      label="Daytona Sandbox"
-                      value={status.daytona_configured ? 'Configured' : 'Not configured'}
-                      detail={status.daytona_region ?? 'Provider default region'}
-                    />
-                    <StatusRow
-                      label="LLM Credentials"
-                      value={llmCredentialDisplay(status).value}
-                      detail={llmCredentialDisplay(status).detail}
-                    />
-                    <StatusRow
-                      label="Bearer Auth"
-                      value={status.bearer_auth_enabled ? 'Enabled' : 'Disabled'}
-                    />
-                    <StatusRow
-                      label="MLflow Tracking URI"
-                      value={status.mlflow_tracking_uri ? 'Connected' : 'Not configured'}
-                      detail={status.mlflow_tracking_uri}
-                    />
-                    <StatusRow
-                      label="Registered Skills"
-                      value={`${status.skills_count} ${status.skills_count === 1 ? 'skill' : 'skills'}`}
-                    />
-                    <StatusRow
-                      label="Max Concurrent Turns / Worker (.env-managed)"
-                      value={`${status.max_concurrent_turns_per_worker} ${status.max_concurrent_turns_per_worker === 1 ? 'turn' : 'turns'}`}
-                      detail="Read-only · FLEET_MAX_CONCURRENT_TURNS_PER_WORKER"
-                    />
-                  </dl>
-                </>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  {loading ? 'Loading infrastructure status…' : 'Status unavailable.'}
-                </p>
-              )}
-            </section>
-          </TabsContent>
-
-          <TabsContent value="providers">
-            <ProvidersSection
-              dialects={result?.dialects ?? []}
-              api={api} providers={result?.providers ?? null}
-              encryptionConfigured={result?.encryption_configured ?? false}
-              allowPrivateEndpoints={result?.allow_private_endpoints ?? false}
-              neonAiGatewayConfigured={result?.neon_ai_gateway_configured ?? false}
-              neonAiGatewayHost={result?.neon_ai_gateway_host ?? null}
-              loading={!result && !failure} loadError={failure}
-              onRetry={() => refresh(value => value + 1)}
-              onChanged={() => refresh(value => value + 1)}
-              onOpenModels={() => setTab('models')}
-            />
-          </TabsContent>
-
-          <TabsContent value="models" className="grid grid-cols-1 gap-4">
-            {failure && <Alert variant="destructive"><AlertDescription>{failure}</AlertDescription></Alert>}
-            {workspace ? (
-              <>
-                <FieldGroup>
-                  <div>
-                    <h3 className="text-sm font-medium">Global Workspace Models</h3>
-                    <p className="text-xs text-muted-foreground">
-                      Choose a provider and model for each role. Save changes to apply the defaults across the workspace.
-                    </p>
-                  </div>
-                  <FieldGroup className="gap-0">
-                  {(['llm_model', 'sub_llm_model', 'decision_model'] as const).map(role => {
-                    const current = workspace.draft[role]
-                    const environmentDefault = workspace.view.defaults[role]
-                    const options = buildRoleModelOptions(
-                      role,
-                      environmentDefault,
-                      workspace.view.effective[role],
-                      current,
-                      result?.providers ?? [],
-                    )
-                    const label = {
-                      llm_model: 'Primary LLM Model',
-                      sub_llm_model: 'Sub-LLM Model',
-                      decision_model: 'Decision Model (TypeSafe Jev)',
-                    }[role]
-                    const enteringModel = customModelRole === role
-                    return <SettingRow key={role} label={label} id={`workspace-${role}`}>
-                      <div className="grid w-56 max-w-full grid-cols-1 gap-2">
-                        <Select disabled={isMutating} value={enteringModel ? CUSTOM_ENVIRONMENT_MODEL : current} onValueChange={value => {
-                          if (isWritePending()) return
-                          if (role !== 'decision_model' && value === CUSTOM_ENVIRONMENT_MODEL) {
-                            setCustomModelRole(role)
-                            if (current.startsWith('provider/')) updateField(role, environmentDefault)
-                            return
-                          }
-                          if (enteringModel) setCustomModelRole(null)
-                          updateField(role, value)
-                        }}>
-                          <SelectTrigger id={`workspace-${role}`} aria-label={label}
-                            placeholder="Select a model" className="w-full" />
-                          <SelectContent>
-                            <SelectGroup>{[...options].map(([value, title], index) => (
-                              <SelectItem key={value} value={value} index={index}>{title}</SelectItem>
-                            ))}</SelectGroup>
-                          </SelectContent>
-                        </Select>
-                        {enteringModel && <Input
-                          disabled={isMutating}
-                          aria-label={`${label} environment model name`}
-                          placeholder="e.g. openai/gpt-5-mini"
-                          value={current}
-                          onChange={event => updateField(role, event.target.value)}
-                        />}
-                      </div>
-                    </SettingRow>
-                  })}
-                  </FieldGroup>
-                    <dl>
-                      {(() => {
-                        const usingNeonGatewayBase =
-                          workspace.view.status.llm_credential_source === 'neon_ai_gateway'
-                          && workspace.view.status.neon_ai_gateway_configured !== false
-                        return (
-                          <StatusRow
-                            label="LLM Base URL (.env-managed · read-only)"
-                            value={
-                              usingNeonGatewayBase
-                                ? (workspace.view.status.neon_ai_gateway_host ?? 'Provider default')
-                                : (workspace.view.status.llm_base_url ?? 'Provider default')
-                            }
-                            detail={
-                              usingNeonGatewayBase
-                                ? 'Configured via NEON_AI_GATEWAY_BASE_URL'
-                                : 'Configured via FLEET_LLM_BASE_URL in .env'
-                            }
-                          />
-                        )
-                      })()}
-                    </dl>
-                </FieldGroup>
-
-                {session && (
-                  <>
-                    <Separator />
-                    <SettingRow label="Active Session Model Override"
-                      description={`Overrides the primary LLM only for “${session.title}”.`}>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <ModelSelector api={api} model={sessionModelValue || null}
-                          disabled={loading || isMutating} saving={mutation === 'save'} onChange={updateSessionModel} />
-                        {sessionModelValue.trim() && (
-                          <Button type="button" size="xs" variant="ghost" disabled={isMutating} onClick={() => updateSessionModel(null)}>
-                            Clear override
-                          </Button>
-                        )}
-                      </div>
-                    </SettingRow>
-                  </>
+                  />
                 )}
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                {loading ? 'Loading model settings…' : 'Unable to load settings.'}
-              </p>
-            )}
-          </TabsContent>
+              </FieldGroup>
 
-          <TabsContent value="limits" className="grid gap-4">
-            {workspace ? (
-              <>
-                <FieldGroup className="gap-0">
-                  {NUMERIC_FIELDS.slice(0, 6).map(field => {
-                    const { key, label, min, max } = field
-                    const exactEntry = key === 'rlm_max_output_chars' || key === 'history_max_chars'
-                    const parsed = parseNumericSetting(workspace.draft[key], field)
-                    return (
-                      <SettingRow key={key} label={label} description={
-                        <>Default: {workspace.view.defaults[key]} · Range: {min}–{max}
-                          {key in overrides && <> <Badge variant="secondary">Overridden</Badge></>}
-                        </>
-                      }>
-                        <div className="flex max-w-full items-center gap-3">
-                          <Slider
-                            disabled={isMutating}
-                            variant={key === 'rlm_max_depth' ? 'pips' : 'scrubber'}
-                            aria-label={label}
-                            className="w-48 min-w-0"
-                            value={parsed ?? workspace.view.defaults[key]}
-                            min={min}
-                            max={max}
-                            step={1}
-                            onChange={value => updateField(key, String(value))}
-                          />
-                          {exactEntry && (
-                            <Input
-                              disabled={isMutating}
-                              type="number"
-                              aria-label={`${label} exact value`}
-                              aria-invalid={parsed === undefined}
-                              className="w-24"
-                              min={min}
-                              max={max}
-                              step={1}
-                              required
-                              value={workspace.draft[key]}
-                              onChange={event => updateField(key, event.target.value)}
-                            />
-                          )}
-                        </div>
-                      </SettingRow>
-                    )
-                  })}
-                </FieldGroup>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                {loading ? 'Loading RLM limits…' : 'Unable to load settings.'}
-              </p>
-            )}
-          </TabsContent>
+              {isAdmin && (
+                <InfrastructureStatusSection
+                  status={status}
+                  loading={loading}
+                  isMutating={isMutating}
+                  readyStatus={readyStatus}
+                  readyError={readyError}
+                  onRefresh={refreshSettings}
+                />
+              )}
+            </TabsContent>
 
-          <TabsContent value="sandbox" className="grid gap-4">
-            {workspace ? (
-              <>
-                <div>
-                  <p className="text-xs text-muted-foreground">
-                    Sandbox, storage, and tracing infrastructure are managed
-                    via <code className="font-mono">.env</code>.
-                  </p>
-                </div>
-                <FieldGroup className="gap-3.5">
-                  <FieldGroup className="gap-0">
-                    {NUMERIC_FIELDS.slice(6).map(({ key, label, min, max }) => (
-                      <SettingField
-                        disabled={isMutating}
-                        key={key}
-                        label={label}
-                        hint={`Default: ${workspace.view.defaults[key]} · Range: ${min}–${max}`}
-                        overridden={key in overrides}
-                        type="number"
-                        min={min}
-                        max={max}
-                        step={1}
-                        value={workspace.draft[key]}
-                        onChange={(event) => updateField(key, event.target.value)}
-                      />
-                    ))}
-                  </FieldGroup>
-                    <dl>
-                      <StatusRow
-                        label="Daytona Image"
-                        value={workspace.view.status.daytona_image}
-                        detail={`${workspace.view.status.daytona_region ?? 'Default region'} · ${workspace.view.status.daytona_idle_timeout_minutes} min idle · ${workspace.view.status.daytona_max_lifetime_minutes} min lifetime`}
-                      />
-                      <StatusRow
-                        label="Neon Object Storage"
-                        value={workspace.view.status.storage_bucket}
-                      />
-                      <StatusRow
-                        label="MLflow Experiment (.env-managed · read-only)"
-                        value={workspace.view.status.mlflow_experiment}
-                        detail="Configured via FLEET_MLFLOW_EXPERIMENT in .env"
-                      />
-                    </dl>
-                </FieldGroup>
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                {loading ? 'Loading sandbox settings…' : 'Unable to load settings.'}
-              </p>
+            {isAdmin && (
+              <TabsContent value="providers">
+                <ProvidersSection
+                  dialects={result?.dialects ?? []}
+                  api={api} providers={result?.providers ?? null}
+                  encryptionConfigured={result?.encryption_configured ?? false}
+                  allowPrivateEndpoints={result?.allow_private_endpoints ?? false}
+                  neonAiGatewayConfigured={result?.neon_ai_gateway_configured ?? false}
+                  neonAiGatewayHost={result?.neon_ai_gateway_host ?? null}
+                  loading={!result && !failure} loadError={failure}
+                  onRetry={() => refresh(value => value + 1)}
+                  onChanged={() => refresh(value => value + 1)}
+                  onOpenModels={() => setTab('models')}
+                />
+              </TabsContent>
             )}
-          </TabsContent>
+
+            <ModelsTabContent
+              api={api}
+              isAdmin={isAdmin}
+              workspace={workspace}
+              loading={loading}
+              isMutating={isMutating}
+              mutation={mutation}
+              failure={failure}
+              providers={result?.providers ?? []}
+              modelCatalog={modelCatalog}
+              customModelRole={customModelRole}
+              session={session}
+              sessionModelValue={sessionModelValue}
+              isWritePending={isWritePending}
+              onCustomModelRole={setCustomModelRole}
+              onUpdateField={updateField}
+              onUpdateSessionModel={updateSessionModel}
+            />
+
+            <LimitsTabContent
+              workspace={workspace}
+              overrides={overrides}
+              loading={loading}
+              isAdmin={isAdmin}
+              isMutating={isMutating}
+              onUpdateField={updateField}
+            />
+
+            {isAdmin && (
+              <SandboxTabContent
+                workspace={workspace}
+                overrides={overrides}
+                loading={loading}
+                isMutating={isMutating}
+                onUpdateField={updateField}
+              />
+            )}
           </div>
+
           <div data-slot="settings-footer" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-5 py-3 sm:px-6">
             <div className="flex min-w-0 items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={loading || isMutating || !hasOverrides}
-                onClick={() => void handleResetDefaults()}
-              >
-                <RotateCcw data-icon="inline-start" />
-                {mutation === 'reset' ? 'Resetting…' : 'Reset defaults'}
-              </Button>
+              {isAdmin && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loading || isMutating || !hasOverrides}
+                  onClick={() => void handleResetDefaults()}
+                >
+                  <RotateCcw data-icon="inline-start" />
+                  {mutation === 'reset' ? 'Resetting…' : 'Reset defaults'}
+                </Button>
+              )}
               {error && (
                 <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
               )}

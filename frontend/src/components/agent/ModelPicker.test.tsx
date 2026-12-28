@@ -2,7 +2,7 @@
 import '@/test/dom'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { createApi } from '@/lib/api'
+import { createBearerApi } from '@/lib/api'
 import { ModelPicker } from './ModelPicker'
 
 describe('ModelPicker', () => {
@@ -38,7 +38,7 @@ describe('ModelPicker', () => {
     try {
       render(
         <ModelPicker
-          api={createApi('token')}
+          api={createBearerApi('token')}
           model={null}
           disabled={false}
           saving={false}
@@ -88,7 +88,7 @@ describe('ModelPicker', () => {
     try {
       render(
         <ModelPicker
-          api={createApi('token')}
+          api={createBearerApi('token')}
           model={null}
           disabled={false}
           saving={false}

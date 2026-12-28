@@ -1,3 +1,4 @@
+import type { AuthFetch, MeResponse } from './auth'
 import type { FleetMessage, WorkspaceFileEntry } from './messages'
 
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -182,6 +183,7 @@ export interface WorkspaceSettingsStatus {
   neon_ai_gateway_configured?: boolean
   neon_ai_gateway_host?: string | null
   bearer_auth_enabled: boolean
+  unclaimed_workspace_projects?: number
   max_concurrent_turns_per_worker: number
   mlflow_tracking_uri: string | null
   mlflow_experiment: string
@@ -192,7 +194,7 @@ export interface WorkspaceSettingsView {
   effective: WorkspaceSettingsFields
   defaults: WorkspaceSettingsFields
   overrides: Partial<WorkspaceSettingsFields>
-  status: WorkspaceSettingsStatus
+  status: WorkspaceSettingsStatus | null
 }
 
 export type Program = 'agent' | 'skills' | 'memory'
@@ -422,14 +424,21 @@ async function saveResponse(response: Response, path: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function createApi(token?: string) {
+export function createBearerApi(token?: string) {
   const auth = bearerHeaders(token)
+  const authFetch: AuthFetch = (input, init) => {
+    const headers = new Headers(init?.headers)
+    if (auth?.Authorization && !headers.has('Authorization')) {
+      headers.set('Authorization', auth.Authorization)
+    }
+    return fetch(input, { ...init, headers: auth?.Authorization && !init?.headers ? auth : headers })
+  }
+  return createApi(authFetch)
+}
 
+export function createApi(authFetch: AuthFetch) {
   async function request(path: string, init?: RequestInit, authenticated = true) {
-    const response = await fetch(path, {
-      ...init,
-      headers: { ...(authenticated ? auth : undefined), ...init?.headers },
-    })
+    const response = authenticated ? await authFetch(path, init) : await fetch(path, init)
     if (!response.ok) throw await responseError(response)
     return response
   }
@@ -469,6 +478,7 @@ export function createApi(token?: string) {
   return {
     health: (signal?: AbortSignal) => json<{ status: 'ok' }>('/healthz', { signal }, false),
     readiness: (signal?: AbortSignal) => json<{ status: 'ok' }>('/readyz', { signal }, false),
+    getMe: (signal?: AbortSignal) => json<MeResponse>('/api/auth/me', { signal }),
     listSessions: (signal?: AbortSignal) => allPages<Session>(sessionsPath, 500, signal),
     getSession: (id: string, signal?: AbortSignal) => json<Session>(sessionPath(id), { signal }),
     previewChatModel: (model: string | null, signal?: AbortSignal) =>

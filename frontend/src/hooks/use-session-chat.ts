@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { errorMessage } from '@/lib/api'
+import type { AuthFetch } from '@/lib/auth'
 import { STOP_RETRY_WINDOW_MS } from '@/lib/chat-fetch'
 import type { ChatObserver, ChatSnapshot, createStreamingChat } from '@/lib/chat-stream'
 import type { FleetMessage } from '@/lib/messages'
@@ -12,9 +13,9 @@ type PendingSend = {
   onAccepted: () => void
 }
 
-export function useSessionChat({ id, token, initialMessages, recentStops, onAccepted, onComplete }: {
+export function useSessionChat({ id, authFetch, initialMessages, recentStops, onAccepted, onComplete }: {
   id: string
-  token: string
+  authFetch: AuthFetch
   initialMessages: FleetMessage[] | null
   recentStops: RefObject<Map<string, number>>
   onAccepted: () => void
@@ -61,7 +62,7 @@ export function useSessionChat({ id, token, initialMessages, recentStops, onAcce
         // The import can finish after Stop or after switching sessions.
         if (pending.current !== request) return
         chat = createStreamingChat({
-          id, token, messages: initialMessages, onAccepted, onComplete,
+          id, authFetch, messages: initialMessages, onAccepted, onComplete,
           onRequestAccepted: () => {
             const active = pending.current
             if (active) {

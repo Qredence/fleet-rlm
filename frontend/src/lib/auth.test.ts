@@ -1,0 +1,277 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  BEARER_TOKEN_KEY,
+  clearAuthLandingParams,
+  consumeAuthLandingParams,
+  createAuthSession,
+  decodeJwtExpiryMs,
+  fetchAuthConfig,
+  LEGACY_SESSION_KEY,
+  peekAuthLandingParams,
+  type TokenProvider,
+} from './auth'
+
+function makeJwt(expSeconds: number): string {
+  const encode = (value: object) =>
+    btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return `${encode({ alg: 'EdDSA' })}.${encode({ sub: 'usr_1', exp: expSeconds })}.sig`
+}
+
+beforeEach(() => {
+  clearAuthLandingParams()
+  localStorage.clear()
+  sessionStorage.clear()
+  window.history.replaceState(null, '', '/')
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+describe('fetchAuthConfig', () => {
+  it('fetches /auth-config with no-store and parses valid response', async () => {
+    const baseFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        auth_mode: 'neon_auth',
+        neon_auth_url: 'https://auth.example.com',
+        require_email_verification: true,
+      }),
+    )
+
+    const config = await fetchAuthConfig(undefined, baseFetch)
+    expect(config).toEqual({
+      auth_mode: 'neon_auth',
+      neon_auth_url: 'https://auth.example.com',
+      require_email_verification: true,
+    })
+    expect(baseFetch).toHaveBeenCalledWith('/auth-config', { signal: undefined, cache: 'no-store' })
+  })
+
+  it('throws on non-ok or invalid auth_mode', async () => {
+    await expect(
+      fetchAuthConfig(undefined, vi.fn<typeof fetch>(async () => new Response('fail', { status: 503 }))),
+    ).rejects.toThrow('HTTP 503')
+
+    await expect(
+      fetchAuthConfig(undefined, vi.fn<typeof fetch>(async () => Response.json({ auth_mode: 'unknown' }))),
+    ).rejects.toThrow('invalid authentication mode')
+  })
+})
+
+describe('HashRouter landing parameter bridge', () => {
+  it('captures ?token= into memory and strips it from the URL via replaceState', () => {
+    window.history.replaceState(null, '', '/?token=reset-secret-123')
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
+
+    const params = consumeAuthLandingParams()
+    expect(params).toEqual({ resetToken: 'reset-secret-123', authError: null })
+    expect(peekAuthLandingParams()).toEqual({ resetToken: 'reset-secret-123', authError: null })
+    expect(replaceSpy).toHaveBeenCalledOnce()
+    expect(replaceSpy).toHaveBeenCalledWith(null, '', '/#/auth/reset-password')
+    expect(window.location.search).toBe('')
+    expect(window.location.hash).toBe('#/auth/reset-password')
+    expect(window.location.href).not.toContain('reset-secret-123')
+
+    clearAuthLandingParams()
+    expect(peekAuthLandingParams()).toBeNull()
+  })
+
+  it('captures ?error= into memory and calls replaceState', () => {
+    window.history.replaceState(null, '', '/?error=INVALID_TOKEN')
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
+
+    expect(consumeAuthLandingParams()).toEqual({ resetToken: null, authError: 'INVALID_TOKEN' })
+    expect(replaceSpy).toHaveBeenCalledOnce()
+    expect(replaceSpy).toHaveBeenCalledWith(null, '', '/#/auth/reset-password')
+  })
+
+  it('does not call replaceState when no auth params are present', () => {
+    const replaceSpy = vi.spyOn(window.history, 'replaceState')
+    expect(consumeAuthLandingParams()).toBeNull()
+    expect(replaceSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('decodeJwtExpiryMs', () => {
+  it('decodes base64url exp claims and returns null for invalid tokens', () => {
+    const jwt = makeJwt(1_800_000_000)
+    expect(decodeJwtExpiryMs(jwt)).toBe(1_800_000_000_000)
+    expect(decodeJwtExpiryMs('not-a-jwt')).toBeNull()
+    expect(decodeJwtExpiryMs('a.b.c')).toBeNull()
+  })
+})
+
+describe('createAuthSession', () => {
+  it('caches JWTs and refreshes proactively within 60 seconds using single-flight deduplication', async () => {
+    let nowMs = 1_000_000_000_000
+    const jwt1 = makeJwt(Math.floor(nowMs / 1000) + 120)
+    const jwt2 = makeJwt(Math.floor(nowMs / 1000) + 900)
+    const tokens = [jwt1, jwt2]
+    let resolveToken!: (value: { data: { token: string }; error: null }) => void
+    const tokenFn = vi.fn(() => new Promise<{ data: { token: string }; error: null }>((resolve) => {
+      resolveToken = resolve
+    }))
+    const client: TokenProvider = { token: tokenFn }
+    const baseFetch = vi.fn<typeof fetch>(async () => Response.json({ ok: true }))
+    const session = createAuthSession({
+      mode: 'neon_auth',
+      client,
+      baseFetch,
+      now: () => nowMs,
+    })
+
+    // Two concurrent requests share one token() fetch.
+    const r1 = session.authFetch('/api/one')
+    const r2 = session.authFetch('/api/two')
+    expect(tokenFn).toHaveBeenCalledTimes(1)
+    resolveToken({ data: { token: tokens.shift()! }, error: null })
+    await Promise.all([r1, r2])
+
+    expect(new Headers(baseFetch.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt1}`)
+    expect(new Headers(baseFetch.mock.calls[1]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt1}`)
+
+    // Still > 60s remaining: reuses cached token.
+    nowMs += 30_000
+    await session.authFetch('/api/three')
+    expect(tokenFn).toHaveBeenCalledTimes(1)
+    expect(new Headers(baseFetch.mock.calls[2]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt1}`)
+
+    // Within 60s of expiry: proactively refreshes with single-flight deduplication.
+    nowMs += 35_000
+    const r4 = session.authFetch('/api/four')
+    const r5 = session.authFetch('/api/five')
+    expect(tokenFn).toHaveBeenCalledTimes(2)
+    resolveToken({ data: { token: tokens.shift()! }, error: null })
+    await Promise.all([r4, r5])
+
+    expect(new Headers(baseFetch.mock.calls[3]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt2}`)
+    expect(new Headers(baseFetch.mock.calls[4]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt2}`)
+  })
+
+  it('deduplicates concurrent 401 refreshes and retries replayable POST and FormData once', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const jwt1 = makeJwt(nowSec + 600)
+    const jwt2 = makeJwt(nowSec + 1200)
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        return { data: { token: jwt2 }, error: null }
+      })
+    const onUnauthorized = vi.fn()
+    const baseFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const auth = new Headers(init?.headers).get('Authorization')
+      if (auth === `Bearer ${jwt1}`) return new Response('expired', { status: 401 })
+      return Response.json({ ok: true })
+    })
+    const session = createAuthSession({
+      mode: 'neon_auth',
+      client: { token: tokenFn },
+      baseFetch,
+      onUnauthorized,
+    })
+
+    // Seed cache with jwt1.
+    await session.getToken()
+    expect(tokenFn).toHaveBeenCalledTimes(1)
+
+    const form = new FormData()
+    form.append('file', new Blob(['hello']), 'hello.txt')
+    const [jsonRes, formRes] = await Promise.all([
+      session.authFetch('/api/sessions/s1/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: [] }),
+      }),
+      session.authFetch('/api/sessions/s1/files', { method: 'POST', body: form }),
+    ])
+
+    expect(jsonRes.ok).toBe(true)
+    expect(formRes.ok).toBe(true)
+    expect(tokenFn).toHaveBeenCalledTimes(2)
+    expect(baseFetch).toHaveBeenCalledTimes(4)
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
+  it('calls onUnauthorized when 401 retry still returns 401 or refresh fails', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const jwt1 = makeJwt(nowSec + 600)
+    const jwt2 = makeJwt(nowSec + 1200)
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: jwt1 }, error: null })
+      .mockResolvedValueOnce({ data: { token: jwt2 }, error: null })
+    const onUnauthorized = vi.fn()
+    const baseFetch = vi.fn<typeof fetch>(async () => new Response('nope', { status: 401 }))
+    const session = createAuthSession({
+      mode: 'neon_auth',
+      client: { token: tokenFn },
+      baseFetch,
+      onUnauthorized,
+    })
+
+    const res = await session.authFetch('/api/auth/me')
+    expect(res.status).toBe(401)
+    expect(baseFetch).toHaveBeenCalledTimes(2)
+    expect(onUnauthorized).toHaveBeenCalledOnce()
+  })
+
+  it('never retries ReadableStream request bodies on 401', async () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const tokenFn = vi.fn().mockResolvedValue({ data: { token: makeJwt(nowSec + 600) }, error: null })
+    const baseFetch = vi.fn<typeof fetch>(async () => new Response('expired', { status: 401 }))
+    const session = createAuthSession({
+      mode: 'neon_auth',
+      client: { token: tokenFn },
+      baseFetch,
+    })
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]))
+        controller.close()
+      },
+    })
+    const res = await session.authFetch('/api/upload', { method: 'POST', body: stream })
+    expect(res.status).toBe(401)
+    expect(baseFetch).toHaveBeenCalledTimes(1)
+    expect(tokenFn).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears cache, storage keys, calls client.signOut, and aborts active requests on signOut', async () => {
+    localStorage.setItem(LEGACY_SESSION_KEY, 'old-session')
+    sessionStorage.setItem(BEARER_TOKEN_KEY, 'old-bearer')
+    const nowSec = Math.floor(Date.now() / 1000)
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: makeJwt(nowSec + 600) }, error: null })
+      .mockResolvedValueOnce({ data: { token: makeJwt(nowSec + 1200) }, error: null })
+    const signOutFn = vi.fn(async () => {})
+    let capturedSignal: AbortSignal | undefined
+    const baseFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      capturedSignal = init?.signal ?? undefined
+      return new Promise<Response>(() => {})
+    })
+    const session = createAuthSession({
+      mode: 'neon_auth',
+      client: { token: tokenFn, signOut: signOutFn },
+      baseFetch,
+    })
+
+    await session.getToken()
+    void session.authFetch('/api/slow')
+    await vi.waitFor(() => expect(capturedSignal).toBeDefined())
+    expect(capturedSignal?.aborted).toBe(false)
+
+    await session.signOut()
+
+    expect(localStorage.getItem(LEGACY_SESSION_KEY)).toBeNull()
+    expect(sessionStorage.getItem(BEARER_TOKEN_KEY)).toBeNull()
+    expect(signOutFn).toHaveBeenCalledOnce()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    // Subsequent getToken fetches fresh token rather than reusing cleared cache.
+    await session.getToken()
+    expect(tokenFn).toHaveBeenCalledTimes(2)
+  })
+})

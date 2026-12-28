@@ -42,6 +42,7 @@ interface WorkspaceInspectorProps {
   onUpload: (files: File[]) => void
   onReview: (draft: SaveDraft, trigger: HTMLElement) => void
   onSkillInstalled: (skill: Skill) => void
+  canInstallGlobal?: boolean
   editorDrafts: EditorDraftStore
   guardNavigation: (action: () => void) => void
   onRecompute: (file: ProjectFile) => void
@@ -131,7 +132,7 @@ function threadEditReason(archived: boolean, canUpload: boolean, kind?: string):
   return undefined
 }
 
-function ThreadFilePreview({ api, session, project, files, messages, canUpload, onReview, onSkillInstalled, editorDrafts, path }: WorkspaceInspectorProps & { path: string }) {
+function ThreadFilePreview({ api, session, project, files, messages, canUpload, canInstallGlobal = false, onReview, onSkillInstalled, editorDrafts, path }: WorkspaceInspectorProps & { path: string }) {
   const file = resolveThreadFile(files, messages, path)
   const version = file?.sha256 ?? file?.revision ?? ''
   const heading = file ? `Thread file · ${formatFileSize(file.size_bytes)}` : 'Thread file'
@@ -157,6 +158,7 @@ function ThreadFilePreview({ api, session, project, files, messages, canUpload, 
         heading={heading}
         onDownload={() => api.downloadFile(session.id, path)}
         onSkillInstalled={onSkillInstalled}
+        canInstallGlobal={canInstallGlobal}
         canEdit={editable}
         editDisabledReason={editDisabledReason}
         expectedSha256={file?.sha256}

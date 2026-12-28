@@ -6,6 +6,7 @@ import { MemoryRouter, useNavigate } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import type { Project, Session } from '@/lib/api'
+import type { AuthMode, MeResponse } from '@/lib/auth'
 import { AppSidebar } from './AppSidebar'
 
 const project = (id: string, name: string): Project => ({ id, name, revision: 0, archived_at: null, created_at: '2026-12-15T00:00:00Z', instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0 })
@@ -22,13 +23,29 @@ function GoTo({ to }: { to: string }) {
   return <button type="button" onClick={() => navigate(to)}>Go to {to}</button>
 }
 
-function renderSidebar(projectRows = projects) {
+const adminPrincipal: MeResponse = {
+  user_id: 'fleet:workspace',
+  auth_mode: 'local',
+  auth_kind: 'local',
+  is_admin: true,
+  email: null,
+  name: null,
+}
+
+function renderSidebar(
+  projectRows = projects,
+  options: { principal?: MeResponse; authMode?: AuthMode; onSignOut?: () => void } = {},
+) {
   const user = userEvent.setup()
   const onCreateInProject = vi.fn()
+  const onSignOut = options.onSignOut ?? vi.fn()
   render(
     <MemoryRouter>
       <SidebarProvider>
         <AppSidebar
+          principal={options.principal ?? adminPrincipal}
+          authMode={options.authMode ?? 'local'}
+          onSignOut={onSignOut}
           sessions={sessions} changing={false} error="" running={null} theme="system"
           onThemeChange={vi.fn()} onSettings={vi.fn()}
           projects={projectRows} onCreateProject={vi.fn()} onRenameProject={vi.fn()} onArchiveProject={vi.fn()}
@@ -38,7 +55,7 @@ function renderSidebar(projectRows = projects) {
       </SidebarProvider>
     </MemoryRouter>,
   )
-  return { user, onCreateInProject }
+  return { user, onCreateInProject, onSignOut }
 }
 
 const projectsNav = () => screen.getByRole('navigation', { name: 'Projects' })
@@ -93,5 +110,25 @@ describe('AppSidebar projects', () => {
     await user.click(screen.getByRole('button', { name: 'Projects' }))
     expect(screen.getByRole('button', { name: 'Projects' }).getAttribute('aria-expanded')).toBe('false')
     expect(screen.queryByRole('navigation', { name: 'Projects' })).toBeNull()
+  })
+
+  it('hides Optimization for non-admins and shows user identity and Sign out in neon_auth mode', async () => {
+    const { user, onSignOut } = renderSidebar(projects, {
+      authMode: 'neon_auth',
+      principal: {
+        user_id: 'neon:usr_1',
+        auth_mode: 'neon_auth',
+        auth_kind: 'neon_jwt',
+        is_admin: false,
+        email: 'alice@example.com',
+        name: 'Alice',
+      },
+    })
+
+    expect(screen.queryByRole('link', { name: 'Optimization' })).toBeNull()
+    expect(screen.getByText('Alice')).toBeTruthy()
+    expect(screen.getByText('alice@example.com')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(onSignOut).toHaveBeenCalledOnce()
   })
 })
