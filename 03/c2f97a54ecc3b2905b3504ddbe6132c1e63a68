@@ -1,0 +1,18 @@
+CHANGELOG.md
+  h_f276322eb5eb9f 7-21,24-25,27-28,30-31,36-37,41-46
+backend/pyproject.toml
+  h_f276322eb5eb9f 3
+backend/uv.lock
+  h_f276322eb5eb9f 639
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "03c2f97a54ecc3b2905b3504ddbe6132c1e63a68",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
