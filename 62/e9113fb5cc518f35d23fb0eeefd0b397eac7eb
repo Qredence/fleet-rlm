@@ -1,0 +1,57 @@
+backend/.env.example
+  s_15b824db7842eb::t_954f2816d3abf9 97
+backend/src/fleet_rlm/auth.py
+  s_15b824db7842eb::t_820ca923a6284e 205,224-226
+backend/src/fleet_rlm/http/access.py
+  s_15b824db7842eb::t_860dd39610eff3 90-91
+backend/src/fleet_rlm/http/projects.py
+  s_15b824db7842eb::t_24631a350492cb 156,162,166,169-175
+backend/tests/api/conftest.py
+  s_15b824db7842eb::t_a6fa8db7165f5c 171,218
+backend/tests/api/test_access.py
+  s_15b824db7842eb::t_2795a03a372a90 39,212-217
+backend/tests/api/test_multi_user_isolation.py
+  s_15b824db7842eb::t_a7784e042be605 310,322
+backend/tests/test_auth.py
+  s_15b824db7842eb::t_bf1b8fe3aeebb6 355-362,364,370
+backend/tests/test_skill_workflow_fixtures.py
+  s_15b824db7842eb::t_9ab0f8e50b2b87 11,382,690-693,700,716,732-734,741-744
+docs/designs/neon-auth-multi-user.md
+  s_15b824db7842eb::t_f011f8ffcc080a 167-168,180,311-312,326,377,554
+docs/runbooks/operating-fleet-rlm.md
+  s_15b824db7842eb::t_7be2d930d65166 46
+frontend/src/App.test.tsx
+  s_15b824db7842eb::t_eacbceb02c85de 58,61,653-806
+frontend/src/App.tsx
+  s_15b824db7842eb::t_88fb08e0fe73fa 390,392-394,442-450,455-463,476,480,496,533-539,543-549,560,562,573,578-583,593-595,597-599,609,612-623,647-650,652-653,690,692,699
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_15b824db7842eb::t_b97952a7a6a7a8 242-244,255-257,923-925,928,1000,1002-1003,1013
+frontend/src/components/auth/AuthScreen.test.tsx
+  s_15b824db7842eb::t_e5aa0a56b4fd0a 5-6,38-41,250-282
+frontend/src/components/auth/AuthScreen.tsx
+  s_15b824db7842eb::t_84fb60dd396875 6,68,88,101,104,114,222-223,289,294,315-318,638,653,668,689,712
+frontend/src/lib/auth.test.ts
+  s_15b824db7842eb::t_9b723e812d73ee 4,16,19,351-433
+frontend/src/lib/auth.ts
+  s_15b824db7842eb::t_d54216847c8486 149,151,155,157-193,236-237,246-247,257,264,273,277,280,283,286,289-291,293-305,307,315,317-318,323,330-338,357-359,375,380,385,395,404-409
+scripts/daytona_migration_cases.py
+  s_15b824db7842eb::t_cbc16a87a9e4f1 550-560,574-577
+scripts/project_reuse_cases.py
+  s_15b824db7842eb::t_a4f02f426e96d6 882-892,894-897
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "62e9113fb5cc518f35d23fb0eeefd0b397eac7eb",
+  "prompts": {},
+  "sessions": {
+    "s_15b824db7842eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "700043b7-1ead-43bd-989e-cef9a27daf0f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
