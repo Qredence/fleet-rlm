@@ -33,6 +33,14 @@ def upgrade() -> None:
         "AND api_key_hint IS NULL"
         "))"
     )
+    op.execute(
+        "ALTER TABLE llm_providers ADD CONSTRAINT ck_llm_providers_explicit_gateway "
+        "CHECK ("
+        "dialect <> 'neon_ai_gateway' OR credential_source <> 'explicit' OR ("
+        "NULLIF(btrim(base_url), '') IS NOT NULL AND "
+        "NULLIF(btrim(api_key_ciphertext), '') IS NOT NULL)"
+        ")"
+    )
 
 
 def downgrade() -> None:

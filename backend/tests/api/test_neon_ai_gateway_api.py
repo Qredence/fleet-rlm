@@ -355,6 +355,18 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
         resp = await offline.client.patch(f"/api/providers/{provider_id}", json=bad_patch)
         assert resp.status_code == 422
 
+    missing_token = {"credential_source": "explicit", "base_url": GATEWAY_HOST}
+    rejected = await offline.client.post(
+        "/api/providers", json={"name": "Incomplete", "dialect": "neon_ai_gateway", **missing_token}
+    )
+    assert rejected.status_code == 422
+    probe = await offline.client.post(
+        "/api/providers/probe", json={"dialect": "neon_ai_gateway", **missing_token}
+    )
+    assert probe.status_code == 422
+    url = f"/api/providers/{provider_id}"
+    assert (await offline.client.patch(url, json=missing_token)).status_code == 422
+
     to_explicit = await offline.client.patch(
         f"/api/providers/{provider_id}",
         json={
@@ -368,6 +380,11 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     assert explicit_body["credential_source"] == "explicit"
     assert explicit_body["base_url"] == GATEWAY_HOST
     assert explicit_body["has_api_key"] is True
+
+    for clear in ({"api_key": None}, {"clear_api_key": True}):
+        assert (await offline.client.patch(url, json=clear)).status_code == 422
+    renamed = await offline.client.patch(url, json={"name": "Renamed"})
+    assert renamed.status_code == 200 and renamed.json()["has_api_key"]
 
     back_to_branch = await offline.client.patch(
         f"/api/providers/{provider_id}",

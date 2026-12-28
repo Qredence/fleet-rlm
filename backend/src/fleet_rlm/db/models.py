@@ -326,6 +326,12 @@ class LLMProvider(Base):
             name="ck_llm_providers_branch_env_shape",
         ),
         CheckConstraint(
+            "dialect <> 'neon_ai_gateway' OR credential_source <> 'explicit' OR ("
+            "NULLIF(btrim(base_url), '') IS NOT NULL AND "
+            "NULLIF(btrim(api_key_ciphertext), '') IS NOT NULL)",
+            name="ck_llm_providers_explicit_gateway",
+        ),
+        CheckConstraint(
             "api_mode IN ('auto', 'chat', 'responses')",
             name="ck_llm_providers_api_mode",
         ),

@@ -531,7 +531,17 @@ describe('SettingsDialogBody', () => {
       'GET /api/providers': () =>
         json({
           dialects,
-          providers: [neonProvider],
+          providers: [
+            neonProvider,
+            {
+              ...neonProvider,
+              id: 'prov-explicit',
+              name: 'Explicit Gateway',
+              credential_source: 'explicit',
+              base_url: gatewayHost,
+              api_key_hint: 'nt_...1234',
+            },
+          ],
           encryption_configured: false,
           allow_private_endpoints: false,
           neon_ai_gateway_configured: true,
@@ -621,6 +631,11 @@ describe('SettingsDialogBody', () => {
     expect(screen.queryByLabelText('API key')).toBeNull()
     expect(screen.queryByText(/Neon AI Gateway requires an API key/)).toBeNull()
 
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await user.click(screen.getByRole('button', { name: 'Edit provider Explicit Gateway' }))
+    expect(await screen.findByPlaceholderText(/Saved .*1234/)).toBeTruthy()
+    expect(screen.queryByRole('switch', { name: 'Clear saved API key' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
 
     // Delete confirmation for branch_env rows does not mention encrypted credentials.

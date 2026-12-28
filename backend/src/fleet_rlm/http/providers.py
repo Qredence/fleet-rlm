@@ -204,6 +204,11 @@ def _resolve_create_credential_source(payload: LLMProviderCreate) -> ProviderCre
     return source
 
 
+def _require_gateway_key(dialect: ProviderDialect, key: str | None) -> None:
+    if dialect == "neon_ai_gateway" and not key:
+        raise HTTPException(422, "Explicit Neon AI Gateway credentials require an API key")
+
+
 def _protected_key(runtime: Runtime, key: str | None) -> tuple[str | None, str | None]:
     """Encrypt a key and return it with the hint that Settings shows."""
     if key is None:
@@ -232,6 +237,7 @@ async def create_provider(
         base_url, ciphertext, hint = None, None, None
     else:
         base_url = await _validated_base(runtime, payload.dialect, payload.base_url)
+        _require_gateway_key(payload.dialect, payload.submitted_key)
         ciphertext, hint = _protected_key(runtime, payload.submitted_key)
     created = await store.create_llm_provider(
         runtime.sessionmaker,
@@ -297,6 +303,7 @@ async def _apply_explicit_update(
         )
     elif endpoint_changed and existing.api_key_ciphertext:
         raise HTTPException(422, "Replace or clear the saved API key when changing the endpoint")
+    _require_gateway_key(dialect, changes.get("api_key_ciphertext", existing.api_key_ciphertext))
     return endpoint_changed
 
 
@@ -372,6 +379,7 @@ def _resolve_probe_credentials(
                 422, "Enter a key for the new endpoint or probe without a saved provider"
             )
         key = llm.decrypt_secret(stored.api_key_ciphertext, runtime.settings)
+    _require_gateway_key(dialect, key)
     return base_url, key
 
 

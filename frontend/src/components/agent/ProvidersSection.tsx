@@ -111,21 +111,6 @@ function initialCredentialSource(
   return dialect === 'neon_ai_gateway' ? 'branch_env' : 'explicit'
 }
 
-function providerRequiresApiKey(
-  preset: ProviderDialectView,
-  dialect: LLMProviderDialect,
-  credentialSource: LLMProviderCredentialSource,
-): boolean {
-  return preset.requires_api_key || (dialect === 'neon_ai_gateway' && credentialSource === 'explicit')
-}
-
-function providerRequiresBaseUrl(
-  preset: ProviderDialectView,
-  dialect: LLMProviderDialect,
-): boolean {
-  return preset.requires_base_url || dialect === 'neon_ai_gateway'
-}
-
 function preferredProbeModel(models: LLMProviderModelItem[]): string | null {
   return models.find((item) => item.role !== 'decision')?.id ?? models[0]?.id ?? null
 }
@@ -157,14 +142,15 @@ function validateProviderFields(params: {
   credentialSource: LLMProviderCredentialSource
   baseUrl: string
   apiKey: string
-  preset: ProviderDialectView
-  editing: LLMProviderView | null
+  label: string
+  requiresBaseUrl: boolean
+  needsNewKey: boolean
   encryptionConfigured: boolean
   secureContext: boolean
 }): { message: string; field: 'name' | 'base_url' | 'api_key' } | null {
   if (!params.name) return { message: 'Enter a provider display name.', field: 'name' }
   if (params.credentialSource === 'branch_env') return null
-  if (providerRequiresBaseUrl(params.preset, params.dialect) && !params.baseUrl) {
+  if (params.requiresBaseUrl && !params.baseUrl) {
     return {
       message:
         params.dialect === 'neon_ai_gateway'
@@ -173,11 +159,6 @@ function validateProviderFields(params: {
       field: 'base_url',
     }
   }
-  const requiresApiKey = providerRequiresApiKey(
-    params.preset,
-    params.dialect,
-    params.credentialSource,
-  )
   if (params.apiKey && !params.encryptionConfigured) {
     return {
       message:
@@ -185,14 +166,12 @@ function validateProviderFields(params: {
       field: 'api_key',
     }
   }
-  const requiresSubmittedKey =
-    !params.editing || params.editing.credential_source === 'branch_env'
-  if (requiresApiKey && !params.apiKey && requiresSubmittedKey) {
+  if (params.needsNewKey && !params.apiKey) {
     return {
       message: !params.encryptionConfigured
-        ? `${params.preset.label} requires an API key. Set FLEET_CREDENTIALS_ENCRYPTION_KEY on the backend first.`
+        ? `${params.label} requires an API key. Set FLEET_CREDENTIALS_ENCRYPTION_KEY on the backend first.`
         : params.secureContext
-          ? `${params.preset.label} requires an API key.`
+          ? `${params.label} requires an API key.`
           : 'Open Fleet over HTTPS to enter an API key.',
       field: 'api_key',
     }
@@ -271,8 +250,11 @@ function ProviderFormBody({
   )
   const [selectedMode, setApiMode] = useState<LLMProviderApiMode | undefined>()
   const preset = presetFor(dialect)
-  const isBranchEnv = dialect === 'neon_ai_gateway' && credentialSource === 'branch_env'
-  const requiresApiKey = providerRequiresApiKey(preset, dialect, credentialSource)
+  const isNeon = dialect === 'neon_ai_gateway'
+  const isBranchEnv = isNeon && credentialSource === 'branch_env'
+  const requiresApiKey = preset.requires_api_key || (isNeon && !isBranchEnv)
+  const requiresBaseUrl = preset.requires_base_url || isNeon
+  const hasSavedKey = editing?.has_api_key && editing.credential_source !== 'branch_env'
   const { display: apiMode, update: changedMode } = providerFormMode(preset, editing, selectedMode)
   const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? initialPreset.default_base_url ?? '')
   const [apiKey, setApiKey] = useState('')
@@ -326,6 +308,7 @@ function ProviderFormBody({
     if (nextDialect === dialect) return
     const prevPreset = presetFor(dialect)
     const nextPreset = presetFor(nextDialect)
+    setClearSavedKey(false)
     setDialect(nextDialect)
     setCredentialSource(nextDialect === 'neon_ai_gateway' ? 'branch_env' : 'explicit')
     setApiMode(undefined)
@@ -368,7 +351,7 @@ function ProviderFormBody({
     setFormError('')
 
     const trimmedUrl = baseUrl.trim()
-    const needsUrl = !isBranchEnv && providerRequiresBaseUrl(preset, dialect)
+    const needsUrl = !isBranchEnv && requiresBaseUrl
     if (needsUrl && !trimmedUrl) {
       setProbeError('Enter a Base URL before testing this gateway.')
       setInvalidField('base_url')
@@ -415,8 +398,11 @@ function ProviderFormBody({
       credentialSource,
       baseUrl: trimmedUrl,
       apiKey: trimmedKey,
-      preset,
-      editing,
+      label: preset.label,
+      requiresBaseUrl,
+      needsNewKey: requiresApiKey && (
+        !editing || editing.credential_source === 'branch_env' || (isNeon && !hasSavedKey)
+      ),
       encryptionConfigured,
       secureContext,
     })
@@ -587,7 +573,7 @@ function ProviderFormBody({
               <Field data-invalid={invalidField === 'base_url' || undefined}>
                 <FieldLabel htmlFor={`${formId}-base-url`}>
                   Base URL{' '}
-                  {providerRequiresBaseUrl(preset, dialect)
+                  {requiresBaseUrl
                     ? '(required)'
                     : '(optional override)'}
                 </FieldLabel>
@@ -630,7 +616,7 @@ function ProviderFormBody({
                       if (invalidField === 'api_key') setInvalidField(null)
                     }}
                     placeholder={
-                      editing?.has_api_key && editing.credential_source !== 'branch_env'
+                      hasSavedKey
                         ? `Saved (${editing.api_key_hint ?? 'encrypted'}) — leave blank to keep`
                         : preset.requires_api_key
                           ? 'sk-...'
@@ -671,7 +657,7 @@ function ProviderFormBody({
                 </FieldDescription>
               </Field>
 
-              {editing?.has_api_key && editing.credential_source !== 'branch_env' && (
+              {hasSavedKey && !isNeon && (
                 <div className="rounded-lg border px-2 py-1">
                   <Switch
                     size="compact"

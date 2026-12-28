@@ -106,5 +106,18 @@ async def test_llm_provider_branch_env_shape_constraint(postgres):
         ):
             with pytest.raises(IntegrityError, match="ck_llm_providers_branch_env_shape"):
                 await db.create_llm_provider(postgres, name=str(uuid4()), **invalid_kwargs)
+        for missing in (
+            {"base_url": None},
+            {"api_key_ciphertext": None},
+            {"api_key_ciphertext": " "},
+        ):
+            credentials = {"base_url": "https://example.test", "api_key_ciphertext": "encrypted"}
+            with pytest.raises(IntegrityError, match="ck_llm_providers_explicit_gateway"):
+                await db.create_llm_provider(
+                    postgres,
+                    name=str(uuid4()),
+                    dialect="neon_ai_gateway",
+                    **(credentials | missing),
+                )
     finally:
         await db.delete_llm_provider(postgres, valid.id)
