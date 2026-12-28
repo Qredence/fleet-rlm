@@ -171,7 +171,7 @@ def record_memory_evidence(
                     "memory_id": str(item.id),
                     **(
                         {"origin_session_id": str(item.origin_session_id)}
-                        if item.origin_session_id
+                        if item.origin_session_id and item.scope != "global"
                         else {}
                     ),
                     "scope": item.scope,

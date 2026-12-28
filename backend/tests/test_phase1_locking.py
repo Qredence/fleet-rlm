@@ -14,11 +14,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DataError, IntegrityError
 from support.db import call, stage
 
-from fleet_rlm.config import Settings
+from fleet_rlm.config import WORKSPACE_USER_ID, Settings
 from fleet_rlm.db import (
     Base,
     Memory,
     Project,
+    ProjectMember,
     ProviderConflictError,
     Run,
     Session,
@@ -53,10 +54,14 @@ from fleet_rlm.db import (
 )
 
 
-async def _make_project(db: SessionFactory, name: str = "Locking test") -> Project:
+async def _make_project(
+    db: SessionFactory, name: str = "Locking test", *, user_id: str = WORKSPACE_USER_ID
+) -> Project:
     project = Project(name=name)
     async with db.begin() as connection:
         connection.add(project)
+        await connection.flush()
+        connection.add(ProjectMember(project_id=project.id, user_id=user_id, role="owner"))
     return project
 
 
@@ -143,23 +148,23 @@ async def test_models_match_the_migrated_schema(db: SessionFactory) -> None:
     assert differences == []
 
 
-async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> None:
+async def test_session_override_does_not_block_provider_deletion(db: SessionFactory) -> None:
     project = await _make_project(db, "Provider override")
     provider = await create_llm_provider(db, name=f"Session provider {uuid4()}", dialect="openai")
     try:
         model = f"provider/{provider.id.hex.upper()}/gpt-4.1"
-        session = await create_session(db, project_id=project.id, model_override=model)
+        session = await create_session(
+            db, project_id=project.id, user_id=WORKSPACE_USER_ID, model_override=model
+        )
         try:
-            with pytest.raises(ProviderConflictError, match="session model override"):
-                await delete_llm_provider(db, provider.id)
-            assert (await get_session_or_raise(db, session.id)).model_override == model
-            async with db.begin() as connection:
-                await connection.execute(
-                    update(Session).where(Session.id == session.id).values(model_override=None)
-                )
             assert await delete_llm_provider(db, provider.id) is not None
+            assert (
+                await get_session_or_raise(db, session.id, user_id=WORKSPACE_USER_ID)
+            ).model_override == model
             with pytest.raises(ProviderConflictError, match="no longer exists"):
-                await create_session(db, project_id=project.id, model_override=model)
+                await create_session(
+                    db, project_id=project.id, user_id=WORKSPACE_USER_ID, model_override=model
+                )
         finally:
             await _delete_projects(db, project.id)
     finally:
@@ -168,25 +173,33 @@ async def test_session_override_blocks_provider_deletion(db: SessionFactory) -> 
 
 async def test_session_title_uses_first_admitted_prompt(db: SessionFactory) -> None:
     project = await _make_project(db, "Session title")
-    session = await create_session(db, project_id=project.id)
+    session = await create_session(db, project_id=project.id, user_id=WORKSPACE_USER_ID)
     try:
-        first = await start_run(db, session.id, "  Analyze\n  " + "é" * 100)
+        first = await start_run(
+            db, session.id, "  Analyze\n  " + "é" * 100, user_id=WORKSPACE_USER_ID
+        )
         title = "Analyze " + "é" * 71 + "…"
-        assert (await get_session_or_raise(db, session.id)).title == title
+        assert (
+            await get_session_or_raise(db, session.id, user_id=WORKSPACE_USER_ID)
+        ).title == title
         assert await finish_run(db, first.id, status="failed")
-        await start_run(db, session.id, "A later prompt")
-        assert (await get_session_or_raise(db, session.id)).title == title
+        await start_run(db, session.id, "A later prompt", user_id=WORKSPACE_USER_ID)
+        assert (
+            await get_session_or_raise(db, session.id, user_id=WORKSPACE_USER_ID)
+        ).title == title
     finally:
         await _delete_projects(db, project.id)
 
 
 async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
     project = await _make_project(db, "Phase 1 locking")
-    session = await create_session(db, project_id=project.id, title="Phase 1 locking test")
+    session = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Phase 1 locking test"
+    )
     try:
         contenders = await asyncio.gather(
-            start_run(db, session.id, "First contender"),
-            start_run(db, session.id, "Second contender"),
+            start_run(db, session.id, "First contender", user_id=WORKSPACE_USER_ID),
+            start_run(db, session.id, "Second contender", user_id=WORKSPACE_USER_ID),
             return_exceptions=True,
         )
         winners = [result for result in contenders if isinstance(result, Run)]
@@ -201,10 +214,12 @@ async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
 
         root = winners[0]
         assert root.id.version == 7
-        assert (await get_session_or_raise(db, session.id)).title == "Phase 1 locking test"
+        assert (
+            await get_session_or_raise(db, session.id, user_id=WORKSPACE_USER_ID)
+        ).title == "Phase 1 locking test"
         assert root.status == "running"
         with pytest.raises(TurnConflictError):
-            await start_run(db, session.id, "Still locked")
+            await start_run(db, session.id, "Still locked", user_id=WORKSPACE_USER_ID)
 
         parts = [
             {
@@ -242,7 +257,7 @@ async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
         assert await get_session_prior_prompt(db, session.id, root.id) == root.prompt
         with pytest.raises(ValueError, match="unavailable"):
             await get_session_prior_prompt(db, uuid4(), root.id)
-        next_root = await start_run(db, session.id, "Next turn")
+        next_root = await start_run(db, session.id, "Next turn", user_id=WORKSPACE_USER_ID)
         assert next_root.id != root.id
         assert next_root.status == "running"
         binary_output = "PDF stream\x00bytes and literal " + r"\u0000"
@@ -257,7 +272,7 @@ async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
         assert (await get_session_ui_message_page(db, session.id))[0][-1]["parts"] == [
             {"type": "text", "text": visible}
         ]
-        await start_run(db, session.id, "After binary output")
+        await start_run(db, session.id, "After binary output", user_id=WORKSPACE_USER_ID)
 
     finally:
         await _delete_projects(db, project.id)
@@ -266,9 +281,9 @@ async def test_a_thread_runs_one_turn_at_a_time(db: SessionFactory) -> None:
 @pytest.mark.parametrize("status", ["failed", "cancelled"])
 async def test_a_turn_ends_once(db: SessionFactory, status) -> None:
     project = await _make_project(db, "Turn ends once")
-    session = await create_session(db, project_id=project.id)
+    session = await create_session(db, project_id=project.id, user_id=WORKSPACE_USER_ID)
     try:
-        run = await start_run(db, session.id, "Stop halfway")
+        run = await start_run(db, session.id, "Stop halfway", user_id=WORKSPACE_USER_ID)
         with pytest.raises(DataError):
             await finish_run(db, run.id, status=status, ui_parts=[{"\x00": 1}])
         async with db() as connection:
@@ -287,8 +302,12 @@ async def test_a_turn_ends_once(db: SessionFactory, status) -> None:
 
 async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> None:
     project = await _make_project(db, "Reap stale")
-    session_a = await create_session(db, project_id=project.id, title="Reap test A")
-    session_b = await create_session(db, project_id=project.id, title="Reap test B")
+    session_a = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Reap test A"
+    )
+    session_b = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Reap test B"
+    )
 
     async def age(*runs: Run) -> None:
         async with db.begin() as connection:
@@ -303,14 +322,14 @@ async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> 
             return await connection.get_one(Run, run.id)
 
     try:
-        run_a = await start_run(db, session_a.id, "Stale turn A")
+        run_a = await start_run(db, session_a.id, "Stale turn A", user_id=WORKSPACE_USER_ID)
         vm_a = f"vm-{uuid4().hex}"
         await rebind_session_sandbox(db, session_a.id, vm_a, owner_run_id=run_a.id)
-        run_b = await start_run(db, session_b.id, "Stale turn B")
+        run_b = await start_run(db, session_b.id, "Stale turn B", user_id=WORKSPACE_USER_ID)
         await age(run_a, run_b)
 
         assert await reap_stale_runs(db, 300, session_id=session_a.id) == 1
-        retiring = await get_session_or_raise(db, session_a.id)
+        retiring = await get_session_or_raise(db, session_a.id, user_id=WORKSPACE_USER_ID)
         assert retiring.daytona_sandbox_id == vm_a and retiring.sandbox_needs_cleanup
         with pytest.raises(TurnConflictError, match="active turn"):
             await rebind_session_sandbox(
@@ -322,12 +341,14 @@ async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> 
         assert (await reload(run_b)).status == "running"
 
         # The thread is free again, and a fresh turn in it survives the next sweep.
-        fresh = await start_run(db, session_a.id, "Fresh turn A")
+        fresh = await start_run(db, session_a.id, "Fresh turn A", user_id=WORKSPACE_USER_ID)
         new_vm = f"vm-{uuid4().hex}"
         assert await rebind_session_sandbox(
             db, session_a.id, new_vm, expected=vm_a, owner_run_id=fresh.id
         ) == (new_vm, True)
-        assert not (await get_session_or_raise(db, session_a.id)).sandbox_needs_cleanup
+        assert not (
+            await get_session_or_raise(db, session_a.id, user_id=WORKSPACE_USER_ID)
+        ).sandbox_needs_cleanup
 
         assert await reap_stale_runs(db, 300) >= 1
         assert (await reload(run_b)).status == "failed"
@@ -338,8 +359,12 @@ async def test_reap_stale_runs_session_scoped_and_global(db: SessionFactory) -> 
 
 async def test_rebind_session_sandbox(db: SessionFactory) -> None:
     project = await _make_project(db, "Rebind sandbox")
-    session_single = await create_session(db, project_id=project.id, title="Sandbox single bind")
-    session_race = await create_session(db, project_id=project.id, title="Sandbox race bind")
+    session_single = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Sandbox single bind"
+    )
+    session_race = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Sandbox race bind"
+    )
     try:
         with pytest.raises(SessionNotFoundError):
             await rebind_session_sandbox(db, uuid4(), f"sb-missing-{uuid4().hex}")
@@ -347,18 +372,24 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
         single_id = f"sb-single-{uuid4().hex}"
         bound_id, won = await rebind_session_sandbox(db, session_single.id, single_id)
         assert (bound_id, won) == (single_id, True)
-        assert (await get_session_or_raise(db, session_single.id)).daytona_sandbox_id == single_id
+        assert (
+            await get_session_or_raise(db, session_single.id, user_id=WORKSPACE_USER_ID)
+        ).daytona_sandbox_id == single_id
 
-        original = await start_run(db, session_single.id, "Reserve replacement")
+        original = await start_run(
+            db, session_single.id, "Reserve replacement", user_id=WORKSPACE_USER_ID
+        )
         name, recovering = await reserve_session_sandbox(
             db, session_single.id, original.id, expected=single_id
         )
         assert not recovering
         finished = await finish_run(db, original.id, status="failed", retire_sandbox_id=single_id)
         assert finished
-        fenced = await get_session_or_raise(db, session_single.id)
+        fenced = await get_session_or_raise(db, session_single.id, user_id=WORKSPACE_USER_ID)
         assert fenced.sandbox_needs_cleanup and fenced.pending_sandbox_name == name
-        retry = await start_run(db, session_single.id, "Recover replacement")
+        retry = await start_run(
+            db, session_single.id, "Recover replacement", user_id=WORKSPACE_USER_ID
+        )
         resumed = await reserve_session_sandbox(db, session_single.id, retry.id, expected=single_id)
         assert resumed == (name, True)
         rebound = await rebind_session_sandbox(
@@ -370,7 +401,7 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
             allocation_name=name,
         )
         assert rebound[1]
-        active = await get_session_or_raise(db, session_single.id)
+        active = await get_session_or_raise(db, session_single.id, user_id=WORKSPACE_USER_ID)
         assert not active.sandbox_needs_cleanup and active.pending_sandbox_name is None
 
         sb_a = f"sb-race-a-{uuid4().hex}"
@@ -385,7 +416,9 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
         winning_id = winners[0][0]
         assert winning_id in {sb_a, sb_b}
         assert losers[0] == (winning_id, False)
-        assert (await get_session_or_raise(db, session_race.id)).daytona_sandbox_id == winning_id
+        assert (
+            await get_session_or_raise(db, session_race.id, user_id=WORKSPACE_USER_ID)
+        ).daytona_sandbox_id == winning_id
 
         follow_up_id, follow_up_won = await rebind_session_sandbox(
             db, session_race.id, f"sb-race-c-{uuid4().hex}"
@@ -405,7 +438,9 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
 
 async def test_a_threads_paths_point_at_their_latest_objects(db: SessionFactory) -> None:
     project = await _make_project(db, "File records")
-    session = await create_session(db, project_id=project.id, title="File records test")
+    session = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="File records test"
+    )
 
     async def publish(path: str, content: bytes, kind="artifact"):
         [file] = await call(
@@ -428,7 +463,9 @@ async def test_a_threads_paths_point_at_their_latest_objects(db: SessionFactory)
 
         # A file that becomes a folder replaces the old file, and the other way round.
         for path in ("artifacts/report.md/appendix.md", "artifacts/report.md"):
-            run = await start_run(db, session.id, "Replace the artifact path")
+            run = await start_run(
+                db, session.id, "Replace the artifact path", user_id=WORKSPACE_USER_ID
+            )
             files = [await stage(db, path, b"new")]
             assert await finish_run(db, run.id, status="completed", files=files)
             assert await listed() == [(path, 3), (source.path, 3)]
@@ -439,8 +476,12 @@ async def test_a_threads_paths_point_at_their_latest_objects(db: SessionFactory)
 async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> None:
     project_a = await _make_project(db, "Memory scope A")
     project_b = await _make_project(db, "Memory scope B")
-    session_a = await create_session(db, project_id=project_a.id, title="Memory scope A")
-    session_b = await create_session(db, project_id=project_b.id, title="Memory scope B")
+    session_a = await create_session(
+        db, project_id=project_a.id, user_id=WORKSPACE_USER_ID, title="Memory scope A"
+    )
+    session_b = await create_session(
+        db, project_id=project_b.id, user_id=WORKSPACE_USER_ID, title="Memory scope B"
+    )
     global_ids: list[UUID] = []
     token = f"nebula{uuid4().hex[:8]}"
     calibration_token = f"calibration{uuid4().hex[:8]}"
@@ -585,8 +626,12 @@ async def test_search_memories_and_save_or_update_memory(db: SessionFactory) -> 
 
 async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> None:
     project = await _make_project(db, "Memory review")
-    session = await create_session(db, project_id=project.id, title="Memory review")
-    other = await create_session(db, project_id=project.id, title="Other memory review")
+    session = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Memory review"
+    )
+    other = await create_session(
+        db, project_id=project.id, user_id=WORKSPACE_USER_ID, title="Other memory review"
+    )
     token = f"orbit{uuid4().hex[:8]}"
     try:
         global_fact = Memory(
@@ -607,13 +652,14 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
         )
         procedures = []
         for scope in ("global", "session", "session"):
-            run = await start_run(db, session.id, "Memory review source")
+            run = await start_run(db, session.id, "Memory review source", user_id=WORKSPACE_USER_ID)
             assert await finish_run(db, run.id, status="completed")
             memory = await call(
                 db,
                 save_turn_memory,
                 session.id,
                 run.id,
+                user_id=WORKSPACE_USER_ID,
                 content=f"{token} calibration procedure",
                 skill_name=None,
             )
@@ -630,25 +676,56 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
             procedures.append(memory)
         promoted, local, latest = procedures
         async with db() as connection:
-            rows = await list_memories(connection, scope="global", q=token)
+            rows = await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                scope="global",
+                q=token,
+            )
             assert {row.id for row in rows} == {promoted.id, global_fact.id}
 
             rows = await list_memories(
-                connection, session_id=session.id, scope="global", kind="procedure", approved=True
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                session_id=session.id,
+                scope="global",
+                kind="procedure",
+                approved=True,
             )
             assert [(row.id, row.origin_session_id) for row in rows] == [(promoted.id, session.id)]
-            assert not await list_memories(connection, session_id=other.id, scope="global")
+            assert not await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                session_id=other.id,
+                scope="global",
+            )
             rows = await list_memories(
                 connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
                 session_id=session.id,
                 scope="session",
                 kind="procedure",
                 q=f'{token} "calibration procedure"',
             )
             assert [row.id for row in rows] == sorted([local.id, latest.id], reverse=True)
-            assert not await list_memories(connection, q=f"{token} absent{uuid4().hex}")
+            assert not await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                q=f"{token} absent{uuid4().hex}",
+            )
 
-            first = await list_memories(connection, session_id=session.id, limit=2)
+            first = await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                session_id=session.id,
+                limit=2,
+            )
             assert [row.id for row in first] == [latest.id, local.id]
 
         # A cursor remains useful even when its anchor row has been removed.
@@ -656,13 +733,30 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
             await connection.execute(delete(Memory).where(Memory.id == local.id))
         async with db() as connection:
             rest = await list_memories(
-                connection, session_id=session.id, before_id=local.id, limit=2
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                session_id=session.id,
+                before_id=local.id,
+                limit=2,
             )
             assert [row.id for row in rest] == [promoted.id, fact.id]
-            assert not await list_memories(connection, session_id=session.id, before_id=fact.id)
-            assert [row.id for row in await list_memories(connection, memory_id=promoted.id)] == [
-                promoted.id
-            ]
+            assert not await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                session_id=session.id,
+                before_id=fact.id,
+            )
+            assert [
+                row.id
+                for row in await list_memories(
+                    connection,
+                    user_id=WORKSPACE_USER_ID,
+                    is_admin=True,
+                    memory_id=promoted.id,
+                )
+            ] == [promoted.id]
 
         # A thread pending deletion hides session-scoped items, keeping project/global ones.
         async with db.begin() as connection:
@@ -670,10 +764,26 @@ async def test_review_memories_search_scope_and_keyset(db: SessionFactory) -> No
                 update(Session).where(Session.id == session.id).values(deleting=True)
             )
         async with db() as connection:
-            rows = await list_memories(connection, session_id=session.id)
+            rows = await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                session_id=session.id,
+            )
             assert [row.id for row in rows] == [promoted.id, fact.id]
-            assert not await list_memories(connection, memory_id=latest.id)
-            rows = await list_memories(connection, scope="global", q=token)
+            assert not await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                memory_id=latest.id,
+            )
+            rows = await list_memories(
+                connection,
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                scope="global",
+                q=token,
+            )
             assert {row.id for row in rows} == {global_fact.id, promoted.id}
     finally:
         async with db.begin() as connection:
@@ -686,17 +796,27 @@ async def test_procedure_recall_requires_approval_scope_and_context(
 ) -> None:
     project_a = await _make_project(db, "Procedure recall A")
     project_b = await _make_project(db, "Procedure recall B")
-    session = await create_session(db, project_id=project_a.id, title="Procedure recall")
+    session = await create_session(
+        db, project_id=project_a.id, user_id=WORKSPACE_USER_ID, title="Procedure recall"
+    )
     shared = []
     try:
         other = await create_session(
-            db, project_id=project_b.id, title="Cross-project procedure recall"
+            db,
+            project_id=project_b.id,
+            user_id=WORKSPACE_USER_ID,
+            title="Cross-project procedure recall",
         )
-        typed = await start_run(db, session.id, "Compare web citations")
+        typed = await start_run(db, session.id, "Compare web citations", user_id=WORKSPACE_USER_ID)
         assert await finish_run(db, typed.id, status="completed")
-        generic = await start_run(db, session.id, "Verify migration revisions")
+        generic = await start_run(
+            db, session.id, "Verify migration revisions", user_id=WORKSPACE_USER_ID
+        )
         assert await finish_run(db, generic.id, status="completed")
-        assert await call(db, get_turn_for_refinement, other.id, typed.id) is None
+        assert (
+            await call(db, get_turn_for_refinement, other.id, typed.id, user_id=WORKSPACE_USER_ID)
+            is None
+        )
         procedure_query = f"Narrow the source after a truncated extract {uuid4().hex}"
 
         targeted, duplicate = await asyncio.gather(
@@ -706,6 +826,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
                     save_turn_memory,
                     session.id,
                     typed.id,
+                    user_id=WORKSPACE_USER_ID,
                     content=procedure_query,
                     skill_name="web-research",
                     suggested_scope="global",
@@ -715,7 +836,9 @@ async def test_procedure_recall_requires_approval_scope_and_context(
         )
         assert targeted.id == duplicate.id and targeted.approved is False
         assert targeted.scope == "session" and targeted.suggested_scope == "global"
-        source = await call(db, get_turn_for_refinement, session.id, typed.id)
+        source = await call(
+            db, get_turn_for_refinement, session.id, typed.id, user_id=WORKSPACE_USER_ID
+        )
         assert source is not None and source[1] is not None and source[1].id == targeted.id
         query = f"Verify migration revisions {uuid4().hex}"
         general = await call(
@@ -723,6 +846,7 @@ async def test_procedure_recall_requires_approval_scope_and_context(
             save_turn_memory,
             session.id,
             generic.id,
+            user_id=WORKSPACE_USER_ID,
             content=f"{query} before deploying.",
             skill_name=None,
         )

@@ -165,11 +165,8 @@ async def test_install_skill_project_default_global_promotion_and_delete(offline
     ] == ["ledger-audit", "table"]
     assert "name already in use" not in caplog.text
 
-    # Deleting a global skill fails with 409 while referenced in an active project policy.
+    # Deleting a global skill succeeds even while referenced in an active project policy.
     offline.store.project.default_pins = ["ledger-audit"]
-    blocked = await offline.client.delete("/api/skills/ledger-audit")
-    assert blocked.status_code == 409
-    offline.store.project.default_pins = []
     deleted = await offline.client.delete("/api/skills/ledger-audit")
     assert deleted.status_code == 204
     repeated = await offline.client.delete("/api/skills/ledger-audit")
@@ -178,12 +175,13 @@ async def test_install_skill_project_default_global_promotion_and_delete(offline
     assert (
         await offline.client.get("/api/skills/ledger-audit", params={"project_id": pid})
     ).status_code == 200
+    offline.store.project.default_pins = []
 
-    # Global install rejects conflicting markdown against an existing project skill.
+    # Global install does not collide with a private project skill of the same name.
     other_content = content.replace(b"Verify sums.", b"Skip sums.")
     other_digest = hashlib.sha256(other_content).hexdigest()
     offline.storage.seed(offline.store, "artifacts/conflict/SKILL.md", other_content)
-    conflict = await offline.client.post(
+    no_squat = await offline.client.post(
         "/api/skills",
         json={
             "session_id": str(offline.store.session_id),
@@ -192,7 +190,7 @@ async def test_install_skill_project_default_global_promotion_and_delete(offline
             "scope": "global",
         },
     )
-    assert conflict.status_code == 409
+    assert no_squat.status_code == 201
 
 
 @pytest.mark.parametrize(
@@ -309,7 +307,6 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
         session_lookup.assert_not_awaited()
         assert memory["evidence"]["outputs"]["Supplied sources"][-1] == {
             "memory_id": str(procedure.id),
-            "origin_session_id": str(procedure.origin_session_id),
             "scope": "global",
             "kind": "Procedure",
             "skill": "table",

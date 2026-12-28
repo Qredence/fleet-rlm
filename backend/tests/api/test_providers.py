@@ -87,11 +87,18 @@ def providers(offline, monkeypatch):
     settings = offline.settings.model_copy(
         update={
             "credentials_encryption_key": key,
-            "provider_admin_token": offline.settings.api_bearer_token,
+            "provider_admin_token": SecretStr("separate-admin"),
         }
     )
     _use(settings)
-    return SimpleNamespace(client=offline.client, rows=store.rows, store=store, settings=settings)
+    admin_headers = {"Authorization": "Bearer separate-admin"}
+    return SimpleNamespace(
+        client=offline.client,
+        admin=admin_headers,
+        rows=store.rows,
+        store=store,
+        settings=settings,
+    )
 
 
 def _use(settings: Settings) -> None:
@@ -103,6 +110,7 @@ async def test_registered_typesafe_workspace_decision_model(providers):
     model = "jev-preview"
     created = await client.post(
         "/api/providers",
+        headers=providers.admin,
         json={
             "name": "Registered TypeSafe",
             "dialect": "typesafe",
@@ -114,12 +122,18 @@ async def test_registered_typesafe_workspace_decision_model(providers):
     provider_id = created.json()["id"]
     qualified = f"provider/{provider_id}/{model}"
     invalid = await client.patch(
-        "/api/settings", json={"decision_model": f"provider/{provider_id}/other"}
+        "/api/settings",
+        headers=providers.admin,
+        json={"decision_model": f"provider/{provider_id}/other"},
     )
     assert invalid.status_code == 422
-    saved = await client.patch("/api/settings", json={"decision_model": qualified})
+    saved = await client.patch(
+        "/api/settings",
+        headers=providers.admin,
+        json={"decision_model": qualified},
+    )
     assert saved.status_code == 200
-    loaded = await client.get("/api/settings")
+    loaded = await client.get("/api/settings", headers=providers.admin)
     assert loaded.json()["effective"]["decision_model"] == qualified
 
     runtime = api.app.state.runtime
@@ -129,20 +143,32 @@ async def test_registered_typesafe_workspace_decision_model(providers):
         assert lm.kwargs["api_key"] == "test-typesafe-key"
 
     route = f"/api/providers/{provider_id}"
-    blocked = await client.delete(route)
+    blocked = await client.delete(route, headers=providers.admin)
     assert blocked.status_code == 409
     assert "Decision Model" in blocked.json()["detail"]
-    reassigned = await client.patch("/api/settings", json={"decision_model": None})
+    reassigned = await client.patch(
+        "/api/settings",
+        headers=providers.admin,
+        json={"decision_model": None},
+    )
     assert reassigned.status_code == 200
-    deleted = await client.delete(route)
+    deleted = await client.delete(route, headers=providers.admin)
     assert deleted.status_code == 204
-    deleted_assignment = await client.patch("/api/settings", json={"llm_model": qualified})
+    deleted_assignment = await client.patch(
+        "/api/settings",
+        headers=providers.admin,
+        json={"llm_model": qualified},
+    )
     assert deleted_assignment.status_code == 409
 
 
 async def test_invalid_requests_exclude_credentials(providers):
     secret = "example-provider-credential"
-    response = await providers.client.post("/api/providers", json={"api_key": secret})
+    response = await providers.client.post(
+        "/api/providers",
+        headers=providers.admin,
+        json={"api_key": secret},
+    )
     assert response.status_code == 422
     assert secret not in response.text
     assert response.json()["detail"]
@@ -153,18 +179,17 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     providers, monkeypatch
 ) -> None:
     client = providers.client
+    admin = providers.admin
 
-    shared_settings = providers.settings.model_copy(
-        update={"provider_admin_token": SecretStr("separate-admin")}
-    )
-    _use(shared_settings)
+    # Non-admin workspace bearer is rejected on both reads and writes.
+    assert (await client.get("/api/providers")).status_code == 403
     denied = await client.post("/api/providers", json={"name": "Denied", "dialect": "openai"})
     assert denied.status_code == 403
-    _use(providers.settings)
 
     # SSRF URL blocked on create (metadata + private IP when allow_private=False)
     ssrf_resp = await client.post(
         "/api/providers",
+        headers=admin,
         json={
             "name": "Bad IMDS",
             "dialect": "openai_compatible",
@@ -175,6 +200,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     private_resp = await client.post(
         "/api/providers",
+        headers=admin,
         json={
             "name": "Local Ollama Blocked",
             "dialect": "ollama",
@@ -191,6 +217,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     keyed_no_enc = await client.post(
         "/api/providers",
+        headers=admin,
         json={
             "name": "OpenAI No Key",
             "dialect": "openai",
@@ -202,6 +229,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     keyless_local = await client.post(
         "/api/providers",
+        headers=admin,
         json={
             "name": "Local Ollama",
             "dialect": "ollama",
@@ -218,6 +246,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     # Create API-keyed provider -> encrypted at rest, masked hint returned, never plaintext!
     created_resp = await client.post(
         "/api/providers",
+        headers=admin,
         json={
             "name": "Primary Gateway",
             "dialect": "openai_compatible",
@@ -263,7 +292,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
         assert primary.kwargs["api_base"] == sub.kwargs["api_base"] == expected_base
 
     # List returns encryption_configured & allow_private_endpoints
-    listed = (await client.get("/api/providers")).json()
+    listed = (await client.get("/api/providers", headers=admin)).json()
     dialects = {item["dialect"]: item for item in listed["dialects"]}
     assert dialects.keys() == llm.PROVIDER_DIALECTS.keys()
     assert all(
@@ -287,22 +316,24 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     monkeypatch.setattr(llm, "list_models", fake_list)
     # Ollama's default address is private, so it needs the same permission as a typed one.
-    local = (await client.post(probe_url, json={"dialect": "ollama"})).json()
+    local = (await client.post(probe_url, headers=admin, json={"dialect": "ollama"})).json()
     assert local["ok"] is False and "Private" in local["error"]
     assert not observed_probe
     changed_endpoint = {"base_url": "https://new.example.com/v1"}
     assert (
-        await client.patch(f"/api/providers/{provider_id}", json=changed_endpoint)
+        await client.patch(f"/api/providers/{provider_id}", headers=admin, json=changed_endpoint)
     ).status_code == 422
     assert (
         await client.post(
             "/api/providers/probe",
+            headers=admin,
             json={"provider_id": provider_id, **changed_endpoint},
         )
     ).status_code == 422
     assert not observed_probe
     probe_resp = await client.post(
         "/api/providers/probe",
+        headers=admin,
         json={"provider_id": provider_id},
     )
     assert probe_resp.status_code == 200
@@ -311,7 +342,7 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
     assert observed_probe["api_key"] == "sk-proj-supersecretkey9a4f"
 
     # Refresh /models caches models & updates last_tested_at
-    refresh_resp = await client.post(f"/api/providers/{provider_id}/models")
+    refresh_resp = await client.post(f"/api/providers/{provider_id}/models", headers=admin)
     assert refresh_resp.status_code == 200
     refreshed = refresh_resp.json()
     assert refreshed["count"] == 2
@@ -327,29 +358,35 @@ async def test_provider_crud_encryption_ssrf_probe_models_and_delete_guard(
 
     with monkeypatch.context() as racing:
         racing.setattr(llm, "list_models", rotate_during_fetch)
-        stale = await client.post(f"/api/providers/{provider_id}/models")
+        stale = await client.post(f"/api/providers/{provider_id}/models", headers=admin)
         assert stale.status_code == 409
 
     # PATCH updates default_model & clear_api_key
     patch_resp = await client.patch(
         f"/api/providers/{provider_id}",
+        headers=admin,
         json={"default_model": "gpt-4.1-mini", "api_mode": "responses"},
     )
     assert patch_resp.status_code == 200
     assert patch_resp.json()["default_model"] == "gpt-4.1-mini"
     assert patch_resp.json()["api_mode"] == "responses"
     assert patch_resp.json()["has_api_key"] is True
-    rotated = await client.patch(f"/api/providers/{provider_id}", json={"clear_api_key": True})
+    rotated = await client.patch(
+        f"/api/providers/{provider_id}",
+        headers=admin,
+        json={"clear_api_key": True},
+    )
     assert rotated.json()["cached_models"] == []
     assert rotated.json()["last_tested_at"] is None
 
-    deleted_resp = await client.delete(f"/api/providers/{provider_id}")
+    deleted_resp = await client.delete(f"/api/providers/{provider_id}", headers=admin)
     assert deleted_resp.status_code == 204
 
 
 async def test_provider_edits_keep_replace_or_clear_the_saved_key(providers) -> None:
     created = await providers.client.post(
         "/api/providers",
+        headers=providers.admin,
         json={
             "name": "  Gateway  ",
             "dialect": "openai_compatible",
@@ -365,7 +402,7 @@ async def test_provider_edits_keep_replace_or_clear_the_saved_key(providers) -> 
     row = providers.rows[UUID(created.json()["id"])]
 
     async def edit(**changes):
-        response = await providers.client.patch(url, json=changes)
+        response = await providers.client.patch(url, headers=providers.admin, json=changes)
         key = row.api_key_ciphertext
         return response.status_code, key and llm.decrypt_secret(key, providers.settings)
 

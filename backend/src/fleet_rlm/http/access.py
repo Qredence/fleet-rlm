@@ -1,26 +1,30 @@
-"""Who may call the API: bearer tokens and direct local access."""
+"""Who may call the API: local loopback, shared bearer, and Neon Auth EdDSA JWTs."""
 
 import secrets
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ..config import Settings
-from .dependencies import RuntimeDep, get_runtime
+from ..auth import (
+    ADMIN_TOKEN_USER_ID,
+    WORKSPACE_USER_ID,
+    AuthError,
+    AuthServiceUnavailableError,
+    Principal,
+)
+from ..runtime import Runtime
+from .dependencies import get_runtime
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto")
 _BEARER = HTTPBearer(
     scheme_name="FleetBearer",
-    description="Fleet workspace or provider administrator bearer.",
+    description="Fleet workspace bearer, Neon Auth JWT, or provider administrator bearer.",
     auto_error=False,
 )
-
-
-_Access = Literal["local", "workspace", "provider_admin"]
 
 
 def _direct_loopback(request: Request) -> bool:
@@ -45,25 +49,76 @@ def _invalid_bearer() -> HTTPException:
     return HTTPException(401, "Invalid bearer token", headers={"WWW-Authenticate": "Bearer"})
 
 
-async def _workspace_access(request: Request, settings: Settings) -> _Access:
-    local = not settings.shared_deployment and _direct_loopback(request)
-    workspace, admin = settings.api_bearer_token, settings.provider_admin_token
-    credentials = await _BEARER(request)
-    supplied = credentials.credentials.encode() if credentials else b""
-    is_admin = bool(
-        supplied and admin and secrets.compare_digest(supplied, admin.get_secret_value().encode())
-    )
-    if local and workspace is None:
-        return "provider_admin" if is_admin else "local"
-    if (
-        not workspace
-        or not supplied
-        or not (is_admin or secrets.compare_digest(supplied, workspace.get_secret_value().encode()))
-    ):
-        raise _invalid_bearer()
+def _matches_secret(supplied: str, secret: object) -> bool:
+    if not supplied or secret is None:
+        return False
+    get_value = getattr(secret, "get_secret_value", None)
+    expected = get_value() if callable(get_value) else None
+    if not isinstance(expected, str) or not expected:
+        return False
+    return secrets.compare_digest(supplied.encode(), expected.encode())
+
+
+def _require_https_if_remote(request: Request, *, local: bool) -> None:
     if not local and request.scope.get("scheme") != "https":
         raise HTTPException(403, "Workspace access requires HTTPS")
-    return "provider_admin" if is_admin else "workspace"
+
+
+async def _workspace_access(request: Request, runtime: Runtime) -> Principal:
+    settings = runtime.settings
+    local = not settings.shared_deployment and _direct_loopback(request)
+    credentials = await _BEARER(request)
+    supplied = credentials.credentials if credentials else ""
+    admin_token = settings.provider_admin_token
+    is_admin_token = _matches_secret(supplied, admin_token)
+    mode = settings.auth_mode
+
+    if mode == "local":
+        if not local:
+            raise _invalid_bearer()
+        if is_admin_token:
+            return Principal(
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                auth_kind="provider_admin",
+            )
+        return Principal(
+            user_id=WORKSPACE_USER_ID,
+            is_admin=admin_token is None,
+            auth_kind="local",
+        )
+
+    if mode == "bearer":
+        is_workspace = _matches_secret(supplied, settings.api_bearer_token)
+        if not (is_admin_token or is_workspace):
+            raise _invalid_bearer()
+        _require_https_if_remote(request, local=local)
+        if is_admin_token:
+            return Principal(
+                user_id=WORKSPACE_USER_ID,
+                is_admin=True,
+                auth_kind="provider_admin",
+            )
+        return Principal(
+            user_id=WORKSPACE_USER_ID,
+            is_admin=admin_token is None,
+            auth_kind="workspace_bearer",
+        )
+
+    # neon_auth mode
+    if not supplied:
+        raise _invalid_bearer()
+    _require_https_if_remote(request, local=local)
+    if is_admin_token:
+        return Principal(
+            user_id=ADMIN_TOKEN_USER_ID,
+            is_admin=True,
+            auth_kind="provider_admin",
+        )
+    verifier = runtime.auth_verifier
+    if verifier is None:
+        raise AuthServiceUnavailableError()
+    return await verifier.verify(supplied)
 
 
 class WorkspaceAccess:
@@ -80,7 +135,15 @@ class WorkspaceAccess:
                 request = Request(scope)
                 try:
                     runtime = get_runtime(request)
-                    request.state.fleet_access = await _workspace_access(request, runtime.settings)
+                    request.state.principal = await _workspace_access(request, runtime)
+                except AuthError as error:
+                    response = JSONResponse(
+                        {"detail": error.detail},
+                        status_code=error.status,
+                        headers=error.headers or None,
+                    )
+                    await response(scope, receive, send)
+                    return
                 except HTTPException as error:
                     response = JSONResponse(
                         {"detail": error.detail},
@@ -93,16 +156,27 @@ class WorkspaceAccess:
 
 
 async def require_auth(
-    request: Request, _credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_BEARER)]
+    request: Request,
+    _credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_BEARER)],
 ) -> None:
-    if not getattr(request.state, "fleet_access", None):
+    if not isinstance(getattr(request.state, "principal", None), Principal):
         raise _invalid_bearer()
 
 
-def require_provider_admin(request: Request, runtime: RuntimeDep) -> None:
-    access = getattr(request.state, "fleet_access", None)
-    if access == "provider_admin":
-        return
-    if access == "local" and not runtime.settings.provider_admin_token:
-        return
-    raise HTTPException(403, "Provider administration requires the administrator token")
+def require_principal(request: Request) -> Principal:
+    principal = getattr(request.state, "principal", None)
+    if not isinstance(principal, Principal):
+        raise _invalid_bearer()
+    return principal
+
+
+PrincipalDep = Annotated[Principal, Depends(require_principal)]
+
+
+def require_admin(principal: PrincipalDep) -> Principal:
+    if not principal.is_admin:
+        raise HTTPException(403, "Administrator access required")
+    return principal
+
+
+AdminDep = Annotated[Principal, Depends(require_admin)]

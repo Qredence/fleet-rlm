@@ -145,6 +145,7 @@ modules = [
     "fleet_rlm.http.settings",
     "fleet_rlm.http.providers",
     "fleet_rlm.http.optimize",
+    "fleet_rlm.http.auth",
 ]
 
 [[tool.importlinter.contracts]]

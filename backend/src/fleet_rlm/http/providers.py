@@ -17,12 +17,11 @@ from ..config import (
     scrub_secrets,
 )
 from ..runtime import Runtime
-from .access import require_provider_admin
+from .access import require_admin
 from .dependencies import DisplayName, OptionalText, RuntimeDep, display_endpoint_url, refuse_null
 from .models import cached_models
 
-router = APIRouter(tags=["providers"])
-admin_router = APIRouter(prefix="/providers", dependencies=[Depends(require_provider_admin)])
+router = APIRouter(prefix="/providers", tags=["providers"], dependencies=[Depends(require_admin)])
 
 
 class LLMProviderView(BaseModel):
@@ -132,7 +131,7 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
     )
 
 
-@router.get("/providers")
+@router.get("")
 async def list_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
     providers = await store.list_llm_providers(runtime.sessionmaker)
     base = runtime.settings
@@ -226,7 +225,7 @@ def _protected_key(runtime: Runtime, key: str | None) -> tuple[str | None, str |
     return ciphertext, llm.mask_secret_hint(key)
 
 
-@admin_router.post("", status_code=201)
+@router.post("", status_code=201)
 async def create_provider(
     payload: LLMProviderCreate,
     runtime: RuntimeDep,
@@ -307,7 +306,7 @@ async def _apply_explicit_update(
     return endpoint_changed
 
 
-@admin_router.patch("/{provider_id}")
+@router.patch("/{provider_id}")
 async def update_provider(
     provider_id: UUID,
     payload: LLMProviderUpdate,
@@ -333,7 +332,7 @@ async def update_provider(
     return _provider_view(updated)
 
 
-@admin_router.delete("/{provider_id}", status_code=204)
+@router.delete("/{provider_id}", status_code=204)
 async def delete_provider(provider_id: UUID, runtime: RuntimeDep) -> None:
     deleted = await store.delete_llm_provider(runtime.sessionmaker, provider_id)
     if deleted is None:
@@ -383,7 +382,7 @@ def _resolve_probe_credentials(
     return base_url, key
 
 
-@admin_router.post("/probe")
+@router.post("/probe")
 async def probe_provider(
     payload: LLMProviderProbeRequest,
     runtime: RuntimeDep,
@@ -421,7 +420,7 @@ def _resolve_stored_credentials(
     return provider.base_url, key
 
 
-@admin_router.post("/{provider_id}/models")
+@router.post("/{provider_id}/models")
 async def refresh_provider_models(
     provider_id: UUID,
     runtime: RuntimeDep,
@@ -453,6 +452,3 @@ async def refresh_provider_models(
         models=models,
         count=len(models),
     )
-
-
-router.include_router(admin_router)

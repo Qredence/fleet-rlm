@@ -24,6 +24,7 @@ from ..skills import (
     explicit_skill_pins,
 )
 from ..tracing import record, root_trace
+from .access import PrincipalDep
 from .dependencies import RuntimeDep, skill_registry
 from .turn import Turn, TurnExecution, TurnPermit, finish_turn
 
@@ -105,11 +106,14 @@ async def _prepare_turn(
     request: Request,
     response: Response,
     runtime: RuntimeDep,
+    principal: PrincipalDep,
 ) -> AsyncIterator[Turn]:
     prompt = payload.latest_prompt()
+    member = await store.get_session_or_raise(
+        runtime.sessionmaker, session_id, user_id=principal.user_id
+    )
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
-        member = await store.get_session_or_raise(runtime.sessionmaker, session_id)
         registry = await skill_registry(runtime, member.project_id)
         skills_by_name = registry.pin_names()
         pinned = list(explicit_skill_pins(registry, prompt, payload.pinned_skills))
@@ -131,7 +135,16 @@ async def _prepare_turn(
         )
         selected = tuple(dict.fromkeys(payload.selected_project_file_ids))
         threads = tuple(dict.fromkeys(payload.selected_project_thread_ids))
-        run = await _admit_root(request, runtime, member, prompt, selected, threads, admit)
+        run = await _admit_root(
+            request,
+            runtime,
+            member,
+            prompt,
+            selected,
+            threads,
+            admit,
+            user_id=principal.user_id,
+        )
         skills, pins = admitted
         turn = Turn(
             run.id,
@@ -147,6 +160,7 @@ async def _prepare_turn(
             settings_snapshot=run.settings_snapshot,
             selected_project_files=selected,
             selected_project_threads=threads,
+            is_admin=principal.is_admin,
         )
         response.headers["x-vercel-ai-ui-message-stream"] = "v1"
         try:
@@ -165,13 +179,8 @@ def _project_skills(
     names = allowed.pin_names()
     if set(pinned) - names.keys():
         raise HTTPException(422, "This project does not allow that Skill")
-    defaults = policy["default_pins"]
-    if missing := sorted(set(defaults) - names.keys()):
-        raise HTTPException(
-            409,
-            f"Default Skill {', '.join(missing)} is no longer installed. "
-            "Edit the project's Skills to continue.",
-        )
+    # Vanished deleted global Skills degrade gracefully instead of blocking turns.
+    defaults = [name for name in policy["default_pins"] if name in names]
     for name in defaults:
         if reason := names[name].unavailable_reason(settings):
             raise HTTPException(
@@ -190,6 +199,8 @@ async def _admit_root(
     selected: tuple[UUID, ...],
     threads: tuple[UUID, ...],
     admit: Callable[[dict], None],
+    *,
+    user_id: str,
 ) -> store.Run:
     if selected or threads:
         async with runtime.sessionmaker() as db:
@@ -197,27 +208,46 @@ async def _admit_root(
             await project_store.require_threads(db, session.project_id, session.id, list(threads))
     if await request.is_disconnected():
         raise HTTPException(499, "Client disconnected")
-    return await _acquire_root(runtime, session.id, prompt, admit)
+    return await _acquire_root(runtime, session.id, prompt, admit, user_id=user_id)
 
 
 async def _acquire_root(
-    runtime: Runtime, session_id: UUID, prompt: str, admit: Callable[[dict], None]
+    runtime: Runtime,
+    session_id: UUID,
+    prompt: str,
+    admit: Callable[[dict], None],
+    *,
+    user_id: str,
 ) -> store.Run:
     sessionmaker = runtime.sessionmaker
-    reaped = False
+    conflict_reaped = False
+    quota_reaped = False
     while True:
         try:
-            return await store.start_run(sessionmaker, session_id, prompt, admit)
+            return await store.start_run(
+                sessionmaker,
+                session_id,
+                prompt,
+                admit,
+                user_id=user_id,
+                max_concurrent_turns_per_user=runtime.settings.max_concurrent_turns_per_user,
+            )
         except store.TurnConflictError as error:
             # Try once more after ending a turn whose worker is gone.
-            if reaped or not await store.reap_stale_runs(
+            if conflict_reaped or not await store.reap_stale_runs(
                 sessionmaker, runtime.settings.stale_run_timeout_seconds, session_id=session_id
             ):
                 raise HTTPException(409, "Session already has a running turn") from error
-            reaped = True
+            conflict_reaped = True
+        except store.QuotaExceededError:
+            if quota_reaped or not await store.reap_stale_runs(
+                sessionmaker, runtime.settings.stale_run_timeout_seconds, user_id=user_id
+            ):
+                raise
+            quota_reaped = True
         except IntegrityError:
             # Resolve a deletion that raced the existence check.
-            await store.get_session_or_raise(sessionmaker, session_id)
+            await store.get_session_or_raise(sessionmaker, session_id, user_id=user_id)
             raise
 
 
@@ -268,6 +298,7 @@ async def _run_turn(
     max_body_size=3 * 1024 * 1024,
     responses={
         409: {"description": "Session already has a running turn"},
+        429: {"description": "Too many concurrent turns active"},
         503: {"description": "Turn admission timed out"},
     },
 )
