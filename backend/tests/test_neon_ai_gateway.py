@@ -49,6 +49,7 @@ def _gateway_settings(**overrides: Any) -> Settings:
     ("raw", "expected"),
     [
         (GATEWAY_HOST, GATEWAY_HOST),
+        ("http://localhost:8000/v1", "http://localhost:8000"),
         (f"{GATEWAY_HOST}/", GATEWAY_HOST),
         (f"{GATEWAY_HOST}/v1", GATEWAY_HOST),
         (f"{GATEWAY_HOST}/openai", GATEWAY_HOST),
@@ -68,6 +69,7 @@ def test_normalize_neon_ai_gateway_base_url(raw: str, expected: str) -> None:
     [
         "",
         "not-a-url",
+        "http://gateway.example/v1",
         "https://:443",
         "https://user:secret@br-branch-123-api.ai.us-east-2.aws.neon.tech/v1",
         "https://user@br-branch-123-api.ai.us-east-2.aws.neon.tech",

@@ -52,6 +52,10 @@ def _has_unsafe_url_chars(raw: str, cleaned: str) -> bool:
     )
 
 
+def secure_endpoint_scheme(scheme: str, host: str) -> bool:
+    return scheme == "https" or (scheme == "http" and host in {"localhost", "127.0.0.1", "::1"})
+
+
 def normalize_neon_ai_gateway_base_url(url: str) -> str:
     """Normalize a Neon AI Gateway host URL by stripping known dialect suffixes."""
     cleaned = url.strip().rstrip("/")
@@ -64,6 +68,8 @@ def normalize_neon_ai_gateway_base_url(url: str) -> str:
         raise ValueError("Neon AI Gateway base URL has an invalid port") from error
     if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ValueError("Neon AI Gateway base URL must include scheme and host")
+    if not secure_endpoint_scheme(parts.scheme, parts.hostname):
+        raise ValueError("Neon AI Gateway base URL must use HTTPS except on loopback")
     if parts.username is not None or parts.password is not None:
         raise ValueError("Neon AI Gateway base URL must not include credentials")
     if parts.query or parts.fragment:
