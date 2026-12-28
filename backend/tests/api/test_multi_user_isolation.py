@@ -9,8 +9,9 @@ advisory-locked per-user turn cap when `FLEET_TEST_ISOLATED_DB=1`.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
@@ -57,16 +58,20 @@ def _enable_neon_auth(runtime, *, admin_token: str | None = ADMIN_TOKEN) -> None
             "admin_user_ids": frozenset({CAROL.user_id}),
         }
     )
-    api.app.state.runtime = replace(
-        runtime,
-        settings=neon_settings,
-        auth_verifier=_FakeVerifier(
+    updates = {
+        "settings": neon_settings,
+        "auth_verifier": _FakeVerifier(
             {
                 "jwt-alice": ALICE,
                 "jwt-bob": BOB,
                 "jwt-carol": CAROL,
             }
         ),
+    }
+    api.app.state.runtime = (
+        replace(runtime, **updates)
+        if is_dataclass(runtime) and not isinstance(runtime, type)
+        else SimpleNamespace(**(vars(runtime) | updates))
     )
 
 

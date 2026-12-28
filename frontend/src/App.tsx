@@ -463,6 +463,7 @@ function renderAuthGate({
 }
 
 export default function App() {
+  const navigate = useNavigate()
   const [authConfig, setAuthConfig] = useState<RuntimeAuthConfig | null>(null)
   const [configError, setConfigError] = useState('')
   const [configAttempt, setConfigAttempt] = useState(0)
@@ -564,8 +565,9 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     if (authSession) await authSession.signOut()
     setToken('')
+    navigate('/', { replace: true })
     setAuthState({ kind: 'signed-out' })
-  }, [authSession])
+  }, [authSession, navigate])
 
   const handleBearerSubmit = useCallback(async (candidate: string): Promise<string | null> => {
     try {

@@ -213,12 +213,12 @@ async def _is_project_member(db: AsyncSession, project_id: UUID | None, user_id:
 async def _destination_project_id(
     db: AsyncSession, memory: store.Memory, target_scope: store.MemoryScope
 ) -> UUID | None:
-    if target_scope == "session":
-        if memory.origin_session_id is None:
-            return None
-        return await db.scalar(
+    if target_scope == "session" and memory.origin_session_id is not None:
+        session_pid = await db.scalar(
             select(store.Session.project_id).where(store.Session.id == memory.origin_session_id)
         )
+        if session_pid is not None:
+            return session_pid
     return await _origin_project_id(db, memory)
 
 
