@@ -112,7 +112,7 @@ the benchmark comparison. The wording used here was “For each row, copy
 current total and subtract the recorded benchmark to get the signed
 difference.” In development, this change took initial and revised turns
 from 0/8 to 8/8. All eight explicit overrides passed. See the
-[Milestone B record](PRD/PROGRESS.md#milestone-b-checkpoints).
+Milestone B record in `docs/PRD/PROGRESS.md` (last at `5aa8ba1a1`).
 
 These studies are finished. Git history holds their scripts (last at `ed82d5763`) and the
 dated evidence before December 18, 2026 (`docs/evaluation-baseline.md`).

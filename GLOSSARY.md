@@ -1,130 +1,78 @@
-# Fleet-RLM
+# Fleet-RLM glossary
 
-Fleet-RLM is a stateless, recursive agentic workspace where an agent solves tasks by executing Python over isolated session files, delegating bounded subtasks, and retaining curated long-term knowledge.
+A **project** groups related work. Each conversation in a project is a **thread**, called a **session** in the API. Sending a message starts a **turn**. Fleet records the execution as a **run**.
 
-## Language
+## Projects and threads
 
-### Sessions & Workspaces
+| Term | Meaning |
+| --- | --- |
+| **Workspace** | The shared environment for a Fleet deployment. Projects organize context within the workspace. A project boundary alone does not provide access control. |
+| **Project** | A collection of threads that share versioned files, approved knowledge and rules for which skills are available. |
+| **Thread (session)** | A conversation with its own messages, runs and files. Every thread belongs to one project. API routes and identifiers use `session` and `session_id`. |
+| **Context** | The project view for shared material. A turn can start without explicitly selecting any files. |
+| **Project revision** | A point in the project’s file history. A turn pins a revision so it can keep reading the same versions while the project changes. |
+| **Workspace settings** | Defaults shared across the deployment. A thread can override the default model. Infrastructure settings such as database connections come from the server configuration. |
 
-**Project**:
-A collection of Sessions sharing versioned files, approved knowledge and project policy. A Turn reads file versions at its pinned project revision.
+## Files and sources
 
-**Session**:
-A durable, user-owned conversation thread belonging to a Project that binds its episode history, runs, files, and optional model override together.
-The interface calls a Session a thread.
+A file can belong to a thread and also have a version in the project. Deleting the thread preserves versions the project still uses.
 
-**Workspace**:
-The isolated, persistent file environment belonging to a single Session, divided into uploaded inputs and generated artifacts.
-_Avoid_: Session workspace, project directory, scratchpad
+| Term | Meaning |
+| --- | --- |
+| **Input file** | A file made available to the agent for a task. Fleet stages inputs under `/workspace/files` in the sandbox. |
+| **Artifact** | A generated file the agent declares as an output. Fleet checks the file before publishing it with the answer. Scratch files stay out of the published results. |
+| **Project source** | A file added to the project as input for future work. Replacing it creates a new version at the same path. |
+| **Project result** | An artifact shared with the project after a successful turn. If someone edited the previous result, Fleet preserves the edit and leaves the new artifact in the thread for review. |
+| **File manifest** | The thread’s inventory of stored files, including sizes and content digests. The agent’s `files_manifest` also provides previews to help it discover project material. |
+| **Verified project file** | A specific version whose bytes Fleet checked against the stored digest. This establishes which file the agent opened. Claims about its contents still need evidence. |
+| **Sources** | The answer’s record of opened files, excerpts and supplied knowledge. A search hit or preview alone does not count as a citation. |
 
-**Input File**:
-A user-uploaded file stored in a Session's Workspace for inspection and analysis without mutation.
-_Avoid_: Attachment, upload, source doc
+See [project storage](docs/architecture.md#project-storage) for versioning, publication and cleanup.
 
-**Artifact**:
-An output file created by the agent inside a Session's Workspace during a Turn and surfaced to the user for download.
-_Avoid_: Output file, workspace artifact, deliverable
+## Execution and recursion
 
-**File Manifest**:
-The authoritative inventory of Input Files and Artifacts belonging to a Session, including content digests and sizes.
-_Avoid_: File index, directory listing, catalog
+| Term | Meaning |
+| --- | --- |
+| **Recursive language model (RLM)** | A DSPy program that can inspect data with Python, call tools and delegate parts of a task to other model calls. |
+| **Turn** | One user request and the work Fleet does in response. A turn can complete, fail or be cancelled. |
+| **Root run** | The top-level execution of a turn. Only one root can run per thread at a time. Fleet commits the answer and artifact references before reporting success. |
+| **Subagent** | A nested RLM that works on a delegated task with a fresh Python interpreter. Only the root can access thread history and project tools. |
+| **Sub-LM query** | A direct request to the submodel, individually or in a batch. It does not start another agent loop. |
+| **Recursion depth** | How far a subagent is nested below the root. The root is at depth zero. |
+| **Call budget** | DSPy’s allowance for model calls during execution. Iteration limits, recursion depth and optimizer scoring budgets are separate controls. |
+| **Sandbox** | The isolated Daytona environment where agent-written Python runs. Fleet keeps credentials on the host and durable files in storage. |
+| **Sandbox image** | The runtime and packages used to start a sandbox. The image can include read-only support files for bundled skills. |
+| **Execution context** | Python variables and objects available across steps in one interpreter. A fresh interpreter starts with fresh state. |
+| **Working context** | The task, inputs and earlier steps the model sees when choosing its next action. A displayed Python result can be truncated while the full object remains available in Python. |
+| **Conversation history** | Earlier completed exchanges supplied to a new turn within configured limits. Each turn starts its own step history. |
+| **Activity** | The thread’s record of model calls, Python steps and tool use. Fleet saves it for replay alongside the conversation. |
+| **Trace** | An optional MLflow record for diagnosing execution. Thread replay works without MLflow. |
 
-**Sandbox**:
-An isolated remote compute environment attached to a Session's Workspace where agent-authored Python executes safely.
-_Avoid_: Container, runner, VM, worker
+See [chat and workspace](docs/architecture.md#chat-and-workspace) and [tracing](docs/architecture.md#tracing).
 
-**Snapshot**:
-A pre-built, immutable runtime image containing the Python packages and read-only Skills used to boot new Sandboxes.
-_Avoid_: Base image, template, environment build
+## Skills and memory
 
-**Deployment Settings**:
-Global runtime defaults and mutable workspace-wide overrides shared across all Sessions in a deployment, distinct from read-only infrastructure configuration.
-_Avoid_: Workspace settings, global config, environment settings
+| Term | Meaning |
+| --- | --- |
+| **Skill** | Reusable instructions for a task. Bundled skills can include support files. Installed skills are single `SKILL.md` documents scoped to a project by default or shared globally. |
+| **Skill selection** | The selector evaluates eligible skills for a turn using the request, recent exchanges, file metadata and pins. Selection alone does not prove the agent followed the instructions. |
+| **Pinned skill** | A skill explicitly requested for a turn or included by project policy. Pinning does not grant extra tool permissions. |
+| **Memory** | A saved fact or procedure that Fleet can recall after approval. |
+| **Fact** | A piece of durable knowledge. Facts default to project scope and a reviewer can promote them to global scope. |
+| **Procedure** | A reusable method proposed through **Save as procedure**. A reviewer approves it for the source thread, its project or the whole workspace. |
+| **Memory scope** | Where an approved memory is eligible for recall. The API uses `session` for one thread, `project` for its project and `global` for the workspace. |
+| **Memory consolidation** | Background work after a successful turn that evaluates what is worth keeping and proposes or applies updates to saved facts. |
 
-### Execution & Recursion
+## Evaluation and optimization
 
-**Turn**:
-A single user prompt and its corresponding streamed assistant response within a Session, guarded so only one Turn executes per Session at a time.
-_Avoid_: Invocation, request, message exchange
+| Term | Meaning |
+| --- | --- |
+| **Program** | One of three components Fleet can evaluate or tune — the agent, skill selector or memory gate. |
+| **Decision model** | The model used by the skill selector and memory gate. It can differ from the model solving the task. |
+| **Evaluation** | Scoring a program on dataset cases. An evaluation-only run scores the current version without tuning it. |
+| **Optimization run** | An offline job that tunes a candidate and compares it with the current version on the same held-out cases. Choose **Use this version** to activate a result for chat. |
+| **Compiled program** | Saved DSPy predictor state for the agent, including instructions optimized by GEPA. Fleet binds models and tools when it runs the program. |
+| **Calibrated gate** | Decision settings tuned with ReAnchor for the skill selector or memory gate. Fleet falls back to defaults when the decision model or relevant criteria no longer match. |
+| **Holdout split** | Cases reserved for measuring performance after tuning. Training cases guide optimization. For the agent, validation cases guide candidate selection. |
 
-**Run**:
-A single recorded execution node inside a Turn's recursive execution tree, classified as a Root Run, Subagent Run, or Sub-LM Query.
-_Avoid_: Job, execution, task run
-
-**Root Run**:
-The top-level Run started for a Turn that owns the Session's single-writer lock and commits final history upon completion.
-_Avoid_: Parent turn, main job, top run
-
-**Subagent Run**:
-A recursive child Run delegated by a parent Run into a fresh Execution Context within the same Workspace and recursion depth limit.
-_Avoid_: Child agent, nested agent, helper worker
-
-**Sub-LM Query**:
-A direct single-step or batched language model call invoked from inside a Run to perform semantic map-reduce or structured extraction.
-_Avoid_: Sub-call, prompt query, model call
-
-**Execution Context**:
-An ephemeral Python interpreter memory space created fresh for a single Run and discarded afterward so in-memory variables never leak across Runs.
-_Avoid_: REPL session, kernel state, runtime cache
-
-**Working Context**:
-The inputs and recent action observations visible to the RLM when choosing its next action. Older observations may be shortened or dropped while Python variables remain available in the Execution Context.
-
-**Verified Project File**:
-A specific file revision whose bytes Fleet checked and staged for the Run. Reopening the same revision can reuse that copy. Verification of the file alone does not establish a claim about its contents.
-
-**Reasoning Trace**:
-The recorded model calls, action summaries, tool results and execution events available for a Run. A trace can contain truncated observations.
-_Avoid_: Trajectory log, debug stream, event feed
-
-**Episode History**:
-The bounded, replayable multi-turn conversation memory retained on a Session to keep subsequent Turns within token budgets.
-_Avoid_: Chat log, transcript, context buffer
-
-**Call Budget**:
-The shared upper bound on total Sub-LM Queries and Subagent Runs permitted across an entire Root Run tree.
-_Avoid_: Token limit, rate limit, quota
-
-**Recursion Depth**:
-The nesting level of a Run within a Turn's delegation tree, starting at zero for a Root Run and capped by a configured maximum.
-_Avoid_: Nesting level, hop count, stack depth
-
-### Skills & Memory
-
-**Skill**:
-A read-only, packaged bundle of domain instructions and optional supporting resources loaded progressively when relevant to a Turn.
-_Avoid_: Plugin, prompt template, tool pack
-
-**Skill Selection**:
-The per-Turn Decision step that scores eligible Skills using the request, recent exchanges, file metadata, pins and available project discovery tools. Selection alone does not establish that the Run used a Skill.
-_Avoid_: Skill routing, prompt matching, skill lookup
-
-**Pinned Skill**:
-A Skill explicitly requested by the user for a Turn, bypassing automatic Skill Selection.
-_Avoid_: Forced skill, mentioned skill, locked skill
-
-**Memory**:
-A concise, durable fact or procedure distilled from a completed Turn that can be retrieved in future Turns once approved.
-_Avoid_: Note, knowledge entry, fact snippet
-
-**Memory Scope**:
-The visibility boundary of a Memory. Facts default to `project` scope and can be explicitly promoted to `global` scope by a reviewer; procedures use `session`, `project`, or `global` scope.
-_Avoid_: Visibility, namespace, tenant scope
-
-**Memory Consolidation**:
-The asynchronous two-stage post-Turn process that judges whether a Turn produced durable knowledge, distills it into a candidate Memory, and auto-approves high-confidence facts or queues lower-confidence ones for human review.
-_Avoid_: Memory extraction, background indexing, auto-save
-
-### Optimization
-
-**Compiled Program**:
-A versioned, read-only prompt and reasoning state produced offline by optimizing the workspace agent against labeled examples and verified on a Holdout Split.
-_Avoid_: Optimization artifact, model checkpoint, tuned agent
-
-**Calibrated Gate**:
-A versioned, read-only decision threshold and label-weight configuration produced offline for Skill Selection or Memory Consolidation and tied to a pinned decision-model snapshot.
-_Avoid_: Gate artifact, classifier weights, routing config
-
-**Holdout Split**:
-A disjoint evaluation subset withheld from training and validation to verify whether an offline optimization run improves real generalization before saving.
-_Avoid_: Test file, eval set, benchmark split
+See the [evaluation guide](docs/evaluation.md) for datasets, scoring and version selection.
