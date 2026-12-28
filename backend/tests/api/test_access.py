@@ -36,7 +36,7 @@ async def test_auth(offline):
     assert (await offline.client.get("/api/skills/missing")).status_code == 404
 
     offline.settings.api_bearer_token = None
-    assert (await offline.client.get("/api/skills")).status_code == 401
+    assert (await offline.client.get("https://remote.example/api/skills")).status_code == 401
     local = "http://localhost:5173/api/skills"
     for headers, status in (
         ({"Origin": "http://localhost:5173"}, 200),
@@ -208,6 +208,12 @@ async def test_auth_config_and_me_across_modes(offline):
             "email": None,
             "name": None,
         }
+
+        # A remote caller with the workspace token is never an administrator.
+        remote_me = await offline.client.get("https://remote.example/api/auth/me")
+        assert remote_me.status_code == 200
+        assert remote_me.json()["is_admin"] is False
+        assert (await offline.client.get("https://remote.example/api/providers")).status_code == 403
 
         # Bearer mode with distinct provider_admin_token.
         api.app.state.runtime = replace(

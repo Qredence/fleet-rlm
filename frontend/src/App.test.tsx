@@ -55,10 +55,10 @@ const localMe: MeResponse = {
   name: null,
 }
 
-function makeJwt(expSeconds: number, suffix = 'sig'): string {
+function makeJwt(expSeconds: number, suffix = 'sig', sub = 'usr_1'): string {
   const encode = (value: object) =>
     btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-  return `${encode({ alg: 'EdDSA' })}.${encode({ sub: 'usr_1', exp: expSeconds })}.${suffix}`
+  return `${encode({ alg: 'EdDSA' })}.${encode({ sub, exp: expSeconds })}.${suffix}`
 }
 
 function LocationProbe() {
@@ -649,5 +649,159 @@ describe('App auth bootstrap and role routing', () => {
     await user.type(screen.getByLabelText('API bearer token'), 'valid-tok')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(await screen.findByText('Create your first project')).toBeTruthy()
+  })
+
+  describe('Neon Auth session lifecycle', () => {
+    const alice: MeResponse = {
+      user_id: 'neon:alice', auth_mode: 'neon_auth', auth_kind: 'neon_jwt',
+      is_admin: false, email: 'alice@example.com', name: 'Alice',
+    }
+
+    function stubNeonBackend(me: () => Response = () => json(alice)) {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/auth-config') {
+          return json({ auth_mode: 'neon_auth', neon_auth_url: 'https://auth.example.com', require_email_verification: false })
+        }
+        if (url === '/api/auth/me') return me()
+        if (url.startsWith('/api/')) return json([])
+        throw new Error(`Unexpected request: ${url}`)
+      })
+      vi.stubGlobal('fetch', fetchMock)
+      return fetchMock
+    }
+
+    function renderApp(path: string) {
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <App />
+          <LocationProbe />
+        </MemoryRouter>,
+      )
+    }
+
+    const validToken = (sub?: string, seconds = 600) =>
+      ({ data: { token: makeJwt(Math.floor(Date.now() / 1000) + seconds, 'sig', sub) }, error: null })
+
+    it('stays signed out when sign-out is slower than the navigation', async () => {
+      const user = userEvent.setup()
+      const fetchMock = stubNeonBackend()
+      neonClientMock.token.mockResolvedValue(validToken())
+      let confirmSignOut!: () => void
+      neonClientMock.signOut.mockImplementation(() => new Promise<void>((resolve) => { confirmSignOut = resolve }))
+      renderApp('/memories')
+
+      await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+      expect(await screen.findByRole('status', { name: 'Signing out' })).toBeTruthy()
+      expect(screen.queryByRole('heading', { name: 'Sign in' })).toBeNull()
+      confirmSignOut()
+
+      expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeTruthy()
+      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/'))
+      expect(neonClientMock.token).toHaveBeenCalledTimes(1)
+      expect(fetchMock.mock.calls.filter(([url]) => url === '/api/auth/me')).toHaveLength(1)
+    })
+
+    it('reports a failed sign-out and lets the user retry', async () => {
+      const user = userEvent.setup()
+      stubNeonBackend()
+      neonClientMock.token.mockResolvedValue(validToken())
+      neonClientMock.signOut.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      renderApp('/')
+
+      await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+      expect(await screen.findByText(/You are still signed in on this browser/)).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeTruthy()
+      expect(neonClientMock.signOut).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps the session and loaded data across route changes', async () => {
+      const user = userEvent.setup()
+      const fetchMock = stubNeonBackend()
+      neonClientMock.token.mockResolvedValue(validToken())
+      renderApp('/')
+      await user.click(await screen.findByRole('link', { name: 'Memories' }))
+      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/memories'))
+      await user.click(screen.getByRole('link', { name: 'Capabilities' }))
+      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/capabilities'))
+
+      const calls = (prefix: string) => fetchMock.mock.calls.filter(([url]) => String(url).startsWith(prefix))
+      expect(calls('/api/auth/me')).toHaveLength(1)
+      expect(calls('/api/projects?')).toHaveLength(1)
+      expect(neonClientMock.token).toHaveBeenCalledTimes(1)
+    })
+
+    it('offers a retry when the auth service is down at startup', async () => {
+      const user = userEvent.setup()
+      stubNeonBackend()
+      neonClientMock.token.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(validToken())
+      renderApp('/')
+      expect(await screen.findByText(/Unable to reach the sign-in service/)).toBeTruthy()
+      await user.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(await screen.findByText('Create your first project')).toBeTruthy()
+    })
+
+    it.each([
+      ['the browser drops the session', () => ({ data: null, error: null }), /did not keep the sign-in session/],
+      ['Fleet rejects the session', () => validToken(), /Fleet did not accept this sign-in/],
+    ])('explains a successful sign-in when %s', async (_case, token, message) => {
+      const user = userEvent.setup()
+      stubNeonBackend(() => json({ detail: 'Invalid bearer token' }, 401))
+      neonClientMock.token.mockResolvedValueOnce({ data: null, error: null }).mockImplementation(async () => token())
+      neonClientMock.signIn.email.mockResolvedValue({ data: {}, error: null })
+      renderApp('/')
+      await user.type(await screen.findByLabelText('Email'), 'alice@example.com')
+      await user.type(screen.getByLabelText('Password'), 'rightpass123')
+      await user.click(screen.getByRole('button', { name: 'Sign in' }))
+      expect(await screen.findByText(message)).toBeTruthy()
+    })
+
+    it('reloads as the new user when another tab switches the account', async () => {
+      const user = userEvent.setup()
+      let me = alice
+      stubNeonBackend(() => json(me))
+      // The first JWT is inside the refresh margin, so the next request refreshes it.
+      neonClientMock.token.mockResolvedValueOnce(validToken('alice', 30)).mockResolvedValue(validToken('alice', 30))
+      renderApp('/memories')
+      expect(await screen.findByText('Alice')).toBeTruthy()
+
+      me = { ...alice, user_id: 'neon:bob', name: 'Bob', email: 'bob@example.com' }
+      neonClientMock.token.mockResolvedValue(validToken('bob'))
+      await user.click(screen.getByRole('link', { name: 'Capabilities' }))
+      window.dispatchEvent(new Event('fleet-skills-changed'))
+
+      expect(await screen.findByText('Bob')).toBeTruthy()
+      expect(screen.queryByText('Alice')).toBeNull()
+      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/'))
+    })
+  })
+
+  it('explains local-only access instead of showing a sign-in form', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (
+      String(input) === '/auth-config' ? json(localConfig) : json({ detail: 'Invalid bearer token' }, 401)
+    )))
+    render(<MemoryRouter><App /></MemoryRouter>)
+    expect(await screen.findByRole('heading', { name: 'Local access only' })).toBeTruthy()
+    expect(screen.queryByLabelText('Email')).toBeNull()
+  })
+
+  it('unlocks administration in local mode with the administrator token', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const isAdmin = new Headers(init?.headers).get('Authorization') === 'Bearer admin-token'
+      if (url === '/auth-config') return json(localConfig)
+      if (url === '/api/auth/me') {
+        return json({ ...localMe, is_admin: isAdmin, auth_kind: isAdmin ? 'provider_admin' : 'local' })
+      }
+      if (url === '/api/settings') return json({ detail: 'Unavailable' }, 503)
+      return json([])
+    }))
+    render(<MemoryRouter><App /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Settings' }))
+    await user.type(await screen.findByLabelText('Administrator Token'), 'admin-token')
+    await user.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(await screen.findByRole('link', { name: 'Optimization' })).toBeTruthy()
   })
 })

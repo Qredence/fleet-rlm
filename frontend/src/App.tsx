@@ -387,9 +387,11 @@ function Workspace({
   )
 }
 
+// `leaveRoute` drops the previous user's page, such as a thread the next user cannot open.
 type AuthState =
-  | { kind: 'loading' }
-  | { kind: 'signed-out'; error?: string }
+  | { kind: 'loading'; leaveRoute?: boolean }
+  | { kind: 'signed-out'; error?: string; leaveRoute?: boolean }
+  | { kind: 'signing-out'; error?: string }
   | { kind: 'disabled' }
   | { kind: 'error'; message: string }
   | { kind: 'authenticated'; principal: MeResponse }
@@ -437,10 +439,28 @@ function renderAuthGate({
   if (authState.kind === 'error') {
     return <BootStatus title="Unable to verify session" error={authState.message} onRetry={onRetryAuth} />
   }
+  if (authState.kind === 'signing-out') {
+    return (
+      <BootStatus
+        title={authState.error ? 'Unable to sign out' : 'Signing out'}
+        error={authState.error}
+        onRetry={() => void onSignOut()}
+      />
+    )
+  }
   if (authState.kind === 'disabled') {
     return <AuthScreen key="disabled" mode="disabled" onSignOut={onSignOut} />
   }
   if (authState.kind === 'signed-out') {
+    if (authConfig.auth_mode === 'local') {
+      return (
+        <BootStatus
+          title="Local access only"
+          error="This server accepts direct connections from its own machine only. Open Fleet on that machine, or ask its operator to set up sign-in."
+          onRetry={onRetryAuth}
+        />
+      )
+    }
     if (authConfig.auth_mode === 'bearer') {
       return (
         <AuthScreen
@@ -453,10 +473,11 @@ function renderAuthGate({
     }
     return (
       <AuthScreen
-        key="sign-in"
+        key={`sign-in:${authState.error ?? ''}`}
         mode="sign-in"
         client={neonClient}
         requireEmailVerification={authConfig.require_email_verification}
+        initialError={authState.error}
         onAuthenticated={onAuthenticated}
       />
     )
@@ -472,7 +493,7 @@ export default function App() {
   const [configAttempt, setConfigAttempt] = useState(0)
   const [token, setToken] = useState(() => readStoredBearerToken())
   const [authState, setAuthState] = useState<AuthState>({ kind: 'loading' })
-  const [authAttempt, setAuthAttempt] = useState(0)
+  const [bootstrap, setBootstrap] = useState({ attempt: 0, afterForm: false })
   const [landing, setLanding] = useState(() => peekAuthLandingParams())
 
   useEffect(() => {
@@ -509,12 +530,23 @@ export default function App() {
     return getNeonAuthClient(authConfig.neon_auth_url)
   }, [authConfig])
 
+  // The router returns a new navigate function on every route change. Navigating from an effect
+  // keeps the auth session, its cached JWT and the API client alive across navigation.
+  const leaveRoute = 'leaveRoute' in authState && Boolean(authState.leaveRoute)
+  useEffect(() => {
+    if (leaveRoute && location.pathname !== '/') void navigate('/', { replace: true })
+  }, [leaveRoute, location.pathname, navigate])
+
   const transitionToSignedOut = useCallback((error?: string) => {
     clearBrowserAuthStorage()
     setToken('')
-    navigate('/', { replace: true })
-    setAuthState({ kind: 'signed-out', error })
-  }, [navigate])
+    setAuthState({ kind: 'signed-out', error, leaveRoute: true })
+  }, [])
+
+  const restartBootstrap = useCallback(({ afterForm = false, leaveRoute = false } = {}) => {
+    setAuthState({ kind: 'loading', leaveRoute })
+    setBootstrap(({ attempt }) => ({ attempt: attempt + 1, afterForm }))
+  }, [])
 
   const authSession = useMemo(() => {
     if (!authConfig) return null
@@ -525,8 +557,9 @@ export default function App() {
       onUnauthorized: () => {
         transitionToSignedOut(authConfig.auth_mode === 'bearer' ? 'Invalid bearer token' : undefined)
       },
+      onAccountChange: () => restartBootstrap({ leaveRoute: true }),
     })
-  }, [authConfig, neonClient, transitionToSignedOut])
+  }, [authConfig, neonClient, restartBootstrap, transitionToSignedOut])
 
   useEffect(() => {
     if (!authConfig || !authSession || hasResetLanding) return
@@ -537,12 +570,17 @@ export default function App() {
     const controller = new AbortController()
     const api = createApi(authSession.authFetch)
 
-    const bootstrap = async () => {
+    const loadPrincipal = async () => {
       if (authConfig.auth_mode === 'neon_auth') {
         const jwt = await authSession.getToken(false)
         if (controller.signal.aborted) return
         if (!jwt) {
-          setAuthState({ kind: 'signed-out' })
+          setAuthState({
+            kind: 'signed-out',
+            error: bootstrap.afterForm
+              ? 'Your browser did not keep the sign-in session. Allow cookies for the sign-in service, then try again.'
+              : undefined,
+          })
           return
         }
       }
@@ -552,10 +590,13 @@ export default function App() {
       }
     }
 
-    void bootstrap().catch((failure) => {
-      if (controller.signal.aborted) return
+    void loadPrincipal().catch((failure) => {
+      // An aborted load was replaced by a newer one, for example after an account change.
+      if (controller.signal.aborted || (failure instanceof DOMException && failure.name === 'AbortError')) return
       if (failure instanceof ApiError && failure.status === 401) {
-        transitionToSignedOut(authConfig.auth_mode === 'bearer' ? 'Invalid bearer token' : undefined)
+        transitionToSignedOut(authConfig.auth_mode === 'bearer'
+          ? 'Invalid bearer token'
+          : bootstrap.afterForm ? 'Fleet did not accept this sign-in. Contact your administrator.' : undefined)
         return
       }
       if (failure instanceof ApiError && failure.status === 403) {
@@ -565,11 +606,21 @@ export default function App() {
       setAuthState({ kind: 'error', message: errorMessage(failure) })
     })
     return () => controller.abort()
-  }, [authConfig, authSession, hasResetLanding, authAttempt, transitionToSignedOut])
+  }, [authConfig, authSession, hasResetLanding, bootstrap, transitionToSignedOut])
 
   const handleSignOut = useCallback(async () => {
-    transitionToSignedOut()
-    if (authSession) await authSession.signOut()
+    if (!authSession) return
+    // Leave the workspace now, but show the sign-in screen only once the session has ended.
+    setAuthState({ kind: 'signing-out' })
+    try {
+      await authSession.signOut()
+      transitionToSignedOut()
+    } catch {
+      setAuthState({
+        kind: 'signing-out',
+        error: 'You are still signed in on this browser because the sign-in service did not respond. Try again before you leave this device.',
+      })
+    }
   }, [authSession, transitionToSignedOut])
 
   const handleBearerSubmit = useCallback(async (candidate: string): Promise<string | null> => {
@@ -593,16 +644,13 @@ export default function App() {
     const cleaned = value.trim()
     writeStoredBearerToken(cleaned)
     setToken(cleaned)
-    if (authConfig?.auth_mode === 'bearer') {
-      if (!cleaned) {
-        authSession?.abortActiveRequests()
-        transitionToSignedOut()
-        return
-      }
-      setAuthState({ kind: 'loading' })
-      setAuthAttempt((current) => current + 1)
+    if (authConfig?.auth_mode === 'bearer' && !cleaned) {
+      authSession?.abortActiveRequests()
+      transitionToSignedOut()
+      return
     }
-  }, [authConfig?.auth_mode, authSession, transitionToSignedOut])
+    restartBootstrap()
+  }, [authConfig?.auth_mode, authSession, restartBootstrap, transitionToSignedOut])
 
   if (configError) {
     return (
@@ -639,21 +687,16 @@ export default function App() {
       if (location.pathname === '/auth/reset-password') {
         navigate('/', { replace: true })
       }
-      setAuthState({ kind: 'loading' })
-      setAuthAttempt((current) => current + 1)
+      restartBootstrap({ afterForm: true })
     },
-    onRetryAuth: () => {
-      setAuthState({ kind: 'loading' })
-      setAuthAttempt((current) => current + 1)
-    },
+    onRetryAuth: () => restartBootstrap(),
     onBearerSubmit: handleBearerSubmit,
     onSignOut: handleSignOut,
     onAuthenticated: () => {
       if (location.pathname === '/auth/reset-password') {
         navigate('/', { replace: true })
       }
-      setAuthState({ kind: 'loading' })
-      setAuthAttempt((current) => current + 1)
+      restartBootstrap({ afterForm: true })
     },
   })
   if (gate) return gate

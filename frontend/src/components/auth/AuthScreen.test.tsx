@@ -2,8 +2,8 @@
 import '@/test/dom'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
-import type { NeonAuthClient } from '@/lib/auth'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getNeonAuthClient, type NeonAuthClient } from '@/lib/auth'
 import { AuthScreen } from './AuthScreen'
 
 function mockClient(overrides: Partial<{
@@ -34,6 +34,10 @@ function mockClient(overrides: Partial<{
   } as unknown as NeonAuthClient
   return { client, fns }
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('AuthScreen', () => {
   it('signs in with email and password and shows non-enumerating error on failure', async () => {
@@ -242,5 +246,38 @@ describe('AuthScreen', () => {
     await user.type(screen.getByLabelText('API bearer token'), 'good-token')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(onBearerSubmit).toHaveBeenLastCalledWith('good-token')
+  })
+
+  // The installed client rewrites error codes, so these go through it instead of a mock.
+  it.each([
+    ['EMAIL_NOT_VERIFIED', 'Email not verified', 'Verify your email address to sign in.'],
+    ['BANNED_USER', 'You have been banned', 'Your account is disabled. Contact your administrator for access.'],
+    ['INVALID_EMAIL_OR_PASSWORD', 'Invalid email or password', 'Invalid email or password'],
+  ])('explains a %s response from the real client', async (code, message, shown) => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ code, message }, { status: 403 })))
+    render(<AuthScreen mode="sign-in" client={getNeonAuthClient('https://auth.example.com')} />)
+    await user.type(screen.getByLabelText('Email'), 'alice@example.com')
+    await user.type(screen.getByLabelText('Password'), 'rightpass123')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText(shown)).toBeTruthy()
+  })
+
+  it('asks for the code after a sign-up without a session, then for a sign-in after verifying', async () => {
+    const user = userEvent.setup()
+    const onAuthenticated = vi.fn()
+    const { client } = mockClient({
+      signUpEmail: vi.fn(async () => ({ data: { token: null, user: {} }, error: null })),
+      verifyEmail: vi.fn(async () => ({ data: { status: true, token: null }, error: null })),
+    })
+    render(<AuthScreen mode="sign-up" client={client} onAuthenticated={onAuthenticated} />)
+    await user.type(screen.getByLabelText('Name'), 'Alice')
+    await user.type(screen.getByLabelText('Email'), 'alice@example.com')
+    await user.type(screen.getByLabelText('Password'), 'secret1234')
+    await user.click(screen.getByRole('button', { name: 'Create account' }))
+    await user.type(await screen.findByLabelText('Verification code'), '654321')
+    await user.click(screen.getByRole('button', { name: 'Verify email' }))
+    expect(await screen.findByText('Email verified. Sign in to continue.')).toBeTruthy()
+    expect(onAuthenticated).not.toHaveBeenCalled()
   })
 })

@@ -352,12 +352,22 @@ async def test_verifier_jwks_stale_while_revalidate_503_and_unknown_kid_cooldown
             await verifier.verify(token1)
         assert exc.value.status == 503
 
+        # Requests inside the cooldown fail at once instead of queueing for their own fetch.
+        for result in await asyncio.gather(
+            *(verifier.verify(token) for token in (token1, token2, token1)),
+            return_exceptions=True,
+        ):
+            assert isinstance(result, AuthServiceUnavailableError)
+        assert requests == 1
+
         # Empty key set with empty cache -> 503.
+        clock_value += UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS
         mode = "empty"
         with pytest.raises(AuthServiceUnavailableError):
             await verifier.verify(token1)
 
         # Populate cache with kid-1.
+        clock_value += UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS
         mode = "k1"
         assert (await verifier.verify(token1)).user_id == "neon:usr_alice_123"
         requests_after_seed = requests

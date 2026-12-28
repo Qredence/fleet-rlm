@@ -307,7 +307,7 @@ async def test_offline_edit_policy_precheck_and_pruning(offline, monkeypatch):
 
     monkeypatch.setattr(http_projects.catalog, "edit_policy", fake_edit_policy)
 
-    # Previously non-empty allowlist emptied solely by deleted-global pruning -> None (inherit).
+    # An allowlist emptied by deleted-global pruning stays restricted; None would allow every Skill.
     resp = await offline.client.put(
         f"/api/projects/{alice_project.id}/policy",
         headers=ALICE_AUTH,
@@ -319,7 +319,7 @@ async def test_offline_edit_policy_precheck_and_pruning(offline, monkeypatch):
         },
     )
     assert resp.status_code == 200
-    assert saved_policies[-1].skill_allowlist is None
+    assert saved_policies[-1].skill_allowlist == []
     assert saved_policies[-1].default_pins == []
 
     # Explicitly submitted [] with zero pruned names stays [].

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  AuthUnavailableError,
   BEARER_TOKEN_KEY,
   clearAuthLandingParams,
   consumeAuthLandingParams,
@@ -12,10 +13,10 @@ import {
   type TokenProvider,
 } from './auth'
 
-function makeJwt(expSeconds: number): string {
+function makeJwt(expSeconds: number, sub = 'usr_1'): string {
   const encode = (value: object) =>
     btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-  return `${encode({ alg: 'EdDSA' })}.${encode({ sub: 'usr_1', exp: expSeconds })}.sig`
+  return `${encode({ alg: 'EdDSA' })}.${encode({ sub, exp: expSeconds })}.sig`
 }
 
 beforeEach(() => {
@@ -346,5 +347,88 @@ describe('createAuthSession', () => {
     // Subsequent getToken fetches fresh token rather than reusing cleared cache.
     await session.getToken()
     expect(tokenFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps an unexpired JWT through an auth outage and only a 401 or empty token ends the session', async () => {
+    let nowMs = 1_000_000_000_000
+    const jwt = makeJwt(nowMs / 1000 + 100)
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: jwt }, error: null })
+      .mockRejectedValue(Object.assign(new Error('Bad gateway'), { status: 502 }))
+    const onUnauthorized = vi.fn()
+    const baseFetch = vi.fn<typeof fetch>(async () => Response.json({ ok: true }))
+    const session = createAuthSession({
+      mode: 'neon_auth', client: { token: tokenFn }, baseFetch, onUnauthorized, now: () => nowMs,
+    })
+    await session.getToken()
+
+    // 50 seconds left: the proactive refresh fails, but the JWT still works.
+    nowMs += 50_000
+    await session.authFetch('/api/one')
+    expect(tokenFn).toHaveBeenCalledTimes(2)
+    expect(new Headers(baseFetch.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe(`Bearer ${jwt}`)
+
+    // Expired: report the outage instead of sending an unauthenticated request.
+    nowMs += 60_000
+    await expect(session.authFetch('/api/two')).rejects.toBeInstanceOf(AuthUnavailableError)
+    expect(baseFetch).toHaveBeenCalledTimes(1)
+    expect(onUnauthorized).not.toHaveBeenCalled()
+
+    // The client reports the server's own status in the nested error.
+    tokenFn.mockRejectedValueOnce(Object.assign(new Error('No session'), { status: 500, error: { status: 401 } }))
+    expect(await session.getToken()).toBeNull()
+  })
+
+  it('does not sign out when the backend rejects a JWT during an auth outage', async () => {
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: makeJwt(Date.now() / 1000 + 600) }, error: null })
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const onUnauthorized = vi.fn()
+    const session = createAuthSession({
+      mode: 'neon_auth',
+      client: { token: tokenFn },
+      baseFetch: vi.fn<typeof fetch>(async () => new Response('expired', { status: 401 })),
+      onUnauthorized,
+    })
+    await expect(session.authFetch('/api/one')).rejects.toBeInstanceOf(AuthUnavailableError)
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
+  it('never sends a request with the JWT of an account switched in another tab', async () => {
+    let nowMs = 1_000_000_000_000
+    const bobJwt = makeJwt(nowMs / 1000 + 900, 'bob')
+    const tokenFn = vi.fn()
+      .mockResolvedValueOnce({ data: { token: makeJwt(nowMs / 1000 + 100, 'alice') }, error: null })
+      .mockResolvedValueOnce({ data: { token: bobJwt }, error: null })
+    const onAccountChange = vi.fn()
+    const baseFetch = vi.fn<typeof fetch>(async () => Response.json({ ok: true }))
+    const session = createAuthSession({
+      mode: 'neon_auth', client: { token: tokenFn }, baseFetch, onAccountChange, now: () => nowMs,
+    })
+    await session.getToken()
+
+    nowMs += 50_000
+    await expect(session.authFetch('/api/projects', { method: 'POST' })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(baseFetch).not.toHaveBeenCalled()
+    expect(onAccountChange).toHaveBeenCalledOnce()
+    expect(await session.getToken()).toBe(bobJwt)
+  })
+
+  it('rejects signOut until the auth server confirms it', async () => {
+    const signOut = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({ data: null, error: { status: 503 } })
+      .mockResolvedValueOnce({ data: { success: true }, error: null })
+    const session = createAuthSession({ mode: 'neon_auth', client: { token: vi.fn(), signOut } })
+    await expect(session.signOut()).rejects.toBeInstanceOf(AuthUnavailableError)
+    await expect(session.signOut()).rejects.toBeInstanceOf(AuthUnavailableError)
+    await expect(session.signOut()).resolves.toBeUndefined()
+  })
+
+  it('sends a stored administrator token in local mode', async () => {
+    const baseFetch = vi.fn<typeof fetch>(async () => Response.json({ ok: true }))
+    const session = createAuthSession({ mode: 'local', getBearerToken: () => 'admin-token', baseFetch })
+    await session.authFetch('/api/providers')
+    expect(new Headers(baseFetch.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer admin-token')
   })
 })

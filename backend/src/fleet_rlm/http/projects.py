@@ -153,29 +153,26 @@ async def edit_policy(
         previous_pins = set(existing.default_pins)
     known = (await skill_registry(runtime, project_id)).pin_names()
 
-    def canonical(names: list[str], persisted: set[str]) -> tuple[list[str], bool]:
+    def canonical(names: list[str], persisted: set[str]) -> list[str]:
         kept: list[str] = []
         unknown: list[str] = []
-        pruned = False
         for name in names:
             if name in known:
                 kept.append(known[name].name)
-            elif name in persisted:
-                pruned = True
-            else:
+            elif name not in persisted:
                 unknown.append(name)
         if unknown:
             raise HTTPException(422, f"Unknown Skill: {', '.join(sorted(set(unknown)))}")
-        return list(dict.fromkeys(kept)), pruned
+        return list(dict.fromkeys(kept))
 
     try:
-        skill_allowlist: list[str] | None = None
-        if payload.skill_allowlist is not None:
-            allowlist_names, allowlist_pruned = canonical(
-                payload.skill_allowlist, previous_allowlist
-            )
-            skill_allowlist = None if allowlist_pruned and not allowlist_names else allowlist_names
-        default_pins, _ = canonical(payload.default_pins, previous_pins)
+        # Pruning deleted Skills may leave an empty list. Keep it: None would allow every Skill.
+        skill_allowlist = (
+            None
+            if payload.skill_allowlist is None
+            else canonical(payload.skill_allowlist, previous_allowlist)
+        )
+        default_pins = canonical(payload.default_pins, previous_pins)
         policy = catalog.Policy(
             instructions=payload.instructions,
             skill_allowlist=skill_allowlist,

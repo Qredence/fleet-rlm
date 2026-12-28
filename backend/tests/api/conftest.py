@@ -168,7 +168,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
         reap.assert_awaited_once_with(store, settings.stale_run_timeout_seconds)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=api.app),
-            base_url="https://test",
+            base_url="http://localhost",
             headers=AUTH,
         ) as client:
             yield SimpleNamespace(
@@ -215,6 +215,6 @@ async def workspace_api(postgres, monkeypatch, settings):
     )
     monkeypatch.setattr(api.app.state, "runtime", runtime, raising=False)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=api.app), base_url="https://test", headers=AUTH
+        transport=httpx.ASGITransport(app=api.app), base_url="http://localhost", headers=AUTH
     ) as client:
         yield client, runtime

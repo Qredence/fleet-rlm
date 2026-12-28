@@ -879,8 +879,22 @@ async def execute(args, report, save):
         base_url=args.url, headers=headers, timeout=180
     ) as client:
         pilot = Pilot(client, MlflowClient(settings.mlflow_tracking_uri))
-        server = (await pilot.call("GET", "/api/settings")).json()
+        # Only an administrator can read the deployment status.
+        admin_token = settings.provider_admin_token
+        server = (
+            await pilot.call(
+                "GET",
+                "/api/settings",
+                headers={"Authorization": f"Bearer {admin_token.get_secret_value()}"}
+                if admin_token
+                else None,
+            )
+        ).json()
         status = server["status"]
+        if status is None:
+            raise ValueError(
+                "Set FLEET_PROVIDER_ADMIN_TOKEN to the deployment's administrator token"
+            )
         if (
             settings.mlflow_experiment.strip() in {"", "Default", DEFAULT_EXPERIMENT}
             or status["daytona_image"] != settings.daytona_image

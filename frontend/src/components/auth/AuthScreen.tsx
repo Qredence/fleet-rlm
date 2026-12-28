@@ -3,7 +3,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import type { NeonAuthClient } from '@/lib/auth'
+import { readAuthError, type NeonAuthClient } from '@/lib/auth'
 
 export type AuthScreenMode =
   | 'sign-in'
@@ -64,34 +64,8 @@ function StatusMessages({ error, notice }: { error: string; notice: string }) {
   )
 }
 
-interface ParsedAuthError {
-  code?: string
-  status?: number
-  message?: string
-}
-
-function readErrorRecord(value: unknown): ParsedAuthError {
-  if (!value || typeof value !== 'object') return {}
-  const record = value as Record<string, unknown>
-  const nested = record.error && typeof record.error === 'object'
-    ? record.error as Record<string, unknown>
-    : null
-  const rawCode = typeof record.code === 'string'
-    ? record.code
-    : (nested && typeof nested.code === 'string' ? nested.code : undefined)
-  const rawStatus = typeof record.status === 'number'
-    ? record.status
-    : (nested && typeof nested.status === 'number' ? nested.status : undefined)
-  const rawMessage = typeof record.message === 'string' && record.message.trim()
-    ? record.message.trim()
-    : (nested && typeof nested.message === 'string' && nested.message.trim()
-      ? nested.message.trim()
-      : undefined)
-  return { code: rawCode?.toUpperCase(), status: rawStatus, message: rawMessage }
-}
-
 function authErrorMessage(value: unknown, fallback: string): string {
-  return readErrorRecord(value).message ?? fallback
+  return readAuthError(value).message ?? fallback
 }
 
 const RESET_LINK_ERROR_MESSAGES: Record<string, string> = {
@@ -111,7 +85,7 @@ function classifySignInError(failure: unknown): {
   verifyEmail?: boolean
   message: string
 } {
-  const parsed = readErrorRecord(failure)
+  const parsed = readAuthError(failure)
   if (parsed.code === 'EMAIL_NOT_VERIFIED') {
     return { verifyEmail: true, message: 'Verify your email address to sign in.' }
   }
@@ -124,9 +98,10 @@ function classifySignInError(failure: unknown): {
   return { message: 'Invalid email or password' }
 }
 
-function SignInForm({ client, notice, onAuthenticated, onVerify, onSwitch }: {
+function SignInForm({ client, notice, initialError, onAuthenticated, onVerify, onSwitch }: {
   client?: NeonAuthClient
   notice: string
+  initialError: string
   onAuthenticated?: () => void
   onVerify: (email: string, nextNotice?: string) => void
   onSwitch: (mode: AuthScreenMode) => void
@@ -136,7 +111,7 @@ function SignInForm({ client, notice, onAuthenticated, onVerify, onSwitch }: {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError)
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -244,7 +219,8 @@ function SignUpForm({ client, requireEmailVerification, onAuthenticated, onVerif
         setError(authErrorMessage(result, 'Could not create account.'))
         return
       }
-      if (requireEmailVerification) {
+      // A null token means that Neon Auth created the account without a session.
+      if (requireEmailVerification || (result.data as { token?: string | null } | null)?.token === null) {
         onVerify(trimmedEmail)
         return
       }
@@ -310,11 +286,12 @@ function SignUpForm({ client, requireEmailVerification, onAuthenticated, onVerif
   )
 }
 
-function VerifyEmailForm({ client, email, initialNotice, onAuthenticated, onSwitch }: {
+function VerifyEmailForm({ client, email, initialNotice, onAuthenticated, onVerified, onSwitch }: {
   client?: NeonAuthClient
   email: string
   initialNotice?: string
   onAuthenticated?: () => void
+  onVerified: () => void
   onSwitch: (mode: AuthScreenMode) => void
 }) {
   const codeId = useId()
@@ -333,6 +310,10 @@ function VerifyEmailForm({ client, email, initialNotice, onAuthenticated, onSwit
       const result = await client.emailOtp.verifyEmail({ email, otp: otp.trim() })
       if (result.error) {
         setError(authErrorMessage(result, 'Invalid verification code.'))
+        return
+      }
+      if ((result.data as { token?: string | null } | null)?.token === null) {
+        onVerified()
         return
       }
       onAuthenticated?.()
@@ -654,6 +635,7 @@ export function AuthScreen({
   const [mode, setMode] = useState<AuthScreenMode>(initialMode)
   const [verifyEmail, setVerifyEmail] = useState('')
   const [notice, setNotice] = useState('')
+  const [error, setError] = useState(initialError)
   const headingRef = useRef<HTMLHeadingElement>(null)
   const hasMounted = useRef(false)
   const meta = modeMeta[mode]
@@ -668,6 +650,7 @@ export function AuthScreen({
 
   function switchMode(next: AuthScreenMode, nextNotice = '') {
     setNotice(nextNotice)
+    setError('')
     setMode(next)
   }
 
@@ -682,6 +665,7 @@ export function AuthScreen({
         <SignInForm
           client={client}
           notice={notice}
+          initialError={error}
           onAuthenticated={onAuthenticated}
           onVerify={enterVerifyEmail}
           onSwitch={(next) => switchMode(next)}
@@ -702,6 +686,7 @@ export function AuthScreen({
           email={verifyEmail}
           initialNotice={notice}
           onAuthenticated={onAuthenticated}
+          onVerified={() => switchMode('sign-in', 'Email verified. Sign in to continue.')}
           onSwitch={(next) => switchMode(next)}
         />
       )}
@@ -724,7 +709,7 @@ export function AuthScreen({
         />
       )}
       {mode === 'disabled' && <DisabledView onSignOut={onSignOut} />}
-      {mode === 'bearer' && <BearerForm initialError={initialError} onBearerSubmit={onBearerSubmit} />}
+      {mode === 'bearer' && <BearerForm initialError={error} onBearerSubmit={onBearerSubmit} />}
     </AuthCard>
   )
 }

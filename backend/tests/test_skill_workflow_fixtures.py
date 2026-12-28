@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import dspy
 import pytest
+from pydantic import SecretStr
 
 from fleet_rlm.evals import rlm_metric
 from fleet_rlm.skills import SkillRegistry
@@ -378,6 +379,7 @@ def test_project_live_run_continues_past_misses(monkeypatch, tmp_path):
     execute = pilot["execute"]
     settings = SimpleNamespace(
         api_bearer_token=None,
+        provider_admin_token=None,
         mlflow_tracking_uri="http://mlflow",
         daytona_image="img_study",
         mlflow_experiment="study",
@@ -685,13 +687,17 @@ def test_migration_trace_accepts_usage_from_a_later_batch(migration, monkeypatch
     assert "trace_error" not in turn
 
 
-async def test_migration_keeps_setup_and_cleanup_failures(migration, monkeypatch, tmp_path):
+@pytest.mark.parametrize("admin_token", [SecretStr("admin"), None])
+async def test_migration_keeps_setup_and_cleanup_failures(
+    migration, monkeypatch, tmp_path, admin_token
+):
     from contextlib import nullcontext
 
     import httpx
 
     def reply(request):
         if request.url.path == "/api/settings":
+            is_admin = request.headers.get("Authorization") == "Bearer admin"
             return httpx.Response(
                 200,
                 json={
@@ -707,7 +713,7 @@ async def test_migration_keeps_setup_and_cleanup_failures(migration, monkeypatch
                         ),
                         1,
                     ),
-                    "status": {"mlflow_experiment": "test"},
+                    "status": {"mlflow_experiment": "test"} if is_admin else None,
                 },
             )
         if request.url.path == "/api/projects":
@@ -723,13 +729,19 @@ async def test_migration_keeps_setup_and_cleanup_failures(migration, monkeypatch
     monkeypatch.setattr(
         migration,
         "Settings",
-        lambda: SimpleNamespace(mlflow_tracking_uri="test", api_bearer_token=None),
+        lambda: SimpleNamespace(
+            mlflow_tracking_uri="test", api_bearer_token=None, provider_admin_token=admin_token
+        ),
     )
     monkeypatch.setattr(migration, "make_daytona_client", lambda _: nullcontext())
     monkeypatch.setattr(migration.mlflow, "set_tracking_uri", lambda _: None)
     tracker = Mock()
     tracker.get_experiment_by_name.return_value.experiment_id = "1"
     monkeypatch.setattr(migration.mlflow, "MlflowClient", lambda: tracker)
+    if admin_token is None:
+        with pytest.raises(ValueError, match="FLEET_PROVIDER_ADMIN_TOKEN"):
+            await migration.run_daytona_migration("http://test", tmp_path, 1)
+        return
     assert not await migration.run_daytona_migration("http://test", tmp_path, 1)
     report = json.loads((tmp_path / "daytona-v2.json").read_text())
     assert report["complete"] is True

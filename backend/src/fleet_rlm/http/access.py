@@ -87,7 +87,8 @@ def _bearer_principal(
         )
     return Principal(
         user_id=WORKSPACE_USER_ID,
-        is_admin=settings.provider_admin_token is None,
+        # Remote callers always need the separate administrator token.
+        is_admin=local and settings.provider_admin_token is None,
         auth_kind="workspace_bearer",
     )
 

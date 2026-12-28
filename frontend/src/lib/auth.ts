@@ -146,16 +146,51 @@ export async function fetchAuthConfig(
   }
 }
 
-export function decodeJwtExpiryMs(token: string): number | null {
+function decodeJwtClaims(token: string): { exp?: unknown; sub?: unknown } {
   const parts = token.split('.')
-  if (parts.length !== 3) return null
+  if (parts.length !== 3) return {}
   try {
     const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/')
     const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=')
-    const payload = JSON.parse(atob(padded)) as { exp?: unknown }
-    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null
+    return JSON.parse(atob(padded)) as { exp?: unknown; sub?: unknown }
   } catch {
-    return null
+    return {}
+  }
+}
+
+export function decodeJwtExpiryMs(token: string): number | null {
+  const { exp } = decodeJwtClaims(token)
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : null
+}
+
+function decodeJwtSubject(token: string): string | null {
+  const { sub } = decodeJwtClaims(token)
+  return typeof sub === 'string' && sub ? sub : null
+}
+
+export interface ParsedAuthError {
+  code?: string
+  status?: number
+  message?: string
+}
+
+// The Neon Auth client renames codes and statuses on the error itself and keeps
+// the server's own values in the nested `error`, so read the nested record first.
+export function readAuthError(value: unknown): ParsedAuthError {
+  if (!value || typeof value !== 'object') return {}
+  const outer = value as Record<string, unknown>
+  const nested = outer.error && typeof outer.error === 'object' ? outer.error as Record<string, unknown> : {}
+  const code = [nested.code, outer.code].find((item) => typeof item === 'string') as string | undefined
+  const status = [nested.status, outer.status].find((item) => typeof item === 'number') as number | undefined
+  const message = [nested.message, outer.message]
+    .find((item) => typeof item === 'string' && item.trim()) as string | undefined
+  return { code: code?.toUpperCase(), status, message: message?.trim() }
+}
+
+export class AuthUnavailableError extends Error {
+  constructor() {
+    super('Unable to reach the sign-in service. Check your connection and try again.')
+    this.name = 'AuthUnavailableError'
   }
 }
 
@@ -198,6 +233,8 @@ export interface AuthSessionOptions {
   client?: TokenProvider
   getBearerToken?: () => string
   onUnauthorized?: () => void
+  /** Another tab changed the account behind the shared session cookie. */
+  onAccountChange?: () => void
   baseFetch?: typeof fetch
   now?: () => number
 }
@@ -206,7 +243,8 @@ export interface AuthSession {
   authFetch: AuthFetch
   getToken: (force?: boolean) => Promise<string | null>
   clearCache: () => void
-  abortActiveRequests: () => void
+  abortActiveRequests: (reason?: string) => void
+  /** Rejects when the auth server has not confirmed that the session ended. */
   signOut: () => Promise<void>
 }
 
@@ -216,12 +254,14 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     client,
     getBearerToken = () => '',
     onUnauthorized,
+    onAccountChange,
     baseFetch = fetch,
     now = () => Date.now(),
   } = options
 
   let cachedToken: string | null = null
   let cachedExpMs: number | null = null
+  let subject: string | null = null
   let inflightRefresh: Promise<string | null> | null = null
   let sessionEpoch = 0
   let workspaceAbort = new AbortController()
@@ -230,36 +270,41 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     sessionEpoch += 1
     cachedToken = null
     cachedExpMs = null
+    subject = null
     inflightRefresh = null
   }
 
-  function abortActiveRequests() {
+  function abortActiveRequests(reason = 'Signed out') {
     const previous = workspaceAbort
     workspaceAbort = new AbortController()
-    previous.abort(new DOMException('Signed out', 'AbortError'))
+    previous.abort(new DOMException(reason, 'AbortError'))
   }
 
+  // Resolves to null only when the auth server says there is no session.
   async function runRefresh(epoch: number): Promise<string | null> {
     if (!client) return null
+    let nextToken: string | null = null
     try {
       const result = await client.token()
-      const nextToken = result?.data?.token
+      if (result?.error) throw result.error
+      nextToken = result?.data?.token || null
+    } catch (failure) {
       if (epoch !== sessionEpoch) return null
-      if (typeof nextToken === 'string' && nextToken.length > 0 && !result.error) {
-        cachedToken = nextToken
-        cachedExpMs = decodeJwtExpiryMs(nextToken)
-        return nextToken
-      }
-      cachedToken = null
-      cachedExpMs = null
-      return null
-    } catch {
-      if (epoch === sessionEpoch) {
-        cachedToken = null
-        cachedExpMs = null
-      }
-      return null
+      if (readAuthError(failure).status !== 401) throw new AuthUnavailableError()
     }
+    if (epoch !== sessionEpoch) return null
+    const nextSubject = nextToken ? decodeJwtSubject(nextToken) : null
+    const accountChanged = subject !== null && nextSubject !== null && nextSubject !== subject
+    cachedToken = nextToken
+    cachedExpMs = nextToken ? decodeJwtExpiryMs(nextToken) : null
+    subject = nextSubject ?? subject
+    if (accountChanged) {
+      // Requests waiting on this refresh belong to the previous account.
+      abortActiveRequests('Account changed')
+      onAccountChange?.()
+      throw new DOMException('Account changed', 'AbortError')
+    }
+    return nextToken
   }
 
   function refreshJwt(): Promise<string | null> {
@@ -267,22 +312,30 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     if (!client) return Promise.resolve(null)
     const request = runRefresh(sessionEpoch)
     inflightRefresh = request
-    void request.finally(() => {
+    const settle = () => {
       if (inflightRefresh === request) inflightRefresh = null
-    })
+    }
+    void request.then(settle, settle)
     return request
   }
 
   async function getToken(force = false): Promise<string | null> {
-    if (mode === 'local') return null
-    if (mode === 'bearer') {
+    if (mode !== 'neon_auth') {
       const stored = getBearerToken().trim()
       return stored || null
     }
     if (!force && cachedToken && isTokenFresh(cachedExpMs, now())) {
       return cachedToken
     }
-    return refreshJwt()
+    try {
+      return await refreshJwt()
+    } catch (failure) {
+      // The refresh runs ahead of expiry, so an outage need not end the session yet.
+      if (failure instanceof AuthUnavailableError && cachedToken && cachedExpMs !== null && cachedExpMs > now()) {
+        return cachedToken
+      }
+      throw failure
+    }
   }
 
   async function refreshAfterUnauthorized(failedToken: string | null): Promise<string | null> {
@@ -301,7 +354,9 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     return requestSignal
   }
 
-  function handleUnauthorized() {
+  function handleUnauthorized(signal: AbortSignal) {
+    // An aborted request belongs to a session that has already ended or changed.
+    if (signal.aborted) return
     clearCache()
     abortActiveRequests()
     onUnauthorized?.()
@@ -317,17 +372,17 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     })
     if (response.status !== 401) return response
     if (mode !== 'neon_auth') {
-      if (mode === 'bearer') handleUnauthorized()
+      if (mode === 'bearer') handleUnauthorized(signal)
       return response
     }
     if (signal.aborted) return response
     if (!token || !isReplayableRequest(input, init)) {
-      handleUnauthorized()
+      handleUnauthorized(signal)
       return response
     }
     const refreshed = await refreshAfterUnauthorized(token)
     if (!refreshed) {
-      handleUnauthorized()
+      handleUnauthorized(signal)
       return response
     }
     await response.body?.cancel().catch(() => {})
@@ -337,7 +392,7 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       signal,
     })
     if (retryResponse.status === 401) {
-      handleUnauthorized()
+      handleUnauthorized(signal)
     }
     return retryResponse
   }
@@ -346,12 +401,12 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     clearCache()
     clearBrowserAuthStorage()
     abortActiveRequests()
-    if (mode === 'neon_auth' && client?.signOut) {
-      try {
-        await client.signOut()
-      } catch {
-        // Local cleanup always succeeds even if the auth server is unreachable.
-      }
+    if (mode !== 'neon_auth' || !client?.signOut) return
+    try {
+      const result = await client.signOut() as { error?: unknown } | null | undefined
+      if (result?.error) throw result.error
+    } catch (failure) {
+      if (readAuthError(failure).status !== 401) throw new AuthUnavailableError()
     }
   }
 

@@ -239,7 +239,9 @@ function UnclaimedProjectsBanner({ count }: { count: number }) {
   )
 }
 
-function BearerTokenRow({ token, tokenDraft, showToken, onDraftChange, onToggleShow, onApply }: {
+function BearerTokenRow({ label, rejected, token, tokenDraft, showToken, onDraftChange, onToggleShow, onApply }: {
+  label: string
+  rejected: boolean
   token: string
   tokenDraft: string
   showToken: boolean
@@ -250,8 +252,9 @@ function BearerTokenRow({ token, tokenDraft, showToken, onDraftChange, onToggleS
   const tokenId = useId()
   const tokenHintId = `${tokenId}-description`
   return (
-    <SettingRow label="API Bearer Token" id={tokenId} description={
-      <>Stored in this browser tab’s <code>sessionStorage</code> only.</>
+    <SettingRow label={label} id={tokenId} description={rejected
+      ? 'The server did not accept this token. Check it and apply it again.'
+      : <>Stored in this browser tab’s <code>sessionStorage</code> only.</>
     }>
       <div className="flex max-w-full items-center gap-2">
         <InputGroup>
@@ -917,9 +920,12 @@ export function SettingsDialogBody({
     })
   }
 
+  // A local server asks for a token only when its operator set a separate administrator token.
+  const showTokenField = authMode === 'bearer'
+    || (authMode === 'local' && (!isAdmin || principal.auth_kind === 'provider_admin'))
   const rawSection = visibleNavigation.find(section => section.value === activeTab) ?? visibleNavigation[0]
   const currentSection = !isAdmin && rawSection.value === 'general'
-    ? { ...rawSection, description: authMode === 'bearer' ? 'Appearance and API access.' : 'Appearance preferences.' }
+    ? { ...rawSection, description: showTokenField ? 'Appearance and API access.' : 'Appearance preferences.' }
     : !isAdmin && rawSection.value === 'limits'
       ? { ...rawSection, description: 'Workspace limits managed by your administrator.' }
       : rawSection
@@ -991,8 +997,10 @@ export function SettingsDialogBody({
                   </Select>
                 </SettingRow>
 
-                {authMode === 'bearer' && (
+                {showTokenField && (
                   <BearerTokenRow
+                    label={authMode === 'local' ? 'Administrator Token' : 'API Bearer Token'}
+                    rejected={authMode === 'local' && !isAdmin && token !== ''}
                     token={token}
                     tokenDraft={tokenDraft}
                     showToken={showToken}
@@ -1002,7 +1010,7 @@ export function SettingsDialogBody({
                       const cleaned = tokenDraft.trim()
                       setTokenDraft(cleaned)
                       onTokenChange(cleaned)
-                      setNotice('API bearer token updated for this tab.')
+                      setNotice('Token updated for this tab.')
                     }}
                   />
                 )}

@@ -202,8 +202,8 @@ class NeonAuthVerifier:
         try:
             keys = await self._fetch_keys()
         except (httpx.HTTPError, ValueError, jwt.PyJWTError) as error:
+            self._last_failed_refresh_at = self._clock()
             if self._keys:
-                self._last_failed_refresh_at = self._clock()
                 logger.warning("JWKS refresh failed; serving stale cached keys: %s", error)
                 return
             raise AuthServiceUnavailableError() from error
@@ -221,6 +221,9 @@ class NeonAuthVerifier:
             if self._should_refresh(now):
                 await self._refresh_locked(now=now, forced=False)
                 refreshed = True
+            if not self._keys:
+                # A recent fetch failed. Queued requests fail now instead of each timing out.
+                raise AuthServiceUnavailableError()
             key = self._keys.get(kid)
             if key is not None:
                 return key
