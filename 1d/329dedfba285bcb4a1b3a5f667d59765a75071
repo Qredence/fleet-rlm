@@ -1,0 +1,22 @@
+backend/src/fleet_rlm/llm/catalog.py
+  h_f276322eb5eb9f 136,145,198-200,210,245
+backend/src/fleet_rlm/llm/gateway.py
+  h_f276322eb5eb9f 14,28,89,111-113,385-387,395-398
+backend/tests/api/test_neon_ai_gateway_api.py
+  h_f276322eb5eb9f 209-210,218,234-239
+backend/tests/test_neon_ai_gateway.py
+  h_f276322eb5eb9f 721-722
+backend/tests/test_onboarding.py
+  h_f276322eb5eb9f 247,298-314
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1d329dedfba285bcb4a1b3a5f667d59765a75071",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
