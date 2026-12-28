@@ -64,7 +64,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     monkeypatch.setattr(memories_api, "refine_turn", predict)
 
-    async def save(_db, sid, source_id, **fields):
+    async def save(_db, sid, source_id, *, user_id, **fields):
         assert (sid, source_id) == (session_id, run_id)
         record = db.Memory(
             kind="procedure",
@@ -88,7 +88,7 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     assert (await save_procedure(headers={"Authorization": ""})).status_code == 401
     assert (await save_procedure()).status_code == 404
-    lookup.assert_awaited_once_with(offline.store, session_id, run_id)
+    lookup.assert_awaited_once_with(offline.store, session_id, run_id, user_id="fleet:workspace")
     lookup.return_value = run, None
     assert (await save_procedure()).status_code == 409
     run.status = "completed"
@@ -565,7 +565,7 @@ async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(
     lookup = AsyncMock(return_value=(run, None))
     monkeypatch.setattr(db, "get_turn_for_refinement", lookup)
 
-    async def save(_db, sid, source_id, **fields):
+    async def save(_db, sid, source_id, *, user_id, **fields):
         record = db.Memory(
             id=uuid4(),
             kind="procedure",

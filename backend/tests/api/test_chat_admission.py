@@ -325,6 +325,57 @@ async def test_lazy_stale_run_reaping_on_turn_conflict(offline, monkeypatch):
     assert still_blocked.status_code == 409
 
 
+async def test_quota_exceeded_triggers_user_scoped_stale_reap_once(offline, monkeypatch):
+    from fleet_rlm.config import WORKSPACE_USER_ID
+
+    offline.settings.max_concurrent_turns_per_user = 1
+    other_session = db.Session(
+        id=uuid4(),
+        project_id=offline.store.project_id,
+        title="Stale sibling",
+        daytona_sandbox_id="test-sandbox",
+        deleting=False,
+    )
+    offline.store.add(other_session)
+    offline.store.active_by_session[other_session.id] = uuid4()
+
+    # Case A: reap returns 0 -> 429 with Retry-After: 5.
+    offline.reap.reset_mock()
+    offline.reap.side_effect = None
+    offline.reap.return_value = 0
+    blocked = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "5"
+    offline.reap.assert_awaited_once_with(
+        offline.store,
+        offline.settings.stale_run_timeout_seconds,
+        user_id=WORKSPACE_USER_ID,
+    )
+
+    # Case B: reap clears user's stale sibling run -> retry succeeds (200).
+    async def reap_user(_sessionmaker, _timeout, *, user_id=None):
+        assert user_id == WORKSPACE_USER_ID
+        offline.store.active_by_session.pop(other_session.id, None)
+        return 1
+
+    async def quick_turn(workspace):
+        await workspace.emit(workspace.run_id, tool_api.RunStartedEvent("workspace"))
+        await workspace.emit(workspace.run_id, tool_api.RunResultEvent("Quota recovered"))
+        return dspy.Prediction(answer="Quota recovered", history=dspy.History(messages=[]))
+
+    offline.reap.reset_mock()
+    offline.reap.side_effect = reap_user
+    monkeypatch.setattr(agent, "run_workspace_task", quick_turn)
+    admitted = await offline.client.post(f"{offline.base}/chat", json=PAYLOAD)
+    assert admitted.status_code == 200
+    assert "Quota recovered" in admitted.text
+    offline.reap.assert_awaited_once_with(
+        offline.store,
+        offline.settings.stale_run_timeout_seconds,
+        user_id=WORKSPACE_USER_ID,
+    )
+
+
 async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offline, monkeypatch):
     # Verify lifespan sizes turn_semaphore to settings.max_concurrent_turns_per_worker.
     runtime = api.app.state.runtime

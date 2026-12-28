@@ -22,6 +22,7 @@ from ..workspace_files import (
     list_workspace_files,
     read_browsable_workspace_file,
 )
+from .access import PrincipalDep
 from .dependencies import (
     DbDep,
     RuntimeDep,
@@ -67,9 +68,14 @@ async def _spool_upload(upload: UploadFile, path: Path, limit: int | None = None
 
 
 async def _lock_idle_session(
-    db: AsyncSession, session_id: UUID, path: str, expected_sha256: str | None
+    db: AsyncSession,
+    session_id: UUID,
+    path: str,
+    expected_sha256: str | None,
+    *,
+    user_id: str,
 ) -> store.Session:
-    session = await lock_member(db, session_id)
+    session = await lock_member(db, session_id, user_id=user_id)
     await require_idle(db, session)
     if expected_sha256 is not None:
         await store.require_file_version(db, session_id, path, expected_sha256)
@@ -82,20 +88,21 @@ async def _save_upload(
     path: str,
     upload: UploadFile,
     *,
+    user_id: str,
     kind: store.FileKind = "input",
     expected_sha256: str | None = None,
     limit: int | None = None,
 ) -> FileView:
     """Store an upload as a thread's file. An editor passes the SHA-256 it opened."""
     async with runtime.sessionmaker.begin() as db:
-        await _lock_idle_session(db, session_id, path, expected_sha256)
+        await _lock_idle_session(db, session_id, path, expected_sha256, user_id=user_id)
     with TemporaryDirectory(prefix="fleet-upload-") as temporary:
         local = Path(temporary) / "upload"
         await _spool_upload(upload, local, limit)
         stored = await store_file(runtime, local, searchable_as=path)
     # A turn, an edit or a deletion can start during the upload. The first one wins.
     async with runtime.sessionmaker.begin() as db:
-        await _lock_idle_session(db, session_id, path, expected_sha256)
+        await _lock_idle_session(db, session_id, path, expected_sha256, user_id=user_id)
         [file] = await store.publish_files(db, session_id, [store.StagedFile(path, kind, stored)])
     return FileView.model_validate(file)
 
@@ -107,7 +114,10 @@ async def _save_upload(
     form_limits={"max_files": 1, "max_fields": 4, "max_part_size": 64 * 1024},
 )
 async def upload_file(
-    session_id: UUID, file: Annotated[UploadFile, Upload()], runtime: RuntimeDep
+    session_id: UUID,
+    file: Annotated[UploadFile, Upload()],
+    runtime: RuntimeDep,
+    principal: PrincipalDep,
 ) -> FileView:
     name = file.filename or ""
     if not safe_component(name):
@@ -115,7 +125,7 @@ async def upload_file(
     path = f"files/{name}"
     if path.startswith(store.INLINE_DOCUMENT_PREFIX):
         raise HTTPException(400, "This filename prefix is reserved for saved inline documents")
-    return await _save_upload(runtime, session_id, path, file)
+    return await _save_upload(runtime, session_id, path, file, user_id=principal.user_id)
 
 
 def _validate_editable_path(file_path: str) -> None:
@@ -138,6 +148,7 @@ async def save_edited_file(
     file: Annotated[UploadFile, Upload()],
     expected_sha256: Annotated[str, Form(pattern=r"^[0-9a-f]{64}$")],
     runtime: RuntimeDep,
+    principal: PrincipalDep,
 ) -> FileView:
     _validate_editable_path(file_path)
     return await _save_upload(
@@ -145,6 +156,7 @@ async def save_edited_file(
         session_id,
         file_path,
         file,
+        user_id=principal.user_id,
         kind="artifact" if file_path.startswith("artifacts/") else "input",
         expected_sha256=expected_sha256,
         limit=MAX_EDIT_BYTES,
@@ -152,8 +164,8 @@ async def save_edited_file(
 
 
 @router.get("/files")
-async def session_files(session_id: UUID, db: DbDep) -> list[FileView]:
-    await require_session(db, session_id)
+async def session_files(session_id: UUID, db: DbDep, principal: PrincipalDep) -> list[FileView]:
+    await require_session(db, session_id, principal.user_id)
     files = await store.list_session_files(db, session_id)
     return [FileView.model_validate(file) for file in files]
 
@@ -169,9 +181,11 @@ def _browsable_workspace_path(path: str) -> bool:
     return parts[0] != "artifacts" and ".git" not in parts and all(map(safe_component, parts))
 
 
-async def _browse_sandbox(runtime: Runtime, session_id: UUID) -> tuple[AsyncSandbox | None, int]:
+async def _browse_sandbox(
+    runtime: Runtime, session_id: UUID, *, user_id: str
+) -> tuple[AsyncSandbox | None, int]:
     async with runtime.sessionmaker() as db:
-        session = await require_session(db, session_id)
+        session = await require_session(db, session_id, user_id)
         sandbox_id = session.daytona_sandbox_id
     if sandbox_id is None or session.sandbox_needs_cleanup:
         return None, 0
@@ -184,8 +198,10 @@ async def _browse_sandbox(runtime: Runtime, session_id: UUID) -> tuple[AsyncSand
 
 
 @router.get("/workspace")
-async def browse_workspace(session_id: UUID, runtime: RuntimeDep) -> list[WorkspaceEntry]:
-    sandbox, timeout = await _browse_sandbox(runtime, session_id)
+async def browse_workspace(
+    session_id: UUID, runtime: RuntimeDep, principal: PrincipalDep
+) -> list[WorkspaceEntry]:
+    sandbox, timeout = await _browse_sandbox(runtime, session_id, user_id=principal.user_id)
     async with runtime.sessionmaker() as db:
         records = await store.list_session_files(db, session_id)
     entries = {
@@ -211,22 +227,24 @@ async def browse_workspace(session_id: UUID, runtime: RuntimeDep) -> list[Worksp
 
 @router.get("/workspace/{file_path:path}")
 async def download_workspace_entry(
-    session_id: UUID, file_path: str, runtime: RuntimeDep
+    session_id: UUID, file_path: str, runtime: RuntimeDep, principal: PrincipalDep
 ) -> Response:
     if not _browsable_workspace_path(file_path):
         raise HTTPException(400, "Invalid workspace path")
     if valid_file_path(file_path):
         try:
-            stored = await workspace_file(runtime, session_id, file_path)
+            stored = await workspace_file(runtime, session_id, file_path, user_id=principal.user_id)
         except HTTPException as error:
             if error.status_code != 404:
                 raise
         else:
             if stored.size_bytes > 1024 * 1024:
                 raise HTTPException(413, "Workspace file preview supports files up to 1 MiB")
-            content = await read_workspace_file(runtime, stored, max_bytes=1024 * 1024)
+            content = await read_workspace_file(
+                runtime, stored, user_id=principal.user_id, max_bytes=1024 * 1024
+            )
             return _workspace_response(file_path, content)
-    sandbox, timeout = await _browse_sandbox(runtime, session_id)
+    sandbox, timeout = await _browse_sandbox(runtime, session_id, user_id=principal.user_id)
     if sandbox is None:
         raise HTTPException(404, "File not found")
     try:
@@ -252,9 +270,11 @@ def _workspace_response(file_path: str, content: bytes) -> Response:
 
 
 @router.get("/files/{file_path:path}")
-async def download_file(session_id: UUID, file_path: str, runtime: RuntimeDep) -> Response:
-    record = await workspace_file(runtime, session_id, file_path)
+async def download_file(
+    session_id: UUID, file_path: str, runtime: RuntimeDep, principal: PrincipalDep
+) -> Response:
+    record = await workspace_file(runtime, session_id, file_path, user_id=principal.user_id)
     return await stream_temp_download(
         file_path.rsplit("/", 1)[-1],
-        lambda path: copy_committed_file(runtime, record, path),
+        lambda path: copy_committed_file(runtime, record, path, user_id=principal.user_id),
     )

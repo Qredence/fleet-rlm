@@ -8,6 +8,7 @@ from sqlalchemy import (
     case,
     cast,
     func,
+    or_,
     select,
     update,
 )
@@ -23,6 +24,7 @@ from .models import (
     MemoryKind,
     MemoryScope,
     Project,
+    ProjectMember,
     Run,
     Session,
     SessionNotFoundError,
@@ -32,6 +34,8 @@ from .models import (
 async def list_memories(
     connection: AsyncSession,
     *,
+    user_id: str,
+    is_admin: bool,
     session_id: UUID | None = None,
     project_id: UUID | None = None,
     approved: bool | None = None,
@@ -42,8 +46,20 @@ async def list_memories(
     q: str = "",
     limit: int = 100,
 ) -> list[Memory]:
+    owned_projects = select(ProjectMember.project_id).where(ProjectMember.user_id == user_id)
+    owned_sessions = select(Session.id).where(Session.project_id.in_(owned_projects))
+    global_visible = (
+        (Memory.scope == "global")
+        if is_admin
+        else ((Memory.scope == "global") & Memory.approved.is_(True))
+    )
+    visible = or_(
+        Memory.project_id.in_(owned_projects),
+        Memory.project_id.is_(None) & Memory.session_id.in_(owned_sessions),
+        global_visible,
+    )
     deleting = select(Session.id).where(Session.id == Memory.session_id, Session.deleting)
-    filters: list[ColumnElement[bool]] = [~deleting.exists()]
+    filters: list[ColumnElement[bool]] = [~deleting.exists(), visible]
     if session_id is not None:
         filters.append(Memory.origin_session_id == session_id)
     if project_id is not None:
@@ -256,13 +272,19 @@ async def save_or_update_memory(
 
 
 async def get_turn_for_refinement(
-    db: AsyncSession, session_id: UUID, run_id: UUID
+    db: AsyncSession, session_id: UUID, run_id: UUID, *, user_id: str
 ) -> tuple[Run, Memory | None] | None:
     query = (
         select(Run, Memory)
         .join(Session, Session.id == Run.session_id)
+        .join(ProjectMember, ProjectMember.project_id == Session.project_id)
         .outerjoin(Memory, Memory.origin_run_id == Run.id)
-        .where(Run.id == run_id, Run.session_id == session_id, Session.deleting.is_(False))
+        .where(
+            Run.id == run_id,
+            Run.session_id == session_id,
+            ProjectMember.user_id == user_id,
+            Session.deleting.is_(False),
+        )
     )
     row = (await db.execute(query)).one_or_none()
     return (row[0], row[1]) if row is not None else None
@@ -273,6 +295,7 @@ async def save_turn_memory(
     session_id: UUID,
     run_id: UUID,
     *,
+    user_id: str,
     content: str,
     skill_name: str | None,
     suggested_scope: MemoryScope | None = None,
@@ -281,9 +304,11 @@ async def save_turn_memory(
     # Recheck the source after the model call and serialize concurrent saves for this session.
     project_id = await db.scalar(
         select(Session.project_id)
+        .join(ProjectMember, ProjectMember.project_id == Session.project_id)
         .join(Run, Run.session_id == Session.id)
         .where(
             Session.id == session_id,
+            ProjectMember.user_id == user_id,
             Session.deleting.is_(False),
             Run.id == run_id,
             Run.status == "completed",

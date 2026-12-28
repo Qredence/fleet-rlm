@@ -151,6 +151,7 @@ async def test_workspace_settings_crud_validation_and_secret_safety(offline, mon
         "mlflow_tracking_uri": None,
         "mlflow_experiment": "fleet-rlm",
         "skills_count": 1,
+        "unclaimed_workspace_projects": 0,
     }
     assert set(data["effective"]) == {
         "llm_model",

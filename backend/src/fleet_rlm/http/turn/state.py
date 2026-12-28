@@ -62,6 +62,7 @@ class Turn:
     settings_snapshot: dict | None = None
     selected_project_files: tuple[UUID, ...] = ()
     selected_project_threads: tuple[UUID, ...] = ()
+    is_admin: bool = True
     worker: asyncio.Task[list[dict]] | None = None
     finalizing: bool = False
     finalized: bool = False
@@ -85,7 +86,11 @@ async def finish_turn(
     return committed
 
 
-def trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
+def trace_link(
+    runtime: Runtime, trace_id: str | None, *, include_trace_link: bool = True
+) -> str | None:
+    if not include_trace_link:
+        return None
     return experiment_link(
         runtime.settings.mlflow_tracking_uri,
         runtime.mlflow_experiment_id,
@@ -94,10 +99,16 @@ def trace_link(runtime: Runtime, trace_id: str | None) -> str | None:
     )
 
 
-def turn_failure_message(error: Exception, primary_model: str | None) -> str:
+def turn_failure_message(
+    error: Exception, primary_model: str | None, *, is_admin: bool = True
+) -> str:
     if gateway_billing := llm.extract_gateway_billing_error(error):
+        if not is_admin:
+            return "Workspace model billing failed. Contact your administrator."
         return scrub_secrets(str(gateway_billing))
     if isinstance(error.__cause__ or error, (BillingError, dspy.LMBillingError)):
+        if not is_admin:
+            return "Model billing failed. Choose another model or contact your administrator."
         if primary_model is None:
             return "Model billing failed. Check the workspace model settings."
         return f"Billing failed while using {primary_model}. Choose another model and retry."

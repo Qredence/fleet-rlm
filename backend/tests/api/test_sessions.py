@@ -261,8 +261,8 @@ async def test_two_project_sessions(postgres, workspace_api):
     p1 = (await client.post("/api/projects", json={"name": "Smoke P1"})).json()
     p2 = (await client.post("/api/projects", json={"name": "Smoke P2"})).json()
     p1_id, p2_id = UUID(p1["id"]), UUID(p2["id"])
-    a = await db.create_session(postgres, project_id=p1_id)
-    b = await db.create_session(postgres, project_id=p2_id)
+    a = await db.create_session(postgres, project_id=p1_id, user_id="fleet:workspace")
+    b = await db.create_session(postgres, project_id=p2_id, user_id="fleet:workspace")
     marker = f"fleetcurrency{uuid4().hex}"
     shared_id: UUID | None = None
     try:
@@ -271,7 +271,7 @@ async def test_two_project_sessions(postgres, workspace_api):
         )
         assert response.status_code == 201
         prompt = "private " * 3000
-        root = await db.start_run(postgres, a.id, prompt)
+        root = await db.start_run(postgres, a.id, prompt, user_id="fleet:workspace")
         await turn_workspace.retain_inline_documents(
             runtime, SimpleNamespace(session_id=a.id, run_id=root.id, prompt=prompt)
         )

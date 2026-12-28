@@ -15,11 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db as store
 from .. import memory as memories_api
+from ..auth import Principal
 from ..config import Settings
 from ..db.core import lock_session
-from ..db.projects import lock_active_project
+from ..db.projects import assert_project_member, lock_active_project
 from ..runtime import Runtime
 from ..tracing import active_span, record, root_trace
+from .access import PrincipalDep
 from .dependencies import DbDep, RuntimeDep
 from .models import effective_settings, open_decision_lm, open_sub_lm
 
@@ -81,13 +83,30 @@ class MemoryQuery(BaseModel):
 @router.get("")
 async def list_memories(
     db: DbDep,
+    principal: PrincipalDep,
     query: Annotated[MemoryQuery, Query()],
 ) -> list[MemoryView]:
     term = query.q.strip()
     if term and query.before_id is not None:
         raise HTTPException(422, "Search results cannot be paged with before_id")
+    if query.project_id is not None:
+        await assert_project_member(db, query.project_id, principal.user_id)
+    if query.session_id is not None:
+        # Join ProjectMember without rejecting deleting=True sessions so callers can inspect them.
+        found_session = await db.scalar(
+            select(store.Session.id)
+            .join(store.ProjectMember, store.ProjectMember.project_id == store.Session.project_id)
+            .where(
+                store.Session.id == query.session_id,
+                store.ProjectMember.user_id == principal.user_id,
+            )
+        )
+        if found_session is None:
+            raise HTTPException(404, "Session not found")
     memories = await store.list_memories(
         db,
+        user_id=principal.user_id,
+        is_admin=principal.is_admin,
         session_id=query.session_id,
         project_id=query.project_id,
         approved=query.approved,
@@ -98,10 +117,25 @@ async def list_memories(
         q=term,
         limit=min(100, query.limit) if term else query.limit,
     )
-    return await _memory_views(db, memories)
+    return await _memory_views(db, memories, user_id=principal.user_id)
 
 
-async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[MemoryView]:
+async def _member_project_ids(db: AsyncSession, project_ids: set[UUID], user_id: str) -> set[UUID]:
+    if not project_ids:
+        return set()
+    return set(
+        await db.scalars(
+            select(store.ProjectMember.project_id).where(
+                store.ProjectMember.project_id.in_(project_ids),
+                store.ProjectMember.user_id == user_id,
+            )
+        )
+    )
+
+
+async def _memory_views(
+    db: AsyncSession, memories: list[store.Memory], *, user_id: str
+) -> list[MemoryView]:
     sources = {
         memory.origin_session_id
         for memory in memories
@@ -113,18 +147,27 @@ async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[
         store.Session.id.in_(sources)
     )
     projects = {row.id: row.project_id for row in await db.execute(members)} if sources else {}
-    return [
-        MemoryView.model_validate(memory).model_copy(
-            update={
-                "project_id": (
-                    memory.project_id
-                    or memory.origin_project_id
-                    or projects.get(memory.origin_session_id)
-                )
-            }
+    resolved = [
+        (
+            memory,
+            memory.project_id or memory.origin_project_id or projects.get(memory.origin_session_id),
         )
         for memory in memories
     ]
+    global_pids = {pid for memory, pid in resolved if memory.scope == "global" and pid is not None}
+    caller_projects = await _member_project_ids(db, global_pids, user_id)
+    views: list[MemoryView] = []
+    for memory, derived_pid in resolved:
+        if memory.scope == "global" and derived_pid not in caller_projects:
+            update: dict[str, Any] = {
+                "origin_session_id": None,
+                "origin_run_id": None,
+                "project_id": None,
+            }
+        else:
+            update = {"project_id": derived_pid}
+        views.append(MemoryView.model_validate(memory).model_copy(update=update))
+    return views
 
 
 async def _origin_project_id(db: AsyncSession, memory: store.Memory) -> UUID | None:
@@ -161,10 +204,58 @@ def _set_memory_scope(
     memory.session_id = memory.origin_session_id if scope == "session" else None
 
 
-async def _lock_session_memory_for_edit(db: AsyncSession, memory_id: UUID) -> store.Memory:
+async def _is_project_member(db: AsyncSession, project_id: UUID | None, user_id: str) -> bool:
+    if project_id is None:
+        return False
+    return bool(await _member_project_ids(db, {project_id}, user_id))
+
+
+async def _destination_project_id(
+    db: AsyncSession, memory: store.Memory, target_scope: store.MemoryScope
+) -> UUID | None:
+    if target_scope == "session":
+        if memory.origin_session_id is None:
+            return None
+        return await db.scalar(
+            select(store.Session.project_id).where(store.Session.id == memory.origin_session_id)
+        )
+    return await _origin_project_id(db, memory)
+
+
+async def _authorize_memory(
+    db: AsyncSession,
+    memory: store.Memory,
+    principal: Principal,
+    *,
+    target_scope: store.MemoryScope | None = None,
+) -> UUID | None:
+    """Enforce global/admin and project-member authorization before 422/409 checks."""
+    if memory.scope == "global":
+        if not principal.is_admin:
+            if memory.approved:
+                raise HTTPException(403, "Administrator access required")
+            raise HTTPException(404, "Memory not found")
+        if target_scope in ("project", "session"):
+            dest_pid = await _destination_project_id(db, memory, target_scope)
+            if not await _is_project_member(db, dest_pid, principal.user_id):
+                raise HTTPException(404, "Memory not found")
+            return dest_pid
+        return None
+    origin_pid = await _origin_project_id(db, memory)
+    if not await _is_project_member(db, origin_pid, principal.user_id):
+        raise HTTPException(404, "Memory not found")
+    if target_scope == "global" and not principal.is_admin:
+        raise HTTPException(403, "Administrator access required")
+    return origin_pid
+
+
+async def _lock_session_memory_for_edit(
+    db: AsyncSession, memory_id: UUID, principal: Principal
+) -> store.Memory:
     unlocked = await db.get(store.Memory, memory_id)
     if unlocked is None:
         raise HTTPException(404, "Memory not found")
+    await _authorize_memory(db, unlocked, principal, target_scope="session")
     origin_session_id = unlocked.origin_session_id
     if origin_session_id is None:
         raise HTTPException(422, "The thread this memory came from was deleted")
@@ -176,40 +267,46 @@ async def _lock_session_memory_for_edit(db: AsyncSession, memory_id: UUID) -> st
     memory = await db.get(store.Memory, memory_id, with_for_update=True, populate_existing=True)
     if memory is None:
         raise HTTPException(404, "Memory not found")
+    await _authorize_memory(db, memory, principal, target_scope="session")
     if memory.origin_session_id != origin_session_id:
         raise HTTPException(409, "Memory ownership changed; retry")
     return memory
 
 
 async def _lock_project_memory_for_edit(
-    db: AsyncSession, memory_id: UUID
+    db: AsyncSession, memory_id: UUID, principal: Principal
 ) -> tuple[store.Memory, UUID]:
     unlocked = await db.get(store.Memory, memory_id)
     if unlocked is None:
         raise HTTPException(404, "Memory not found")
-    target_project_id = await _origin_project_id(db, unlocked)
+    target_project_id = await _authorize_memory(db, unlocked, principal, target_scope="project")
     if target_project_id is None:
         raise HTTPException(422, "The thread this memory came from was deleted")
     # Always lock Project before Memory to match save_or_update_memory and edit_project.
-    await lock_active_project(db, target_project_id)
+    await lock_active_project(db, target_project_id, user_id=principal.user_id)
     memory = await db.get(store.Memory, memory_id, with_for_update=True, populate_existing=True)
     if memory is None:
         raise HTTPException(404, "Memory not found")
+    await _authorize_memory(db, memory, principal, target_scope="project")
     if await _origin_project_id(db, memory) != target_project_id:
         raise HTTPException(409, "Memory ownership changed; retry")
     return memory, target_project_id
 
 
 async def _lock_memory_for_edit(
-    db: AsyncSession, memory_id: UUID, scope: store.MemoryScope | None
+    db: AsyncSession,
+    memory_id: UUID,
+    scope: store.MemoryScope | None,
+    principal: Principal,
 ) -> tuple[store.Memory, UUID | None]:
     if scope == "project":
-        return await _lock_project_memory_for_edit(db, memory_id)
+        return await _lock_project_memory_for_edit(db, memory_id, principal)
     if scope == "session":
-        return await _lock_session_memory_for_edit(db, memory_id), None
+        return await _lock_session_memory_for_edit(db, memory_id, principal), None
     memory = await db.get(store.Memory, memory_id, with_for_update=True)
     if memory is None:
         raise HTTPException(404, "Memory not found")
+    await _authorize_memory(db, memory, principal, target_scope=scope)
     return memory, None
 
 
@@ -227,7 +324,9 @@ def _check_expected_memory(memory: store.Memory, payload: MemoryEdit) -> None:
 
 
 @router.patch("/{memory_id}")
-async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> MemoryView:
+async def edit_memory(
+    memory_id: UUID, payload: MemoryEdit, db: DbDep, principal: PrincipalDep
+) -> MemoryView:
     content = memories_api.memory_fact(payload.content) if payload.content is not None else None
     if content == "":
         raise HTTPException(422, "Memory content is required")
@@ -238,7 +337,9 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
     if content is None and payload.approved is None:
         raise HTTPException(422, "A content or approval change is required")
     async with db.begin():
-        memory, target_project_id = await _lock_memory_for_edit(db, memory_id, payload.scope)
+        memory, target_project_id = await _lock_memory_for_edit(
+            db, memory_id, payload.scope, principal
+        )
         _check_expected_memory(memory, payload)
         if payload.scope is not None:
             if memory.origin_project_id is None and target_project_id is not None:
@@ -250,16 +351,17 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
             memory.approved = payload.approved
         if content is not None:
             memory.content = content
-        [view] = await _memory_views(db, [memory])
+        [view] = await _memory_views(db, [memory], user_id=principal.user_id)
     return view
 
 
 @router.delete("/{memory_id}", status_code=204)
-async def delete_memory(memory_id: UUID, db: DbDep) -> None:
+async def delete_memory(memory_id: UUID, db: DbDep, principal: PrincipalDep) -> None:
     async with db.begin():
-        memory = await db.get(store.Memory, memory_id)
+        memory = await db.get(store.Memory, memory_id, with_for_update=True)
         if memory is None:
             raise HTTPException(404, "Memory not found")
+        await _authorize_memory(db, memory, principal)
         await db.delete(memory)
 
 
@@ -336,17 +438,21 @@ async def _run_refinement(
 
 
 @router.post("")
-async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
+async def refine_turn(
+    turn: TurnSource, runtime: RuntimeDep, principal: PrincipalDep
+) -> RefineTurnView:
     """Learn a procedure from a completed turn."""
     async with runtime.sessionmaker() as db:
-        source = await store.get_turn_for_refinement(db, turn.session_id, turn.run_id)
+        source = await store.get_turn_for_refinement(
+            db, turn.session_id, turn.run_id, user_id=principal.user_id
+        )
         if source is None:
             raise HTTPException(404, "Turn not found")
         run, existing = source
         if run.status != "completed":
             raise HTTPException(409, "Only a completed turn can be saved as a procedure")
         if existing is not None:
-            [view] = await _memory_views(db, [existing])
+            [view] = await _memory_views(db, [existing], user_id=principal.user_id)
             return RefineTurnView(memory=view)
     skills, observations = memories_api.refinement_evidence(run.ui_parts)
     if not observations:
@@ -367,9 +473,10 @@ async def refine_turn(turn: TurnSource, runtime: RuntimeDep) -> RefineTurnView:
             db,
             turn.session_id,
             turn.run_id,
+            user_id=principal.user_id,
             content=draft.content,
             skill_name=draft.skill_name,
             suggested_scope=suggested_scope,
         )
-        [view] = await _memory_views(db, [memory])
+        [view] = await _memory_views(db, [memory], user_id=principal.user_id)
     return RefineTurnView(memory=view)

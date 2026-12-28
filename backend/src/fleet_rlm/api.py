@@ -7,7 +7,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
 
 import dspy
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
@@ -15,9 +15,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import db as store
 from . import llm, optimize_runs
+from .auth import NeonAuthVerifier
 from .config import Settings
 from .db.projects import ProjectError
 from .http import (
+    auth,
     chat,
     files,
     memories,
@@ -29,6 +31,7 @@ from .http import (
     skills,
 )
 from .http.access import WorkspaceAccess, require_auth
+from .http.auth import AuthConfigResponse
 from .http.dependencies import WORKSPACE_STARTUP_HELP, DbDep, RuntimeDep
 from .interpreter import (
     DaytonaError,
@@ -80,6 +83,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             clients.push_async_callback(llm.close_lm, decision_lm)
             storage = clients.enter_context(closing(ObjectStorage(settings)))
             daytona = await clients.enter_async_context(make_daytona_client(settings))
+            auth_verifier = None
+            if settings.auth_mode == "neon_auth":
+                if settings.neon_auth_jwks_url is None or settings.neon_auth_issuer_origin is None:
+                    raise RuntimeError(
+                        "Neon Auth JWKS URL and issuer must be set in neon_auth mode"
+                    )
+                auth_verifier = NeonAuthVerifier(
+                    jwks_url=settings.neon_auth_jwks_url,
+                    issuer_origin=settings.neon_auth_issuer_origin,
+                    admin_user_ids=settings.admin_user_ids,
+                )
+                clients.push_async_callback(auth_verifier.aclose)
             runtime = Runtime(
                 settings=settings,
                 sessionmaker=sessionmaker,
@@ -91,6 +106,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 decision_lm=decision_lm,
                 turn_semaphore=turn_semaphore,
                 tracking_pending=bool(settings.mlflow_tracking_uri),
+                auth_verifier=auth_verifier,
             )
             if runtime.tracking_pending:
                 await clients.enter_async_context(
@@ -121,6 +137,11 @@ async def _project_error(_request: Request, error: ProjectError) -> JSONResponse
     return JSONResponse({"detail": str(error)}, status_code=error.status)
 
 
+async def _quota_exceeded(_request: Request, error: store.QuotaExceededError) -> JSONResponse:
+    headers = {"Retry-After": str(error.retry_after)} if error.retry_after else None
+    return JSONResponse({"detail": error.detail}, status_code=error.status, headers=headers)
+
+
 def _answer(status: int, detail: str = "", *, log: str = ""):
     """Answer an error with this detail, or with its own message when there is none."""
 
@@ -140,6 +161,7 @@ app = FastAPI(
     exception_handlers={
         RequestValidationError: _invalid_request,
         ProjectError: _project_error,
+        store.QuotaExceededError: _quota_exceeded,
         store.ProviderConflictError: _answer(409),
         store.SessionNotFoundError: _answer(404, "Session not found"),
         StorageObjectMissing: _answer(404, "File not found"),
@@ -166,10 +188,22 @@ async def readiness(runtime: RuntimeDep, db: DbDep) -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/auth-config", include_in_schema=True)
+async def auth_config(runtime: RuntimeDep, response: Response) -> AuthConfigResponse:
+    response.headers["Cache-Control"] = "no-store"
+    settings = runtime.settings
+    return AuthConfigResponse(
+        auth_mode=settings.auth_mode,
+        neon_auth_url=settings.neon_auth_base_url if settings.auth_mode == "neon_auth" else None,
+        require_email_verification=settings.neon_auth_require_email_verification,
+    )
+
+
 app.add_middleware(WorkspaceAccess)
 
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (
+    auth.router,
     sessions.router,
     files.router,
     memories.router,

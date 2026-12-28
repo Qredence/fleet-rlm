@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -19,10 +19,11 @@ from ..memory import memory_calibration_applies
 from ..runtime import Runtime
 from ..skills import skill_calibration_applies
 from ..tracing import experiment_link
+from .access import require_admin
 from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry
 from .models import effective_settings, open_decision_lm
 
-router = APIRouter(prefix="/optimize", tags=["optimize"])
+router = APIRouter(prefix="/optimize", tags=["optimize"], dependencies=[Depends(require_admin)])
 
 _PROGRAMS: tuple[store.ProgramName, ...] = ("agent", "skills", "memory")
 _RUNS = 100

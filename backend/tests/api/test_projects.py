@@ -93,7 +93,7 @@ async def test_membership_and_archive_race(project):
     t = project
     c = t.client
     url = f"/api/projects/{t.p}"
-    other = await db.create_session(t.db, project_id=UUID(t.q))
+    other = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
     assert other.project_id == UUID(t.q)
     assert (await c.get(f"/api/sessions?project_id={t.p}&limit=1")).json()[0]["id"] == str(t.a)
     assert (await c.post("/api/sessions", json={})).status_code == 422
@@ -104,13 +104,15 @@ async def test_membership_and_archive_race(project):
     assert missing.status_code == 404
     many = {**message, "selected_project_file_ids": [str(uuid4()) for _ in range(17)]}
     assert (await c.post(t.session + "/chat", json=many)).status_code == 422
-    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    foreign = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
     upload = await c.post(f"/api/sessions/{foreign.id}/files", files={"file": ("q.csv", b"1")})
     saved = await c.post(f"/api/projects/{t.q}/files", json=request(upload.json()))
     across = {**message, "selected_project_file_ids": [saved.json()["id"]]}
     assert (await c.post(t.session + "/chat", json=across)).status_code == 404
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
-    roots = await asyncio.gather(*(db.start_run(t.db, sid, "parallel") for sid in (t.a, peer.id)))
+    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
+    roots = await asyncio.gather(
+        *(db.start_run(t.db, sid, "parallel", user_id="fleet:workspace") for sid in (t.a, peer.id))
+    )
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
     await asyncio.gather(*(db.finish_run(t.db, r.id, status="cancelled") for r in roots))
     rename = await c.patch(url, json={"expected_revision": 0, "name": "Renamed"})
@@ -118,7 +120,7 @@ async def test_membership_and_archive_race(project):
     assert (await c.patch(url, json={"expected_revision": 0, "archive": True})).status_code == 409
     payload = {"expected_revision": 1, "archive": True}
     root, archive = await asyncio.gather(
-        db.start_run(t.db, t.a, "compute"),
+        db.start_run(t.db, t.a, "compute", user_id="fleet:workspace"),
         c.patch(url, json=payload),
         return_exceptions=True,
     )
@@ -133,7 +135,7 @@ async def test_membership_and_archive_race(project):
     assert (await c.post(t.session + "/files", files={"file": ("b.csv", b"x")})).status_code == 409
     assert (await c.post(t.files, json=request(t.file))).status_code == 409
     with pytest.raises(projects.ProjectError, match="archived"):
-        await db.start_run(t.db, t.a, "blocked")
+        await db.start_run(t.db, t.a, "blocked", user_id="fleet:workspace")
 
 
 async def sweep(t):
@@ -152,7 +154,7 @@ async def test_saved_files_share_one_object_and_outlive_their_thread(project):
     payload = request(t.file)
     source = (await c.post(t.files, json=payload)).json()
     assert t.storage.objects == stored  # Saving to a project copies nothing.
-    root = await db.start_run(t.db, t.a, "sum")
+    root = await db.start_run(t.db, t.a, "sum", user_id="fleet:workspace")
     digest = hashlib.sha256(b"30").hexdigest()
     note = dict(
         path="notes/answer.txt",
@@ -197,10 +199,10 @@ async def test_session_lists_report_the_latest_turn(project):
         return {item["id"]: item["last_run_status"] for item in listed.json()}
 
     assert await statuses() == {str(t.a): None, other: None}
-    first = await db.start_run(t.db, t.a, "first")
+    first = await db.start_run(t.db, t.a, "first", user_id="fleet:workspace")
     assert (await statuses())[str(t.a)] == "running"
     await db.finish_run(t.db, first.id, status="completed")
-    second = await db.start_run(t.db, t.a, "second")
+    second = await db.start_run(t.db, t.a, "second", user_id="fleet:workspace")
     await db.finish_run(t.db, second.id, status="failed", error="boom")
     assert await statuses() == {str(t.a): "failed", other: None}
     assert (await t.client.get(t.session)).json()["last_run_status"] == "failed"
@@ -292,7 +294,7 @@ async def test_lineage_marks_stale_and_unknown_results(project):
     c = t.client
     source = (await c.post(t.files, json=request(t.file))).json()
     assert source["freshness"] == "source" and source["dependency_ids"] == []
-    root = await db.start_run(t.db, t.a, "sum the source")
+    root = await db.start_run(t.db, t.a, "sum the source", user_id="fleet:workspace")
     digest = hashlib.sha256(b"30").hexdigest()
     staged = [await stage(t.db, "artifacts/total.txt", b"30", storage=t.storage)]
     async with t.db.begin() as conn:
@@ -443,10 +445,10 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     t = project
     c = t.client
     v1 = (await c.post(t.files, json=request(t.file))).json()
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
     await db.update_workspace_settings_overrides(t.db, {"history_max_turns": 3})
     try:
-        root = await db.start_run(t.db, peer.id, "read the rows")
+        root = await db.start_run(t.db, peer.id, "read the rows", user_id="fleet:workspace")
     finally:
         await db.reset_workspace_settings_overrides(t.db)
     assert root.project_revision == 1 and root.settings_snapshot == {"history_max_turns": 3}
@@ -515,7 +517,7 @@ async def test_turn_reads_its_pinned_project_view(project, monkeypatch):
     async with t.db() as conn:
         assert (await conn.get(db.Run, root.id)).project_inputs == inputs
 
-    later = await db.start_run(t.db, peer.id, "read again")
+    later = await db.start_run(t.db, peer.id, "read again", user_id="fleet:workspace")
     assert later.project_revision == 2 and later.settings_snapshot == {}
     _, view = _view(t, later)
     async with AsyncExitStack() as stack:
@@ -537,7 +539,7 @@ async def test_project_reads_are_bounded(project, monkeypatch):
     saved = []
     for name in ("sources/a.csv", "sources/b.csv", "notes/c.txt"):
         saved.append((await c.post(t.files, json=request(t.file, name))).json())
-    root = await db.start_run(t.db, t.a, "bounded")
+    root = await db.start_run(t.db, t.a, "bounded", user_id="fleet:workspace")
     _, view = _view(t, root)
     monkeypatch.setattr(project_files, "PROJECT_PAGE_SIZE", 2)
     async with AsyncExitStack() as stack:
@@ -682,7 +684,7 @@ async def test_project_policy_gates_skills(project):
         runs = select(func.count()).where(db.Run.session_id == t.a)
         assert await conn.scalar(runs) == 0
     seen = []
-    root = await db.start_run(t.db, t.a, "Sum it", seen.append)
+    root = await db.start_run(t.db, t.a, "Sum it", seen.append, user_id="fleet:workspace")
     await db.finish_run(t.db, root.id, status="cancelled")
     frozen = {"version": 1, **{k: saved[k] for k in policy if k != "expected_version"}}
     assert seen == [root.project_policy] == [frozen]
@@ -694,28 +696,39 @@ async def test_project_policy_gates_skills(project):
     disabled = {**frozen, "skill_allowlist": [], "default_pins": []}
     off, _ = chat._project_skills(registry, [], disabled, settings)
     assert off.skills == () and registry.only(None) is registry
-    for policy_view, scope in (
-        (frozen, registry.only(["xlsx"])),
-        ({**frozen, "skill_allowlist": None, "default_pins": ["web-research"]}, registry),
-    ):
-        with pytest.raises(HTTPException) as stale:
-            chat._project_skills(scope, [], policy_view, settings)
-        assert stale.value.status_code == 409
-        assert "Edit the project's Skills" in str(stale.value.detail)
+    # Missing default_pins (e.g. deleted global Skills) are silently filtered out at admission.
+    _, filtered_pins = chat._project_skills(registry.only(["xlsx"]), [], frozen, settings)
+    assert filtered_pins == []
+    # Present but unavailable default_pins still fail with 409.
+    with pytest.raises(HTTPException) as stale:
+        chat._project_skills(
+            registry,
+            [],
+            {**frozen, "skill_allowlist": None, "default_pins": ["web-research"]},
+            settings,
+        )
+    assert stale.value.status_code == 409
+    assert "Edit the project's Skills" in str(stale.value.detail)
 
 
 async def test_project_procedures_are_shared_by_review(project):
     t = project
     c = t.client
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
-    outsider = await db.create_session(t.db, project_id=UUID(t.q))
+    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
+    outsider = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
     query = f"Reconcile currency columns {uuid4().hex}"
     procedures = {}
     for sid in (t.a, outsider.id):
-        run = await db.start_run(t.db, sid, query)
+        run = await db.start_run(t.db, sid, query, user_id="fleet:workspace")
         await db.finish_run(t.db, run.id, status="completed", answer="ok")
         procedures[sid] = await call(
-            t.db, db.save_turn_memory, sid, run.id, content=f"{query} first.", skill_name=None
+            t.db,
+            db.save_turn_memory,
+            sid,
+            run.id,
+            user_id="fleet:workspace",
+            content=f"{query} first.",
+            skill_name=None,
         )
     source, other_project = procedures[t.a], procedures[outsider.id]
     listed = (await c.get("/api/memories", params={"memory_id": str(source.id)})).json()
@@ -801,8 +814,8 @@ async def test_session_tools_run_on_the_caller_loop():
 async def test_sibling_context_and_retention(project):
     t = project
     pid = UUID(t.p)
-    peer = await db.create_session(t.db, project_id=pid)
-    run = await db.start_run(t.db, t.a, "What is the total?")
+    peer = await db.create_session(t.db, project_id=pid, user_id="fleet:workspace")
+    run = await db.start_run(t.db, t.a, "What is the total?", user_id="fleet:workspace")
     await db.finish_run(t.db, run.id, status="completed", answer="Neptune total 30")
     fact = await call(
         t.db,
@@ -813,7 +826,13 @@ async def test_sibling_context_and_retention(project):
         approved=True,
     )
     procedure = await call(
-        t.db, db.save_turn_memory, t.a, run.id, content="Neptune total by sum", skill_name=None
+        t.db,
+        db.save_turn_memory,
+        t.a,
+        run.id,
+        user_id="fleet:workspace",
+        content="Neptune total by sum",
+        skill_name=None,
     )
     response = await t.client.patch(
         f"/api/memories/{procedure.id}", json={"approved": True, "scope": "project"}
@@ -877,8 +896,8 @@ async def test_sibling_context_and_retention(project):
 
 async def test_chosen_threads_belong_to_the_project(project, monkeypatch):
     t = project
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
-    foreign = await db.create_session(t.db, project_id=UUID(t.q))
+    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
+    foreign = await db.create_session(t.db, project_id=UUID(t.q), user_id="fleet:workspace")
     message = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "compare"}]}]}
     seen = []
 
@@ -901,17 +920,19 @@ async def test_chosen_threads_belong_to_the_project(project, monkeypatch):
 
 async def test_chosen_threads_are_listed_for_the_agent(project):
     t = project
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
     runs = []
     for prompt, status in (
         ("What is the total?", "completed"),
         ("And the mean?", "failed"),
         ("Round it " + "x" * 300, "completed"),
     ):
-        run = await db.start_run(t.db, peer.id, prompt)
+        run = await db.start_run(t.db, peer.id, prompt, user_id="fleet:workspace")
         await db.finish_run(t.db, run.id, status=status, answer="30")
         runs.append(run)
-    empty = await db.create_session(t.db, project_id=UUID(t.p), title="Empty")
+    empty = await db.create_session(
+        t.db, project_id=UUID(t.p), user_id="fleet:workspace", title="Empty"
+    )
     _, view = _view(t, SimpleNamespace(project_revision=0), threads=(peer.id, empty.id))
     async with AsyncExitStack() as stack:
         files = view(stack)
@@ -1033,7 +1054,7 @@ async def test_project_memory_locks_the_project_before_its_thread(project):
 async def _finish_artifact(t, path, content, *, session_id=None, share=True, inputs=None):
     """End a turn with one file, shared with the project as a turn shares its results."""
     sid = session_id or t.a
-    root = await db.start_run(t.db, sid, "generate")
+    root = await db.start_run(t.db, sid, "generate", user_id="fleet:workspace")
     assert await db.finish_run(
         t.db,
         root.id,
@@ -1081,7 +1102,7 @@ async def test_a_finished_turn_shares_its_results(project):
     await _finish_artifact(t, path, b"third")
     assert (await _heads(t))[shared]["id"] == edited.json()["id"]
     assert (await t.client.get(f"{t.session}/files/{path}")).content == b"third"
-    peer = await db.create_session(t.db, project_id=UUID(t.p))
+    peer = await db.create_session(t.db, project_id=UUID(t.p), user_id="fleet:workspace")
     taken = result_path(t.a, "artifacts/taken.csv")
     upload = await t.client.post(
         f"/api/sessions/{peer.id}/files", files={"file": ("c.csv", b"peer")}
@@ -1124,7 +1145,7 @@ async def test_turn_execution_shares_only_declared_results(project, monkeypatch)
     t = project
     source = (await t.client.post(t.files, json=request(t.file))).json()
     monkeypatch.setattr(turn, "consolidate_turn", AsyncMock())
-    root = await db.start_run(t.db, t.a, "total")
+    root = await db.start_run(t.db, t.a, "total", user_id="fleet:workspace")
     permit = turn_state.TurnPermit(asyncio.Semaphore(1))
     await permit.semaphore.acquire()
     current_turn = turn_state.Turn(
@@ -1387,7 +1408,7 @@ async def test_session_file_edit_edge_cases(project):
     ).status_code == 422
 
     # Running turn blocks session file edit with 409.
-    root = await db.start_run(t.db, t.a, "running turn")
+    root = await db.start_run(t.db, t.a, "running turn", user_id="fleet:workspace")
     try:
         assert (
             await c.put(
@@ -1425,7 +1446,9 @@ async def test_a_turn_that_starts_during_an_upload_wins(project):
     started = []
 
     async def start_a_turn(*args, **expected):
-        started.append(await db.start_run(t.db, t.a, "during the upload"))
+        started.append(
+            await db.start_run(t.db, t.a, "during the upload", user_id="fleet:workspace")
+        )
         await put(*args, **expected)
 
     t.storage.put = start_a_turn

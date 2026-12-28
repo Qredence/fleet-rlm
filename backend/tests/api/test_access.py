@@ -168,3 +168,142 @@ async def test_form_limits(offline):
     assert response.status_code == 400
     offline.daytona.v2.get.assert_not_awaited()
     offline.storage.put.assert_not_awaited()
+
+
+async def test_auth_config_and_me_across_modes(offline, monkeypatch):
+    from dataclasses import replace
+
+    import httpx
+    from pydantic import SecretStr
+
+    from fleet_rlm.auth import ADMIN_TOKEN_USER_ID, WORKSPACE_USER_ID, Principal
+
+    # Pre-lifespan /auth-config returns 503.
+    saved_runtime = api.app.state.runtime
+    api.app.state.runtime = None
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api.app), base_url="https://test"
+        ) as cold:
+            assert (await cold.get("/auth-config")).status_code == 503
+    finally:
+        api.app.state.runtime = saved_runtime
+
+    # Bearer mode: /auth-config public, no-store; /api/auth/me reports workspace_bearer & admin.
+    cfg = await offline.client.get("/auth-config", headers={"Authorization": ""})
+    assert cfg.status_code == 200
+    assert cfg.headers["cache-control"] == "no-store"
+    assert cfg.json() == {
+        "auth_mode": "bearer",
+        "neon_auth_url": None,
+        "require_email_verification": False,
+    }
+    me = await offline.client.get("/api/auth/me")
+    assert me.status_code == 200
+    assert me.headers["cache-control"] == "private, no-store"
+    assert me.json() == {
+        "user_id": WORKSPACE_USER_ID,
+        "auth_mode": "bearer",
+        "auth_kind": "workspace_bearer",
+        "is_admin": True,
+        "email": None,
+        "name": None,
+    }
+
+    # Bearer mode with distinct provider_admin_token.
+    api.app.state.runtime = replace(
+        saved_runtime,
+        settings=saved_runtime.settings.model_copy(
+            update={"provider_admin_token": SecretStr("admin-secret")}
+        ),
+    )
+    user_me = (await offline.client.get("/api/auth/me")).json()
+    assert user_me["auth_kind"] == "workspace_bearer" and user_me["is_admin"] is False
+    admin_me = (
+        await offline.client.get("/api/auth/me", headers={"Authorization": "Bearer admin-secret"})
+    ).json()
+    assert admin_me["auth_kind"] == "provider_admin" and admin_me["is_admin"] is True
+
+    # Local mode: loopback works, non-loopback returns 401 even with provider_admin_token.
+    api.app.state.runtime = replace(
+        saved_runtime,
+        settings=saved_runtime.settings.model_copy(
+            update={"api_bearer_token": None, "provider_admin_token": SecretStr("admin-secret")}
+        ),
+    )
+    local_cfg = (await offline.client.get("/auth-config", headers={"Authorization": ""})).json()
+    assert local_cfg["auth_mode"] == "local"
+    local_me = (
+        await offline.client.get("http://localhost:8000/api/auth/me", headers={"Authorization": ""})
+    ).json()
+    assert local_me["auth_kind"] == "local" and local_me["is_admin"] is False
+    assert (
+        await offline.client.get(
+            "https://remote.example/api/auth/me",
+            headers={"Authorization": "Bearer admin-secret"},
+        )
+    ).status_code == 401
+
+    # Shared deployment requires HTTPS even on direct loopback; raw X-Forwarded-Proto rejected.
+    api.app.state.runtime = replace(
+        saved_runtime,
+        settings=saved_runtime.settings.model_copy(
+            update={"shared_deployment": True, "provider_admin_token": SecretStr("admin-secret")}
+        ),
+    )
+    assert (await offline.client.get("http://localhost:8000/api/auth/me")).status_code == 403
+    assert (
+        await offline.client.get(
+            "http://localhost:8000/api/auth/me",
+            headers={"X-Forwarded-Proto": "https"},
+        )
+    ).status_code == 403
+
+    # Neon Auth mode: /auth-config returns URL; /api/auth/me reports neon_jwt & fleet:admin-token.
+    async def fake_verify(_token: str) -> Principal:
+        return Principal(
+            user_id="neon:usr_alice",
+            is_admin=False,
+            auth_kind="neon_jwt",
+            email="alice@example.com",
+            name="Alice",
+        )
+
+    neon_settings = saved_runtime.settings.model_copy(
+        update={
+            "api_bearer_token": None,
+            "provider_admin_token": SecretStr("neon-admin-token"),
+            "neon_auth_base_url": "https://auth.example.neon.tech/neondb/auth",
+            "neon_auth_jwks_url": "https://auth.example.neon.tech/neondb/auth/.well-known/jwks.json",
+            "neon_auth_require_email_verification": True,
+        }
+    )
+    api.app.state.runtime = replace(
+        saved_runtime,
+        settings=neon_settings,
+        auth_verifier=type("V", (), {"verify": staticmethod(fake_verify)})(),
+    )
+    neon_cfg = (await offline.client.get("/auth-config", headers={"Authorization": ""})).json()
+    assert neon_cfg == {
+        "auth_mode": "neon_auth",
+        "neon_auth_url": "https://auth.example.neon.tech/neondb/auth",
+        "require_email_verification": True,
+    }
+    neon_me = (
+        await offline.client.get("/api/auth/me", headers={"Authorization": "Bearer jwt-value"})
+    ).json()
+    assert neon_me == {
+        "user_id": "neon:usr_alice",
+        "auth_mode": "neon_auth",
+        "auth_kind": "neon_jwt",
+        "is_admin": False,
+        "email": "alice@example.com",
+        "name": "Alice",
+    }
+    break_glass = (
+        await offline.client.get(
+            "/api/auth/me", headers={"Authorization": "Bearer neon-admin-token"}
+        )
+    ).json()
+    assert break_glass["user_id"] == ADMIN_TOKEN_USER_ID
+    assert break_glass["auth_kind"] == "provider_admin" and break_glass["is_admin"] is True

@@ -211,6 +211,7 @@ async def workspace_api(postgres, monkeypatch, settings):
         skills=SkillRegistry(()),
         turn_semaphore=asyncio.Semaphore(2),
         mlflow_experiment_id=None,
+        auth_verifier=None,
     )
     monkeypatch.setattr(api.app.state, "runtime", runtime, raising=False)
     async with httpx.AsyncClient(

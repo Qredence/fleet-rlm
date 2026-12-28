@@ -21,6 +21,8 @@ from .models import (
     RUNNING_INDEX,
     JsonObject,
     Project,
+    ProjectMember,
+    QuotaExceededError,
     Run,
     Session,
     SessionFactory,
@@ -38,10 +40,11 @@ async def insert_session(
     connection: AsyncSession,
     *,
     project_id: UUID,
+    user_id: str,
     title: str,
     model_override: str | None = None,
 ) -> Session:
-    await lock_active_project(connection, project_id)
+    await lock_active_project(connection, project_id, user_id=user_id)
     await lock_model_providers(connection, (model_override,))
     session = Session(title=title, model_override=model_override, project_id=project_id)
     connection.add(session)
@@ -52,20 +55,33 @@ async def create_session(
     db: SessionFactory,
     *,
     project_id: UUID,
+    user_id: str,
     title: str = "New session",
     model_override: str | None = None,
 ) -> Session:
     async with db.begin() as connection:
         session = await insert_session(
-            connection, project_id=project_id, title=title, model_override=model_override
+            connection,
+            project_id=project_id,
+            user_id=user_id,
+            title=title,
+            model_override=model_override,
         )
     return session
 
 
-async def get_session_or_raise(db: SessionFactory, session_id: UUID) -> Session:
+async def get_session_or_raise(db: SessionFactory, session_id: UUID, *, user_id: str) -> Session:
     async with db() as connection:
-        session = await connection.get(Session, session_id)
-        if session is None or session.deleting:
+        session = await connection.scalar(
+            select(Session)
+            .join(ProjectMember, ProjectMember.project_id == Session.project_id)
+            .where(
+                Session.id == session_id,
+                ProjectMember.user_id == user_id,
+                Session.deleting.is_(False),
+            )
+        )
+        if session is None:
             raise SessionNotFoundError(f"Session {session_id} does not exist")
         return session
 
@@ -116,12 +132,31 @@ async def start_run(
     session_id: UUID,
     prompt: str,
     admit: Callable[[dict], None] | None = None,
+    *,
+    user_id: str,
+    max_concurrent_turns_per_user: int = 0,
 ) -> Run:
     """Admit a turn. `admit` checks the frozen project policy and may reject it."""
     busy = TurnConflictError(f"Session {session_id} already has a running turn")
     with on_conflict(RUNNING_INDEX, busy):
         async with db.begin() as connection:
-            session = await lock_member(connection, session_id)
+            session = await lock_member(connection, session_id, user_id=user_id)
+            if max_concurrent_turns_per_user > 0:
+                await connection.execute(
+                    select(
+                        func.pg_advisory_xact_lock(
+                            func.hashtextextended(f"fleet_user_turn:{user_id}", 0)
+                        )
+                    )
+                )
+                active = await connection.scalar(
+                    select(func.count(Run.id))
+                    .join(Session, Session.id == Run.session_id)
+                    .join(ProjectMember, ProjectMember.project_id == Session.project_id)
+                    .where(ProjectMember.user_id == user_id, Run.status == "running")
+                )
+                if int(active or 0) >= max_concurrent_turns_per_user:
+                    raise QuotaExceededError(429, "Too many concurrent turns active", retry_after=5)
             if session.title == "New session" and not await connection.scalar(
                 select(Run.id).where(Run.session_id == session_id).limit(1)
             ):
@@ -224,12 +259,21 @@ async def reap_stale_runs(
     timeout_seconds: int,
     *,
     session_id: UUID | None = None,
+    user_id: str | None = None,
 ) -> int:
     """Fail turns that outlived their time and mark their sandboxes for cleanup."""
     cutoff = func.now() - timedelta(seconds=timeout_seconds)
     stale = [Run.status == "running", Run.created_at < cutoff]
     if session_id is not None:
         stale.append(Run.session_id == session_id)
+    if user_id is not None:
+        stale.append(
+            Run.session_id.in_(
+                select(Session.id)
+                .join(ProjectMember, ProjectMember.project_id == Session.project_id)
+                .where(ProjectMember.user_id == user_id)
+            )
+        )
     async with db.begin() as connection:
         sessions = (
             await connection.scalars(

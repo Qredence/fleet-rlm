@@ -98,9 +98,17 @@ WORKSPACE_STARTUP_HELP = (
 )
 
 
-async def require_session(db: AsyncSession, session_id: UUID) -> store.Session:
-    session = await db.get(store.Session, session_id)
-    if session is None or session.deleting:
+async def require_session(db: AsyncSession, session_id: UUID, user_id: str) -> store.Session:
+    session = await db.scalar(
+        select(store.Session)
+        .join(store.ProjectMember, store.ProjectMember.project_id == store.Session.project_id)
+        .where(
+            store.Session.id == session_id,
+            store.ProjectMember.user_id == user_id,
+            store.Session.deleting.is_(False),
+        )
+    )
+    if session is None:
         raise store.SessionNotFoundError(session_id)
     return session
 

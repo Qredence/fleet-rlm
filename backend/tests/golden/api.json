@@ -1,4 +1,36 @@
 {
+  "GET /api/auth/me": {
+    "authenticated": true,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "user_id": "string",
+          "auth_mode": {
+            "type": "string",
+            "enum": [
+              "local",
+              "bearer",
+              "neon_auth"
+            ]
+          },
+          "auth_kind": {
+            "type": "string",
+            "enum": [
+              "local",
+              "workspace_bearer",
+              "provider_admin",
+              "neon_jwt"
+            ]
+          },
+          "is_admin": "boolean",
+          "email?": "string | null",
+          "name?": "string | null"
+        }
+      }
+    }
+  },
   "GET /api/memories": {
     "authenticated": true,
     "parameters": {
@@ -1953,6 +1985,7 @@
         "text/event-stream": "any"
       },
       "409": {},
+      "429": {},
       "503": {},
       "422": null
     }
@@ -2267,31 +2300,40 @@
             "additionalProperties": true,
             "type": "object"
           },
-          "status": {
-            "database_configured": "boolean",
-            "daytona_configured": "boolean",
-            "daytona_image": "string",
-            "daytona_region": "string | null",
-            "daytona_idle_timeout_minutes": "integer",
-            "daytona_max_lifetime_minutes": "integer",
-            "storage_bucket": "string",
-            "llm_api_key_configured": "boolean",
-            "llm_base_url": "string | null",
-            "llm_credential_source": {
-              "type": "string",
-              "enum": [
-                "workspace_env",
-                "neon_ai_gateway",
-                "keyless_gateway"
-              ]
-            },
-            "neon_ai_gateway_configured": "boolean",
-            "neon_ai_gateway_host": "string | null",
-            "bearer_auth_enabled": "boolean",
-            "max_concurrent_turns_per_worker": "integer",
-            "mlflow_tracking_uri": "string | null",
-            "mlflow_experiment": "string",
-            "skills_count": "integer"
+          "status?": {
+            "any": [
+              {
+                "database_configured": "boolean",
+                "daytona_configured": "boolean",
+                "daytona_image": "string",
+                "daytona_region": "string | null",
+                "daytona_idle_timeout_minutes": "integer",
+                "daytona_max_lifetime_minutes": "integer",
+                "storage_bucket": "string",
+                "llm_api_key_configured": "boolean",
+                "llm_base_url": "string | null",
+                "llm_credential_source": {
+                  "type": "string",
+                  "enum": [
+                    "workspace_env",
+                    "neon_ai_gateway",
+                    "keyless_gateway"
+                  ]
+                },
+                "neon_ai_gateway_configured": "boolean",
+                "neon_ai_gateway_host": "string | null",
+                "bearer_auth_enabled": "boolean",
+                "max_concurrent_turns_per_worker": "integer",
+                "mlflow_tracking_uri": "string | null",
+                "mlflow_experiment": "string",
+                "skills_count": "integer",
+                "unclaimed_workspace_projects?": {
+                  "type": "integer",
+                  "default": 0
+                }
+              },
+              "null"
+            ]
           }
         }
       }
@@ -2406,31 +2448,40 @@
             "additionalProperties": true,
             "type": "object"
           },
-          "status": {
-            "database_configured": "boolean",
-            "daytona_configured": "boolean",
-            "daytona_image": "string",
-            "daytona_region": "string | null",
-            "daytona_idle_timeout_minutes": "integer",
-            "daytona_max_lifetime_minutes": "integer",
-            "storage_bucket": "string",
-            "llm_api_key_configured": "boolean",
-            "llm_base_url": "string | null",
-            "llm_credential_source": {
-              "type": "string",
-              "enum": [
-                "workspace_env",
-                "neon_ai_gateway",
-                "keyless_gateway"
-              ]
-            },
-            "neon_ai_gateway_configured": "boolean",
-            "neon_ai_gateway_host": "string | null",
-            "bearer_auth_enabled": "boolean",
-            "max_concurrent_turns_per_worker": "integer",
-            "mlflow_tracking_uri": "string | null",
-            "mlflow_experiment": "string",
-            "skills_count": "integer"
+          "status?": {
+            "any": [
+              {
+                "database_configured": "boolean",
+                "daytona_configured": "boolean",
+                "daytona_image": "string",
+                "daytona_region": "string | null",
+                "daytona_idle_timeout_minutes": "integer",
+                "daytona_max_lifetime_minutes": "integer",
+                "storage_bucket": "string",
+                "llm_api_key_configured": "boolean",
+                "llm_base_url": "string | null",
+                "llm_credential_source": {
+                  "type": "string",
+                  "enum": [
+                    "workspace_env",
+                    "neon_ai_gateway",
+                    "keyless_gateway"
+                  ]
+                },
+                "neon_ai_gateway_configured": "boolean",
+                "neon_ai_gateway_host": "string | null",
+                "bearer_auth_enabled": "boolean",
+                "max_concurrent_turns_per_worker": "integer",
+                "mlflow_tracking_uri": "string | null",
+                "mlflow_experiment": "string",
+                "skills_count": "integer",
+                "unclaimed_workspace_projects?": {
+                  "type": "integer",
+                  "default": 0
+                }
+              },
+              "null"
+            ]
           }
         }
       }
@@ -2559,31 +2610,40 @@
             "additionalProperties": true,
             "type": "object"
           },
-          "status": {
-            "database_configured": "boolean",
-            "daytona_configured": "boolean",
-            "daytona_image": "string",
-            "daytona_region": "string | null",
-            "daytona_idle_timeout_minutes": "integer",
-            "daytona_max_lifetime_minutes": "integer",
-            "storage_bucket": "string",
-            "llm_api_key_configured": "boolean",
-            "llm_base_url": "string | null",
-            "llm_credential_source": {
-              "type": "string",
-              "enum": [
-                "workspace_env",
-                "neon_ai_gateway",
-                "keyless_gateway"
-              ]
-            },
-            "neon_ai_gateway_configured": "boolean",
-            "neon_ai_gateway_host": "string | null",
-            "bearer_auth_enabled": "boolean",
-            "max_concurrent_turns_per_worker": "integer",
-            "mlflow_tracking_uri": "string | null",
-            "mlflow_experiment": "string",
-            "skills_count": "integer"
+          "status?": {
+            "any": [
+              {
+                "database_configured": "boolean",
+                "daytona_configured": "boolean",
+                "daytona_image": "string",
+                "daytona_region": "string | null",
+                "daytona_idle_timeout_minutes": "integer",
+                "daytona_max_lifetime_minutes": "integer",
+                "storage_bucket": "string",
+                "llm_api_key_configured": "boolean",
+                "llm_base_url": "string | null",
+                "llm_credential_source": {
+                  "type": "string",
+                  "enum": [
+                    "workspace_env",
+                    "neon_ai_gateway",
+                    "keyless_gateway"
+                  ]
+                },
+                "neon_ai_gateway_configured": "boolean",
+                "neon_ai_gateway_host": "string | null",
+                "bearer_auth_enabled": "boolean",
+                "max_concurrent_turns_per_worker": "integer",
+                "mlflow_tracking_uri": "string | null",
+                "mlflow_experiment": "string",
+                "skills_count": "integer",
+                "unclaimed_workspace_projects?": {
+                  "type": "integer",
+                  "default": 0
+                }
+              },
+              "null"
+            ]
           }
         }
       },
@@ -2743,6 +2803,30 @@
         }
       },
       "422": null
+    }
+  },
+  "GET /auth-config": {
+    "authenticated": false,
+    "parameters": {},
+    "body": {},
+    "responses": {
+      "200": {
+        "application/json": {
+          "auth_mode": {
+            "type": "string",
+            "enum": [
+              "local",
+              "bearer",
+              "neon_auth"
+            ]
+          },
+          "neon_auth_url?": "string | null",
+          "require_email_verification?": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
     }
   },
   "GET /healthz": {
