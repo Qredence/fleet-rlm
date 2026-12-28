@@ -159,6 +159,7 @@ tui-cli/tui-ink/node_modules/
 tui-cli/opentui-rlm/node_modules/
 tui-ink/package-lock.json
 .npm-cache/
+/.pnpm-store/
 .playwright-cli/
 .playwright-mcp/
 opencode.json
