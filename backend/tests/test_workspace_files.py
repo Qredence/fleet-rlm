@@ -359,19 +359,21 @@ async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismat
     await verify_staged_files(sandbox, files, timeout=10)
 
 
-async def test_list_workspace_files_prunes_git_artifacts_symlinks_and_enforces_limit(
+async def test_list_workspace_files_prunes_git_artifacts_symlinks_handles_deep_nesting_and_limit(
     tmp_path, monkeypatch
 ):
-    from daytona.v2 import BadRequestError
-
     workspace = tmp_path / "workspace"
     (workspace / ".git" / "objects").mkdir(parents=True)
     (workspace / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     (workspace / "artifacts").mkdir()
     (workspace / "artifacts" / "out.txt").write_text("artifact")
+    (workspace / "repo" / ".git" / "objects").mkdir(parents=True)
+    (workspace / "repo" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     (workspace / "repo" / "sub").mkdir(parents=True)
-    (workspace / "repo" / ".git").write_text("gitdir: ../.git/modules/repo\n")
     (workspace / "repo" / "sub" / "main.py").write_text("print(1)\n")
+    deep = workspace.joinpath(*(f"d{i}" for i in range(40)))
+    deep.mkdir(parents=True)
+    (deep / "leaf.txt").write_text("deep")
     (workspace / "top.txt").write_text("top")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -382,37 +384,14 @@ async def test_list_workspace_files_prunes_git_artifacts_symlinks_and_enforces_l
     sandbox = LocalSandbox(workspace)
     monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(workspace))
     listed = await list_workspace_files(sandbox, timeout=10)
-    assert [entry["path"] for entry in listed] == ["repo/sub/main.py", "top.txt"]
+    deep_rel = "/".join(f"d{i}" for i in range(40)) + "/leaf.txt"
+    assert [entry["path"] for entry in listed] == ["top.txt", deep_rel, "repo/sub/main.py"]
     assert all(entry["revision"] for entry in listed)
 
     overflow = SimpleNamespace(
-        fs=SimpleNamespace(
-            list=AsyncMock(
-                side_effect=BadRequestError(
-                    "listing exceeded 10000 entry limit", status_code=400, code="BAD_REQUEST"
-                )
-            )
+        process=SimpleNamespace(
+            run=AsyncMock(return_value=SimpleNamespace(exit_code=0, stdout="null"))
         )
     )
     with pytest.raises(WorkspaceBrowseLimit, match="5,000 files"):
         await list_workspace_files(overflow, timeout=10)
-
-    # Nested .git overflow falls back to depth-1 BFS skipping .git, and transient NotFoundError
-    # on a removed sibling directory preserves the rest of the listing.
-    from daytona.v2 import NotFoundError
-
-    (workspace / "vanished").mkdir()
-    real_list = sandbox.fs.list
-
-    async def flaky_list(path: str, *, depth: int | None = None):
-        if path == str(workspace / "vanished"):
-            raise NotFoundError("vanished", status_code=404, code="NOT_FOUND")
-        if path == str(workspace / "repo") and depth == 31:
-            raise BadRequestError(
-                "listing exceeded 10000 entry limit", status_code=400, code="BAD_REQUEST"
-            )
-        return await real_list(path, depth=depth)
-
-    flaky_sandbox = SimpleNamespace(fs=SimpleNamespace(list=flaky_list))
-    recovered = await list_workspace_files(flaky_sandbox, timeout=10)
-    assert [entry["path"] for entry in recovered] == ["repo/sub/main.py", "top.txt"]

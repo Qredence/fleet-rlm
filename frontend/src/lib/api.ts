@@ -113,10 +113,14 @@ export interface Memory {
   created_at: string
 }
 
-export type MemoryEdit =
+export type MemoryEdit = (
   | { content: string; approved?: boolean }
   | { approved: boolean }
   | { approved: true; scope: MemoryScope }
+) & {
+  expected_content?: string
+  expected_scope?: MemoryScope
+}
 
 export interface Skill {
   name: string

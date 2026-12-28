@@ -730,15 +730,33 @@ async def test_project_procedures_are_shared_by_review(project):
     revoked = (await c.patch(f"/api/memories/{source.id}", json={"approved": False})).json()
     assert revoked["scope"] == "project" and not revoked["approved"]
     assert await call(t.db, db.recall_procedures, peer.id, query, [], UUID(t.p)) == []
-    # A procedure promoted to global whose origin thread is deleted cannot return to project scope.
+    # A procedure promoted to global keeps origin_project_id even after its origin thread is
+    # deleted, so it can return to project scope while session scope is rejected with 422.
     promoted = await c.patch(
-        f"/api/memories/{other_project.id}", json={"approved": True, "scope": "global"}
+        f"/api/memories/{other_project.id}",
+        json={
+            "approved": True,
+            "scope": "global",
+            "expected_content": other_project.content,
+            "expected_scope": "session",
+        },
     )
     assert promoted.status_code == 200
     async with t.db.begin() as conn:
         await conn.execute(delete(db.Session).where(db.Session.id == outsider.id))
     try:
-        assert (await c.patch(f"/api/memories/{other_project.id}", json=share)).status_code == 422
+        assert (
+            await c.patch(
+                f"/api/memories/{other_project.id}", json={"approved": True, "scope": "session"}
+            )
+        ).status_code == 422
+        returned = await c.patch(
+            f"/api/memories/{other_project.id}",
+            json={**share, "expected_content": other_project.content, "expected_scope": "global"},
+        )
+        assert returned.status_code == 200
+        assert returned.json()["scope"] == "project"
+        assert returned.json()["project_id"] == t.q
     finally:
         async with t.db.begin() as conn:
             await conn.execute(delete(db.Memory).where(db.Memory.id == other_project.id))

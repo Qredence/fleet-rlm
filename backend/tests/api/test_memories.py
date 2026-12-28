@@ -171,9 +171,20 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
 
     memory_path = f"/api/memories/{memory['id']}"
     assert (await offline.client.patch(memory_path, json={"scope": "global"})).status_code == 422
+    assert (
+        await offline.client.patch(memory_path, json={"approved": True, "scope": "global"})
+    ).status_code == 422
     approved = await offline.client.patch(memory_path, json={"approved": True})
     assert approved.json() == {**memory, "approved": True}
-    promoted = await offline.client.patch(memory_path, json={"approved": True, "scope": "global"})
+    promoted = await offline.client.patch(
+        memory_path,
+        json={
+            "approved": True,
+            "scope": "global",
+            "expected_content": memory["content"],
+            "expected_scope": "session",
+        },
+    )
     assert promoted.json() == {**memory, "approved": True, "scope": "global"}
     assert (await save_procedure()).json() == {"memory": promoted.json()}
     revoked = await offline.client.patch(memory_path, json={"approved": False})
@@ -205,16 +216,58 @@ async def test_approving_legacy_memory_displays_only_the_fact_and_promotes_globa
     assert response.json()["scope"] == "project"
     assert response.json()["content"] == "Use code FIR-42 for the handoff."
 
-    promoted = await offline.client.patch(
+    # Global promotion requires expected_content (when content is omitted) and rejects stale text.
+    missing_expected = await offline.client.patch(
         f"/api/memories/{record.id}", json={"approved": True, "scope": "global"}
+    )
+    assert missing_expected.status_code == 422 and record.scope == "project"
+    stale_content = await offline.client.patch(
+        f"/api/memories/{record.id}",
+        json={
+            "approved": True,
+            "scope": "global",
+            "expected_content": "Some older fact text the user saw before consolidation.",
+            "expected_scope": "project",
+        },
+    )
+    assert stale_content.status_code == 409 and record.scope == "project"
+    stale_scope = await offline.client.patch(
+        f"/api/memories/{record.id}",
+        json={
+            "approved": True,
+            "scope": "global",
+            "expected_content": "Use code FIR-42 for the handoff.",
+            "expected_scope": "global",
+        },
+    )
+    assert stale_scope.status_code == 409 and record.scope == "project"
+
+    promoted = await offline.client.patch(
+        f"/api/memories/{record.id}",
+        json={
+            "approved": True,
+            "scope": "global",
+            "expected_content": "Use code FIR-42 for the handoff.",
+            "expected_scope": "project",
+        },
     )
     assert promoted.status_code == 200
     assert promoted.json()["scope"] == "global"
     assert promoted.json()["project_id"] == str(offline.store.project_id)
     assert record.project_id is None and record.session_id is None
+    assert record.origin_project_id == offline.store.project_id
 
+    # Deleting the source thread keeps origin_project_id so the global fact can still return
+    # to its source project.
+    record.origin_session_id = None
     demoted = await offline.client.patch(
-        f"/api/memories/{record.id}", json={"approved": True, "scope": "project"}
+        f"/api/memories/{record.id}",
+        json={
+            "approved": True,
+            "scope": "project",
+            "expected_content": "Use code FIR-42 for the handoff.",
+            "expected_scope": "global",
+        },
     )
     assert demoted.status_code == 200
     assert demoted.json()["scope"] == "project"
@@ -226,7 +279,13 @@ async def test_approving_legacy_memory_displays_only_the_fact_and_promotes_globa
     revoked = await offline.client.patch(f"/api/memories/{record.id}", json={"approved": False})
     assert revoked.status_code == 200 and revoked.json()["approved"] is False
     promoted_archived = await offline.client.patch(
-        f"/api/memories/{record.id}", json={"approved": True, "scope": "global"}
+        f"/api/memories/{record.id}",
+        json={
+            "approved": True,
+            "scope": "global",
+            "expected_content": "Use code FIR-42 for the handoff.",
+            "expected_scope": "project",
+        },
     )
     assert promoted_archived.status_code == 200
     assert promoted_archived.json()["scope"] == "global"

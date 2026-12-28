@@ -113,11 +113,14 @@ async def evaluate(
             await call("POST", "/api/projects", json={"name": f"Eval {run_tag}"})
         ).json()["id"]
 
-        async def new(label):
+        async def new(label, *, target_project_id=project_id):
             response = await call(
                 "POST",
                 "/api/sessions",
-                json={"project_id": project_id, "title": f"Eval {run_tag} {label}"},
+                json={
+                    "project_id": target_project_id,
+                    "title": f"Eval {run_tag} {label}",
+                },
             )
             return response.json()["id"]
 
@@ -525,16 +528,38 @@ async def evaluate(
                     "Memory was automatically approved before the manual-approval control"
                 )
             prompt = tasks["memory-pending"].replace("Tamarack", name)
-            before = await turn(await new(f"{repeat} memory-pending"), prompt)
+            other_project_id = (
+                await call(
+                    "POST",
+                    "/api/projects",
+                    json={"name": f"Eval {run_tag} {repeat} verify-global"},
+                )
+            ).json()["id"]
+            before = await turn(
+                await new(
+                    f"{repeat} memory-pending", target_project_id=other_project_id
+                ),
+                prompt,
+            )
             record("memory-pending", repeat, before, "NO SAVED HANDOFF FORMAT")
             approved = (
                 await call(
                     "PATCH",
                     f"/api/memories/{candidate['id']}",
-                    json={"approved": True, "scope": "global"},
+                    json={
+                        "approved": True,
+                        "scope": "global",
+                        "expected_content": candidate["content"],
+                        "expected_scope": candidate["scope"],
+                    },
                 )
             ).json()
-            after = await turn(await new(f"{repeat} memory-approved"), prompt)
+            after = await turn(
+                await new(
+                    f"{repeat} memory-approved", target_project_id=other_project_id
+                ),
+                prompt,
+            )
             expected = f"{token} | Avery | READY"
             record(
                 "memory-approved",
@@ -543,6 +568,7 @@ async def evaluate(
                 expected,
                 passed=answer_passes(after["answer"], expected)
                 and approved["approved"]
+                and approved["scope"] == "global"
                 and approved["content"] == candidate["content"]
                 and "pending approval" not in approved["content"].casefold(),
             )

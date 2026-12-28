@@ -180,6 +180,20 @@
             },
             "null"
           ]
+        },
+        "expected_content?": "string | null",
+        "expected_scope?": {
+          "any": [
+            {
+              "type": "string",
+              "enum": [
+                "session",
+                "project",
+                "global"
+              ]
+            },
+            "null"
+          ]
         }
       }
     },

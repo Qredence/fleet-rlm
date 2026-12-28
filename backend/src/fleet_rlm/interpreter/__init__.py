@@ -3,7 +3,6 @@
 from daytona import AsyncDaytona
 from daytona.v2 import (
     AsyncSandbox,
-    BadRequestError,
     ClientTimeoutError,
     DaytonaError,
     NotFoundError,

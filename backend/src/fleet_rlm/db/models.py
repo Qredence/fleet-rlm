@@ -248,6 +248,9 @@ class Memory(Base):
         ForeignKey("sessions.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
         index=True,
     )
+    origin_project_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), index=True
+    )
     origin_run_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("runs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED")
     )

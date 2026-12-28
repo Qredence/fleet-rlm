@@ -21,7 +21,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { errorMessage, type FleetApi, type Memory, type MemoryEdit, type MemoryFilters, type MemoryScope, type Session } from '@/lib/api'
+import { ApiError, errorMessage, type FleetApi, type Memory, type MemoryEdit, type MemoryFilters, type MemoryScope, type Session } from '@/lib/api'
 
 const followUpDelays = [2500, 6000]
 const memoryLimit = 100
@@ -240,6 +240,7 @@ function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll
               key={memory.id} memory={memory} api={api}
               sessionTitle={sessions.find(({ id }) => id === memory.origin_session_id)?.title}
               onChange={(changed) => updateRow(memory.id, changed)}
+              onConflict={() => retry((value) => value + 1)}
             />
           ))}
         </ItemGroup>
@@ -257,11 +258,12 @@ function MemoryList({ api, source, scope, kind, q, approved, memoryId, onShowAll
   )
 }
 
-function MemoryRow({ memory, sessionTitle, api, onChange }: {
+function MemoryRow({ memory, sessionTitle, api, onChange, onConflict }: {
   memory: Memory
   sessionTitle?: string
   api: FleetApi
   onChange: (memory: Memory | null) => void
+  onConflict: () => void
 }) {
   const inputId = useId()
   const [draft, setDraft] = useState<string | null>(null)
@@ -275,8 +277,13 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
     setWorking(true)
     setError('')
     try {
-      if (changes) onChange(await api.editMemory(memory.id, changes))
-      else {
+      if (changes) {
+        onChange(await api.editMemory(memory.id, {
+          ...changes,
+          expected_content: memory.content,
+          expected_scope: memory.scope,
+        }))
+      } else {
         await api.deleteMemory(memory.id)
         onChange(null)
       }
@@ -284,6 +291,7 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
       setDeleting(false)
     } catch (failure) {
       setError(errorMessage(failure))
+      if (failure instanceof ApiError && failure.status === 409) onConflict()
     } finally {
       setWorking(false)
     }

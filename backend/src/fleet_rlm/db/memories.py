@@ -231,6 +231,7 @@ async def save_or_update_memory(
             session_id=None,
             project_id=project_id,
             origin_session_id=session_id,
+            origin_project_id=project_id,
             content=content,
             approved=approved,
         )
@@ -278,8 +279,8 @@ async def save_turn_memory(
 ) -> Memory:
     """Save one procedure per turn, for its own thread until someone shares it."""
     # Recheck the source after the model call and serialize concurrent saves for this session.
-    source = await db.scalar(
-        select(Session.id)
+    project_id = await db.scalar(
+        select(Session.project_id)
         .join(Run, Run.session_id == Session.id)
         .where(
             Session.id == session_id,
@@ -289,7 +290,7 @@ async def save_turn_memory(
         )
         .with_for_update(of=Session, **SESSION_WRITE_LOCK)
     )
-    if source is None:
+    if project_id is None:
         raise SessionNotFoundError(session_id)
     existing = await db.scalar(select(Memory).where(Memory.origin_run_id == run_id))
     if existing is not None:
@@ -299,6 +300,7 @@ async def save_turn_memory(
         scope="session",
         session_id=session_id,
         origin_session_id=session_id,
+        origin_project_id=project_id,
         origin_run_id=run_id,
         content=content,
         skill_name=skill_name,

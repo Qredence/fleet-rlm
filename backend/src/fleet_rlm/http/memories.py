@@ -53,6 +53,8 @@ class MemoryEdit(BaseModel):
     content: str | None = Field(default=None, min_length=1)
     approved: bool | None = None
     scope: store.MemoryScope | None = None
+    expected_content: str | None = None
+    expected_scope: store.MemoryScope | None = None
 
 
 class TurnSource(BaseModel):
@@ -100,14 +102,26 @@ async def list_memories(
 
 
 async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[MemoryView]:
-    sources = {memory.origin_session_id for memory in memories if memory.origin_session_id}
+    sources = {
+        memory.origin_session_id
+        for memory in memories
+        if memory.origin_session_id
+        and memory.project_id is None
+        and memory.origin_project_id is None
+    }
     members = select(store.Session.id, store.Session.project_id).where(
         store.Session.id.in_(sources)
     )
     projects = {row.id: row.project_id for row in await db.execute(members)} if sources else {}
     return [
         MemoryView.model_validate(memory).model_copy(
-            update={"project_id": memory.project_id or projects.get(memory.origin_session_id)}
+            update={
+                "project_id": (
+                    memory.project_id
+                    or memory.origin_project_id
+                    or projects.get(memory.origin_session_id)
+                )
+            }
         )
         for memory in memories
     ]
@@ -116,6 +130,8 @@ async def _memory_views(db: AsyncSession, memories: list[store.Memory]) -> list[
 async def _origin_project_id(db: AsyncSession, memory: store.Memory) -> UUID | None:
     if memory.project_id is not None:
         return memory.project_id
+    if memory.origin_project_id is not None:
+        return memory.origin_project_id
     if memory.origin_session_id is None:
         return None
     return await db.scalar(
@@ -197,6 +213,19 @@ async def _lock_memory_for_edit(
     return memory, None
 
 
+def _check_expected_memory(memory: store.Memory, payload: MemoryEdit) -> None:
+    if payload.expected_content is not None and memories_api.memory_fact(
+        memory.content
+    ) != memories_api.memory_fact(payload.expected_content):
+        raise HTTPException(
+            409, "Memory changed since it was opened; refresh to review the latest version"
+        )
+    if payload.expected_scope is not None and memory.scope != payload.expected_scope:
+        raise HTTPException(
+            409, "Memory scope changed since it was opened; refresh to review the latest version"
+        )
+
+
 @router.patch("/{memory_id}")
 async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> MemoryView:
     content = memories_api.memory_fact(payload.content) if payload.content is not None else None
@@ -204,11 +233,18 @@ async def edit_memory(memory_id: UUID, payload: MemoryEdit, db: DbDep) -> Memory
         raise HTTPException(422, "Memory content is required")
     if payload.scope is not None and payload.approved is not True:
         raise HTTPException(422, "Changing memory scope requires explicit approval")
+    if payload.scope == "global" and content is None and payload.expected_content is None:
+        raise HTTPException(422, "expected_content is required when promoting a memory globally")
     if content is None and payload.approved is None:
         raise HTTPException(422, "A content or approval change is required")
     async with db.begin():
         memory, target_project_id = await _lock_memory_for_edit(db, memory_id, payload.scope)
+        _check_expected_memory(memory, payload)
         if payload.scope is not None:
+            if memory.origin_project_id is None and target_project_id is not None:
+                memory.origin_project_id = target_project_id
+            elif memory.origin_project_id is None and memory.project_id is not None:
+                memory.origin_project_id = memory.project_id
             _set_memory_scope(memory, payload.scope, target_project_id)
         if payload.approved is not None:
             memory.approved = payload.approved

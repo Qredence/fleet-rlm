@@ -323,7 +323,13 @@ async def test_two_project_sessions(postgres, workspace_api):
             == []
         )
         promoted = await client.patch(
-            f"/api/memories/{shared.id}", json={"approved": True, "scope": "global"}
+            f"/api/memories/{shared.id}",
+            json={
+                "approved": True,
+                "scope": "global",
+                "expected_content": shared.content,
+                "expected_scope": "project",
+            },
         )
         assert promoted.status_code == 200
         assert promoted.json()["scope"] == "global"

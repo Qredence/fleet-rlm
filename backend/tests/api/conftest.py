@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 import httpx
 import mlflow
 import pytest
-from daytona.v2 import ListResult
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 from support.api import AUTH, OfflineStorage, OfflineStore
@@ -106,9 +105,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
         id="test-sandbox",
         state="started",
         labels={"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")},
-        fs=SimpleNamespace(
-            upload_file=AsyncMock(), list=AsyncMock(return_value=ListResult(items=()))
-        ),
+        fs=SimpleNamespace(upload_file=AsyncMock()),
     )
     daytona = SimpleNamespace(
         v2=SimpleNamespace(
