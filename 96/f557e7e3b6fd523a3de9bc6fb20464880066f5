@@ -1,0 +1,21 @@
+backend/tests/test_db_schema.py
+  s_15b824db7842eb::t_1e63429d313951 109-121
+docs/runbooks/operating-fleet-rlm.md
+  s_15b824db7842eb::t_6a8c127c7753f7 38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96f557e7e3b6fd523a3de9bc6fb20464880066f5",
+  "prompts": {},
+  "sessions": {
+    "s_15b824db7842eb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "700043b7-1ead-43bd-989e-cef9a27daf0f",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
