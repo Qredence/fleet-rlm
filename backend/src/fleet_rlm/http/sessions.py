@@ -263,4 +263,5 @@ async def session_messages(
         path = request.url_for("session_messages", session_id=session_id).path
         params = urlencode({"limit": page_size, "before": str(next_before)})
         response.headers["Link"] = f'<{path}?{params}>; rel="prev"'
-    return [UIMessage.model_validate(message) for message in public_transcript(messages)]
+    visible = public_transcript(messages, is_admin=principal.is_admin)
+    return [UIMessage.model_validate(message) for message in visible]

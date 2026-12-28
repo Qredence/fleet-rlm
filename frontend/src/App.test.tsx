@@ -8,6 +8,7 @@ import type { Project, Session } from '@/lib/api'
 import {
   BEARER_TOKEN_KEY,
   clearAuthLandingParams,
+  clearBrowserAuthStorage,
   consumeAuthLandingParams,
   type MeResponse,
   type RuntimeAuthConfig,
@@ -73,6 +74,7 @@ function json(body: unknown, status = 200) {
 beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
+  clearBrowserAuthStorage()
   clearAuthLandingParams()
   window.history.replaceState(null, '', '/')
   neonClientMock.token.mockReset()
@@ -608,7 +610,7 @@ describe('App auth bootstrap and role routing', () => {
 
   it('signs out from a thread route back to / and authenticates via bearer sign-in flow', async () => {
     const user = userEvent.setup()
-    sessionStorage.setItem('fleet_rlm_api_token', 'stale-tok')
+    sessionStorage.setItem(BEARER_TOKEN_KEY, 'stale-tok')
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const auth = new Headers(init?.headers).get('Authorization')

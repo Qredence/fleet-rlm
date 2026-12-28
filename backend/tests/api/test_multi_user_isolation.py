@@ -93,6 +93,50 @@ async def test_offline_admin_token_cannot_create_or_see_projects(offline):
     assert me["is_admin"] is True
 
 
+async def test_offline_saved_trace_links_follow_the_current_role(offline):
+    _enable_neon_auth(api.app.state.runtime)
+    for member in (ALICE, CAROL):
+        offline.store.add(
+            db.ProjectMember(
+                project_id=offline.store.project_id, user_id=member.user_id, role="owner"
+            )
+        )
+    details = {"type": "data-turn-details", "data": {"trace_url": "https://mlflow.internal/t"}}
+    offline.store.ui_messages_by_session[offline.store.session_id] = [
+        {"id": "r1", "role": "assistant", "parts": [details]}
+    ]
+    for headers, expected in ((ALICE_AUTH, None), (CAROL_AUTH, "https://mlflow.internal/t")):
+        messages = (await offline.client.get(f"{offline.base}/messages", headers=headers)).json()
+        assert messages[0]["parts"][0]["data"]["trace_url"] == expected
+
+
+async def test_offline_revoked_global_memory_is_hidden_when_its_turn_is_refined(
+    offline, monkeypatch
+):
+    _enable_neon_auth(api.app.state.runtime)
+    run = db.Run(id=uuid4(), status="completed", prompt="Reconcile", ui_parts=[])
+    memory = db.Memory(
+        id=uuid4(),
+        kind="procedure",
+        scope="global",
+        origin_session_id=offline.store.session_id,
+        origin_run_id=run.id,
+        content="Withdrawn procedure",
+        approved=False,
+    )
+    offline.store.add(memory)
+    monkeypatch.setattr(db, "get_turn_for_refinement", AsyncMock(return_value=(run, memory)))
+    source = {"session_id": str(offline.store.session_id), "run_id": str(run.id)}
+
+    async def refine(headers):
+        return await offline.client.post("/api/memories", json=source, headers=headers)
+
+    assert (await refine(ALICE_AUTH)).status_code == 404
+    assert (await refine(CAROL_AUTH)).json()["memory"]["content"] == "Withdrawn procedure"
+    memory.approved = True
+    assert (await refine(ALICE_AUTH)).status_code == 200
+
+
 async def test_offline_non_admin_gates_on_providers_optimize_settings_and_skills(
     offline, monkeypatch
 ):
@@ -241,6 +285,16 @@ async def test_offline_skills_no_squatting_and_single_row_global_delete(offline)
             },
         )
     ).status_code == 201
+
+    # Alice can repeat her identical install although the global Skill differs, but not change it.
+    repeat = {
+        "session_id": str(alice_session.id),
+        "path": "artifacts/shared/SKILL.md",
+        "sha256": stored_alice.sha256,
+        "scope": "project",
+    }
+    repeated = await offline.client.post("/api/skills", headers=ALICE_AUTH, json=repeat)
+    assert repeated.status_code == 201
 
     # Carol deletes global Skill even while Alice's project pins it; private Skill survives.
     alice_project.default_pins = ["shared-name"]

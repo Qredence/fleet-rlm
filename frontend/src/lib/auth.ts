@@ -228,6 +228,16 @@ function buildAuthorizedHeaders(
   return headers
 }
 
+// Stops one caller waiting without cancelling the work that other callers share.
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+
 export interface AuthSessionOptions {
   mode: AuthMode
   client?: TokenProvider
@@ -364,7 +374,7 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
 
   async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const signal = combineSignal(input, init)
-    const token = await getToken(false)
+    const token = await untilAborted(getToken(false), signal)
     const response = await baseFetch(input, {
       ...init,
       headers: buildAuthorizedHeaders(input, init, token),
@@ -380,7 +390,7 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       handleUnauthorized(signal)
       return response
     }
-    const refreshed = await refreshAfterUnauthorized(token)
+    const refreshed = await untilAborted(refreshAfterUnauthorized(token), signal)
     if (!refreshed) {
       handleUnauthorized(signal)
       return response

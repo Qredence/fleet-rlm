@@ -291,9 +291,40 @@ describe('createAuthSession', () => {
         return Response.json({ ok: true })
       }),
     })
-    reqController.abort()
     await reqSession.authFetch(new Request('http://localhost/api/ping', { signal: reqController.signal }))
+    expect(seenSignal?.aborted).toBe(false)
+    reqController.abort()
     expect(seenSignal?.aborted).toBe(true)
+  })
+
+  it.each(['first token', 'refresh after 401'])('stops waiting for the %s on abort without cancelling other callers', async (wait) => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const oldJwt = makeJwt(nowSec + 600)
+    const newJwt = makeJwt(nowSec + 1200)
+    let resolveToken!: (value: { data: { token: string }; error: null }) => void
+    const tokenFn = vi.fn()
+    if (wait === 'refresh after 401') tokenFn.mockResolvedValueOnce({ data: { token: oldJwt }, error: null })
+    tokenFn.mockImplementationOnce(() => new Promise((resolve) => { resolveToken = resolve }))
+    const onUnauthorized = vi.fn()
+    const baseFetch = vi.fn<typeof fetch>(async (_input, init) =>
+      new Headers(init?.headers).get('Authorization') === `Bearer ${newJwt}`
+        ? Response.json({ ok: true })
+        : new Response('expired', { status: 401 }),
+    )
+    const session = createAuthSession({ mode: 'neon_auth', client: { token: tokenFn }, baseFetch, onUnauthorized })
+    const waits = wait === 'first token' ? 1 : 2
+
+    const controller = new AbortController()
+    const stopped = session.authFetch('/api/chat', { method: 'POST', body: '{}', signal: controller.signal })
+    const other = session.authFetch('/api/projects')
+    await vi.waitFor(() => expect(tokenFn).toHaveBeenCalledTimes(waits))
+    controller.abort()
+    await expect(stopped).rejects.toMatchObject({ name: 'AbortError' })
+
+    resolveToken({ data: { token: newJwt }, error: null })
+    expect((await other).ok).toBe(true)
+    expect(tokenFn).toHaveBeenCalledTimes(waits)
+    expect(onUnauthorized).not.toHaveBeenCalled()
   })
 
   it('drops stale in-flight token refresh when clearCache runs mid-flight (sessionEpoch guard)', async () => {

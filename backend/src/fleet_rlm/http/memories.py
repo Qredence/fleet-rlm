@@ -435,6 +435,16 @@ async def _run_refinement(
         return draft, suggested_scope
 
 
+async def _refined_view(
+    db: AsyncSession, memory: store.Memory, principal: Principal
+) -> RefineTurnView:
+    # The turn may already have a memory that was shared globally and then revoked.
+    if memory.scope == "global" and not memory.approved and not principal.is_admin:
+        raise HTTPException(404, "Memory not found")
+    [view] = await _memory_views(db, [memory], user_id=principal.user_id)
+    return RefineTurnView(memory=view)
+
+
 @router.post("")
 async def refine_turn(
     turn: TurnSource, runtime: RuntimeDep, principal: PrincipalDep
@@ -450,8 +460,7 @@ async def refine_turn(
         if run.status != "completed":
             raise HTTPException(409, "Only a completed turn can be saved as a procedure")
         if existing is not None:
-            [view] = await _memory_views(db, [existing], user_id=principal.user_id)
-            return RefineTurnView(memory=view)
+            return await _refined_view(db, existing, principal)
     skills, observations = memories_api.refinement_evidence(run.ui_parts)
     if not observations:
         raise HTTPException(409, "This turn has no saved steps to learn from")
@@ -476,5 +485,4 @@ async def refine_turn(
             skill_name=draft.skill_name,
             suggested_scope=suggested_scope,
         )
-        [view] = await _memory_views(db, [memory], user_id=principal.user_id)
-    return RefineTurnView(memory=view)
+        return await _refined_view(db, memory, principal)

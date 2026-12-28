@@ -95,7 +95,7 @@ The command normalizes `fleet:workspace`, `neon:<sub>`, or bare `<sub>`, rejects
 
 ### Rollback
 
-- Unsetting `NEON_AUTH_BASE_URL` and restoring `FLEET_API_BEARER_TOKEN` restores access to `fleet:workspace`-owned projects.
+- Unset `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` and their `FLEET_NEON_AUTH_*` aliases, then restore `FLEET_API_BEARER_TOKEN`. Startup fails if the JWKS URL stays set without the base URL. This restores access to `fleet:workspace`-owned projects.
 - Projects created by or transferred to `neon:<sub>` users become inaccessible in `bearer` mode until reassigned back to `fleet:workspace` with `fleet-rlm auth transfer-projects --from <sub-or-neon-sub> --to fleet:workspace`.
 - Follow the forward-only Alembic policy: downgrading past `0033_neon_auth_tenancy` is unsupported; restore from the pre-migration Neon snapshot if a schema rollback is required.
 

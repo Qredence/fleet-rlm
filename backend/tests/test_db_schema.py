@@ -1,5 +1,6 @@
 """The schema revision that startup requires, and saved model providers."""
 
+import asyncio
 import importlib.util
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from fleet_rlm import db
 from fleet_rlm.config import WORKSPACE_USER_ID
+from fleet_rlm.db.projects import ProjectError
 
 
 async def test_schema_revision_check():
@@ -264,3 +266,78 @@ async def test_transfer_projects_and_unclaimed_count(postgres):
             await connection.execute(
                 delete(db.Project).where(db.Project.id.in_([active_id, archived_id, running_id]))
             )
+
+
+@pytest.mark.parametrize("waiting", ["transfer", "turn", "memory"])
+async def test_work_that_waited_for_a_transfer_rechecks_ownership(postgres, waiting):
+    project_id, session_id = uuid4(), uuid4()
+    old, new, other = (f"neon:{name}_{uuid4().hex[:8]}" for name in ("old", "new", "other"))
+    async with postgres.begin() as connection:
+        connection.add(db.Project(id=project_id, name="Handoff"))
+        await connection.flush()
+        connection.add_all(
+            [
+                db.ProjectMember(project_id=project_id, user_id=old, role="owner"),
+                db.Session(id=session_id, project_id=project_id, title="Thread"),
+            ]
+        )
+    run = await db.start_run(postgres, session_id, "hi", user_id=old)
+    await db.finish_run(postgres, run.id, status="completed", answer="ok")
+
+    async def save():
+        async with postgres.begin() as connection:
+            await db.save_turn_memory(
+                connection, session_id, run.id, user_id=old, content="Late", skill_name=None
+            )
+
+    work = {
+        "transfer": lambda: db.transfer_projects(postgres, old, other),
+        "turn": lambda: db.start_run(postgres, session_id, "late", user_id=old),
+        "memory": save,
+    }[waiting]
+    task = None
+    try:
+        # Hold the locks and the writes of a transfer that has not committed yet.
+        async with postgres.begin() as transfer:
+            pid = await transfer.scalar(text("SELECT pg_backend_pid()"))
+            await transfer.execute(
+                select(db.Project.id).where(db.Project.id == project_id).with_for_update()
+            )
+            transfer.add(db.ProjectMember(project_id=project_id, user_id=new, role="owner"))
+            await transfer.flush()
+            await transfer.execute(
+                delete(db.ProjectMember).where(
+                    db.ProjectMember.project_id == project_id, db.ProjectMember.user_id == old
+                )
+            )
+            task = asyncio.create_task(work())
+            blocked = text(
+                "SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"
+            )
+            async with asyncio.timeout(20):
+                while not task.done():
+                    async with postgres() as watcher:
+                        if await watcher.scalar(blocked, {"pid": pid}):
+                            break
+                    await asyncio.sleep(0.05)
+            assert not task.done()
+        if waiting == "transfer":
+            assert await task == 0
+        else:
+            with pytest.raises((ProjectError, db.SessionNotFoundError)):
+                await task
+        async with postgres() as connection:
+            members = await connection.scalars(
+                select(db.ProjectMember.user_id).where(db.ProjectMember.project_id == project_id)
+            )
+            assert list(members) == [new]
+            runs = await connection.scalars(
+                select(db.Run.id).where(db.Run.session_id == session_id)
+            )
+            assert list(runs) == [run.id]
+    finally:
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        async with postgres.begin() as connection:
+            await connection.execute(delete(db.Session).where(db.Session.id == session_id))
+            await connection.execute(delete(db.Project).where(db.Project.id == project_id))

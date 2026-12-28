@@ -253,10 +253,33 @@ def test_older_turns_are_read_without_thinking_text_or_copies():
             {"type": "tool-subagent", "output": {"id": "child", "parts": [thinking, answer]}},
         ],
     }
-    assert public_transcript([message])[0]["parts"] == [
+    assert public_transcript([message], is_admin=True)[0]["parts"] == [
         row("predict"),
         row("model", model="m"),
         {"type": "data-web-call", "data": {"tool": "web_search"}},
         published,
         {"type": "tool-subagent", "output": {"id": "child", "parts": [answer]}},
     ]
+
+
+def test_saved_turns_hide_trace_links_and_the_threads_of_global_memories():
+    def details(url):
+        return {"type": "data-turn-details", "data": {"elapsed_ms": 5, "trace_url": url}}
+
+    def memory(*sources):
+        evidence = {"outputs": {"Supplied sources": list(sources), "Matched memories": 2}}
+        return {"type": "data-run-activity", "data": {"kind": "memory", "evidence": evidence}}
+
+    shared = {"memory_id": "g", "scope": "global"}
+    local = {"memory_id": "p", "scope": "project", "origin_session_id": "own-thread"}
+    saved = [details("https://trace"), memory({**shared, "origin_session_id": "other"}, local)]
+    child = {"type": "tool-subagent", "output": {"id": "child", "parts": [details("https://t")]}}
+    message = {"role": "assistant", "parts": [*saved, child]}
+
+    member = public_transcript([message], is_admin=False)[0]["parts"]
+    assert member[:2] == [details(None), memory(shared, local)]
+    assert member[2]["output"]["parts"] == [details(None)]
+    admin = public_transcript([message], is_admin=True)[0]["parts"]
+    assert admin == [details("https://trace"), memory(shared, local), child]
+    # The stored parts stay as they were.
+    assert saved[1]["data"]["evidence"]["outputs"]["Supplied sources"][0]["origin_session_id"]

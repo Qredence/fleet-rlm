@@ -88,6 +88,8 @@ class OfflineStore:
         return [by_name[name] for name in sorted(by_name)]
 
     async def install_skill(self, _db, name, content, project_id=None):
+        if self.skills.get((project_id, name)) == content:
+            return
         for (pid, existing_name), existing in self.skills.items():
             if existing_name != name:
                 continue

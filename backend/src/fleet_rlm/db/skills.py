@@ -46,8 +46,13 @@ async def install_skill(
         if project_id is None
         else (Skill.project_id.is_(None) | (Skill.project_id == project_id))
     )
-    existing = list(await db.scalars(select(Skill.markdown).where(conflict_scope)))
-    if existing and set(existing) != {markdown}:
+    existing = {
+        (row.project_id, row.markdown)
+        for row in await db.execute(select(Skill.project_id, Skill.markdown).where(conflict_scope))
+    }
+    if (project_id, markdown) in existing:
+        return
+    if any(other != markdown for _, other in existing):
         raise SkillConflictError(f"Skill '{name}' already exists")
     await db.execute(
         insert(Skill)

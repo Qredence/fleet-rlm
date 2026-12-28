@@ -961,6 +961,14 @@ async def test_project_skill_survives_source_thread(project):
     await call(t.db, db.install_skill, name, content, UUID(t.p))
     with pytest.raises(db.SkillConflictError):
         await call(t.db, db.install_skill, name, content + b"Other.\n", UUID(t.p))
+    # A different global Skill does not turn an identical project retry into a conflict.
+    try:
+        await call(t.db, db.install_skill, name, content + b"Global.\n")
+        await call(t.db, db.install_skill, name, content, UUID(t.p))
+        with pytest.raises(db.SkillConflictError):
+            await call(t.db, db.install_skill, name, content, UUID(t.q))
+    finally:
+        await call(t.db, db.delete_global_skill, name)
     async with t.db.begin() as conn:
         await conn.execute(delete(db.Session).where(db.Session.id == t.a))
     path = f"/api/projects/{t.p}/skills"

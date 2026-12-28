@@ -301,7 +301,16 @@ async def save_turn_memory(
     suggested_scope: MemoryScope | None = None,
 ) -> Memory:
     """Save one procedure per turn, for its own thread until someone shares it."""
-    # Recheck the source after the model call and serialize concurrent saves for this session.
+    # Recheck the source after the model call. The project and membership locks come first and
+    # hold off a transfer. An archived project may still save.
+    await db.execute(
+        select(Project.id)
+        .join(ProjectMember, ProjectMember.project_id == Project.id)
+        .join(Session, Session.project_id == Project.id)
+        .where(Session.id == session_id, ProjectMember.user_id == user_id)
+        .with_for_update(of=(Project, ProjectMember), read=True)
+    )
+    # The session lock serializes concurrent saves.
     project_id = await db.scalar(
         select(Session.project_id)
         .join(ProjectMember, ProjectMember.project_id == Session.project_id)

@@ -98,14 +98,24 @@ def test_user_id_normalizers() -> None:
     assert normalize_neon_user_id("usr_123") == "neon:usr_123"
     assert normalize_neon_user_id("  neon:usr_123  ") == "neon:usr_123"
     assert normalize_neon_user_id("a.b_c:d@e-1") == "neon:a.b_c:d@e-1"
-    for bad in ("", "   ", "fleet:workspace", "fleet:admin-token", "fleet:other", "a b", "a/b"):
+    for bad in (
+        "",
+        "   ",
+        "fleet:workspace",
+        "fleet:admin-token",
+        "fleet:other",
+        "a b",
+        "a/b",
+        "neon:neon:usr_123",
+        "neon:fleet:workspace",
+    ):
         with pytest.raises(ValueError, match="Invalid Neon Auth"):
             normalize_neon_user_id(bad)
 
     assert normalize_member_user_id("fleet:workspace") == "fleet:workspace"
     assert normalize_member_user_id("usr_123") == "neon:usr_123"
     assert normalize_member_user_id("neon:usr_123") == "neon:usr_123"
-    for bad in ("fleet:admin-token", "fleet:other", "", "bad/id"):
+    for bad in ("fleet:admin-token", "fleet:other", "", "bad/id", "neon:neon:usr_123"):
         with pytest.raises(ValueError, match=r"Reserved principal|Invalid Neon Auth"):
             normalize_member_user_id(bad)
 

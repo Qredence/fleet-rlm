@@ -43,7 +43,8 @@ async def transfer_projects(
         .join(ProjectMember, ProjectMember.project_id == Project.id)
         .where(ProjectMember.user_id == source)
         .order_by(Project.id)
-        .with_for_update(of=Project)
+        # A transfer that waited must recheck the source rows an earlier one deleted.
+        .with_for_update(of=(Project, ProjectMember))
     )
     if project_id is not None:
         statement = statement.where(Project.id == project_id)

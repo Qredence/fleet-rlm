@@ -104,10 +104,10 @@ def normalize_neon_user_id(raw: str) -> str:
     cleaned = raw.strip()
     if not cleaned or cleaned.startswith("fleet:"):
         raise ValueError("Invalid Neon Auth user ID")
-    sub = cleaned.removeprefix("neon:")
-    if not _NEON_SUB_RE.fullmatch(sub):
-        raise ValueError("Invalid Neon Auth subject ID")
-    return f"neon:{sub}"
+    try:
+        return format_jwt_sub(cleaned.removeprefix("neon:"))
+    except ValueError as error:
+        raise ValueError("Invalid Neon Auth subject ID") from error
 
 
 def normalize_member_user_id(raw: str) -> str:

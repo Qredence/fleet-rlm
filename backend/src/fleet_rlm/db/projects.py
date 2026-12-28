@@ -54,7 +54,8 @@ async def lock_active_project(
         select(Project)
         .join(ProjectMember, ProjectMember.project_id == Project.id)
         .where(Project.id == project_id, ProjectMember.user_id == user_id)
-        .with_for_update(of=Project, read=not exclusive)
+        # Lock the membership too, so a caller that waited for a transfer rechecks it.
+        .with_for_update(of=(Project, ProjectMember), read=not exclusive)
     )
     if project is None:
         raise ProjectError("Project not found", 404)
