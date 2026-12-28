@@ -1,0 +1,77 @@
+backend/pyproject.toml
+  s_0d9cf06fb04b77::t_34df24f7a0e122 163
+backend/src/fleet_rlm/accounts.py
+  s_0d9cf06fb04b77::t_7e79a604776a25 9-10,18-19,30-39,48-52,65-69,101-104,107-139,157-158
+backend/src/fleet_rlm/api.py
+  s_0d9cf06fb04b77::t_23c2d91480d9d7 168
+backend/src/fleet_rlm/cli.py
+  s_0d9cf06fb04b77::t_3852c223ef330f 25,116-117,121-128,132,345-362
+backend/src/fleet_rlm/db/__init__.py
+  s_0d9cf06fb04b77::t_b3e07b8df495a8 3-12,38,43,109
+backend/src/fleet_rlm/db/accounts.py
+  s_0d9cf06fb04b77::t_3bb51bc7cf8677 4,6,8,10-21,58-197
+backend/src/fleet_rlm/db/models.py
+  s_0d9cf06fb04b77::t_1db3bc273ec9af 522-525
+backend/src/fleet_rlm/db/sessions.py
+  s_0d9cf06fb04b77::t_e8161335aae02b 18,23,35,118-123,125-128,134-137,145-157,167,172,200-207
+backend/src/fleet_rlm/http/account.py
+  s_0d9cf06fb04b77::t_0e731eaa73c40d 5,10-16,18-19,26-29,40-45,52-53,92-93,104-112,118-119,157-222
+backend/src/fleet_rlm/http/chat.py
+  s_0d9cf06fb04b77::t_1502566c09bc85 23,121,248
+backend/src/fleet_rlm/http/files.py
+  s_0d9cf06fb04b77::t_d4e72f5875b56f 4-5,19,187,190-191,195-202,204-209,216-229,266-275
+backend/src/fleet_rlm/http/sessions.py
+  s_0d9cf06fb04b77::t_0957424f285f1e 241,243-245
+backend/src/fleet_rlm/http/turn/execution.py
+  s_0d9cf06fb04b77::t_c0a6a604e6d99a 16,21,141,198,200-205,535-536,566-584
+backend/src/fleet_rlm/http/turn/state.py
+  s_0d9cf06fb04b77::t_9e54c21f7bce94 118-122
+backend/src/fleet_rlm/http/turn/workspace.py
+  s_0d9cf06fb04b77::t_2ae1cf9b4a1b3d 12,16,28,53-54,56,58-67,71,76,79-83,85,91
+backend/src/fleet_rlm/interpreter/__init__.py
+  s_0d9cf06fb04b77::t_0442580a8a8dc7 6-7,10-11
+backend/src/fleet_rlm/maintenance.py
+  s_0d9cf06fb04b77::t_7083489f94739c 8-9,14,18,44-48,58-59,65,68-89
+backend/src/fleet_rlm/sandbox_image.py
+  s_0d9cf06fb04b77::t_e86bfdd9688aa5 1-168
+backend/src/fleet_rlm/session_cleanup.py
+  s_0d9cf06fb04b77::t_cefcbf52a367a1 3,5,11-19,25-75,83,91
+backend/tests/api/conftest.py
+  s_0d9cf06fb04b77::t_c5bc910c0939b3 144-151,219
+backend/tests/api/test_accounts.py
+  s_0d9cf06fb04b77::t_4e20871d9e18f3 22,27-28,36,42-43,53,79,93-98,116-136,172,220,249-251,258-259,261-263,274-276,279-281,392-393,456-457,471-681
+backend/tests/api/test_chat_admission.py
+  s_0d9cf06fb04b77::t_0b2664205510d4 23,195-200,244-249,254-259
+backend/tests/golden/api.json
+  s_0d9cf06fb04b77::t_02e3366717408e 17-82,88-90,98-155,178-195,201-203,212-259,275-292,298-300,332-349,355-357
+backend/tests/support/accounts.py
+  s_0d9cf06fb04b77::t_f1272c716f8675 4,14,124-189
+backend/tests/support/api.py
+  s_0d9cf06fb04b77::t_7f6fd14f9ab1ce 99-124,431-440,443-445,463
+backend/tests/test_cli.py
+  s_0d9cf06fb04b77::t_58848331b5d6f0 17,203-204,614-637
+backend/tests/test_phase1_locking.py
+  s_0d9cf06fb04b77::t_243b527daba18a 385,395-397
+backend/tests/test_user_accounts_db.py
+  s_0d9cf06fb04b77::t_e5e99581143a81 4-5,9-10,13,15,17,187-370
+docs/designs/user-owned-credentials.md
+  s_0d9cf06fb04b77::t_dc9a57514a3b4f 24,26,41-51
+docs/runbooks/operating-fleet-rlm.md
+  s_0d9cf06fb04b77::t_2d4ffe03a88e2a 96-103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cd79044b9a6de396b8304b2307a3b6968d8c04b7",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
