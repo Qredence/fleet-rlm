@@ -417,6 +417,17 @@ def test_gateway_routes_survive_decision_cache_expiry(monkeypatch: pytest.Monkey
     assert [llm.compile_gateway_route(GATEWAY_HOST, model) for model in models] == before
 
 
+def test_keyless_agent_worker_preserves_empty_key() -> None:
+    settings = _gateway_settings(
+        llm_api_key="",
+        llm_base_url="http://localhost:8000",
+        neon_ai_gateway_base_url=None,
+        neon_ai_gateway_token=None,
+    )
+    assert optimize_runs._worker_settings(settings, "agent")["llm_api_key"] == ""
+    assert optimize_runs._worker_settings(settings, "memory")["llm_api_key"] == "disabled"
+
+
 def test_gateway_decision_model_ranking_and_bounded_host_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

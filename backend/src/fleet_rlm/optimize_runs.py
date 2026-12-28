@@ -212,11 +212,12 @@ def _worker_settings(settings: Settings, program: store.ProgramName) -> dict[str
     """Only the agent's cases need the workspace model key and a sandbox."""
     agent = program == "agent"
     disabled = "disabled"
-    api_key = settings.llm_api_key_value
+    # Preserve the empty key for local gateways so settings_lm uses the same placeholder as chat.
+    use_workspace_key = agent and (settings.llm_api_key_value or settings.llm_base_url)
     return settings.model_dump(mode="json", include=_WORKER_SETTINGS) | {
         "mlflow_experiment": experiment(settings),
         "skills_dir": str(settings.skills_dir.resolve()),
-        "llm_api_key": api_key if (agent and api_key) else disabled,
+        "llm_api_key": settings.llm_api_key_value if use_workspace_key else disabled,
         "daytona_api_key": settings.daytona_api_key.get_secret_value() if agent else disabled,
         # Cases replay recorded pages. Only a skill's availability depends on this key.
         "TAVILY_API_KEY": "available" if settings.tavily_api_key else None,
