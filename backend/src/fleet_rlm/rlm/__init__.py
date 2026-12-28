@@ -1,6 +1,5 @@
 """The native DSPy RLM that works in a session's workspace."""
 
-from .adapter import WorkspaceAdapter
 from .program import (
     WorkspaceTask,
     build_program,

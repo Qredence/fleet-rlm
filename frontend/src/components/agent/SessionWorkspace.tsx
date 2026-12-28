@@ -29,16 +29,12 @@ import { WorkspaceInspector } from './WorkspaceInspector'
 const SaveToProjectDialog = lazy(() => import('@/components/ProjectDialogs').then(({ SaveToProjectDialog }) => ({ default: SaveToProjectDialog })))
 const paneLayout = 'flex size-full min-h-0 min-w-0 flex-col overflow-hidden'
 
-function threadTitleMap(threads?: Session[]) {
-  return new Map(threads?.map(({ id, title }) => [id, title]))
+function threadTitleMap(threads: Session[]) {
+  return new Map(threads.map(({ id, title }) => [id, title]))
 }
 
 function lastAssistantId(messages: FleetMessage[]) {
   return messages.findLast((message) => message.role === 'assistant')?.id
-}
-
-function matchedProject(activeProject: Project | undefined, sessionProjectId?: string | null) {
-  return activeProject?.id === sessionProjectId ? activeProject : undefined
 }
 
 function selectionEditKey(selection: { projectFile?: ProjectFile; path?: string }) {
@@ -51,9 +47,9 @@ interface SessionWorkspaceProps {
   token: string
   session: Session
   onPublished?: (id: string, revision: number) => void
-  project?: Project
+  project: Project
   /** The project's threads and the one running, for the Threads tab. */
-  projectThreads?: Session[]
+  projectThreads: Session[]
   /** Creates a thread in this project, from the Threads tab. Missing when the project is archived. */
   onNewThread?: () => void
   creatingThread?: boolean
@@ -77,7 +73,7 @@ interface SessionWorkspaceProps {
   onFilesUploaded: () => void
   onSkillInstalled: (skill: Skill) => void
   settingsOpen: boolean
-  onDeleteThread?: () => Promise<void>
+  onDeleteThread: () => Promise<void>
   onChatSettingsChange: (changes: SessionUpdate) => Promise<Session>
 }
 
@@ -89,11 +85,10 @@ export interface Launch {
 }
 
 export function SessionWorkspace({
-  api, token, session, project: activeProject, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
+  api, token, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
-  const project = matchedProject(activeProject, session.project_id)
-  const projectId = project?.id
+  const projectId = project.id
   const linkedRun = new URLSearchParams(useLocation().search).get('run')
   const composer = useRef<HTMLTextAreaElement>(null)
   const launched = useRef(!launch)
@@ -105,11 +100,11 @@ export function SessionWorkspace({
   const draft = useChatDraft({ launch, visible })
   const panel = useFilesPanel({
     visible, preferDock: preferFilesDock, setPreferDock: setPreferFilesDock,
-    listsThreads: Boolean(session.project_id && threadsTab), composer,
+    listsThreads: Boolean(threadsTab), composer,
   })
   const nav = useNavigationGuard(editorDrafts, selectionEditKey(panel.selection))
   const files = useWorkspaceFiles(api, session.id, onFilesUploaded)
-  const projectFiles = useProjectFiles(api, session.project_id, onPublished)
+  const projectFiles = useProjectFiles(api, projectId, onPublished)
   const sharing = useProjectSharing({ api, session, projectId, files, projectFiles, onPublished })
   const chat = useSessionChat({
     id: session.id, token, initialMessages: transcript.initialMessages, recentStops,
@@ -153,7 +148,7 @@ export function SessionWorkspace({
     onLaunched?.()
     const text = launch.prompt.trim()
     if (!launch.uploads?.length) void submit(text)
-    else void files.add(launch.uploads, true).then(async (entries) => {
+    else void files.add(launch.uploads).then(async (entries) => {
       const shared = await sharing.publishUploads(entries)
       if (shared && entries.length === launch.uploads?.length) await submit(text)
     })
@@ -165,7 +160,7 @@ export function SessionWorkspace({
 
   const busy = active || files.uploading || sharing.sharing
   function upload(batch: File[]) {
-    if (!busy && !chat.isBusy()) void files.add(batch, Boolean(projectId)).then(sharing.publishUploads)
+    if (!busy && !chat.isBusy()) void files.add(batch).then(sharing.publishUploads)
   }
   function retryUpload(id: number) {
     if (!busy && !chat.isBusy()) void files.retry(id).then(sharing.publishUploads)
@@ -177,7 +172,7 @@ export function SessionWorkspace({
   const attachments = (
     <WorkspaceAttachments
       attachments={files.attachments} canUpload={!busy} onRetry={retryUpload} onDismiss={files.dismiss}
-      onShare={projectId ? shareUpload : undefined}
+      onShare={shareUpload}
     />
   )
   const inspector = (
@@ -185,7 +180,7 @@ export function SessionWorkspace({
       api={api} session={session} project={project} panel={panel} files={files} projectFiles={projectFiles} threadTitles={threadTitles}
       messages={messages} draft={draft} place={contextPlace} onPlaceChange={setContextPlace}
       tab={threadsTab ? 'threads' : 'context'} onTabChange={(tab) => onThreadsTabChange?.(tab === 'threads')}
-      threads={<ProjectThreads sessions={projectThreads ?? []} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />}
+      threads={<ProjectThreads sessions={projectThreads} running={running ?? null} disabled={creatingThread} onNewThread={onNewThread} />}
       attachments={attachments} canUpload={!busy} onUpload={upload} onReview={sharing.review} onSkillInstalled={onSkillInstalled}
       editorDrafts={editorDrafts}
       guardNavigation={nav.guardNavigation}
@@ -228,7 +223,7 @@ export function SessionWorkspace({
             />
             <ProjectResults active={active} turns={completedTurns} page={projectFiles.page} runId={latestRunId} />
             <ComposerArea
-              api={api} session={session} inProject={Boolean(projectId)} chat={chat} model={model} draft={draft} files={files}
+              api={api} session={session} chat={chat} model={model} draft={draft} files={files}
               sharing={sharing} projectPage={projectFiles.page} projectThreads={projectThreads} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
               attachments={attachments} inputRef={composer} onUpload={busy ? undefined : upload} onSubmit={submit}
             />
@@ -256,15 +251,13 @@ export function SessionWorkspace({
         {panel.drawerOpen && inspector}
       </DeferredSheet>
       <ConfirmNavigationDialog pending={nav.pending} saving={nav.saving} onClose={nav.close} />
-      {projectId && (
-        <DeferredOverlay open={Boolean(sharing.draft)}>
-          <SaveToProjectDialog
-            api={api} projectId={projectId} draft={sharing.draft} heads={projectFiles.page?.files ?? []}
-            onRefresh={projectFiles.reload} finalFocus={sharing.reviewTrigger}
-            onClose={sharing.closeReview} onSaved={sharing.onSaved}
-          />
-        </DeferredOverlay>
-      )}
+      <DeferredOverlay open={Boolean(sharing.draft)}>
+        <SaveToProjectDialog
+          api={api} projectId={projectId} draft={sharing.draft} heads={projectFiles.page?.files ?? []}
+          onRefresh={projectFiles.reload} finalFocus={sharing.reviewTrigger}
+          onClose={sharing.closeReview} onSaved={sharing.onSaved}
+        />
+      </DeferredOverlay>
     </>
   )
 }

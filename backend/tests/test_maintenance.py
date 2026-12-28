@@ -38,10 +38,13 @@ async def test_installed_skill_rows_are_written_once_per_name(db):
 
 
 async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_settings, monkeypatch):
-    healthy = await store.create_session(db, title="Interrupted delete")
-    flaky = await store.create_session(db, title="Provider still failing")
-    queued = await store.create_session(db, title="Next pass")
-    neighbor = await store.create_session(db, title="Neighbor")
+    project = store.Project(name="Maintenance deletes")
+    async with db.begin() as connection:
+        connection.add(project)
+    healthy = await store.create_session(db, project_id=project.id, title="Interrupted delete")
+    flaky = await store.create_session(db, project_id=project.id, title="Provider still failing")
+    queued = await store.create_session(db, project_id=project.id, title="Next pass")
+    neighbor = await store.create_session(db, project_id=project.id, title="Neighbor")
     marked = [healthy.id, flaky.id, queued.id]
     # Oldest first, ahead of any rows that other tests left marked.
     async with db.begin() as connection:
@@ -96,17 +99,4 @@ async def test_resume_session_deletes_is_bounded_and_retryable(db, isolated_sett
             await connection.execute(
                 delete(store.Session).where(store.Session.id.in_([*marked, neighbor.id]))
             )
-
-
-def test_the_old_module_entry_point_fails_and_names_the_new_commands() -> None:
-    import subprocess
-    import sys
-
-    result = subprocess.run(
-        [sys.executable, "-m", "fleet_rlm.maintenance", "resume-session-deletes"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 1
-    assert "fleet-rlm resume-session-deletes" in result.stderr
+            await connection.execute(delete(store.Project).where(store.Project.id == project.id))

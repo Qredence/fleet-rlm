@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from fleet_rlm import (
     db,
 )
+from fleet_rlm.db.projects import policy_snapshot
 from fleet_rlm.storage import StorageIntegrityError, StorageObjectMissing
 
 from .db import stored_object
@@ -31,9 +32,23 @@ PAYLOAD = {
 class OfflineStore:
     def __init__(self):
         now = datetime.now(UTC)
+        self.project_id = uuid4()
+        self.project = db.Project(
+            id=self.project_id,
+            name="Test project",
+            revision=0,
+            instructions="",
+            skill_allowlist=None,
+            default_pins=[],
+            policy_version=0,
+            created_at=now,
+            archived_at=None,
+        )
+        self.projects: dict[UUID, db.Project] = {self.project_id: self.project}
         self.session_id = uuid4()
         self.session = db.Session(
             id=self.session_id,
+            project_id=self.project_id,
             title="Test session",
             daytona_sandbox_id="test-sandbox",
             deleting=False,
@@ -49,7 +64,7 @@ class OfflineStore:
         self.ui_messages_by_session: dict[UUID, list[dict]] = {}
         self.statements = []
         self.workspace_overrides = {}
-        self.skills: dict[str, bytes] = {}
+        self.skills: dict[tuple[UUID | None, str], bytes] = {}
 
     @property
     def active(self) -> UUID | None:
@@ -62,12 +77,31 @@ class OfflineStore:
         else:
             self.active_by_session[self.session_id] = value
 
-    async def list_installed_skills(self, _db, _project_id=None):
-        return [self.skills[name] for name in sorted(self.skills)]
+    async def list_installed_skills(self, _db, project_id=None):
+        by_name: dict[str, bytes] = {}
+        ordered = sorted(self.skills.items(), key=lambda item: (item[0][1], item[0][0] is None))
+        for (pid, name), content in ordered:
+            if pid is None or (project_id is not None and pid == project_id):
+                by_name.setdefault(name, content)
+        return [by_name[name] for name in sorted(by_name)]
 
-    async def install_skill(self, _db, name, content, _project_id=None):
-        if self.skills.setdefault(name, content) != content:
-            raise db.SkillConflictError(f"Skill '{name}' already exists")
+    async def install_skill(self, _db, name, content, project_id=None):
+        for (pid, existing_name), existing in self.skills.items():
+            if existing_name != name:
+                continue
+            if (project_id is None or pid in (None, project_id)) and existing != content:
+                raise db.SkillConflictError(f"Skill '{name}' already exists")
+        self.skills[(project_id, name)] = content
+
+    async def delete_global_skill(self, _db, name):
+        for project in self.projects.values():
+            if project.archived_at is not None:
+                continue
+            if name in (project.default_pins or ()) or (
+                project.skill_allowlist is not None and name in project.skill_allowlist
+            ):
+                raise db.SkillConflictError("Remove this Skill from project policies first")
+        return self.skills.pop((None, name), None) is not None
 
     @asynccontextmanager
     async def __call__(self):
@@ -79,9 +113,12 @@ class OfflineStore:
 
     @asynccontextmanager
     async def begin(self):
-        yield self
+        async with self():
+            yield self
 
     async def get(self, model, identity, **_options):
+        if model is db.Project:
+            return self.projects.get(identity)
         if model is db.Session:
             return self.sessions.get(identity)
         if model is db.Memory:
@@ -89,7 +126,9 @@ class OfflineStore:
         return None
 
     async def delete(self, record):
-        if isinstance(record, db.Session):
+        if isinstance(record, db.Project):
+            self.projects.pop(record.id, None)
+        elif isinstance(record, db.Session):
             self.sessions.pop(record.id, None)
             self.active_by_session.pop(record.id, None)
             for key in [key for key in self.files if key[0] == record.id]:
@@ -102,11 +141,20 @@ class OfflineStore:
     async def execute(self, query):
         assert self.checkouts > 0
         self.statements.append(query)
-        if (
-            getattr(query, "is_select", False)
-            and query.column_descriptions[0]["type"] is db.Session
-        ):
-            return [(session, None) for session in await self.scalars(query)]
+        if getattr(query, "is_select", False):
+            descriptions = query.column_descriptions
+            if descriptions[0]["type"] is db.Session:
+                return [(session, None) for session in await self.scalars(query)]
+            if (
+                len(descriptions) == 2
+                and descriptions[0]["entity"] is db.Session
+                and descriptions[0]["name"] == "id"
+                and descriptions[1]["name"] == "project_id"
+            ):
+                return [
+                    SimpleNamespace(id=session.id, project_id=session.project_id)
+                    for session in self.sessions.values()
+                ]
         return []
 
     async def rollback(self):
@@ -126,6 +174,8 @@ class OfflineStore:
             )
             if "id_1" in params:
                 rows = [item for item in rows if item.id == params["id_1"]]
+            if "project_id_1" in params:
+                rows = [item for item in rows if item.project_id == params["project_id_1"]]
             return rows[:limit] if limit is not None else rows
         if entity is db.File:
             session_id = params.get("session_id_1", self.session_id)
@@ -196,7 +246,17 @@ class OfflineStore:
             record.id = uuid4()
         if record.created_at is None:
             record.created_at = now
-        if isinstance(record, db.Session):
+        if isinstance(record, db.Project):
+            if record.revision is None:
+                record.revision = 0
+            if record.instructions is None:
+                record.instructions = ""
+            if record.default_pins is None:
+                record.default_pins = []
+            if record.policy_version is None:
+                record.policy_version = 0
+            self.projects[record.id] = record
+        elif isinstance(record, db.Session):
             if record.deleting is None:
                 record.deleting = False
             if record.updated_at is None:
@@ -253,16 +313,22 @@ class OfflineStore:
 
     async def start_run(self, _sessionmaker, session_id, _prompt, admit=None):
         async with self():
-            if session_id not in self.sessions:
+            session = self.sessions.get(session_id)
+            if session is None:
                 raise db.SessionNotFoundError(session_id)
             if session_id in self.active_by_session:
                 raise db.TurnConflictError
+            project = self.projects[session.project_id]
+            policy = policy_snapshot(project)
             if admit is not None:
-                admit(None)
+                admit(policy)
             run_id = uuid4()
             self.active_by_session[session_id] = run_id
             return SimpleNamespace(
-                id=run_id, project_revision=None, settings_snapshot=None, project_policy=None
+                id=run_id,
+                project_revision=project.revision,
+                settings_snapshot=None,
+                project_policy=policy,
             )
 
     async def finish(self, _sessionmaker, run_id, *, status, **details):

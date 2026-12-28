@@ -113,7 +113,7 @@ describe('the / menu', () => {
 describe('the @ menu', () => {
   it('adds a project file and takes its word out of the text', async () => {
     const onPickFile = vi.fn()
-    const { user, textarea } = setup({ projectFiles: files, projectUpload: true, onPickFile, onUpload: vi.fn() })
+    const { user, textarea } = setup({ projectFiles: files, onPickFile, onUpload: vi.fn() })
 
     await user.type(textarea, 'Total @')
     expect(await screen.findByRole('listbox', { name: 'Files' })).toBeTruthy()

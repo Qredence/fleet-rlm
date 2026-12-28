@@ -15,9 +15,11 @@ from fleet_rlm.workspace_files import (
     ArtifactPublicationLimit,
     ArtifactScanLimit,
     ArtifactSizeMismatch,
+    WorkspaceBrowseLimit,
     collect_workspace_artifacts,
     download_workspace_file,
     list_new_artifacts,
+    list_workspace_files,
     reconcile_managed_workspace,
     stage_verified_file,
     stage_workspace_bytes,
@@ -129,9 +131,8 @@ async def test_list_new_artifacts_detects_overwrites(tmp_path, monkeypatch, sett
 
 async def test_daytona_v2_and_workspace_file_helpers(settings, tmp_path, monkeypatch):
     monkeypatch.setenv("DAYTONA_V2_API_URL", "https://daytona.invalid")
-    with pytest.raises(ValueError, match="Unset DAYTONA_V2_API_URL"):
-        async with make_daytona_client(settings):
-            pytest.fail("The v2 endpoint override was accepted")
+    async with make_daytona_client(settings) as client:
+        assert hasattr(client, "v2")
     monkeypatch.delenv("DAYTONA_V2_API_URL", raising=False)
     async with make_daytona_client(settings) as client:
         assert hasattr(client, "v2")
@@ -356,3 +357,62 @@ async def test_verify_staged_files_rejects_tampered_symlink_fifo_and_size_mismat
     os.mkfifo(fifo)
     await rejected({str(fifo): (good[0], 0)})
     await verify_staged_files(sandbox, files, timeout=10)
+
+
+async def test_list_workspace_files_prunes_git_artifacts_symlinks_and_enforces_limit(
+    tmp_path, monkeypatch
+):
+    from daytona.v2 import BadRequestError
+
+    workspace = tmp_path / "workspace"
+    (workspace / ".git" / "objects").mkdir(parents=True)
+    (workspace / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (workspace / "artifacts").mkdir()
+    (workspace / "artifacts" / "out.txt").write_text("artifact")
+    (workspace / "repo" / "sub").mkdir(parents=True)
+    (workspace / "repo" / ".git").write_text("gitdir: ../.git/modules/repo\n")
+    (workspace / "repo" / "sub" / "main.py").write_text("print(1)\n")
+    (workspace / "top.txt").write_text("top")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (workspace / "linked-dir").symlink_to(outside, target_is_directory=True)
+    (workspace / "linked-file.txt").symlink_to(outside / "secret.txt")
+
+    sandbox = LocalSandbox(workspace)
+    monkeypatch.setattr("fleet_rlm.interpreter.WORKSPACE", str(workspace))
+    listed = await list_workspace_files(sandbox, timeout=10)
+    assert [entry["path"] for entry in listed] == ["repo/sub/main.py", "top.txt"]
+    assert all(entry["revision"] for entry in listed)
+
+    overflow = SimpleNamespace(
+        fs=SimpleNamespace(
+            list=AsyncMock(
+                side_effect=BadRequestError(
+                    "listing exceeded 10000 entry limit", status_code=400, code="BAD_REQUEST"
+                )
+            )
+        )
+    )
+    with pytest.raises(WorkspaceBrowseLimit, match="5,000 files"):
+        await list_workspace_files(overflow, timeout=10)
+
+    # Nested .git overflow falls back to depth-1 BFS skipping .git, and transient NotFoundError
+    # on a removed sibling directory preserves the rest of the listing.
+    from daytona.v2 import NotFoundError
+
+    (workspace / "vanished").mkdir()
+    real_list = sandbox.fs.list
+
+    async def flaky_list(path: str, *, depth: int | None = None):
+        if path == str(workspace / "vanished"):
+            raise NotFoundError("vanished", status_code=404, code="NOT_FOUND")
+        if path == str(workspace / "repo") and depth == 31:
+            raise BadRequestError(
+                "listing exceeded 10000 entry limit", status_code=400, code="BAD_REQUEST"
+            )
+        return await real_list(path, depth=depth)
+
+    flaky_sandbox = SimpleNamespace(fs=SimpleNamespace(list=flaky_list))
+    recovered = await list_workspace_files(flaky_sandbox, timeout=10)
+    assert [entry["path"] for entry in recovered] == ["repo/sub/main.py", "top.txt"]

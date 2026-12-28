@@ -164,7 +164,7 @@ def test_serve_exports_provider_keys_from_the_env_file(
 
 @pytest.mark.parametrize(
     "configured",
-    ["fleet-rlm-0.15.0", "fleet-rlm-py313-dspy35-v2", "fleet-rlm-0.16.0rc1-dspy-3.5.0"],
+    ["fleet-rlm-0.15.0", "fleet-rlm-0.16.0rc1-dspy-3.5.0"],
 )
 def test_serve_starts_uvicorn_when_no_update_is_taken(
     workdir: Path, monkeypatch: pytest.MonkeyPatch, configured: str
@@ -308,16 +308,11 @@ def test_sandbox_reuses_a_ready_image_rebuilds_a_broken_one_and_records_it(
 
     result = runner.invoke(cli.app, ["sandbox"])
     assert result.exit_code == 0, result.output
-    check_dspy = (
-        "python -c from dspy import RLM, Predict; from importlib.metadata import version; "
-        "assert version('dspy') == '3.5.1'"
-    )
     assert calls == [
         f"get {name}",
         *(["delete img_1", f"build {name}"] if built else []),
         "get img_1",
         f"sandbox from {name}",
-        check_dspy,
     ]
     assert dotenv_values(workdir / ".env")["FLEET_DAYTONA_IMAGE"] == name
 

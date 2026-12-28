@@ -1,24 +1,21 @@
-import { Brain, ChevronDown, Gauge, Monitor, Moon, Package, Settings, SquarePen, Sun } from 'lucide-react'
-import { lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Brain, Gauge, Monitor, Moon, Package, Settings, Sun } from 'lucide-react'
+import { lazy, useEffect, useRef, useState, type RefObject } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { DeferredOverlay } from '@/components/Deferred'
-import { FluidMenu, FluidRow, SessionRow } from '@/components/SidebarRows'
+import { FluidMenu, FluidRow } from '@/components/SidebarRows'
 import { ProjectsSection } from '@/components/SidebarProjects'
-import { SidebarSection } from '@/components/SidebarSection'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { DeferredDropdownMenu } from '@/components/ui/deferred-dropdown-menu'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
-  SidebarHeader, SidebarMenuButton, SidebarMenuSkeleton,
-  SidebarSeparator, SidebarTrigger, useSidebar,
+  SidebarHeader, SidebarMenuButton, SidebarSeparator, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar'
 import type { ThemePreference } from '@/hooks/use-theme'
-import { errorMessage, type Project, type Session } from '@/lib/api'
+import type { Project, Session } from '@/lib/api'
 import type { ProjectAction } from './ProjectDialogs'
 
-const SessionActionDialogs = lazy(() => import('./SessionActionDialogs').then((module) => ({ default: module.SessionActionDialogs })))
 const ProjectActionDialogs = lazy(() => import('./ProjectDialogs').then((module) => ({ default: module.ProjectActionDialogs })))
-const sessionBatchSize = 10
+const createProjectAction: ProjectAction = { kind: 'create' }
 
 const navigation = [
   { to: '/memories', label: 'Memories', icon: Brain },
@@ -33,19 +30,18 @@ const themeChoices = [
 
 interface AppSidebarProps {
   sessions: Session[]
-  loading: boolean
   changing: boolean
   error: string
   running: string | null
   theme: ThemePreference
   onThemeChange: (theme: ThemePreference) => void
-  onCreate: () => void
-  onRename: (id: string, title: string) => Promise<Session>
-  onDelete: (id: string) => Promise<void>
   onSettings: () => void
   projects: Project[]
   projectsLoading?: boolean
   projectsError?: string
+  createProjectOpen?: boolean
+  onCreateProjectOpenChange?: (open: boolean) => void
+  createProjectTrigger?: RefObject<HTMLElement | null>
   onCreateProject: (name: string) => Promise<void>
   onRenameProject: (project: Project, name: string) => Promise<void>
   onArchiveProject: (project: Project) => Promise<void>
@@ -53,63 +49,23 @@ interface AppSidebarProps {
 }
 
 export function AppSidebar({
-  sessions, loading, changing, error, running, theme, onThemeChange, onCreate, onRename, onDelete, onSettings,
-  projects, projectsLoading, projectsError, onCreateProject, onRenameProject, onArchiveProject, onCreateInProject,
+  sessions, changing, error, running, theme, onThemeChange, onSettings,
+  projects, projectsLoading, projectsError, createProjectOpen = false, onCreateProjectOpenChange, createProjectTrigger,
+  onCreateProject, onRenameProject, onArchiveProject, onCreateInProject,
 }: AppSidebarProps) {
   const { state, isMobile, setOpenMobile } = useSidebar()
   const { pathname, key: locationKey } = useLocation()
-  const [sessionsOpen, setSessionsOpen] = useState(true)
-  const [visibleLimit, setVisibleLimit] = useState(sessionBatchSize)
-  const [action, setAction] = useState<{ kind: 'rename' | 'delete'; session: Session } | null>(null)
-  const [title, setTitle] = useState('')
-  const [actionError, setActionError] = useState('')
-  const actionTrigger = useRef<HTMLButtonElement>(null)
-  const newButton = useRef<HTMLButtonElement>(null)
-  const nextSessionFocus = useRef<string | null>(null)
   const [projectAction, setProjectAction] = useState<ProjectAction | null>(null)
-  const projectTrigger = useRef<HTMLElement | null>(null)
-  // A project's threads live on its page. Only chats outside projects are listed as Sessions.
-  const standalone = sessions.filter(({ project_id }) => !project_id)
-  const visibleIds = new Set(standalone
-    .filter(({ id }) => pathname === `/sessions/${id}` || running === id)
-    .map(({ id }) => id))
-  for (const { id } of standalone) {
-    if (visibleIds.size >= visibleLimit) break
-    visibleIds.add(id)
-  }
-  const visibleSessions = standalone.filter(({ id }) => visibleIds.has(id))
-  const nextSession = standalone.find(({ id }) => !visibleIds.has(id))
+  const dialogTrigger = useRef<HTMLElement | null>(null)
+  const createButton = useRef<HTMLButtonElement>(null)
+  const activeProjectAction: ProjectAction | null = createProjectOpen ? createProjectAction : projectAction
   const activeTheme = themeChoices.find(({ value }) => value === theme) ?? themeChoices[0]
   const collapsed = !isMobile && state === 'collapsed'
 
   useEffect(() => setOpenMobile(false), [isMobile, locationKey, setOpenMobile])
-
-  useLayoutEffect(() => {
-    if (!nextSessionFocus.current) return
-    document.getElementById(`fleet-sidebar-session-${nextSessionFocus.current}`)?.focus()
-    nextSessionFocus.current = null
-  }, [visibleLimit])
-
-  function openAction(kind: 'rename' | 'delete', session: Session) {
-    setActionError('')
-    setTitle(session.title)
-    setAction({ kind, session })
-  }
-
-  async function commitAction() {
-    if (!action || changing) return
-    setActionError('')
-    try {
-      if (action.kind === 'delete') await onDelete(action.session.id)
-      else await onRename(action.session.id, title.trim())
-      setAction(null)
-    } catch (failure) {
-      setActionError(errorMessage(failure))
-    }
-  }
-
-  const finalFocus = () => actionTrigger.current?.isConnected ? actionTrigger.current : newButton.current
-  const closeAction = (open: boolean) => { if (!open && !changing) setAction(null) }
+  useEffect(() => {
+    if (createProjectOpen) dialogTrigger.current = createProjectTrigger?.current ?? null
+  }, [createProjectOpen, createProjectTrigger])
 
   return (
     <>
@@ -127,22 +83,13 @@ export function AppSidebar({
               <SidebarGroup className="p-0">
                 <SidebarGroupContent>
                   <FluidMenu label="Workspace">
-                    {(register) => (
-                      <>
-                        <FluidRow index={0} register={register}>
-                          <SidebarMenuButton ref={newButton} type="button" disabled={changing} onClick={onCreate}>
-                            <SquarePen aria-hidden="true" /><span>New</span>
-                          </SidebarMenuButton>
-                        </FluidRow>
-                        {navigation.map(({ to, label, icon: Icon }, index) => (
-                          <FluidRow key={to} index={index + 1} register={register}>
-                            <SidebarMenuButton render={<NavLink to={to} />} isActive={pathname === to || pathname.startsWith(to + '/')}>
-                              <Icon aria-hidden="true" /><span>{label}</span>
-                            </SidebarMenuButton>
-                          </FluidRow>
-                        ))}
-                      </>
-                    )}
+                    {(register) => navigation.map(({ to, label, icon: Icon }, index) => (
+                      <FluidRow key={to} index={index} register={register}>
+                        <SidebarMenuButton render={<NavLink to={to} />} isActive={pathname === to || pathname.startsWith(to + '/')}>
+                          <Icon aria-hidden="true" /><span>{label}</span>
+                        </SidebarMenuButton>
+                      </FluidRow>
+                    ))}
                   </FluidMenu>
                 </SidebarGroupContent>
               </SidebarGroup>
@@ -153,54 +100,13 @@ export function AppSidebar({
             <SidebarSeparator className="mx-3" />
             <ProjectsSection
               projects={projects} sessions={sessions} onCreateIn={onCreateInProject}
-              loading={projectsLoading} error={projectsError}
+              loading={projectsLoading} error={projectsError} createButtonRef={createButton}
               rows={{ pathname, running, changing }}
               onProjectAction={(next, trigger) => {
-                projectTrigger.current = trigger ?? document.activeElement as HTMLElement | null
+                dialogTrigger.current = trigger ?? document.activeElement as HTMLElement | null
                 setProjectAction(next)
               }}
             />
-            <SidebarSection label="Standalone threads" open={sessionsOpen} onOpenChange={setSessionsOpen}>
-              <SidebarGroupContent>
-                <nav aria-label="Standalone threads">
-                  <FluidMenu label="Thread list">
-                    {(register) => (
-                      <>
-                        {visibleSessions.map((session, index) => (
-                          <FluidRow key={session.id} index={index} register={register} withAction>
-                            <SessionRow
-                              session={session} active={pathname === `/sessions/${session.id}`}
-                              running={running === session.id} changing={changing}
-                              triggerRef={actionTrigger} onAction={openAction}
-                            />
-                          </FluidRow>
-                        ))}
-                        {nextSession && (
-                          <FluidRow index={visibleSessions.length} register={register}>
-                            <SidebarMenuButton type="button" onClick={() => {
-                              nextSessionFocus.current = nextSession.id
-                              setVisibleLimit((limit) => limit + sessionBatchSize)
-                            }}>
-                              <ChevronDown aria-hidden="true" /><span>Show more</span>
-                            </SidebarMenuButton>
-                          </FluidRow>
-                        )}
-                      </>
-                    )}
-                  </FluidMenu>
-                  {loading && !sessions.length && (
-                    <div role="status" aria-label="Loading threads">
-                      <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
-                      <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
-                      <SidebarMenuSkeleton showIcon className="motion-reduce:**:animate-none" />
-                    </div>
-                  )}
-                  {!loading && !standalone.length && !error && (
-                    <p className="px-2 py-3 text-xs text-muted-foreground">No threads yet.</p>
-                  )}
-                </nav>
-              </SidebarGroupContent>
-            </SidebarSection>
           </SidebarContent>
 
           <SidebarFooter>
@@ -238,17 +144,21 @@ export function AppSidebar({
           </SidebarFooter>
         </div>
       </Sidebar>
-      <DeferredOverlay open={Boolean(projectAction)}>
+      <DeferredOverlay open={Boolean(activeProjectAction)}>
         <ProjectActionDialogs
-          action={projectAction} onClose={() => setProjectAction(null)}
-          finalFocus={() => projectTrigger.current?.isConnected ? projectTrigger.current : newButton.current}
+          action={activeProjectAction}
+          onClose={() => {
+            setProjectAction(null)
+            onCreateProjectOpenChange?.(false)
+          }}
+          finalFocus={() => {
+            const trigger = dialogTrigger.current
+            if (trigger?.isConnected && !trigger.closest('[inert]')) return trigger
+            const fallback = createButton.current
+            if (fallback?.isConnected && !fallback.closest('[inert]')) return fallback
+            return document.getElementById('fleet-sidebar-trigger')
+          }}
           onCreate={onCreateProject} onRename={onRenameProject} onArchive={onArchiveProject}
-        />
-      </DeferredOverlay>
-      <DeferredOverlay open={Boolean(action)}>
-        <SessionActionDialogs
-          action={action} finalFocus={finalFocus} closeAction={closeAction} title={title} setTitle={setTitle}
-          changing={changing} actionError={actionError} commitAction={commitAction}
         />
       </DeferredOverlay>
     </>

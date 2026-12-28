@@ -64,12 +64,3 @@ async def delete_command(settings: Settings, limit: int) -> tuple[bool, dict[str
         "failed": report.failed,
         "deferred": report.deferred,
     }
-
-
-if __name__ == "__main__":
-    # `python -m fleet_rlm.maintenance` ran operator commands before 0.16.0. Fail loudly so
-    # scheduled jobs that still call it do not report success without doing any work.
-    raise SystemExit(
-        "python -m fleet_rlm.maintenance was replaced in 0.16.0. Run "
-        "`fleet-rlm resume-session-deletes` instead."
-    )

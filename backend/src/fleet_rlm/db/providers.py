@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
+from .. import llm
 from ..config import ProviderApiMode, ProviderDialect
 from .core import on_conflict
 from .models import (
@@ -47,15 +48,11 @@ _WORKSPACE_MODEL_ROLES = {
 
 
 def model_provider_id(value: object) -> UUID | None:
-    if not isinstance(value, str) or not value.startswith("provider/"):
-        return None
     try:
-        _, provider_id, name = value.split("/", 2)
-        if name.strip():
-            return UUID(provider_id)
-    except ValueError:
-        raise ProviderConflictError("Select a valid provider and model") from None
-    raise ProviderConflictError("Select a valid provider and model")
+        parsed = llm.parse_provider_model(value)
+    except ValueError as error:
+        raise ProviderConflictError(str(error)) from None
+    return parsed[0] if parsed is not None else None
 
 
 async def lock_model_providers(connection: AsyncSession, models: Iterable[object]) -> None:

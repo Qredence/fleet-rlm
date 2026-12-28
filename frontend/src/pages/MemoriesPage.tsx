@@ -302,11 +302,9 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
             {memory.approved ? 'Approved' : 'Pending review'}
           </Badge>
           {isProcedure && (
-            <>
-              <Badge variant="outline">{memory.skill_name ? `Procedure · /${memory.skill_name}` : 'Procedure'}</Badge>
-              <Badge variant="outline">{scopeLabels[memory.scope]}</Badge>
-            </>
+            <Badge variant="outline">{memory.skill_name ? `Procedure · /${memory.skill_name}` : 'Procedure'}</Badge>
           )}
+          <Badge variant="outline">{scopeLabels[memory.scope]}</Badge>
         </div>
         {draft !== null ? (
           <form className="flex flex-col gap-2" onSubmit={(event) => {
@@ -364,15 +362,48 @@ function MemoryRow({ memory, sessionTitle, api, onChange }: {
   )
 }
 
+function FactApproval({ memory, disabled, save }: {
+  memory: Memory
+  disabled: boolean
+  save: (edit: MemoryEdit) => Promise<void>
+}) {
+  const factOffers: MemoryScope[] = memory.scope === 'project'
+    ? ['global']
+    : memory.scope === 'global' && memory.project_id
+      ? ['project']
+      : []
+  const revokedGlobal = memory.scope === 'global' && !memory.approved
+  const notes = [
+    factOffers.includes('project') && 'Project approval restricts this fact to relevant runs in its source project.',
+    (factOffers.includes('global') || revokedGlobal) && 'Global approval makes this fact available to relevant runs in any project on this Fleet instance.',
+  ].filter(Boolean).join(' ')
+  const primaryLabel = memory.approved ? 'Revoke approval' : revokedGlobal ? 'Approve globally' : 'Approve'
+
+  return (
+    <>
+      {notes && <p className="mb-1 basis-full text-sm text-muted-foreground">{notes}</p>}
+      <Button variant="outline" size="sm" disabled={disabled} onClick={() => void save({ approved: !memory.approved })}>
+        {memory.approved ? <Undo2 data-icon="inline-start" /> : <Check data-icon="inline-start" />}
+        {primaryLabel}
+      </Button>
+      {factOffers.map((scope) => (
+        <Button key={scope} variant="outline" size="sm" disabled={disabled} onClick={() => void save({ approved: true, scope })}>
+          {approveLabels[scope]}
+        </Button>
+      ))}
+    </>
+  )
+}
+
 function MemoryApproval({ memory, disabled, save }: {
   memory: Memory
   disabled: boolean
   save: (edit: MemoryEdit) => Promise<void>
 }) {
+  if (memory.kind === 'fact') return <FactApproval memory={memory} disabled={disabled} save={save} />
+
   const available = scopes.filter((scope) => scope === 'global' || memory[scope === 'session' ? 'origin_session_id' : 'project_id'])
-  // Only a procedure can move. Approval can share it more widely, and only a review can narrow it again.
-  const offered = memory.kind === 'fact' ? []
-    : memory.approved ? available.slice(available.indexOf(memory.scope) + 1) : available
+  const offered = memory.approved ? available.slice(available.indexOf(memory.scope) + 1) : available
 
   return (
     <>
@@ -380,13 +411,13 @@ function MemoryApproval({ memory, disabled, save }: {
         <p className="mb-1 basis-full text-sm text-muted-foreground">
           {!memory.approved && <>Suggested scope is {memory.suggested_scope === 'global' ? 'Global' : 'Session'}. </>}
           {offered.includes('project') && <>Project approval offers it to relevant runs in this project&apos;s other threads. </>}
-          Global approval makes this procedure available to relevant runs in any session on this Fleet instance.
+          Global approval makes this procedure available to relevant runs in any project on this Fleet instance.
         </p>
       )}
-      {(memory.approved || memory.kind === 'fact') && (
-        <Button variant="outline" size="sm" disabled={disabled} onClick={() => void save({ approved: !memory.approved })}>
-          {memory.approved ? <Undo2 data-icon="inline-start" /> : <Check data-icon="inline-start" />}
-          {memory.approved ? 'Revoke approval' : 'Approve'}
+      {memory.approved && (
+        <Button variant="outline" size="sm" disabled={disabled} onClick={() => void save({ approved: false })}>
+          <Undo2 data-icon="inline-start" />
+          Revoke approval
         </Button>
       )}
       {offered.map((scope) => (

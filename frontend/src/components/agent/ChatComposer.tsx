@@ -69,7 +69,7 @@ function useComposerShape(value: string, form: RefObject<HTMLFormElement | null>
 /** The one composer: a chat sends its next message from it, and the project page starts a thread. */
 export function ChatComposer({
   label = 'Message Fleet', placeholder = 'Message Fleet…', submitLabel = 'Send', value, onValueChange, onSubmit, onStop, loading = false,
-  submitDisabled = false, inputRef, skills, projectFiles = [], onPickFile, projectThreads = [], onPickThread, projectUpload, onUpload, attachments, model,
+  submitDisabled = false, inputRef, skills, projectFiles = [], onPickFile, projectThreads = [], onPickThread, onUpload, attachments, model,
 }: {
   label?: string
   placeholder?: string
@@ -90,8 +90,6 @@ export function ChatComposer({
   /** The project's other threads in the @ menu. */
   projectThreads?: Session[]
   onPickThread?: (thread: Session) => void
-  /** Whether uploads go to the project. */
-  projectUpload?: boolean
   /** Missing while uploads are not accepted. */
   onUpload?: (files: File[]) => void
   attachments?: ReactNode
@@ -106,7 +104,7 @@ export function ChatComposer({
   const { line, wide } = useComposerShape(value, form)
   const drop = useFileDrop(onUpload)
   const menu = useComposerMenu({
-    value, onValueChange, textarea, skills, projectFiles, onPickFile, projectThreads, onPickThread, projectUpload,
+    value, onValueChange, textarea, skills, projectFiles, onPickFile, projectThreads, onPickThread,
     onBrowse: onUpload && (() => filePicker.current?.click()),
   })
   const text = value.trim()

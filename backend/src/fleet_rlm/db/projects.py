@@ -1,6 +1,7 @@
 """Project locks, the versions of a project's files, and queries pinned to a revision."""
 
 import hashlib
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import UUID
@@ -19,8 +20,11 @@ from .models import (
     ProjectFile,
     Run,
     Session,
+    SessionNotFoundError,
+    Skill,
     StoredObject,
 )
+from .skills import lock_skill_name
 
 MAX_EDIT_BYTES = 20 * 1024 * 1024
 
@@ -44,8 +48,9 @@ async def lock_active_project(
 
 async def lock_member(db: AsyncSession, session_id: UUID) -> Session:
     project_id = await db.scalar(select(Session.project_id).where(Session.id == session_id))
-    if project_id is not None:
-        await lock_active_project(db, project_id)
+    if project_id is None:
+        raise SessionNotFoundError(session_id)
+    await lock_active_project(db, project_id)
     session = await lock_session(db, session_id)
     if session.project_id != project_id:
         raise ProjectError("Session membership changed")
@@ -104,11 +109,38 @@ def policy_snapshot(project: Project) -> dict:
     }
 
 
-async def edit_policy(db: AsyncSession, project_id: UUID, expected: int, policy: Policy) -> Project:
+async def _verify_installed_skills(
+    db: AsyncSession, project_id: UUID, names: Collection[str]
+) -> None:
+    ordered = sorted(set(names))
+    for name in ordered:
+        await lock_skill_name(db, name)
+    present = set(
+        await db.scalars(
+            select(Skill.name).where(
+                Skill.name.in_(ordered),
+                Skill.project_id.is_(None) | (Skill.project_id == project_id),
+            )
+        )
+    )
+    if missing := sorted(set(ordered) - present):
+        raise ProjectError(f"Unknown Skill: {', '.join(missing)}", 422)
+
+
+async def edit_policy(
+    db: AsyncSession,
+    project_id: UUID,
+    expected: int,
+    policy: Policy,
+    *,
+    installed_skills: Collection[str] = (),
+) -> Project:
     async with db.begin():
         project = await lock_active_project(db, project_id, exclusive=True)
         if project.policy_version != expected:
             raise ProjectError("Project instructions changed")
+        if installed_skills:
+            await _verify_installed_skills(db, project_id, installed_skills)
         project.instructions = policy.instructions
         project.skill_allowlist = policy.skill_allowlist
         project.default_pins = policy.default_pins

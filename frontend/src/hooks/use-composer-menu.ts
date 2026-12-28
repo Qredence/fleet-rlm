@@ -9,7 +9,7 @@ import { ago } from '@/lib/relative-time'
 const recentThreads = 5
 
 /** The composer's menu: files and threads after @ or from the plus button, Skills after /. */
-export function useComposerMenu({ value, onValueChange, textarea, skills, projectFiles, onPickFile, projectThreads, onPickThread, projectUpload, onBrowse }: {
+export function useComposerMenu({ value, onValueChange, textarea, skills, projectFiles, onPickFile, projectThreads, onPickThread, onBrowse }: {
   value: string
   onValueChange: (value: string) => void
   textarea: RefObject<HTMLTextAreaElement | null>
@@ -18,7 +18,6 @@ export function useComposerMenu({ value, onValueChange, textarea, skills, projec
   onPickFile?: (file: ProjectFile) => void
   projectThreads: Session[]
   onPickThread?: (thread: Session) => void
-  projectUpload?: boolean
   /** Opens the file picker. Missing while uploads are not accepted. */
   onBrowse?: () => void
 }) {
@@ -51,7 +50,7 @@ export function useComposerMenu({ value, onValueChange, textarea, skills, projec
       : [
           {
             id: `${listId}-upload`, label: 'Files and attachments', icon: Paperclip, insert: '', disabled: !onBrowse,
-            description: projectUpload ? 'Upload to the project' : 'Upload from your computer',
+            description: 'Upload to the project',
           },
           ...threadRows(),
           ...projectFiles.map((file) => ({

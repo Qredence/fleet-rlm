@@ -244,9 +244,7 @@ async def stage_turn_artifacts(
             )
             if local.stat().st_size != expected_size:
                 raise ArtifactSizeMismatch
-            stored = await store_file(
-                runtime, local, searchable_as=path if turn.project_id else None
-            )
+            stored = await store_file(runtime, local, searchable_as=path)
             if stored.sha256 != expected_digest:
                 raise StorageError("Artifact changed during publication")
             artifacts.append(store.StagedFile(path, "artifact", stored))

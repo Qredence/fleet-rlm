@@ -172,17 +172,75 @@ def provision(owner):
     return before
 
 
-def verify_runtime(conn, existing_id):
+def verify_runtime(conn, existing_id, existing_project_id):
     if existing_id is not None:
+        if existing_project_id is not None:
+            require(
+                conn.execute(
+                    "DELETE FROM public.sessions WHERE id=%s RETURNING title",
+                    (existing_id,),
+                ).fetchone()
+                == ("pre-migration row",),
+                "Pre-migration session missing",
+            )
+            require(
+                conn.execute(
+                    "DELETE FROM public.projects WHERE id=%s",
+                    (existing_project_id,),
+                ).rowcount
+                == 1,
+                "Pre-migration project delete failed",
+            )
+        else:
+            # Upgrading from a pre-0016 branch purges standalone sessions under 0030.
+            require(
+                conn.execute(
+                    "SELECT id FROM public.sessions WHERE id=%s",
+                    (existing_id,),
+                ).fetchone()
+                is None,
+                "Standalone pre-migration session was not removed by 0030",
+            )
+    probe_project_id = conn.execute(
+        "INSERT INTO public.projects (name) VALUES ('slice2') RETURNING id"
+    ).fetchone()[0]
+    try:
+        with conn.transaction():
+            session_key = conn.execute(
+                "INSERT INTO public.sessions (project_id, title) VALUES (%s, 'slice2') "
+                "RETURNING id",
+                (probe_project_id,),
+            ).fetchone()[0]
+            conn.execute(
+                "UPDATE public.sessions SET title = 'verified' WHERE id = %s",
+                (session_key,),
+            )
+            require(
+                conn.execute(
+                    "SELECT title FROM public.sessions WHERE id = %s", (session_key,)
+                ).fetchone()
+                == ("verified",),
+                "DML failed",
+            )
+            require(
+                conn.execute(
+                    "DELETE FROM public.sessions WHERE id = %s", (session_key,)
+                ).rowcount
+                == 1,
+                "Delete failed",
+            )
+    finally:
+        conn.execute(
+            "DELETE FROM public.sessions WHERE project_id = %s", (probe_project_id,)
+        )
         require(
             conn.execute(
-                "DELETE FROM public.sessions WHERE id=%s RETURNING title",
-                (existing_id,),
-            ).fetchone()
-            == ("pre-migration row",),
-            "Pre-migration session missing",
+                "DELETE FROM public.projects WHERE id = %s", (probe_project_id,)
+            ).rowcount
+            == 1,
+            "Probe project delete failed",
         )
-    for table, column in (("sessions", "title"), ("role_rehearsal_probe", "label")):
+    for table, column in (("role_rehearsal_probe", "label"),):
         relation, field = sql.Identifier("public", table), sql.Identifier(column)
         key = conn.execute(
             sql.SQL("INSERT INTO {} ({}) VALUES ('slice2') RETURNING id").format(
@@ -326,10 +384,27 @@ def main(resources):
         )
 
         existing_id = None
+        existing_project_id = None
         if before != head:
-            existing_id = conn.execute(
-                "INSERT INTO public.sessions(title) VALUES ('pre-migration row') RETURNING id"
-            ).fetchone()[0]
+            has_projects = bool(
+                conn.execute(
+                    "SELECT to_regclass('public.projects') IS NOT NULL"
+                ).fetchone()[0]
+            )
+            if has_projects:
+                existing_project_id = conn.execute(
+                    "INSERT INTO public.projects(name) "
+                    "VALUES ('pre-migration project') RETURNING id"
+                ).fetchone()[0]
+                existing_id = conn.execute(
+                    "INSERT INTO public.sessions(project_id, title) "
+                    "VALUES (%s, 'pre-migration row') RETURNING id",
+                    (existing_project_id,),
+                ).fetchone()[0]
+            else:
+                existing_id = conn.execute(
+                    "INSERT INTO public.sessions(title) VALUES ('pre-migration row') RETURNING id"
+                ).fetchone()[0]
 
     env = {
         **os.environ,
@@ -362,12 +437,14 @@ def main(resources):
         )
     try:
         with checked(runtime, branch_id) as conn:
-            verify_runtime(conn, existing_id)
+            verify_runtime(conn, existing_id, existing_project_id)
         if before != head:
-            print(
-                f"{branch_id}: migrated {before} -> {head}; pre-migration row survived",
-                flush=True,
+            outcome = (
+                "pre-migration row survived"
+                if existing_project_id is not None
+                else "standalone pre-migration row purged by 0030"
             )
+            print(f"{branch_id}: migrated {before} -> {head}; {outcome}", flush=True)
         lock_test = subprocess.run(
             [
                 sys.executable,

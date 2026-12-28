@@ -68,7 +68,7 @@ async def test_chat_model_reports_and_persists_model_bound_effort(offline, model
     monkeypatch.setattr(
         llm,
         "settings_lm",
-        lambda settings, model: dspy.LM(model, api_base=settings.llm_base_url),
+        lambda settings, model, **_kwargs: dspy.LM(model, api_base=settings.llm_base_url),
     )
     offline.settings.llm_model = model_id
     original = {"model": model_id, "effort": "high"}
@@ -326,7 +326,7 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
     created_models: list[tuple[str, str | None]] = []
     created_decision_models: list[str] = []
 
-    def fake_model(settings, name):
+    def fake_model(settings, name, **_kwargs):
         created_models.append((name, settings.llm_base_url))
         return DummyLM([{"plan": "Override", "code": "SUBMIT('Done', [])"}])
 
@@ -388,8 +388,11 @@ async def test_run_turn_and_files_apply_neon_settings_overrides(
     assert created_models == [
         (session_model or "openai/gpt-4.1", None),
         ("openai/gpt-4.1-mini", None),
+        ("openai/gpt-4.1-mini", None),
     ]
-    assert offline.memory.await_args.kwargs["sub_lm"] is observed["sub_lm"]
+    assert isinstance(offline.memory.await_args.kwargs["sub_lm"], DummyLM)
+    assert offline.memory.await_args.kwargs["sub_lm"] is not startup_sub_lm
+    assert offline.memory.await_args.kwargs["sub_lm"] is not observed["sub_lm"]
     assert observed["sub_lm"] is not startup_sub_lm
     assert observed["optimized_state"] is None
     assert created_decision_models == ["typesafe:jev-2026-01"]

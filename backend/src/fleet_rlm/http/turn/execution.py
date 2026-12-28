@@ -28,7 +28,7 @@ from ...skills import SkillSelection, load_host_tools, skill_read_tools
 from ...tracing import preview, record
 from ...tracing import span as workspace_span
 from ..dependencies import require_session
-from ..models import chat_model, effective_settings, workspace_sub_lm
+from ..models import effective_settings, open_chat_model, open_sub_lm
 from ..publication import result_path
 from .memories import (
     consolidate_turn,
@@ -217,19 +217,17 @@ class TurnExecution:
 
     async def route(self, prepared: _Prepared, staged: AsyncExitStack) -> _Routed:
         settings = prepared.settings
-        selected_inputs: list[dict] = []
-        if self.turn.project_id is not None:
-            self.stage = "project.stage"
-            self.project = ProjectFiles(
-                self.runtime,
-                self.turn,
-                prepared.sandbox,
-                staged,
-                settings.daytona_exec_timeout_seconds,
-                self.activity,
-            )
-            # Selected versions are verified in Daytona before the model sees the task.
-            selected_inputs = await self.project.stage_selected()
+        self.stage = "project.stage"
+        self.project = ProjectFiles(
+            self.runtime,
+            self.turn,
+            prepared.sandbox,
+            staged,
+            settings.daytona_exec_timeout_seconds,
+            self.activity,
+        )
+        # Selected versions are verified in Daytona before the model sees the task.
+        selected_inputs = await self.project.stage_selected()
         self.stage = "skills.route"
         with (
             self.activity.step("skill_route", pinned=bool(self.turn.pinned_skills)) as (
@@ -292,19 +290,20 @@ class TurnExecution:
         settings, sandbox, session = prepared.settings, prepared.sandbox, prepared.session
         timeout = settings.daytona_exec_timeout_seconds
         manifest, selection = prepared.manifest, routed.selection
-        inputs_manifest = [*manifest, *routed.selected_inputs]
-        if self.project:
-            inputs_manifest = await self.project.manifest(inputs_manifest)
+        assert self.project is not None
+        inputs_manifest = await self.project.manifest([*manifest, *routed.selected_inputs])
         self.stage = "skills.stage"
         with workspace_span("fleet.skills.stage"):
             skill_dirs = await workspace_files.stage_bundled_skill_files(
                 sandbox, selection.active_skills, timeout=timeout
             )
         self.stage = "rlm"
-        root_lm, self.primary_model = await chat_model(
-            self.runtime, settings, session.model_override, session.reasoning_override
+        root_lm, self.primary_model = await staged.enter_async_context(
+            open_chat_model(
+                self.runtime, settings, session.model_override, session.reasoning_override
+            )
         )
-        self.turn.sub_lm = await workspace_sub_lm(self.runtime, settings)
+        sub_lm = await staged.enter_async_context(open_sub_lm(self.runtime, settings))
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,
@@ -320,7 +319,7 @@ class TurnExecution:
                         ),
                     ],
                     prior_turns=prepared.prior_turns,
-                    project_instructions=(self.turn.project_policy or {}).get("instructions", ""),
+                    project_instructions=self.turn.project_policy.get("instructions", ""),
                 ),
                 interpreter_factory=make_interpreter_factory(
                     sandbox,
@@ -340,14 +339,14 @@ class TurnExecution:
                         staged,
                         timeout,
                     ),
-                    *(self.project.tools() if self.project else []),
+                    *self.project.tools(),
                     *skill_read_tools(self.turn.skills, settings, self.activity),
                 ],
                 selection=selection,
                 skill_dirs=skill_dirs,
                 host_tools=load_host_tools(self.runtime.skills, selection, settings),
                 root_lm=root_lm,
-                sub_lm=self.turn.sub_lm,
+                sub_lm=sub_lm,
                 optimized_state=prepared.versions.get("agent"),
                 telemetry=self.telemetry,
                 activity=self.activity,
@@ -394,8 +393,6 @@ class TurnExecution:
         )
 
     def results(self, result: dspy.Prediction, artifacts: list[store.StagedFile]) -> dict[str, str]:
-        if self.project is None:
-            return {}
         declared = {
             path.removeprefix(f"{WORKSPACE}/")
             for path in getattr(result, "artifact_paths", None) or ()

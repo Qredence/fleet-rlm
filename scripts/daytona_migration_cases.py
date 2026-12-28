@@ -26,9 +26,9 @@ _CHART = "artifacts/result.png"
 _FIRST = (
     "@data-analysis @chart-visualization. Use exactly this workflow. In the first Python "
     "cell read /workspace/files/sales.csv into a variable, set phase2_sentinel = 'first', "
-    "and print the values. In the next cell call spawn_agent once and ask the child to "
-    "compute the CSV sum itself. Use your retained list to cross-check its answer, save a "
-    "PNG chart at /workspace/artifacts/result.png. In SUBMIT, put the numeric sum alone "
+    "and print the values. In the next cell call dspy.RLM('task -> answer') once and ask the "
+    "child to compute the CSV sum itself. Use your retained list to cross-check its answer, "
+    "save a PNG chart at /workspace/artifacts/result.png. In SUBMIT, put the numeric sum alone "
     "in answer and put the chart path in artifact_paths."
 )
 _SECOND = (
@@ -39,12 +39,12 @@ _SECOND = (
 )
 _RECONCILE = (
     "@data-analysis @recursive-synthesis. Reconcile the two staged CSVs and classify the "
-    "two decisions in decisions.txt. Use at least two Python cells. Call spawn_agent(task) "
-    "to run each of two RLM children, "
-    "one for each CSV. Require the North child to call spawn_agent once for an independent "
-    "audit of north.csv and consume the grandchild's result. Ask each child to write its "
-    "total into a distinct .txt file under /workspace/artifacts. Use llm_query_batched with "
-    "two tiny prompts derived from the two lines of decisions.txt and request approval "
+    "two decisions in decisions.txt. Use at least two Python cells. Call "
+    "dspy.RLM('task -> answer')(task=...) to run each of two RLM children, "
+    "one for each CSV. Require the North child to call dspy.RLM('task -> answer')(task=...) once "
+    "for an independent audit of north.csv and consume the grandchild's result. Ask each child to "
+    "write its total into a distinct .txt file under /workspace/artifacts. Use llm_query_batched "
+    "with two tiny prompts derived from the two lines of decisions.txt and request approval "
     "labels approved or rejected as single words. Strictly use those returned labels when "
     "composing the answer. Cross-check your child totals. In your last cell call "
     "SUBMIT with answer set to '<total>|<north-label>|<south-label>' and artifact_paths "
@@ -325,11 +325,13 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
             response.raise_for_status()
             return response
 
-        async def run_case(row):
+        async def run_case(row, project_id: str):
             repeat, case = row["repeat"], row["case"]
             try:
                 created = await call(
-                    "POST", "/api/sessions", json={"title": f"Daytona v2 {case}"}
+                    "POST",
+                    "/api/sessions",
+                    json={"project_id": project_id, "title": f"Daytona v2 {case}"},
                 )
                 session_id = row["session_id"] = created.json()["id"]
             except Exception as error:
@@ -577,6 +579,9 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
             "complete": False,
             "rows": rows,
         }
+        project = (
+            await call("POST", "/api/projects", json={"name": "Daytona v2 migration"})
+        ).json()
         for repeat in range(1, repeats + 1):
             batch = [
                 dict(
@@ -590,7 +595,7 @@ async def run_daytona_migration(url: str, output: Path, repeats: int) -> bool:
                 for case in ("csv-replacement", "reconciliation")
             ]
             rows.extend(batch)
-            await asyncio.gather(*(run_case(row) for row in batch))
+            await asyncio.gather(*(run_case(row, project["id"]) for row in batch))
             path.write_text(json.dumps(payload, indent=2) + "\n")
 
     try:

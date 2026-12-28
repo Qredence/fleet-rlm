@@ -168,31 +168,45 @@ describe('FilePreview', () => {
     expect(await screen.findByRole('heading', { name: 'Title', level: 1 })).toBeTruthy()
   })
 
-  it('installs a SKILL.md artifact with the SHA-256 of the previewed bytes', async () => {
+  it('installs a SKILL.md artifact in the project with the SHA-256 of the previewed bytes', async () => {
     const user = userEvent.setup()
     const { installSkill, onSkillInstalled } = renderPreview('artifacts/demo/SKILL.md', new Response(skillSource))
 
     expect((await screen.findByLabelText('File contents')).textContent).toBe(skillSource)
-    await user.click(await screen.findByRole('button', { name: 'Install skill' }))
+    expect(await screen.findByRole('button', { name: 'Install globally' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Install in project' }))
 
-    expect(installSkill).toHaveBeenCalledWith('s1', 'artifacts/demo/SKILL.md', skillDigest)
+    expect(installSkill).toHaveBeenCalledWith('s1', 'artifacts/demo/SKILL.md', skillDigest, 'project')
     expect(onSkillInstalled).toHaveBeenCalledWith({ name: 'demo', description: 'Demo skill' })
-    expect((await screen.findByRole('status')).textContent).toBe('Installed /demo. Available in Skills for all sessions.')
-    expect(screen.queryByRole('button', { name: 'Install skill' })).toBeNull()
+    expect((await screen.findByRole('status')).textContent).toBe('Installed /demo. Available to threads in this project.')
+    expect(screen.queryByRole('button', { name: /Install/ })).toBeNull()
   })
 
-  it('shows an install failure and keeps the install action', async () => {
+  it('installs a SKILL.md artifact globally when Install globally is chosen', async () => {
+    const user = userEvent.setup()
+    const { installSkill, onSkillInstalled } = renderPreview('artifacts/demo/SKILL.md', new Response(skillSource))
+
+    await user.click(await screen.findByRole('button', { name: 'Install globally' }))
+
+    expect(installSkill).toHaveBeenCalledWith('s1', 'artifacts/demo/SKILL.md', skillDigest, 'global')
+    expect(onSkillInstalled).toHaveBeenCalledWith({ name: 'demo', description: 'Demo skill' })
+    expect((await screen.findByRole('status')).textContent).toBe('Installed /demo. Available to threads in every project.')
+    expect(screen.queryByRole('button', { name: /Install/ })).toBeNull()
+  })
+
+  it('shows an install failure and keeps both install actions', async () => {
     const user = userEvent.setup()
     const installSkill = vi.fn(async () => {
       throw new Error('Digest mismatch')
     })
     const { onSkillInstalled } = renderPreview('artifacts/demo/SKILL.md', new Response(skillSource), { installSkill })
 
-    await user.click(await screen.findByRole('button', { name: 'Install skill' }))
+    await user.click(await screen.findByRole('button', { name: 'Install in project' }))
 
     expect(await screen.findByText('Digest mismatch')).toBeTruthy()
     expect(onSkillInstalled).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Install skill' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Install in project' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Install globally' })).toBeTruthy()
   })
 
   it.each([
@@ -203,7 +217,7 @@ describe('FilePreview', () => {
     renderPreview(path, new Response(body))
 
     await screen.findByLabelText('File contents')
-    expect(screen.queryByRole('button', { name: 'Install skill' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Install/ })).toBeNull()
   })
 
   it('does not offer install without Web Crypto', async () => {
@@ -211,7 +225,7 @@ describe('FilePreview', () => {
     renderPreview('artifacts/demo/SKILL.md', new Response(skillSource))
 
     await screen.findByLabelText('File contents')
-    expect(screen.queryByRole('button', { name: 'Install skill' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Install/ })).toBeNull()
   })
 
   it('shows a download failure', async () => {

@@ -141,18 +141,29 @@ async def test_transcript_pages_exclude_running_turns_and_keep_turns_together(of
 
 
 async def test_sessions_crud_messages_files_and_limit(offline):
+    pid = str(offline.store.project_id)
     assert (
         await offline.client.post("/api/sessions", headers={"Authorization": ""})
     ).status_code == 401
-    assert (await offline.client.post("/api/sessions", json={"title": ""})).status_code == 422
+    assert (await offline.client.post("/api/sessions")).status_code == 422
+    assert (await offline.client.post("/api/sessions", json={})).status_code == 422
+    assert (
+        await offline.client.post("/api/sessions", json={"project_id": None})
+    ).status_code == 422
+    assert (
+        await offline.client.post("/api/sessions", json={"project_id": pid, "title": ""})
+    ).status_code == 422
 
-    created_default = await offline.client.post("/api/sessions")
+    created_default = await offline.client.post("/api/sessions", json={"project_id": pid})
     assert created_default.status_code == 201
     default_body = created_default.json()
     assert default_body["title"] == "New session"
+    assert default_body["project_id"] == pid
     assert default_body["daytona_sandbox_id"] is None
 
-    created_custom = await offline.client.post("/api/sessions", json={"title": "Q4 Report"})
+    created_custom = await offline.client.post(
+        "/api/sessions", json={"project_id": pid, "title": "Q4 Report"}
+    )
     assert created_custom.status_code == 201
     custom_id = created_custom.json()["id"]
     assert created_custom.json()["title"] == "Q4 Report"
@@ -160,6 +171,10 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     listed_all = await offline.client.get("/api/sessions")
     assert listed_all.status_code == 200
     assert len(listed_all.json()) == 3
+    # Unknown legacy query params are ignored rather than filtering out project threads.
+    legacy_param = await offline.client.get("/api/sessions", params={"standalone": "true"})
+    assert legacy_param.status_code == 200
+    assert len(legacy_param.json()) == 3
 
     listed_limited = await offline.client.get("/api/sessions", params={"limit": 2})
     assert listed_limited.status_code == 200
@@ -241,13 +256,15 @@ async def test_sessions_crud_messages_files_and_limit(offline):
     assert default_uuid not in offline.store.sessions
 
 
-async def test_two_standalone_sessions(postgres, workspace_api):
+async def test_two_project_sessions(postgres, workspace_api):
     client, runtime = workspace_api
-    a, b = await db.create_session(postgres), await db.create_session(postgres)
+    p1 = (await client.post("/api/projects", json={"name": "Smoke P1"})).json()
+    p2 = (await client.post("/api/projects", json={"name": "Smoke P2"})).json()
+    p1_id, p2_id = UUID(p1["id"]), UUID(p2["id"])
+    a = await db.create_session(postgres, project_id=p1_id)
+    b = await db.create_session(postgres, project_id=p2_id)
     marker = f"fleetcurrency{uuid4().hex}"
-    fact = await call(
-        postgres, db.save_or_update_memory, session_id=None, content=marker, approved=True
-    )
+    shared_id: UUID | None = None
     try:
         response = await client.post(
             f"/api/sessions/{a.id}/files", files={"file": ("rows.csv", b"10,20")}
@@ -281,16 +298,48 @@ async def test_two_standalone_sessions(postgres, workspace_api):
         local = await call(
             postgres,
             db.save_or_update_memory,
+            project_id=p1_id,
             session_id=a.id,
             content=marker + " private",
             approved=True,
         )
-        assert {m.id for m in await call(postgres, db.search_memories, a.id, marker)} == {
-            local.id,
-            fact.id,
-        }
-        assert [m.id for m in await call(postgres, db.search_memories, b.id, marker)] == [fact.id]
+        shared = await call(
+            postgres,
+            db.save_or_update_memory,
+            project_id=p1_id,
+            session_id=a.id,
+            content=marker + " shared",
+            approved=True,
+        )
+        shared_id = shared.id
+        assert {
+            m.id
+            for m in await call(
+                postgres, db.search_memories, marker, project_id=p1_id, include_global=True
+            )
+        } == {local.id, shared.id}
+        assert (
+            await call(postgres, db.search_memories, marker, project_id=p2_id, include_global=True)
+            == []
+        )
+        promoted = await client.patch(
+            f"/api/memories/{shared.id}", json={"approved": True, "scope": "global"}
+        )
+        assert promoted.status_code == 200
+        assert promoted.json()["scope"] == "global"
+        assert [
+            m.id
+            for m in await call(
+                postgres, db.search_memories, marker, project_id=p2_id, include_global=True
+            )
+        ] == [shared.id]
+        assert (
+            await call(postgres, db.search_memories, marker, project_id=p2_id, include_global=False)
+            == []
+        )
     finally:
         async with postgres.begin() as connection:
+            if shared_id is not None:
+                await connection.execute(delete(db.Memory).where(db.Memory.id == shared_id))
             await connection.execute(delete(db.Session).where(db.Session.id.in_([a.id, b.id])))
-            await connection.execute(delete(db.Memory).where(db.Memory.id == fact.id))
+            await connection.execute(delete(db.Project).where(db.Project.id.in_([p1_id, p2_id])))

@@ -52,10 +52,15 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
     }).catch((failure) => {
       if (request.signal.aborted) return
       const missing = failure instanceof ApiError && (failure.status === 404 || failure.status === 422)
+      if (missing && !routeId) {
+        setRemembered('')
+        setLookup(undefined)
+        return
+      }
       setLookup({ id: requestedId, missing, error: missing ? 'This thread could not be found.' : errorMessage(failure) })
     })
     return () => request.abort()
-  }, [api, lookupAttempt, needsLookup, requestedId])
+  }, [api, lookupAttempt, needsLookup, requestedId, routeId])
 
   const selectedId = session?.id
   if (selectedId && selectedId !== remembered) setRemembered(selectedId)
@@ -78,8 +83,8 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
     }
   }
 
-  async function create(projectId?: string) {
-    const created = await mutate(() => api.createSession(undefined, projectId))
+  async function create(projectId: string) {
+    const created = await mutate(() => api.createSession(projectId))
     setSessions((items) => [created, ...(items ?? []).filter(({ id }) => id !== created.id)])
     setListError('')
     refresh()
@@ -121,7 +126,6 @@ export function useSessions(api: FleetApi, routeId: string | undefined) {
 
   return {
     sessions: sessions ?? [], session, changing, listError,
-    listLoading: sessions === null && !listError,
     loading: !session && (needsLookup ? !lookedUp : sessions === null && !listError),
     error: !session ? lookedUp?.error ?? listError : '',
     missing: lookedUp?.missing ?? false,

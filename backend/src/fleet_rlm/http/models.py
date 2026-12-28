@@ -3,6 +3,8 @@
 import asyncio
 import os
 import re
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -95,42 +97,46 @@ async def effective_settings(runtime: Runtime, snapshot: dict | None = None) -> 
     return merge_settings(runtime.settings, snapshot)
 
 
-def _request_root_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
-    if effective.llm_model != runtime.settings.llm_model:
-        return llm.settings_lm(effective, effective.llm_model)
-    return runtime.lm
-
-
-async def chat_model(
+async def _resolve_chat_model(
     runtime: Runtime, effective: Settings, override: str | None, preference: dict | None = None
-):
+) -> tuple[dspy.BaseLM, str, bool]:
     selected = override or effective.llm_model
     effort = (
         applied_effort(await primary_chat_model(runtime, effective, override), preference)
         if preference
         else None
     )
-    if not selected.startswith("provider/"):
-        endpoint = urlsplit(effective.llm_base_url or "").hostname or "workspace provider"
-        model = (
-            llm.settings_lm(effective, override)
-            if override
-            else _request_root_lm(runtime, effective)
-        )
-        if effort is not None:
-            model = model.copy(reasoning_effort=effort)
-        return model, f"{endpoint} · {selected}"
-    return await _registered_chat_model(runtime, effective, selected, effort)
+    if selected.startswith("provider/"):
+        lm, label = await _registered_chat_model(runtime, effective, selected, effort)
+        return lm, label, True
+    endpoint = urlsplit(effective.llm_base_url or "").hostname or "workspace provider"
+    label = f"{endpoint} · {selected}"
+    if override:
+        return llm.settings_lm(effective, override, reasoning_effort=effort), label, True
+    if effective.llm_model != runtime.settings.llm_model:
+        return llm.settings_lm(effective, effective.llm_model, reasoning_effort=effort), label, True
+    # runtime.lm.copy() shallow-copies _engine_store, so its pool stays owned by runtime.
+    model = runtime.lm.copy(reasoning_effort=effort) if effort is not None else runtime.lm
+    return model, label, False
+
+
+@asynccontextmanager
+async def open_chat_model(
+    runtime: Runtime, effective: Settings, override: str | None, preference: dict | None = None
+) -> AsyncGenerator[tuple[dspy.BaseLM, str]]:
+    lm, label, owned = await _resolve_chat_model(runtime, effective, override, preference)
+    try:
+        yield lm, label
+    finally:
+        if owned:
+            await llm.close_lm(lm)
 
 
 def registered_model_reference(selected: str) -> tuple[UUID, str]:
-    try:
-        _, provider_id, name = selected.split("/", 2)
-        if name.strip():
-            return UUID(provider_id), name
-    except ValueError:
-        raise ValueError("Select a valid provider and model") from None
-    raise ValueError("Select a valid provider and model")
+    parsed = llm.parse_provider_model(selected)
+    if parsed is None:
+        raise ValueError("Select a valid provider and model")
+    return parsed
 
 
 async def _registered_model(runtime: Runtime, selected: str) -> tuple[store.LLMProvider, str]:
@@ -178,17 +184,23 @@ async def _registered_chat_model(
     return lm, f"{provider.name} · {name}"
 
 
-def _request_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
-    if effective.sub_llm_model != runtime.settings.sub_llm_model:
-        return llm.settings_lm(effective, effective.sub_llm_model)
-    return runtime.sub_lm
-
-
-async def workspace_sub_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
+async def _resolve_sub_lm(runtime: Runtime, effective: Settings) -> tuple[dspy.BaseLM, bool]:
     if effective.sub_llm_model.startswith("provider/"):
         lm, _ = await _registered_chat_model(runtime, effective, effective.sub_llm_model)
-        return lm
-    return _request_sub_lm(runtime, effective)
+        return lm, True
+    if effective.sub_llm_model != runtime.settings.sub_llm_model:
+        return llm.settings_lm(effective, effective.sub_llm_model), True
+    return runtime.sub_lm, False
+
+
+@asynccontextmanager
+async def open_sub_lm(runtime: Runtime, effective: Settings) -> AsyncGenerator[dspy.BaseLM]:
+    lm, owned = await _resolve_sub_lm(runtime, effective)
+    try:
+        yield lm
+    finally:
+        if owned:
+            await llm.close_lm(lm)
 
 
 def chat_model_label(name: str) -> str:
@@ -256,9 +268,12 @@ async def primary_chat_model(
     else:
         name = re.split(r"[/:]", selected, maxsplit=1)[-1]
         lm = llm.settings_lm(effective, selected)
-    name, direct = _direct_route(lm, name)
-    if direct and not efforts and await asyncio.to_thread(_supports_reasoning, lm):
-        efforts = _STANDARD_EFFORTS
+    try:
+        name, direct = _direct_route(lm, name)
+        if direct and not efforts and await asyncio.to_thread(_supports_reasoning, lm):
+            efforts = _STANDARD_EFFORTS
+    finally:
+        await llm.close_lm(lm)
     return ChatModel(id=selected, label=chat_model_label(name), efforts=efforts)
 
 
@@ -286,15 +301,25 @@ async def validate_decision_model(runtime: Runtime, selection: str) -> None:
     raise ValueError("Select a compatible TypeSafe Jev decision model")
 
 
-async def request_decision_lm(runtime: Runtime, effective: Settings) -> dspy.BaseLM:
+async def _resolve_decision_lm(runtime: Runtime, effective: Settings) -> tuple[dspy.BaseLM, bool]:
     if effective.decision_model.startswith("provider/"):
         lm, _ = await _registered_chat_model(
             runtime, effective, effective.decision_model, allow_prompt_cache=False
         )
-        return lm
+        return lm, True
     if effective.decision_model != runtime.settings.decision_model:
-        return dspy.LM(effective.decision_model)
-    return runtime.decision_lm
+        return dspy.LM(effective.decision_model), True
+    return runtime.decision_lm, False
+
+
+@asynccontextmanager
+async def open_decision_lm(runtime: Runtime, effective: Settings) -> AsyncGenerator[dspy.BaseLM]:
+    lm, owned = await _resolve_decision_lm(runtime, effective)
+    try:
+        yield lm
+    finally:
+        if owned:
+            await llm.close_lm(lm)
 
 
 def cached_models(provider: store.LLMProvider) -> list[llm.ProviderModel]:

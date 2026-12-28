@@ -15,7 +15,8 @@ from .access import require_provider_admin
 from .dependencies import DisplayName, OptionalText, RuntimeDep, refuse_null
 from .models import cached_models
 
-router = APIRouter(prefix="/providers", tags=["providers"])
+router = APIRouter(tags=["providers"])
+admin_router = APIRouter(prefix="/providers", dependencies=[Depends(require_provider_admin)])
 
 
 class LLMProviderView(BaseModel):
@@ -116,7 +117,7 @@ def _provider_view(provider: store.LLMProvider) -> LLMProviderView:
     )
 
 
-@router.get("")
+@router.get("/providers")
 async def list_providers(runtime: RuntimeDep) -> LLMProviderListResponse:
     providers = await store.list_llm_providers(runtime.sessionmaker)
     return LLMProviderListResponse(
@@ -171,11 +172,7 @@ def _protected_key(runtime: Runtime, key: str | None) -> tuple[str | None, str |
     return ciphertext, llm.mask_secret_hint(key)
 
 
-@router.post(
-    "",
-    status_code=201,
-    dependencies=[Depends(require_provider_admin)],
-)
+@admin_router.post("", status_code=201)
 async def create_provider(
     payload: LLMProviderCreate,
     runtime: RuntimeDep,
@@ -205,10 +202,7 @@ def _provider_endpoint_changed(
     return (provider.base_url or default).rstrip("/") != (base_url or default).rstrip("/")
 
 
-@router.patch(
-    "/{provider_id}",
-    dependencies=[Depends(require_provider_admin)],
-)
+@admin_router.patch("/{provider_id}")
 async def update_provider(
     provider_id: UUID,
     payload: LLMProviderUpdate,
@@ -243,11 +237,7 @@ async def update_provider(
     return _provider_view(updated)
 
 
-@router.delete(
-    "/{provider_id}",
-    status_code=204,
-    dependencies=[Depends(require_provider_admin)],
-)
+@admin_router.delete("/{provider_id}", status_code=204)
 async def delete_provider(provider_id: UUID, runtime: RuntimeDep) -> None:
     deleted = await store.delete_llm_provider(runtime.sessionmaker, provider_id)
     if deleted is None:
@@ -266,10 +256,7 @@ async def _list_models(
     return await llm.list_models(dialect, base, key)
 
 
-@router.post(
-    "/probe",
-    dependencies=[Depends(require_provider_admin)],
-)
+@admin_router.post("/probe")
 async def probe_provider(
     payload: LLMProviderProbeRequest,
     runtime: RuntimeDep,
@@ -298,10 +285,7 @@ async def probe_provider(
     return LLMProviderProbeResponse(ok=True, models=models, count=len(models))
 
 
-@router.post(
-    "/{provider_id}/models",
-    dependencies=[Depends(require_provider_admin)],
-)
+@admin_router.post("/{provider_id}/models")
 async def refresh_provider_models(
     provider_id: UUID,
     runtime: RuntimeDep,
@@ -333,3 +317,6 @@ async def refresh_provider_models(
         models=models,
         count=len(models),
     )
+
+
+router.include_router(admin_router)

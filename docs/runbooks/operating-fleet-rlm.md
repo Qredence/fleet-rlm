@@ -14,7 +14,7 @@ fleet-rlm migrate   # apply Alembic migrations through head
 fleet-rlm serve     # start Fleet, then open http://127.0.0.1:8000
 ```
 
-To upgrade, back up the database and read the [changelog](../../CHANGELOG.md). Stop Fleet, run `uv tool upgrade fleet-rlm`, then `sandbox`, `migrate` and `serve` again.
+To upgrade, back up the database and read the [changelog](../../CHANGELOG.md). Stop Fleet, run `uv tool upgrade fleet-rlm`, then `sandbox`, `migrate` and `serve` again. Note that migration `0030_project_only_sessions` permanently deletes standalone sessions (`project_id IS NULL`) and legacy `session`/`global`-scoped fact memories; snapshot Neon and drain older workers before running `fleet-rlm migrate`.
 
 To install into a virtual environment instead, run `uv venv --python 3.13 && uv pip install fleet-rlm` and start each command with `uv run`.
 
@@ -41,7 +41,7 @@ For a shared deployment, serve Fleet over HTTPS and set `FLEET_SHARED_DEPLOYMENT
 
 Preserve the public host and scheme in the reverse proxy. Set Uvicorn’s `--forwarded-allow-ips` to the trusted ingress peers and keep `--timeout-graceful-shutdown 15` to bound request draining before active optimization jobs are cleaned up.
 
-Model selection, RLM and history budgets, and the Python cell timeout are editable in **Settings**. Use environment variables for the Daytona image, region and lifecycle, storage, model gateway, MLflow, and worker concurrency. To run Daytona v2 outside `make dev-backend`, unset `DAYTONA_V2_API_URL`.
+Model selection, RLM and history budgets, and the Python cell timeout are editable in **Settings**. Use environment variables for the Daytona image, region, sandbox resources (`FLEET_DAYTONA_CPU`, `FLEET_DAYTONA_MEMORY_GIB`, `FLEET_DAYTONA_DISK_GIB`), lifecycle, optional `DAYTONA_V2_API_URL` override, storage, model gateway, MLflow, and worker concurrency.
 
 Chat accepts request bodies up to 3 MiB, measured in bytes of JSON. Open large messages from chat to page through their text in Workspace.
 
@@ -144,13 +144,13 @@ A run migrates and tests a disposable branch, then deletes it in teardown. A one
 
 ## Share installed skills across workers
 
-Open a generated `SKILL.md` in the Artifacts preview and choose **Install skill**. Fleet stores the exact `SKILL.md` text in the `skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name, or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Optimizer runs read the installed skills when they start.
+Open a generated `SKILL.md` preview (from the message’s Artifacts list or **Context → Draft artifacts**) and choose **Install in project** (default `scope: "project"`) or **Install globally** (`scope: "global"`). Fleet stores the exact `SKILL.md` text in the `skills` table, so every worker on the same Neon branch lists, previews, and pins the same bytes. A retry with identical content succeeds. Different content under an existing name (across any project when installing globally, or within the project and global namespaces when installing in a project), or a bundled skill name or alias, returns 409 and leaves the stored definition unchanged. Remove an unreferenced global skill with `DELETE /api/skills/{name}`. Optimizer runs read the installed skills when they start.
 
 ## Test project publication
 
 Use an isolated PostgreSQL 18 database and a private test bucket. Drain workers before migrating. From `backend/`, run `uv run alembic upgrade head` and confirm with `uv run alembic current`. Use direct connections for migrations and pooled runtime connections. Keep the bucket and database on the same test branch.
 
-1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions`. Omit it for a standalone session. Filter sessions by either `project_id` or `standalone=true`. Membership is permanent.
+1. Create a project with `POST /api/projects` and a JSON `name`. Pass its `project_id` to `POST /api/sessions` (required; standalone threads are not supported). Filter sessions by `project_id`. Membership is permanent.
 2. Upload to `POST /api/sessions/{id}/files`. Keep the returned file ID and SHA-256. A replacement keeps the ID.
 3. Send this body to `POST /api/projects/{id}/files` with real values. Supply the current head ID to replace a path. Explicit null creates only.
 

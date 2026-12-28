@@ -2,7 +2,18 @@
 
 Verify backend and sandbox image changes on isolated staging resources before rollout.
 
-## SDK 2.15.0 readiness and deletion
+## SDK 2.20.0 readiness, resources, and deletion
+
+Fleet pins `daytona[otel]==2.20.0` and configures explicit fixed integer-MiB
+`Resources` on create (`cpu=cpu_max=1.0`, `memory_mib=memory_max_mib=2048`,
+`disk_mib=disk_max_mib=10240` by default, configurable via `FLEET_DAYTONA_CPU`,
+`FLEET_DAYTONA_MEMORY_GIB`, and `FLEET_DAYTONA_DISK_GIB`) to avoid unbounded
+Starter burst caps. `DaytonaConfig` sets `max_response_bytes=64 * 1024 * 1024`
+and honors optional `DAYTONA_V2_API_URL` overrides. Workspace browsing uses
+native 2-step `sandbox.fs.list` (skipping `.git`, `artifacts`, and symlinks),
+`PayloadTooLargeError` resets the interpreter context while preserving
+`/workspace` files, and non-log `StreamLogEvent` variants (`warning`, `state`,
+`eof`) report explicit errors.
 
 Daytona waits can reach `started` from a regional event or a batch read
 without returning the toolbox URL. Fleet refreshes the sandbox by ID before

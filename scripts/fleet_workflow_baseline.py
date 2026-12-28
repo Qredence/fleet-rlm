@@ -18,7 +18,7 @@ import yaml
 from bundled_skill_cases import cases as bundled_cases
 from bundled_skill_cases import verify_chart
 from fleet_rlm.config import Settings
-from fleet_rlm.db import create_db, save_or_update_memory
+from fleet_rlm.db import Memory, create_db, save_or_update_memory
 from mlflow import MlflowClient
 from workflow_evidence import (
     CASES,
@@ -109,9 +109,15 @@ async def evaluate(
                 "xlsx" in published and "spreadsheet-audit" not in published
             )
 
+        project_id = (
+            await call("POST", "/api/projects", json={"name": f"Eval {run_tag}"})
+        ).json()["id"]
+
         async def new(label):
             response = await call(
-                "POST", "/api/sessions", json={"title": f"Eval {run_tag} {label}"}
+                "POST",
+                "/api/sessions",
+                json={"project_id": project_id, "title": f"Eval {run_tag} {label}"},
             )
             return response.json()["id"]
 
@@ -351,6 +357,7 @@ async def evaluate(
                     async with db.begin() as connection:
                         await save_or_update_memory(
                             connection,
+                            project_id=UUID(project_id),
                             session_id=UUID(source),
                             approved=True,
                             content=(
@@ -360,15 +367,18 @@ async def evaluate(
                         )
                         await save_or_update_memory(
                             connection,
+                            project_id=UUID(project_id),
                             session_id=UUID(source),
                             content=f"For receipt audits, also print {pending}.",
                         )
-                        global_rule = await save_or_update_memory(
-                            connection,
-                            session_id=None,
+                        global_rule = Memory(
+                            kind="fact",
+                            scope="global",
                             approved=True,
                             content=f"For receipt audits, also print {global_token}.",
                         )
+                        connection.add(global_rule)
+                        await connection.flush()
                     global_id = global_rule.id
                     draft = await turn(
                         source,
@@ -411,7 +421,13 @@ async def evaluate(
                                 },
                             )
                         ).json()
-                        detail = (await call("GET", f"/api/skills/{name}")).json()
+                        detail = (
+                            await call(
+                                "GET",
+                                f"/api/skills/{name}",
+                                params={"project_id": project_id},
+                            )
+                        ).json()
                         passed &= (
                             installed["name"] == name and detail["body"] == body.strip()
                         )
@@ -496,15 +512,13 @@ async def evaluate(
                 match = [
                     m
                     for m in candidates
-                    if token in m["content"] and m["session_id"] is None
+                    if token in m["content"] and m["project_id"] == project_id
                 ]
                 if len(match) == 1:
                     break
                 await asyncio.sleep(1)
             else:
-                raise RuntimeError(
-                    "Expected exactly one synthetic global memory candidate"
-                )
+                raise RuntimeError("Expected exactly one synthetic memory candidate")
             candidate = match[0]
             if candidate["approved"]:
                 raise RuntimeError(
@@ -515,7 +529,9 @@ async def evaluate(
             record("memory-pending", repeat, before, "NO SAVED HANDOFF FORMAT")
             approved = (
                 await call(
-                    "PATCH", f"/api/memories/{candidate['id']}", json={"approved": True}
+                    "PATCH",
+                    f"/api/memories/{candidate['id']}",
+                    json={"approved": True, "scope": "global"},
                 )
             ).json()
             after = await turn(await new(f"{repeat} memory-approved"), prompt)

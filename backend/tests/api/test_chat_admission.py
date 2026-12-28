@@ -199,7 +199,12 @@ async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monk
 
 
 async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, monkeypatch):
-    session = (await offline.client.post("/api/sessions", json={"title": "Race"})).json()
+    session = (
+        await offline.client.post(
+            "/api/sessions",
+            json={"project_id": str(offline.store.project_id), "title": "Race"},
+        )
+    ).json()
     sid = UUID(session["id"])
     base = f"/api/sessions/{sid}"
     response = await offline.client.post(
@@ -327,7 +332,12 @@ async def test_max_concurrent_turns_per_worker_enforced_by_turn_semaphore(offlin
 
     # Constrain concurrency to 1 and run two turns on different sessions concurrently.
     api.app.state.runtime = replace(runtime, turn_semaphore=asyncio.Semaphore(1))
-    other = (await offline.client.post("/api/sessions", json={"title": "Session B"})).json()
+    other = (
+        await offline.client.post(
+            "/api/sessions",
+            json={"project_id": str(offline.store.project_id), "title": "Session B"},
+        )
+    ).json()
     other_id = other["id"]
     offline.store.sessions[UUID(other_id)].daytona_sandbox_id = "test-sandbox"
 

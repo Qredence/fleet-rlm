@@ -42,6 +42,5 @@ class FakeMemoryLM(BaseLM):
                 "probabilities": {"insert": 0.85, "update": 0.10, "skip": 0.05},
                 "confidence": 0.85,
             },
-            "scope": {"probabilities": {"global": 0.80, "session": 0.20}, "confidence": 0.80},
         }
         return SimpleNamespace(provider_data={"typesafe": {"answers": answers}})

@@ -195,3 +195,45 @@ def test_draft_types_secrets_like_settings() -> None:
     assert settings.database_url == "postgresql://u:p@db/a"
     assert isinstance(settings.llm_api_key, SecretStr)
     assert isinstance(settings.tavily_api_key, SecretStr)
+
+
+async def test_check_daytona_validates_sandbox_write_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from fleet_rlm import interpreter
+
+    permissions: tuple[str, ...] = ("read:sandboxes", "write:sandboxes")
+
+    @asynccontextmanager
+    async def client(_settings: object):
+        async def current_api_key():
+            return SimpleNamespace(project_permissions=permissions)
+
+        yield SimpleNamespace(v2=SimpleNamespace(current_api_key=current_api_key))
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", client)
+    settings = onboarding.draft({"FLEET_DAYTONA_API_KEY": "dtn_test"})
+    await onboarding._check_daytona(settings)
+
+    permissions = ()
+    await onboarding._check_daytona(settings)
+
+    permissions = ("read:sandboxes",)
+    with pytest.raises(PermissionError, match="write:sandboxes"):
+        await onboarding._check_daytona(settings)
+
+
+def test_check_typesafe_uses_llm_list_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fleet_rlm import llm
+
+    seen: list[tuple[str, str | None, str | None]] = []
+
+    async def fake_list_models(dialect: str, base_url: str | None, api_key: str | None):
+        seen.append((dialect, base_url, api_key))
+        return []
+
+    monkeypatch.setattr(llm, "list_models", fake_list_models)
+    onboarding._check_typesafe("ts-key")
+    assert seen == [("typesafe", None, "ts-key")]

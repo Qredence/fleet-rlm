@@ -61,7 +61,7 @@
         "desc": "How should this turn affect stored memories?",
         "type": {
           "additionalProperties": false,
-          "description": "Select exactly one value. Options: [[\"insert\", \"Add new knowledge.\"], [\"update\", \"Revise an existing memory in the selected scope.\"], [\"skip\", \"Keep existing memories as they are.\"]].",
+          "description": "Select exactly one value. Options: [[\"insert\", \"Add new knowledge.\"], [\"update\", \"Revise an existing project memory.\"], [\"skip\", \"Keep existing memories as they are.\"]].",
           "properties": {
             "confidence": {
               "description": "Confidence in the value, from 0 to 1.",
@@ -84,54 +84,20 @@
             "confidence",
             "value"
           ],
-          "title": "Choice[('insert', 'Add new knowledge.'), ('update', 'Revise an existing memory in the selected scope.'), ('skip', 'Keep existing memories as they are.')]",
+          "title": "Choice[('insert', 'Add new knowledge.'), ('update', 'Revise an existing project memory.'), ('skip', 'Keep existing memories as they are.')]",
           "type": "object"
         },
         "criteria": {
           "insert": "Add new knowledge.",
-          "update": "Revise an existing memory in the selected scope.",
+          "update": "Revise an existing project memory.",
           "skip": "Keep existing memories as they are."
-        }
-      },
-      "scope": {
-        "desc": "Where should this memory be available?",
-        "type": {
-          "additionalProperties": false,
-          "description": "Select exactly one value. Options: [[\"global\", \"Reusable across sessions and suitable for cross-session access.\"], [\"session\", \"Specific to the current session or its workspace.\"]].",
-          "properties": {
-            "confidence": {
-              "description": "Confidence in the value, from 0 to 1.",
-              "maximum": 1,
-              "minimum": 0,
-              "title": "Confidence",
-              "type": "number"
-            },
-            "value": {
-              "enum": [
-                "global",
-                "session"
-              ],
-              "title": "Value",
-              "type": "string"
-            }
-          },
-          "required": [
-            "confidence",
-            "value"
-          ],
-          "title": "Choice[('global', 'Reusable across sessions and suitable for cross-session access.'), ('session', 'Specific to the current session or its workspace.')]",
-          "type": "object"
-        },
-        "criteria": {
-          "global": "Reusable across sessions and suitable for cross-session access.",
-          "session": "Specific to the current session or its workspace."
         }
       }
     }
   },
   "distill_memory": {
     "instructions": [
-      "Write one or two neutral, grounded sentences for the selected action and scope.\n",
+      "Write one or two neutral, grounded sentences for the selected action.\n",
       "\n",
       "Return only the durable fact or preference. Approval and review status are tracked separately."
     ],
@@ -168,17 +134,6 @@
             "insert",
             "update",
             "skip"
-          ],
-          "type": "string"
-        },
-        "criteria": {}
-      },
-      "scope": {
-        "desc": "${scope}",
-        "type": {
-          "enum": [
-            "global",
-            "session"
           ],
           "type": "string"
         },
@@ -241,7 +196,7 @@
         "desc": "Recommended recall scope.",
         "type": {
           "additionalProperties": false,
-          "description": "Select exactly one value. Options: [[\"global\", \"Reusable across sessions and suitable for cross-session access.\"], [\"session\", \"Specific to the current session or its workspace.\"]].",
+          "description": "Select exactly one value. Options: [[\"global\", \"Reusable across projects and suitable for cross-project access.\"], [\"session\", \"Specific to the current thread or its project.\"]].",
           "properties": {
             "confidence": {
               "description": "Confidence in the value, from 0 to 1.",
@@ -263,12 +218,12 @@
             "confidence",
             "value"
           ],
-          "title": "Choice[('global', 'Reusable across sessions and suitable for cross-session access.'), ('session', 'Specific to the current session or its workspace.')]",
+          "title": "Choice[('global', 'Reusable across projects and suitable for cross-project access.'), ('session', 'Specific to the current thread or its project.')]",
           "type": "object"
         },
         "criteria": {
-          "global": "Reusable across sessions and suitable for cross-session access.",
-          "session": "Specific to the current session or its workspace."
+          "global": "Reusable across projects and suitable for cross-project access.",
+          "session": "Specific to the current thread or its project."
         }
       }
     }

@@ -20,7 +20,10 @@ async def files(db):
     """A thread, a way to store old objects, and the objects that are left."""
     storage = OfflineStorage(None)
     runtime = SimpleNamespace(sessionmaker=db, storage=storage)
-    session = await store.create_session(db)
+    owner = Project(name="Cleanup fixture")
+    async with db.begin() as connection:
+        connection.add(owner)
+    session = await store.create_session(db, project_id=owner.id)
     created = []
 
     async def old_object(content=b"old"):
@@ -50,6 +53,7 @@ async def files(db):
     finally:
         async with db.begin() as connection:
             await connection.execute(delete(store.Session).where(store.Session.id == session.id))
+            await connection.execute(delete(Project).where(Project.id == owner.id))
 
 
 async def test_a_sweep_deletes_old_objects_that_nothing_uses(db, files):

@@ -768,24 +768,46 @@ def test_native_prompt_cache_gated_to_non_decision_lm15_routes(
         bedrock_from_settings.copy(cache=False, num_retries=0, prompt_cache=expected)("hello")
 
 
-async def test_request_decision_lm_never_attaches_prompt_cache(monkeypatch: pytest.MonkeyPatch):
+async def test_open_decision_lm_never_attaches_prompt_cache_and_closes_owned_lms(
+    monkeypatch: pytest.MonkeyPatch,
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from uuid import uuid4
 
-    from fleet_rlm import db
+    from fleet_rlm import db, llm
     from fleet_rlm.http import models as http_models
 
+    closed: list[dspy.BaseLM] = []
+    real_close = llm.close_lm
+
+    async def record_close(model: dspy.BaseLM) -> None:
+        closed.append(model)
+        await real_close(model)
+
+    monkeypatch.setattr(llm, "close_lm", record_close)
+
     settings = _make_settings(decision_model="typesafe:jev-1.14.0")
+    shared_root = dspy.LM("openai/gpt-6-luna", api_key="test")
+    shared_decision = dspy.LM(settings.decision_model)
     runtime = SimpleNamespace(
         settings=settings,
         sessionmaker=object(),
-        decision_lm=dspy.LM(settings.decision_model),
+        lm=shared_root,
+        sub_lm=shared_root,
+        decision_lm=shared_decision,
     )
-    assert "prompt_cache" not in (await http_models.request_decision_lm(runtime, settings)).kwargs
+    async with http_models.open_decision_lm(runtime, settings) as lm:
+        assert lm is shared_decision
+        assert "prompt_cache" not in lm.kwargs
+    assert closed == []
 
     overridden = settings.model_copy(update={"decision_model": "typesafe:jev-1.15.0"})
-    assert "prompt_cache" not in (await http_models.request_decision_lm(runtime, overridden)).kwargs
+    async with http_models.open_decision_lm(runtime, overridden) as lm:
+        assert "prompt_cache" not in lm.kwargs
+        overridden_lm = lm
+    assert closed == [overridden_lm]
+    closed.clear()
 
     provider_id = uuid4()
     provider = SimpleNamespace(
@@ -800,9 +822,39 @@ async def test_request_decision_lm_never_attaches_prompt_cache(monkeypatch: pyte
     registered = settings.model_copy(
         update={"decision_model": f"provider/{provider_id}/jev-1.15.0"}
     )
-    decision_lm = await http_models.request_decision_lm(runtime, registered)
-    assert decision_lm.model == "typesafe:jev-1.15.0"
-    assert "prompt_cache" not in decision_lm.kwargs
+    async with http_models.open_decision_lm(runtime, registered) as decision_lm:
+        assert decision_lm.model == "typesafe:jev-1.15.0"
+        assert "prompt_cache" not in decision_lm.kwargs
+        owned_decision = decision_lm
+    assert closed == [owned_decision]
+    closed.clear()
+
+    # runtime.lm.copy(reasoning_effort=...) shares _engine_store and must NOT be closed.
+    luna_settings = _make_settings(llm_model="openai/gpt-6-luna")
+    luna_runtime = SimpleNamespace(
+        settings=luna_settings,
+        sessionmaker=object(),
+        lm=shared_root,
+        sub_lm=shared_root,
+        decision_lm=shared_decision,
+    )
+    async with http_models.open_chat_model(
+        luna_runtime,
+        luna_settings,
+        None,
+        {"model": "openai/gpt-6-luna", "effort": "high"},
+    ) as (copied, _label):
+        assert copied is not shared_root
+        assert copied.kwargs["reasoning_effort"] == "high"
+    # Only the transient LM inside primary_chat_model() is closed, never runtime.lm or its copy.
+    assert shared_root not in closed and copied not in closed
+
+    # parse_provider_model accepts valid provider/<uuid>/<model> and rejects malformed ones.
+    assert llm.parse_provider_model("openai/gpt-4o") is None
+    assert llm.parse_provider_model(f"provider/{provider_id}/gpt-5") == (provider_id, "gpt-5")
+    for invalid in ("provider/not-a-uuid/gpt-5", f"provider/{provider_id}/   ", "provider/only"):
+        with pytest.raises(ValueError, match="Select a valid provider and model"):
+            llm.parse_provider_model(invalid)
 
 
 @pytest.mark.parametrize(

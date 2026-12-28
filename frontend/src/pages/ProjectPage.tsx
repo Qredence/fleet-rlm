@@ -132,7 +132,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               onPickThread={(thread) => setThreadChoice((current) => withThread(current, thread))}
               value={task} onValueChange={setTask} inputRef={composer}
               onSubmit={start} submitDisabled={starting || changing}
-              projectUpload onUpload={starting ? undefined : (batch) => setUploads((current) => [...current, ...batch])}
+              onUpload={starting ? undefined : (batch) => setUploads((current) => [...current, ...batch])}
               attachments={(
                 <>
                   <ProjectChoiceChips

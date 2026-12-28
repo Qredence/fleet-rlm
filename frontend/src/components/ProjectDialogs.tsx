@@ -65,7 +65,7 @@ export function ProjectActionDialogs({ action, onClose, finalFocus, onCreate, on
             <DialogDescription>
               {action?.kind === 'rename'
                 ? 'Sessions and saved files keep their place in the project.'
-                : 'A project keeps saved sources, results and notes for every session in it. Existing chats stay standalone.'}
+                : 'A project keeps saved sources, results and notes for every session in it.'}
             </DialogDescription>
           </DialogHeader>
           <form className="flex flex-col gap-4" onSubmit={(event) => {

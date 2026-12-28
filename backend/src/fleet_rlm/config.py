@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     daytona_api_key: SecretStr
     daytona_image: str = Field(default_factory=image_name)
     daytona_region: str | None = None
+    daytona_cpu: float = Field(default=1.0, ge=0.5, le=64)
+    daytona_memory_gib: float = Field(default=2.0, ge=0.5, le=128)
+    daytona_disk_gib: int = Field(default=10, ge=10, le=512)
     daytona_idle_timeout_minutes: int = Field(default=15, ge=1, le=1440)
     daytona_max_lifetime_minutes: int = Field(default=480, ge=1, le=1440)
     daytona_network_allow_domains: list[str] = Field(default_factory=list)
@@ -159,6 +162,13 @@ class Settings(BaseSettings):
         }:
             raise ValueError("Full MLflow trace capture requires a dedicated fixture experiment")
         return self
+
+    @field_validator("daytona_cpu", "daytona_memory_gib")
+    @classmethod
+    def require_half_step(cls, value: float) -> float:
+        if round(value * 2) != value * 2:
+            raise ValueError("Must be a multiple of 0.5")
+        return value
 
     @field_validator("database_url", "database_direct_url")
     @classmethod

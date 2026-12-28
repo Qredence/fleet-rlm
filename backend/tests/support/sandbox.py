@@ -4,10 +4,16 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
+import stat
 import sys
+from datetime import UTC, datetime
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+from daytona.v2 import BadRequestError, FileInfo, ListResult
 
 
 class LocalWorker:
@@ -57,9 +63,41 @@ class LocalSandbox:
         self.worker_timeouts = []
         self.state = "started"
         self.id = "test-sandbox"
-        self.labels = None
+        self.labels = {"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")}
         self.wait = AsyncMock()
         self.refresh_data = AsyncMock()
+
+    async def list(self, path, /, *, depth=None):
+        max_depth = 1 if depth is None else depth
+        items = []
+
+        def walk(directory, level):
+            for entry in sorted(os.scandir(directory), key=lambda item: item.name):
+                info = os.lstat(entry.path)
+                is_dir = stat.S_ISDIR(info.st_mode)
+                items.append(
+                    FileInfo(
+                        name=entry.name,
+                        path=entry.path,
+                        size=info.st_size,
+                        is_dir=is_dir,
+                        mode=stat.filemode(info.st_mode),
+                        permissions=f"{stat.S_IMODE(info.st_mode):04o}",
+                        owner="root",
+                        group="root",
+                        modified_at=datetime.fromtimestamp(info.st_mtime, tz=UTC),
+                        mod_time=str(info.st_mtime_ns),
+                    )
+                )
+                if len(items) > 10_000:
+                    raise BadRequestError(
+                        "listing exceeded 10000 entry limit", status_code=400, code="BAD_REQUEST"
+                    )
+                if is_dir and level < max_depth:
+                    walk(entry.path, level + 1)
+
+        walk(str(path), 1)
+        return ListResult(items=items)
 
     async def write_bytes(self, path, data, *, atomic):
         assert atomic

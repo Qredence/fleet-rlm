@@ -180,23 +180,60 @@ async def test_refine_saved_turn_creates_one_reviewable_memory(
     assert revoked.json() == {**memory, "scope": "global"}
 
 
-async def test_approving_legacy_memory_displays_only_the_fact(offline):
+async def test_approving_legacy_memory_displays_only_the_fact_and_promotes_globally(offline):
     record = db.Memory(
         id=uuid4(),
         kind="fact",
-        scope="global",
+        scope="project",
+        project_id=offline.store.project_id,
+        origin_session_id=offline.store.session_id,
         content="Memory candidate (pending approval): Use code FIR-42 for the handoff.",
         approved=False,
     )
     offline.store.add(record)
-    invalid = await offline.client.patch(
-        f"/api/memories/{record.id}", json={"approved": True, "scope": "global"}
+    unapproved_scope = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"scope": "global"}
     )
-    assert invalid.status_code == 422 and record.approved is False
+    assert unapproved_scope.status_code == 422 and record.approved is False
+    invalid_session_scope = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"approved": True, "scope": "session"}
+    )
+    assert invalid_session_scope.status_code == 422 and record.approved is False
     response = await offline.client.patch(f"/api/memories/{record.id}", json={"approved": True})
     assert response.status_code == 200
     assert response.json()["approved"] is True
+    assert response.json()["scope"] == "project"
     assert response.json()["content"] == "Use code FIR-42 for the handoff."
+
+    promoted = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"approved": True, "scope": "global"}
+    )
+    assert promoted.status_code == 200
+    assert promoted.json()["scope"] == "global"
+    assert promoted.json()["project_id"] == str(offline.store.project_id)
+    assert record.project_id is None and record.session_id is None
+
+    demoted = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"approved": True, "scope": "project"}
+    )
+    assert demoted.status_code == 200
+    assert demoted.json()["scope"] == "project"
+    assert record.project_id == offline.store.project_id
+
+    # Archiving the project still permits approving, revoking, or promoting facts globally,
+    # while blocking re-scoping back into the archived project.
+    offline.store.project.archived_at = datetime.now(UTC)
+    revoked = await offline.client.patch(f"/api/memories/{record.id}", json={"approved": False})
+    assert revoked.status_code == 200 and revoked.json()["approved"] is False
+    promoted_archived = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"approved": True, "scope": "global"}
+    )
+    assert promoted_archived.status_code == 200
+    assert promoted_archived.json()["scope"] == "global"
+    blocked_project_scope = await offline.client.patch(
+        f"/api/memories/{record.id}", json={"approved": True, "scope": "project"}
+    )
+    assert blocked_project_scope.status_code == 409
 
 
 async def test_consolidate_searches_prompt_and_answer_including_unapproved_memories(
@@ -210,24 +247,25 @@ async def test_consolidate_searches_prompt_and_answer_including_unapproved_memor
     pending_memory = db.Memory(
         id=pending_id,
         kind="fact",
-        scope="global",
+        scope="project",
+        project_id=offline.store.project_id,
+        origin_session_id=offline.store.session_id,
         content="The user's name is Zachary.",
         approved=False,
     )
     approved_memory = db.Memory(
         id=approved_id,
         kind="fact",
-        scope="session",
-        session_id=offline.store.session_id,
+        scope="global",
         content="Prefix summaries with COBALT-QA.",
         approved=True,
     )
     search_calls: list[dict] = []
 
-    async def fake_search(_sessionmaker, session_id, query, **kwargs):
-        search_calls.append({"session_id": session_id, "query": query, "kwargs": kwargs})
+    async def fake_search(_db, query, **kwargs):
+        search_calls.append({"query": query, "kwargs": kwargs})
         if kwargs.get("include_unapproved"):
-            return [pending_memory, approved_memory]
+            return [pending_memory]
         return [approved_memory]
 
     monkeypatch.setattr(db, "search_memories", fake_search)
@@ -249,26 +287,29 @@ async def test_consolidate_searches_prompt_and_answer_including_unapproved_memor
     assert turn.await_args.args[0].inputs.memories == [approved_memory.content]
     assert len(search_calls) == 2
     assert search_calls[0]["query"] == "remember it"
-    assert not search_calls[0]["kwargs"].get("include_unapproved", False)
-    # Consolidation searches prompt + answer including pending unapproved candidates.
+    assert search_calls[0]["kwargs"] == {
+        "project_id": offline.store.project_id,
+        "include_global": True,
+    }
+    # Consolidation searches project facts (including unapproved), then appends retrieved globals.
     assert search_calls[1]["query"] == "remember it\nRemembered Zachary."
     assert search_calls[1]["kwargs"] == {
+        "project_id": offline.store.project_id,
         "limit": 3,
         "include_unapproved": True,
-        "include_global": True,
-        "project_id": None,
+        "include_global": False,
     }
     assert offline.memory.await_args.args[3] == [
         {
             "id": str(pending_id),
             "content": "The user's name is Zachary.",
-            "scope": "global",
+            "scope": "project",
             "approved": False,
         },
         {
             "id": str(approved_id),
             "content": "Prefix summaries with COBALT-QA.",
-            "scope": "session",
+            "scope": "global",
             "approved": True,
         },
     ]
@@ -283,19 +324,19 @@ async def test_memories_crud_filters_and_limit(offline):
     m1 = db.Memory(
         id=UUID("00000000-0000-0000-0000-000000000001"),
         kind="fact",
-        scope="session",
-        session_id=offline.store.session_id,
+        scope="project",
+        project_id=offline.store.project_id,
         origin_session_id=offline.store.session_id,
-        content="Session unapproved fact",
+        content="Project unapproved fact",
         approved=False,
     )
     m2 = db.Memory(
         id=UUID("00000000-0000-0000-0000-000000000002"),
         kind="fact",
-        scope="session",
-        session_id=offline.store.session_id,
+        scope="project",
+        project_id=offline.store.project_id,
         origin_session_id=offline.store.session_id,
-        content="Session approved fact",
+        content="Project approved fact",
         approved=True,
     )
     m3 = db.Memory(
@@ -308,10 +349,10 @@ async def test_memories_crud_filters_and_limit(offline):
     m4 = db.Memory(
         id=UUID("00000000-0000-0000-0000-000000000004"),
         kind="fact",
-        scope="session",
-        session_id=other_session,
+        scope="project",
+        project_id=offline.store.project_id,
         origin_session_id=other_session,
-        content="Other session fact",
+        content="Other thread fact",
         approved=False,
     )
     for memory in (m1, m2, m3, m4):
@@ -413,7 +454,6 @@ async def test_distillation_uses_turn_submodel(offline, monkeypatch, selection):
             return SimpleNamespace(
                 worth_saving=SimpleNamespace(value=True, probability=1),
                 action=SimpleNamespace(value="insert"),
-                scope=SimpleNamespace(value="session"),
             )
         if self.signature is memories_api.DistillMemory:
             observed.append(dspy.settings.lm)
@@ -576,7 +616,6 @@ async def test_consolidate_turn_disables_history_on_real_lm_calls(offline, monke
                     "probabilities": {"insert": 0.9, "update": 0.05, "skip": 0.05},
                     "confidence": 0.9,
                 },
-                "scope": {"probabilities": {"session": 0.9, "global": 0.1}, "confidence": 0.9},
             }
         ]
     )
@@ -736,45 +775,62 @@ async def test_refine_turn_bounds_model_resolution_and_skips_decision_lm_without
 
     monkeypatch.setattr(memories_router.asyncio, "timeout", short_timeout)
 
-    # (a) Slow workspace_sub_lm resolution hits the 60s refinement deadline -> 504 + timeout trace.
+    # (a) Slow open_sub_lm resolution hits the 60s refinement deadline -> 504 + timeout trace.
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
     async def stalled_sub_lm(*_args, **_kwargs):
         await asyncio.sleep(5)
+        yield DummyLM([])
 
-    monkeypatch.setattr(memories_router, "workspace_sub_lm", stalled_sub_lm)
-    decision_mock = AsyncMock()
-    monkeypatch.setattr(memories_router, "request_decision_lm", decision_mock)
+    decision_calls = 0
+
+    @asynccontextmanager
+    async def counting_decision_lm(*_args, **_kwargs):
+        nonlocal decision_calls
+        decision_calls += 1
+        yield DummyLM([])
+
+    monkeypatch.setattr(memories_router, "open_sub_lm", stalled_sub_lm)
+    monkeypatch.setattr(memories_router, "open_decision_lm", counting_decision_lm)
 
     resp_timeout = await offline.client.post(
         "/api/memories", json={"session_id": str(session_id), "run_id": str(run_id)}
     )
     assert resp_timeout.status_code == 504
-    assert decision_mock.await_count == 0
+    assert decision_calls == 0
 
     mlflow.flush_trace_async_logging()
     traces = mlflow.search_traces(locations=["0"], return_type="list")
     assert len(traces) == 1
     assert traces[0].info.tags["fleet.outcome"] == "timeout"
 
-    # (b) When refine_turn returns None, request_decision_lm is never awaited.
-    monkeypatch.setattr(memories_router, "workspace_sub_lm", AsyncMock(return_value=DummyLM([])))
+    # (b) When refine_turn returns None, open_decision_lm is never entered.
+    @asynccontextmanager
+    async def dummy_sub_lm(*_args, **_kwargs):
+        yield DummyLM([])
+
+    monkeypatch.setattr(memories_router, "open_sub_lm", dummy_sub_lm)
     monkeypatch.setattr(memories_api, "refine_turn", AsyncMock(return_value=None))
     resp_empty = await offline.client.post(
         "/api/memories", json={"session_id": str(session_id), "run_id": str(run_id)}
     )
     assert resp_empty.status_code == 200
     assert resp_empty.json() == {"memory": None}
-    assert decision_mock.await_count == 0
+    assert decision_calls == 0
 
-    # (c) Slow request_decision_lm hits the 5s scope deadline -> falls back to "session" (HTTP 200).
+    # (c) Slow open_decision_lm hits the 5s scope deadline -> falls back to "session" (HTTP 200).
     draft = memories_api.ProcedureDraft(
         content="Filter rows before summing.", evidence_ref="web_open.truncated", skill_name="table"
     )
     monkeypatch.setattr(memories_api, "refine_turn", AsyncMock(return_value=draft))
 
+    @asynccontextmanager
     async def stalled_decision_lm(*_args, **_kwargs):
         await asyncio.sleep(5)
+        yield DummyLM([])
 
-    monkeypatch.setattr(memories_router, "request_decision_lm", stalled_decision_lm)
+    monkeypatch.setattr(memories_router, "open_decision_lm", stalled_decision_lm)
     saved = db.Memory(
         id=uuid4(),
         kind="procedure",

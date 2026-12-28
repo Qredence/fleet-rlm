@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import type { ChatModel, FleetApi, Session } from '@/lib/api'
+import type { ChatModel, FleetApi, Project, Session } from '@/lib/api'
 import type { FleetMessage } from '@/lib/messages'
 import { SessionWorkspace } from './SessionWorkspace'
 
@@ -22,8 +22,12 @@ vi.mock('@/lib/chat-stream', async (importOriginal) => {
   return importOriginal()
 })
 
+const project: Project = {
+  id: 'p1', name: 'Quarterly', revision: 0, archived_at: null, created_at: '2026-12-01T00:00:00Z',
+  instructions: '', skill_allowlist: null, default_pins: [], policy_version: 0,
+}
 const session: Session = {
-  id: 's1', title: 'Research', model_override: null, daytona_sandbox_id: null, deleting: false,
+  id: 's1', project_id: 'p1', title: 'Research', model_override: null, daytona_sandbox_id: null, deleting: false,
   created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
 }
 const model: ChatModel = { id: 'test-model', label: 'Test model', efforts: [], effort: null }
@@ -75,13 +79,19 @@ function renderWorkspace(recentStops = new Map<string, number>()) {
     getChatModel: vi.fn(async () => model),
     listFiles: vi.fn(async () => []),
     listWorkspace: vi.fn(async () => []),
+    listProjectFiles: vi.fn(async () => ({ revision: 0, files: [] })),
+    listMemories: vi.fn(async () => []),
+    projectSkills: vi.fn(async () => []),
+    listSkills: vi.fn(async () => []),
+    searchProject: vi.fn(async () => []),
   } as unknown as FleetApi
   const onTurnAccepted = vi.fn()
   render(
     <MemoryRouter>
       <SidebarProvider>
         <SessionWorkspace
-          api={api} token="secret" session={session} skills={[]} skillsError="" visible
+          api={api} token="secret" session={session} project={project} projectThreads={[session]}
+          onDeleteThread={async () => {}} skills={[]} skillsError="" visible
           recentStops={{ current: recentStops }} preferFilesDock={false} setPreferFilesDock={() => {}}
           onActivity={() => {}} onTurnAccepted={onTurnAccepted} onTurnComplete={() => {}}
           onFilesUploaded={() => {}} onSkillInstalled={() => {}} settingsOpen={false}

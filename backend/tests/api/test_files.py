@@ -4,9 +4,11 @@ import asyncio
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from support.api import OfflineStorage
+from support.sandbox import LocalSandbox
 
 from fleet_rlm import (
     interpreter,
@@ -103,6 +105,7 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
         )
         return SimpleNamespace(exit_code=result.returncode, stdout=result.stdout)
 
+    offline.sandbox.fs = LocalSandbox(workspace)
     offline.sandbox.process = SimpleNamespace(run=run)
     route = f"{offline.base}/workspace"
     response = await offline.client.get(route)
@@ -112,3 +115,9 @@ async def test_workspace_browses_checkout_and_skips_symlinks(offline, monkeypatc
     assert (await offline.client.get(f"{route}/repo/link/private.txt")).status_code == 404
     assert (await offline.client.get(f"{route}/repo/alias.txt")).status_code == 404
     assert (await offline.client.get(f"{route}/repo/%2e%2e/outside")).status_code == 400
+
+    # A listing timeout degrades gracefully to committed session files instead of HTTP 500.
+    offline.sandbox.fs = SimpleNamespace(list=AsyncMock(side_effect=TimeoutError()))
+    timed_out = await offline.client.get(route)
+    assert timed_out.status_code == 200
+    assert timed_out.json() == []

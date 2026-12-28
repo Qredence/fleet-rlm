@@ -37,7 +37,7 @@ The agent writes and runs Python in an isolated [Daytona](https://www.daytona.io
 
 - **Real files.** Upload spreadsheets, PDFs, Office documents, or code up to 100 MiB. Download charts, reports, and data.
 - **Visible work.** Follow the Python, its output, and each subagent live.
-- **Projects.** Share sources, results, and knowledge across threads.
+- **Projects.** Organize every thread inside a project to share sources, results, Skills, and knowledge, with explicit global promotion for reusable facts, procedures, and Skills.
 - **Skills.** Type `/` to pin a bundled skill such as `/xlsx` or `/report-writing`, or install your own.
 - **Memory and optimization.** Review what Fleet remembers and tune its prompts with DSPy.
 
@@ -68,7 +68,7 @@ fleet-rlm migrate   # apply database migrations
 fleet-rlm serve
 ```
 
-Open [localhost:8000](http://localhost:8000), upload a spreadsheet, and ask Fleet to check for missing data, chart a trend, and export the cleaned rows.
+Open [localhost:8000](http://localhost:8000), create your first project, upload a spreadsheet, and ask Fleet to check for missing data, chart a trend, and export the cleaned rows.
 
 The package includes the web app from version 0.17.0. See [Run Fleet from PyPI](./docs/runbooks/operating-fleet-rlm.md#run-fleet-from-pypi) for what each step does.
 
@@ -119,6 +119,7 @@ fleet-rlm serve
 
 In a clone, run `uv sync --locked` in `backend/` instead of the first command, add `uv run` before the others, and rebuild the web app with `pnpm install --frozen-lockfile` and `pnpm build` in `frontend/`.
 
+- **Project-only sessions (`0030`):** stop older workers and snapshot Postgres before running `fleet-rlm migrate`. Migration `0030_project_only_sessions` permanently deletes standalone sessions (`project_id IS NULL`) and legacy `session`/`global` fact memories.
 - **Installed skills:** releases before 0.16.0 stored them on disk, and this version doesn't read those files. Import them with 0.16.0 before you upgrade, or install them again.
 - **Newer database:** if startup reports a database newer than your installed version, deploy a Fleet-RLM version that supports it.
 

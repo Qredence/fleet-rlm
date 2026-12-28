@@ -1,9 +1,6 @@
 """Workspace-authorized projects and explicit publication."""
 
-import asyncio
 from datetime import datetime
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -15,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import projects as catalog
 from ..db.models import Project, Skill
-from .dependencies import DbDep, DisplayName, RuntimeDep, TemporaryFileResponse, skill_registry
+from .dependencies import DbDep, DisplayName, RuntimeDep, skill_registry, stream_temp_download
 from .publication import (
     Version,
     checked_path,
@@ -140,8 +137,16 @@ async def edit_policy(
     for name in policy.default_pins:
         if reason := known[name].unavailable_reason(runtime.settings):
             raise HTTPException(422, f"Default Skill {name} is unavailable. {reason}")
+    bundled = {skill.name for skill in runtime.skills.skills}
+    referenced_installed = (set(policy.default_pins) | set(policy.skill_allowlist or ())) - bundled
     return ProjectView.model_validate(
-        await catalog.edit_policy(db, project_id, payload.expected_version, policy)
+        await catalog.edit_policy(
+            db,
+            project_id,
+            payload.expected_version,
+            policy,
+            installed_skills=referenced_installed,
+        )
     )
 
 
@@ -149,7 +154,7 @@ async def edit_policy(
 async def files(
     project_id: UUID,
     db: DbDep,
-    revision: Revision | None = None,
+    revision: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
     path: str | None = None,
     limit: Limit = 20,
     offset: Offset = 0,
@@ -188,16 +193,13 @@ async def save_file_version(
 async def download(project_id: UUID, file_id: UUID, runtime: RuntimeDep) -> Response:
     async with runtime.sessionmaker() as db:
         row = await catalog.get_file(db, project_id, file_id)
-    with NamedTemporaryFile(prefix="fleet-project-", delete=False) as temporary:
-        path = Path(temporary.name)
-    try:
-        await runtime.storage.download(row.object_key, path, sha256=row.sha256, size=row.size_bytes)
-        return TemporaryFileResponse(
-            path, filename=row.path.split("/")[1], media_type="application/octet-stream"
-        )
-    except (Exception, asyncio.CancelledError):
-        await asyncio.to_thread(path.unlink, missing_ok=True)
-        raise
+    return await stream_temp_download(
+        row.path.split("/")[1],
+        lambda path: runtime.storage.download(
+            row.object_key, path, sha256=row.sha256, size=row.size_bytes
+        ),
+        prefix="fleet-project-",
+    )
 
 
 @router.get("/{project_id}/search")

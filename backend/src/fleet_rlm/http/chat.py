@@ -121,7 +121,7 @@ async def _prepare_turn(
 
         admitted = (registry, pinned)
 
-        def admit(policy: dict | None) -> None:
+        def admit(policy: dict) -> None:
             # Checked against the project's settings snapshot while admission holds its lock.
             nonlocal admitted
             admitted = _project_skills(registry, pinned, policy, runtime.settings)
@@ -143,8 +143,8 @@ async def _prepare_turn(
             permit,
             project_id=member.project_id,
             project_revision=run.project_revision,
-            settings_snapshot=run.settings_snapshot,
             project_policy=run.project_policy,
+            settings_snapshot=run.settings_snapshot,
             selected_project_files=selected,
             selected_project_threads=threads,
         )
@@ -158,11 +158,9 @@ async def _prepare_turn(
 
 
 def _project_skills(
-    registry: SkillRegistry, pinned: list[str], policy: dict | None, settings: Settings
+    registry: SkillRegistry, pinned: list[str], policy: dict, settings: Settings
 ) -> tuple[SkillRegistry, list[str]]:
     """Confine a project turn to its allowed Skills and add the project's default pins."""
-    if policy is None:
-        return registry, pinned
     allowed = registry.only(policy["skill_allowlist"])
     names = allowed.pin_names()
     if set(pinned) - names.keys():
@@ -191,11 +189,9 @@ async def _admit_root(
     prompt: str,
     selected: tuple[UUID, ...],
     threads: tuple[UUID, ...],
-    admit: Callable[[dict | None], None],
+    admit: Callable[[dict], None],
 ) -> store.Run:
     if selected or threads:
-        if session.project_id is None:
-            raise HTTPException(422, "Only project sessions can select project files and threads")
         async with runtime.sessionmaker() as db:
             await project_store.require_versions(db, session.project_id, list(selected))
             await project_store.require_threads(db, session.project_id, session.id, list(threads))
@@ -205,7 +201,7 @@ async def _admit_root(
 
 
 async def _acquire_root(
-    runtime: Runtime, session_id: UUID, prompt: str, admit: Callable[[dict | None], None]
+    runtime: Runtime, session_id: UUID, prompt: str, admit: Callable[[dict], None]
 ) -> store.Run:
     sessionmaker = runtime.sessionmaker
     reaped = False

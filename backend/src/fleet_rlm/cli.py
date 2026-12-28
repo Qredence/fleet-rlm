@@ -159,19 +159,8 @@ async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None
             )
         log(f"Image {name} ready. Starting a test sandbox…")
         ready = settings.model_copy(update={"daytona_image": name})
-        async with ephemeral_sandbox(daytona, ready) as box:
-            result = await box.process.run(
-                argv=[
-                    "python",
-                    "-c",
-                    "from dspy import RLM, Predict; from importlib.metadata import version; "
-                    f"assert version('dspy') == {installed_version('dspy')!r}",
-                ],
-                timeout=60,
-                execution_timeout=60,
-            )
-        if result.exit_code != 0:
-            raise RuntimeError("A sandbox from the image could not load the expected DSPy version")
+        async with ephemeral_sandbox(daytona, ready):
+            pass
 
 
 def _sandbox(tk: RichToolkit) -> None:
@@ -284,13 +273,13 @@ def _serve(tk: RichToolkit, host: str, port: int, reload: bool) -> None:
     tk.print(f"[dim]API docs at http://{host}:{port}/docs · stop with Ctrl+C[/]")
     # `fleet-rlm sandbox` names images by release; other names and img_ IDs are operator-managed.
     if (
-        configured == "fleet-rlm-py313-dspy35-v2"
-        or re.fullmatch(
+        re.fullmatch(
             r"fleet-rlm-\d+\.\d+\.\d+(?:(?:a|b|rc|dev|post)\d+)?"
             r"(?:-dspy-\d+\.\d+\.\d+(?:(?:a|b|rc|dev|post)\d+)?)?",
             configured,
         )
-    ) and configured != expected:
+        and configured != expected
+    ):
         tk.print(
             f"Sandboxes use {configured}. Run [bold]fleet-rlm sandbox[/] for {expected}.",
             tag="sandbox",

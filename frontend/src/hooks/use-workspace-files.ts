@@ -7,8 +7,6 @@ type Upload = {
   file: File
   state: 'idle' | 'uploading' | 'done' | 'error'
   error?: string
-  /** The person chose "Add to project". Sharing stays a separate, reviewed save. */
-  share?: boolean
   record?: WorkspaceFile
   saved?: string
 }
@@ -84,7 +82,7 @@ export function useWorkspaceFiles(api: FleetApi, sessionId: string, onFilesUploa
           uploaded = true
           replace(record)
           update({ state: 'done', record })
-          if (entry.share) shared.push({ ...entry, state: 'done', record })
+          shared.push({ ...entry, state: 'done', record })
         } catch (failure) {
           if (!request.signal.aborted) update({ state: 'error', error: errorMessage(failure) })
         }
@@ -100,13 +98,13 @@ export function useWorkspaceFiles(api: FleetApi, sessionId: string, onFilesUploa
   }
 
   /** Resolves with the uploads that still await a reviewed project save. */
-  function add(batch: File[], share = false) {
-    return upload(batch.map((file) => ({ file, id: nextId.current++, state: 'idle', share })))
+  function add(batch: File[]) {
+    return upload(batch.map((file) => ({ file, id: nextId.current++, state: 'idle' })))
   }
 
   function retry(id: number) {
     const entry = attachments.find((item) => item.id === id && item.state === 'error')
-    return entry ? upload([{ id, file: entry.file, state: 'idle', share: entry.share }]) : Promise.resolve([])
+    return entry ? upload([{ id, file: entry.file, state: 'idle' }]) : Promise.resolve([])
   }
 
   function markSaved(id: number, saved: string) {
@@ -129,7 +127,7 @@ export function useWorkspaceFiles(api: FleetApi, sessionId: string, onFilesUploa
     isUploading: () => uploadRequest.current !== null,
     // An upload waiting for its project review stays visible until saved or dismissed.
     clearCompleted: () => setAttachments((current) => current.filter(
-      ({ state, share, saved }) => state !== 'done' || (share && !saved),
+      ({ state, saved }) => state !== 'done' || !saved,
     )),
   }
 }

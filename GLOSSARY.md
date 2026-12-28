@@ -10,7 +10,7 @@ Fleet-RLM is a stateless, recursive agentic workspace where an agent solves task
 A collection of Sessions sharing versioned files, approved knowledge and project policy. A Turn reads file versions at its pinned project revision.
 
 **Session**:
-A durable, user-owned conversation thread that binds its episode history, runs, files, and optional model override together.
+A durable, user-owned conversation thread belonging to a Project that binds its episode history, runs, files, and optional model override together.
 The interface calls a Session a thread.
 
 **Workspace**:
@@ -104,11 +104,11 @@ A Skill explicitly requested by the user for a Turn, bypassing automatic Skill S
 _Avoid_: Forced skill, mentioned skill, locked skill
 
 **Memory**:
-A concise, durable fact distilled from a completed Turn that can be retrieved in future Turns once approved.
+A concise, durable fact or procedure distilled from a completed Turn that can be retrieved in future Turns once approved.
 _Avoid_: Note, knowledge entry, fact snippet
 
 **Memory Scope**:
-The visibility boundary of a Memory, either restricted to its originating Session or shared globally across all Sessions.
+The visibility boundary of a Memory. Facts default to `project` scope and can be explicitly promoted to `global` scope by a reviewer; procedures use `session`, `project`, or `global` scope.
 _Avoid_: Visibility, namespace, tenant scope
 
 **Memory Consolidation**:

@@ -40,7 +40,7 @@ A dataset is a JSONL file of up to 10 MiB with one case per line. Fleet's own ar
 | --- | --- | --- |
 | `agent` | `task`, and an `answer` or a `verifier` | `input_files`, `web_fixtures`, `skill_names`, `memories`, `prior_turns`, `project_instructions`, `max_expected_actions` |
 | `skills` | `task` and `expected_skill` (`null` for none) | `secondary_skills`, `pinned_skills`, `forbidden_skills`, `workspace_files`, `prior_turns`, `project` |
-| `memory` | `task`, `answer` and `worth_saving` | `action`, `scope`, `existing_memories` |
+| `memory` | `task`, `answer` and `worth_saving` | `action`, `existing_memories` |
 
 Give every case a `split` (`train`, `val` or `holdout`) or none, and Fleet shares them out the
 same way each time. Cases with the same `lineage` stay in one split. Fleet checks the whole file
@@ -57,10 +57,8 @@ Uploads reject unknown verifier fields, including those inside file checks and n
 The error names the JSONL line and field, for example `Line 3: verifier.artifacts.report.md.text_contans`.
 Correct the field (here, `text_contains`) and upload the file again.
 
-A dataset saved by Fleet 0.17.0 or earlier can still hold a check that uploads now reject. It keeps
-running, and that check counts as it did before, which may be for nothing. The report names the
-row and field in the feedback of the held-out case. Upload the file again to find such checks in
-the training and validation cases too.
+Datasets are validated strictly on both upload and execution; fix any legacy invalid verifier rules
+and upload the file again.
 
 - An `artifact` verifier needs at least one named file, even with an `answer_verifier`.
   For existence alone, use `{"type":"artifact","artifacts":{"report.md":true}}`. An empty
@@ -68,8 +66,7 @@ the training and validation cases too.
   A nonempty file rule must check text, SVG labels or bars, a nonblank PNG, a non-null
   `json_equals` value or a valid `skill_md`. Options like `min_size` or `abs_tol` alone
   do nothing and are rejected. For an answer alone, use its verifier directly.
-  Use JSON booleans for `png_nonblank`. Older datasets treat any nonempty string, including
-  `"false"`, as enabling the PNG check.
+  Use JSON booleans for `png_nonblank`.
 - A `fact_checklist` needs at least one entry in `required_patterns`. Each entry is a
   nonblank pattern or a nonempty list of nonblank alternatives. For example,
   `["EUR", ["Q1", "first quarter"]]` requires EUR and either spelling of the quarter.
@@ -87,7 +84,7 @@ the training and validation cases too.
   (0.15 at most), each repeated page 0.05 (0.10 at most), and going over the expected number of
   steps 0.05.
 - **Skill selector.** F1 over the chosen skills. Choosing a forbidden skill scores 0.
-- **Memory gate.** The decision to save, then the action and the scope.
+- **Memory gate.** The decision to save (0.4), then the action (0.6).
 
 `artifact` checks read files of up to 2 MiB. To compare two revisions of skill routing on frozen
 cases, use the [acceptance script](runbooks/operating-fleet-rlm.md#run-offline-optimization).

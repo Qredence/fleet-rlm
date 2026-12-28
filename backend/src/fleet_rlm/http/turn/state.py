@@ -53,12 +53,11 @@ class Turn:
     skills: SkillRegistry
     deadline: float
     permit: TurnPermit
-    sub_lm: dspy.BaseLM | None = None
-    project_id: UUID | None = None
-    project_revision: int | None = None
+    project_id: UUID
+    project_revision: int
+    # Instructions and Skill policy frozen at admission.
+    project_policy: dict
     settings_snapshot: dict | None = None
-    # Instructions and Skill policy frozen at admission. None outside projects.
-    project_policy: dict | None = None
     selected_project_files: tuple[UUID, ...] = ()
     selected_project_threads: tuple[UUID, ...] = ()
     worker: asyncio.Task[list[dict]] | None = None

@@ -79,8 +79,21 @@ function fakeChat(messages: FleetMessage[], onRequestAccepted?: () => void): Fak
   return chat
 }
 
+const defaultProject: Project = {
+  id: 'p1',
+  name: 'Quarterly',
+  revision: 0,
+  archived_at: null,
+  created_at: '2026-11-01T00:00:00Z',
+  instructions: '',
+  skill_allowlist: null,
+  default_pins: [],
+  policy_version: 0,
+}
+
 const session: Session = {
   id: 's1',
+  project_id: 'p1',
   title: 'Research',
   model_override: null,
   daytona_sandbox_id: null,
@@ -112,6 +125,16 @@ function fakeApi(overrides: Partial<FleetApi> = {}) {
     listModels: vi.fn(async () => ({ workspace_default: 'openai/gpt-5', models: [] })),
     listFiles: vi.fn(async () => []),
     listWorkspace: vi.fn(async () => []),
+    listProjectFiles: vi.fn(async () => ({ revision: 0, files: [] })),
+    saveProjectFile: vi.fn(async (_id: string, save: { path: string }) => ({
+      id: 'saved-1', project_id: 'p1', path: save.path, revision: 1, sha256: 'abc', size_bytes: 3,
+      source_kind: 'input', source_session_id: 's1', source_file_id: 'f1', source_run_id: null,
+      dependency_ids: null, created_at: '2026-11-01T00:00:00Z', freshness: 'source',
+    })),
+    listMemories: vi.fn(async () => []),
+    projectSkills: vi.fn(async () => []),
+    listSkills: vi.fn(async () => []),
+    searchProject: vi.fn(async () => []),
     uploadFile: vi.fn(async (_id: string, file: File) => uploadedFile(file.name)),
     downloadFile: vi.fn(async () => {}),
     refineTurn: vi.fn(async () => null),
@@ -145,8 +168,9 @@ function renderWorkspace(api = fakeApi(), scope: {
     <MemoryRouter initialEntries={[{ pathname: `/sessions/${(scope.session ?? session).id}`, search: scope.search, state: { skillDraft: scope.skillDraft } }]}>
       <SidebarProvider>
         <Workspace
-          api={api} token="secret" session={scope.session ?? session} project={scope.project} skills={skills} skillsError="" visible={visible}
-          projectThreads={scope.threads} threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
+          api={api} token="secret" session={scope.session ?? session} project={scope.project ?? defaultProject} skills={skills} skillsError="" visible={visible}
+          projectThreads={scope.threads ?? [scope.session ?? session]} onDeleteThread={vi.fn(async () => {})}
+          threadsTab={scope.threadsTab} running={null} launch={scope.launch} onLaunched={scope.onLaunched}
           recentStops={recentStops} preferFilesDock={scope.dock ?? false} setPreferFilesDock={vi.fn()}
           onTurnAccepted={vi.fn()} settingsOpen={false}
           onChatSettingsChange={scope.onChatSettingsChange ?? vi.fn(async () => session)} {...props}
@@ -490,11 +514,11 @@ describe('SessionWorkspace', () => {
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open in Workspace' })))
     })
 
-    it('keeps an open file when the window narrows, with the way back focused', async () => {
+    it('keeps an open thread file when the window narrows', async () => {
       const { user } = renderWorkspace(fakeApi({
         listFiles: vi.fn(async () => [artifact]), getFile: vi.fn(async () => new Response('a,b')),
       }), { dock: true })
-      await user.click(await screen.findByRole('tab', { name: 'Artifacts' }))
+      await press(user, await screen.findByRole('button', { name: 'Draft artifacts' }))
       await press(user, await screen.findByRole('button', { name: /^Preview artifacts\/total\.csv/ }))
       await screen.findByRole('region', { name: 'File preview' })
 
@@ -502,36 +526,38 @@ describe('SessionWorkspace', () => {
       resize()
       const drawer = await screen.findByRole('dialog', { name: 'Workspace' })
       expect(await within(drawer).findByRole('region', { name: 'File preview' })).toBeTruthy()
-      await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByRole('button', { name: 'Back to files' })))
+      await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true))
     })
 
     it('keeps focus on the same control when the window narrows', async () => {
       const { user } = renderWorkspace(fakeApi(), { dock: true })
-      await press(user, await screen.findByRole('tab', { name: 'Artifacts' }))
-      expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Artifacts' }))
+      await press(user, await screen.findByRole('tab', { name: 'Context' }))
+      expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Context' }))
 
       makeNarrow()
       resize()
       const drawer = await screen.findByRole('dialog', { name: 'Workspace' })
-      await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByRole('tab', { name: 'Artifacts' })))
+      await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByRole('tab', { name: 'Context' })))
     })
 
-    it('closes a dirty docked thread file after one discard prompt and clears clean edit mode on close', async () => {
+    it('confirms leaving a dirty docked thread file and clears clean edit mode on navigation', async () => {
       const note = uploadedFile('note.md')
       const api = fakeApi({
         listFiles: vi.fn(async () => [note]),
         getFile: vi.fn(async () => new Response('# Notes\n')),
       })
       const { user } = renderWorkspace(api, { dock: true })
+      await press(user, await screen.findByRole('button', { name: 'Workspace' }))
+      await press(user, await screen.findByRole('button', { name: 'files' }))
       await press(user, await screen.findByRole('button', { name: /^Preview files\/note\.md/ }))
       await screen.findByRole('region', { name: 'File preview' })
 
-      // Closing a clean file in edit mode exits edit mode cleanly on reopen.
+      // Leaving a clean file in edit mode exits edit mode cleanly on reopen.
       await press(user, await screen.findByRole('button', { name: 'Edit' }))
       await screen.findByRole('textbox', { name: 'Markdown document editor' })
-      await press(user, screen.getByRole('button', { name: 'Close file preview' }))
+      await press(user, screen.getByRole('button', { name: 'files' }))
       await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull())
-      expect(screen.queryByRole('alertdialog')).toBeNull()
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
 
       await press(user, await screen.findByRole('button', { name: /^Preview files\/note\.md/ }))
       await press(user, await screen.findByRole('button', { name: 'Edit' }))
@@ -541,13 +567,13 @@ describe('SessionWorkspace', () => {
       await user.type(sourceBox, '\nUnsaved draft', { skipClick: true })
       expect(await screen.findByText('Unsaved')).toBeTruthy()
 
-      await press(user, screen.getByRole('button', { name: 'Close file preview' }))
+      await press(user, screen.getByRole('button', { name: 'files' }))
       const dialog = await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
-      expect(dialog.textContent).toContain('Your edits to note.md have not been saved yet.')
+      expect(dialog.textContent).toContain('Leaving this file will discard your unsaved edits.')
       await press(user, within(dialog).getByRole('button', { name: 'Discard' }))
 
       await waitFor(() => expect(screen.queryByRole('region', { name: 'File preview' })).toBeNull())
-      expect(screen.queryByRole('alertdialog')).toBeNull()
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     })
   })
 

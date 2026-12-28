@@ -41,7 +41,7 @@ SessionTitle = Annotated[
 
 
 class SessionCreate(BaseModel):
-    project_id: UUID | None = None
+    project_id: UUID
     title: str = Field(default="New session", min_length=1)
 
 
@@ -72,7 +72,7 @@ class SessionView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    project_id: UUID | None = None
+    project_id: UUID
     title: str
     model_override: str | None = None
     reasoning_override: ReasoningOverride | None = None
@@ -108,10 +108,9 @@ async def _session_view(db: AsyncSession, session_id: UUID) -> SessionView:
 
 
 @router.post("", status_code=201)
-async def create_session(db: DbDep, payload: SessionCreate | None = None) -> SessionView:
-    payload = payload or SessionCreate()
+async def create_session(payload: SessionCreate, db: DbDep) -> SessionView:
     async with db.begin():
-        session = await store.insert_session(db, title=payload.title, project_id=payload.project_id)
+        session = await store.insert_session(db, project_id=payload.project_id, title=payload.title)
     return SessionView.model_validate(session)
 
 
@@ -120,16 +119,11 @@ async def list_sessions(
     db: DbDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     project_id: UUID | None = None,
-    standalone: bool = False,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[SessionView]:
     query = select(store.Session)
     if project_id:
-        if standalone:
-            raise HTTPException(422, "Choose either project_id or standalone")
         query = query.where(store.Session.project_id == project_id)
-    elif standalone:
-        query = query.where(store.Session.project_id.is_(None))
     query = query.order_by(store.Session.updated_at.desc(), store.Session.id.desc())
     return await _session_views(db, query.offset(offset).limit(limit))
 

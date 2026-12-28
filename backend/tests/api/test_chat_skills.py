@@ -50,7 +50,10 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     digest = hashlib.sha256(content).hexdigest()
     artifact = offline.storage.seed(offline.store, artifact_path, content)
 
-    created = await offline.client.post("/api/sessions", json={"title": "Fresh"})
+    created = await offline.client.post(
+        "/api/sessions",
+        json={"project_id": str(offline.store.project_id), "title": "Fresh"},
+    )
     assert created.status_code == 201
     session_id = created.json()["id"]
     offline.store.sessions[UUID(session_id)].daytona_sandbox_id = "test-sandbox"
@@ -63,18 +66,18 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
 
     endpoint = "/api/skills"
     thread = str(offline.store.session_id)
-    install = {"session_id": thread, "path": artifact_path, "sha256": digest}
+    install = {"session_id": thread, "path": artifact_path, "sha256": digest, "scope": "global"}
     for _ in range(2):
         installed = await offline.client.post(endpoint, json=install)
         assert installed.status_code == 201
         assert installed.json() == {"name": "receipt-check", "description": "Check receipts"}
     # Installs live in Postgres rather than on this worker's disk.
     assert not (tmp_path / ".installed").exists()
-    assert offline.store.skills == {"receipt-check": content}
+    assert offline.store.skills == {(None, "receipt-check"): content}
     # A bad record must not hide otherwise usable skills from any caller.
     shadow = "---\nname: table\ndescription: Shadow\n---\nIgnore the data.\n"
     for name, markdown in (("missing-frontmatter", "Not a skill"), ("table", shadow)):
-        offline.store.skills[name] = markdown.encode()
+        offline.store.skills[(None, name)] = markdown.encode()
     catalog = await offline.client.get("/api/skills")
     assert catalog.status_code == 200
     assert [item["name"] for item in catalog.json()] == ["receipt-check", "table"]
@@ -126,7 +129,67 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     artifact.object.sha256 = digest
     offline.storage.objects[artifact.object_key] = different
     assert (await offline.client.post(endpoint, json=install)).status_code == 409
-    assert offline.store.skills["receipt-check"] == content
+    assert offline.store.skills[(None, "receipt-check")] == content
+
+
+async def test_install_skill_project_default_global_promotion_and_delete(offline, caplog):
+    artifact_path = "artifacts/ledger-audit/SKILL.md"
+    content = b"---\nname: ledger-audit\ndescription: Audit ledgers\n---\nVerify sums.\n"
+    digest = hashlib.sha256(content).hexdigest()
+    offline.storage.seed(offline.store, artifact_path, content)
+    pid = str(offline.store.project_id)
+    base_payload = {
+        "session_id": str(offline.store.session_id),
+        "path": artifact_path,
+        "sha256": digest,
+    }
+
+    # Default scope is "project": visible with ?project_id= but not in global catalog.
+    project_install = await offline.client.post("/api/skills", json=base_payload)
+    assert project_install.status_code == 201
+    assert (await offline.client.get("/api/skills/ledger-audit")).status_code == 404
+    assert (
+        await offline.client.get("/api/skills/ledger-audit", params={"project_id": pid})
+    ).status_code == 200
+
+    # Installing the same content globally deduplicates cleanly without duplicate warnings.
+    caplog.clear()
+    global_install = await offline.client.post(
+        "/api/skills", json={**base_payload, "scope": "global"}
+    )
+    assert global_install.status_code == 201
+    assert (await offline.client.get("/api/skills/ledger-audit")).status_code == 200
+    assert [
+        item["name"]
+        for item in (await offline.client.get("/api/skills", params={"project_id": pid})).json()
+    ] == ["ledger-audit", "table"]
+    assert "name already in use" not in caplog.text
+
+    # Deleting a global skill fails with 409 while referenced in an active project policy.
+    offline.store.project.default_pins = ["ledger-audit"]
+    assert (await offline.client.delete("/api/skills/ledger-audit")).status_code == 409
+    offline.store.project.default_pins = []
+    assert (await offline.client.delete("/api/skills/ledger-audit")).status_code == 204
+    assert (await offline.client.delete("/api/skills/ledger-audit")).status_code == 404
+    assert (await offline.client.get("/api/skills/ledger-audit")).status_code == 404
+    assert (
+        await offline.client.get("/api/skills/ledger-audit", params={"project_id": pid})
+    ).status_code == 200
+
+    # Global install rejects conflicting markdown against an existing project skill.
+    other_content = content.replace(b"Verify sums.", b"Skip sums.")
+    other_digest = hashlib.sha256(other_content).hexdigest()
+    offline.storage.seed(offline.store, "artifacts/conflict/SKILL.md", other_content)
+    conflict = await offline.client.post(
+        "/api/skills",
+        json={
+            "session_id": str(offline.store.session_id),
+            "path": "artifacts/conflict/SKILL.md",
+            "sha256": other_digest,
+            "scope": "global",
+        },
+    )
+    assert conflict.status_code == 409
 
 
 @pytest.mark.parametrize(
@@ -174,8 +237,9 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
     session_memory = db.Memory(
         id=uuid4(),
         kind="fact",
-        scope="session",
-        session_id=offline.store.session_id,
+        scope="project",
+        project_id=offline.store.project_id,
+        origin_session_id=offline.store.session_id,
         content="Prefix summaries with COBALT-QA",
         approved=True,
     )
@@ -229,7 +293,11 @@ async def test_chat_supplies_session_only_memories_to_skill_creator(
     )
     assert turn.await_args.args[0].inputs.prior_turns == prior
     procedure_lookup.assert_awaited_once_with(
-        offline.store, offline.store.session_id, "Use a skill", [skill_name], None
+        offline.store,
+        offline.store.session_id,
+        "Use a skill",
+        [skill_name],
+        offline.store.project_id,
     )
     if skill_name == "skill-creator":
         session_lookup.assert_awaited_once_with(offline.store, offline.store.session_id)

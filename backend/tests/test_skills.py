@@ -1086,6 +1086,9 @@ async def test_route_turn_skills_disables_history_and_cancels_cooperatively(
         registry,
         loop.time() + 60,
         TurnPermit(asyncio.Semaphore(1)),
+        uuid4(),
+        0,
+        {"version": 0, "instructions": "", "skill_allowlist": None, "default_pins": []},
     )
     before_global_history = len(GLOBAL_HISTORY)
     selection = await route_turn_skills(runtime, settings, turn, [], [])
@@ -1179,6 +1182,9 @@ async def test_skill_routing_computes_candidates_once_and_drops_legacy_deadline(
         registry,
         asyncio.get_running_loop().time() + 60,
         TurnPermit(asyncio.Semaphore(1)),
+        uuid4(),
+        0,
+        {"version": 0, "instructions": "", "skill_allowlist": None, "default_pins": []},
     )
     fast = await turn_routing.route_turn_skills(
         SimpleNamespace(settings=settings, decision_lm=DummyLM([])), settings, turn, [], []

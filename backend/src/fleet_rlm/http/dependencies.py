@@ -1,13 +1,14 @@
 """FastAPI dependencies and request helpers that several routers share."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated, Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import AfterValidator
 from pydantic_core import PydanticCustomError
@@ -120,6 +121,32 @@ class TemporaryFileResponse(FileResponse):
             await super().__call__(scope, receive, send)
         finally:
             await asyncio.to_thread(Path(self.path).unlink, missing_ok=True)
+
+
+def _create_temp_file(prefix: str) -> Path:
+    with NamedTemporaryFile(prefix=prefix, delete=False) as temporary:
+        return Path(temporary.name)
+
+
+async def stream_temp_download(
+    filename: str,
+    fetch: Callable[[Path], Awaitable[None]],
+    *,
+    prefix: str = "fleet-download-",
+) -> Response:
+    """Download into a temporary file, stream it as an attachment, and always unlink it."""
+    path = await asyncio.to_thread(_create_temp_file, prefix)
+    try:
+        await fetch(path)
+    except (Exception, asyncio.CancelledError):
+        await asyncio.to_thread(path.unlink, missing_ok=True)
+        raise
+    encoded = quote(filename, safe="")
+    return TemporaryFileResponse(
+        path,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
+        media_type="application/octet-stream",
+    )
 
 
 def safe_component(name: str) -> bool:

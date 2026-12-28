@@ -3,12 +3,14 @@
 import asyncio
 import hashlib
 from contextlib import asynccontextmanager
+from importlib.metadata import version as installed_version
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import mlflow
 import pytest
+from daytona.v2 import ListResult
 from dspy.utils.dummies import DummyLM
 from pydantic import SecretStr
 from support.api import AUTH, OfflineStorage, OfflineStore
@@ -103,8 +105,10 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     sandbox = SimpleNamespace(
         id="test-sandbox",
         state="started",
-        labels=None,
-        fs=SimpleNamespace(upload_file=AsyncMock()),
+        labels={"fleet-runtime": "v2", "fleet-dspy": installed_version("dspy")},
+        fs=SimpleNamespace(
+            upload_file=AsyncMock(), list=AsyncMock(return_value=ListResult(items=()))
+        ),
     )
     daytona = SimpleNamespace(
         v2=SimpleNamespace(
@@ -128,7 +132,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     )
     monkeypatch.setattr(turn_workspace, "verify_staged_files", AsyncMock())
     monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
-    monkeypatch.setattr(llm, "settings_lm", lambda *_args: model)
+    monkeypatch.setattr(llm, "settings_lm", lambda *_args, **_kwargs: model)
     monkeypatch.setattr(db, "create_db", lambda _settings: (engine, store))
     monkeypatch.setattr(db, "check_schema_revision", AsyncMock())
     monkeypatch.setattr(db, "reap_stale_runs", reap)
@@ -149,6 +153,7 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "recall_procedures", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "list_installed_skills", store.list_installed_skills)
     monkeypatch.setattr(db, "install_skill", store.install_skill)
+    monkeypatch.setattr(db, "delete_global_skill", store.delete_global_skill)
     pull = AsyncMock(side_effect=pull_artifact)
     monkeypatch.setattr(turn_workspace, "download_workspace_file", pull)
     monkeypatch.setattr(db, "get_workspace_settings_overrides", store.get_workspace_overrides)

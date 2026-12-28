@@ -1,9 +1,45 @@
-import { useCallback, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
+import { useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type RefObject } from 'react'
 import type { ProjectFile } from '@/lib/api'
-import {
-  initialWorkspaceSelection, resizeFilesPanel, revealFileFolders, tabForFile, workspaceSelection,
-  type InlineMessageSelection, type WorkspaceTab,
-} from '@/lib/workspace-browser'
+
+export const isInlineDocument = (path?: string) => path?.startsWith('files/inline-message-') === true
+export type InlineMessageSelection = { messageId: string; partIndex: number }
+
+type WorkspaceSelection = {
+  projectFile?: ProjectFile
+  path?: string
+  inline?: InlineMessageSelection
+}
+
+type WorkspaceAction =
+  | { type: 'open-project'; file: ProjectFile }
+  | { type: 'open'; path: string }
+  | { type: 'open-inline'; inline: InlineMessageSelection }
+  | { type: 'close' }
+
+const initialWorkspaceSelection: WorkspaceSelection = {}
+
+function workspaceSelection(_state: WorkspaceSelection, action: WorkspaceAction): WorkspaceSelection {
+  switch (action.type) {
+    case 'open-project':
+      return { projectFile: action.file }
+    case 'open':
+      return { path: action.path }
+    case 'open-inline':
+      return { inline: action.inline }
+    case 'close':
+      return initialWorkspaceSelection
+  }
+}
+
+type FilesPanelLayout = { canDock: boolean; drawerOpen: boolean }
+
+export function resizeFilesPanel(panel: FilesPanelLayout, canDock: boolean, preferDock: boolean): FilesPanelLayout {
+  if (panel.canDock === canDock) return panel
+  return {
+    canDock,
+    drawerOpen: panel.drawerOpen || (panel.canDock && !canDock && preferDock),
+  }
+}
 
 const chatMinRem = 22
 const filesMinRem = 32
@@ -28,13 +64,10 @@ export function useFilesPanel({ visible, preferDock, setPreferDock, listsThreads
   listsThreads: boolean
   composer: RefObject<HTMLTextAreaElement | null>
 }) {
-  const [layout, setLayout] = useState({ canDock: false, drawerOpen: false })
+  const [layout, setLayout] = useState<FilesPanelLayout>({ canDock: false, drawerOpen: false })
   const { canDock, drawerOpen } = layout
   const docked = canDock && preferDock && !drawerOpen
   const [selection, select] = useReducer(workspaceSelection, initialWorkspaceSelection)
-  const [folderOverrides, setFolderOverrides] = useState(() => ({
-    workspace: new Map<string, boolean>(), artifacts: new Map<string, boolean>(),
-  }))
   const shell = useRef<HTMLDivElement>(null)
   const rem = useRef<HTMLSpanElement>(null)
   const dock = useRef<HTMLElement>(null)
@@ -87,8 +120,6 @@ export function useFilesPanel({ visible, preferDock, setPreferDock, listsThreads
     toggleButton.current?.focus({ preventScroll: true })
   }, [docked, visible])
 
-  const onFocusRestored = useCallback((path: string) => select({ type: 'focus-restored', path }), [])
-
   function openDrawer() {
     setLayout((current) => ({ ...current, drawerOpen: true }))
   }
@@ -106,7 +137,7 @@ export function useFilesPanel({ visible, preferDock, setPreferDock, listsThreads
 
   function closePreview() {
     if (!selection.inline) {
-      select({ type: 'close', restoreFocus: true })
+      select({ type: 'close' })
     } else if (drawerOpen) {
       closeDrawer()
     } else {
@@ -131,32 +162,25 @@ export function useFilesPanel({ visible, preferDock, setPreferDock, listsThreads
   }
 
   return {
-    canDock, docked, drawerOpen, selection, folders: folderOverrides[selection.tab],
+    canDock, docked, drawerOpen, selection,
     shell, rem, dock, drawer, toggleButton,
-    toggle, closeDrawer, closePreview, onFocusRestored,
+    toggle, closeDrawer, closePreview,
     close: () => select({ type: 'close' }),
-    showTab: (tab: WorkspaceTab) => select({ type: 'tab', tab }),
     openProjectFile: (file: ProjectFile) => select({ type: 'open-project', file }),
     openFile(path: string) {
       inlineTrigger.current = null
       select({ type: 'open', path })
     },
-    /** Opens a file named in the chat, with its folders expanded in the tree. */
+    /** Opens a file named in the chat inside the panel. */
     openFromChat(path: string) {
       inlineTrigger.current = null
-      const tab = tabForFile(path)
-      setFolderOverrides((current) => ({ ...current, [tab]: revealFileFolders(current[tab], path) }))
-      select({ type: 'open', path, fromChat: true })
+      select({ type: 'open', path })
       show()
     },
     openInline(inline: InlineMessageSelection, trigger: HTMLButtonElement) {
       inlineTrigger.current = trigger
       select({ type: 'open-inline', inline })
       show()
-    },
-    setFolder(path: string, open: boolean) {
-      const { tab } = selection
-      setFolderOverrides((current) => ({ ...current, [tab]: new Map(current[tab]).set(path, open) }))
     },
     /** Closes the open file and moves to the composer, leaving the drawer if it is open. */
     leaveToComposer() {

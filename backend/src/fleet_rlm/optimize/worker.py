@@ -25,7 +25,6 @@ from mlflow.environment_variables import (
 
 from ..config import Settings
 from ..optimize_runs import Job
-from ..rlm import WorkspaceAdapter
 from ..tracing import capture, record, telemetry_operation, without_tracing
 from .programs import THREADS, Work, prepare
 
@@ -79,7 +78,11 @@ def run_job(job: Job, reporter: Reporter) -> dict[str, Any]:
         prepare(job, settings, reporter.case) as work,
         dspy.context(
             lm=work.lm,
-            **({"adapter": WorkspaceAdapter()} if job.program == "agent" else {}),
+            **(
+                {"adapter": dspy.XMLAdapter(use_native_function_calling=True)}
+                if job.program == "agent"
+                else {}
+            ),
         ),
     ):
         reporter.stage("Scoring the version in use", len(work.held_out))

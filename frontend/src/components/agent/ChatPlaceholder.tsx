@@ -4,13 +4,25 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 
-export function ChatPlaceholder({ title = 'Chat', showHeader = true, loading, error, actionLabel, onAction, disabled }: {
+export function ChatPlaceholder({
+  title = 'Workspace',
+  showHeader = true,
+  loading,
+  error,
+  emptyTitle = 'Create your first project',
+  emptyDescription = 'Create a project to organize files, memories, Skills and threads.',
+  actionLabel,
+  onAction,
+  disabled,
+}: {
   title?: string
   showHeader?: boolean
   loading?: boolean
   error?: string
+  emptyTitle?: string
+  emptyDescription?: string
   actionLabel: string
-  onAction: () => void
+  onAction: (trigger?: HTMLElement | null) => void
   disabled?: boolean
 }) {
   return (
@@ -27,11 +39,11 @@ export function ChatPlaceholder({ title = 'Chat', showHeader = true, loading, er
           <Empty className="flex-1">
             <EmptyHeader>
               <EmptyMedia variant="icon"><Terminal /></EmptyMedia>
-              <EmptyTitle>{error ? 'Chat unavailable' : 'Start your first session'}</EmptyTitle>
-              <EmptyDescription>{error || 'Create a session to start a conversation.'}</EmptyDescription>
+              <EmptyTitle>{error ? 'Workspace unavailable' : emptyTitle}</EmptyTitle>
+              <EmptyDescription>{error || emptyDescription}</EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
-              <Button disabled={disabled} onClick={onAction}>
+              <Button disabled={disabled} onClick={(event) => onAction(event.currentTarget)}>
                 {!error && <Plus data-icon="inline-start" />}{actionLabel}
               </Button>
             </EmptyContent>

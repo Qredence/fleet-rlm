@@ -148,7 +148,7 @@ class Session(Base):
     __tablename__ = "sessions"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
-    project_id: Mapped[UUID | None] = mapped_column(
+    project_id: Mapped[UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="RESTRICT"), index=True
     )
     title: Mapped[str]
@@ -182,13 +182,13 @@ class Run(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     finished_at: Mapped[datetime | None]
     # The turn's frozen view of the project catalog and the verified versions it staged.
-    project_revision: Mapped[int | None] = mapped_column(
-        BigInteger, CheckConstraint("project_revision IS NULL OR project_revision >= 0")
+    project_revision: Mapped[int] = mapped_column(
+        BigInteger, CheckConstraint("project_revision >= 0", name="ck_runs_project_revision")
     )
     project_inputs: Mapped[list[JsonObject] | None] = mapped_column(JSONB(none_as_null=True))
     # Nonsecret workspace overrides frozen at admission. Null on legacy rows.
     settings_snapshot: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
-    project_policy: Mapped[JsonObject | None] = mapped_column(JSONB(none_as_null=True))
+    project_policy: Mapped[JsonObject] = mapped_column(JSONB)
 
 
 Index(RUNNING_INDEX, Run.session_id, unique=True, postgresql_where=Run.status == "running")
@@ -230,6 +230,10 @@ class Memory(Base):
             " AND (scope = 'project') = (project_id IS NOT NULL)",
             name="ck_memories_owner",
         ),
+        CheckConstraint(
+            "kind <> 'fact' OR scope IN ('project', 'global')",
+            name="ck_memories_fact_scope",
+        ),
         UniqueConstraint("origin_run_id", name="uq_memories_origin_run_id"),
     )
 
@@ -241,9 +245,12 @@ class Memory(Base):
     project_id: Mapped[UUID | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
     # Where it came from. Deleting that thread keeps a shared memory.
     origin_session_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("sessions.id", ondelete="SET NULL"), index=True
+        ForeignKey("sessions.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED"),
+        index=True,
     )
-    origin_run_id: Mapped[UUID | None] = mapped_column(ForeignKey("runs.id", ondelete="SET NULL"))
+    origin_run_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL", deferrable=True, initially="DEFERRED")
+    )
     skill_name: Mapped[str | None]
     suggested_scope: Mapped[MemoryScope | None] = mapped_column(Text)
     content: Mapped[str]

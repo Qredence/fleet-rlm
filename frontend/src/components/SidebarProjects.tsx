@@ -1,6 +1,6 @@
 import { Archive, Ellipsis, Folder, FolderOpen, MessageSquarePlus, Pencil, Plus } from 'lucide-react'
 import { motion } from 'motion/react'
-import { useState } from 'react'
+import { useState, type RefObject } from 'react'
 import { NavLink } from 'react-router'
 import { SidebarSection } from '@/components/SidebarSection'
 import { FluidMenu, FluidRow, type Register } from '@/components/SidebarRows'
@@ -92,12 +92,13 @@ function ProjectRow({ entry, index, register, rows, onProjectAction, onCreateIn 
   )
 }
 
-export function ProjectsSection({ projects, loading, error, sessions, rows, onProjectAction, onCreateIn }: {
+export function ProjectsSection({ projects, loading, error, sessions, rows, createButtonRef, onProjectAction, onCreateIn }: {
   projects: Project[]
   loading?: boolean
   error?: string
   sessions: Session[]
   rows: ProjectRows
+  createButtonRef?: RefObject<HTMLButtonElement | null>
   onProjectAction: (action: ProjectAction, trigger: HTMLElement | null) => void
   onCreateIn: (project: Project) => void
 }) {
@@ -110,7 +111,7 @@ export function ProjectsSection({ projects, loading, error, sessions, rows, onPr
       action={(
         <Tooltip>
           <TooltipTrigger
-            render={<SidebarGroupAction className="relative top-auto right-auto aspect-auto w-(--sidebar-control-height) self-stretch pointer-coarse:w-11" />}
+            render={<SidebarGroupAction ref={createButtonRef} className="relative top-auto right-auto aspect-auto w-(--sidebar-control-height) self-stretch pointer-coarse:w-11" />}
             aria-label="New project" disabled={rows.changing}
             onClick={(event) => onProjectAction({ kind: 'create' }, event.currentTarget)}
           ><Plus aria-hidden="true" /></TooltipTrigger>

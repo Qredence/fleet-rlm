@@ -8,7 +8,7 @@ The [runtime](../backend/src/fleet_rlm/runtime.py) holds the clients and shared 
 
 ## Project storage
 
-The [projects API](../backend/src/fleet_rlm/http/projects.py) shares the workspace bearer. A session can belong to one project from creation. Projects separate context inside a trusted workspace. Project chat is available in every workspace. The UI calls sessions threads and retains the existing session URLs.
+The [projects API](../backend/src/fleet_rlm/http/projects.py) shares the workspace bearer. Every session belongs to one project from creation (there are no standalone threads). Projects separate context inside a trusted workspace. Project chat is available in every workspace. The UI calls sessions threads and retains the existing session URLs.
 
 In the app, a project is one sidebar row that opens its [page](../frontend/src/pages/ProjectPage.tsx). Threads and Context are the main views. The browser publishes uploads as sources, prompts before replacing an existing path and keeps undeclared drafts in the thread. A successful project turn shares its declared, new artifacts in the same transaction that saves the answer. Each source thread and path has its own project result. A result that a person has edited is kept, and the new file stays in the thread for review. A project task can start with no files selected. Session responses carry `last_run_status`, the latest root turn's status, so the Threads list can group threads that work or need attention.
 
@@ -22,7 +22,7 @@ Recompute prepares an editable request and removes any selected version of the t
 
 The RLM catalog and search tools return `items`, `revision` and `next_cursor`. A root turn retains at most 32 discovery pages and excerpts. It rechecks sibling visibility before reuse and skips caching pages with memory hits. Reopening a file verifies the staged bytes again before returning the path. Activity records each invocation separately. Sources draws from completed file and excerpt opens and supplied knowledge. Search matches alone never become citations. Project ownership survives removal of the originating thread.
 
-Installed Skills are validated SKILL.md documents from a thread artifact, kept in one table. A row with a project resolves only there, and a row without one resolves everywhere. Project policy can restrict the catalog and supply default pins. Standalone DSPy predictors still handle Skill selection and memory decisions. Search is a tool of the native RLM.
+Installed Skills are validated SKILL.md documents from a thread artifact, kept in one table. Installing via `POST /api/skills` defaults to `scope: "project"` (resolving only in that project) and supports explicit `scope: "global"` promotion (resolving across every project, with `DELETE /api/skills/{name}` removing unreferenced global rows). Project policy can restrict the catalog and supply default pins. Standalone DSPy predictors still handle Skill selection and memory decisions. Search is a tool of the native RLM.
 
 ## Chat and workspace
 
@@ -44,7 +44,7 @@ The session messages endpoint returns a chronological array. Supply `limit` to r
 
 The [database](../backend/src/fleet_rlm/db/) owns sessions, one run per turn, file manifests, stored objects, memories and workspace settings. Transactions fence publication, deletion and recovery. The [Daytona interpreter](../backend/src/fleet_rlm/interpreter/) owns the VM, cell deadlines and host tool transport. [Workspace file operations](../backend/src/fleet_rlm/workspace_files/) stage inputs, reconcile scratch files and scan generated artifacts. The code that both run inside the sandbox is in [guest/](../backend/src/fleet_rlm/guest/). It uses only the standard library, and the host never imports it. The [host storage adapter](../backend/src/fleet_rlm/storage.py) retains inputs and published artifacts across VM replacement. The manifest identifies the verified bytes belonging to each session. See the [locking](../backend/tests/test_phase1_locking.py), [sandbox](../backend/tests/test_sandbox.py) and [HTTP tests](../backend/tests/api/).
 
-**Save as procedure** saves one pending procedure memory per source run. A standalone DSPy gate recommends a recall scope, and the reviewer chooses whether to approve it for the source thread, its project or globally. Fleet selects approved session procedures first and fills remaining slots with project and then global procedures that match the task and any required active skill. Project facts use the existing approval gate. Project procedures require review. Each memory row states its kind, its scope and the one thread or project that owns it. Deleting a thread deletes its own memories and keeps the ones it shared with its project or globally. Activity records which memory IDs Fleet supplied to the RLM.
+**Save as procedure** saves one pending procedure memory per source run. A standalone DSPy gate recommends a recall scope, and the reviewer chooses whether to approve it for the source thread, its project or globally. Fleet selects approved session procedures first and fills remaining slots with project and then global procedures that match the task and any required active skill. Facts default to project scope using the existing approval gate (`MemoryGate` decides `worth_saving` and `action` only) and can be explicitly promoted between `project` and `global` scope by a reviewer (`PATCH /api/memories/{id}` with `approved=true`). Fact recall prioritizes project facts first and fills remaining slots with approved global facts; global facts remain read-only deduplication context during consolidation. Project procedures require review. Each memory row states its kind, its scope and any owning thread or project. Deleting a thread deletes its own session memories and keeps the ones shared with its project or globally. Activity records which memory IDs Fleet supplied to the RLM.
 
 ### Execution evidence and publication
 
@@ -60,12 +60,10 @@ requests and GEPA metric calls have separate limits. Evaluation scopes tools per
 while restoring predictor signatures for GEPA trace matching. Serving owns session history,
 cancellation and publication.
 
-The workspace uses DSPy’s XML adapter for every model, with DSPy’s own JSON fallback as the only
-retry. Some replies hold the right Python in the wrong wrapper, so Fleet’s adapter also reads
-DeepSeek’s tool-call markup (`<｜DSML｜ invoke name="code">`) and a reply that is one Python block, in both the
-first reply and the fallback. It rejects other tool names, shell commands and prose around a block.
-Python execution stays in Daytona. Explicit adapters take precedence. Offline evaluation retains
-the failed predictor identity for GEPA. Keep the interpreter bridge because
+The workspace uses DSPy’s stock `dspy.XMLAdapter(use_native_function_calling=True)` for every
+model, with DSPy’s built-in JSON fallback as the only retry. Python execution stays in Daytona.
+Explicit adapters take precedence. Offline evaluation retains the failed predictor identity for
+GEPA. Keep the interpreter bridge because
 [DSPy 3.5.1](https://github.com/stanfordnlp/dspy/blob/3.5.1/dspy/predict/rlm.py)
 still executes synchronous interpreter calls in the async loop. Calling
 `aforward()` directly would block the event loop.
