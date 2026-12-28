@@ -1,0 +1,48 @@
+backend/alembic/versions/0031_memory_origin_project.py
+  h_f276322eb5eb9f 1-37
+backend/src/fleet_rlm/db/memories.py
+  h_f276322eb5eb9f 234,282-283,293,303
+backend/src/fleet_rlm/db/models.py
+  h_f276322eb5eb9f 251-253
+backend/src/fleet_rlm/guest/list_files.py
+  h_f276322eb5eb9f 1-39
+backend/src/fleet_rlm/http/memories.py
+  h_f276322eb5eb9f 56-57,105-111,118-124,133-134,216-228,236-237,242,244-247
+backend/src/fleet_rlm/workspace_files/browse.py
+  h_f276322eb5eb9f 7,21-23
+backend/tests/api/conftest.py
+  h_f276322eb5eb9f 108
+backend/tests/api/test_files.py
+  h_f276322eb5eb9f 118-120
+backend/tests/api/test_memories.py
+  h_f276322eb5eb9f 174-176,179-187,219-220,223-253,258,260-262,264-270,282-288
+backend/tests/api/test_projects.py
+  h_f276322eb5eb9f 733-734,736-742,748-759
+backend/tests/api/test_sessions.py
+  h_f276322eb5eb9f 326-332
+backend/tests/golden/api.json
+  h_f276322eb5eb9f 183-196
+backend/tests/test_workspace_files.py
+  h_f276322eb5eb9f 362,370-371,374-376,387-388,392-393
+docs/daytona-v2-migration.md
+  h_f276322eb5eb9f 12-15
+frontend/src/lib/api.ts
+  h_f276322eb5eb9f 116,120-123
+frontend/src/pages/MemoriesPage.test.tsx
+  h_f276322eb5eb9f 8,25-26,28,34,39-44,57,63-67,71-76,81-86,90-106
+frontend/src/pages/MemoriesPage.tsx
+  h_f276322eb5eb9f 24,243,261,266,280-286,294
+scripts/fleet_workflow_baseline.py
+  h_f276322eb5eb9f 116,120-123,531-543,549-554,557-562,571
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "67f5051738429e7c456cf501c60a48603bbb084a",
+  "prompts": {},
+  "humans": {
+    "h_f276322eb5eb9f": {
+      "author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
