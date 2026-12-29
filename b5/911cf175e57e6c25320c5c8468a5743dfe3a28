@@ -1,0 +1,27 @@
+frontend/src/components/agent/AccountSettings.test.tsx
+  s_0d9cf06fb04b77::t_f0cc11ecad12af 141-158
+frontend/src/hooks/use-account.ts
+  s_0d9cf06fb04b77::t_a260a36407d2b7 28-29,36,52-53
+frontend/src/hooks/use-chat-model.ts
+  s_0d9cf06fb04b77::t_2d63361e8d32e0 80-82,98
+frontend/src/pages/ProjectPage.test.tsx
+  s_0d9cf06fb04b77::t_3a776d0af2f25c 281-305
+frontend/src/pages/ProjectPage.tsx
+  s_0d9cf06fb04b77::t_752e1a591bc7f6 70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b5911cf175e57e6c25320c5c8468a5743dfe3a28",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
