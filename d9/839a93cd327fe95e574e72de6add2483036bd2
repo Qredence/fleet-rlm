@@ -1,0 +1,59 @@
+frontend/src/App.tsx
+  s_0d9cf06fb04b77::t_c51768650a2a95 7,14,34,98-99,119,177-182,245,270,285,342,394
+frontend/src/components/agent/AccountNotice.tsx
+  s_0d9cf06fb04b77::t_8cef199936a259 1-44
+frontend/src/components/agent/ComposerArea.tsx
+  s_0d9cf06fb04b77::t_8559b39acdfa4a 16-18,42,53
+frontend/src/components/agent/ModelPicker.tsx
+  s_0d9cf06fb04b77::t_6943f557692f73 23
+frontend/src/components/agent/ModelSelector.tsx
+  s_0d9cf06fb04b77::t_72c07efbf81a8c 11,33
+frontend/src/components/agent/ProvidersSection.tsx
+  s_0d9cf06fb04b77::t_9785790137ed07 81-82,87-88,235,264,320,485,489-491,580,608,684-688,806-918,920,934-935,994-997,999,1022,1181,1242
+frontend/src/components/agent/SessionWorkspace.tsx
+  s_0d9cf06fb04b77::t_137e5d6831bf12 1,47-48,92,231
+frontend/src/components/agent/SettingRow.tsx
+  s_0d9cf06fb04b77::t_613f7bf9a8e31c 1-23
+frontend/src/components/agent/SettingsDialogBody.test.tsx
+  s_0d9cf06fb04b77::t_12cc004a0f4228 768
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_0d9cf06fb04b77::t_9648e0591965bf 5-6,9,14,22,27,37,48,64-69,128-130,423-445,521-522,661-670,681-682,685-689,691,700,706,709,717-720,724,824-830,845-849,892-895,930-933,1037-1038,1040,1049,1052,1056-1093,1104-1110
+frontend/src/hooks/use-account.ts
+  s_0d9cf06fb04b77::t_b27c9e130646a1 1-56
+frontend/src/hooks/use-chat-model.ts
+  s_0d9cf06fb04b77::t_5284624523b8f7 81,90-92,97
+frontend/src/lib/api.ts
+  s_0d9cf06fb04b77::t_55534fe49ea768 325-339,409,636-643
+frontend/src/lib/provider-models.ts
+  s_0d9cf06fb04b77::t_2cd6631dd395a6 1-40
+frontend/src/pages/ProjectPage.test.tsx
+  s_0d9cf06fb04b77::t_3c91e9bb0e0341 267
+frontend/src/pages/ProjectPage.tsx
+  s_0d9cf06fb04b77::t_134585ef8416ca 2,41-44,66,70,86,130,139
+docs/architecture.md
+  s_0d9cf06fb04b77::t_282a63512c4d7b 5,9-10
+docs/runbooks/operating-fleet-rlm.md
+  s_0d9cf06fb04b77::t_ca91a65b15074d 83,96-107,120
+frontend/src/App.test.tsx
+  s_0d9cf06fb04b77::t_bf9d4eb13292b9 7,662-668,675-680,700-726
+frontend/src/components/agent/AccountSettings.test.tsx
+  s_0d9cf06fb04b77::t_ad09895eee448f 1-197
+frontend/src/components/agent/AccountSettings.tsx
+  s_0d9cf06fb04b77::t_226399e13df5b5 1-224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d9839a93cd327fe95e574e72de6add2483036bd2",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
