@@ -7,7 +7,7 @@ help:
 	@echo "  make check-frontend Run pnpm lint, typecheck, test, and build"
 	@echo "  make dev-backend    Start FastAPI dev server on port 8000"
 	@echo "  make dev-frontend   Start Vite dev server on port 5173"
-	@echo "  make mlflow         Start external MLflow 3.18 server on 127.0.0.1:5001"
+	@echo "  make mlflow         Start a local MLflow server on 127.0.0.1:5001"
 	@echo "  make daytona-image-context REV=<commit> OUT=<tar>  Archive committed sandbox build inputs"
 
 check: check-backend check-frontend
@@ -36,7 +36,8 @@ dev-frontend:
 	cd frontend && pnpm dev --port 5173 --strictPort
 
 mlflow:
-	docker compose up -d mlflow
+	cd backend && uv run --locked mlflow server --host 127.0.0.1 --port 5001 \
+		--backend-store-uri sqlite:///mlflow.db --serve-artifacts --artifacts-destination mlruns
 
 daytona-image-context: export DAYTONA_CONTEXT_REV = $(REV)
 daytona-image-context: export DAYTONA_CONTEXT_OUT = $(OUT)

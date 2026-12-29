@@ -18,4 +18,4 @@ workflows:
             (scripts/.*|docs/.*|AGENTS\.md|README\.md|GLOSSARY\.md) run-backend true
             \.node-version run-frontend true
             frontend/.* run-frontend true
-            (\.circleci/.*|Makefile|docker-compose\.yml|\.pre-commit-config\.yaml|\.python-version) run-all true
+            (\.circleci/.*|Makefile|\.pre-commit-config\.yaml|\.python-version) run-all true

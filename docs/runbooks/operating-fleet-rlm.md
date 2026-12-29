@@ -188,7 +188,7 @@ cap. Increasing publication limits alone does not increase the verifier cap.
 
 ## Enable MLflow tracing
 
-The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install --python 3.14 fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` with Docker and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001`. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
+The package includes the MLflow client, not the server. Optimization runs attach their training examples and score table only when the full package is installed too: `uv tool install --python 3.14 fleet-rlm --with "mlflow<3.20"`. A development checkout has it. For local tracing, run `make mlflow` in a separate terminal and set `FLEET_MLFLOW_TRACKING_URI=http://127.0.0.1:5001` for Fleet. The command starts MLflow on the host using the backend’s locked Python environment, stores tracking data in `backend/mlflow.db`, and serves artifacts from `backend/mlruns/`. Press Ctrl+C to stop the server. Find a chat trace by `fleet.run_id` or the MLflow session ID. Optimizer runs use the `<chat-experiment>-optimization` experiment. [Trace capture policy](../architecture.md#tracing)
 
 ## Run offline optimization
 
