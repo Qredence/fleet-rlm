@@ -2,14 +2,16 @@ import { Tabs as TabsPrimitive } from '@base-ui/react/tabs'
 import {
   Activity, Box, Cpu, Eye, EyeOff, KeyRound, Monitor, Moon, PlugZap, RefreshCw, RotateCcw, SlidersHorizontal, Sun,
 } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { OwnModels, OwnSandbox, WebResearchKey } from '@/components/agent/AccountSettings'
 import { ModelSelector } from '@/components/agent/ModelSelector'
 import { ProvidersSection } from '@/components/agent/ProvidersSection'
+import { SettingRow } from '@/components/agent/SettingRow'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DialogClose } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from '@/components/ui/select'
@@ -17,10 +19,12 @@ import { Slider } from '@/components/ui/slider'
 import { Separator } from '@/components/ui/separator'
 import { Sidebar, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar'
 import { Tabs, TabsContent } from '@/components/ui/tabs'
+import type { Account } from '@/hooks/use-account'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { ResolvedTheme, ThemePreference } from '@/hooks/use-theme'
 import {
   errorMessage,
+  type AccountModels,
   type FleetApi,
   type LLMProviderView,
   type ModelCatalog,
@@ -30,6 +34,7 @@ import {
   type WorkspaceSettingsView,
 } from '@/lib/api'
 import type { AuthMode, MeResponse } from '@/lib/auth'
+import { addProviderRoleOptions, NEON_JEV_MODEL_RE } from '@/lib/provider-models'
 import {
   buildSettingsPatch,
   hasDraftChanges,
@@ -40,7 +45,7 @@ import {
   type SettingsDraft,
 } from '@/lib/settings-draft'
 
-type SettingsTab = 'general' | 'providers' | 'models' | 'limits' | 'sandbox'
+export type SettingsTab = 'general' | 'providers' | 'models' | 'limits' | 'sandbox'
 type ModelRole = 'llm_model' | 'sub_llm_model' | 'decision_model'
 
 const CUSTOM_ENVIRONMENT_MODEL = 'custom-environment-model:'
@@ -56,32 +61,18 @@ const settingsNavigation = [
   { value: 'sandbox', label: 'Sandbox & Tracing', description: 'Set the Python execution timeout and inspect Daytona and MLflow settings.', icon: Box, adminOnly: true },
 ] as const
 
+const ownDescriptions: Partial<Record<SettingsTab, string>> = {
+  providers: 'Add your model provider keys, and optional keys for extra tools.',
+  models: 'Choose your default models and the active session’s primary model.',
+  sandbox: 'Connect the Daytona account that runs your threads’ Python code.',
+}
+
 const themeIcons = { system: Monitor, light: Sun, dark: Moon }
 
 const modelRoleLabels: Record<ModelRole, string> = {
   llm_model: 'Primary LLM Model',
   sub_llm_model: 'Sub-LLM Model',
   decision_model: 'Decision Model (TypeSafe Jev)',
-}
-
-function SettingRow({ label, description, id, children }: {
-  label: string
-  description?: ReactNode
-  id?: string
-  children: ReactNode
-}) {
-  return (
-    <Field
-      orientation="horizontal"
-      className="justify-between gap-4 border-b border-border/60 py-4 last:border-b-0 @max-md:flex-col @max-md:items-start"
-    >
-      <div className="min-w-0">
-        <FieldLabel htmlFor={id}>{label}</FieldLabel>
-        {description && <FieldDescription id={id ? `${id}-description` : undefined}>{description}</FieldDescription>}
-      </div>
-      <div className="w-fit min-w-0 max-w-full">{children}</div>
-    </Field>
-  )
 }
 
 function SettingField({
@@ -134,19 +125,9 @@ export interface SettingsDialogProps {
   onThemeChange: (theme: ThemePreference) => void
   session?: Session
   onUpdateSession: (id: string, changes: SessionUpdate) => Promise<boolean>
-}
-
-const DIRECT_JEV_MODEL_RE = /^(?:typesafe[:/])?jev(?:-[^\s/]+)?$/i
-const NEON_JEV_MODEL_RE =
-  /^(?:typesafe[:/])?(?:typesafe-ai\/jev(?:-[^\s/]+)?|typesafeai-jev(?:-[^\s/]+)?|openjev(?:-[^\s/]+)?|jev(?:-[^\s/]+)?)$/i
-
-function isDecisionModelForDialect(
-  dialect: LLMProviderView['dialect'],
-  name: string,
-): boolean {
-  const trimmed = name.trim()
-  if (dialect === 'typesafe') return DIRECT_JEV_MODEL_RE.test(trimmed)
-  return NEON_JEV_MODEL_RE.test(trimmed)
+  /** Missing for administrators and shared workspaces, which use the server's keys. */
+  account?: Account
+  initialTab?: SettingsTab
 }
 
 function llmCredentialDisplay(status: WorkspaceSettingsStatus): { value: string; detail?: string } {
@@ -163,31 +144,6 @@ function llmCredentialDisplay(status: WorkspaceSettingsStatus): { value: string;
     return { value: 'Keyless gateway', detail: status.llm_base_url ?? undefined }
   }
   return { value: status.llm_api_key_configured ? 'Configured' : 'Missing' }
-}
-
-function addProviderRoleOptions(
-  options: Map<string, string>,
-  provider: LLMProviderView,
-  decision: boolean,
-) {
-  const allowsDecision = provider.dialect === 'typesafe' || provider.dialect === 'neon_ai_gateway'
-  if (decision && !allowsDecision) return
-  if (!decision && provider.dialect === 'typesafe') return
-  const roleByModel = new Map(provider.cached_models.map(item => [item.id, item.role]))
-  if (provider.default_model && !roleByModel.has(provider.default_model)) {
-    roleByModel.set(provider.default_model, undefined)
-  }
-  for (const [name, modelRole] of roleByModel) {
-    const matchesJev = isDecisionModelForDialect(provider.dialect, name)
-    const isDecisionCandidate =
-      provider.dialect === 'typesafe'
-        ? matchesJev
-        : provider.dialect === 'neon_ai_gateway'
-          ? modelRole === 'decision' || matchesJev
-          : modelRole === 'decision'
-    if (decision !== isDecisionCandidate) continue
-    options.set(`provider/${provider.id}/${name}`, `${provider.name} · ${name}`)
-  }
 }
 
 function buildRoleModelOptions(
@@ -464,6 +420,29 @@ function GlobalModelRow({
   )
 }
 
+function SessionModelRow({ api, session, model, disabled, saving, onChange }: {
+  api: FleetApi
+  session: Session
+  model: string
+  disabled: boolean
+  saving: boolean
+  onChange: (model: string | null) => void
+}) {
+  return (
+    <SettingRow label="Active Session Model Override"
+      description={`Overrides the primary LLM only for “${session.title}”.`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <ModelSelector api={api} model={model || null} disabled={disabled} saving={saving} onChange={onChange} />
+        {model.trim() && (
+          <Button type="button" size="xs" variant="ghost" disabled={disabled} onClick={() => onChange(null)}>
+            Clear override
+          </Button>
+        )}
+      </div>
+    </SettingRow>
+  )
+}
+
 function ModelsTabContent({
   api,
   isAdmin,
@@ -539,18 +518,8 @@ function ModelsTabContent({
           {session && (
             <>
               <Separator />
-              <SettingRow label="Active Session Model Override"
-                description={`Overrides the primary LLM only for “${session.title}”.`}>
-                <div className="flex flex-wrap items-center gap-2">
-                  <ModelSelector api={api} model={sessionModelValue || null}
-                    disabled={loading || isMutating} saving={mutation === 'save'} onChange={onUpdateSessionModel} />
-                  {sessionModelValue.trim() && (
-                    <Button type="button" size="xs" variant="ghost" disabled={isMutating} onClick={() => onUpdateSessionModel(null)}>
-                      Clear override
-                    </Button>
-                  )}
-                </div>
-              </SettingRow>
+              <SessionModelRow api={api} session={session} model={sessionModelValue}
+                disabled={loading || isMutating} saving={mutation === 'save'} onChange={onUpdateSessionModel} />
             </>
           )}
         </>
@@ -689,6 +658,16 @@ function SandboxTabContent({ workspace, overrides, loading, isMutating, onUpdate
   )
 }
 
+function AccountStatus({ account }: { account: Account }) {
+  if (!account.error) return <p className="text-xs text-muted-foreground">Loading your keys…</p>
+  return (
+    <Alert variant="destructive">
+      <AlertDescription>Unable to load your keys. {account.error}</AlertDescription>
+      <Button type="button" size="sm" variant="outline" onClick={account.refresh}>Retry</Button>
+    </Alert>
+  )
+}
+
 export function SettingsDialogBody({
   api,
   principal,
@@ -699,11 +678,17 @@ export function SettingsDialogBody({
   onThemeChange,
   session,
   onUpdateSession,
+  account,
+  initialTab = 'general',
 }: Omit<SettingsDialogProps, 'open' | 'onOpenChange'>) {
   const isAdmin = principal.is_admin
-  const visibleNavigation = settingsNavigation.filter(section => !section.adminOnly || isAdmin)
+  const ownKeys = account !== undefined
+  const managesProviders = isAdmin || ownKeys
+  const visibleNavigation = settingsNavigation
+    .filter(section => !section.adminOnly || managesProviders)
+    .map(section => section.value === 'sandbox' && ownKeys ? { ...section, label: 'Sandbox' } : section)
   const verticalTabs = useMediaQuery('(min-width: 40rem)')
-  const [tab, setTab] = useState<SettingsTab>('general')
+  const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [result, setResult] = useState<Awaited<ReturnType<FleetApi['listProviders']>> | null>(null)
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
@@ -712,16 +697,16 @@ export function SettingsDialogBody({
   const activeTab: SettingsTab = visibleNavigation.some(section => section.value === tab) ? tab : 'general'
 
   useEffect(() => {
-    if (!isAdmin || (activeTab !== 'models' && activeTab !== 'providers')) return
+    if (!managesProviders || (activeTab !== 'models' && activeTab !== 'providers')) return
     const request = new AbortController()
     void api.listProviders(request.signal).then(data => {
       if (!request.signal.aborted) { setResult(data); setFailure(null) }
     }).catch(reason => { if (!request.signal.aborted) setFailure(errorMessage(reason)) })
     return () => request.abort()
-  }, [api, isAdmin, version, activeTab])
+  }, [api, managesProviders, version, activeTab])
 
   useEffect(() => {
-    if (isAdmin || activeTab !== 'models') return
+    if (managesProviders || activeTab !== 'models') return
     const request = new AbortController()
     void api.listModels(request.signal).then(catalog => {
       if (!request.signal.aborted) setModelCatalog(catalog)
@@ -729,10 +714,14 @@ export function SettingsDialogBody({
       // Non-admin read-only labels fall back to raw model IDs when the catalog cannot load.
     })
     return () => request.abort()
-  }, [api, isAdmin, activeTab])
+  }, [api, managesProviders, activeTab])
+
+  const refreshAccount = account?.refresh
+  useEffect(() => { refreshAccount?.() }, [refreshAccount])
 
   const [workspace, setWorkspace] = useState<{ view: WorkspaceSettingsView; draft: SettingsDraft } | null>(null)
   const [customModelRole, setCustomModelRole] = useState<'llm_model' | 'sub_llm_model' | null>(null)
+  const [ownModelDraft, setOwnModelDraft] = useState<Partial<AccountModels>>({})
   const [sessionModelDraft, setSessionModelDraft] = useState<string | null>(null)
   const [tokenDraft, setTokenDraft] = useState(token)
   const [showToken, setShowToken] = useState(false)
@@ -832,6 +821,13 @@ export function SettingsDialogBody({
     setWorkspace(current => current && { ...current, draft: { ...current.draft, [key]: value } })
   }
 
+  function updateOwnModels(changes: Partial<AccountModels>) {
+    if (isWritePending()) return
+    setNotice('')
+    setError('')
+    setOwnModelDraft(current => ({ ...current, ...changes }))
+  }
+
   function updateSessionModel(model: string | null) {
     if (isWritePending()) return
     setNotice('')
@@ -846,7 +842,11 @@ export function SettingsDialogBody({
     isAdmin && workspace && hasDraftChanges(workspace.view.effective, workspace.draft),
   )
 
-  const hasChanges = isAdmin ? (hasSettingsChanges || sessionOverrideChanged) : sessionOverrideChanged
+  const ownModels = account?.view && { ...account.view.models, ...ownModelDraft }
+  const ownModelsChanged = Object.entries(ownModelDraft)
+    .some(([role, model]) => model !== account?.view?.models[role as keyof AccountModels])
+
+  const hasChanges = hasSettingsChanges || ownModelsChanged || sessionOverrideChanged
   const overrides = workspace?.view.overrides ?? {}
   const hasOverrides = Object.keys(overrides).length > 0
 
@@ -888,8 +888,11 @@ export function SettingsDialogBody({
     setNotice('')
 
     if (!isAdmin) {
-      if (!session || !sessionOverrideChanged) return
       await runSettingsWrite('save', async () => {
+        if (account && ownModelsChanged) {
+          account.update(await api.chooseModels(ownModelDraft))
+          setOwnModelDraft({})
+        }
         if (await saveSessionOverride()) setNotice('Settings saved.')
       })
       return
@@ -924,7 +927,10 @@ export function SettingsDialogBody({
   const showTokenField = authMode === 'bearer'
     || (authMode === 'local' && (!isAdmin || principal.auth_kind === 'provider_admin'))
   const rawSection = visibleNavigation.find(section => section.value === activeTab) ?? visibleNavigation[0]
-  const currentSection = !isAdmin && rawSection.value === 'general'
+  const ownDescription = ownKeys ? ownDescriptions[rawSection.value] : undefined
+  const currentSection = ownDescription
+    ? { ...rawSection, description: ownDescription }
+    : !isAdmin && rawSection.value === 'general'
     ? { ...rawSection, description: showTokenField ? 'Appearance and API access.' : 'Appearance preferences.' }
     : !isAdmin && rawSection.value === 'limits'
       ? { ...rawSection, description: 'Workspace limits managed by your administrator.' }
@@ -1028,9 +1034,10 @@ export function SettingsDialogBody({
               )}
             </TabsContent>
 
-            {isAdmin && (
-              <TabsContent value="providers">
+            {managesProviders && (
+              <TabsContent value="providers" className="grid gap-5">
                 <ProvidersSection
+                  personal={ownKeys}
                   dialects={result?.dialects ?? []}
                   api={api} providers={result?.providers ?? null}
                   encryptionConfigured={result?.encryption_configured ?? false}
@@ -1039,30 +1046,51 @@ export function SettingsDialogBody({
                   neonAiGatewayHost={result?.neon_ai_gateway_host ?? null}
                   loading={!result && !failure} loadError={failure}
                   onRetry={() => refresh(value => value + 1)}
-                  onChanged={() => refresh(value => value + 1)}
+                  onChanged={() => { refresh(value => value + 1); account?.refresh() }}
                   onOpenModels={() => setTab('models')}
                 />
+                {account?.view && <><Separator /><WebResearchKey api={api} account={account} view={account.view} /></>}
               </TabsContent>
             )}
 
-            <ModelsTabContent
-              api={api}
-              isAdmin={isAdmin}
-              workspace={workspace}
-              loading={loading}
-              isMutating={isMutating}
-              mutation={mutation}
-              failure={failure}
-              providers={result?.providers ?? []}
-              modelCatalog={modelCatalog}
-              customModelRole={customModelRole}
-              session={session}
-              sessionModelValue={sessionModelValue}
-              isWritePending={isWritePending}
-              onCustomModelRole={setCustomModelRole}
-              onUpdateField={updateField}
-              onUpdateSessionModel={updateSessionModel}
-            />
+            {account ? (
+              <TabsContent value="models" className="grid grid-cols-1 gap-4">
+                {failure && <Alert variant="destructive"><AlertDescription>{failure}</AlertDescription></Alert>}
+                {ownModels ? (
+                  <OwnModels
+                    models={ownModels} providers={result?.providers ?? null} disabled={isMutating}
+                    onChange={updateOwnModels}
+                    onOpenProviders={() => setTab('providers')}
+                  />
+                ) : <AccountStatus account={account} />}
+                {session && (
+                  <>
+                    <Separator />
+                    <SessionModelRow api={api} session={session} model={sessionModelValue}
+                      disabled={loading || isMutating} saving={mutation === 'save'} onChange={updateSessionModel} />
+                  </>
+                )}
+              </TabsContent>
+            ) : (
+              <ModelsTabContent
+                api={api}
+                isAdmin={isAdmin}
+                workspace={workspace}
+                loading={loading}
+                isMutating={isMutating}
+                mutation={mutation}
+                failure={failure}
+                providers={result?.providers ?? []}
+                modelCatalog={modelCatalog}
+                customModelRole={customModelRole}
+                session={session}
+                sessionModelValue={sessionModelValue}
+                isWritePending={isWritePending}
+                onCustomModelRole={setCustomModelRole}
+                onUpdateField={updateField}
+                onUpdateSessionModel={updateSessionModel}
+              />
+            )}
 
             <LimitsTabContent
               workspace={workspace}
@@ -1073,6 +1101,13 @@ export function SettingsDialogBody({
               onUpdateField={updateField}
             />
 
+            {account && (
+              <TabsContent value="sandbox">
+                {account.view
+                  ? <OwnSandbox api={api} account={account} view={account.view} />
+                  : <AccountStatus account={account} />}
+              </TabsContent>
+            )}
             {isAdmin && (
               <SandboxTabContent
                 workspace={workspace}

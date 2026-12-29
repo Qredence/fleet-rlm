@@ -322,6 +322,21 @@ export function providerFormMode(
   }
 }
 
+/** The keys and models of a user who brings their own. Keys are never returned, only their hints. */
+export interface AccountView {
+  /** False for administrators and shared workspaces, which use the server's keys. */
+  uses_own_keys: boolean
+  can_store_keys: boolean
+  models: AccountModels
+  tavily_key_hint: string | null
+  daytona_key_hint: string | null
+  sandbox_image: { status: 'outdated' | 'building' | 'ready' | 'failed'; error: string | null } | null
+  /** What to add before Fleet can answer, in the order to do it. */
+  missing: ('provider' | 'primary_model' | 'daytona_key' | 'sandbox_image')[]
+}
+
+export type AccountModels = Record<'llm_model' | 'sub_llm_model' | 'decision_model', string | null>
+
 export interface LLMProviderListResponse {
   dialects: ProviderDialectView[]
   providers: LLMProviderView[]
@@ -391,6 +406,7 @@ export function bearerHeaders(token?: string) {
 
 export const sessionsPath = '/api/sessions'
 export const settingsPath = '/api/settings'
+const accountPath = '/api/account'
 export const optimizePath = '/api/optimize'
 export const sessionPath = (id: string) => `${sessionsPath}/${encodeURIComponent(id)}`
 export const chatPath = (id: string) => `${sessionPath(id)}/chat`
@@ -617,6 +633,14 @@ export function createApi(authFetch: AuthFetch) {
     async deleteDataset(id: string) {
       await request(`${optimizePath}/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' })
     },
+    getAccount: (signal?: AbortSignal) => json<AccountView>(accountPath, { signal }),
+    chooseModels: (models: Partial<AccountModels>) =>
+      json<AccountView>(`${accountPath}/models`, writeJson('PATCH', models)),
+    saveAccountKey: (service: 'daytona' | 'tavily', key: string) =>
+      json<AccountView>(`${accountPath}/${service}-key`, writeJson('PUT', { api_key: key })),
+    deleteAccountKey: (service: 'daytona' | 'tavily') =>
+      json<AccountView>(`${accountPath}/${service}-key`, { method: 'DELETE' }),
+    buildSandboxImage: () => json<AccountView>(`${accountPath}/sandbox-image`, { method: 'POST' }),
     listProviders: (signal?: AbortSignal) =>
       json<LLMProviderListResponse>('/api/providers', { signal }),
     createProvider: (payload: LLMProviderCreateRequest) =>

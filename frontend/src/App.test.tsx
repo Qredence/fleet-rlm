@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Project, Session } from '@/lib/api'
+import type { AccountView, Project, Session } from '@/lib/api'
 import {
   BEARER_TOKEN_KEY,
   clearAuthLandingParams,
@@ -659,13 +659,25 @@ describe('App auth bootstrap and role routing', () => {
       is_admin: false, email: 'alice@example.com', name: 'Alice',
     }
 
-    function stubNeonBackend(me: () => Response = () => json(alice)) {
+    const ready: AccountView = {
+      uses_own_keys: true, can_store_keys: true,
+      models: { llm_model: 'provider/p1/gpt-5', sub_llm_model: null, decision_model: null },
+      tavily_key_hint: null, daytona_key_hint: 'dtn_…9a4f', sandbox_image: { status: 'ready', error: null }, missing: [],
+    }
+
+    function stubNeonBackend(me: () => Response = () => json(alice), account = ready, projects: Project[] = []) {
       const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input)
         if (url === '/auth-config') {
           return json({ auth_mode: 'neon_auth', neon_auth_url: 'https://auth.example.com', require_email_verification: false })
         }
         if (url === '/api/auth/me') return me()
+        if (url === '/api/account') return json(account)
+        if (url === '/api/settings') return json({ effective: {}, defaults: {}, overrides: {}, status: null })
+        if (url === '/api/providers') return json({ dialects: [], providers: [], encryption_configured: true, allow_private_endpoints: false })
+        if (url.startsWith('/api/projects?')) return json(projects)
+        if (url.includes('/files?')) return json({ revision: 0, files: [] })
+        if (url.includes('/chat-model')) return json({ detail: 'Choose a primary model in Settings.' }, 409)
         if (url.startsWith('/api/')) return json([])
         throw new Error(`Unexpected request: ${url}`)
       })
@@ -684,6 +696,33 @@ describe('App auth bootstrap and role routing', () => {
 
     const validToken = (sub?: string, seconds = 600) =>
       ({ data: { token: makeJwt(Math.floor(Date.now() / 1000) + seconds, 'sig', sub) }, error: null })
+
+    it('says what a user has to add, holds the first message, and opens the right settings', async () => {
+      const user = userEvent.setup()
+      stubNeonBackend(undefined, {
+        ...ready, models: { llm_model: null, sub_llm_model: null, decision_model: null }, daytona_key_hint: null, sandbox_image: null,
+        missing: ['primary_model', 'daytona_key', 'sandbox_image'],
+      }, [project])
+      neonClientMock.token.mockResolvedValue(validToken())
+      renderApp('/projects/p1')
+
+      expect(await screen.findByText('Before Fleet can answer, add a primary model and a Daytona key.')).toBeTruthy()
+      await user.type(screen.getByRole('textbox', { name: 'Task for the new thread' }), 'Total the budget')
+      expect((screen.getByRole('button', { name: 'Start thread' }) as HTMLButtonElement).disabled).toBe(true)
+      // The notice already explains the missing model.
+      expect(screen.queryByText('Choose a primary model in Settings.')).toBeNull()
+
+      await user.click(screen.getByRole('button', { name: 'Open Settings' }))
+      expect(await screen.findByRole('tab', { name: 'Models', selected: true })).toBeTruthy()
+    })
+
+    it('never asks administrators for keys', async () => {
+      const fetchMock = stubNeonBackend(() => json({ ...alice, is_admin: true }), undefined, [project])
+      neonClientMock.token.mockResolvedValue(validToken())
+      renderApp('/projects/p1')
+      await screen.findByRole('textbox', { name: 'Task for the new thread' })
+      expect(fetchMock.mock.calls.some(([url]) => url === '/api/account')).toBe(false)
+    })
 
     it('stays signed out when sign-out is slower than the navigation', async () => {
       const user = userEvent.setup()

@@ -264,7 +264,7 @@ describe('ProjectPage', () => {
     await user.click(await screen.findByRole('combobox', { name: 'Model: GPT-5' }))
 
     expect(await screen.findByText('To choose another model, add a provider in Settings and fetch its models.')).toBeTruthy()
-    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Workspace defaultGPT-5'])
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Default modelGPT-5'])
   })
 
   it('shows why the model could not be read and still starts a thread', async () => {

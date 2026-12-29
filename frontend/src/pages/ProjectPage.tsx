@@ -1,5 +1,5 @@
 import { Archive, Ellipsis, Library, MessagesSquare, Pencil, ScrollText } from 'lucide-react'
-import { lazy, useId, useMemo, useRef, useState } from 'react'
+import { lazy, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ConfirmNavigationDialog } from '@/components/ConfirmNavigationDialog'
 import { DeferredOverlay } from '@/components/Deferred'
 import { PageHeader, PaneHeader } from '@/components/PageHeader'
@@ -38,6 +38,10 @@ export interface ThreadOptions {
 }
 
 export interface ProjectPageProps {
+  /** What the user has to set up before a thread can start. */
+  setup?: ReactNode
+  /** The user's own default model. A new one is read again. */
+  defaultModel?: string | null
   skills?: Skill[]
   api: FleetApi
   project: Project
@@ -59,11 +63,11 @@ export interface ProjectPageProps {
  * A project's home: start a thread from the main column, and follow the project in the overview beside it.
  * Threads groups the project's chats by what they need. Context browses the files, memories and Skills they share.
  */
-export function ProjectPage({ api, project, skills = [], sessions, running, changing, onStart, onNewThread, onOpenThread, onRename, onArchive, onEditPolicy, onPublished }: ProjectPageProps) {
+export function ProjectPage({ setup, defaultModel, api, project, skills = [], sessions, running, changing, onStart, onNewThread, onOpenThread, onRename, onArchive, onEditPolicy, onPublished }: ProjectPageProps) {
   const files = useProjectFiles(api, project.id, onPublished)
   const [error, setError] = useState('')
   const [uploads, setUploads] = useState<File[]>([])
-  const model = useNewThreadModel(api)
+  const model = useNewThreadModel(api, defaultModel)
   const [tab, setTab] = useState(0)
   const [task, setTask] = useState('')
   const [choice, setChoice] = useState<ProjectChoice>(new Map())
@@ -79,7 +83,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
   const policyTrigger = useRef<HTMLElement | null>(null)
   const composer = useRef<HTMLTextAreaElement>(null)
   const tabsId = useId()
-  const shownError = error || model.error
+  const shownError = error || (setup ? '' : model.error)
   const threads = useMemo(() => sessions.filter((session) => session.project_id === project.id), [sessions, project.id])
   const threadTitles = useMemo(() => new Map(threads.map(({ id, title }) => [id, title])), [threads])
 
@@ -123,6 +127,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
                 Threads can search project files, memories and past conversations. Uploads and declared results are shared automatically; draft artifacts and answers stay in the thread until you save them.
               </p>
             </div>
+            {setup}
             <ChatComposer
               label="Task for the new thread" placeholder="What should this thread do?" submitLabel="Start thread"
               skills={allowedSkills(skills, project)}
@@ -131,7 +136,7 @@ export function ProjectPage({ api, project, skills = [], sessions, running, chan
               projectThreads={mentionableThreads(threads, threadChoice)}
               onPickThread={(thread) => setThreadChoice((current) => withThread(current, thread))}
               value={task} onValueChange={setTask} inputRef={composer}
-              onSubmit={start} submitDisabled={starting || changing}
+              onSubmit={start} submitDisabled={Boolean(setup) || starting || changing}
               onUpload={starting ? undefined : (batch) => setUploads((current) => [...current, ...batch])}
               attachments={(
                 <>

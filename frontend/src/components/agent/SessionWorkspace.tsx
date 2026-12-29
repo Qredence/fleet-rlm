@@ -1,4 +1,4 @@
-import { lazy, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { lazy, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useLocation } from 'react-router'
 import { ConfirmNavigationDialog } from '@/components/ConfirmNavigationDialog'
 import { DeferredOverlay } from '@/components/Deferred'
@@ -44,6 +44,8 @@ function selectionEditKey(selection: { projectFile?: ProjectFile; path?: string 
 }
 
 interface SessionWorkspaceProps {
+  /** What the user has to set up before a message can be sent. */
+  setup?: ReactNode
   api: FleetApi
   authFetch: AuthFetch
   canInstallGlobal?: boolean
@@ -87,7 +89,7 @@ export interface Launch {
 }
 
 export function SessionWorkspace({
-  api, authFetch, canInstallGlobal = false, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
+  setup, api, authFetch, canInstallGlobal = false, session, project, projectThreads, onNewThread, creatingThread, threadsTab, onThreadsTabChange, running, launch, onLaunched, skills, skillsError, visible, recentStops, preferFilesDock, setPreferFilesDock,
   onPublished, onDeleteThread, onActivity, onTurnAccepted, onTurnComplete, onFilesUploaded, onSkillInstalled, settingsOpen, onChatSettingsChange,
 }: SessionWorkspaceProps) {
   const projectId = project.id
@@ -226,6 +228,7 @@ export function SessionWorkspace({
             />
             <ProjectResults active={active} turns={completedTurns} page={projectFiles.page} runId={latestRunId} />
             <ComposerArea
+              setup={setup}
               api={api} session={session} chat={chat} model={model} draft={draft} files={files}
               sharing={sharing} projectPage={projectFiles.page} projectThreads={projectThreads} messages={messages} loaded={transcript.initialMessages !== null} skills={skills} skillsError={skillsError}
               attachments={attachments} inputRef={composer} onUpload={busy ? undefined : upload} onSubmit={submit}
