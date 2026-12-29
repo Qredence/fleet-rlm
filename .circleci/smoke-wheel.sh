@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import fleet_rlm
-from fleet_rlm import cli
+from fleet_rlm import sandbox_image
 from fleet_rlm.api import app
 from fleet_rlm.config import Settings
 from fleet_rlm.db import alembic_config_path
@@ -74,7 +74,8 @@ assert web.get("/missing").status_code == 404
 assert alembic_config_path() == package / "alembic.ini"
 assert (package / "py.typed").is_file()
 assert guest_script("worker")
-assert (cli.image_context(Path("image-context")) / cli.IMAGE_DOCKERFILE).is_file()
+assert (sandbox_image.image_context(Path("image-context")) / sandbox_image.IMAGE_DOCKERFILE).is_file()
 assert (Path("image-context") / "backend/snapshot/requirements.lock").is_file()
 assert (Path("image-context") / "backend/skills/xlsx/SKILL.md").is_file()
+assert sandbox_image.user_image_name().startswith("fleet-rlm-")
 PY

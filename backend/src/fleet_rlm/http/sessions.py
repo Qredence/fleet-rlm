@@ -238,8 +238,11 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep, principal: Princ
             session.deleting = True
         sandbox_id = session.daytona_sandbox_id
         pending_name = session.pending_sandbox_name
+        sandbox_user_id = session.sandbox_user_id
     try:
-        await release_deleting_session(runtime, session_id, sandbox_id, pending_name)
+        await release_deleting_session(
+            runtime, session_id, sandbox_id, pending_name, sandbox_user_id
+        )
     except (DaytonaError, SandboxStartupError) as error:
         raise HTTPException(503, "Workspace deletion can be retried") from error
 

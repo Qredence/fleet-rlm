@@ -382,7 +382,7 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
             db, session_single.id, "Reserve replacement", user_id=WORKSPACE_USER_ID
         )
         name, recovering = await reserve_session_sandbox(
-            db, session_single.id, original.id, expected=single_id
+            db, session_single.id, original.id, expected=single_id, sandbox_user_id=None
         )
         assert not recovering
         finished = await finish_run(db, original.id, status="failed", retire_sandbox_id=single_id)
@@ -392,7 +392,9 @@ async def test_rebind_session_sandbox(db: SessionFactory) -> None:
         retry = await start_run(
             db, session_single.id, "Recover replacement", user_id=WORKSPACE_USER_ID
         )
-        resumed = await reserve_session_sandbox(db, session_single.id, retry.id, expected=single_id)
+        resumed = await reserve_session_sandbox(
+            db, session_single.id, retry.id, expected=single_id, sandbox_user_id=None
+        )
         assert resumed == (name, True)
         rebound = await rebind_session_sandbox(
             db,

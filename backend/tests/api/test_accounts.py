@@ -19,11 +19,13 @@ from support.accounts import (
     CAROL,
     CAROL_AUTH,
     MemoryProviders,
+    UserDaytona,
     enable_neon_auth,
     public_address,
 )
 
-from fleet_rlm import agent, api, db, llm
+from fleet_rlm import accounts as accounts_module
+from fleet_rlm import agent, api, db, llm, sandbox_image, session_cleanup
 from fleet_rlm.accounts import (
     SERVER_ACCOUNT,
     Account,
@@ -31,11 +33,14 @@ from fleet_rlm.accounts import (
     chosen_models,
     load_account,
 )
+from fleet_rlm.http import account as account_routes
 from fleet_rlm.http import chat
 from fleet_rlm.http import models as http_models
 from fleet_rlm.http.turn import execution as turn_execution
 from fleet_rlm.http.turn import memories as turn_memories
 from fleet_rlm.http.turn import state as turn_state
+from fleet_rlm.http.turn import workspace as turn_workspace
+from fleet_rlm.interpreter import DaytonaError, SandboxStartupError
 
 PROMPT = {"messages": [{"role": "user", "parts": [{"type": "text", "text": "Analyze @table"}]}]}
 SERVER_KEYS = {
@@ -45,6 +50,7 @@ SERVER_KEYS = {
     "TYPESAFE_BASE_URL": "https://server-proxy.example",
 }
 ALICE_KEY = "alice-own-credential-1234567890"  # No known key pattern would hide it.
+ALICE_DAYTONA = "alice-daytona-credential-projecta"
 
 
 @pytest.fixture
@@ -70,6 +76,7 @@ def accounts(offline, monkeypatch):
             update={
                 "credentials_encryption_key": SecretStr(Fernet.generate_key().decode()),
                 "tavily_api_key": SecretStr("tvly-server-key-123456"),
+                "daytona_region": "server-region",
                 "llm_api_key": SecretStr("server-openai-key"),
                 "neon_ai_gateway_base_url": "https://gateway.example",
                 "neon_ai_gateway_token": SecretStr("server-gateway-token"),
@@ -83,7 +90,12 @@ def accounts(offline, monkeypatch):
                 project_id=offline.store.project_id, user_id=member.user_id, role="owner"
             )
         )
-    return SimpleNamespace(client=offline.client, base=offline.base, offline=offline)
+    daytona = UserDaytona(offline.sandbox)
+    for module in (accounts_module, account_routes):
+        monkeypatch.setattr(module, "make_daytona_client", daytona.client)
+    return SimpleNamespace(
+        client=offline.client, base=offline.base, offline=offline, daytona=daytona
+    )
 
 
 async def _add_provider(accounts, headers, *, dialect="openai", key=ALICE_KEY) -> str:
@@ -99,6 +111,27 @@ async def _add_provider(accounts, headers, *, dialect="openai", key=ALICE_KEY) -
 
 async def _choose(accounts, headers, **models):
     return await accounts.client.patch("/api/account/models", headers=headers, json=models)
+
+
+async def _save_daytona(accounts, headers, key=ALICE_DAYTONA):
+    return await accounts.client.put(
+        "/api/account/daytona-key", headers=headers, json={"api_key": key}
+    )
+
+
+async def _ready(accounts, headers, *, key=ALICE_KEY, daytona=ALICE_DAYTONA) -> None:
+    """Give a user everything a turn needs."""
+    provider = await _add_provider(accounts, headers, key=key)
+    chosen = await _choose(accounts, headers, llm_model=f"provider/{provider}/gpt-4.1")
+    assert chosen.status_code == 200, chosen.text
+    assert (await _save_daytona(accounts, headers, daytona)).status_code == 200
+    accounts.daytona.image.status = "ready"
+    view = (await accounts.client.get("/api/account", headers=headers)).json()
+    assert view["missing"] == []
+
+
+async def _chat(accounts, headers):
+    return await accounts.client.post(f"{accounts.base}/chat", headers=headers, json=PROMPT)
 
 
 def _account(models: dict[str, str] | None = None) -> Account:
@@ -136,7 +169,7 @@ async def test_a_user_without_keys_starts_nothing(accounts, monkeypatch):
 
     view = (await client.get("/api/account", headers=ALICE_AUTH)).json()
     assert view["uses_own_keys"] is True
-    assert view["missing"] == ["provider", "primary_model"]
+    assert view["missing"] == ["provider", "primary_model", "daytona_key", "sandbox_image"]
 
 
 async def test_no_model_opener_falls_back_to_the_server(accounts):
@@ -184,7 +217,7 @@ async def test_a_users_models_use_their_key_at_the_official_address(accounts):
         decision_model=f"provider/{typesafe}/jev-1.14.0",
     )
     assert chosen.status_code == 200, chosen.text
-    assert chosen.json()["missing"] == []
+    assert chosen.json()["missing"] == ["daytona_key", "sandbox_image"]
 
     runtime = api.app.state.runtime
     account = await load_account(runtime.sessionmaker, runtime.settings, ALICE.user_id)
@@ -213,17 +246,21 @@ async def test_a_turn_runs_on_the_users_key_and_hides_it(
         monkeypatch.setattr(
             chat, "require_account_keys", AsyncMock(return_value=("sk-alice-older-key",))
         )
-    provider = await _add_provider(accounts, ALICE_AUTH)
-    model = f"provider/{provider}/gpt-4.1"
-    assert (await _choose(accounts, ALICE_AUTH, llm_model=model)).status_code == 200
+    await _ready(accounts, ALICE_AUTH)
+    accounts.offline.store.session.sandbox_user_id = ALICE.user_id
+    accounts.daytona.calls.clear()
     seen = []
 
     async def answer(workspace):
         seen.append((workspace.root_lm.kwargs["api_key"], workspace.sub_lm.kwargs["api_key"]))
         assert workspace.settings.tavily_api_key is None
         assert workspace.settings.llm_api_key is None
+        assert workspace.settings.daytona_api_key.get_secret_value() == ALICE_DAYTONA
+        assert accounts.daytona.open == 1
         with workspace.activity.step("memory") as (row, _):
-            workspace.activity.evidence(row, outputs={"Echo": f"leaked {ALICE_KEY}"})
+            workspace.activity.evidence(
+                row, outputs={"Echo": f"leaked {ALICE_KEY} {ALICE_DAYTONA}"}
+            )
         return dspy.Prediction(answer="Done", artifact_paths=[])
 
     monkeypatch.setattr(agent, "run_workspace_task", answer)
@@ -234,9 +271,14 @@ async def test_a_turn_runs_on_the_users_key_and_hides_it(
     assert response.status_code == 200
     assert seen == [(ALICE_KEY, ALICE_KEY)]
     assert ALICE_KEY not in response.text
+    # Only her Daytona account ran the sandbox, and its client closed with the turn.
+    assert accounts.daytona.made("get") == [ALICE_DAYTONA] and accounts.daytona.open == 0
+    accounts.offline.daytona.v2.get.assert_not_awaited()
     finished = accounts.offline.finish.await_args
     assert finished.kwargs["status"] == "completed"
-    assert ALICE_KEY not in json.dumps(finished.kwargs["ui_parts"], default=str)
+    transcript = json.dumps(finished.kwargs["ui_parts"], default=str)
+    assert "leaked" in transcript and ALICE_KEY not in transcript
+    assert replaced_since_admission or ALICE_DAYTONA not in transcript
     # Without a decision model, Skills are picked by hand and memory stays unchanged.
     accounts.offline.memory.assert_not_awaited()
 
@@ -347,9 +389,8 @@ async def test_a_provider_in_use_cannot_be_deleted(accounts):
     await _choose(accounts, ALICE_AUTH, llm_model=f"provider/{provider}/gpt-4.1")
     path = f"/api/providers/{provider}"
     assert (await accounts.client.delete(path, headers=ALICE_AUTH)).status_code == 409
-    assert (await _choose(accounts, ALICE_AUTH, llm_model=None)).json()["missing"] == [
-        "primary_model"
-    ]
+    missing = (await _choose(accounts, ALICE_AUTH, llm_model=None)).json()["missing"]
+    assert missing == ["primary_model", "daytona_key", "sandbox_image"]
     assert (await accounts.client.delete(path, headers=ALICE_AUTH)).status_code == 204
 
 
@@ -412,6 +453,8 @@ async def test_administrators_use_the_servers_keys(accounts):
         "/api/account/tavily-key", headers=CAROL_AUTH, json={"api_key": "tvly-x"}
     )
     assert saved.status_code == 403
+    assert (await _save_daytona(accounts, CAROL_AUTH)).status_code == 403
+    assert (await client.post("/api/account/sandbox-image", headers=CAROL_AUTH)).status_code == 403
 
 
 async def test_keys_need_an_encryption_key_on_the_server(accounts):
@@ -425,3 +468,233 @@ async def test_keys_need_an_encryption_key_on_the_server(accounts):
         "/api/account/tavily-key", headers=ALICE_AUTH, json={"api_key": "tvly-key"}
     )
     assert saved.status_code == 400
+    assert (await _save_daytona(accounts, ALICE_AUTH)).status_code == 400
+    assert accounts.daytona.calls == []
+
+
+async def test_a_daytona_key_builds_the_image_in_the_users_account(accounts):
+    client = accounts.client
+    saved = await _save_daytona(accounts, ALICE_AUTH, f" {ALICE_DAYTONA} ")
+    assert saved.status_code == 200, saved.text
+    assert ALICE_DAYTONA not in saved.text
+    view = saved.json()
+    assert view["daytona_key_hint"] == llm.mask_secret_hint(ALICE_DAYTONA)
+    assert view["sandbox_image"] == {"status": "building", "error": None}
+    assert view["missing"] == ["provider", "primary_model", "sandbox_image"]
+    assert accounts.daytona.made("images.build") == [ALICE_DAYTONA]
+    row = accounts.offline.store.accounts[ALICE.user_id]
+    assert ALICE_DAYTONA not in row.daytona_key_ciphertext
+    assert (row.daytona_project_id, row.image_id) == ("projecta", "img_1")
+
+    # Fleet asks Daytona again whenever the page does, until the build ends.
+    accounts.daytona.image.status = "ready"
+    ready = (await client.get("/api/account", headers=ALICE_AUTH)).json()
+    assert ready["sandbox_image"]["status"] == "ready"
+    calls = len(accounts.daytona.calls)
+    await client.get("/api/account", headers=ALICE_AUTH)
+    assert len(accounts.daytona.calls) == calls
+
+
+async def test_a_failed_build_says_why_and_can_be_retried(accounts):
+    client = accounts.client
+    await _save_daytona(accounts, ALICE_AUTH)
+    accounts.daytona.image.status = "failed"
+    accounts.daytona.image.last_build = SimpleNamespace(cause="build_deadline")
+    failed = (await client.get("/api/account", headers=ALICE_AUTH)).json()["sandbox_image"]
+    assert failed == {"status": "failed", "error": "the build ran out of time"}
+
+    retried = await client.post("/api/account/sandbox-image", headers=ALICE_AUTH)
+    assert retried.json()["sandbox_image"]["status"] == "building"
+    assert len(accounts.daytona.made("images.delete")) == 1
+
+    accounts.daytona.image = None
+    accounts.daytona.build_error = DaytonaError("monthly budget reached")
+    refused = await client.post("/api/account/sandbox-image", headers=ALICE_AUTH)
+    assert refused.status_code == 200
+    assert "monthly budget reached" in refused.json()["sandbox_image"]["error"]
+
+
+async def test_an_image_from_an_earlier_version_is_outdated(accounts):
+    await _ready(accounts, ALICE_AUTH)
+    accounts.offline.store.accounts[ALICE.user_id].image_name = "fleet-rlm-earlier"
+    view = (await accounts.client.get("/api/account", headers=ALICE_AUTH)).json()
+    assert view["sandbox_image"]["status"] == "outdated"
+    assert view["missing"] == ["sandbox_image"]
+    refused = await _chat(accounts, ALICE_AUTH)
+    assert refused.status_code == 409 and "image" in refused.json()["detail"]
+
+
+async def test_a_daytona_key_that_cannot_work_is_not_saved(accounts):
+    accounts.daytona.revoked.add(ALICE_DAYTONA)
+    rejected = await _save_daytona(accounts, ALICE_AUTH)
+    assert rejected.status_code == 422
+    accounts.daytona.revoked.clear()
+    accounts.daytona.permissions = ("write:sandboxes", "write:images")
+    lacking = await _save_daytona(accounts, ALICE_AUTH)
+    assert lacking.status_code == 422
+    assert "delete:sandboxes, delete:images" in lacking.json()["detail"]
+    assert ALICE.user_id not in accounts.offline.store.accounts
+
+
+async def test_a_turn_waits_for_the_daytona_key_and_image(accounts):
+    store = accounts.offline.store
+    await _ready(accounts, ALICE_AUTH)
+    row = store.accounts[ALICE.user_id]
+    row.image_status = accounts.daytona.image.status = "building"
+    building = await _chat(accounts, ALICE_AUTH)
+    assert building.status_code == 409 and "still building" in building.json()["detail"]
+
+    ciphertext, row.daytona_key_ciphertext = row.daytona_key_ciphertext, "unreadable"
+    unreadable = await _chat(accounts, ALICE_AUTH)
+    assert unreadable.status_code == 409 and "Enter it again" in unreadable.json()["detail"]
+    row.daytona_key_ciphertext = ciphertext
+
+    removed = await accounts.client.delete("/api/account/daytona-key", headers=ALICE_AUTH)
+    assert removed.json()["daytona_key_hint"] is None
+    assert removed.json()["sandbox_image"] is None
+    missing = await _chat(accounts, ALICE_AUTH)
+    assert missing.status_code == 409 and "Daytona key" in missing.json()["detail"]
+    assert store.active is None
+    accounts.offline.daytona.v2.get.assert_not_awaited()
+
+
+async def test_sandbox_failures_point_to_the_users_own_account():
+    error = SandboxStartupError("private provider diagnostics")
+    message = turn_state.turn_failure_message(error, None, is_admin=False, own_keys=True)
+    assert "your Daytona account" in message
+    assert "administrator" not in message and "private" not in message
+
+
+async def test_a_turn_replaces_a_sandbox_that_another_account_holds(accounts, monkeypatch):
+    """After a transfer or an admin change, each account keeps to its own sandboxes."""
+    offline, daytona = accounts.offline, accounts.daytona
+    await _ready(accounts, ALICE_AUTH)
+    session = offline.store.session
+    created = []
+
+    async def allocate(client, settings, _name, *, recovering):
+        created.append((settings.daytona_api_key.get_secret_value(), settings.daytona_region))
+        assert not recovering
+        return SimpleNamespace(id=f"sandbox-{len(created)}", state="started", v2=client)
+
+    monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", allocate)
+    monkeypatch.setattr(turn_workspace, "prepare_sandbox", AsyncMock())
+    monkeypatch.setattr(
+        agent,
+        "run_workspace_task",
+        AsyncMock(return_value=dspy.Prediction(answer="Done", artifact_paths=[])),
+    )
+    servers_sandbox = session.daytona_sandbox_id
+    assert servers_sandbox and session.sandbox_user_id is None
+    daytona.calls.clear()
+    assert (await _chat(accounts, ALICE_AUTH)).status_code == 200
+    assert created == [(ALICE_DAYTONA, None)]
+    assert (session.daytona_sandbox_id, session.sandbox_user_id) == ("sandbox-1", ALICE.user_id)
+    offline.daytona.v2.delete.assert_awaited_once_with(servers_sandbox, timeout=30)
+    assert daytona.made("delete") == [] and daytona.open == 0
+
+    # Carol is an administrator, so her turn goes back to the server's account.
+    assert (await _chat(accounts, CAROL_AUTH)).status_code == 200
+    server_key = api.app.state.runtime.settings.daytona_api_key.get_secret_value()
+    assert created[1][0] == server_key != ALICE_DAYTONA
+    assert session.sandbox_user_id is None
+    assert daytona.made("delete") == [ALICE_DAYTONA]
+
+
+async def test_a_deleted_image_is_noticed_when_a_sandbox_fails_to_start(accounts, monkeypatch):
+    await _ready(accounts, ALICE_AUTH)
+    accounts.offline.store.session.daytona_sandbox_id = None
+    refusal = SandboxStartupError("Daytona workspace allocation failed")
+    monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", AsyncMock(side_effect=refusal))
+
+    async def status() -> str:
+        view = (await accounts.client.get("/api/account", headers=ALICE_AUTH)).json()
+        return view["sandbox_image"]["status"]
+
+    # Another cause, such as a Daytona limit, leaves the image alone.
+    assert "your Daytona account" in (await _chat(accounts, ALICE_AUTH)).text
+    assert await status() == "ready"
+    accounts.daytona.image = None
+    assert "your Daytona account" in (await _chat(accounts, ALICE_AUTH)).text
+    assert await status() == "failed"
+    assert (await _chat(accounts, ALICE_AUTH)).status_code == 409
+
+
+async def test_changing_the_daytona_key_drops_the_sandboxes_it_paid_for(accounts):
+    client, daytona = accounts.client, accounts.daytona
+    await _ready(accounts, ALICE_AUTH)
+    session = accounts.offline.store.session
+    session.sandbox_user_id = ALICE.user_id
+    held = session.daytona_sandbox_id
+
+    accounts.offline.store.active = uuid4()
+    for refused in (
+        await _save_daytona(accounts, ALICE_AUTH, "alice-second-credential-projecta"),
+        await client.delete("/api/account/daytona-key", headers=ALICE_AUTH),
+    ):
+        assert refused.status_code == 409 and "running turn" in refused.json()["detail"]
+    accounts.offline.store.active = None
+
+    # A new key for the same Daytona project still reaches them.
+    second = "alice-second-credential-projecta"
+    assert (await _save_daytona(accounts, ALICE_AUTH, second)).status_code == 200
+    assert session.daytona_sandbox_id == held and daytona.made("delete") == []
+
+    third = await _save_daytona(accounts, ALICE_AUTH, "alice-third-credential-projectb")
+    assert third.status_code == 200
+    assert session.daytona_sandbox_id is None and session.sandbox_user_id is None
+    assert daytona.made("delete") == [second]
+
+
+async def test_files_come_only_from_the_accounts_own_sandbox(accounts, monkeypatch):
+    listing = AsyncMock(return_value=[{"path": "repo/a.py", "size_bytes": 1, "revision": "r"}])
+    monkeypatch.setattr("fleet_rlm.http.files.list_workspace_files", listing)
+    await _ready(accounts, ALICE_AUTH)
+    path = f"{accounts.base}/workspace"
+    session = accounts.offline.store.session
+    assert session.daytona_sandbox_id and session.sandbox_user_id is None
+    assert (await accounts.client.get(path, headers=ALICE_AUTH)).json() == []
+    listing.assert_not_awaited()
+
+    session.sandbox_user_id = ALICE.user_id
+    accounts.daytona.calls.clear()
+    [entry] = (await accounts.client.get(path, headers=ALICE_AUTH)).json()
+    assert entry["path"] == "repo/a.py"
+    assert accounts.daytona.made("get") == [ALICE_DAYTONA] and accounts.daytona.open == 0
+    accounts.offline.daytona.v2.get.assert_not_awaited()
+
+
+@pytest.mark.parametrize("key_state", ["working", "revoked", "removed"])
+async def test_deleting_a_thread_uses_the_account_that_holds_its_sandbox(
+    accounts, monkeypatch, key_state
+):
+    await _ready(accounts, ALICE_AUTH)
+    runtime = api.app.state.runtime
+    if key_state == "revoked":
+        accounts.daytona.revoked.add(ALICE_DAYTONA)
+    if key_state == "removed":
+        accounts.offline.store.accounts.pop(ALICE.user_id)
+    accounts.daytona.calls.clear()
+    await session_cleanup._delete_sandbox(runtime, ALICE.user_id, "sandbox-a", "fleet-pending")
+    expected = {"working": 1, "revoked": 1, "removed": 0}[key_state]
+    assert len(accounts.daytona.made("delete")) == expected
+    accounts.offline.daytona.v2.delete.assert_not_awaited()
+
+
+async def test_the_image_name_follows_its_inputs(monkeypatch, tmp_path):
+    name = sandbox_image.user_image_name()
+    sandbox_image.user_image_name.cache_clear()
+    assert sandbox_image.user_image_name() == name
+    build = sandbox_image.image_context
+
+    def changed(root):
+        context = build(root)
+        (context / "backend/snapshot/Dockerfile").write_text("FROM scratch")
+        return context
+
+    monkeypatch.setattr(sandbox_image, "image_context", changed)
+    sandbox_image.user_image_name.cache_clear()
+    try:
+        assert sandbox_image.user_image_name() != name
+    finally:
+        sandbox_image.user_image_name.cache_clear()

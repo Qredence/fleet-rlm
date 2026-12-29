@@ -14,7 +14,7 @@ from dotenv import dotenv_values
 from packaging.requirements import Requirement
 from typer.testing import CliRunner
 
-from fleet_rlm import cli, interpreter, onboarding
+from fleet_rlm import cli, interpreter, onboarding, sandbox_image
 from fleet_rlm import db as store
 from fleet_rlm.config import Settings, image_name
 from fleet_rlm.db.projects import ProjectError
@@ -200,8 +200,8 @@ def test_unreachable_pypi_never_blocks_serving(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_image_context_matches_the_dockerfile_paths(tmp_path: Path) -> None:
-    root = cli.image_context(tmp_path / "context")
-    dockerfile = (root / cli.IMAGE_DOCKERFILE).read_text()
+    root = sandbox_image.image_context(tmp_path / "context")
+    dockerfile = (root / sandbox_image.IMAGE_DOCKERFILE).read_text()
     assert "COPY backend/snapshot/requirements.lock" in dockerfile
     assert "COPY backend/skills/" in dockerfile
     assert (root / "backend/snapshot/requirements.lock").is_file()
@@ -611,3 +611,27 @@ def test_auth_transfer_projects_handles_project_error(
     assert result.exit_code == 1
     assert "Refused by store" in result.output
     assert state["disposed"] is True
+
+
+def test_auth_delete_keys_reports_what_it_erased_or_why_not(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleet_rlm import maintenance
+
+    _configure()
+    erased: list[str] = []
+
+    async def erase(_settings: Settings, user_id: str) -> int:
+        if erased:
+            raise store.AccountConflictError("Wait for the running turn to finish, then try again.")
+        erased.append(user_id)
+        return 2
+
+    monkeypatch.setattr(maintenance, "erase_keys_command", erase)
+    first = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "alice"])
+    assert first.exit_code == 0, first.output
+    assert erased == ["neon:alice"] and "2 model provider(s)" in first.output
+    busy = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "alice"])
+    assert busy.exit_code == 1 and "running turn" in busy.output
+    shared = runner.invoke(cli.app, ["auth", "delete-keys", "--user", "fleet:workspace"])
+    assert shared.exit_code == 1

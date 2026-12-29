@@ -13,10 +13,12 @@ from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
 from ... import agent, memory, rlm, tools, ui_stream, workspace_files
 from ... import db as store
+from ...accounts import open_daytona
 from ...activity import RunActivity
 from ...config import Settings
 from ...interpreter import (
     WORKSPACE,
+    AsyncDaytona,
     AsyncSandbox,
     discard_sandbox,
     make_interpreter_factory,
@@ -136,6 +138,7 @@ class TurnExecution:
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
         # How far the turn got. Only a turn that fails or stops reads these back.
         self.stage = "prepare"
+        self.daytona: AsyncDaytona | None = None
         self.sandbox_id: str | None = None
         self.project: ProjectFiles | None = None
         self.primary_model: str | None = None
@@ -192,8 +195,14 @@ class TurnExecution:
             self.activity.step("sandbox") as (_, info),
             workspace_span("daytona.sandbox.acquire") as span,
         ):
+            assert self.daytona is not None
             sandbox = await chat_sandbox(
-                self.runtime, session, settings, owner_run_id=self.turn.run_id
+                self.runtime,
+                session,
+                settings,
+                owner_run_id=self.turn.run_id,
+                account=self.turn.account,
+                daytona=self.daytona,
             )
             # The sandbox is discarded with this turn unless its files are restored.
             self.sandbox_id = self.turn.sandbox_for_cleanup = sandbox.id
@@ -523,8 +532,8 @@ class TurnExecution:
     async def finalize(self, outcome: _Outcome) -> tuple[_Outcome, list[dict]]:
         outcome, owned, frames = await self.settle(outcome)
         with workspace_span("fleet.workspace.cleanup"):
-            if owned and self.turn.sandbox_for_cleanup is not None:
-                await discard_sandbox(self.runtime.daytona, self.turn.sandbox_for_cleanup)
+            if owned and self.turn.sandbox_for_cleanup is not None and self.daytona is not None:
+                await discard_sandbox(self.daytona, self.turn.sandbox_for_cleanup)
         self.record_outcome(outcome)
         return outcome, frames
 
@@ -554,20 +563,25 @@ class TurnExecution:
 
     async def execute(self) -> list[dict]:
         outcome = _Outcome("failed", self.stage)
-        try:
-            answer = await self.respond()
-            outcome = _Outcome("completed", self.stage, answer)
-        except asyncio.CancelledError:
-            outcome = _Outcome("cancelled", self.stage, error_type="CancelledError")
-            raise
-        except Exception as error:
-            outcome = self.failure(error)
-            if outcome.status == "cancelled":
-                raise asyncio.CancelledError from error
-            _LOG.warning("Turn %s failed (%s)", self.turn.run_id, outcome.error_type)
-        finally:
-            self.turn.finalizing = True
-            outcome, frames = await self.finalize(outcome)
+        # A user's Daytona client closes after the cleanup that needs it.
+        async with AsyncExitStack() as clients:
+            try:
+                self.daytona = await clients.enter_async_context(
+                    open_daytona(self.runtime, self.turn.account)
+                )
+                answer = await self.respond()
+                outcome = _Outcome("completed", self.stage, answer)
+            except asyncio.CancelledError:
+                outcome = _Outcome("cancelled", self.stage, error_type="CancelledError")
+                raise
+            except Exception as error:
+                outcome = self.failure(error)
+                if outcome.status == "cancelled":
+                    raise asyncio.CancelledError from error
+                _LOG.warning("Turn %s failed (%s)", self.turn.run_id, outcome.error_type)
+            finally:
+                self.turn.finalizing = True
+                outcome, frames = await self.finalize(outcome)
         self.turn.permit.release()
         if outcome.answer is not None:
             self.follow_up(outcome.answer)

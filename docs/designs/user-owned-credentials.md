@@ -21,9 +21,9 @@
 `accounts.py` decides whose keys a request uses. `Account.owner` is a user ID, or empty for the server's keys.
 
 * Every function in `http/models.py` that opens a model **requires** an account, so the type checker reports a caller that forgets it.
-* `Account.scope` removes the server's model, gateway and Tavily keys from the settings a user's work receives.
+* `Account.scope` removes the server's model, gateway, Tavily and Daytona keys from the settings a user's work receives.
 * That isn't enough alone, because DSPy also reads keys and addresses from the environment, such as `TYPESAFE_API_KEY` and `OPENAI_BASE_URL`. A user account therefore accepts only `provider/<id>/<model>` choices from its own providers. Each is opened with an explicit key and the provider's official address.
-* A missing model or unreadable key refuses the turn with `409` before a run exists.
+* A missing model or key, an unreadable key, or a sandbox image that isn't ready refuses the turn with `409` before a run exists.
 * A thread can still name a server model, or another user's provider, after a project transfer or a change of admin status. That choice is ignored and the user's primary model answers.
 
 ## Storage
@@ -37,6 +37,17 @@ Migration `0034_user_accounts` adds:
 Keys are encrypted with `FLEET_CREDENTIALS_ENCRYPTION_KEY`, as provider keys already were. The API returns only a hint, such as `sk-...9a4f`. A user's keys are also removed from activity, transcripts and traces.
 
 There is no downgrade. Restore a backup branch instead.
+
+## Sandboxes in the user's Daytona account
+
+* **Client:** `accounts.open_daytona` returns the server's shared client, or opens one with the user's key. A turn holds it until its cleanup ends.
+* **Key:** saving a key checks it with Daytona. It needs `write:sandboxes`, `delete:sandboxes`, `write:images` and `delete:images`.
+* **Image:** Daytona builds Fleet's image in the user's account, in their default region. Fleet stores the image ID and asks for its status when the page or a turn needs it, so a restart loses nothing. The name is a hash of the build inputs. A release that changes them asks the user to build again.
+* **Ownership:** `sessions.sandbox_user_id` is written before the sandbox is created. After a project transfer or a change of admin status, the next turn unlinks the old sandbox, deletes it with the key of the account that holds it, and creates one in its own. Until then, file browsing shows only stored files.
+* **Changing the key:** refused while one of the user's turns runs. A key for the same Daytona project keeps its sandboxes and image. Otherwise Fleet unlinks the sandboxes and deletes them with the old key.
+* **Revoked or removed key:** deleting a thread still completes. Fleet can't delete the sandbox, so it expires. By default that takes 15 idle minutes, and 8 hours at most.
+
+`fleet-rlm auth delete-keys --user <sub>` erases everything a user saved.
 
 ## Official addresses only
 

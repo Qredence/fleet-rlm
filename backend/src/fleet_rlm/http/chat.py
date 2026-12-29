@@ -20,6 +20,7 @@ from ..accounts import Account, require_account_keys
 from ..config import Settings
 from ..db import projects as project_store
 from ..runtime import Runtime
+from ..sandbox_image import require_user_sandbox
 from ..skills import (
     SkillRegistry,
     explicit_skill_pins,
@@ -117,6 +118,7 @@ async def _prepare_turn(
     keys = await require_account_keys(
         runtime.sessionmaker, runtime.settings, account, member.model_override
     )
+    await require_user_sandbox(runtime, account)
     settings = account.scope(runtime.settings)
     permit = await _acquire_turn_permit(request, runtime.turn_semaphore)
     try:
@@ -243,6 +245,7 @@ async def _acquire_root(
                 user_id=user_id,
                 max_concurrent_turns_per_user=runtime.settings.max_concurrent_turns_per_user,
                 models=account.models,
+                daytona_key=account.daytona_key_ciphertext,
             )
         except store.TurnConflictError as error:
             # Try once more after ending a turn whose worker is gone.
