@@ -212,12 +212,7 @@ async def test_verifier_accepts_neon_auth_shape_and_ignores_role_and_email_verif
 async def test_verifier_rejects_bad_tokens_and_enforces_fail_closed_bans() -> None:
     now = datetime.now(UTC)
     private_key, jwk = _make_ed25519_keypair("kid-1")
-    requests = 0
-
-    def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal requests
-        requests += 1
-        return httpx.Response(200, json={"keys": [jwk]})
+    handler = AsyncMock(return_value=httpx.Response(200, json={"keys": [jwk]}))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         verifier = NeonAuthVerifier(
@@ -233,14 +228,14 @@ async def test_verifier_rejects_bad_tokens_and_enforces_fail_closed_bans() -> No
             await verifier.verify(hs256)
         assert exc.value.status == 401
         assert exc.value.headers == {"WWW-Authenticate": "Bearer"}
-        assert requests == 0
+        handler.assert_not_called()
 
         # Invalid kid pattern rejected with 401 before network call.
         bad_kid = _sign_jwt(private_key, kid="../evil", claims=_base_claims(now))
         with pytest.raises(AuthError) as exc:
             await verifier.verify(bad_kid)
         assert exc.value.status == 401
-        assert requests == 0
+        handler.assert_not_called()
 
         # Bad iss/aud/sub (incl. padded and neon:-prefixed) and expired past leeway -> 401.
         for bad_claims in (
@@ -295,11 +290,8 @@ async def test_verifier_jwks_stale_while_revalidate_503_and_unknown_kid_cooldown
     key1, jwk1 = _make_ed25519_keypair("kid-1")
     key2, jwk2 = _make_ed25519_keypair("kid-2")
     mode = "down"
-    requests = 0
 
-    def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal requests
-        requests += 1
+    def reply(_request: httpx.Request) -> httpx.Response:
         if mode == "down":
             return httpx.Response(502)
         if mode == "empty":
@@ -308,6 +300,7 @@ async def test_verifier_jwks_stale_while_revalidate_503_and_unknown_kid_cooldown
             return httpx.Response(200, json={"keys": [jwk1]})
         return httpx.Response(200, json={"keys": [jwk1, jwk2]})
 
+    handler = AsyncMock(side_effect=reply)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         verifier = NeonAuthVerifier(
             jwks_url=_JWKS_URL,
@@ -332,7 +325,7 @@ async def test_verifier_jwks_stale_while_revalidate_503_and_unknown_kid_cooldown
             return_exceptions=True,
         ):
             assert isinstance(result, AuthServiceUnavailableError)
-        assert requests == 1
+        handler.assert_awaited_once()
 
         # Empty key set with empty cache -> 503.
         clock_value += UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS
@@ -344,32 +337,32 @@ async def test_verifier_jwks_stale_while_revalidate_503_and_unknown_kid_cooldown
         clock_value += UNKNOWN_KID_REFRESH_COOLDOWN_SECONDS
         mode = "k1"
         assert (await verifier.verify(token1)).user_id == "neon:usr_alice_123"
-        requests_after_seed = requests
+        handler.reset_mock()
 
         # Unknown kid triggers one forced refresh; repeating inside cooldown does not refetch.
         with pytest.raises(AuthError) as auth_exc:
             await verifier.verify(token2)
         assert auth_exc.value.status == 401
-        assert requests == requests_after_seed + 1
+        handler.assert_awaited_once()
 
         clock_value += 5.0
         with pytest.raises(AuthError):
             await verifier.verify(token2)
-        assert requests == requests_after_seed + 1
+        handler.assert_awaited_once()
 
         # After 10s cooldown, unknown kid triggers a forced refresh and picks up kid-2.
         mode = "k12"
         clock_value += 6.0
         assert (await verifier.verify(token2)).user_id == "neon:usr_alice_123"
-        assert requests == requests_after_seed + 2
+        assert handler.await_count == 2
 
         # Concurrent requests past TTL share one single-flight refresh; failure serves stale keys.
         mode = "down"
         clock_value += 120.0
-        before_stale = requests
+        handler.reset_mock()
         results = await asyncio.gather(verifier.verify(token1), verifier.verify(token2))
         assert [r.user_id for r in results] == ["neon:usr_alice_123", "neon:usr_alice_123"]
-        assert requests == before_stale + 1
+        handler.assert_awaited_once()
 
         # Cold cache + unknown kid triggers exactly one JWKS fetch (no back-to-back refetch).
         cold_requests = 0

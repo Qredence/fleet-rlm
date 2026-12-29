@@ -451,6 +451,11 @@ async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(
     assert "[REDACTED]" in serialized
 
     # With tracing disabled, even an active global MlflowCallback exports no trace.
+    def trace_ids():
+        mlflow.flush_trace_async_logging()
+        return {t.info.trace_id for t in mlflow.search_traces(locations=["0"], return_type="list")}
+
+    before_disabled = trace_ids()
     disabled_runtime = replace(
         runtime,
         settings=runtime.settings.model_copy(update={"mlflow_tracking_uri": None}),
@@ -461,17 +466,7 @@ async def test_refine_turn_uses_redacted_mlflow_trace_and_disables_history(
             "/api/memories", json={"session_id": str(session_id), "run_id": str(run_id)}
         )
     assert untraced.status_code == 200
-    mlflow.flush_trace_async_logging()
-    assert (
-        len(
-            mlflow.search_traces(
-                locations=["0"],
-                return_type="list",
-                filter_string=f"tag.`fleet.run_id` = '{run_id}'",
-            )
-        )
-        == 1
-    )
+    assert trace_ids() == before_disabled
     assert sub_lm.history == []
     assert decision_lm.history == []
     assert len(GLOBAL_HISTORY) == before_global_history
