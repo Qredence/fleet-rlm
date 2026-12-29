@@ -952,7 +952,8 @@ async def test_users_cannot_reach_each_others_providers(accounts):
         path = f"/api/providers/{other}"
         renamed = await client.patch(path, headers=headers, json={"name": "Taken"})
         assert renamed.status_code == 404
-        assert (await client.delete(path, headers=headers)).status_code == 404
+        deletion = await client.delete(path, headers=headers)
+        assert deletion.status_code == 404
         assert (await client.post(f"{path}/models", headers=headers)).status_code == 404
         probe = await client.post(
             "/api/providers/probe", headers=headers, json={"provider_id": other}
@@ -1284,7 +1285,8 @@ async def test_offline_non_admin_gates_on_providers_optimize_settings_and_skills
     assert (
         await client.patch("/api/settings", json={"rlm_max_iters": 10}, headers=ALICE_AUTH)
     ).status_code == 403
-    assert (await client.delete("/api/settings", headers=ALICE_AUTH)).status_code == 403
+    deletion = await client.delete("/api/settings", headers=ALICE_AUTH)
+    assert deletion.status_code == 403
 
     # Global skill install/delete are admin-only; global install rejects before touching S3.
     offline.storage.download.reset_mock()
@@ -1300,7 +1302,8 @@ async def test_offline_non_admin_gates_on_providers_optimize_settings_and_skills
     )
     assert resp.status_code == 403
     offline.storage.download.assert_not_awaited()
-    assert (await client.delete("/api/skills/anything", headers=ALICE_AUTH)).status_code == 403
+    deletion = await client.delete("/api/skills/anything", headers=ALICE_AUTH)
+    assert deletion.status_code == 403
 
 
 async def test_offline_chat_semaphore_checked_after_membership(offline, monkeypatch):
@@ -1413,7 +1416,8 @@ async def test_private_skill_survives_global_install_and_removal(offline):
     assert (await client.post("/api/skills", headers=CAROL_AUTH, json=publish)).status_code == 201
     assert (await client.post("/api/skills", headers=ALICE_AUTH, json=install)).status_code == 201
     store.project.default_pins = ["shared-name"]
-    assert (await client.delete(route, headers=CAROL_AUTH)).status_code == 204
+    deletion = await client.delete(route, headers=CAROL_AUTH)
+    assert deletion.status_code == 204
     assert (await client.get(route, headers=CAROL_AUTH)).status_code == 404
     assert (await client.get(route, headers=ALICE_AUTH, params=project)).json()[
         "body"

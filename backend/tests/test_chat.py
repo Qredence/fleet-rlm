@@ -79,11 +79,13 @@ async def test_thread_upload_chat_replay_and_retry_deletion(offline, monkeypatch
     offline.daytona.v2.delete.side_effect = interpreter.DaytonaError(
         "Gateway down", status_code=503
     )
-    assert (await client.delete(path)).status_code == 503
+    deletion = await client.delete(path)
+    assert deletion.status_code == 503
     assert (await client.get(path)).json()["deleting"]
     assert (await client.get(path + "/files")).status_code == 404
     offline.daytona.v2.delete.side_effect = None
-    assert (await client.delete(path)).status_code == 204
+    deletion = await client.delete(path)
+    assert deletion.status_code == 204
     assert (await client.get(path)).status_code == 404
 
 
@@ -752,11 +754,13 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
     finally:
         proceed.set()
     assert (await uploading).status_code == 409
-    assert (await offline.client.delete(base)).status_code == 409
+    deletion = await offline.client.delete(base)
+    assert deletion.status_code == 409
     offline.store.active_by_session.pop(sid)
     listed = (await offline.client.get(base + "/files")).json()
     assert [file["path"] for file in listed] == ["files/sales.csv"]
-    assert (await offline.client.delete(base)).status_code == 204
+    deletion = await offline.client.delete(base)
+    assert deletion.status_code == 204
 
 
 async def test_session_conflict_retries_once_and_releases_capacity(offline, monkeypatch):
@@ -1214,8 +1218,10 @@ async def test_install_skill_artifact_is_immediately_available_to_new_turns(
     offline.storage.objects[artifact.object_key] = different
     assert (await offline.client.post(endpoint, json=install)).status_code == 409
     assert offline.store.skills[(None, "receipt-check")] == content
-    assert (await offline.client.delete(preview.request.url)).status_code == 204
-    assert (await offline.client.delete(preview.request.url)).status_code == 404
+    deletion = await offline.client.delete(preview.request.url)
+    assert deletion.status_code == 204
+    deletion = await offline.client.delete(preview.request.url)
+    assert deletion.status_code == 404
     assert (await offline.client.get(preview.request.url)).status_code == 404
 
 

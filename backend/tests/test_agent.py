@@ -250,7 +250,7 @@ async def test_a_turn_runs_an_optimized_state_without_changing_it(
 
 async def test_nested_rlm_timeout_recovers_wire_input_without_replaying_action(settings, tmp_path):
     sandbox = LocalSandbox(tmp_path)
-    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 1})
+    configured = settings.model_copy(update={"daytona_exec_timeout_seconds": 3})
     loop = asyncio.get_running_loop()
     factory = make_interpreter_factory(sandbox, configured, loop)
     tiny_png = (

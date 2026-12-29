@@ -193,7 +193,8 @@ async def test_saved_files_share_one_object_and_outlive_their_thread(project):
         assert (await c.post(t.files, json=body)).json() == response.json()
     assert source["id"] in saved and (await c.get(t.files)).json()["revision"] == 3
 
-    assert (await c.delete(t.session)).status_code == 204
+    deletion = await c.delete(t.session)
+    assert deletion.status_code == 204
     await sweep(t)
     assert len(t.storage.objects) == 3
     for file_id, content in saved.items():
