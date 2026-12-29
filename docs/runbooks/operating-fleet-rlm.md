@@ -82,7 +82,7 @@ Fleet supports three mutually exclusive workspace authentication modes: `local` 
 1. Drain older workers and take a Neon snapshot before migrating.
 2. Run `fleet-rlm migrate` to apply `0033_neon_auth_tenancy`, which creates `project_members` and backfills all pre-existing projects under `fleet:workspace`, and `0034_user_accounts`, which stores users' own keys and model choices. (`ALTER DEFAULT PRIVILEGES` already grants DML on `public` tables to `app_runtime`; verify permissions with [Rehearse Neon roles](#rehearse-neon-roles).)
 3. Enable Neon Auth on the target branch, register Trusted Domains, configure custom SMTP, set `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), optionally set `FLEET_MAX_CONCURRENT_TURNS_PER_USER=2`, and start Fleet with `--proxy-headers --forwarded-allow-ips <ingress-cidr>`.
-4. Sign up in Fleet as the initial operator, copy your subject ID (`sub`) from the Neon Console or `GET /api/auth/me`, add it to `FLEET_ADMIN_USER_IDS`, and restart Fleet.
+4. Sign up in Fleet as the initial operator (unless anyone may join, follow [Close sign-ups](#close-sign-ups) before you open Fleet to others), copy your subject ID (`sub`) from the Neon Console or `GET /api/auth/me`, add it to `FLEET_ADMIN_USER_IDS`, and restart Fleet.
 5. Reassign legacy `fleet:workspace` projects (archived projects are included) once the target user has signed up:
 
 ```sh
@@ -112,6 +112,18 @@ fleet-rlm auth delete-keys --user <sub>
 ```
 
 This deletes the model providers, Daytona key, Tavily key and model choices that the user saved, then their sandboxes. It refuses while one of their turns runs. Their projects, threads and files stay. The sandbox image stays in their Daytona account. See [user-owned credentials](../designs/user-owned-credentials.md).
+
+### Close sign-ups
+
+Neon Auth accepts new accounts from anyone who can reach its URL. New users can't spend the host's model, Daytona, TypeSafe or Tavily keys, because everyone except administrators brings their own. They still use your database, storage and server. To limit Fleet to known people:
+
+1. Keep Fleet reachable only by you until the last step.
+2. Create the accounts you need. Then change these settings on the target branch:
+   - **Email and password:** disable sign-up. Existing accounts keep signing in.
+   - **Magic link:** disable the plugin. Fleet doesn't use it.
+   - **Social providers:** list every configured provider and remove them all. Google is on by default, through a shared provider. Fleet doesn't use any.
+3. Check that `POST ${NEON_AUTH_BASE_URL}/sign-up/email` returns `EMAIL_PASSWORD_SIGN_UP_DISABLED`, `/sign-in/social` returns `PROVIDER_NOT_SUPPORTED` for each provider you removed, and `/sign-in/magic-link` returns `404`. `/email-otp/send-verification-otp` returns success for an unknown address but issues no code. **Create account** stays visible in Fleet and shows an error.
+4. Review the branch's Neon Auth users. Closing sign-ups doesn't remove existing accounts, so delete or ban any that you don't recognize. Tokens they already hold work for up to 15 minutes and 30 seconds more. Wait that long, then open Fleet to everyone.
 
 ### Rollback
 
