@@ -1,0 +1,23 @@
+frontend/src/components/agent/SettingRow.tsx
+  s_0d9cf06fb04b77::t_9a4a44eef4062f 16,20
+frontend/src/components/agent/SettingsDialogBody.tsx
+  s_0d9cf06fb04b77::t_503cb51052bae6 66
+frontend/src/components/agent/AccountSettings.tsx
+  s_0d9cf06fb04b77::t_e998372cfe7ded 9,117-119,122,142-143
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a0b2b9df0e4d4ffd99d28a289628c04cb24a81c4",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
