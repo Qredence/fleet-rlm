@@ -141,6 +141,15 @@ async def offline(monkeypatch, tmp_path, tracking_endpoint):
     monkeypatch.setattr(db, "publish_turn_inputs", store.publish_turn_inputs)
     monkeypatch.setattr(db, "delete_unused_objects", AsyncMock(return_value=[]))
     monkeypatch.setattr(db, "start_run", store.start_run)
+    for name in (
+        "get_user_account",
+        "update_user_models",
+        "set_tavily_key",
+        "set_daytona_key",
+        "save_image",
+        "unlink_foreign_sandbox",
+    ):
+        monkeypatch.setattr(db, name, getattr(store, name))
     monkeypatch.setattr(db, "finish_run", finish)
     monkeypatch.setattr(db, "list_session_files", list_files)
     monkeypatch.setattr(db, "get_session_ui_message_page", ui_messages)
@@ -207,6 +216,7 @@ async def workspace_api(postgres, monkeypatch, settings):
     runtime = SimpleNamespace(
         sessionmaker=postgres,
         storage=OfflineStorage(None),
+        daytona=SimpleNamespace(),
         settings=settings.model_copy(update={"api_bearer_token": SecretStr("offline-token")}),
         skills=SkillRegistry(()),
         turn_semaphore=asyncio.Semaphore(2),

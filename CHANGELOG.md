@@ -8,14 +8,22 @@ All notable changes to this project are documented in this file.
 
 ### Upgrade from 0.19.0
 
-1. Back up the database (for example, with a manual Neon snapshot) and drain older workers before migrating. Once `0033_neon_auth_tenancy` is applied, 0.19.0 no longer starts against that database.
+1. Back up the database (for example, with a manual Neon snapshot) and drain older workers before migrating. Once `0033_neon_auth_tenancy` is applied, 0.19.0 no longer starts against that database, and there is no downgrade.
 2. Stop Fleet and run `uv tool upgrade fleet-rlm`, or `uv pip install -U fleet-rlm` in the virtual environment that holds it.
-3. Run `fleet-rlm sandbox` to build `fleet-rlm-0.20.0-dspy-3.5.1`, then `fleet-rlm migrate` (`0033_neon_auth_tenancy` adds `project_members` and assigns every existing project to `fleet:workspace`), then `fleet-rlm serve`. Local installs without a login need nothing else.
-4. Optional: to adopt multi-user **Neon Auth**, configure `NEON_AUTH_BASE_URL` (removing `FLEET_API_BEARER_TOKEN`), register Fleet's origin as a Trusted Domain, configure custom SMTP, set `FLEET_ADMIN_USER_IDS` with operator subject IDs, and transfer legacy projects with `fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub>`. Neon Auth accepts new accounts from anyone by default, and every account uses the host's model and Daytona keys. To restrict access, [close sign-ups](docs/runbooks/operating-fleet-rlm.md#close-sign-ups).
+3. Run `fleet-rlm sandbox` to build `fleet-rlm-0.20.0-dspy-3.5.1`. It saves the image name in `.env`. If `FLEET_DAYTONA_IMAGE` is also set in your shell or deployment, update it there, because that value wins.
+4. Run `fleet-rlm migrate`. `0033_neon_auth_tenancy` adds `project_members` and assigns every existing project to `fleet:workspace`. `0034_user_accounts` adds users' own keys and model choices.
+5. Optional: to adopt multi-user **Neon Auth**, set `NEON_AUTH_BASE_URL`, remove `FLEET_API_BEARER_TOKEN`, and set `FLEET_CREDENTIALS_ENCRYPTION_KEY` so that users can save their keys. Register Fleet's origin as a Trusted Domain and configure custom SMTP.
+6. Start Fleet: `fleet-rlm serve` for a local install, or your existing serving command, with its host and proxy options, for a deployment. Local installs without a login are done.
+7. With Neon Auth, sign up, add your subject ID to `FLEET_ADMIN_USER_IDS` and restart Fleet. Then transfer legacy projects with `fleet-rlm auth transfer-projects --from fleet:workspace --to <target-sub>`. Neon Auth accepts new accounts from anyone by default. To restrict access, [close sign-ups](docs/runbooks/operating-fleet-rlm.md#close-sign-ups) before you open Fleet to others.
 
 ### Added
 
 - Multi-user authentication backed by **Neon Auth (Managed Better Auth)** with `NEON_AUTH_BASE_URL`, `NEON_AUTH_JWKS_URL` (and `FLEET_NEON_AUTH_*` aliases), `FLEET_NEON_AUTH_REQUIRE_EMAIL_VERIFICATION`, `FLEET_ADMIN_USER_IDS`, and `FLEET_MAX_CONCURRENT_TURNS_PER_USER`.
+- Users who sign in with Neon Auth bring their own model provider and Daytona keys, and optional TypeSafe and Tavily keys. Fleet never falls back to the host's keys for them. Accounts in `FLEET_ADMIN_USER_IDS`, and the `local` and `bearer` modes, keep using the host's. See [user-owned credentials](docs/designs/user-owned-credentials.md).
+  - Users set up their providers, models and Daytona key in Settings. The composer says what is missing until they finish.
+  - Their threads run in their own Daytona account, from an image that Fleet builds there.
+  - Their providers use official addresses only. Custom addresses, Ollama, vLLM and Neon AI Gateway stay with administrators.
+  - New `/api/account` endpoints, and `fleet-rlm auth delete-keys --user <sub>` to erase what a user saved.
 - Public `GET /auth-config` (outside `/api/`) and authenticated `GET /api/auth/me` endpoints exposing auth mode and resolved `Principal`.
 - Structural private-by-default project isolation via `project_members` (`0033_neon_auth_tenancy`) with uniform `404` responses for foreign resources and zero Postgres RLS dependency.
 - Operator CLI command `fleet-rlm auth transfer-projects --from <user-id> --to <user-id> [--project-id <uuid>]` for atomic project ownership handoff (including archived projects, refusing projects with active runs).
@@ -24,8 +32,9 @@ All notable changes to this project are documented in this file.
 ### Changed
 
 - Enforced three mutually exclusive workspace auth modes (`local`, `bearer`, `neon_auth`) at startup; `FLEET_PROVIDER_ADMIN_TOKEN` acts as an optional non-tenant `fleet:admin-token` admin credential in `neon_auth` mode.
-- Restricted provider registry (`/api/providers*`), optimization (`/api/optimize*`), workspace settings mutations and operational status (`GET /api/settings` returns `status: null` for non-admins), global Skill install/delete, and global memory mutations to administrators. In `bearer` mode, remote callers always need `FLEET_PROVIDER_ADMIN_TOKEN` for these.
-- Global Skill deletion and LLM provider deletion now remove only the target row without cross-tenant blocking or lock inversions; deleted session model overrides fall back to the workspace default and vanished default Skill pins are ignored at turn admission.
+- `/api/providers*` manages the caller's own providers for Neon Auth users, and the workspace's for administrators.
+- Restricted the workspace's providers, optimization (`/api/optimize*`), workspace settings mutations and operational status (`GET /api/settings` returns `status: null` for non-admins), global Skill install/delete, and global memory mutations to administrators. In `bearer` mode, remote callers always need `FLEET_PROVIDER_ADMIN_TOKEN` for these.
+- Global Skill deletion and LLM provider deletion now remove only the target row without cross-tenant blocking or lock inversions; deleted session model overrides fall back to the default model and vanished default Skill pins are ignored at turn admission.
 
 ### Fixed
 

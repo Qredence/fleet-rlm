@@ -249,7 +249,7 @@ async def test_ignored_handles_provider_errors_and_floating_models(
 
     async def resolve_model(model: str):
         @asynccontextmanager
-        async def fake(_runtime, _effective):
+        async def fake(_runtime, _account, _effective):
             yield dspy.LM(model)
 
         monkeypatch.setattr(http_optimize, "open_decision_lm", fake)
@@ -312,7 +312,7 @@ async def test_ignored_handles_provider_errors_and_floating_models(
     ):
 
         @asynccontextmanager
-        async def fail(_runtime, _effective, err=error):
+        async def fail(_runtime, _account, _effective, err=error):
             raise err
             yield  # pragma: no cover
 
@@ -363,11 +363,11 @@ async def test_overview_uses_active_versions_to_flag_stale_and_legacy_calibratio
         settings=effective, decision_lm=dspy.LM(MODEL), sessionmaker=lambda: session
     )
 
-    async def fake_effective(_runtime):
+    async def fake_effective(_runtime, _account):
         return effective
 
     @asynccontextmanager
-    async def fake_decision_lm(_runtime, _effective):
+    async def fake_decision_lm(_runtime, _account, _effective):
         # This and the Skills need sessions of their own. Holding one meanwhile can empty the pool.
         assert not session.connected
         yield dspy.LM(MODEL)

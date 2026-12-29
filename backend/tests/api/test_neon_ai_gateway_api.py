@@ -14,6 +14,7 @@ import pytest
 from pydantic import SecretStr
 
 from fleet_rlm import api, db, llm
+from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.http import models as http_models
 
 GATEWAY_HOST = "https://br-branch-123-api.ai.us-east-2.aws.neon.tech"
@@ -33,19 +34,21 @@ class _MemoryProviders:
         self.overrides = {k: v for k, v in merged.items() if v is not None}
         return dict(self.overrides)
 
-    async def list(self, _db) -> list[db.LLMProvider]:
+    async def list(self, _db, *, owner) -> list[db.LLMProvider]:
         return sorted(self.rows.values(), key=lambda row: (row.name, row.id))
 
-    async def get(self, _db, provider_id: UUID) -> db.LLMProvider | None:
+    async def get(self, _db, provider_id: UUID, *, owner) -> db.LLMProvider | None:
         return self.rows.get(provider_id)
 
-    async def create(self, _db, **values: Any) -> db.LLMProvider:
+    async def create(self, _db, *, owner, **values: Any) -> db.LLMProvider:
         now = datetime.now(UTC)
         row = db.LLMProvider(id=uuid4(), created_at=now, updated_at=now, **values)
         self.rows[row.id] = row
         return row
 
-    async def update(self, _db, provider_id: UUID, *, expected_updated_at=None, **values: Any):
+    async def update(
+        self, _db, provider_id: UUID, *, owner, expected_updated_at=None, **values: Any
+    ):
         row = self.rows.get(provider_id)
         if row is not None:
             for key, value in values.items():
@@ -53,7 +56,7 @@ class _MemoryProviders:
             row.updated_at = datetime.now(UTC)
         return row
 
-    async def delete(self, _db, provider_id: UUID):
+    async def delete(self, _db, provider_id: UUID, *, owner):
         return self.rows.pop(provider_id, None)
 
 
@@ -254,8 +257,10 @@ async def test_api_branch_env_neon_gateway_provider_crud_ssrf_and_decision_model
     assert GATEWAY_TOKEN not in echoed.text
 
     # 8. Open decision LM resolves compiled TypeSafe route over gateway host.
-    effective = await http_models.effective_settings(api.app.state.runtime)
-    async with http_models.open_decision_lm(api.app.state.runtime, effective) as dlm:
+    effective = await http_models.effective_settings(api.app.state.runtime, SERVER_ACCOUNT)
+    async with http_models.open_decision_lm(
+        api.app.state.runtime, SERVER_ACCOUNT, effective
+    ) as dlm:
         assert dlm.model == "typesafe:typesafeai-jev-1-14-0"
         assert dlm.kwargs["api_base"] == f"{GATEWAY_HOST}/typesafe"
         assert dlm.kwargs["api_key"] == GATEWAY_TOKEN
@@ -310,7 +315,7 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     mixed_status = (await offline.client.get("/api/settings", headers=admin)).json()["status"]
     assert mixed_status["llm_credential_source"] == "workspace_env"
     _, label, owned = await http_models._resolve_chat_model(
-        api.app.state.runtime, mixed_settings, None
+        api.app.state.runtime, SERVER_ACCOUNT, mixed_settings, None
     )
     assert label == f"workspace provider · {mixed_settings.llm_model}"
     assert owned is False
@@ -340,6 +345,7 @@ async def test_api_gateway_settings_status_validation_reasoning_and_patch_transi
     # 4. Direct typesafe provider always exposes role="decision" even for legacy cached rows.
     ts_provider = await store.create(
         None,
+        owner=None,
         name="Direct TypeSafe",
         dialect="typesafe",
         credential_source="explicit",

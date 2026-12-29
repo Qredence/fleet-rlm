@@ -146,6 +146,7 @@ modules = [
     "fleet_rlm.http.providers",
     "fleet_rlm.http.optimize",
     "fleet_rlm.http.auth",
+    "fleet_rlm.http.account",
 ]
 
 [[tool.importlinter.contracts]]
@@ -159,7 +160,8 @@ layers = [
     "api | maintenance",
     "http | optimize",
     "optimize_runs",
-    "ui_stream | session_cleanup | evals",
+    "ui_stream | session_cleanup | sandbox_image | evals",
+    "accounts",
     "datasets | runtime",
     "agent | workspace_files",
     "tools | memory | rlm | skills | interpreter | db | storage",

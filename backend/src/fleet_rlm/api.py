@@ -15,10 +15,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import db as store
 from . import llm, optimize_runs
+from .accounts import AccountNotReadyError
 from .auth import NeonAuthVerifier
 from .config import Settings
 from .db.projects import ProjectError
 from .http import (
+    account,
     auth,
     chat,
     files,
@@ -162,6 +164,8 @@ app = FastAPI(
         RequestValidationError: _invalid_request,
         ProjectError: _project_error,
         store.QuotaExceededError: _quota_exceeded,
+        AccountNotReadyError: _answer(409),
+        store.AccountConflictError: _answer(409),
         store.ProviderConflictError: _answer(409),
         store.SessionNotFoundError: _answer(404, "Session not found"),
         StorageObjectMissing: _answer(404, "File not found"),
@@ -207,6 +211,7 @@ app.add_middleware(WorkspaceAccess)
 api_router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
 for router in (
     auth.router,
+    account.router,
     sessions.router,
     files.router,
     memories.router,

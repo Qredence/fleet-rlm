@@ -13,10 +13,12 @@ from sqlalchemy.exc import DataError, DBAPIError, StatementError
 
 from ... import agent, memory, rlm, tools, ui_stream, workspace_files
 from ... import db as store
+from ...accounts import open_daytona
 from ...activity import RunActivity
 from ...config import Settings
 from ...interpreter import (
     WORKSPACE,
+    AsyncDaytona,
     AsyncSandbox,
     discard_sandbox,
     make_interpreter_factory,
@@ -25,7 +27,7 @@ from ...interpreter import (
 from ...runtime import Runtime
 from ...session_cleanup import sweep_objects
 from ...skills import SkillSelection, load_host_tools, skill_read_tools
-from ...tracing import preview, record
+from ...tracing import model_option_secrets, preview, record
 from ...tracing import span as workspace_span
 from ..models import effective_settings, open_chat_model, open_sub_lm
 from ..publication import result_path
@@ -131,11 +133,12 @@ class TurnExecution:
         self.trace = trace
         self.root_id = str(turn.run_id)
         self.telemetry = rlm.TurnTelemetry()
-        self.activity = RunActivity(secrets=runtime.settings.secrets())
+        self.activity = RunActivity(secrets=(*runtime.settings.secrets(), *turn.account_keys))
         self.stream = ui_stream.UiStream(self.root_id, queue.put)
         self.activity_stream = ui_stream.ActivityStream(self.activity, self.stream)
         # How far the turn got. Only a turn that fails or stops reads these back.
         self.stage = "prepare"
+        self.daytona: AsyncDaytona | None = None
         self.sandbox_id: str | None = None
         self.project: ProjectFiles | None = None
         self.primary_model: str | None = None
@@ -165,7 +168,7 @@ class TurnExecution:
     async def prepare(self) -> _Prepared:
         await self.queue.put(self.stream.start())
         sessionmaker, turn = self.runtime.sessionmaker, self.turn
-        effective = await effective_settings(self.runtime, turn.settings_snapshot)
+        effective = await effective_settings(self.runtime, turn.account, turn.settings_snapshot)
         # Read history after starting the run so it includes the previous completed turn.
         async with sessionmaker() as db:
             session = await db.get(store.Session, turn.session_id)
@@ -192,8 +195,14 @@ class TurnExecution:
             self.activity.step("sandbox") as (_, info),
             workspace_span("daytona.sandbox.acquire") as span,
         ):
+            assert self.daytona is not None
             sandbox = await chat_sandbox(
-                self.runtime, session, settings, owner_run_id=self.turn.run_id
+                self.runtime,
+                session,
+                settings,
+                owner_run_id=self.turn.run_id,
+                account=self.turn.account,
+                daytona=self.daytona,
             )
             # The sandbox is discarded with this turn unless its files are restored.
             self.sandbox_id = self.turn.sandbox_for_cleanup = sandbox.id
@@ -303,10 +312,19 @@ class TurnExecution:
         self.stage = "rlm"
         root_lm, self.primary_model = await staged.enter_async_context(
             open_chat_model(
-                self.runtime, settings, session.model_override, session.reasoning_override
+                self.runtime,
+                self.turn.account,
+                settings,
+                session.model_override,
+                session.reasoning_override,
             )
         )
-        sub_lm = await staged.enter_async_context(open_sub_lm(self.runtime, settings))
+        sub_lm = await staged.enter_async_context(
+            open_sub_lm(self.runtime, self.turn.account, settings)
+        )
+        # A key replaced since admission is not among the turn's `account_keys`.
+        for lm in (root_lm, sub_lm):
+            self.activity.protect(*model_option_secrets(lm, None))
         return await agent.run_workspace_task(
             agent.Workspace(
                 settings,
@@ -420,7 +438,12 @@ class TurnExecution:
             error_type=type(cause).__name__,
             message=None
             if cancelled
-            else turn_failure_message(error, self.primary_model, is_admin=self.turn.is_admin),
+            else turn_failure_message(
+                error,
+                self.primary_model,
+                is_admin=self.turn.is_admin,
+                own_keys=self.turn.account.owner is not None,
+            ),
             timed_out=timed_out,
         )
 
@@ -509,8 +532,8 @@ class TurnExecution:
     async def finalize(self, outcome: _Outcome) -> tuple[_Outcome, list[dict]]:
         outcome, owned, frames = await self.settle(outcome)
         with workspace_span("fleet.workspace.cleanup"):
-            if owned and self.turn.sandbox_for_cleanup is not None:
-                await discard_sandbox(self.runtime.daytona, self.turn.sandbox_for_cleanup)
+            if owned and self.turn.sandbox_for_cleanup is not None and self.daytona is not None:
+                await discard_sandbox(self.daytona, self.turn.sandbox_for_cleanup)
         self.record_outcome(outcome)
         return outcome, frames
 
@@ -540,20 +563,25 @@ class TurnExecution:
 
     async def execute(self) -> list[dict]:
         outcome = _Outcome("failed", self.stage)
-        try:
-            answer = await self.respond()
-            outcome = _Outcome("completed", self.stage, answer)
-        except asyncio.CancelledError:
-            outcome = _Outcome("cancelled", self.stage, error_type="CancelledError")
-            raise
-        except Exception as error:
-            outcome = self.failure(error)
-            if outcome.status == "cancelled":
-                raise asyncio.CancelledError from error
-            _LOG.warning("Turn %s failed (%s)", self.turn.run_id, outcome.error_type)
-        finally:
-            self.turn.finalizing = True
-            outcome, frames = await self.finalize(outcome)
+        # A user's Daytona client closes after the cleanup that needs it.
+        async with AsyncExitStack() as clients:
+            try:
+                self.daytona = await clients.enter_async_context(
+                    open_daytona(self.runtime, self.turn.account)
+                )
+                answer = await self.respond()
+                outcome = _Outcome("completed", self.stage, answer)
+            except asyncio.CancelledError:
+                outcome = _Outcome("cancelled", self.stage, error_type="CancelledError")
+                raise
+            except Exception as error:
+                outcome = self.failure(error)
+                if outcome.status == "cancelled":
+                    raise asyncio.CancelledError from error
+                _LOG.warning("Turn %s failed (%s)", self.turn.run_id, outcome.error_type)
+            finally:
+                self.turn.finalizing = True
+                outcome, frames = await self.finalize(outcome)
         self.turn.permit.release()
         if outcome.answer is not None:
             self.follow_up(outcome.answer)

@@ -20,6 +20,7 @@ from fleet_rlm import (
 )
 from fleet_rlm import memory as memories_api
 from fleet_rlm import tools as tool_api
+from fleet_rlm.accounts import SERVER_ACCOUNT
 from fleet_rlm.http import chat as chat_routes
 from fleet_rlm.http import dependencies
 from fleet_rlm.http.turn import execution as turns
@@ -191,7 +192,12 @@ async def test_cancelled_workspace_probe_keeps_pending_reservation(offline, monk
     )
     with pytest.raises(asyncio.CancelledError):
         await turn_workspace.chat_sandbox(
-            api.app.state.runtime, session, offline.settings, owner_run_id=run_id
+            api.app.state.runtime,
+            session,
+            offline.settings,
+            owner_run_id=run_id,
+            account=SERVER_ACCOUNT,
+            daytona=offline.daytona,
         )
     assert session.pending_sandbox_name == f"fleet-{run_id.hex}"
     assert session.daytona_sandbox_id is None
@@ -235,12 +241,22 @@ async def test_zero_db_checkouts_across_storage_and_sandbox_bind_races(offline, 
     first_id = offline.store.active_by_session[sid] = uuid4()
     with pytest.raises(interpreter.SandboxStartupError, match="create response"):
         await turn_workspace.chat_sandbox(
-            api.app.state.runtime, session, offline.settings, owner_run_id=first_id
+            api.app.state.runtime,
+            session,
+            offline.settings,
+            owner_run_id=first_id,
+            account=SERVER_ACCOUNT,
+            daytona=offline.daytona,
         )
     pending = session.pending_sandbox_name
     replacement_id = offline.store.active_by_session[sid] = uuid4()
     sandbox = await turn_workspace.chat_sandbox(
-        api.app.state.runtime, session, offline.settings, owner_run_id=replacement_id
+        api.app.state.runtime,
+        session,
+        offline.settings,
+        owner_run_id=replacement_id,
+        account=SERVER_ACCOUNT,
+        daytona=offline.daytona,
     )
     assert sandbox is recovered and pending == f"fleet-{first_id.hex}"
     assert session.pending_sandbox_name is None and session.daytona_sandbox_id == recovered.id

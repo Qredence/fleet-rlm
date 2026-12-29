@@ -1,6 +1,6 @@
 """Sessions, their runs, and turn history."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import timedelta
 from typing import Any
 from uuid import UUID
@@ -15,10 +15,12 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .accounts import HeldSandbox, unlink_sandbox
 from .core import completed_turns, lock_session, on_conflict, require_running
 from .files import publish_files
 from .models import (
     RUNNING_INDEX,
+    AccountConflictError,
     JsonObject,
     Project,
     ProjectMember,
@@ -30,6 +32,7 @@ from .models import (
     StagedFile,
     TerminalStatus,
     TurnConflictError,
+    UserAccount,
     WorkspaceSettings,
 )
 from .projects import lock_active_project, lock_member, policy_snapshot, share_results
@@ -45,7 +48,7 @@ async def insert_session(
     model_override: str | None = None,
 ) -> Session:
     await lock_active_project(connection, project_id, user_id=user_id)
-    await lock_model_providers(connection, (model_override,))
+    await lock_model_providers(connection, (model_override,), owner=None)
     session = Session(title=title, model_override=model_override, project_id=project_id)
     connection.add(session)
     return session
@@ -112,19 +115,44 @@ async def rebind_session_sandbox(
 
 
 async def reserve_session_sandbox(
-    db: SessionFactory, session_id: UUID, owner_run_id: UUID, *, expected: str | None
+    db: SessionFactory,
+    session_id: UUID,
+    owner_run_id: UUID,
+    *,
+    expected: str | None,
+    sandbox_user_id: str | None,
 ) -> tuple[str, bool]:
-    """Commit the create identity before sending the provider request."""
+    """Commit the create identity before sending the provider request.
+
+    `sandbox_user_id` is whose Daytona account the sandbox is created in. None is the server's.
+    """
     async with db.begin() as connection:
         session = await lock_session(connection, session_id)
         await require_running(connection, session_id, owner_run_id)
         if session.daytona_sandbox_id != expected:
             raise TurnConflictError("Workspace allocation changed while reserving a sandbox")
+        if session.sandbox_user_id != sandbox_user_id:
+            if expected is not None or session.pending_sandbox_name is not None:
+                raise TurnConflictError("Another Daytona account holds this workspace")
+            session.sandbox_user_id = sandbox_user_id
         if session.pending_sandbox_name is not None:
             return session.pending_sandbox_name, True
         name = f"fleet-{owner_run_id.hex}"
         session.pending_sandbox_name = name
         return name, False
+
+
+async def unlink_foreign_sandbox(
+    db: SessionFactory, session_id: UUID, owner_run_id: UUID, *, sandbox_user_id: str | None
+) -> HeldSandbox | None:
+    """Unlink a sandbox that another Daytona account holds, and return it for deletion."""
+    async with db.begin() as connection:
+        session = await lock_session(connection, session_id)
+        await require_running(connection, session_id, owner_run_id)
+        held = session.daytona_sandbox_id or session.pending_sandbox_name
+        if held is None or session.sandbox_user_id == sandbox_user_id:
+            return None
+        return unlink_sandbox(session)
 
 
 async def start_run(
@@ -135,8 +163,14 @@ async def start_run(
     *,
     user_id: str,
     max_concurrent_turns_per_user: int = 0,
+    models: Mapping[str, str] | None = None,
+    daytona_key: str | None = None,
 ) -> Run:
-    """Admit a turn. `admit` checks the frozen project policy and may reject it."""
+    """Admit a turn. `admit` checks the frozen project policy and may reject it.
+
+    `models` are the choices of a user with their own keys. They replace the workspace's.
+    `daytona_key` is that user's encrypted key. It can't change until the turn ends.
+    """
     busy = TurnConflictError(f"Session {session_id} already has a running turn")
     with on_conflict(RUNNING_INDEX, busy):
         async with db.begin() as connection:
@@ -163,6 +197,14 @@ async def start_run(
                 )
                 if int(active or 0) >= max_concurrent_turns_per_user:
                     raise QuotaExceededError(429, "Too many concurrent turns active", retry_after=5)
+            if daytona_key is not None:
+                saved = await connection.scalar(
+                    select(UserAccount.daytona_key_ciphertext)
+                    .where(UserAccount.user_id == user_id)
+                    .with_for_update(read=True)
+                )
+                if saved != daytona_key:
+                    raise AccountConflictError("Your Daytona key just changed. Try again.")
             if session.title == "New session" and not await connection.scalar(
                 select(Run.id).where(Run.session_id == session_id).limit(1)
             ):
@@ -179,8 +221,10 @@ async def start_run(
                 session_id=session_id,
                 prompt=prompt,
                 project_revision=project.revision,
-                # Freeze the nonsecret workspace overrides this turn runs with.
-                settings_snapshot=func.coalesce(overrides.scalar_subquery(), literal({}, JSONB)),
+                # Freeze the nonsecret settings this turn runs with.
+                settings_snapshot=func.coalesce(
+                    overrides.scalar_subquery(), literal({}, JSONB)
+                ).concat(literal(dict(models or {}), JSONB)),
                 project_policy=policy,
             )
             return (await connection.scalars(run.returning(Run))).one()

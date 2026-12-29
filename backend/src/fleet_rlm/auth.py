@@ -59,6 +59,11 @@ class Principal:
     email: str | None = None
     name: str | None = None
 
+    @property
+    def key_owner(self) -> str | None:
+        """The user whose own keys pay for this caller. None means the server's."""
+        return self.user_id if self.auth_kind == "neon_jwt" and not self.is_admin else None
+
 
 class AuthError(Exception):
     def __init__(

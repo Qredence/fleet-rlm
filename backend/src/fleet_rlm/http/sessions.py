@@ -23,7 +23,7 @@ from ..activity import public_transcript
 from ..db.projects import lock_member
 from ..interpreter import DaytonaError, SandboxStartupError
 from ..session_cleanup import release_deleting_session
-from .access import PrincipalDep
+from .access import AccountDep, PrincipalDep
 from .dependencies import DbDep, OptionalText, RuntimeDep, refuse_null, require_idle
 from .models import (
     ChatModel,
@@ -151,14 +151,18 @@ async def get_session(session_id: UUID, db: DbDep, principal: PrincipalDep) -> S
 
 @router.get("/{session_id}/chat-model")
 async def get_chat_model(
-    session_id: UUID, response: Response, runtime: RuntimeDep, principal: PrincipalDep
+    session_id: UUID,
+    response: Response,
+    runtime: RuntimeDep,
+    principal: PrincipalDep,
+    account: AccountDep,
 ) -> ChatModel:
     session = await store.get_session_or_raise(
         runtime.sessionmaker, session_id, user_id=principal.user_id
     )
-    settings = await effective_settings(runtime)
+    settings = await effective_settings(runtime, account)
     model = await primary_chat_model(
-        runtime, settings, session.model_override, fallback_deleted_provider=True
+        runtime, account, settings, session.model_override, fallback_deleted_provider=True
     )
     response.headers["Cache-Control"] = "private, no-store"
     return model.model_copy(update={"effort": applied_effort(model, session.reasoning_override)})
@@ -171,16 +175,20 @@ async def edit_session(
     db: DbDep,
     runtime: RuntimeDep,
     principal: PrincipalDep,
+    account: AccountDep,
 ) -> SessionView:
     changes = payload.model_dump(exclude_unset=True)
+    if override := changes.get("model_override"):
+        account.require_own_model(override)
     conditions = [store.Session.id == session_id, store.Session.deleting.is_(False)]
     if reasoning := payload.reasoning_override:
         session = await store.get_session_or_raise(
             runtime.sessionmaker, session_id, user_id=principal.user_id
         )
-        settings = await effective_settings(runtime)
+        settings = await effective_settings(runtime, account)
         model = await primary_chat_model(
             runtime,
+            account,
             settings,
             changes.get("model_override", session.model_override),
             fallback_deleted_provider="model_override" not in changes,
@@ -197,7 +205,7 @@ async def edit_session(
         )
     async with db.begin():
         await lock_member(db, session_id, user_id=principal.user_id)
-        await store.lock_model_providers(db, (changes.get("model_override"),))
+        await store.lock_model_providers(db, (changes.get("model_override"),), owner=account.owner)
         session = await db.scalar(
             update(store.Session)
             .where(*conditions)
@@ -230,8 +238,11 @@ async def delete_session(session_id: UUID, runtime: RuntimeDep, principal: Princ
             session.deleting = True
         sandbox_id = session.daytona_sandbox_id
         pending_name = session.pending_sandbox_name
+        sandbox_user_id = session.sandbox_user_id
     try:
-        await release_deleting_session(runtime, session_id, sandbox_id, pending_name)
+        await release_deleting_session(
+            runtime, session_id, sandbox_id, pending_name, sandbox_user_id
+        )
     except (DaytonaError, SandboxStartupError) as error:
         raise HTTPException(503, "Workspace deletion can be retried") from error
 

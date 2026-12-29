@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 from .. import db as store
+from .. import llm
+from ..config import Settings
 from ..interpreter import safe_workspace_component
 from ..runtime import Runtime
 from ..skills import SkillRegistry
@@ -45,6 +47,21 @@ async def skill_registry(runtime: Runtime, project_id: UUID | None = None) -> Sk
     async with runtime.sessionmaker() as db:
         documents = await store.list_installed_skills(db, project_id)
     return await asyncio.to_thread(runtime.skills.with_installed, documents)
+
+
+def protect_key(settings: Settings, key: str) -> tuple[str, str]:
+    """Encrypt a key and return it with the hint that Settings shows."""
+    if not llm.encryption_configured(settings):
+        raise HTTPException(
+            400,
+            "FLEET_CREDENTIALS_ENCRYPTION_KEY must be configured on the server to save API "
+            "keys (keyless local endpoints like Ollama/vLLM work without an API key).",
+        )
+    try:
+        ciphertext = llm.encrypt_secret(key, settings)
+    except llm.CredentialEncryptionError as error:
+        raise HTTPException(400, str(error)) from error
+    return ciphertext, llm.mask_secret_hint(key)
 
 
 def display_endpoint_url(value: str | None) -> str | None:

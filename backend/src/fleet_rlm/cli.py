@@ -10,9 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable
-from contextlib import suppress
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -24,7 +22,7 @@ from pydantic import ValidationError
 from rich_toolkit import RichToolkit
 
 from . import onboarding
-from .config import Settings, image_name, normalize_member_user_id
+from .config import Settings, image_name, normalize_member_user_id, normalize_neon_user_id
 from .onboarding import ENV_FILE, toolkit, write_env
 from .resources import bundled
 
@@ -33,7 +31,6 @@ if TYPE_CHECKING:
     from .optimize_runs import Request
 
 PYPI_URL = "https://pypi.org/pypi/fleet-rlm/json"
-IMAGE_DOCKERFILE = "backend/snapshot/Dockerfile"
 
 # MLflow logs a coding-agent hint on import, which interrupts interactive onboarding.
 os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
@@ -115,65 +112,24 @@ def init() -> None:
         )
 
 
-_BUILD_FAILURES = {
-    "build_command": "a Dockerfile command failed",
-    "build_deadline": "the build ran out of time",
-    "image_too_large": "the image is too large",
-    "platform": "Daytona had a platform failure, so run this command again",
-}
-
-
-def image_context(root: Path) -> Path:
-    """Lay out the build inputs at the repository paths the Dockerfile copies from."""
-    from .skills import bundled_skills_dir
-
-    source = bundled("snapshot")
-    snapshot = root / "backend/snapshot"
-    snapshot.mkdir(parents=True)
-    for name in ("Dockerfile", "requirements.lock"):
-        shutil.copy2(source / name, snapshot / name)
-    shutil.copytree(
-        bundled_skills_dir(),
-        root / "backend/skills",
-        ignore=shutil.ignore_patterns(".*", "__pycache__"),
-    )
-    return root
-
-
 async def setup_sandbox(settings: Settings, name: str, log: Callable[[str], None]) -> None:
-    from .interpreter import (
-        NotFoundError,
-        ephemeral_sandbox,
-        make_daytona_client,
-    )
+    from .interpreter import ephemeral_sandbox, make_daytona_client
+    from .sandbox_image import ensure_image, image_failure
 
     async with make_daytona_client(settings) as daytona:
         images = daytona.v2.images
-        try:
-            image = await images.get(name)
-        except NotFoundError:
-            image = None
-        if image is None or image.status in {"failed", "error"}:
-            if image is not None:
-                with suppress(NotFoundError):
-                    await images.delete(image.id)
-            log(f"Building image {name}. This takes several minutes the first time…")
-            with tempfile.TemporaryDirectory() as tmp:
-                image = await images.build_from_context(
-                    image_context(Path(tmp)),
-                    dockerfile=IMAGE_DOCKERFILE,
-                    name=name,
-                    region=settings.daytona_region,
-                    cpu_arch="amd64",
-                )
-        else:
-            log(f"Reusing image {name}…")
+        image = await ensure_image(
+            images,
+            name,
+            region=settings.daytona_region,
+            on_build=lambda: log(
+                f"Building image {name}. This takes several minutes the first time…"
+            ),
+        )
         image = await images.get(image.id, wait="ready", timeout=3600)
         if image.status != "ready":
-            cause = _BUILD_FAILURES.get(image.last_build.cause or "") if image.last_build else None
-            detail = ": ".join(filter(None, (cause, image.error))) or "no reason given"
             raise RuntimeError(
-                f"Image {name} is {image.status}: {detail}. "
+                f"Image {name} is {image.status}: {image_failure(image)}. "
                 "Read its build logs in the Daytona dashboard."
             )
         log(f"Image {name} ready. Starting a test sandbox…")
@@ -384,6 +340,24 @@ async def _transfer_projects(
         )
     finally:
         await engine.dispose()
+
+
+@auth_app.command("delete-keys")
+def delete_keys(
+    user: Annotated[str, typer.Option("--user", help="User ID (neon:<sub> or <sub>)")],
+) -> None:
+    """Erase the model, Daytona and Tavily keys that a user saved, and their model choices."""
+    from .db import AccountConflictError
+    from .maintenance import erase_keys_command
+
+    tk = toolkit()
+    load_dotenv(ENV_FILE, override=False)
+    try:
+        user_id = normalize_neon_user_id(user)
+        providers = asyncio.run(erase_keys_command(_settings(tk), user_id))
+    except (AccountConflictError, ValueError) as error:
+        raise _fail(tk, str(error)) from None
+    typer.echo(f"Erased the saved keys of {user_id}, including {providers} model provider(s)")
 
 
 @app.command()
