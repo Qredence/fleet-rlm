@@ -287,6 +287,8 @@ The [rehearsal runner](../../scripts/neon/rehearse_roles.py) creates a 24-hour c
 3. In CircleCI, run the pipeline that uses [`.circleci/deploy.yml`](../../.circleci/deploy.yml) on `main`. Set `release_version` to the version, such as `0.17.0`, and `release_sha` to the full hash of the commit at the head of `main`. It stops if either doesn't match, or if PyPI already has the version.
 4. After `pypi-canary` passes, tag the commit as `v<version>` and create the GitHub release from its changelog section.
 
+`pypi-canary` waits up to 5 minutes for PyPI to list the new version. If it fails, CircleCI marks the release as failed. Rerunning the failed jobs can prove that the package is good, but for 0.20.0 it didn't clear that mark.
+
 PyPI never accepts the same version twice. To fix a bad release, publish a new version, and yank the bad one on PyPI if it can't start.
 
 ## Open operational checks
