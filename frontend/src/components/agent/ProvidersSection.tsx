@@ -78,10 +78,14 @@ const API_MODE_LABEL: Record<LLMProviderApiMode, string> = {
   responses: 'Responses API',
 }
 
+const NO_ENCRYPTION = 'This server can’t store keys yet. Ask your administrator to set FLEET_CREDENTIALS_ENCRYPTION_KEY.'
+
 const FERNET_KEY_SNIPPET =
   'uv run python -c "from cryptography.fernet import Fernet; print(\'FLEET_CREDENTIALS_ENCRYPTION_KEY=\' + Fernet.generate_key().decode())"'
 
 interface ProviderFormBodyProps {
+  /** Users with their own keys keep to hosted providers at their official address. */
+  personal: boolean
   dialects: ProviderDialectView[]
   api: FleetApi
   editing: LLMProviderView | null
@@ -228,6 +232,7 @@ function NeonCredentialSourceField({
 }
 
 function ProviderFormBody({
+  personal,
   dialects,
   api,
   editing,
@@ -256,7 +261,7 @@ function ProviderFormBody({
   const requiresBaseUrl = preset.requires_base_url || isNeon
   const hasSavedKey = editing?.has_api_key && editing.credential_source !== 'branch_env'
   const { display: apiMode, update: changedMode } = providerFormMode(preset, editing, selectedMode)
-  const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? initialPreset.default_base_url ?? '')
+  const [baseUrl, setBaseUrl] = useState(editing?.base_url ?? (personal ? null : initialPreset.default_base_url) ?? '')
   const [apiKey, setApiKey] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [clearSavedKey, setClearSavedKey] = useState(false)
@@ -312,7 +317,7 @@ function ProviderFormBody({
     setDialect(nextDialect)
     setCredentialSource(nextDialect === 'neon_ai_gateway' ? 'branch_env' : 'explicit')
     setApiMode(undefined)
-    if (!baseUrl.trim() || baseUrl.trim() === prevPreset.default_base_url) {
+    if (!personal && (!baseUrl.trim() || baseUrl.trim() === prevPreset.default_base_url)) {
       setBaseUrl(nextPreset.default_base_url ?? '')
     }
     setDefaultModel(editing && nextDialect === editing.dialect ? (editing.default_model ?? '') : '')
@@ -477,11 +482,13 @@ function ProviderFormBody({
                 setName(event.target.value)
                 if (invalidField === 'name') setInvalidField(null)
               }}
-              placeholder="e.g. OpenAI Prod, Local Ollama, OpenRouter"
+              placeholder={personal ? 'e.g. My OpenAI key' : 'e.g. OpenAI Prod, Local Ollama, OpenRouter'}
               autoComplete="off"
             />
             <FieldDescription>
-              Unique label shown in the New Run model selector and run provenance reports.
+              {personal
+                ? 'Shown next to its models when you choose one.'
+                : 'Unique label shown in the New Run model selector and run provenance reports.'}
             </FieldDescription>
           </Field>
 
@@ -570,7 +577,7 @@ function ProviderFormBody({
 
           {!isBranchEnv && (
             <>
-              <Field data-invalid={invalidField === 'base_url' || undefined}>
+              {!personal && <Field data-invalid={invalidField === 'base_url' || undefined}>
                 <FieldLabel htmlFor={`${formId}-base-url`}>
                   Base URL{' '}
                   {requiresBaseUrl
@@ -598,7 +605,7 @@ function ProviderFormBody({
                     ? 'Localhost / RFC1918 endpoints require FLEET_ALLOW_PRIVATE_LLM_ENDPOINTS=true on the backend.'
                     : 'SSRF-validated before saving. Cloud metadata IPs and redirects are always blocked.'}
                 </FieldDescription>
-              </Field>
+              </Field>}
 
               <Field data-invalid={invalidField === 'api_key' || undefined}>
                 <FieldLabel htmlFor={`${formId}-api-key`}>
@@ -674,9 +681,11 @@ function ProviderFormBody({
               {!encryptionConfigured && (requiresApiKey || apiKey.trim().length > 0) && (
                 <Alert variant="destructive">
                   <AlertDescription>
-                    Set <code>FLEET_CREDENTIALS_ENCRYPTION_KEY</code> in the backend environment to
-                    store encrypted API keys. Keyless local endpoints (Ollama, vLLM) and Neon AI
-                    Gateway branch-env providers work without it.
+                    {personal ? NO_ENCRYPTION : <>
+                      Set <code>FLEET_CREDENTIALS_ENCRYPTION_KEY</code> in the backend environment to
+                      store encrypted API keys. Keyless local endpoints (Ollama, vLLM) and Neon AI
+                      Gateway branch-env providers work without it.
+                    </>}
                   </AlertDescription>
                 </Alert>
               )}
@@ -794,7 +803,121 @@ const PROVIDER_LIST = '@container min-w-0 divide-y divide-border/60'
 const PROVIDER_ROW =
   'flex min-w-0 flex-col gap-3 py-4 @lg:flex-row @lg:items-center @lg:justify-between'
 
+function SectionHeader({ personal, allowPrivateEndpoints, canAdd, onAdd }: {
+  personal: boolean
+  allowPrivateEndpoints: boolean
+  canAdd: boolean
+  onAdd: (event: React.MouseEvent<HTMLButtonElement>) => void
+}) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <h2 className={`${typeClass('title')} weight-semibold`}>
+          {personal ? 'Your model providers' : 'LLM Providers'}
+        </h2>
+        <p className={`${typeClass('body')} text-muted-foreground`}>
+          {personal
+            ? 'Your threads use these keys. Only you can use them, and Fleet never shows them again.'
+            : <>Register API endpoints and fetch live <code>/models</code> catalogs for chat and optimization.</>}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {!personal && (
+          <Badge variant={allowPrivateEndpoints ? 'secondary' : 'outline'}>
+            {allowPrivateEndpoints ? 'Private/local endpoints allowed' : 'Public HTTPS endpoints only'}
+          </Badge>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          disabled={!canAdd}
+          onClick={onAdd}
+          data-testid="add-provider-button"
+        >
+          <Plus className="size-3.5" aria-hidden="true" />
+          Add provider
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function NoProviders({ personal, canAdd, onAdd }: {
+  personal: boolean
+  canAdd: boolean
+  onAdd: (event: React.MouseEvent<HTMLButtonElement>) => void
+}) {
+  return (
+    <div className="flex flex-col items-start gap-3 py-4">
+      <div className="flex items-center gap-2">
+        <KeyRound className="size-4 text-muted-foreground" aria-hidden="true" />
+        <h3 className={`${typeClass('subtitle')} weight-semibold`}>
+          {personal ? 'No model provider yet' : 'No custom LLM providers registered yet'}
+        </h3>
+      </div>
+      <p className={`${typeClass('body')} max-w-2xl text-muted-foreground`}>
+        {personal ? 'Add one to start chatting, then choose its model in Models.' : <>
+          Runs currently fall back to your workspace <code>.env</code> models. Add Neon AI
+          Gateway (branch env or explicit), OpenAI, Anthropic, Gemini, OpenRouter, TypeSafe
+          (Jev), or a local Ollama/vLLM endpoint to use their models in chat and optimization.
+        </>}
+      </p>
+      <Button type="button" size="sm" disabled={!canAdd} onClick={onAdd}>
+        <Plus className="size-3.5" aria-hidden="true" />
+        Add first provider
+      </Button>
+    </div>
+  )
+}
+
+/** Says that keys cannot be saved yet, and tells an administrator how to fix it. */
+function EncryptionNotice({ personal }: { personal: boolean }) {
+  if (personal) return <Alert role="status"><AlertDescription>{NO_ENCRYPTION}</AlertDescription></Alert>
+  return (
+    <div
+      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+      role="region"
+      aria-label="Provider credential encryption status"
+      data-testid="encryption-warning-banner"
+    >
+      <div className="flex items-start gap-2.5">
+        <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <p
+            className={`${typeClass('subtitle')} [overflow-wrap:anywhere] weight-semibold text-foreground`}
+          >
+            FLEET_CREDENTIALS_ENCRYPTION_KEY is not configured
+          </p>
+          <p className={`${typeClass('body')} text-muted-foreground`}>
+            Providers that require API keys cannot save credentials until a host encryption key
+            is added to your backend <code>.env</code>. Keyless local endpoints (Ollama, vLLM)
+            and Neon AI Gateway branch-env providers still work without it.
+          </p>
+        </div>
+      </div>
+      <CodeBlock size="sm">
+        <CodeBlockHeader>
+          <CodeBlockTitle>Generate a Fernet encryption key (run in backend/)</CodeBlockTitle>
+          <CodeBlockActions>
+            <Tooltip>
+              <TooltipTrigger render={<span className="inline-flex" />}>
+                <CodeBlockCopyButton
+                  value={FERNET_KEY_SNIPPET}
+                  aria-label="Copy Fernet key command"
+                />
+              </TooltipTrigger>
+              <TooltipContent side="top">Copy key generator command</TooltipContent>
+            </Tooltip>
+          </CodeBlockActions>
+        </CodeBlockHeader>
+        <CodeBlockContent wrap>{FERNET_KEY_SNIPPET}</CodeBlockContent>
+      </CodeBlock>
+    </div>
+  )
+}
+
 export function ProvidersSection({
+  personal = false,
   dialects,
   loadError,
   onRetry,
@@ -808,6 +931,8 @@ export function ProvidersSection({
   onChanged,
   onOpenModels,
 }: {
+  /** The providers belong to one user instead of the workspace. */
+  personal?: boolean
   api: FleetApi
   loadError: string | null
   onRetry: () => void
@@ -866,75 +991,12 @@ export function ProvidersSection({
 
   return (
     <div className="flex flex-col gap-5" data-testid="providers-section">
-      {/* Section Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h2 className={`${typeClass('title')} weight-semibold`}>
-            LLM Providers
-          </h2>
-          <p className={`${typeClass('body')} text-muted-foreground`}>
-            Register API endpoints and fetch live <code>/models</code> catalogs for chat and optimization.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={allowPrivateEndpoints ? 'secondary' : 'outline'}>
-            {allowPrivateEndpoints ? 'Private/local endpoints allowed' : 'Public HTTPS endpoints only'}
-          </Badge>
-          <Button
-            type="button"
-            size="sm"
-            disabled={!dialects.length}
-            onClick={(event) => openEditor(event, null)}
-            data-testid="add-provider-button"
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            Add provider
-          </Button>
-        </div>
-      </div>
+      <SectionHeader
+        personal={personal} allowPrivateEndpoints={allowPrivateEndpoints}
+        canAdd={dialects.length > 0} onAdd={(event) => openEditor(event, null)}
+      />
 
-      {/* Encryption key warning banner */}
-      {!encryptionConfigured && (
-        <div
-          className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
-          role="region"
-          aria-label="Provider credential encryption status"
-          data-testid="encryption-warning-banner"
-        >
-          <div className="flex items-start gap-2.5">
-            <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-            <div className="flex min-w-0 flex-col gap-1">
-              <p
-                className={`${typeClass('subtitle')} [overflow-wrap:anywhere] weight-semibold text-foreground`}
-              >
-                FLEET_CREDENTIALS_ENCRYPTION_KEY is not configured
-              </p>
-              <p className={`${typeClass('body')} text-muted-foreground`}>
-                Providers that require API keys cannot save credentials until a host encryption key
-                is added to your backend <code>.env</code>. Keyless local endpoints (Ollama, vLLM)
-                and Neon AI Gateway branch-env providers still work without it.
-              </p>
-            </div>
-          </div>
-          <CodeBlock size="sm">
-            <CodeBlockHeader>
-              <CodeBlockTitle>Generate a Fernet encryption key (run in backend/)</CodeBlockTitle>
-              <CodeBlockActions>
-                <Tooltip>
-                  <TooltipTrigger render={<span className="inline-flex" />}>
-                    <CodeBlockCopyButton
-                      value={FERNET_KEY_SNIPPET}
-                      aria-label="Copy Fernet key command"
-                    />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">Copy key generator command</TooltipContent>
-                </Tooltip>
-              </CodeBlockActions>
-            </CodeBlockHeader>
-            <CodeBlockContent wrap>{FERNET_KEY_SNIPPET}</CodeBlockContent>
-          </CodeBlock>
-        </div>
-      )}
+      {!encryptionConfigured && (!personal || providers) && <EncryptionNotice personal={personal} />}
 
       {loadError !== null ? (
         <Alert variant="destructive">
@@ -957,23 +1019,7 @@ export function ProvidersSection({
           ))}
         </div>
       ) : !providers || providers.length === 0 ? (
-        <div className="flex flex-col items-start gap-3 py-4">
-          <div className="flex items-center gap-2">
-            <KeyRound className="size-4 text-muted-foreground" aria-hidden="true" />
-            <h3 className={`${typeClass('subtitle')} weight-semibold`}>
-              No custom LLM providers registered yet
-            </h3>
-          </div>
-          <p className={`${typeClass('body')} max-w-2xl text-muted-foreground`}>
-            Runs currently fall back to your workspace <code>.env</code> models. Add Neon AI
-            Gateway (branch env or explicit), OpenAI, Anthropic, Gemini, OpenRouter, TypeSafe
-            (Jev), or a local Ollama/vLLM endpoint to use their models in chat and optimization.
-          </p>
-          <Button type="button" size="sm" disabled={!dialects.length} onClick={(event) => openEditor(event, null)}>
-            <Plus className="size-3.5" aria-hidden="true" />
-            Add first provider
-          </Button>
-        </div>
+        <NoProviders personal={personal} canAdd={dialects.length > 0} onAdd={(event) => openEditor(event, null)} />
       ) : (
         <div className={PROVIDER_LIST} role="region" aria-label="Registered LLM providers">
           {providers.map((provider) => {
@@ -1132,6 +1178,7 @@ export function ProvidersSection({
         <DialogContent finalFocus={editorTrigger} className="flex max-h-[min(760px,calc(100dvh-4rem))] flex-col gap-0 p-0 sm:max-w-lg">
           {editor && (
             <ProviderFormBody
+              personal={personal}
               dialects={dialects}
               key={editor.id}
               api={api}
@@ -1192,7 +1239,7 @@ export function ProvidersSection({
           )}
 
           <AlertDialogFooter>
-            {deleteError.includes('workspace defaults') && (
+            {/workspace defaults|default models/.test(deleteError) && (
               <Button type="button" variant="outline" disabled={deleting} onClick={() => {
                 setDeleteTarget(null)
                 onOpenModels()

@@ -8,7 +8,7 @@ import type { ModelPicker } from './ModelPicker'
 
 export interface ModelSelectorProps {
   api: FleetApi
-  /** The chosen model, or null for the workspace default. */
+  /** The chosen model, or null for the default. */
   model: string | null
   /** The model in use, when the server has named it. */
   resolvedLabel?: string
@@ -30,7 +30,7 @@ export function ModelSelector(props: ModelSelectorProps) {
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const loadingRef = useRef(false)
-  const name = resolvedLabel ?? (model ? modelName(model) : 'Workspace default')
+  const name = resolvedLabel ?? (model ? modelName(model) : 'Default model')
   const level = effort?.model.effort && effortLabels[effort.model.effort]
   const label = level ? `Model: ${name}, thinking effort: ${level}` : `Model: ${name}`
 

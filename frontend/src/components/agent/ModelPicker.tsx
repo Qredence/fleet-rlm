@@ -20,7 +20,7 @@ interface ModelOption {
 
 function modelOptions(catalog: ModelCatalog | null): ModelOption[] {
   return [
-    { value: '', label: 'Workspace default', provider: catalog ? modelName(catalog.workspace_default) : '' },
+    { value: '', label: 'Default model', provider: catalog ? modelName(catalog.workspace_default) : '' },
     ...(catalog?.models ?? [])
       .filter(({ role, dialect }) => role !== 'decision' && dialect !== 'typesafe')
       .map(({ id, ...item }) => ({ value: id, ...item })),

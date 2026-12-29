@@ -4,12 +4,14 @@ import { AppSidebar } from '@/components/AppSidebar'
 import { AuthScreen } from '@/components/auth/AuthScreen'
 import { Deferred, DeferredOverlay } from '@/components/Deferred'
 import { PageHeader } from '@/components/PageHeader'
+import { AccountNotice } from '@/components/agent/AccountNotice'
 import { ChatPlaceholder } from '@/components/agent/ChatPlaceholder'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ThreadOptions } from '@/pages/ProjectPage'
+import { useAccount, usesOwnKeys } from '@/hooks/use-account'
 import { useProjects } from '@/hooks/use-projects'
 import { useSessions } from '@/hooks/use-sessions'
 import { useTheme } from '@/hooks/use-theme'
@@ -29,6 +31,7 @@ import {
   type RuntimeAuthConfig,
 } from '@/lib/auth'
 import type { Launch } from '@/components/agent/SessionWorkspace'
+import type { SettingsTab } from '@/components/agent/SettingsDialogBody'
 
 const loadChat = () => import('@/components/agent/SessionWorkspace')
 const SessionWorkspace = lazy(() => loadChat().then(({ SessionWorkspace }) => ({ default: SessionWorkspace })))
@@ -92,6 +95,8 @@ function Workspace({
   onSignOut: () => void
 }) {
   const api = useMemo(() => createApi(authFetch), [authFetch])
+  const ownKeys = usesOwnKeys(principal)
+  const account = useAccount(api, ownKeys)
   const { theme, systemTheme, setTheme } = useTheme()
   const navigate = useNavigate()
   const { pathname } = useLocation()
@@ -111,6 +116,7 @@ function Workspace({
   const [actionError, setActionError] = useState('')
   const [deleteError, setDeleteError] = useState<{ id: string; message: string }>()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>()
   const [createProjectOpen, setCreateProjectOpen] = useState(false)
   const [preferFilesDock, setPreferFilesDock] = useState(true)
   const [threadsTab, setThreadsTab] = useState(false)
@@ -166,6 +172,12 @@ function Workspace({
     } catch (failure) {
       setActionError(errorMessage(failure))
     }
+  }
+
+  function openSettings(tab?: SettingsTab) {
+    setActionError('')
+    setSettingsTab(tab)
+    setSettingsOpen(true)
   }
 
   function openCreateProject(trigger?: HTMLElement | null) {
@@ -230,6 +242,7 @@ function Workspace({
   const visibleSessions = session && !sessions.sessions.some(({ id }) => id === session.id)
     ? [session, ...sessions.sessions]
     : sessions.sessions
+  const setup = account.view?.missing.length ? <AccountNotice account={account.view} onOpenSettings={openSettings} /> : undefined
   const rootError = projects.error || sessions.error || actionError
   const retryRoot = () => {
     setActionError('')
@@ -254,7 +267,7 @@ function Workspace({
         onSignOut={onSignOut}
         sessions={visibleSessions} changing={sessions.changing}
         error={actionError || sessions.listError} running={running} theme={theme} onThemeChange={setTheme}
-        onSettings={() => { setActionError(''); setSettingsOpen(true) }}
+        onSettings={() => openSettings()}
         projects={projects.projects}
         projectsLoading={projects.loading} projectsError={projects.error}
         createProjectOpen={createProjectOpen}
@@ -269,6 +282,7 @@ function Workspace({
         {session && !session.deleting && sessionProject && (chatRoute || hasOpenedChat) && (
           <Deferred key={session.id} fallback={chatRoute ? <PageLoading title={session.title} chat /> : null}>
             <SessionWorkspace
+              setup={setup}
               api={api} authFetch={authFetch} canInstallGlobal={principal.is_admin}
               session={session} skills={sessionSkills}
               project={sessionProject} onPublished={projects.published}
@@ -325,6 +339,7 @@ function Workspace({
           <Route path="/projects/:id" element={routedProject ? (
             <Deferred key={routedProject.id} fallback={<PageLoading title={routedProject.name} />}>
               <ProjectPage
+                setup={setup} defaultModel={account.view?.models.llm_model}
                 api={api} project={routedProject} sessions={visibleSessions} running={running} changing={sessions.changing}
                 skills={skills ?? []} onStart={(task, files, options) => startThread(routedProject, task, files, options)}
                 onNewThread={() => { setThreadsTab(true); void createSession(routedProject) }}
@@ -376,7 +391,7 @@ function Workspace({
       </SidebarInset>
       <DeferredOverlay open={settingsOpen}>
         <SettingsDialog
-          open={settingsOpen} onOpenChange={setSettingsOpen}
+          open={settingsOpen} onOpenChange={setSettingsOpen} initialTab={settingsTab} account={ownKeys ? account : undefined}
           api={api} principal={principal} authMode={authMode}
           token={token} onTokenChange={onTokenChange}
           theme={theme} systemTheme={systemTheme} onThemeChange={setTheme}

@@ -765,7 +765,7 @@ describe('SettingsDialogBody', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url) === '/readyz')).toBe(false)
 
     // Choose a session model override and save: only onUpdateSession runs, never api.updateSettings.
-    await user.click(await screen.findByRole('combobox', { name: 'Model: Workspace default' }))
+    await user.click(await screen.findByRole('combobox', { name: 'Model: Default model' }))
     await user.click(await screen.findByText('Claude Sonnet 5.5'))
     expect(saveButton().disabled).toBe(false)
     await user.click(saveButton())
