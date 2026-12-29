@@ -1,0 +1,21 @@
+.circleci/pypi_release.py
+  s_0d9cf06fb04b77::t_dcd85cae9f63c3 37-40,45
+docs/runbooks/operating-fleet-rlm.md
+  s_0d9cf06fb04b77::t_04393812d71e96 290-291
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9749b7f3293e7a3122e33e8758bc9c972897c824",
+  "prompts": {},
+  "sessions": {
+    "s_0d9cf06fb04b77": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c79eb071-ce35-40d5-99ef-a6f4d7c1dc4d",
+        "model": "unknown"
+      },
+      "human_author": "Zachary BENSALEM <zachary@qredence.ai>"
+    }
+  }
+}
