@@ -1,0 +1,1185 @@
+"""Dataset validation, scoring, isolated workers and activation of tuned programs."""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import gc
+import io
+import json
+import threading
+import warnings
+from contextlib import asynccontextmanager, suppress
+from importlib.metadata import version
+from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
+from types import SimpleNamespace as Case
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import dspy
+import pytest
+from dspy import AdapterParseError
+from dspy.utils.dummies import DummyLM
+from fastapi import HTTPException
+from pydantic import SecretStr, ValidationError
+from sqlalchemy import delete
+from support.models import FakeMemoryLM, FakeSkillLM
+from support.sandbox import LocalSandbox
+from support.workspace import PAYLOAD
+
+from fleet_rlm import (
+    agent,
+    datasets,
+    db,
+    evals,
+    interpreter,
+    llm,
+    optimize_runs,
+    skills,
+    tools,
+    workspace_files,
+)
+from fleet_rlm.config import Settings
+from fleet_rlm.evals import judge
+from fleet_rlm.http import optimize as http_optimize
+from fleet_rlm.http.turn import memories, routing
+from fleet_rlm.memory import (
+    DistillMemory,
+    MemoryCalibration,
+    MemoryGate,
+    consolidate_memory,
+    memory_calibration,
+    memory_criteria_sha256,
+    memory_gate,
+)
+from fleet_rlm.optimize import cases, programs, worker
+from fleet_rlm.optimize_runs import Job
+from fleet_rlm.resources import BACKEND_ROOT
+from fleet_rlm.skills import SkillRegistry, build_skill_selector, unavailable_skill_selection
+
+
+def test_a_lineage_stays_together_and_kinds_are_spread():
+    cases = [Case(task=(kind, n), lineage=f"{kind}{n // 2}") for kind in "ab" for n in range(20)]
+    train, held_out = datasets.split_cases("skills", cases, kind=lambda case: case.task[0])
+    assert {case.lineage for case in train}.isdisjoint(case.lineage for case in held_out)
+    assert [sum(case.task[0] == kind for case in held_out) for kind in "ab"] == [6, 6]
+    with pytest.raises(ValueError, match="Nothing is left for val, holdout"):
+        datasets.split_cases("agent", [Case(task=n, lineage="same") for n in range(5)])
+
+
+@pytest.mark.parametrize(
+    ("raw", "error"),
+    [
+        (b"\xff", "UTF-8"),
+        (b"\n\n", "needs more rows"),
+        (b"[1]\n", "Line 1: each JSONL line must be a JSON object"),
+        (b'{"task": "a"}\n{nope\n', "Line 1"),
+        (b'{"task": "a", "answer": "b", "worth_saving": true}\n{nope\n', "Line 2: invalid JSON"),
+        (b'{"task": "a", "answer": "b", "worth_saving": true}\n', "needs more rows"),
+    ],
+)
+def test_an_upload_says_what_is_wrong(raw, error):
+    with pytest.raises(datasets.DatasetValidationError, match=error):
+        datasets.read_dataset(raw, "memory")
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "napi_1234567890abcdef",
+        "AKIAIOSFODNN7EXAMPLE",
+        "-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEA -----END RSA PRIVATE KEY-----",
+        "https://alice:supersecret@proxy.example.com/path",
+        "xai-abcdef1234567890",
+        "gsk_1234567890abcdefghij",
+        "https://api.example.com/v1?api_key=my_secret_token_99",
+    ],
+    ids=["neon", "aws", "private-key", "userinfo", "xai", "groq", "query"],
+)
+def test_an_upload_with_a_secret_is_refused(secret):
+    raw = json.dumps({"task": secret, "answer": "", "worth_saving": False}).encode()
+    with pytest.raises(datasets.DatasetValidationError, match="credentials or API keys") as error:
+        datasets.read_dataset(raw, "memory")
+    assert secret not in str(error.value)
+
+
+def test_an_agent_upload_needs_a_verifier_that_works():
+    row = {"task": "Count", "verifier": {"type": "exact", "expected": "3"}}
+    raw = "\n".join([json.dumps(row)] * 3).encode()
+    assert datasets.read_dataset(raw, "agent") == [row] * 3
+    broken = json.dumps(row | {"verifier": {"type": "unknown"}}).encode()
+    with pytest.raises(datasets.DatasetValidationError, match="Line 1: verifier"):
+        datasets.read_dataset(broken, "agent")
+
+
+def test_shipped_agent_cases_reject_a_wrong_answer():
+    from fleet_rlm import optimize_runs
+
+    examples, cases = programs.agent_cases(
+        optimize_runs.builtin_rows("agent"), skills.SkillRegistry.load(BACKEND_ROOT / "skills")
+    )
+    assert len(examples) == len(cases) == 34
+    example = next(case for case in examples if case.case_id == "web-truncated-triage")
+    result = evals.rlm_metric(example, dspy.Prediction(answer="deliberately wrong"))
+    assert result.score == 0 and not result.outcome.passed
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        '{"source":"unverified#p3","count":1}',
+        '{"source":"verified#p2","count":true}',
+        '{"source":"unverified#p3","source":"verified#p2","count":1}',
+        '{"source":"verified#p2","count":NaN}',
+    ],
+)
+def test_canonical_structured_claim_rejects_unsupported_source_or_invalid_value(answer):
+    gold = dspy.Example(
+        verifier={
+            "type": "json",
+            "strict_json": True,
+            "expected": {"source": "verified#p2", "count": 1},
+        }
+    )
+    assert evals.rlm_metric(gold, dspy.Prediction(answer=answer)).score == 0.0
+    assert (
+        evals.rlm_metric(gold, dspy.Prediction(answer='{"source":"verified#p2","count":1}')).score
+        == 1.0
+    )
+
+
+def test_rubric_rejects_an_extra_unsupported_citation_before_judging(monkeypatch):
+    allowed = "https://example.test/ledger#p2"
+    monkeypatch.setattr(judge, "_judge_rubric", lambda *_args: (1.0, "Verified."))
+    gold = dspy.Example(
+        verifier={"type": "rubric", "allowed_urls": [allowed], "required_urls": [allowed]}
+    )
+    credited = f"The ledger supports it [{allowed}]."
+    assert evals.rlm_metric(gold, dspy.Prediction(answer=credited)).score == 1.0
+    result = evals.rlm_metric(
+        gold, dspy.Prediction(answer=credited + " See https://example.test/fabricated.")
+    )
+    assert result.score == 0.0
+    assert "Unsupported citations" in result.feedback
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        False,
+        None,
+        1,
+        "yes",
+        {"min_size": 5},
+        {"abs_tol": 1},
+        {"png_nonblank": False},
+        {"text_contains": []},
+        {"text_contains": None},
+        {"text_contains": [""]},
+        {"text_contains": [42], "typo": 1},
+        {"skill_md": {"typo": 1}},
+    ],
+)
+def test_invalid_file_checks_are_not_existence_checks(check):
+    with pytest.raises(ValidationError) as error:
+        datasets.parse_verifier({"type": "artifact", "artifacts": {"report.md": check}})
+    assert error.value.errors()[0]["loc"][:3] == ("artifact", "artifacts", "report.md")
+
+
+@pytest.mark.parametrize("check", [True, {}])
+def test_file_existence_and_answer_checks_are_both_enforced(check):
+    example = dspy.Example(
+        verifier={
+            "type": "artifact",
+            "artifacts": {"report.md": check},
+            "answer_verifier": {"type": "fact_checklist", "required_patterns": ["right"]},
+        }
+    )
+    files = {"report.md": b""}
+    for answer, artifacts, passed in [
+        ("right", files, True),
+        ("wrong", files, False),
+        ("right", {}, False),
+    ]:
+        result = evals.rlm_metric(example, dspy.Prediction(answer=answer, artifacts=artifacts))
+        assert result.outcome.passed is passed
+        assert result.score == float(passed)
+
+
+def test_rubric_judge_retries_once_on_parse_error_and_falls_back(monkeypatch) -> None:
+    attempts = 0
+
+    def fail_once(self, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise AdapterParseError("JSONAdapter", judge._RubricJudge, "not json")
+        return SimpleNamespace(critique="Recovered critique.", score=0.8)
+
+    monkeypatch.setattr(dspy.Predict, "forward", fail_once)
+    assert judge._judge_rubric("Task", "Ref", "Actual", [], dspy.LM("openai/judge")) == (
+        0.8,
+        "Recovered critique.",
+    )
+    assert attempts == 2
+
+    double_attempts = 0
+
+    def fail_twice(self, **kwargs):
+        nonlocal double_attempts
+        double_attempts += 1
+        raise AdapterParseError("JSONAdapter", judge._RubricJudge, "unparseable")
+
+    monkeypatch.setattr(dspy.Predict, "forward", fail_twice)
+    fallback = judge._judge_rubric("Task", "Ref", "Actual", [], dspy.LM("openai/judge"))
+    assert fallback == (0.0, "Judge output could not be parsed")
+    assert double_attempts == 2
+
+    score, passed, notes = judge.verify_rubric(
+        dspy.Example(task="Task"),
+        datasets.RubricVerifier(type="rubric"),
+        "Ref",
+        "Actual",
+        dspy.LM("openai/judge"),
+    )
+    assert (score, passed) == (0.0, False)
+    assert "Judge output could not be parsed" in notes
+
+
+EXACT_MODEL = "typesafe:jev-1.14.0"
+
+
+def _job(settings, program, rows, *, kind="optimize", **extra) -> Job:
+    return Job(
+        program=program,
+        kind=kind,
+        rows=rows,
+        settings=optimize_runs._worker_settings(settings, program),
+        **extra,
+    )
+
+
+def _run(job: Job) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Run a job in this process. Returns the result and the progress it reported."""
+    stream = io.StringIO()
+    result = worker.run_job(job, worker.Reporter(stream))
+    json.dumps(result)
+    return result, [json.loads(line)["progress"] for line in stream.getvalue().splitlines()]
+
+
+def _memory_rows() -> list[dict[str, Any]]:
+    return [
+        {
+            "task": f"{'Remember' if save else 'Compute'} item {index}",
+            "answer": "Done",
+            "worth_saving": save,
+            "action": "insert" if save else "skip",
+            "split": "train" if index < 6 else "holdout",
+        }
+        for index in range(9)
+        for save in (True, False)
+    ]
+
+
+class PolicyLM(DummyLM):
+    """Submits the right answer once its instructions say how. Reflection writes that line."""
+
+    LESSON = "Submit the word right."
+
+    def __init__(self):
+        super().__init__([], follow_examples=True)
+
+    def _use_example(self, messages):
+        rules = messages[0]["content"]
+        if "new_instruction" in rules:
+            return self._format_answer_fields({"new_instruction": self.LESSON})
+        word = "right" if self.LESSON in rules else "wrong"
+        return self._format_answer_fields({"plan": "Submit", "code": f"SUBMIT({word!r}, [])"})
+
+
+@pytest.fixture
+def local_sandbox(monkeypatch, tmp_path):
+    """Agent cases run in a local process instead of Daytona."""
+
+    @asynccontextmanager
+    async def ephemeral(*_args):
+        yield LocalSandbox(tmp_path)
+
+    @asynccontextmanager
+    async def client(*_args):
+        yield None
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", client)
+    monkeypatch.setattr(interpreter, "ephemeral_sandbox", ephemeral)
+    monkeypatch.setattr(workspace_files, "stage_workspace_bytes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(workspace_files, "stage_bundled_skill_files", AsyncMock(return_value={}))
+    monkeypatch.setattr(workspace_files, "collect_workspace_artifacts", AsyncMock(return_value={}))
+
+
+def _agent_rows() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": f"case-{index}",
+            "lineage": f"line-{index}",
+            "split": ("train", "train", "train", "val", "holdout", "holdout")[index],
+            "task": f"Answer question {index}",
+            "answer": "right",
+            "verifier": {"type": "exact", "expected": "right"},
+        }
+        for index in range(6)
+    ]
+
+
+def test_gepa_improves_the_agent_through_the_chat_code(settings, local_sandbox, monkeypatch):
+    lm, gepa = PolicyLM(), dspy.GEPA
+    monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)
+    monkeypatch.setattr(
+        dspy, "GEPA", lambda **options: gepa(**options | {"auto": None, "max_metric_calls": 12})
+    )
+    result, progress = _run(_job(settings, "agent", _agent_rows()))
+
+    assert result["scores"] == {"cases": 2, "before": 0.0, "after": 100.0}
+    assert [case["id"] for case in result["cases"]] == ["case-4", "case-5"]
+    assert {(case["before"], case["after"]) for case in result["cases"]} == {(0.0, 100.0)}
+    assert [change["name"] for change in result["changes"]] == ["generate_action"]
+    assert PolicyLM.LESSON in result["changes"][0]["after"]
+    stages = list(dict.fromkeys(line["stage"] for line in progress))
+    assert stages == ["Scoring the version in use", "Improving", "Scoring the new version"]
+    assert progress[-1] == {"stage": stages[-1], "total": 2, "cases": 2}
+
+    # The saved version stamps DSPy version, starts from its new score, and chat can load it.
+    assert result["state"]["dspy_version"] == version("dspy")
+    saved = json.loads(json.dumps(result["state"]))
+    again, _ = _run(_job(settings, "agent", _agent_rows(), kind="evaluate", state=saved))
+    assert again["scores"] == {"cases": 2, "before": 100.0} and again["state"] is None
+
+
+def test_case_loop_shares_one_daytona_client_and_closes_after_sandbox_cleanup(
+    settings, monkeypatch
+):
+    events: list[str] = []
+    client_token = object()
+
+    @asynccontextmanager
+    async def fake_client(_settings):
+        events.append("client_enter")
+        try:
+            yield client_token
+        finally:
+            events.append("client_exit")
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", fake_client)
+
+    with cases.case_loop(settings) as run:
+        seen_clients = [
+            run(_return_client),
+            run(_return_client),
+            run(_return_client),
+        ]
+    assert seen_clients == [client_token, client_token, client_token]
+    assert events == ["client_enter", "client_exit"]
+
+    # Cancelling while a case is mid-flight runs sandbox cleanup BEFORE closing the shared client.
+    events.clear()
+    started = asyncio.Event()
+
+    async def slow_case(_client):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            events.append("sandbox_cleanup")
+        return dspy.Prediction(answer="never")
+
+    async def wait_started(_client):
+        await started.wait()
+        return dspy.Prediction(answer="started")
+
+    with cases.case_loop(settings) as run:
+        worker_thread = Thread(target=lambda: _swallow(lambda: run(slow_case)))
+        worker_thread.start()
+        # Wait until the case has acquired the shared client and entered its try block.
+        run(wait_started)
+    worker_thread.join(timeout=5)
+    assert events == ["client_enter", "sandbox_cleanup", "client_exit"]
+
+
+def test_case_loop_prevents_toctou_deadlock_on_loop_close(settings, monkeypatch):
+    orig_close = asyncio.BaseEventLoop.close
+    orig_schedule = cases._schedule_case
+    entered_close = threading.Event()
+    worker_done = threading.Event()
+    outcome: dict[str, Any] = {}
+
+    def hooked_close(self):
+        entered_close.set()
+        worker_done.wait(timeout=2.0)
+        return orig_close(self)
+
+    # Ordering 1: worker calls run() while BaseEventLoop.close() is poised to close the loop.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        monkeypatch.setattr(asyncio.BaseEventLoop, "close", hooked_close)
+        run_ref: list[cases.Run] = []
+
+        def owner():
+            with cases.case_loop(settings) as run:
+                run_ref.append(run)
+
+        owner_thread = Thread(target=owner)
+        owner_thread.start()
+        try:
+            assert entered_close.wait(timeout=2.0)
+            try:
+                run_ref[0](_return_client)
+            except (Exception, asyncio.CancelledError) as exc:
+                outcome["err"] = exc
+            finally:
+                worker_done.set()
+        finally:
+            owner_thread.join(timeout=5.0)
+        gc.collect()
+    assert isinstance(outcome.get("err"), RuntimeError)
+    assert str(outcome["err"]) == "The run is stopping"
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+    # Ordering 2: worker acquires submit_lock just before shutdown and schedules right as
+    # case_loop's finally tries to stop; shutdown waits for submit_lock so loop.close() cannot
+    # drop the queued callback or deadlock future.result().
+    entered_schedule = threading.Event()
+    allow_schedule = threading.Event()
+    close_reached = threading.Event()
+    race_outcome: dict[str, Any] = {}
+
+    def delayed_schedule(loop, coro):
+        entered_schedule.set()
+        allow_schedule.wait(timeout=2.0)
+        return orig_schedule(loop, coro)
+
+    def tracking_close(self):
+        close_reached.set()
+        return orig_close(self)
+
+    @asynccontextmanager
+    async def noop_client(_settings):
+        yield object()
+
+    monkeypatch.setattr(interpreter, "make_daytona_client", noop_client)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "close", tracking_close)
+    monkeypatch.setattr(cases, "_schedule_case", delayed_schedule)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        with cases.case_loop(settings) as run:
+
+            def worker():
+                try:
+                    race_outcome["val"] = run(_return_client)
+                except (Exception, asyncio.CancelledError) as exc:
+                    race_outcome["err"] = exc
+
+            worker_thread = Thread(target=worker)
+            worker_thread.start()
+            assert entered_schedule.wait(timeout=2.0)
+
+            def release_after_exit_starts():
+                # Give the main thread a moment to block on submit_lock in case_loop's finally.
+                threading.Event().wait(0.05)
+                race_outcome["closed_early"] = close_reached.is_set()
+                allow_schedule.set()
+
+            releaser = Thread(target=release_after_exit_starts)
+            releaser.start()
+        releaser.join(timeout=5.0)
+        assert race_outcome.get("closed_early") is False
+        worker_thread.join(timeout=5.0)
+        assert not worker_thread.is_alive()
+        gc.collect()
+    assert close_reached.is_set()
+    assert "val" in race_outcome or isinstance(
+        race_outcome.get("err"),
+        (RuntimeError, concurrent.futures.CancelledError, asyncio.CancelledError),
+    )
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+async def _return_client(client):
+    return client
+
+
+def _swallow(fn):
+    with suppress(Exception):
+        fn()
+
+
+def test_a_case_that_stops_with_an_error_scores_zero(settings, local_sandbox, monkeypatch):
+    lm = PolicyLM()
+    monkeypatch.setattr(llm, "settings_lm", lambda *_: lm)
+    solve = programs.AgentCases.forward
+
+    def forward(self, task, case_id):
+        if case_id == "case-4":
+            raise RuntimeError("The sandbox is gone")
+        return solve(self, task, case_id)
+
+    monkeypatch.setattr(programs.AgentCases, "forward", forward)
+    result, _ = _run(_job(settings, "agent", _agent_rows(), kind="evaluate"))
+    assert result["cases"][0]["feedback"] == "The case stopped with an error."
+    assert result["cases"][1]["feedback"] != result["cases"][0]["feedback"]
+
+
+def test_reanchor_tunes_the_memory_gate(settings, monkeypatch):
+    # The gate is sure of 0.45, below its default threshold, for every turn worth saving.
+    lm = FakeMemoryLM(remember=0.45).copy(model=EXACT_MODEL)
+    monkeypatch.setattr(dspy, "LM", lambda _model: lm)
+    result, _ = _run(_job(settings, "memory", _memory_rows()))
+
+    assert result["scores"]["after"] > result["scores"]["before"]
+    assert "worth_saving threshold" in [change["name"] for change in result["changes"]]
+    calibration = MemoryCalibration.model_validate(result["state"])
+    assert calibration.version == 2
+    assert calibration.decision_model == EXACT_MODEL
+    assert calibration.criteria_sha256 == memory_criteria_sha256()
+    assert calibration.dspy_version == version("dspy")
+    assert "gate" not in result["state"]
+    restored = memory_gate(result["state"], EXACT_MODEL)
+    assert restored.fields == calibration.fields
+    assert restored.signature.instructions == MemoryGate.instructions
+    assert result["cases"][0]["feedback"].startswith("Expected insert. Chose")
+
+    rows, state = _memory_rows(), result["state"]
+    kept, _ = _run(_job(settings, "memory", rows, kind="evaluate", state=state))
+    assert kept["scores"]["before"] == result["scores"]["after"]
+    # Another model, a stale criteria digest, or legacy v1 state falls back to defaults.
+    for ignored_state in (
+        state | {"decision_model": "typesafe:jev-1.13.0"},
+        state | {"criteria_sha256": "0" * 64},
+        {"decision_model": EXACT_MODEL, "gate": restored.dump_state()},
+    ):
+        default, _ = _run(_job(settings, "memory", rows, kind="evaluate", state=ignored_state))
+        assert default["scores"]["before"] == result["scores"]["before"]
+
+
+def test_reanchor_tunes_the_skill_selector(settings, monkeypatch):
+    registry = skills.SkillRegistry.load(settings.skills_dir)
+
+    def route(task, name):
+        wanted = name == "charts" and "chart" in task["current_request"]
+        return 0.45 if wanted else 0.05
+
+    lm = FakeSkillLM(registry, route)
+    monkeypatch.setattr(dspy, "LM", lambda _model: lm)
+    rows = [
+        {
+            "task": f"{'Plot a chart' if wanted else 'Say hello'} {index}",
+            "expected_skill": "charts" if wanted else None,
+            "split": "train" if index < 6 else "holdout",
+        }
+        for index in range(9)
+        for wanted in (True, False)
+    ]
+    result, _ = _run(_job(settings, "skills", rows))
+    assert result["scores"]["after"] == 100.0 > result["scores"]["before"]
+    assert [change["name"] for change in result["changes"]] == ["charts threshold"]
+    assert result["cases"][0]["feedback"] == "Expected charts. Chose charts."
+    skills.SkillCalibration.model_validate(result["state"])
+
+
+def test_a_gate_is_tuned_only_for_an_exact_model(settings, monkeypatch):
+    monkeypatch.setattr(dspy, "LM", lambda _model: FakeMemoryLM())
+    with pytest.raises(ValueError, match="Choose an exact decision model"):
+        _run(_job(settings, "memory", _memory_rows()))
+    result, _ = _run(_job(settings, "memory", _memory_rows(), kind="evaluate"))
+    assert "after" not in result["scores"]
+
+
+def test_the_worker_gets_no_storage_or_database_access(settings, monkeypatch):
+    for name in ("FLEET_DATABASE_URL", "AWS_SECRET_ACCESS_KEY", "TYPESAFE_API_KEY"):
+        monkeypatch.setenv(name, f"secret-{name}")
+    settings = settings.model_copy(
+        update={
+            "database_url": "postgresql://fleet:db-secret@host/db",
+            "llm_api_key": SecretStr("model-secret"),
+            "daytona_api_key": SecretStr("sandbox-secret"),
+            "tavily_api_key": SecretStr("search-secret"),
+        }
+    )
+    agent, gate = (_job(settings, program, []) for program in ("agent", "memory"))
+    assert "db-secret" not in agent.model_dump_json()
+    assert "search-secret" not in agent.model_dump_json()
+    assert "model-secret" in agent.model_dump_json()
+    for key in ("model-secret", "sandbox-secret"):
+        assert key not in gate.model_dump_json()
+        assert key not in repr(agent)
+
+    assert "TYPESAFE_API_KEY" not in optimize_runs._worker_env(agent)
+    assert "TYPESAFE_API_KEY" in optimize_runs._worker_env(gate)
+    for job in (agent, gate):
+        assert not {"FLEET_DATABASE_URL", "AWS_SECRET_ACCESS_KEY"} & set(
+            optimize_runs._worker_env(job)
+        )
+    gate.providers["decision_model"] = llm.RoleModelConfig(model="jev-1.14.0")
+    assert "TYPESAFE_API_KEY" not in optimize_runs._worker_env(gate)
+
+
+_CONNECT = "import json, os, signal, sys, time; job = json.load(sys.stdin); "
+
+
+@pytest.fixture
+def script(monkeypatch):
+    """Replace the worker's module with a few lines of Python."""
+    spawn, workers = asyncio.create_subprocess_exec, []
+
+    def use(code: str) -> list[asyncio.subprocess.Process]:
+        async def fake(python, *_module, **options):
+            workers.append(await spawn(python, "-c", _CONNECT + code, **options))
+            return workers[-1]
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake)
+        return workers
+
+    return use
+
+
+@pytest.fixture
+def saved(monkeypatch):
+    """Keep what a run saves in memory. `running` is what the table answers."""
+    state = SimpleNamespace(running=True, progress=[], outcome=None)
+
+    async def progress(_session, _run_id, value):
+        state.progress.append(value)
+        return state.running
+
+    async def finish(_session, _run_id, status, **outcome):
+        state.outcome = status, outcome
+
+    monkeypatch.setattr(optimize_runs.store, "save_optimization_progress", progress)
+    monkeypatch.setattr(optimize_runs.store, "finish_optimization", finish)
+    monkeypatch.setattr(optimize_runs, "_HEARTBEAT_SECONDS", 0.05)
+
+    @asynccontextmanager
+    async def begin():
+        yield None
+
+    state.db = SimpleNamespace(begin=begin)
+    return state
+
+
+async def _supervise(settings, saved, seen=None):
+    job = _job(settings, "memory", [{"task": "x"}])
+    watch = seen.append if seen is not None else lambda _: None
+    await optimize_runs.supervise(saved.db, settings, uuid4(), job, watch)
+
+
+@pytest.mark.parametrize("how", ["run", "task"])
+async def test_cancelling_stops_the_worker(settings, saved, script, how, tmp_path):
+    left = tmp_path / "cleaned-up"
+    workers = script(
+        f"signal.signal(signal.SIGTERM, lambda *_: (open({str(left)!r}, 'w'), sys.exit(130))); "
+        "print(json.dumps({'progress': {'stage': 'Improving'}}), flush=True); time.sleep(60)"
+    )
+    seen = []
+    task = asyncio.create_task(_supervise(settings, saved, seen))
+    async with asyncio.timeout(10):
+        while not seen:
+            await asyncio.sleep(0.01)
+        if how == "run":
+            saved.running = False
+            await task
+        else:
+            task.cancel()
+            await asyncio.wait([task])
+    assert saved.outcome == ("cancelled", {})
+    assert left.exists() and workers[0].returncode == 130
+
+
+async def test_a_worker_that_ignores_the_request_is_killed(settings, saved, script, monkeypatch):
+    monkeypatch.setattr(optimize_runs, "_STOP_SECONDS", 0.2)
+    workers = script(
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print(json.dumps({'progress': {'stage': 'Improving'}}), flush=True); time.sleep(60)"
+    )
+    seen = []
+    task = asyncio.create_task(_supervise(settings, saved, seen))
+    async with asyncio.timeout(10):
+        # A signal that arrives before the worker ignores it would stop the worker.
+        while not seen:
+            await asyncio.sleep(0.01)
+        saved.running = False
+        await task
+    assert workers[0].returncode == -9 and saved.outcome[0] != "completed"
+
+
+async def test_the_real_worker_reports_a_bad_job(settings, saved):
+    """Starts the module itself: imports, stdin, stdout and exit code."""
+    async with asyncio.timeout(60):
+        await _supervise(settings, saved)
+    status, outcome = saved.outcome
+    assert status == "failed" and "Row:1" in outcome["error"]
+
+
+URL = "/api/optimize"
+
+MODEL = "typesafe:jev-1.14.0"
+
+
+@pytest.fixture
+async def optimize(workspace_api, monkeypatch):
+    """The routes, with a worker that reports whatever a test puts in `result`."""
+    client, runtime = workspace_api
+    runtime.settings.decision_model = MODEL
+    runtime.decision_lm = dspy.LM(MODEL)
+    runtime.optimizations, runtime.mlflow_optimization_experiment_id = set(), "7"
+    page = SimpleNamespace(client=client, runtime=runtime, result={}, jobs=[], go=asyncio.Event())
+
+    async def work(_db, _run_id, job, report):
+        page.jobs.append(job)
+        await page.go.wait()
+        report.result = dict(page.result)
+        return 0
+
+    async def finish():
+        page.go.set()
+        await asyncio.gather(*runtime.optimizations)
+        page.go.clear()
+
+    async def start(**choice):
+        body = {"program": "memory", "kind": "optimize", **choice}
+        return await client.post(f"{URL}/runs", json=body)
+
+    async def clear():
+        async with runtime.sessionmaker.begin() as session:
+            await session.execute(delete(db.OptimizationRun))
+            await session.execute(delete(db.Dataset))
+
+    monkeypatch.setattr(optimize_runs, "_work", work)
+    page.start, page.finish = start, finish
+    await clear()
+    yield page
+    await optimize_runs.stop_all(runtime.optimizations)
+    await clear()
+
+
+async def test_a_run_becomes_the_version_chats_use(optimize):
+    page, client = optimize, optimize.client
+    page.runtime.settings.mlflow_tracking_uri = "http://mlflow.test"
+    empty = (await client.get(URL)).json()
+    assert empty["models"]["memory"] == MODEL
+    assert empty["runs"] == empty["datasets"] == empty["ignored"] == []
+
+    started = await page.start()
+    assert started.status_code == 201
+    run_id = started.json()
+    busy = await page.start(program="agent")
+    assert busy.status_code == 409 and "Another optimization" in busy.json()["detail"]
+    [running] = (await client.get(URL)).json()["runs"]
+    assert (running["id"], running["status"]) == (run_id, "running")
+    # It has no version yet.
+    choice = {"run_id": run_id}
+    assert (await client.put(f"{URL}/versions/memory", json=choice)).status_code == 409
+
+    v2_state = {
+        "version": 2,
+        "decision_model": MODEL,
+        "criteria_sha256": memory_criteria_sha256(),
+        "fields": {},
+    }
+    page.result = {
+        "scores": {"cases": 1, "before": 0.0, "after": 100.0},
+        "cases": [{"id": "case-1", "task": "Remember", "before": 0.0, "after": 100.0}],
+        "changes": [{"name": "worth_saving", "before": 0.5, "after": 0.4}],
+        "state": v2_state,
+        "mlflow_run_id": "abc",
+    }
+    await page.finish()
+    report = (await client.get(f"{URL}/runs/{run_id}")).json()
+    assert report["status"] == "completed" and report["scores"] == page.result["scores"]
+    assert report["cases"] == page.result["cases"] and report["changes"] == page.result["changes"]
+    assert report["mlflow_url"] == "http://mlflow.test/#/experiments/7/runs/abc"
+    assert "state" not in report
+    assert (await client.get(f"{URL}/runs/{uuid4()}")).status_code == 404
+
+    assert (await client.put(f"{URL}/versions/skills", json=choice)).status_code == 409
+    assert (await client.put(f"{URL}/versions/memory", json=choice)).status_code == 204
+    in_use = (await client.get(URL)).json()
+    assert in_use["runs"][0]["active"] and in_use["ignored"] == []
+    # A gate version counts only with the exact model it was tuned for.
+    page.runtime.decision_lm = dspy.LM("typesafe:jev-1.15.0")
+    assert (await client.get(URL)).json()["ignored"] == ["memory"]
+
+    # The next run starts from the version in use. An evaluation produces none.
+    page.result = {"scores": {"cases": 1, "before": 100.0}}
+    scored = (await page.start(kind="evaluate")).json()
+    await page.finish()
+    assert [job.state for job in page.jobs] == [None, v2_state]
+    refused = await client.put(f"{URL}/versions/memory", json={"run_id": scored})
+    newest, first = (await client.get(URL)).json()["runs"]
+    assert refused.status_code == 409 and first["active"]
+    assert (newest["id"], newest["settings"]["version"]) == (scored, run_id)
+
+    assert (await client.put(f"{URL}/versions/memory", json={"run_id": None})).status_code == 204
+    assert not any(run["active"] for run in (await client.get(URL)).json()["runs"])
+
+
+async def test_cancelling_a_run(optimize):
+    run_id = (await optimize.start()).json()
+    cancel = f"{URL}/runs/{run_id}/cancel"
+    assert (await optimize.client.post(cancel)).status_code == 204
+    assert (await optimize.client.post(cancel)).status_code == 409
+    await optimize.finish()  # Its process reports a result, which no longer counts.
+    [run] = (await optimize.client.get(URL)).json()["runs"]
+    assert run["status"] == "cancelled" and run["scores"] == {}
+
+
+async def test_chats_use_the_chosen_versions(offline, monkeypatch):
+    versions = {"agent": {"tuned": "agent"}, "skills": {"tuned": "skills"}, "memory": {"tuned": 1}}
+    seen = {}
+
+    async def active(_session, *programs):
+        return {program: versions[program] for program in programs}
+
+    async def select(_settings, registry, _task, pins, *, state=None, **_options):
+        seen["skills"] = state
+        return unavailable_skill_selection(registry, pins, MODEL)
+
+    async def run(workspace):
+        seen["agent"] = workspace.optimized_state
+        await workspace.emit(workspace.run_id, tools.RunResultEvent("Done"))
+        return dspy.Prediction(answer="Done", history=dspy.History(messages=[]))
+
+    async def consolidate(*_args, state=None, **_options):
+        seen["memory"] = state
+
+    monkeypatch.setattr(db, "active_versions", active)
+    monkeypatch.setattr(routing, "select_skills_async", select)
+    monkeypatch.setattr(agent, "run_workspace_task", run)
+    monkeypatch.setattr(memories.memory, "consolidate_memory", consolidate)
+    payload = {**PAYLOAD, "pinned_skills": []}
+    response = await offline.client.post(f"{offline.base}/chat", json=payload)
+    assert response.status_code == 200 and "Done" in response.text
+    async with asyncio.timeout(5):
+        while "memory" not in seen:
+            await asyncio.sleep(0.01)
+    assert seen == versions
+
+
+@pytest.fixture
+def skill_version(settings, monkeypatch):
+    """A Skill selector version that was tuned for the bundled skills."""
+    registry = SkillRegistry.load(skills.bundled_skills_dir())
+
+    async def installed(_runtime):
+        return registry
+
+    monkeypatch.setattr(http_optimize, "skill_registry", installed)
+    router = build_skill_selector(registry.available_skills(settings))
+    return router.calibration(MODEL).model_dump()
+
+
+def _with_other_criteria(version, *names):
+    """The version as it is after an edit to these skills, or to all of them."""
+    stale = {
+        name: threshold | {"criteria_sha256": "0" * 64}
+        for name, threshold in version["thresholds"].items()
+        if name in names or not names
+    }
+    return version | {"thresholds": version["thresholds"] | stale}
+
+
+async def test_ignored_handles_provider_errors_and_floating_models(
+    settings, monkeypatch, skill_version
+):
+    runtime = SimpleNamespace(settings=settings, decision_lm=dspy.LM(MODEL))
+    valid_memory = {
+        "version": 2,
+        "decision_model": MODEL,
+        "criteria_sha256": memory_criteria_sha256(),
+        "fields": {},
+    }
+    valid_skills = skill_version
+    mismatched_skills = valid_skills | {"decision_model": "typesafe:jev-1.13.0"}
+    states: dict[db.ProgramName, db.JsonObject | None] = {
+        "memory": valid_memory,
+        "skills": mismatched_skills,
+    }
+
+    from contextlib import asynccontextmanager
+
+    async def resolve_model(model: str):
+        @asynccontextmanager
+        async def fake(_runtime, _account, _effective):
+            yield dspy.LM(model)
+
+        monkeypatch.setattr(http_optimize, "open_decision_lm", fake)
+
+    assert await http_optimize._ignored(runtime, settings, {}) == {}  # type: ignore[arg-type]
+
+    await resolve_model(MODEL)
+    assert (
+        await http_optimize._ignored(
+            runtime,
+            settings,
+            {"memory": valid_memory, "skills": valid_skills},  # type: ignore[arg-type]
+        )
+        == {}
+    )
+    assert await http_optimize._ignored(runtime, settings, states) == {"skills": "model_mismatch"}  # type: ignore[arg-type]
+
+    # Legacy v1 memory, stale criteria digest, and invalid/legacy skills are ignored even when
+    # decision_model matches the current model.
+    legacy_memory = {"decision_model": MODEL, "gate": {"signature": {"instructions": "old"}}}
+    stale_memory = valid_memory | {"criteria_sha256": "0" * 64}
+    legacy_skills = {"fields": {"needs_skill": {"threshold": 0.9}}}
+    v1_skills = valid_skills | {"version": 1}
+    stale_skills = _with_other_criteria(valid_skills)
+    for bad_states in (
+        {"memory": legacy_memory, "skills": valid_skills},
+        {"memory": stale_memory, "skills": valid_skills},
+    ):
+        assert await http_optimize._ignored(runtime, settings, bad_states) == {
+            "memory": "invalid_calibration"
+        }  # type: ignore[arg-type]
+    for bad_skills in (legacy_skills, v1_skills, stale_skills, None):
+        assert await http_optimize._ignored(
+            runtime,
+            settings,
+            {"memory": valid_memory, "skills": bad_skills},  # type: ignore[arg-type]
+        ) == {"skills": "invalid_calibration"}
+    # One edited skill goes back to its default. Chats still use the rest of the version.
+    one_edited = _with_other_criteria(valid_skills, "web-research", "data-analysis")
+    assert await http_optimize._ignored(runtime, settings, {"skills": one_edited}) == {}  # type: ignore[arg-type]
+
+    # Floating decision models ignore every tuned gate, even when names match.
+    for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
+        await resolve_model(floating)
+        floating_states: dict[db.ProgramName, db.JsonObject | None] = {
+            "memory": valid_memory | {"decision_model": floating},
+            "skills": valid_skills | {"decision_model": floating},
+        }
+        assert await http_optimize._ignored(runtime, settings, floating_states) == {  # type: ignore[arg-type]
+            "memory": "model_unavailable",
+            "skills": "model_unavailable",
+        }
+
+    # Deleted providers, blocked endpoints, decrypt failures, and HTTP errors never 500.
+    for error in (
+        ValueError("Selected provider or model is unavailable"),
+        llm.EndpointValidationError("Blocked endpoint"),
+        llm.CredentialEncryptionError("Cannot decrypt key"),
+        HTTPException(409, "Provider missing"),
+    ):
+
+        @asynccontextmanager
+        async def fail(_runtime, _account, _effective, err=error):
+            raise err
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(http_optimize, "open_decision_lm", fail)
+        assert await http_optimize._ignored(runtime, settings, states) == {  # type: ignore[arg-type]
+            "memory": "model_unavailable",
+            "skills": "model_unavailable",
+        }
+
+
+async def test_memory_gate_updates_pending_in_place_without_touching_approved_or_global(
+    settings, monkeypatch
+):
+    seen_statuses: list[list[str]] = []
+
+    async def predict(self, **kwargs):
+        if self.signature is DistillMemory:
+            target_id = kwargs["existing_memories"][0]["id"]
+            return SimpleNamespace(content="Refined memory fact.", supersedes_id=target_id)
+        seen_statuses.append([item["status"] for item in kwargs["existing_memories"]])
+        return SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=0.95),
+            action=SimpleNamespace(value="update"),
+        )
+
+    monkeypatch.setattr(dspy.Predict, "aforward", predict)
+    pending_candidate = await consolidate_memory(
+        settings,
+        "remember it",
+        "Remembered.",
+        [{"id": "pending-1", "content": "Old pending.", "scope": "project", "approved": False}],
+        decision_lm=dspy.LM("typesafe:jev-latest"),
+    )
+    assert pending_candidate.action == "update"
+    assert pending_candidate.supersedes_id == "pending-1"
+    assert pending_candidate.approved is True
+
+    # Global facts are read-only deduplication context and can never be superseded.
+    global_candidate = await consolidate_memory(
+        settings,
+        "remember it",
+        "Remembered.",
+        [{"id": "global-1", "content": "Global rule.", "scope": "global", "approved": True}],
+        decision_lm=dspy.LM("typesafe:jev-latest"),
+    )
+    assert global_candidate.action == "insert"
+    assert global_candidate.supersedes_id is None
+    assert global_candidate.approved is True
+    assert seen_statuses == [["pending"], ["approved"]]
+
+
+def test_memory_calibration_v2_validation_and_fallbacks():
+    tuned = dspy.Predict(MemoryGate)
+    tuned.fields = {
+        "worth_saving": {"threshold": 0.35},
+        "action": {"weights": {"insert": 1.2, "update": 0.8, "skip": 1.0}},
+    }
+    calibration = memory_calibration(tuned, EXACT_MODEL)
+    assert calibration.version == 2
+    assert calibration.dspy_version == version("dspy")
+    assert calibration.criteria_sha256 == memory_criteria_sha256()
+
+    dumped = calibration.model_dump(mode="json")
+    restored = memory_gate(dumped, EXACT_MODEL)
+    assert restored.fields == tuned.fields
+    assert restored.signature.instructions == MemoryGate.instructions
+
+    # Legacy v1 state (including stale instructions) silently falls back without altering signature.
+    legacy_gate_state = tuned.dump_state()
+    legacy_gate_state["signature"]["instructions"] = "Stale instructions from v1."
+    legacy_v1 = {"decision_model": EXACT_MODEL, "gate": legacy_gate_state}
+    fallback = memory_gate(legacy_v1, EXACT_MODEL)
+    assert fallback.fields == {}
+    assert fallback.signature.instructions == MemoryGate.instructions
+
+    # Wrong model, blank/None model, floating model, or stale criteria digest all fall back.
+    for model in ("typesafe:jev-1.15.0", f"  {EXACT_MODEL}  ", "", None):
+        assert memory_gate(dumped, model).fields == {}
+    for floating in ("typesafe:jev-latest", "typesafe/jev-preview"):
+        floating_state = dumped | {"decision_model": floating}
+        assert memory_gate(floating_state, floating).fields == {}
+    stale_digest = dumped | {"criteria_sha256": "0" * 64}
+    assert memory_gate(stale_digest, EXACT_MODEL).fields == {}
+
+    # Tampered field overrides (including instructions/criteria injection) fail validation.
+    for bad_fields in (
+        {"worth_saving": {"threshold": 0.6, "instructions": "Injected"}},
+        {"worth_saving": {"threshold": 0.6, "criteria": {"true": "Injected"}}},
+        {"worth_saving": {"threshold": 1.5}},
+        {"worth_saving": {"threshold": True}},
+        {"action": {"weights": {"insert": 0.0, "update": 0.0, "skip": 0.0}}},
+        {"action": {"weights": {"unknown": 1.0}}},
+        {"unknown_field": {"threshold": 0.5}},
+    ):
+        tampered = dumped | {"fields": bad_fields}
+        with pytest.raises(ValidationError):
+            MemoryCalibration.model_validate(tampered)
+        assert memory_gate(tampered, EXACT_MODEL).fields == {}
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        SimpleNamespace(
+            worth_saving=SimpleNamespace(value="yes", probability=0.8),
+            action=SimpleNamespace(value="insert"),
+        ),
+        SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=-0.1),
+            action=SimpleNamespace(value="insert"),
+        ),
+        SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=1.1),
+            action=SimpleNamespace(value="insert"),
+        ),
+        SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=float("nan")),
+            action=SimpleNamespace(value="insert"),
+        ),
+        SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=True),
+            action=SimpleNamespace(value="insert"),
+        ),
+        SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=0.8),
+            action=SimpleNamespace(value="delete"),
+        ),
+    ],
+)
+async def test_consolidate_memory_rejects_invalid_decision_evidence(
+    settings, monkeypatch, decision
+):
+    async def predict(self, **kwargs):
+        return decision
+
+    monkeypatch.setattr(dspy.Predict, "aforward", predict)
+    with pytest.raises(ValueError, match="Invalid memory gate decision"):
+        await consolidate_memory(settings, "task", "answer", [], decision_lm=dspy.LM(EXACT_MODEL))
+
+
+async def test_memory_approval_stays_independent_of_reanchor_threshold(settings, monkeypatch):
+    tuned = dspy.Predict(MemoryGate)
+    tuned.fields = {"worth_saving": {"threshold": 0.40}}
+    state = memory_calibration(tuned, EXACT_MODEL).model_dump(mode="json")
+    probabilities = iter([0.80, 0.90])
+
+    async def predict(self, **kwargs):
+        if self.signature is DistillMemory:
+            return SimpleNamespace(content="Remember EUR currency.", supersedes_id=None)
+        assert self.fields["worth_saving"]["threshold"] == 0.40
+        return SimpleNamespace(
+            worth_saving=SimpleNamespace(value=True, probability=next(probabilities)),
+            action=SimpleNamespace(value="insert"),
+        )
+
+    monkeypatch.setattr(dspy.Predict, "aforward", predict)
+    below = await consolidate_memory(
+        settings,
+        "remember",
+        "done",
+        [],
+        sub_lm=dspy.LM("openai/sub"),
+        decision_lm=dspy.LM(EXACT_MODEL),
+        state=state,
+    )
+    at_threshold = await consolidate_memory(
+        settings,
+        "remember",
+        "done",
+        [],
+        sub_lm=dspy.LM("openai/sub"),
+        decision_lm=dspy.LM(EXACT_MODEL),
+        state=state,
+    )
+    assert below.action == "insert" and below.approved is False
+    assert at_threshold.action == "insert" and at_threshold.approved is True
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    for name, desc in (
+        ("data-analysis", "Analyze tabular CSV data"),
+        ("charts", "Render matplotlib visualizations"),
+    ):
+        skill_dir = skills_dir / name
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {desc}\n---\nUse {name}.\n",
+            encoding="utf-8",
+        )
+    return Settings(
+        _env_file=None,
+        database_url=(
+            "postgresql+psycopg://user:password@ep-prod-pooler.region.aws.neon.tech/fleet"
+            "?sslmode=require"
+        ),
+        database_direct_url=(
+            "postgresql+psycopg://user:password@ep-prod.region.aws.neon.tech/fleet?sslmode=require"
+        ),
+        daytona_api_key="offline",
+        daytona_image="offline",
+        llm_model="openai/gpt-4o-mini",
+        sub_llm_model="openai/gpt-4o-mini",
+        llm_api_key="offline",
+        mlflow_tracking_uri=None,
+        skills_dir=skills_dir,
+    )
