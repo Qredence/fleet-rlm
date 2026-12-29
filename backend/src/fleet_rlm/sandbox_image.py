@@ -135,10 +135,12 @@ async def start_user_image(runtime: Services, account: Account) -> Account:
     return await _save(runtime, account, image)
 
 
-async def refresh_user_image(runtime: Services, account: Account) -> Account:
-    """Ask Daytona whether a build that was running has ended."""
+async def refresh_user_image(
+    runtime: Services, account: Account, *, was: store.ImageStatus = "building"
+) -> Account:
+    """Ask Daytona whether a running build has ended, or whether a `ready` image is still there."""
     image = account.image
-    if image is None or image.status != "building" or account.daytona_api_key is None:
+    if image is None or image.status != was or account.daytona_api_key is None:
         return account
     assert image.id is not None
     try:

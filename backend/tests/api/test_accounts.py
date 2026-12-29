@@ -601,6 +601,25 @@ async def test_a_turn_replaces_a_sandbox_that_another_account_holds(accounts, mo
     assert daytona.made("delete") == [ALICE_DAYTONA]
 
 
+async def test_a_deleted_image_is_noticed_when_a_sandbox_fails_to_start(accounts, monkeypatch):
+    await _ready(accounts, ALICE_AUTH)
+    accounts.offline.store.session.daytona_sandbox_id = None
+    refusal = SandboxStartupError("Daytona workspace allocation failed")
+    monkeypatch.setattr(turn_workspace, "allocate_session_sandbox", AsyncMock(side_effect=refusal))
+
+    async def status() -> str:
+        view = (await accounts.client.get("/api/account", headers=ALICE_AUTH)).json()
+        return view["sandbox_image"]["status"]
+
+    # Another cause, such as a Daytona limit, leaves the image alone.
+    assert "your Daytona account" in (await _chat(accounts, ALICE_AUTH)).text
+    assert await status() == "ready"
+    accounts.daytona.image = None
+    assert "your Daytona account" in (await _chat(accounts, ALICE_AUTH)).text
+    assert await status() == "failed"
+    assert (await _chat(accounts, ALICE_AUTH)).status_code == 409
+
+
 async def test_changing_the_daytona_key_drops_the_sandboxes_it_paid_for(accounts):
     client, daytona = accounts.client, accounts.daytona
     await _ready(accounts, ALICE_AUTH)

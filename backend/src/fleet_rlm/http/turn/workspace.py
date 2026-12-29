@@ -25,6 +25,7 @@ from ...interpreter import (
     reusable_session_sandbox,
 )
 from ...runtime import Runtime
+from ...sandbox_image import refresh_user_image
 from ...session_cleanup import drop_sandboxes
 from ...storage import StorageError
 from ...tracing import record
@@ -82,7 +83,12 @@ async def chat_sandbox(
         expected=existing_sandbox_id,
         sandbox_user_id=account.owner,
     )
-    sandbox = await allocate_session_sandbox(daytona, settings, name, recovering=recovering)
+    try:
+        sandbox = await allocate_session_sandbox(daytona, settings, name, recovering=recovering)
+    except SandboxStartupError:
+        # Users can delete the image from their Daytona account. Settings then offers a new build.
+        await refresh_user_image(runtime, account, was="ready")
+        raise
     # The pending name stays recoverable until the workspace itself is ready.
     try:
         await prepare_sandbox(sandbox)
