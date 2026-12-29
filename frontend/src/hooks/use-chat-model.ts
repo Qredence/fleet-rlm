@@ -77,8 +77,9 @@ export function useChatModel({ api, session, visible, settingsOpen, isBusy, onCh
 
 export type ChatModelSettings = ReturnType<typeof useChatModel>
 
-/** The same choice for a thread that does not exist yet: kept here, and handed over as `settings` when it starts. */
-export function useNewThreadModel(api: FleetApi, defaultModel?: string | null) {
+/** The same choice for a thread that does not exist yet: kept here, and handed over as `settings` when it starts.
+ *  A new `setupKey` reads the model again. */
+export function useNewThreadModel(api: FleetApi, setupKey = '') {
   const [override, setOverride] = useState<string | null>(null)
   const [reasoning, setReasoning] = useState<ReasoningOverride | null>(null)
   const [resolved, setResolved] = useState<ChatModel>()
@@ -94,7 +95,7 @@ export function useNewThreadModel(api: FleetApi, defaultModel?: string | null) {
       if (!request.signal.aborted) setError(errorMessage(failure))
     })
     return () => request.abort()
-  }, [api, override, defaultModel])
+  }, [api, override, setupKey])
 
   async function save({ model_override, reasoning_override }: SessionUpdate) {
     if (model_override !== undefined && model_override !== override) {

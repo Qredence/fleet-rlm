@@ -25,12 +25,15 @@ export function useAccount(api: FleetApi, ownKeys: boolean) {
       setError('')
     }).catch((failure) => {
       if (!next.signal.aborted) setError(errorMessage(failure))
+    }).finally(() => {
+      if (request.current === next) request.current = null
     })
   }, [api, ownKeys])
 
   /** Shows what a change returned. An older read must not replace it. */
   const update = useCallback((account: AccountView) => {
     request.current?.abort()
+    request.current = null
     setView(account)
     setError('')
   }, [])
@@ -46,7 +49,8 @@ export function useAccount(api: FleetApi, ownKeys: boolean) {
 
   useEffect(() => {
     if (!building) return
-    const timer = window.setInterval(refresh, BUILD_CHECK_MS)
+    // A slow read is left to finish. Starting another would cancel it.
+    const timer = window.setInterval(() => { if (!request.current) refresh() }, BUILD_CHECK_MS)
     return () => window.clearInterval(timer)
   }, [building, refresh])
 

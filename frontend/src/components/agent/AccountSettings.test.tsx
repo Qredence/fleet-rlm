@@ -138,6 +138,24 @@ describe('settings for a user with their own keys', () => {
     expect(await screen.findByText('Ready')).toBeTruthy()
   })
 
+  it('lets a slow status check finish', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { state, replies, calls } = renderOwnSettings('sandbox', {
+      daytona_key_hint: 'dtn_…9a4f', sandbox_image: { status: 'building', error: null },
+    })
+    expect(await screen.findByText('Building')).toBeTruthy()
+    let answer!: () => void
+    replies.set('GET /api/account', () => new Promise<Response>((resolve) => {
+      answer = () => resolve(json({ ...state.account, sandbox_image: { status: 'ready', error: null } }))
+    }) as never)
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    const checks = calls('GET /api/account').length
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(calls('GET /api/account')).toHaveLength(checks)
+    answer()
+    expect(await screen.findByText('Ready')).toBeTruthy()
+  })
+
   it('keeps a refused key in the field and says why', async () => {
     const { user, replies } = renderOwnSettings('sandbox')
     replies.set('PUT /api/account/daytona-key', () => json({ detail: 'This Daytona key also needs: write:images' }, 422))
